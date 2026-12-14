@@ -122,6 +122,27 @@ def settings():
     return value
 
 
+def xray_settings():
+    """Read XRay ingress state; absent until the first xray up.
+
+    It lives beside settings.json so releases without XRay keep reading theirs.
+    """
+    path = STATE / 'xray.json'
+    if not path.exists() and not path.is_symlink():
+        return dict(enabled=False, endpoint='', port=0)
+    protected(path)
+    value = json.loads(path.read_text())
+    if set(value) != {'enabled', 'endpoint', 'port'} or not isinstance(value['enabled'], bool):
+        raise RuntimeError('invalid XRay environment settings')
+    if value['endpoint']:
+        value['endpoint'] = str(ipaddress.IPv4Address(value['endpoint']))
+    if type(value['port']) is not int or not 0 <= value['port'] <= 65535 or value['port'] == 22:
+        raise RuntimeError('invalid XRay environment port')
+    if value['enabled'] and (not value['endpoint'] or not value['port']):
+        raise RuntimeError('enabled XRay route has no endpoint')
+    return value
+
+
 def storage_bound(service, name):
     result = run('systemctl', 'show', service, '--property=MainPID', '--value', check=False)
     pid = result.stdout.decode().strip()
@@ -445,14 +466,20 @@ def uplink():
 
 def firewall_policy():
     value = settings()
+    xray = xray_settings()
     interface = uplink()
     outbound = f'iifname != "{interface}" oifname "{interface}"'
-    blocked = ', '.join((*DENIED, *((value['endpoint'] + '/32',) if value['endpoint'] else ())))
-    port = value['port']
-    closed = f'iifname "{interface}" udp dport {port} drop\n' if port and not value['enabled'] else ''
-    # Encrypted replies may reach a private test peer; decrypted new flows may not.
-    replies = (f'{outbound} udp sport {port} ct direction reply '
-               f'ct original proto-dst {port} accept\n') if port and value['enabled'] else ''
+    endpoints = sorted({item['endpoint'] + '/32' for item in (value, xray) if item['endpoint']})
+    blocked = ', '.join((*DENIED, *endpoints))
+    closed, replies = '', ''
+    for protocol, item in (('udp', value), ('tcp', xray)):
+        port = item['port']
+        if port and not item['enabled']:
+            closed += f'iifname "{interface}" {protocol} dport {port} drop\n'
+        # Encrypted replies may reach a private test peer; decrypted new flows may not.
+        if port and item['enabled']:
+            replies += (f'{outbound} {protocol} sport {port} ct direction reply '
+                        f'ct original proto-dst {port} accept\n')
     return f'''table inet {TABLE} {{
  comment "{MARKER}"
  chain input {{
@@ -514,6 +541,18 @@ def native_status(port):
     return dict(vpn_installed=installed, vpn_running=running)
 
 
+def xray_native_status(port):
+    result = run('docker', 'container', 'inspect', 'amnezia-xray', check=False)
+    if result.returncode:
+        return dict(xray_installed=False, xray_running=False)
+    container = json.loads(result.stdout)[0]
+    # The stock app publishes the same host and container port.
+    bindings = (container.get('NetworkSettings') or {}).get('Ports') or {}
+    published = any(isinstance(item, dict) and item.get('HostPort') == str(port)
+                    for item in bindings.get(f'{port}/tcp') or [])
+    return dict(xray_installed=True, xray_running=bool(port) and container['State']['Running'] and published)
+
+
 def management_ready():
     return storage_initialized() and admin_ready() and docker_dns_ready() and all(
         storage_policy_ready(name) for name in ('docker', 'containerd')) and storage_mounts_ready() and storage_views_bound()
@@ -526,19 +565,26 @@ def observe_management():
 
 def observe():
     value = settings()
+    xray = xray_settings()
     managed = management_ready()
     boundary_ready = firewall_ready()
     enabled = value['enabled']
     return dict(ready=managed and boundary_ready, running=enabled and boundary_ready,
-                enabled=enabled, management_ready=managed, **native_status(value['port']))
+                enabled=enabled, management_ready=managed, **native_status(value['port']),
+                xray_enabled=xray['enabled'], xray_active=xray['enabled'] and boundary_ready,
+                **xray_native_status(xray['port']))
 
 
-def up(endpoint, port):
+def up(endpoint, port, xray=False):
     settings()
+    xray_settings()
     address = str(ipaddress.IPv4Address(endpoint))
-    if not 1024 <= port <= 65535:
+    if xray and (not 1 <= port <= 65535 or port == 22):
+        raise RuntimeError('XRay port must be in 1..65535 and not 22')
+    if not xray and not 1024 <= port <= 65535:
         raise RuntimeError('VPN port must be in 1024..65535')
-    atomic(STATE / 'settings.json', json.dumps(dict(enabled=True, endpoint=address, port=port)) + '\n')
+    path = STATE / ('xray.json' if xray else 'settings.json')
+    atomic(path, json.dumps(dict(enabled=True, endpoint=address, port=port)) + '\n')
     run('systemctl', 'restart', UNIT)
     # The boundary unit finishes before Docker during guest boot.
     deadline = time.monotonic() + 60
@@ -549,12 +595,13 @@ def up(endpoint, port):
         time.sleep(min(1, remaining))
 
 
-def down():
-    value = settings()
+def down(xray=False):
+    value = xray_settings() if xray else settings()
     value['enabled'] = False
-    atomic(STATE / 'settings.json', json.dumps(value) + '\n')
+    atomic(STATE / ('xray.json' if xray else 'settings.json'), json.dumps(value) + '\n')
     run('systemctl', 'restart', UNIT)
-    if observe()['running'] or observe()['enabled']:
+    keys = ('xray_active', 'xray_enabled') if xray else ('running', 'enabled')
+    if any(observe()[key] for key in keys):
         raise RuntimeError('VPN network shutdown did not converge')
 
 
@@ -583,7 +630,7 @@ def provision():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['observe', 'observe-management', 'provision', 'up', 'down', 'start', 'check-state'])
+    parser.add_argument('command', choices=['observe', 'observe-management', 'provision', 'up', 'down', 'xray-up', 'xray-down', 'start', 'check-state'])
     parser.add_argument('--endpoint')
     parser.add_argument('--port', type=int, default=51820)
     args = parser.parse_args()
@@ -612,10 +659,10 @@ def main():
             print(json.dumps(observe_management()))
         elif args.command == 'provision':
             provision()
-        elif args.command == 'up':
-            up(args.endpoint, args.port)
-        elif args.command == 'down':
-            down()
+        elif args.command in ('up', 'xray-up'):
+            up(args.endpoint, args.port, xray=args.command == 'xray-up')
+        elif args.command in ('down', 'xray-down'):
+            down(xray=args.command == 'xray-down')
 
 
 if __name__ == '__main__':

@@ -1697,12 +1697,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 			if shared.URL != "" {
 				detail = cli.sharedDashboardDetail(status.Context, shared, "")
 			}
-			if detail == "" {
-				fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %s\n", shared.Profile, shared.Name, shared.State)
-				continue
-			}
-			fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %-5s (%s)\n",
-				shared.Profile, shared.Name, shared.State, detail)
+			cli.printSharedStatus(shared, detail)
 		}
 	}
 	switch status.Facts.Security {
@@ -1860,13 +1855,22 @@ func (cli *CLI) printRemoteStatusFacts(status domain.YardStatus, ownerEndpoint s
 		if shared.URL != "" {
 			detail = cli.sharedDashboardDetail(status.Context, shared, ownerEndpoint)
 		}
-		if detail == "" {
-			fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %s\n", shared.Profile, shared.Name, shared.State)
-			continue
-		}
-		fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %-5s (%s)\n",
-			shared.Profile, shared.Name, shared.State, detail)
+		cli.printSharedStatus(shared, detail)
 	}
+}
+
+// printSharedStatus renders one shared resource line, with its published
+// owner ingress endpoint before the detail when the resource has one.
+func (cli *CLI) printSharedStatus(shared domain.SharedResourceStatus, detail string) {
+	state := shared.State
+	if shared.Endpoint != "" {
+		state = fmt.Sprintf("%-5s %s", state, shared.Endpoint)
+	}
+	if detail == "" {
+		fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %s\n", shared.Profile, shared.Name, state)
+		return
+	}
+	fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %-5s (%s)\n", shared.Profile, shared.Name, state, detail)
 }
 
 type ownerInfo = domain.RemoteInfo

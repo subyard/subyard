@@ -16,13 +16,43 @@ import time
 INSTANCE = 'yard-vpn-e2e'
 PROJECT = 'subyard-vpn-e2e'
 LIMIT = 65536
+# Each XRay settings save removes the container and image and rebuilds them with
+# `docker build --no-cache --pull`, so a stalled apply shows as an absent container
+# beside a long-running build.
+XRAY_PROBE = r"""
+now=$(date +%s)
+if state=$(docker inspect --format '{{.State.Status}} {{.State.Running}} {{.State.Restarting}} {{.State.ExitCode}} {{.State.StartedAt}}' amnezia-xray 2>/dev/null); then
+  set -- $state
+  config=$(docker exec amnezia-xray stat -c %Y /opt/amnezia/xray/server.json 2>/dev/null || echo "$now")
+  container="$1 $2 $3 $4 $(date -d "$5" +%s) $config"
+else
+  container="absent false false 0 $now $now"
+fi
+builds=$(ps -eo etimes=,args= | awk '$2 == "docker" && $3 == "build" { n++; if ($1 > age) age = $1 } END { printf "%d %d", n, age }')
+if docker image inspect amnezia-xray >/dev/null 2>&1; then image=present; else image=absent; fi
+printf '%s %s %s %s\n' "$container" "$now" "$builds" "$image"
+"""
+# Processes the native app's session started on the server, by name and age only (no
+# arguments), plus package-lock holders and periodic apt units, to explain a stalled apply.
+PROCESS_PROBE = r"""
+ps -eo etimes=,ppid=,comm= | awk '$1 < 900 && $2 != 2 { printf "recent %d %s\n", $1, $3 }'
+for fd in /proc/[0-9]*/fd/*; do
+  case "$(readlink "$fd" 2>/dev/null)" in
+    /var/lib/dpkg/lock | /var/lib/dpkg/lock-frontend | /var/lib/apt/lists/lock | /var/cache/apt/archives/lock)
+      pid=${fd#/proc/}; pid=${pid%%/*}; printf 'lock %s\n' "$(cat "/proc/$pid/comm" 2>/dev/null)" ;;
+  esac
+done
+for unit in apt-daily.service apt-daily-upgrade.service unattended-upgrades.service; do
+  printf 'unit %s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null)"
+done
+"""
 PROBES = {
     'managed': ['incus', 'config', 'get', INSTANCE, 'user.subyard.managed', '--project', PROJECT],
     'state': ['incus', 'query', f'/1.0/instances/{INSTANCE}/state?project={PROJECT}'],
     'cpu': ['incus', 'config', 'get', INSTANCE, 'limits.cpu', '--project', PROJECT],
     'memory': ['incus', 'config', 'get', INSTANCE, 'limits.memory', '--project', PROJECT],
     'secureboot': ['incus', 'config', 'get', INSTANCE, 'security.secureboot', '--project', PROJECT],
-    'startup': ['incus', 'config', 'get', INSTANCE, 'user.subyard.startup.amnezia-vpn', '--project', PROJECT],
+    'xray-ingress': ['incus', 'config', 'get', INSTANCE, 'user.subyard.resource.amnezia-xray', '--project', PROJECT],
     'ingress': ['incus', 'config', 'get', INSTANCE, 'user.subyard.resource.amnezia-vpn', '--project', PROJECT],
     'observe': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'python3',
                 '/usr/local/lib/subyard-amnezia/runtime.py', 'observe'],
@@ -33,6 +63,13 @@ PROBES = {
     'container': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'docker', 'inspect',
                   '--format', '{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.State.ExitCode}}',
                   'amnezia-awg2'],
+    # Whether a settings apply restarted the native XRay server and rewrote its configuration.
+    'xray': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c', XRAY_PROBE],
+    'processes': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c', PROCESS_PROBE],
+    # sshd's accept, timeout and disconnect history: its keepalive policy closes a stalled
+    # client's session long before the capture runs.
+    'sshd': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c',
+             'date +%s; journalctl -b -t sshd -t sshd-session -o short-unix --no-pager | tail -n 400'],
     # The newest console bytes explain a stall; a long log must not fail the probe.
     'console': ['bash', '-o', 'pipefail', '-c', 'incus console "$1" --project "$2" --show-log | tail -c 60000',
                 'console', INSTANCE, PROJECT],
@@ -227,7 +264,58 @@ def summary(path):
                       if (BOOT.fullmatch(line) if keep is None else keep.search(line))])
             for line in lines[-40:]:
                 print(prefix, ADDRESS.sub('[address]', line)[:400])
+        print(xray_line(archive.extractfile('xray.stdout').read().decode('utf-8', 'replace')))
+        for line in sshd_lines(archive.extractfile('sshd.stdout').read().decode('utf-8', 'replace'))[-60:]:
+            print('amnezia_capture_vpn_sshd', line)
+        text = archive.extractfile('processes.stdout').read().decode('utf-8', 'replace')
+        for line in [line for line in text.splitlines() if PROCESS.fullmatch(line)][-60:]:
+            print('amnezia_capture_vpn_process', line)
     return 0
+
+
+XRAY = re.compile(r'([a-z]{1,12}) (true|false) (true|false) (-?[0-9]{1,5}) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})'
+                  r' ([0-9]{1,3}) ([0-9]{1,9}) (present|absent)')
+
+
+SSHD_EVENTS = (('Accepted publickey', 'accepted'), ('session opened', 'session-opened'),
+               ('session closed', 'session-closed'), ('Timeout, client not responding', 'timeout'),
+               ('Received disconnect', 'disconnect'), ('Disconnected from', 'disconnected'),
+               ('Connection closed', 'closed'), ('Connection reset', 'reset'))
+
+
+def sshd_lines(text):
+    # Fixed event names with their age at capture time; users, addresses and keys stay out.
+    lines = text.splitlines()
+    try:
+        now = int(lines[0])
+    except (IndexError, ValueError):
+        return []
+    result = []
+    for line in lines[1:]:
+        stamp = line.split(' ', 1)[0]
+        event = next((name for phrase, name in SSHD_EVENTS if phrase in line), None)
+        try:
+            if event:
+                result.append(f'age_s={now - int(float(stamp))} event={event}')
+        except ValueError:
+            continue
+    return result
+
+
+PROCESS = re.compile(r'recent [0-9]{1,9} [A-Za-z0-9_.:/()+@-]{1,16}|lock [A-Za-z0-9_.:/()+@-]{0,16}'
+                     r'|unit [a-z-]{1,32}\.service [a-z-]{0,16}')
+
+
+def xray_line(text):
+    # Fixed fields only: container state, the ages of its start and configuration file,
+    # running image builds and whether the image exists.
+    match = XRAY.fullmatch(text.strip())
+    if not match:
+        return 'amnezia_capture_xray unavailable'
+    status, running, restarting, code, started, config, now, builds, build_age, image = match.groups()
+    return (f'amnezia_capture_xray status={status} running={running} restarting={restarting} exit_code={code} '
+            f'started_age_s={int(now) - int(started)} config_age_s={int(now) - int(config)} '
+            f'builds={builds} build_age_s={build_age} image={image}')
 
 
 def mask():

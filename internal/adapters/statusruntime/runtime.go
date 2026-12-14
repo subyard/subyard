@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -524,6 +525,7 @@ func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domai
 					status.Hint = hint
 				}
 				status.URL = runtime.dashboardURL(definition)
+				status.Endpoint = runtime.ingressEndpoint(definition)
 			} else {
 				status.State = "down"
 				status.Hint = program + " " + definition.Command + " " + definition.BringUp
@@ -596,6 +598,28 @@ func (runtime Runtime) dashboardURL(definition resource.Definition) string {
 		Host:   address,
 		Path:   definition.Dashboard.Path,
 	}).String()
+}
+
+// ingressEndpoint renders an owner IPv4 ingress route as IPV4:PORT/PROTOCOL.
+func (runtime Runtime) ingressEndpoint(definition resource.Definition) string {
+	contract := definition.Proxy
+	if contract == nil || !contract.IsOwnerIPv4Ingress() {
+		return ""
+	}
+	address, err := netip.ParseAddr(runtime.Environment[contract.AdvertiseHostSetting])
+	if err != nil || !resource.ExplicitOwnerIPv4(address) {
+		return ""
+	}
+	portText := runtime.Environment[contract.HostPortSetting]
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portText {
+		return ""
+	}
+	protocol, _, valid := contract.GuestEndpoint(port)
+	if !valid {
+		return ""
+	}
+	return net.JoinHostPort(address.String(), portText) + "/" + protocol
 }
 
 func (runtime Runtime) managementHint(definition resource.Definition) string {

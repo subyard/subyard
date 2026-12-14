@@ -48,7 +48,7 @@
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--slot", "1"], "id": "p0-release-smoke", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
-{"command": ["--image", "debian-13", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
@@ -128,7 +128,7 @@
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--slot", "1"], "id": "p0-release-smoke", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
-{"command": ["--image", "debian-13", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
@@ -191,7 +191,7 @@
 [ubuntu-24.04 default nested]
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--slot", "1"], "id": "p0-release-smoke", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
@@ -279,7 +279,7 @@
 [ubuntu-24.04 all nested]
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--slot", "1"], "id": "p0-release-smoke", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
@@ -325,7 +325,7 @@
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--slot", "1"], "id": "p0-release-smoke", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
-{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
@@ -405,7 +405,7 @@
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--slot", "1"], "id": "p0-release-smoke", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
-{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}

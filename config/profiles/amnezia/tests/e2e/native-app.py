@@ -4,7 +4,10 @@
 install
 setup --host IPV4 --ssh-port PORT --user USER --key-file FILE --udp-port PORT
 share --name NAME --output-file FILE
-revoke --name NAME
+revoke --name NAME [--protocol AmneziaWG|XRay]
+xray-install --port PORT
+xray-configure --site HOSTNAME
+xray-share --name NAME --output-file FILE
 discover
 close
 self-check
@@ -50,6 +53,10 @@ UPDATE_PAGE_BUTTONS = ('Update app', 'Downloading update...', 'Install update')
 # PageStart.qml TabBarButtonType names. The bar is hidden while a page is pushed above its tab page.
 MAIN_TABS = ('Home', 'Share', 'Settings', 'Add')
 AWG_FORMAT = 'AmneziaWG native format'
+XRAY_FORMAT = 'XRay native format'
+XRAY_SETTINGS = 'XRay server settings'
+# Stock 5.1.0.6 defaults Reality to hellochrome_120, which Xray 26.10.31 does not authenticate.
+XRAY_FINGERPRINT = 'chrome'
 SCAN_CONTROL = 'Check the server for previously installed Amnezia services'
 UPDATE_PACKAGES = 'Update server packages'
 # Evidence keeps only these fixture-known labels. Other accessible names can hold private values.
@@ -58,7 +65,9 @@ EVIDENCE_LABELS = frozenset(UPDATE_PAGE_BUTTONS + MAIN_TABS + (
     'Install', 'Cancel installation', 'Connect', 'Connection', 'Users', 'Revoke', 'Rename',
     'For the AmneziaVPN app', AWG_FORMAT, 'Copy', 'Show connection settings', 'Save', 'Save AmneziaWG config',
     'Servers', 'Protocols', 'Services', 'Management', SCAN_CONTROL, 'Close application', 'Close', 'Cancel',
-    'Retry', UPDATE_PACKAGES, 'Reboot server', 'Reboot', 'Not now'))
+    'Retry', UPDATE_PACKAGES, 'Reboot server', 'Reboot', 'Not now',
+    'XRay', XRAY_FORMAT, XRAY_SETTINGS, 'Transport', 'Security', 'XHTTP', 'Reality', XRAY_FINGERPRINT,
+    'Copy config string'))
 
 
 class Failure(Exception):
@@ -109,6 +118,19 @@ def write_private(path, data):
             os.unlink(name)
 
 
+# Stock AmneziaVPN 5.1.0.6 runs a server apply on Qt's global thread pool, sized to the CPU
+# count, and each SSH step blocks a pool thread on a nested pool task. An XRay settings save
+# holds three pool threads at once, so on fewer CPUs it waits forever without an error.
+MIN_CLIENT_CPUS = 3
+
+
+def require_client_cpus():
+    count = len(os.sched_getaffinity(0))
+    require(count >= MIN_CLIENT_CPUS,
+            f'the stock AmneziaVPN client needs at least {MIN_CLIENT_CPUS} logical CPUs; this VM has {count}: '
+            'with fewer its server applies deadlock on the Qt global thread pool')
+
+
 def guard():
     lease = Path('/run/subyard-e2e-lease.json')
     require(os.geteuid() == 0 and os.environ.get('SUBYARD_E2E_VM') == '2'
@@ -128,7 +150,8 @@ def guard():
 
 def run(command, timeout=30, capture=False, env=None, input_data=None, operation='external'):
     require(operation in ('external', 'apt-update', 'apt-install', 'installer-help', 'installer-install',
-                          'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'keyboard-input'),
+                          'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'clipboard-read',
+                          'keyboard-input'),
             'invalid external operation label')
     diagnostic = f'external command failed operation={operation}'
     try:
@@ -274,6 +297,64 @@ def failure_evidence(gui, mode):
     except Exception:
         report['screenshot'] = 'unavailable'
     write_private(FAILURE_EVIDENCE / 'controls.json', (json.dumps(report, sort_keys=True) + '\n').encode())
+    return report
+
+
+TCP_STATES = {'01': 'established', '02': 'syn-sent', '04': 'fin-wait1', '05': 'fin-wait2', '06': 'time-wait',
+              '07': 'close', '08': 'close-wait', '09': 'last-ack', '0A': 'listen', '0B': 'closing'}
+
+
+def process_evidence():
+    # Whether a stalled server apply is waiting on its SSH connection or inside the app:
+    # the app's TCP sockets by state and remote port, and each thread's name, state and
+    # kernel wait point. No addresses, arguments or UI text leave the process.
+    report = dict(processes=0, sockets={}, threads={})
+
+    def count(table, key):
+        report[table][key] = report[table].get(key, 0) + 1
+
+    def read(path):
+        try:
+            return path.read_text().strip()
+        except OSError:
+            return None
+
+    for proc in Path('/proc').iterdir():
+        # A process, descriptor or thread that ends during the scan is skipped on its own.
+        if not proc.name.isdigit() or read(proc / 'comm') != 'AmneziaVPN':
+            continue
+        try:
+            descriptors = list((proc / 'fd').iterdir())
+        except OSError:
+            continue
+        report['processes'] += 1
+        inodes = set()
+        for fd in descriptors:
+            try:
+                link = os.readlink(fd)
+            except OSError:
+                continue
+            if link.startswith('socket:['):
+                inodes.add(link[8:-1])
+        for table in ('tcp', 'tcp6'):
+            for line in (read(proc / 'net' / table) or '').splitlines()[1:]:
+                fields = line.split()
+                try:
+                    if fields[9] in inodes:
+                        count('sockets', f"{TCP_STATES.get(fields[3], fields[3])}:{int(fields[2].rsplit(':', 1)[1], 16)}")
+                except (IndexError, ValueError):
+                    continue
+        try:
+            tasks = list((proc / 'task').iterdir())
+        except OSError:
+            tasks = []
+        for task in tasks:
+            stat, comm, wchan = read(task / 'stat'), read(task / 'comm'), read(task / 'wchan')
+            if stat is None or comm is None or wchan is None or ')' not in stat:
+                continue
+            fields = stat.rsplit(')', 1)[1].split()
+            if fields:
+                count('threads', '|'.join((comm[:16], fields[0], wchan[:40])))
     return report
 
 
@@ -623,9 +704,10 @@ class GUI:
         require(name in MAIN_TABS, 'unknown main tab')
         self.click(name, description=f'main {name} tab', roles=self.roles('PAGE_TAB'), unique=True)
 
-    def back_to_tabs(self):
-        # NavigationBarType's Back closes one pushed page. The fixture opens at most three.
-        for _ in range(3):
+    def back_to_tabs(self, pages=3):
+        # NavigationBarType's Back closes one pushed page. Most fixture paths open at most three;
+        # the XRay settings path opens five: Servers, server, protocol, settings and one setting.
+        for _ in range(pages):
             if self.unique('Settings', self.roles('PAGE_TAB')):
                 return
             back = self.wait(lambda: self.unique('Back', self.roles('PUSH_BUTTON')), 'page back control')[0]
@@ -949,10 +1031,22 @@ def share(gui, args):
     gui.back_to_tabs()
 
 
+def select_dropdown(gui, current_names, wanted, description):
+    """Choose a DropDownType value: its button is named after the current value."""
+    button, radio = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON')
+    if gui.unique(wanted, button):
+        return
+    gui.click(current_names, description=description + ' selector', roles=button, unique=True)
+    gui.click(wanted, description=description + ' value', roles=radio, unique=True)
+    gui.wait(lambda: gui.unique(wanted, button) and not gui.matching(wanted, radio), 'selected ' + description)
+
+
 def revoke(gui, args):
     button, radio = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON')
     gui.tab('Share')
     gui.click('Users', description='native users control', roles=radio, unique=True)
+    # PageShare.qml lists the users of the protocol selected in its protocol DropDownType.
+    select_dropdown(gui, PROTOCOLS, args.protocol, 'native users protocol')
     # PageShare.qml: each client is a ListItemType opening ShareClientInfoSheet.
     gui.click(args.name, seconds=90, description='native named user control', roles=gui.roles('LIST_ITEM'), unique=True)
     gui.click('Revoke', description='native revocation control', roles=button, unique=True)
@@ -966,6 +1060,139 @@ def revoke(gui, args):
     # The success notification lasts three seconds; require the durable Users
     # page with the target row removed and its confirmation/details closed.
     gui.wait(removed, 'native revocation completion', 90)
+
+
+PROTOCOLS = ('AmneziaWG', 'XRay')
+
+
+def open_server_protocol(gui, protocol):
+    """Settings, Servers, the one saved server, then its Protocols row for protocol."""
+    item, tab = gui.roles('LIST_ITEM'), gui.roles('PAGE_TAB')
+    stage('server-protocol')
+    gui.tab('Settings')
+    gui.wait(lambda: gui.matching('Close application', item), 'Settings page')
+    gui.click('Servers', description='native servers control', roles=item, unique=True)
+    gui.click_saved_server()
+    # PageSettingsServerInfo.qml opens on its Protocols tab: one ListItemType per protocol.
+    # A click during its StackView push can miss the moving row, so let the push settle first.
+    gui.wait(lambda: gui.unique('Protocols', tab), 'server Protocols tab')
+    time.sleep(0.35)
+    gui.click(protocol, description=f'native server {protocol} protocol', roles=item, unique=True)
+
+
+def stage(name):
+    # Fixed step names only: they locate a failure without exposing UI text or values.
+    print(f'native_app_stage={name}', file=sys.stderr, flush=True)
+
+
+def wait_server_update(gui):
+    """Wait for a server-side apply: its busy page ends without an error snackbar."""
+    def outcome():
+        evidence = gui.installation_evidence()
+        if evidence['error_shown']:
+            return evidence['error_codes'] or ['unavailable']
+        return None if 'progress bar' in evidence['visible_controls'] else 'done'
+    time.sleep(1)
+    result = gui.wait(outcome, 'native server update', 360)
+    require(result == 'done', 'native server update failed ErrorCode=' + ','.join(str(code) for code in result))
+
+
+def xray_install(gui, args):
+    button, item = gui.roles('PUSH_BUTTON'), gui.roles('LIST_ITEM')
+    open_server_protocol(gui, 'XRay')
+    # An uninstalled protocol opens PageSetupWizardProtocolSettings: one port field and Install.
+    gui.wait(lambda: len(gui.fields()) == 1 and gui.unique('Install', button), 'XRay port screen')
+    gui.fill([str(args.port)])
+    gui.click('Install', description='native XRay installation control', roles=button, unique=True)
+    stage('install-update')
+    wait_server_update(gui)
+    gui.back_to_tabs()
+    # The installed protocol now opens its settings menu instead of the installer.
+    open_server_protocol(gui, 'XRay')
+    gui.wait(lambda: gui.unique(XRAY_SETTINGS, item), 'installed XRay settings menu')
+    gui.back_to_tabs(5)
+
+
+def save_server_settings(gui):
+    button = gui.roles('PUSH_BUTTON')
+    gui.click('Save', description='native XRay settings save', roles=button, unique=True)
+    # QuestionDrawer: existing shares stop working until they are shared again. Saving
+    # unchanged settings asks nothing and changes nothing on the server.
+    try:
+        confirm = gui.wait(lambda: gui.unique('Continue', button), 'native XRay settings confirmation', 10)
+    except Failure:
+        stage('settings-unchanged')
+        return
+    gui.click_node(confirm[0])
+    stage('settings-update')
+    wait_server_update(gui)
+
+
+def xray_configure(gui, args):
+    button, radio, item = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON'), gui.roles('LIST_ITEM')
+    open_server_protocol(gui, 'XRay')
+    gui.click(XRAY_SETTINGS, description='native XRay settings', roles=item, unique=True)
+    # PageProtocolXraySettings: port field, then Transport, Security and Flow rows.
+    stage('transport')
+    gui.click('Transport', description='native XRay transport', roles=item, unique=True)
+    gui.click('XHTTP', description='native XHTTP transport', roles=radio, unique=True)
+    # XHTTP shows Mode, Host and Path; Host is the first field.
+    fields = gui.wait(lambda: gui.fields() if len(gui.fields()) == 2 else None, 'XHTTP host and path fields')
+    gui.fill_node(fields[0], args.site)
+    save_server_settings(gui)
+    gui.click('Back', description='native XRay settings return', roles=button, unique=True)
+    stage('security')
+    gui.click('Security', description='native XRay security', roles=item, unique=True)
+    gui.wait(lambda: gui.unique('Reality', radio) and gui.unique('Reality', radio)[0].getState().contains(
+        gui.api.STATE_CHECKED), 'selected Reality security')
+    select_dropdown(gui, ('hellochrome_120', 'chrome', 'firefox', 'safari', 'ios', 'android', 'edge', '360', 'qq', 'random'),
+                    XRAY_FINGERPRINT, 'native Reality fingerprint')
+    # Reality shows one field: the masking site, used as SNI and destination.
+    fields = gui.wait(lambda: gui.fields() if len(gui.fields()) == 1 else None, 'Reality site field')
+    gui.fill_node(fields[0], args.site)
+    save_server_settings(gui)
+    gui.back_to_tabs(5)
+
+
+def xray_share(gui, args):
+    output = args.output_file.absolute()
+    private_dir(output.parent)
+    require(not output.exists() and not output.is_symlink(), 'refusing to overwrite a client export')
+    require(output.suffix == '.json', 'native XRay export needs a .json filename')
+    button, radio = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON')
+    gui.tab('Share')
+    gui.click('Connection', description='native share connection control', roles=radio, unique=True)
+    gui.fill([args.name])
+    select_dropdown(gui, PROTOCOLS, 'XRay', 'native share protocol')
+    select_dropdown(gui, ('For the AmneziaVPN app', XRAY_FORMAT), XRAY_FORMAT, 'native XRay export format')
+    gui.click('Share', description='native client generation control', roles=button, unique=True)
+    gui.wait(lambda: gui.matching('Copy config string', button), 'native XRay client generation', 90)
+    # PageShareConnection: Copy places the native client JSON on the clipboard.
+    run(['xclip', '-selection', 'clipboard'], input_data=b'', operation='clipboard-clear')
+    try:
+        gui.click('Copy', description='native XRay configuration copy', roles=button, unique=True)
+        def copied():
+            try:
+                return run(['xclip', '-o', '-selection', 'clipboard'], capture=True, operation='clipboard-read')
+            except Failure:
+                return None  # xclip exits non-zero while the clipboard has no owner.
+        data = gui.wait(copied, 'copied native XRay configuration')
+    finally:
+        run(['xclip', '-selection', 'clipboard'], input_data=b'', operation='clipboard-clear')
+    require(len(data) <= 262144, 'native XRay export is too large')
+    try:
+        config = json.loads(data)
+        outbound = config['outbounds'][0]
+        stream = outbound['streamSettings']
+        valid = (outbound['protocol'] == 'vless' and stream['network'] == 'xhttp'
+                 and stream['security'] == 'reality'
+                 and stream['realitySettings']['fingerprint'] == XRAY_FINGERPRINT
+                 and any(item.get('protocol') == 'socks' for item in config['inbounds']))
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        valid = False
+    require(valid, 'native XRay export is not a VLESS XHTTP Reality client')
+    write_private(output, data)
+    gui.back_to_tabs()
 
 
 def discovery_snapshot(gui, target=None):
@@ -1162,6 +1389,8 @@ def discover(gui, args):
     gui.back_to_tabs()
     gui.tab('Share')
     gui.click('Users', description='discovered native users control', roles=radio, unique=True)
+    # The Share page lists the users of its selected protocol; a prior XRay step leaves XRay selected.
+    select_dropdown(gui, PROTOCOLS, 'AmneziaWG', 'native users protocol')
     gui.wait(lambda: gui.matching(args.name, item), 'retained native user after discovery', 90)
 
 
@@ -1206,6 +1435,12 @@ def port(value):
 def name(value):
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,20}', value):
         raise argparse.ArgumentTypeError('name must contain 1..20 ASCII letters, digits, underscores or hyphens')
+    return value
+
+
+def hostname(value):
+    if not re.fullmatch(r'(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', value):
+        raise argparse.ArgumentTypeError('site must be a lowercase DNS name')
     return value
 
 
@@ -1284,6 +1519,7 @@ def discovery_self_check():
         controls = [node('Management', 14, management, frame), node(SCAN_CONTROL, 18, scan, frame),
                     node('', 20, parent=frame), node('Servers', 18, parent=frame),
                     node('Users', 4, parent=frame), node('retained-test-user', 18, parent=frame),
+                    node('AmneziaWG', 3, parent=frame),
                     node('Close application', 18, parent=frame), node('Update app', 3, parent=frame)]
         error_dialog = node('', 20, parent=frame)
         error_dialog.parent = frame
@@ -1303,7 +1539,7 @@ def discovery_self_check():
             if state['page'] == 'scan-complete' and scenario not in ('scan-error', 'scan-silent'):
                 valid.add('')
             if state['page'] == 'users':
-                valid.update(('Users', 'retained-test-user'))
+                valid.update(('Users', 'retained-test-user', 'AmneziaWG'))
             extra = [error_dialog, error_close] if scenario == 'scan-error' and state['page'] == 'scan-complete' else []
             return [frame] + [item for item in controls if item.name in valid] + extra + (
                 [node('Management', 14, management, frame)] if scenario == 'ambiguous-management' else [])
@@ -1555,6 +1791,14 @@ def self_check():
     discovery_self_check()
     from unittest import mock
     from types import SimpleNamespace
+    for cpus, allowed in (({0, 1}, False), ({0, 1, 2}, True)):
+        with mock.patch.object(os, 'sched_getaffinity', return_value=cpus):
+            try:
+                require_client_cpus()
+                accepted = True
+            except Failure:
+                accepted = False
+        require(accepted == allowed, 'the client CPU precondition changed')
     dialog = SimpleNamespace(name='', getRoleName=lambda: 'dialog', parent=None)
     frame = SimpleNamespace(name='', getRoleName=lambda: 'frame', parent=None)
     def message(value, parent=dialog, role='text'):
@@ -1786,6 +2030,7 @@ def self_check():
         revocation.roles.side_effect = lambda *names: names
         users = fixture_node(4, 16, 300, 174, 56, checked=scenario != 'wrong tab')
         present = {'Users': [users] * (2 if scenario == 'duplicate users' else 1)} if scenario != 'missing page' else {}
+        present['AmneziaWG'] = [object()]  # The protocol selector already shows the revoked client's protocol.
         for case, label in (('details open', 'Revoke'), ('confirmation open', 'Continue'),
                             ('error open', 'Close'), ('retained row', 'synthetic-private-client')):
             if scenario == case:
@@ -1794,7 +2039,7 @@ def self_check():
         revocation.matching.side_effect = lambda label, roles=None: present.get(label, [])
         revocation.wait.side_effect = gui.wait
         try:
-            revoke(revocation, SimpleNamespace(name='synthetic-private-client'))
+            revoke(revocation, SimpleNamespace(name='synthetic-private-client', protocol='AmneziaWG'))
         except Failure:
             require(scenario != 'removed', 'durable native revocation state was rejected')
         else:
@@ -2040,7 +2285,8 @@ def self_check():
         else:
             raise Failure('failed external command was accepted')
     for operation in ('external', 'apt-update', 'apt-install', 'installer-help', 'installer-install',
-                      'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'keyboard-input'):
+                      'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'clipboard-read',
+                      'keyboard-input'):
         prefix = f'external command failed operation={operation}'
         outcomes = ((subprocess.CompletedProcess(command, -6, b'synthetic-private-stdout', b'synthetic-private-stderr'),
                      prefix + ' status=exit exit_code=-6'),
@@ -2116,6 +2362,14 @@ def main():
     command.add_argument('--output-file', type=Path, required=True)
     command = modes.add_parser('revoke')
     command.add_argument('--name', type=name, required=True)
+    command.add_argument('--protocol', choices=PROTOCOLS, default='AmneziaWG')
+    command = modes.add_parser('xray-install')
+    command.add_argument('--port', type=port, required=True)
+    command = modes.add_parser('xray-configure')
+    command.add_argument('--site', type=hostname, required=True)
+    command = modes.add_parser('xray-share')
+    command.add_argument('--name', type=name, required=True)
+    command.add_argument('--output-file', type=Path, required=True)
     args = parser.parse_args()
     gui = None
     try:
@@ -2130,6 +2384,7 @@ def main():
         elif args.mode == 'close':
             close()
         else:
+            require_client_cpus()
             session(reopen=args.mode in ('discover', 'update-packages'))
             gui = GUI()
             require_update_check_off(started=True)
@@ -2141,6 +2396,12 @@ def main():
                 revoke(gui, args)
             elif args.mode == 'update-packages':
                 update_packages(gui, args)
+            elif args.mode == 'xray-install':
+                xray_install(gui, args)
+            elif args.mode == 'xray-configure':
+                xray_configure(gui, args)
+            elif args.mode == 'xray-share':
+                xray_share(gui, args)
             else:
                 discover(gui, args)
         print(f'native_app_mode={args.mode} result=pass')
@@ -2158,6 +2419,7 @@ def main():
                 pass
             try:
                 print('native_app_visible_role_counts=' + json.dumps(gui.diagnostics(), sort_keys=True), file=sys.stderr)
+                print('native_app_process_evidence=' + json.dumps(process_evidence(), sort_keys=True), file=sys.stderr)
                 if args.mode == 'setup':
                     print('native_app_installation_evidence=' + json.dumps(gui.installation_evidence(), sort_keys=True),
                           file=sys.stderr)

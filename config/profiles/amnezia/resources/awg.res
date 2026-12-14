@@ -1,0 +1,10 @@
+COMMAND=awg
+HANDLER=resources/awg/handler.sh
+TITLE="AmneziaWG VPN network"
+PROXY="amnezia-vpn RESOURCE_VPN_IPV4 RESOURCE_AWG_PORT RESOURCE_VPN_INTERFACE udp:guest:host-port owner-metadata-v1 owner-ipv4-udp"
+ACTION="up up public-ingress-change reversible"
+ACTION="down down public-ingress-change reversible"
+ACTION="status status read-only not-needed"
+ACTION="is-up is-up read-only not-needed"
+BRINGUP=up
+SHUTDOWN=down

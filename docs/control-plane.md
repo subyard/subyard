@@ -2663,7 +2663,9 @@ that contract. The engine previews and atomically records owner-local endpoint a
 read-only configuration/status calls never allocate a port. See the shipped `.res` files for complete examples.
 `DASHBOARD` is explicit because a TCP proxy does not imply HTTP. Detailed status publishes its URL
 only while the resource's `is-up` probe succeeds and the referenced host and port settings are
-valid.
+valid. For an owner IPv4 ingress `PROXY`, detailed status likewise shows the published
+endpoint as `IPV4:PORT/PROTOCOL` (JSON `endpoint`) while `is-up` succeeds and the address and port
+settings are valid.
 
 `READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
 a working resource. Detailed status runs it, with the environment of `is-up`, after `is-up` answers
@@ -2774,7 +2776,7 @@ QEMU reads `raw.qemu.conf` only when it starts, and Incus refuses to change it o
 New VMs receive the value before their first boot. An existing VM receives it lazily, with no init
 required after an update: each product
 start of a stopped VM (`power_start_guarded` for init, `yard start` and restarts, the boot
-reconciler, hard cleanup, `yard vpn up` and `yard network reconcile`) first writes the headless form of its owner value through one
+reconciler, hard cleanup, `yard awg up` and `yard network reconcile`) first writes the headless form of its owner value through one
 engine policy (`yard _vm-start-policy` from shell), under the instance ETag of the read that
 checked it. That start keeps an installed reporting property and leaves a foreign override as
 found. Host-reboot restoration makes only non-reporting yards headless; it starts reporting

@@ -185,7 +185,7 @@ verify_state() {
 verify_enabled() {
   verify_state
   for _ in $(seq 1 45); do
-    if yard vpn status | jq -e '.ready and .network_enabled and .ingress and .vpn_running' >/dev/null; then
+    if yard awg status | jq -e '.ready and .network_enabled and .ingress and .vpn_running' >/dev/null; then
       yard security --require-live --quiet
       return
     fi
@@ -195,13 +195,13 @@ verify_enabled() {
 }
 verify_disabled() {
   verify_state
-  yard vpn status | jq -e '(.ready or .network_enabled or .ingress) | not' >/dev/null \
+  yard awg status | jq -e '(.ready or .network_enabled or .ingress) | not' >/dev/null \
     || die 'disabled VPN recovered unexpectedly'
 }
 verify_deselected() {
   verify_state
   incus query '/1.0/instances/yard-vpn-e2e?project=subyard-vpn-e2e' \
-    | jq -e '(.devices["amnezia-vpn"] == null) and (.config["user.subyard.resource.amnezia-vpn"] == null) and (.devices["amnezia-admin"] == null) and (.config["user.subyard.resource.amnezia-admin"] == null)' >/dev/null
+    | jq -e '(.devices["amnezia-vpn"] == null) and (.config["user.subyard.resource.amnezia-vpn"] == null) and (.devices["amnezia-admin"] == null) and (.config["user.subyard.resource.amnezia-admin"] == null) and (.devices["amnezia-xray"] == null) and (.config["user.subyard.resource.amnezia-xray"] == null)' >/dev/null
   guest python3 /usr/local/lib/subyard-amnezia/runtime.py observe \
     | jq -e '(.running or .enabled) | not' >/dev/null \
     || die 'deselected VPN runtime remains enabled'
@@ -211,6 +211,25 @@ verify_pending_ingress() {
     | jq -e '(.devices["amnezia-vpn"] == null) and
              (.config["user.subyard.resource.amnezia-vpn"] | test("^v1:pending:[0-9a-f]{64}$"))' >/dev/null \
     || die 'unverified shutdown did not leave only the pending ingress marker'
+}
+verify_xray() {
+  local want="$1" endpoint
+  for _ in $(seq 1 45); do
+    if [ "$want" = enabled ]; then
+      # Core status shows the published owner endpoint beside the resource state.
+      endpoint="$(yard status | awk '$1 == "amnezia" && $2 == "xray" && $3 == "up" { print $4 }')"
+      if yard xray status | jq -e '.ready and .network_enabled and .ingress and .xray_running and .xray_port == 443' >/dev/null \
+        && [ "$endpoint" = "$(ip -4 -j route get 1.1.1.1 | jq -r '.[0].prefsrc'):443/tcp" ]; then
+        return
+      fi
+    elif yard xray status | jq -e '(.ready or .network_enabled or .ingress) | not' >/dev/null; then
+      guest docker inspect --format '{{.State.Running}}' amnezia-xray | grep -Fx >/dev/null true \
+        || die 'XRay shutdown stopped the application-owned server'
+      return
+    fi
+    sleep 2
+  done
+  die "XRay did not become $want"
 }
 restart_vpn_guest() {
   incus restart yard-vpn-e2e --project subyard-vpn-e2e --timeout 120 >/dev/null
@@ -322,27 +341,41 @@ case "$phase" in
     incus list yard-vpn-e2e --project subyard-vpn-e2e --format csv -c s \
       | grep -Fx >/dev/null STOPPED || die 'profile init did not restore stopped power intent'
     # The allocated owner has a private address; configure it through the product
-    # while stopped, before the first start publishes the endpoint.
+    # while stopped, before an explicit up publishes the endpoint.
     route="$(ip -4 -j route get 1.1.1.1)"
     address="$(jq -r '.[0].prefsrc' <<<"$route")"
     interface="$(jq -r '.[0].dev' <<<"$route")"
     yard config set RESOURCE_VPN_IPV4 "$address" --scope yard --yes
     yard config set RESOURCE_VPN_INTERFACE "$interface" --scope yard --yes
-    yard config set RESOURCE_VPN_PORT 51820 --scope yard --yes
+    yard config set RESOURCE_AWG_PORT 51820 --scope yard --yes
     if [ "$phase" = init-isolated ]; then
       yard network isolation on --yes
     fi
     yard start --yes
+    # Hosted runners share Docker Hub's anonymous pull limit; the stock app's server
+    # builds pull their base images, and every XRay settings save rebuilds with --pull.
+    # shellcheck source=dev/e2e/lib-docker-mirror.sh
+    . "$root/dev/e2e/lib-docker-mirror.sh"
+    e2e_docker_mirror guest
     verify_resources
     verify_cpu_policy
+    # Initialization and the first start publish no VPN route; each opens explicitly.
+    for resource in awg xray; do
+      yard "$resource" status | jq -e '(.ready or .network_enabled or .ingress) | not' >/dev/null \
+        || die "first start published $resource without an explicit up"
+    done
+    incus query '/1.0/instances/yard-vpn-e2e?project=subyard-vpn-e2e' \
+      | jq -e '.config | keys | map(select(startswith("user.subyard.startup."))) | length == 0' >/dev/null \
+      || die 'initialization armed a startup bring-up'
     yard vpn-admin up --yes
-    yard vpn status | jq -e ".ready and .network_enabled and .ingress and (.vpn_installed | not)" >/dev/null
+    yard awg up --yes
+    yard awg status | jq -e ".ready and .network_enabled and .ingress and (.vpn_installed | not)" >/dev/null
     status_started=$SECONDS
     status_output="$(yard status)"
     printf 'amnezia_status_probe_duration_seconds=%s\n' "$((SECONDS - status_started))"
     if ! grep -F 'Manage in AmneziaVPN: amnezia@' >/dev/null <<<"$status_output"; then
       # Report only the owned resources' bounded states, never their endpoints.
-      awk '$1 == "amnezia" && ($2 == "vpn" || $2 == "vpn-admin") &&
+      awk '$1 == "amnezia" && ($2 == "awg" || $2 == "xray" || $2 == "vpn-admin") &&
            ($3 == "up" || $3 == "down" || $3 == "?") {
              printf "amnezia_status_resource=%s state=%s\n", $2, $3
            }' <<<"$status_output"
@@ -367,8 +400,8 @@ case "$phase" in
     ;;
   up)
     before="$(signature)"
-    yard vpn up --yes
-    yard vpn up --yes
+    yard awg up --yes
+    yard awg up --yes
     [ "$(signature)" = "$before" ] || die 'repeat up changed VPN state'
     verify_enabled
     ;;
@@ -376,7 +409,7 @@ case "$phase" in
     before="$(signature)"
     yard init --profile amnezia --yes
     [ "$(signature)" = "$before" ] || die 'repeat reconciliation changed VPN state'
-    yard vpn status
+    yard awg status
     ;;
   resources)
     # Exercise a lower CPU count on an existing native server, then converge
@@ -485,10 +518,10 @@ PYPRIORITY
     ;;
   down)
     before="$(signature)"
-    yard vpn down --yes
-    yard vpn down --yes
+    yard awg down --yes
+    yard awg down --yes
     [ "$(signature)" = "$before" ] || die 'shutdown changed VPN state'
-    yard vpn status
+    yard awg status
     verify_disabled
     guest docker inspect --format '{{.State.Running}}' amnezia-awg2 | grep -Fx >/dev/null true || die 'network shutdown stopped the application-owned VPN'
     ;;
@@ -521,7 +554,7 @@ PYPRIORITY
     down_output="$fixture/recovery-agent-loss.down"
     install -m 0600 /dev/null "$down_output"
     printf 'amnezia_recovery_agent_step=lost-agent-down\n'
-    if yard vpn down --yes >"$down_output" 2>&1; then
+    if yard awg down --yes >"$down_output" 2>&1; then
       die 'VPN shutdown unexpectedly verified after nested guest agent loss'
     fi
     if ! grep -Fq 'guest shutdown is unverified' "$down_output"; then
@@ -541,7 +574,7 @@ PYPRIORITY
     retry_down_output="$fixture/recovery-agent-loss.retry-down"
     install -m 0600 /dev/null "$retry_down_output"
     retry_started=$SECONDS
-    if ! yard vpn down --yes >"$retry_down_output" 2>&1; then
+    if ! yard awg down --yes >"$retry_down_output" 2>&1; then
       printf 'amnezia_recovery_agent_retry_down_seconds=%s\n' "$((SECONDS - retry_started))" >&2
       tail -n 20 "$retry_down_output" >&2
       capture_retry_down_state >&2
@@ -551,7 +584,7 @@ PYPRIORITY
     printf 'amnezia_recovery_agent_step=disabled-verify\n'
     verify_disabled
     printf 'amnezia_recovery_agent_step=re-up\n'
-    yard vpn up --yes
+    yard awg up --yes
     printf 'amnezia_recovery_agent_step=enabled-verify\n'
     verify_enabled
     ;;
@@ -561,7 +594,7 @@ PYPRIORITY
     install -m 0600 /dev/null "$mount_down_output"
     # The observed initial shutdown took 246 seconds; retain a 600-second ceiling.
     recovery_step initial-down 600 bash -c 'output=$1; shift; exec "$@" >"$output" 2>&1' _ \
-      "$mount_down_output" "$YARD_BIN" -Y vpn-e2e vpn down --yes
+      "$mount_down_output" "$YARD_BIN" -Y vpn-e2e awg down --yes
     recovery_step disabled-verify 600 bash "$root/config/profiles/amnezia/tests/e2e/owner.sh" verify-disabled
     recovery_step services-stop 120 incus exec yard-vpn-e2e --project subyard-vpn-e2e -- \
       systemctl stop subyard-amnezia.service docker.service docker.socket containerd.service >/dev/null
@@ -580,7 +613,7 @@ PYPRIORITY
     done
     rc=0
     recovery_step unmounted-up 60 bash -c 'exec "$@" >/dev/null 2>&1' _ \
-      "$YARD_BIN" -Y vpn-e2e vpn up --yes || rc=$?
+      "$YARD_BIN" -Y vpn-e2e awg up --yes || rc=$?
     [ "$rc" = 1 ] \
       || die 'VPN up did not reject an unmounted state volume'
     recovery_step root-state-absent 30 incus exec yard-vpn-e2e --project subyard-vpn-e2e -- \
@@ -588,7 +621,7 @@ PYPRIORITY
     recovery_step services-start 120 incus exec yard-vpn-e2e --project subyard-vpn-e2e -- \
       systemctl start containerd.service docker.service subyard-amnezia.service
     recovery_step state-mounted 30 incus exec yard-vpn-e2e --project subyard-vpn-e2e -- findmnt -n /srv >/dev/null
-    recovery_step final-up 600 "$YARD_BIN" -Y vpn-e2e vpn up --yes
+    recovery_step final-up 600 "$YARD_BIN" -Y vpn-e2e awg up --yes
     recovery_step enabled-verify 600 bash "$root/config/profiles/amnezia/tests/e2e/owner.sh" verify-enabled
     ;;
   restart-enabled)
@@ -601,6 +634,24 @@ PYPRIORITY
     yard init --yes
     verify_enabled
     verify_cpu_policy
+    ;;
+  xray-up)
+    yard xray up --yes
+    yard xray up --yes
+    yard xray status
+    ;;
+  xray-enabled) verify_xray enabled ;;
+  xray-down)
+    yard xray down --yes
+    yard xray down --yes
+    verify_xray disabled
+    ;;
+  xray-restart)
+    # An enabled XRay route is restored by start. The full lane's AmneziaWG client
+    # probe afterwards shows that route kept too; the xray lane has no AmneziaWG baseline.
+    yard stop --yes
+    yard start --yes
+    verify_xray enabled
     ;;
   restart-disabled)
     yard stop --yes
@@ -636,7 +687,7 @@ PYPRIORITY
   reselect)
     yard config set ENVIRONMENT_PROFILES amnezia --scope yard --yes
     yard init --yes
-    yard vpn up --yes
+    yard awg up --yes
     yard vpn-admin up --yes
     verify_enabled
     ;;

@@ -133,7 +133,9 @@ func amneziaAdoptionFixture(t *testing.T, registrationSettings func(preset strin
 		t.Fatal(err)
 	}
 	for _, contract := range registry.ProxyContracts([]string{"amnezia"}) {
-		values[contract.OwnershipKey()] = contract.OwnershipValue(local[contract.Device])
+		if device, ok := local[contract.Device]; ok {
+			values[contract.OwnershipKey()] = contract.OwnershipValue(device)
+		}
 	}
 	devices := map[string]map[string]string{}
 	for _, group := range []map[string]map[string]string{profile, local} {
@@ -259,7 +261,7 @@ func TestAmneziaAdoptionLeavesEndpointSettingsUnwritten(t *testing.T) {
 		"preset-copy-with-empty-address": func(preset string) string { return preset },
 		"template-supplies-endpoint":     amneziaWithoutEndpoint,
 		"differing-ports": func(preset string) string {
-			return strings.NewReplacer("RESOURCE_VPN_PORT=51820\n", "RESOURCE_VPN_PORT=51821\n", "RESOURCE_VPN_ADMIN_PORT=2226\n", "RESOURCE_VPN_ADMIN_PORT=2227\n").Replace(amneziaOperatorEndpoint(preset))
+			return strings.NewReplacer("RESOURCE_AWG_PORT=51820\n", "RESOURCE_AWG_PORT=51821\n", "RESOURCE_VPN_ADMIN_PORT=2226\n", "RESOURCE_VPN_ADMIN_PORT=2227\n").Replace(amneziaOperatorEndpoint(preset))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

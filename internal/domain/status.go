@@ -10,6 +10,8 @@ type SharedResourceStatus struct {
 	State   string `json:"state"`
 	Hint    string `json:"hint,omitempty"`
 	URL     string `json:"url,omitempty"`
+	// Endpoint is the published owner IPv4 ingress, IPV4:PORT/PROTOCOL, while up.
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 type AgentStatus struct {

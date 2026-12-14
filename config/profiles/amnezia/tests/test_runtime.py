@@ -38,7 +38,7 @@ def load_module(name, path):
     return module
 
 
-handler = load_module('amnezia_owner_test', PROFILE / 'resources/vpn/handler.py')
+handler = load_module('amnezia_owner_test', PROFILE / 'resources/awg/handler.py')
 runtime = load_module('amnezia_guest_test', PROFILE / 'runtime.py')
 boot_observer = load_module('amnezia_boot_test', PROFILE / 'tests/e2e/first-boot-observer.py')
 
@@ -1027,6 +1027,8 @@ case "$*" in
   *user.subyard.managed*) echo true ;;
   *list-boots*) printf '%s' '{boot}' ;;
   console*) printf '%s' '{console}' ;;
+  *sshd-session*) printf '1000\n900.5 vm sshd-session[7]: Accepted publickey for root from 10.236.86.147 port 2 ssh2\n960.1 vm sshd-session[7]: Timeout, client not responding from user root 10.236.86.147 port 2\n970.0 vm sshd[1]: private-sshd-canary\n' ;;
+  *unattended-upgrades*) printf 'recent 42 apt-get\nlock apt-get\nunit apt-daily.service active\nprivate-native-canary 7\n' ;;
   *) echo private-native-canary; exit {0 if ran else 255} ;;
 esac
 ''')
@@ -1089,9 +1091,15 @@ esac
                 self.assertIn('amnezia_capture_vpn_boot   0 fedcba9876543210fedcba9876543210 Sun 2026-11-29 15:27:50 UTC '
                               'Sun 2026-11-29 15:28:44 UTC', lines)
                 self.assertEqual(sum(line.startswith('amnezia_capture_vpn_boot') for line in lines), 5)
+                self.assertEqual([line for line in lines if line.startswith('amnezia_capture_vpn_sshd')],
+                                 ['amnezia_capture_vpn_sshd age_s=100 event=accepted',
+                                  'amnezia_capture_vpn_sshd age_s=40 event=timeout'])
+                self.assertEqual([line for line in lines if line.startswith('amnezia_capture_vpn_process')],
+                                 ['amnezia_capture_vpn_process recent 42 apt-get', 'amnezia_capture_vpn_process lock apt-get',
+                                  'amnezia_capture_vpn_process unit apt-daily.service active'])
                 self.assertIn('amnezia_capture_owner_kernel [ 21.000000] vsock: peer [address] [address] [address] timed out', lines)
                 self.assertNotRegex(summary.stdout, r'[0-9]{1,3}(\.[0-9]{1,3}){3}')
-                for private in ('private-boot-canary', 'private-native-canary', 'private-kernel-canary',
+                for private in ('private-boot-canary', 'private-native-canary', 'private-kernel-canary', 'private-sshd-canary',
                                 'private-console-canary', 'link up'):
                     self.assertNotIn(private, summary.stdout)
 
@@ -1195,7 +1203,7 @@ class OwnerHandlerTest(unittest.TestCase):
             'SUBYARD_ENGINE_CONTEXT': '1', 'EXCLUSIVE_ENVIRONMENT_PROFILE': 'amnezia',
             'YARD_KIND': 'vm', 'YARD_NAME': 'personal-vpn',
             'ENVIRONMENT_PROFILES': 'amnezia', 'SUBYARD_RESOURCE_MODE': 'prepare',
-            'RESOURCE_VPN_IPV4': '', 'RESOURCE_VPN_INTERFACE': '', 'RESOURCE_VPN_PORT': '51820',
+            'RESOURCE_VPN_IPV4': '', 'RESOURCE_VPN_INTERFACE': '', 'RESOURCE_AWG_PORT': '51820',
         }
         patch = mock.patch.dict(os.environ, values)
         patch.start()
@@ -1213,8 +1221,14 @@ class OwnerHandlerTest(unittest.TestCase):
     def admin_handler(self):
         with mock.patch.object(handler, 'ADMIN', True), \
                 mock.patch.object(handler, 'DEVICE', 'amnezia-admin'), \
-                mock.patch.object(handler, 'KEY', 'user.subyard.resource.amnezia-admin'), \
-                mock.patch.object(handler, 'STARTUP', 'user.subyard.startup.amnezia-admin'):
+                mock.patch.object(handler, 'KEY', 'user.subyard.resource.amnezia-admin'):
+            yield
+
+    @contextlib.contextmanager
+    def xray_handler(self):
+        with mock.patch.object(handler, 'XRAY', True), \
+                mock.patch.object(handler, 'DEVICE', 'amnezia-xray'), \
+                mock.patch.object(handler, 'KEY', 'user.subyard.resource.amnezia-xray'):
             yield
 
     def test_admin_custom_port_targets_guest_ssh_and_requires_management_ready(self):
@@ -1261,7 +1275,7 @@ class OwnerHandlerTest(unittest.TestCase):
         with mock.patch.object(handler, 'inspect', return_value=self.instance()), \
                 mock.patch.object(handler, 'runtime_status', return_value={'ready': False, 'running': False, 'enabled': False}), \
                 mock.patch.object(handler, 'incus', side_effect=AssertionError('status wrote Incus state')), \
-                mock.patch.object(sys, 'argv', ['vpn', 'status']), io.StringIO() as output, contextlib.redirect_stdout(output):
+                mock.patch.object(sys, 'argv', ['awg', 'status']), io.StringIO() as output, contextlib.redirect_stdout(output):
             self.assertEqual(handler.main(), 0)
             status = json.loads(output.getvalue())
         self.assertFalse(status['ready'])
@@ -1277,7 +1291,8 @@ class OwnerHandlerTest(unittest.TestCase):
         instance['status'] = 'Stopped'
         with mock.patch.object(handler, 'guest', side_effect=AssertionError('stopped guest accessed')):
             self.assertEqual(handler.runtime_status(instance), dict(ready=False, running=False, enabled=False,
-                management_ready=False, vpn_installed=False, vpn_running=False))
+                management_ready=False, vpn_installed=False, vpn_running=False, xray_enabled=False,
+                xray_active=False, xray_installed=False, xray_running=False))
             self.assertFalse(handler.runtime_status(instance, management_only=True)['management_ready'])
         instance['status'] = 'Running'
         for management_only, command in ((False, 'observe'), (True, 'observe-management')):
@@ -1305,27 +1320,20 @@ class OwnerHandlerTest(unittest.TestCase):
         self.assertTrue(assessment['changed'])
         self.assertEqual([step['id'] for step in assessment['steps']], ['ingress'])
 
-    def test_first_start_prepares_from_stopped_vm_without_guest_access(self):
+    def test_up_on_stopped_vm_is_refused_without_guest_access(self):
         instance = self.instance()
         instance['status'] = 'Stopped'
-        instance['config'][handler.STARTUP] = 'pending'
-        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0',
-                          SUBYARD_RESOURCE_MODE='prepare-start')
-        want = {'type': 'proxy', 'bind': 'host', 'nat': 'true',
-                'listen': 'udp:10.20.30.40:51820', 'connect': 'udp:10.80.0.10:51820'}
-        with mock.patch.object(handler, 'inspect', return_value=instance), \
-                mock.patch.object(handler, 'endpoint', return_value=('10.20.30.40', 'eth0', '51820', want)), \
-                mock.patch.object(handler, 'collisions'), \
-                mock.patch.object(handler, 'guest', side_effect=AssertionError('prestart reached guest')), \
-                mock.patch.object(handler, 'runtime_status', side_effect=AssertionError('prestart probed guest')), \
-                contextlib.redirect_stdout(io.StringIO()) as output:
-            handler.prepare('up', prestart=True)
-        assessment = json.loads(output.getvalue())
-        self.assertTrue(assessment['changed'])
-        self.assertIn('Publish UDP 10.20.30.40:51820', assessment['consequences'][1])
+        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0')
+        for mode in (contextlib.nullcontext, self.xray_handler):
+            with self.subTest(mode=mode.__name__), mode(), \
+                    mock.patch.object(handler, 'inspect', return_value=instance), \
+                    mock.patch.object(handler, 'guest', side_effect=AssertionError('stopped guest accessed')), \
+                    mock.patch.object(handler, 'runtime_status', side_effect=AssertionError('stopped guest probed')):
+                with self.assertRaisesRegex(RuntimeError, 'start the dedicated VPN yard'):
+                    handler.prepare('up')
 
     def test_custom_udp_port_is_preserved_at_guest_boundary(self):
-        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0', RESOURCE_VPN_PORT='51999')
+        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0', RESOURCE_AWG_PORT='51999')
         links = [{'flags': ['UP'], 'addr_info': [{'local': '10.20.30.40'}]}]
         with mock.patch.object(handler, 'run', return_value=result(json.dumps(links).encode())):
             _, _, port, device = handler.endpoint(self.instance())
@@ -1347,7 +1355,7 @@ class OwnerHandlerTest(unittest.TestCase):
                 mock.patch.object(handler, 'runtime_status', return_value={'ready': True, 'running': True, 'enabled': True}), \
                 mock.patch.object(handler, 'incus', side_effect=AssertionError('verify wrote owner state')), \
                 mock.patch.object(handler, 'guest', return_value=result()) as guest, \
-                mock.patch.object(sys, 'argv', ['vpn', 'up']), \
+                mock.patch.object(sys, 'argv', ['awg', 'up']), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(handler.main(), 0)
         converged = json.loads(output.getvalue())
@@ -1368,10 +1376,11 @@ class OwnerHandlerTest(unittest.TestCase):
         self.assertEqual(divergent['binding'], converged['binding'])
         self.assertEqual([step['decision'] for step in divergent['steps']], ['apply', 'skip'])
 
-    def test_pending_stopped_yard_allows_endpoint_authoring_and_down(self):
+    def test_stopped_yard_without_route_allows_endpoint_authoring_and_down(self):
         instance = self.instance()
         instance['status'] = 'Stopped'
-        instance['config'][handler.STARTUP] = 'pending'
+        # An inert startup intent left by an earlier release does not matter.
+        instance['config']['user.subyard.startup.amnezia-vpn'] = 'pending'
         with mock.patch.object(handler, 'inspect', return_value=instance), \
                 mock.patch.object(handler, 'guest', side_effect=AssertionError('stopped guest accessed')), \
                 mock.patch.object(handler, 'runtime_status', side_effect=AssertionError('stopped guest probed')), \
@@ -1382,16 +1391,16 @@ class OwnerHandlerTest(unittest.TestCase):
                           SUBYARD_OPERATION_ID='op-test')
         with mock.patch.object(handler, 'inspect', return_value=instance), \
                 mock.patch.object(handler, 'guest', side_effect=AssertionError('stopped guest accessed')), \
-                mock.patch.object(sys, 'argv', ['vpn', 'down']):
+                mock.patch.object(sys, 'argv', ['awg', 'down']):
             self.assertEqual(handler.main(), 0)
 
     def test_unselected_up_and_malformed_arguments_never_reach_target(self):
         os.environ['ENVIRONMENT_PROFILES'] = ''
         with mock.patch.object(handler, 'inspect', side_effect=AssertionError('unselected yard inspected')), \
-                mock.patch.object(sys, 'argv', ['vpn', 'up']):
+                mock.patch.object(sys, 'argv', ['awg', 'up']):
             with self.assertRaisesRegex(RuntimeError, 'selected'):
                 handler.main()
-        with mock.patch.object(sys, 'argv', ['vpn', 'up', 'extra']), contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(sys, 'argv', ['awg', 'up', 'extra']), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(handler.main(), 2)
 
     def test_unselected_dedicated_down_prepares_read_only_and_stops_runtime(self):
@@ -1401,7 +1410,7 @@ class OwnerHandlerTest(unittest.TestCase):
                 mock.patch.object(handler, 'runtime_status', return_value={'ready': True, 'running': True, 'enabled': True}), \
                 mock.patch.object(handler, 'incus', side_effect=AssertionError('prepare mutated Incus')), \
                 mock.patch.object(handler, 'guest', side_effect=AssertionError('prepare stopped guest')), \
-                mock.patch.object(sys, 'argv', ['vpn', 'down']), \
+                mock.patch.object(sys, 'argv', ['awg', 'down']), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(handler.main(), 0)
         assessment = json.loads(output.getvalue())
@@ -1412,7 +1421,7 @@ class OwnerHandlerTest(unittest.TestCase):
                           SUBYARD_OPERATION_ID='op-test')
         with mock.patch.object(handler, 'inspect', return_value=instance), \
                 mock.patch.object(handler, 'guest') as guest, \
-                mock.patch.object(sys, 'argv', ['vpn', 'down']):
+                mock.patch.object(sys, 'argv', ['awg', 'down']):
             self.assertEqual(handler.main(), 0)
         guest.assert_called_once_with('python3', handler.RUNTIME, 'down', timeout=20)
 
@@ -1425,6 +1434,122 @@ class OwnerHandlerTest(unittest.TestCase):
         with mock.patch.object(handler, 'endpoint', return_value=('', '', '', device)), \
                 mock.patch.object(handler, 'runtime_status', return_value={'ready': True, 'enabled': False}):
             self.assertFalse(handler.ready(instance))
+
+    def test_xray_publishes_tcp_host_port_and_refuses_guest_ssh_port(self):
+        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0')
+        links = [{'flags': ['UP'], 'addr_info': [{'local': '10.20.30.40'}]}]
+        with self.xray_handler(), mock.patch.object(handler, 'run', return_value=result(json.dumps(links).encode())):
+            _, _, port, device = handler.endpoint(self.instance())
+            self.assertEqual(port, '443')
+            self.assertEqual(device['listen'], 'tcp:10.20.30.40:443')
+            self.assertEqual(device['connect'], 'tcp:10.80.0.10:443')
+            os.environ['RESOURCE_XRAY_PORT'] = '80'
+            self.assertEqual(handler.endpoint(self.instance())[2], '80')
+            for value in ('22', '0', '65536', '0443', ''):
+                os.environ['RESOURCE_XRAY_PORT'] = value
+                with self.subTest(port=value), self.assertRaisesRegex(RuntimeError, 'RESOURCE_XRAY_PORT'):
+                    handler.endpoint(self.instance())
+        os.environ['RESOURCE_AWG_PORT'] = '443'
+        with mock.patch.object(handler, 'run', return_value=result(json.dumps(links).encode())), \
+                self.assertRaisesRegex(RuntimeError, 'RESOURCE_AWG_PORT must be in 1024..65535'):
+            handler.endpoint(self.instance())
+
+    def test_up_prepare_reports_every_independent_refusal(self):
+        os.environ.update(RESOURCE_VPN_IPV4='0.0.0.0', RESOURCE_VPN_INTERFACE='bad name!', RESOURCE_XRAY_PORT='22')
+        instance = self.instance()
+        with self.xray_handler(), mock.patch.object(handler, 'inspect', return_value=instance), \
+                mock.patch.object(handler, 'runtime_status', side_effect=json.JSONDecodeError('bad', '', 0)), \
+                mock.patch.object(handler, 'collisions', side_effect=AssertionError('collisions need a valid endpoint')), \
+                mock.patch.object(handler, 'guest', return_value=result(b'/srv/workspaces/project\n')):
+            with self.assertRaises(RuntimeError) as caught:
+                handler.prepare('up')
+        message = str(caught.exception)
+        for refusal in ('RESOURCE_VPN_IPV4 must be the exact owner IPv4', 'RESOURCE_VPN_INTERFACE is required',
+                        'RESOURCE_XRAY_PORT must not be 22', 'VPN cannot run in a yard containing work projects',
+                        'management could not read state (JSONDecodeError)'):
+            self.assertIn(refusal, message)
+        self.assertLess(message.index('RESOURCE_VPN_IPV4'), message.index('work projects'))
+
+    def test_xray_lifecycle_uses_its_own_guest_state_and_route(self):
+        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0',
+                          SUBYARD_RESOURCE_MODE='apply', SUBYARD_OPERATION_ID='op-test')
+        want = {'type': 'proxy', 'bind': 'host', 'nat': 'true',
+                'listen': 'tcp:10.20.30.40:443', 'connect': 'tcp:10.80.0.10:443'}
+        instance = self.instance()
+        instance['devices']['amnezia-xray'] = want
+        instance['config']['user.subyard.resource.amnezia-xray'] = handler.fingerprint(want)
+        with self.xray_handler(), mock.patch.object(handler, 'endpoint', return_value=('10.20.30.40', 'eth0', '443', want)):
+            for status, expected in ((dict(ready=True, enabled=True, xray_enabled=False), False),
+                                     (dict(ready=True, enabled=False, xray_enabled=True), True),
+                                     (dict(ready=False, enabled=False, xray_enabled=True), False)):
+                with self.subTest(status=status), mock.patch.object(handler, 'runtime_status', return_value=status):
+                    self.assertEqual(handler.ready(instance), expected)
+            os.environ['SUBYARD_RESOURCE_ACTION'] = 'up'
+            with mock.patch.object(handler, 'inspect', return_value=instance), \
+                    mock.patch.object(handler, 'collisions') as collisions, \
+                    mock.patch.object(handler, 'ensure_ingress') as ensure, \
+                    mock.patch.object(handler, 'ready', return_value=True), \
+                    mock.patch.object(handler, 'guest') as guest, \
+                    mock.patch.object(sys, 'argv', ['xray', 'up']):
+                self.assertEqual(handler.main(), 0)
+            collisions.assert_called_once_with(want)
+            ensure.assert_called_once_with(want)
+            guest.assert_called_once_with('python3', handler.RUNTIME, 'xray-up', '--endpoint', '10.20.30.40', '--port', '443')
+            os.environ['SUBYARD_RESOURCE_ACTION'] = 'down'
+            with mock.patch.object(handler, 'inspect', return_value=instance), \
+                    mock.patch.object(handler, 'remove_ingress') as remove, \
+                    mock.patch.object(handler, 'guest') as guest, \
+                    mock.patch.object(sys, 'argv', ['xray', 'down']):
+                self.assertEqual(handler.main(), 0)
+            self.assertEqual(remove.call_args_list, [mock.call(retain_pending=True), mock.call()])
+            guest.assert_called_once_with('python3', handler.RUNTIME, 'xray-down', timeout=20)
+            os.environ['SUBYARD_RESOURCE_ACTION'] = 'status'
+            with mock.patch.object(handler, 'inspect', return_value=instance), \
+                    mock.patch.object(handler, 'runtime_status', return_value=dict(
+                        ready=True, enabled=False, xray_enabled=True, xray_installed=True, xray_running=True)), \
+                    mock.patch.object(sys, 'argv', ['xray', 'status']), \
+                    io.StringIO() as output, contextlib.redirect_stdout(output):
+                self.assertEqual(handler.main(), 0)
+                report = json.loads(output.getvalue())
+        self.assertEqual({key: report[key] for key in ('ready', 'network_enabled', 'ingress', 'xray_installed', 'xray_running', 'xray_port')},
+                         dict(ready=True, network_enabled=True, ingress=True, xray_installed=True, xray_running=True, xray_port=443))
+
+    def test_xray_assessment_describes_tcp_route_and_its_boundary(self):
+        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0')
+        want = {'type': 'proxy', 'bind': 'host', 'nat': 'true',
+                'listen': 'tcp:10.20.30.40:443', 'connect': 'tcp:10.80.0.10:443'}
+        with self.xray_handler(), mock.patch.object(handler, 'inspect', return_value=self.instance()), \
+                mock.patch.object(handler, 'endpoint', return_value=('10.20.30.40', 'eth0', '443', want)), \
+                mock.patch.object(handler, 'collisions'), \
+                mock.patch.object(handler, 'runtime_status', return_value=dict(ready=True, enabled=True, xray_enabled=False)), \
+                mock.patch.object(handler, 'guest', return_value=result()), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            handler.prepare('up')
+        assessment = json.loads(output.getvalue())
+        self.assertEqual([step['decision'] for step in assessment['steps']], ['apply', 'apply'])
+        self.assertIn('Publish TCP 10.20.30.40:443 on eth0 to tcp:10.80.0.10:443', assessment['consequences'][1])
+
+    def test_xray_collision_with_owner_tcp_listener_and_administrative_route(self):
+        want = {'type': 'proxy', 'bind': 'host', 'nat': 'true',
+                'listen': 'tcp:10.20.30.40:443', 'connect': 'tcp:10.80.0.10:443'}
+        with self.xray_handler():
+            with mock.patch.object(handler, 'run', return_value=result(b'LISTEN 0 511 0.0.0.0:443 0.0.0.0:*\n')) as run:
+                with self.assertRaisesRegex(RuntimeError, 'owner TCP port is already bound'):
+                    handler.collisions(want)
+            self.assertEqual(run.call_args.args[:2], ('ss', '-Hltn'))
+            admin = {'type': 'proxy', 'bind': 'host', 'nat': 'true',
+                     'listen': 'tcp:10.20.30.40:443', 'connect': 'tcp:10.80.0.10:22'}
+            with mock.patch.object(handler, 'run', return_value=result()), \
+                    mock.patch.object(handler, 'query', return_value=[
+                        {'name': handler.YARD, 'project': handler.PROJECT, 'expanded_devices': {'amnezia-admin': admin}}]):
+                with self.assertRaisesRegex(RuntimeError, 'another Incus proxy'):
+                    handler.collisions(want)
+            udp = dict(want, listen='udp:10.20.30.40:443')
+            with mock.patch.object(handler, 'run', return_value=result()), \
+                    mock.patch.object(handler, 'query', side_effect=lambda path: (
+                        [{'name': handler.YARD, 'project': handler.PROJECT, 'expanded_devices': {'amnezia-vpn': udp}}]
+                        if path.startswith('/1.0/instances') else [])):
+                handler.collisions(want)
 
     def test_owner_collision_and_foreign_proxy_are_rejected(self):
         want = {'type': 'proxy', 'bind': 'host', 'nat': 'true',
@@ -1516,7 +1641,7 @@ class OwnerHandlerTest(unittest.TestCase):
             self.assertEqual(state['devices'][handler.DEVICE], want)
             os.environ.update(SUBYARD_RESOURCE_MODE='apply', SUBYARD_RESOURCE_ACTION='up',
                               SUBYARD_OPERATION_ID='op-test')
-            with mock.patch.object(sys, 'argv', ['vpn', 'rollback-ingress']):
+            with mock.patch.object(sys, 'argv', ['awg', 'rollback-ingress']):
                 self.assertEqual(handler.main(), 0)
         self.assertNotIn(handler.DEVICE, state['devices'])
         self.assertNotIn(handler.KEY, state['config'])
@@ -1558,6 +1683,7 @@ class OwnerHandlerTest(unittest.TestCase):
                 status.assert_not_called()
                 self.assertEqual(json.loads(refreshed.getvalue()), assessment)
                 with mock.patch.object(handler, 'inspect', return_value=instance), \
+                        mock.patch.object(handler, 'guest', side_effect=RuntimeError('guest unavailable')), \
                         mock.patch.object(handler, 'runtime_status', side_effect=RuntimeError('guest unavailable')) as status:
                     with self.assertRaisesRegex(RuntimeError, 'guest unavailable'):
                         handler.prepare('up')
@@ -1582,7 +1708,7 @@ class OwnerHandlerTest(unittest.TestCase):
             (('incus', private), 'incus'),
             ((private, private), 'command'),
         ]
-        for verb in ('down', 'observe', 'observe-management'):
+        for verb in ('down', 'xray-up', 'xray-down', 'observe', 'observe-management'):
             cases.append((('incus', 'exec', private, '--project', private, '--',
                            'python3', handler.RUNTIME, verb), 'incus guest runtime ' + verb))
         for index, (arguments, operation) in enumerate(cases, 1):
@@ -1604,14 +1730,14 @@ class OwnerHandlerTest(unittest.TestCase):
         with mock.patch.object(subprocess, 'run', return_value=failure), \
                 mock.patch.dict(os.environ, SUBYARD_ENGINE_CONTEXT='1', YARD_INSTANCE_NAME=private,
                                 INCUS_PROJECT=private), \
-                mock.patch.object(sys, 'argv', ['vpn', 'up']), \
+                mock.patch.object(sys, 'argv', ['awg', 'up']), \
                 contextlib.redirect_stdout(io.StringIO()) as output, \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             with self.assertRaises(SystemExit) as status:
-                runpy.run_path(str(PROFILE / 'resources/vpn/handler.py'), run_name='__main__')
+                runpy.run_path(str(PROFILE / 'resources/awg/handler.py'), run_name='__main__')
         self.assertEqual(status.exception.code, 1)
         self.assertEqual(output.getvalue(), '')
-        self.assertEqual(errors.getvalue().strip(), 'vpn: owner or guest command failed: incus query; exit=23')
+        self.assertEqual(errors.getvalue().strip(), 'awg: owner or guest command failed: incus query; exit=23')
 
     def test_guest_shutdown_timeout_is_bounded_and_reported_as_unverified(self):
         with self.assertRaises(subprocess.TimeoutExpired):
@@ -1651,7 +1777,7 @@ class OwnerHandlerTest(unittest.TestCase):
                 mock.patch.object(handler, 'ensure_ingress', side_effect=publish), \
                 mock.patch.object(handler, 'ready', return_value=False), \
                 mock.patch.object(handler, 'incus', side_effect=incus), \
-                mock.patch.object(sys, 'argv', ['vpn', 'up']):
+                mock.patch.object(sys, 'argv', ['awg', 'up']):
             with self.assertRaisesRegex(RuntimeError, 'did not converge'):
                 handler.main()
         self.assertNotIn(handler.DEVICE, state['devices'])
@@ -1694,7 +1820,7 @@ class OwnerHandlerTest(unittest.TestCase):
         with mock.patch.object(handler, 'inspect', side_effect=lambda: copy.deepcopy(state)), \
                 mock.patch.object(handler, 'incus', side_effect=incus), \
                 mock.patch.object(handler, 'guest', side_effect=guest), \
-                mock.patch.object(sys, 'argv', ['vpn', verb]):
+                mock.patch.object(sys, 'argv', ['awg', verb]):
             with self.assertRaisesRegex(RuntimeError, 'guest shutdown is unverified'):
                 handler.main()
             self.assertNotIn(handler.DEVICE, state['devices'])
@@ -1819,9 +1945,11 @@ class GuestRuntimeTest(unittest.TestCase):
                 mock.patch.object(runtime, 'storage_mounts_ready', return_value=True), \
                 mock.patch.object(runtime, 'storage_bound', return_value=True), \
                 mock.patch.object(runtime, 'firewall_ready', return_value=True), \
-                mock.patch.object(runtime, 'native_status', return_value=dict(vpn_installed=False, vpn_running=False)):
+                mock.patch.object(runtime, 'native_status', return_value=dict(vpn_installed=False, vpn_running=False)), \
+                mock.patch.object(runtime, 'xray_native_status', return_value=dict(xray_installed=False, xray_running=False)):
             self.assertEqual(runtime.observe(), dict(ready=True, running=False, enabled=False,
-                management_ready=True, vpn_installed=False, vpn_running=False))
+                management_ready=True, vpn_installed=False, vpn_running=False, xray_enabled=False,
+                xray_active=False, xray_installed=False, xray_running=False))
             with mock.patch.object(runtime, 'firewall_ready', side_effect=AssertionError('management inspected firewall')), \
                     mock.patch.object(runtime, 'native_status', side_effect=AssertionError('management inspected native VPN')):
                 self.assertEqual(runtime.observe_management(), dict(management_ready=True))
@@ -1945,6 +2073,70 @@ class GuestRuntimeTest(unittest.TestCase):
             runtime.atomic(state / 'settings.json', json.dumps(dict(enabled=False, endpoint='10.20.30.40', port=51999)))
             self.assertIn('udp dport 51999 drop', runtime.firewall_policy())
             self.assertNotIn('ct direction reply', runtime.firewall_policy())
+
+    def test_xray_boundary_closes_tcp_port_independently_of_amneziawg(self):
+        with self.environment() as state, mock.patch.object(runtime, 'uplink', return_value='eth0'):
+            runtime.atomic(state / 'settings.json', json.dumps(dict(enabled=True, endpoint='10.20.30.40', port=51999)))
+            policy = runtime.firewall_policy()
+            self.assertNotIn('tcp', policy)
+            runtime.atomic(state / 'xray.json', json.dumps(dict(enabled=True, endpoint='10.20.30.41', port=443)))
+            policy = runtime.firewall_policy()
+            self.assertIn('tcp sport 443 ct direction reply ct original proto-dst 443 accept', policy)
+            self.assertIn('udp sport 51999 ct direction reply', policy)
+            self.assertIn('10.20.30.41/32', policy)
+            self.assertNotIn('tcp dport 443 drop', policy)
+            self.assertLess(policy.index('meta nfproto ipv6 drop'), policy.index('tcp sport 443 ct direction reply'))
+            runtime.atomic(state / 'xray.json', json.dumps(dict(enabled=False, endpoint='10.20.30.41', port=443)))
+            policy = runtime.firewall_policy()
+            self.assertEqual(policy.count('iifname "eth0" tcp dport 443 drop'), 2)
+            self.assertNotIn('tcp sport 443', policy)
+            self.assertIn('udp sport 51999 ct direction reply', policy)
+            self.assertNotIn('udp dport 51999 drop', policy)
+
+    def test_xray_state_is_separate_strict_and_optional(self):
+        with self.environment() as state:
+            self.assertEqual(runtime.xray_settings(), dict(enabled=False, endpoint='', port=0))
+            for value in (dict(enabled=True, endpoint='10.20.30.40', port=22),
+                          dict(enabled=True, endpoint='', port=443),
+                          dict(enabled='yes', endpoint='10.20.30.40', port=443),
+                          dict(enabled=True, endpoint='10.20.30.40', port=443, extra=1)):
+                with self.subTest(value=value):
+                    runtime.atomic(state / 'xray.json', json.dumps(value))
+                    with self.assertRaises(RuntimeError):
+                        runtime.xray_settings()
+            (state / 'xray.json').unlink()
+            before = (state / 'settings.json').read_text()
+            with mock.patch.object(runtime, 'run', return_value=result()) as run, \
+                    mock.patch.object(runtime, 'observe', return_value=dict(
+                        ready=True, running=False, enabled=False, xray_enabled=False, xray_active=False)):
+                runtime.up('10.20.30.40', 443, xray=True)
+                self.assertEqual(runtime.xray_settings(), dict(enabled=True, endpoint='10.20.30.40', port=443))
+                with self.assertRaisesRegex(RuntimeError, 'XRay port'):
+                    runtime.up('10.20.30.40', 22, xray=True)
+                runtime.down(xray=True)
+                self.assertEqual(runtime.xray_settings(), dict(enabled=False, endpoint='10.20.30.40', port=443))
+            self.assertEqual((state / 'settings.json').read_text(), before)
+            self.assertEqual(stat.S_IMODE((state / 'xray.json').stat().st_mode), 0o600)
+            run.assert_called_with('systemctl', 'restart', runtime.UNIT)
+            with mock.patch.object(runtime, 'run', return_value=result()), \
+                    mock.patch.object(runtime, 'observe', return_value=dict(xray_enabled=False, xray_active=True)):
+                with self.assertRaisesRegex(RuntimeError, 'did not converge'):
+                    runtime.down(xray=True)
+
+    def test_xray_native_status_requires_running_container_publishing_the_port(self):
+        def inspect(running=True, ports=None):
+            payload = [{'State': {'Running': running}, 'NetworkSettings': {'Ports': ports}}]
+            return result(json.dumps(payload).encode())
+        published = {'443/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '443'}], '443/udp': [{'HostPort': '443'}]}
+        for response, port, expected in (
+                (inspect(ports=published), 443, dict(xray_installed=True, xray_running=True)),
+                (inspect(running=False, ports=published), 443, dict(xray_installed=True, xray_running=False)),
+                (inspect(ports={'443/udp': [{'HostPort': '443'}]}), 443, dict(xray_installed=True, xray_running=False)),
+                (result(code=1), 443, dict(xray_installed=False, xray_running=False))):
+            with self.subTest(port=port, expected=expected), \
+                    mock.patch.object(runtime, 'run', return_value=response) as run:
+                self.assertEqual(runtime.xray_native_status(port), expected)
+            run.assert_called_once_with('docker', 'container', 'inspect', 'amnezia-xray', check=False)
 
     def test_uplink_discovery_requires_one_safe_active_interface(self):
         with mock.patch.object(runtime, 'run', side_effect=[

@@ -123,7 +123,7 @@ func TestYardRenameCheckAndRename(t *testing.T) {
 	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "work"); err != nil || identity != id {
 		t.Fatalf("renamed identity = %+v, %v; want ID %s", identity, err, id)
 	}
-	if refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "work", "rename", "vpn", "--check"); refused.Code == 0 || !strings.Contains(refused.Stderr, "profile command name") {
+	if refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "work", "rename", "awg", "--check"); refused.Code == 0 || !strings.Contains(refused.Stderr, "profile command name") {
 		t.Fatalf("rename to a command name = %+v", refused)
 	}
 }

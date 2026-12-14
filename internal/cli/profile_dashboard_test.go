@@ -90,3 +90,24 @@ func TestProfileDashboardRenderingPreservesClosedStatusSchema(t *testing.T) {
 		t.Fatal("declaration skew broke URL rendering")
 	}
 }
+
+func TestSharedStatusRendersOwnerIngressEndpoint(t *testing.T) {
+	shared := []domain.SharedResourceStatus{
+		{Profile: "sample", Name: "tunnel", State: "up", Hint: "yard tunnel down", Endpoint: "203.0.113.5:443/tcp"},
+		{Profile: "sample", Name: "plain", State: "up", Endpoint: "203.0.113.5:51820/udp"},
+		{Profile: "sample", Name: "closed", State: "down", Hint: "yard closed up"},
+	}
+	want := []string{
+		"sample    tunnel           up    203.0.113.5:443/tcp (yard tunnel down)",
+		"sample    plain            up    203.0.113.5:51820/udp\n",
+		"sample    closed           down  (yard closed up)",
+	}
+	var output bytes.Buffer
+	program := &CLI{options: Options{Stdout: &output}}
+	program.printRemoteStatusFacts(domain.YardStatus{Facts: domain.StatusFacts{Shared: shared}}, "owner")
+	for _, line := range want {
+		if !strings.Contains(output.String(), line) {
+			t.Fatalf("status omitted %q:\n%s", line, output.String())
+		}
+	}
+}

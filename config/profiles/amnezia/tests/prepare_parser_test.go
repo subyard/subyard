@@ -24,7 +24,7 @@ func TestNativePrepareAcceptsHashedIncusContext(t *testing.T) {
 [ "$1" = query ] || exit 1
 printf '%s\n' '{"type":"virtual-machine","status":"Running","devices":{},"config":{"user.subyard.resource.amnezia-vpn":"v1:pending:0000000000000000000000000000000000000000000000000000000000000001"}}'
 `), 0755)
-	command := exec.Command("python3", filepath.Join(root, "config/profiles/amnezia/resources/vpn/handler.py"), "down")
+	command := exec.Command("python3", filepath.Join(root, "config/profiles/amnezia/resources/awg/handler.py"), "down")
 	command.Env = append(os.Environ(), "PATH="+fixture+":"+os.Getenv("PATH"),
 		"SUBYARD_ENGINE_CONTEXT=1", "SUBYARD_RESOURCE_MODE=prepare", "YARD_NAME=vpn-fixture",
 		"EXCLUSIVE_ENVIRONMENT_PROFILE=amnezia", "YARD_KIND=vm",
@@ -41,7 +41,7 @@ printf '%s\n' '{"type":"virtual-machine","status":"Running","devices":{},"config
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := registry.PrepareResult(actions, "vpn", "down", payload)
+	plan, err := registry.PrepareResult(actions, "awg", "down", payload)
 	if err != nil {
 		t.Fatalf("CLI prepare parser rejected native assessment: %v", err)
 	}

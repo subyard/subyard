@@ -5,6 +5,29 @@ Subyard manages the VM, persistent storage, SSH administration route and VPN net
 AmneziaVPN installs and manages the VPN server, containers, protocols and clients through SSH.
 There is no browser administration panel or Subyard client registry.
 
+## Quick start
+
+From zero to a working XRay VPN on an owner with one public IPv4:
+
+```sh
+yard -Y vpn init --profile amnezia
+yard -Y vpn start
+yard -Y vpn vpn-admin up
+yard -Y vpn xray up
+yard -Y vpn status
+```
+
+`status` shows the administration hint `Manage in AmneziaVPN: amnezia@IPV4:2226` and the XRay
+endpoint `IPV4:443/tcp`. Export the [administrator key](#install-and-manage-through-amneziavpn),
+then in the stock AmneziaVPN app add a **Self-hosted VPN** server with that address, user and key,
+choose **Manual**, **XRay**, port `443`, and **Install**. Set the
+[XRay site](#xray-settings), share a client from **Share VPN Access**, and close administration
+with `yard -Y vpn vpn-admin down`. Allow TCP 443 and, while administering, TCP 2226 in the
+provider firewall.
+
+AmneziaWG is the fallback where UDP passes: `yard -Y vpn awg up`, then in the app add
+**AmneziaWG** to the same server with UDP port `51820`, and allow that UDP port.
+
 ## Create the environment
 
 Use an amd64 owner with KVM, Incus meeting Subyard's general minimum, and QEMU exposing the
@@ -28,7 +51,6 @@ CPU-affinity limit. Ancestor limits that remain above the scope continue to appl
 ```sh
 yard -Y vpn init --profile amnezia
 yard -Y vpn start
-yard -Y vpn vpn status
 yard -Y vpn status
 ```
 
@@ -38,18 +60,19 @@ preparation. Plain `init` reconciles the base yard without selecting another env
 If initialization added you to `incus-admin`, open a new login session before subsequent commands
 so they receive that group membership.
 
-Three ports have separate purposes:
+Four ports have separate purposes:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `SSH_PORT` | TCP 2225 | Subyard's normal loopback SSH transport |
 | `RESOURCE_VPN_ADMIN_PORT` | TCP 2226 | Owner IPv4 to guest SSH port 22, for AmneziaVPN |
-| `RESOURCE_VPN_PORT` | UDP 51820 | Owner IPv4 to the same guest UDP port, for AmneziaWG |
+| `RESOURCE_XRAY_PORT` | TCP 443 | Owner IPv4 to the same guest TCP port, for XRay (`yard xray`) |
+| `RESOURCE_AWG_PORT` | UDP 51820 | Owner IPv4 to the same guest UDP port, for AmneziaWG (`yard awg`) |
 
-The VPN resource forwards the configured UDP port; it does not assume the app's randomly chosen
-port. Both public resource ports must be in `1024..65535` and unused on their exact owner address.
-Provider firewalls must separately allow the configured UDP port and, while administering the
-server, the configured TCP port.
+Each VPN resource forwards its configured port; it does not assume a port the app chose itself.
+The XRay port is any TCP port except 22; the administration and AmneziaWG ports are in
+`1024..65535`. Each port must be unused on its exact owner address. Provider firewalls must
+separately allow each enabled VPN port and, while administering the server, the administration port.
 
 Profile initialization and explicit provisioning fill missing owner IPv4/interface settings when
 exactly one suitable public IPv4 is assigned to an active owner interface. Existing nonempty
@@ -59,7 +82,8 @@ ambiguous, supply the endpoint before starting the yard:
 ```sh
 yard -Y vpn config set RESOURCE_VPN_IPV4 203.0.113.10 --scope yard
 yard -Y vpn config set RESOURCE_VPN_INTERFACE eth0 --scope yard
-yard -Y vpn config set RESOURCE_VPN_PORT 51820 --scope yard
+yard -Y vpn config set RESOURCE_XRAY_PORT 443 --scope yard
+yard -Y vpn config set RESOURCE_AWG_PORT 51820 --scope yard
 yard -Y vpn config set RESOURCE_VPN_ADMIN_PORT 2226 --scope yard
 yard -Y vpn start
 ```
@@ -70,11 +94,11 @@ Private addresses are not selected automatically, although explicitly configured
 addresses are allowed for test owners. Source-managed configuration must receive settings through
 its registered source.
 
-Fresh initialization arms the UDP resource's first activation on `yard start`. That activation
-assesses the endpoint and publishes the owned route after the operation's confirmation. It can
-be ready before a VPN server has been installed. Later stop/start operations preserve the network
-enablement choice. An explicit `vpn down` disables it persistently, including across repeated
-provisioning and restarts; use `vpn up` to enable it again.
+Initialization and `yard start` open no public route. `vpn-admin up`, `xray up` and `awg up` each
+assess their endpoint and publish their owned route after the operation's confirmation; a VPN
+route can be ready before the app has installed that protocol. Later stop/start operations
+preserve each enablement choice. An explicit `xray down` or `awg down` disables that route
+persistently, including across repeated provisioning and restarts; `up` enables it again.
 
 ## Install and manage through AmneziaVPN
 
@@ -112,20 +136,24 @@ Subyard generates an ED25519 key, supported by the
 When entering it in the app, include the complete key with its BEGIN and END lines.
 
 Use the stock [AmneziaVPN app](https://github.com/amnezia-vpn/amnezia-client/releases/tag/5.1.0.6),
-with 5.1.0.6 as this profile's acceptance reference:
+with 5.1.0.6 as this profile's acceptance reference. Run it on a computer with at least 3 logical
+CPUs: with fewer, 5.1.0.6 can stop without an error while applying server settings.
 
 1. Add a **Self-hosted VPN** connection.
 2. Enter the owner's advertised IPv4 and administration port, for example `203.0.113.10:2226`,
    username `amnezia`, and the exported SSH private key.
-3. Choose **Manual**, select **AmneziaWG**, and set its UDP port to `RESOURCE_VPN_PORT`, normally
-   `51820`, before installing.
+3. Choose **Manual**, select **XRay**, and set its TCP port to `RESOURCE_XRAY_PORT`, normally
+   `443`, before installing. For AmneziaWG select **AmneziaWG** and its UDP port
+   `RESOURCE_AWG_PORT`, normally `51820`.
 4. Let the app install the server and create its administrator connection.
+5. To add the other protocol later, open **Settings** → **Servers** → the server → **Protocols**,
+   select it, set the same port as its Subyard setting and choose **Install**.
 
 The upstream [self-hosted setup guide](https://docs.amnezia.org/documentation/instructions/install-vpn-on-server/)
 explains the SSH workflow. The
 [5.1.0.6 protocol settings screen](https://github.com/amnezia-vpn/amnezia-client/blob/5.1.0.6/client/ui/qml/Pages2/PageSetupWizardProtocolSettings.qml)
-supports choosing the port before installation. Automatic setup chooses a random AmneziaWG port,
-which will not necessarily match Subyard's route. Use the owner's advertised address rather than
+supports choosing the port before installation. Automatic setup chooses its own protocol and a
+random port, which will not necessarily match Subyard's route. Use the owner's advertised address rather than
 the guest's private address: the native app also uses this host address for client configurations.
 
 After setup, close the administration route when it is not needed:
@@ -134,21 +162,38 @@ After setup, close the administration route when it is not needed:
 yard -Y vpn vpn-admin down
 ```
 
-This closes public SSH administration while VPN traffic can continue through the separate UDP
-route. Reopen it before managing clients, checking the server or updating protocols. If adding
+This closes public SSH administration while VPN traffic continues through the separate XRay and
+AmneziaWG routes. Reopen it before managing clients, checking the server or updating protocols. If adding
 an existing native server to another administrator's app, enter the same credentials and choose
 **Skip setup**, then **Management** → **Check the server for previously installed Amnezia services**;
 see [native server discovery](https://docs.amnezia.org/documentation/instructions/check-server/).
 
+### XRay settings
+
+XRay installs as VLESS with Reality, which presents another site's TLS handshake to observers.
+Open **Settings** → **Servers** → the server → **XRay** → **XRay server settings**:
+
+1. **Transport**: choose **XHTTP** and set **Host** to the site, then **Save** and **Continue**.
+2. **Security**: keep **Reality**, set **Fingerprint** to `chrome` and the site field to the same
+   site, then **Save** and **Continue**.
+
+Choose a site that serves TLS 1.3 and HTTP/2 on port 443 and that both the server and the clients'
+networks reach, for example a large public website unrelated to you. Saving re-creates the
+server's settings: share clients again afterwards. In 5.1.0.6 each save also rebuilds the XRay
+container from Docker Hub and GitHub, because the app's expected Xray-core version differs from
+the one its image installs; the VPN yard needs egress to both. Acceptance verifies native-format exports
+with these settings and a direct Xray-core client.
+
 ## Share and revoke clients
 
 Use the app's **Share VPN Access** screen to create and name a separate guest client for each
-device. Select the server, AmneziaWG protocol and a format supported by the recipient. The app can
-share an AmneziaVPN key/file or export a native AmneziaWG `.conf` file. Treat exported access as a
+device. Select the server, the XRay or AmneziaWG protocol and a format supported by the
+recipient. The app can share an AmneziaVPN key/file, an XRay native JSON configuration or a
+native AmneziaWG `.conf` file. Treat exported access as a
 secret and keep local files in a private directory with mode `0600`.
 
-To remove access, open **Users**, select the named client, choose **Revoke**, and confirm with **Continue**.
-This removes that client's peer while retaining the other clients. Creating, sharing and revoking
+To remove access, open **Users**, select the protocol and the named client, choose **Revoke**, and
+confirm with **Continue**. This removes that client while retaining the other clients. Creating, sharing and revoking
 clients are native app operations; Subyard does not generate a first client or edit the app's peer
 registry. See the official [sharing and revocation guide](https://docs.amnezia.org/documentation/instructions/share-connection/).
 
@@ -161,46 +206,50 @@ Owner SSH and neighboring yards retain their existing network policy.
 ## Status and network control
 
 ```sh
-yard -Y vpn vpn status
+yard -Y vpn xray status
+yard -Y vpn awg status
 yard -Y vpn vpn-admin status
 ```
 
-The resource's JSON distinguishes environment/network readiness from native VPN installation:
+`yard -Y vpn status` lists each enabled route's endpoint, for example
+`xray  up  203.0.113.10:443/tcp`. Each resource's JSON distinguishes environment/network readiness
+from native installation:
 
 | Field | Meaning |
 | --- | --- |
 | `ready` | The selected resource's environment and owned route are ready |
-| `network_enabled` | The VPN network boundary is enabled |
+| `network_enabled` | The resource's network boundary is enabled |
 | `ingress` | The selected resource's owned ingress device exists |
-| `vpn_installed` | A recognized native AmneziaWG container exists |
-| `vpn_running` | A native container is running and listening on the configured UDP port |
+| `xray_installed`, `vpn_installed` | A recognized native XRay or AmneziaWG container exists |
+| `xray_running`, `vpn_running` | That container is running and publishing the configured port |
 | `management` | AmneziaVPN application, host, administration port and username |
-| `vpn_port` | The configured VPN UDP port |
+| `xray_port`, `vpn_port` | The configured XRay TCP or AmneziaWG UDP port |
 
 An installed or running container does not by itself prove a working client connection. In
-particular, the app's container can remain running while `vpn down` has disabled the network
-boundary. A ready administration route does not imply that VPN installation has completed.
+particular, the app's container can remain running while `xray down` or `awg down` has disabled
+its network boundary. A ready administration route does not imply that VPN installation has completed.
 
 ```sh
-yard -Y vpn vpn down
+yard -Y vpn xray down
+yard -Y vpn awg down
 yard -Y vpn vpn-admin down
 yard -Y vpn stop
 ```
 
-`vpn down` removes the owned UDP ingress and disables VPN forwarding in the guest. Native
-containers, images, keys and peers remain app-owned and are retained. `vpn-admin down` removes
-only the administration route. Stopping the yard stops the VM and its processes. If the guest
-agent is unavailable, VPN shutdown still closes owned ingress and retains pending boundary
-cleanup; retry `vpn down` when guest access returns. Removing a UDP proxy alone does not prove
-that an established tunnel has terminated before guest cleanup converges.
+`xray down` and `awg down` remove that protocol's owned ingress and close its port in the guest;
+the other protocol is unaffected. Native containers, images, keys and clients remain app-owned
+and are retained. `vpn-admin down` removes only the administration route. Stopping the yard stops
+the VM and its processes. If the guest agent is unavailable, shutdown still closes owned ingress
+and retains pending boundary cleanup; retry `down` when guest access returns. Removing a proxy
+alone does not prove that an established tunnel has terminated before guest cleanup converges.
 
-Close both routes before changing their endpoint settings or deselecting the profile. `vpn up`
-and `vpn-admin up` reject endpoint collisions and foreign ownership metadata. Changing the UDP
-port also requires changing it in AmneziaVPN and may require exporting updated client access.
-A failed bring-up can be retried without replacing the native server or its clients. When
-it cannot roll back, for example while the yard is still finishing a slow clean stop, the
-error says whether owned ingress remains published, is closed or is unknown. Close it with
-`yard -Y <vpn-yard> vpn down` after that stop ends.
+Close a route before changing its endpoint settings, and close all routes before deselecting the
+profile. Each `up` reports every endpoint collision, foreign ownership metadata and setting
+problem it finds. Changing a VPN port also requires changing it in AmneziaVPN and may require
+exporting updated client access. A failed bring-up can be retried without replacing the native
+server or its clients. When it cannot roll back, for example while the yard is still finishing
+a slow clean stop, the error says whether owned ingress remains published, is closed or is
+unknown. Close it with `yard -Y <vpn-yard> xray down` or `awg down` after that stop ends.
 
 VM boot follows Subyard's managed desired-power workflow and host network guards. No independent
 Incus autostart bypass is installed. Network policy changes stop this VM cleanly, wait up to
@@ -211,6 +260,10 @@ starts, repeated initialization and owner boot reconciliation. After starting or
 directly through Incus, run `yard -Y vpn init` to restore the managed scheduling policy.
 
 ## Update, backup and recovery
+
+After a Subyard update a VPN port that the update left closed opens again with `awg up` or
+`xray up`; the AmneziaWG commands are `yard awg`, formerly `yard vpn`. Before rolling Subyard back
+to a release without XRay, run `xray down`.
 
 AmneziaVPN owns installation and updates of its server containers and images. Subyard does not
 pin or replace them during environment provisioning. Repeating profile initialization preserves
@@ -273,6 +326,7 @@ On an available allocated two-VM test slot, run:
 
 ```sh
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane full
+config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane xray
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane resources
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane maintenance
 ```
@@ -281,7 +335,10 @@ The acceptance workflow runs stock AmneziaVPN 5.1.0.6 under a virtual display on
 VM. Through its GUI, it installs the server over dedicated SSH using Manual AmneziaWG and the
 configured port, creates two named clients, exports their native configurations, and revokes one
 while the other retains access. It also closes/reopens administration and rediscovers the native
-server. Independent compatible clients probe the exported configurations.
+server. Independent compatible clients probe the exported configurations. The XRay scenario,
+in the full lane and alone in the `xray` lane, opens TCP 443, adds XRay to the same server,
+sets XHTTP and Reality, exports two native clients, revokes one, restarts the yard and closes
+the route, checking traffic through a pinned Xray-core client at each step.
 
 The lifecycle checks cover repeated environment preparation, network shutdown/re-enablement,
 private/management-network denial, isolation, state preservation, neighboring workload behavior,
