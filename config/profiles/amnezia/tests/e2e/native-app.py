@@ -1362,6 +1362,8 @@ def discover(gui, args):
     gui.back_to_tabs()
     gui.tab('Share')
     gui.click('Users', description='discovered native users control', roles=radio, unique=True)
+    # The Share page lists the users of its selected protocol; a prior XRay step leaves XRay selected.
+    select_dropdown(gui, PROTOCOLS, 'AmneziaWG', 'native users protocol')
     gui.wait(lambda: gui.matching(args.name, item), 'retained native user after discovery', 90)
 
 
@@ -1490,6 +1492,7 @@ def discovery_self_check():
         controls = [node('Management', 14, management, frame), node(SCAN_CONTROL, 18, scan, frame),
                     node('', 20, parent=frame), node('Servers', 18, parent=frame),
                     node('Users', 4, parent=frame), node('retained-test-user', 18, parent=frame),
+                    node('AmneziaWG', 3, parent=frame),
                     node('Close application', 18, parent=frame), node('Update app', 3, parent=frame)]
         error_dialog = node('', 20, parent=frame)
         error_dialog.parent = frame
@@ -1509,7 +1512,7 @@ def discovery_self_check():
             if state['page'] == 'scan-complete' and scenario not in ('scan-error', 'scan-silent'):
                 valid.add('')
             if state['page'] == 'users':
-                valid.update(('Users', 'retained-test-user'))
+                valid.update(('Users', 'retained-test-user', 'AmneziaWG'))
             extra = [error_dialog, error_close] if scenario == 'scan-error' and state['page'] == 'scan-complete' else []
             return [frame] + [item for item in controls if item.name in valid] + extra + (
                 [node('Management', 14, management, frame)] if scenario == 'ambiguous-management' else [])
