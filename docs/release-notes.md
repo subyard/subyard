@@ -5,13 +5,14 @@
 ### Orca
 
 - Orca runs the developer's Claude in `~/.local/bin` through a yard launcher set as Orca's Claude
-  Command, so Claude keeps one copy. The Orca profile replaces a custom Claude Command. Orca's
+  Command, and Orca terminals use the developer's data directories, as in an SSH shell, so Claude
+  keeps one copy. The Orca profile replaces a custom Claude Command. Orca's
   separate copy in `/srv/agents/orca/data/claude` (about 430 MB) is removed once no Claude runs
   from it.
 - Without the Claude integration, the developer's `~/.local/bin/claude` that Orca runs is reported
   as unmanaged.
-- A rollback keeps Orca's Claude Command and launcher, but `claude` typed in an Orca terminal runs
-  with Orca's data directory again and can install a new separate copy.
+- A rollback keeps Orca's Claude Command and launcher, but `claude` run in an Orca terminal uses
+  Orca's data directory again and can install a new separate copy.
 
 ### Status
 

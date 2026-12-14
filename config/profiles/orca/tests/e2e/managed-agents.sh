@@ -434,6 +434,12 @@ sleep 5
 assert_managed_settings orca-claude-terminal-launch
 terminal_close
 assert_managed_settings orca-claude-terminal-close
+# A claude that a program in an Orca terminal starts runs the developer's Claude with the
+# developer's data home, like the typed one.
+orca_terminal_open "bash -c 'claude --dangerously-skip-permissions'" subyard-managed-claude-program
+as_dev python3 -B "$helper" terminal-exe --agent claude --seconds 30 "$workspace" \
+  || terminal_fail 'a program in an Orca terminal ran another Claude or used Orca XDG'
+terminal_close
 
 stage 'running Claude agent view through a stock Orca terminal'
 agent_view_plugin="$(guest_root find /srv/agents/orca -type d -name orca-agent-view -print -quit)"

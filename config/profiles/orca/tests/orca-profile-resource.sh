@@ -1472,21 +1472,20 @@ SUBYARD_ORCA_CODEX_CONFIG=1 HOME="$TMP/launcher-home" bash --noprofile --norc -c
   '. "$1"; . "$HOME/.profile"; [ "$(sh "$2" app-server --flag | tr "\n" " ")" = "$HOME/.local/bin/codex app-server --flag " ]' \
   _ "$ORCA_TEST_GUEST/etc/profile.d/subyard-orca-codex.sh" "$TMP/codex-launcher" \
   || fail "Orca Codex launcher does not run the developer's Codex from a shadowing login environment"
-# Orca's Claude command and an Orca shell's claude run the developer's Claude without Orca's
-# data and state homes, so Claude keeps one copy; without it, PATH's claude runs unchanged.
+# Orca's Claude command and Orca shells run the developer's Claude without Orca's data and
+# state homes, so Claude keeps one copy; without it, the launcher runs PATH's claude unchanged.
 launcher=/usr/local/libexec/subyard/orca-claude/claude
 [ "$(stat -c %a "$ORCA_TEST_GUEST$launcher")" = 755 ] || fail 'Orca Claude launcher is not executable'
-SUBYARD_ORCA_CODEX_CONFIG=1 bash --noprofile --norc -c \
-  '. "$1"; [[ "$(declare -f claude)" == *"$2 \"\$@\""* && ":$PATH:" == *":${2%/*}:"* ]]' \
-  _ "$ORCA_TEST_GUEST/etc/profile.d/subyard-orca-codex.sh" "$launcher" \
-  || fail "an Orca shell's claude does not run the Orca Claude launcher"
+SUBYARD_ORCA_CODEX_CONFIG=1 XDG_DATA_HOME=/srv/agents/orca/data XDG_STATE_HOME=/srv/agents/orca/state \
+  bash --noprofile --norc -c '. "$1"; [ -z "${XDG_DATA_HOME+x}${XDG_STATE_HOME+x}" ]' \
+  _ "$ORCA_TEST_GUEST/etc/profile.d/subyard-orca-codex.sh" \
+  || fail "an Orca shell kept Orca's data and state homes"
 mkdir -p "$TMP/claude-path"
 printf '#!/bin/sh\nprintf "%%s %%s data=%%s state=%%s\\n" "$0" "$*" "${XDG_DATA_HOME-unset}" "${XDG_STATE_HOME-unset}"\n' \
   | tee "$TMP/claude-path/claude" > "$TMP/launcher-home/.local/bin/claude"
 chmod 0755 "$TMP/claude-path/claude" "$TMP/launcher-home/.local/bin/claude"
 orca_claude() {
-  # The launcher's own directory leads PATH, as in an Orca shell; the fallback must skip it.
-  HOME="$TMP/launcher-home" PATH="${launcher%/*}:$TMP/claude-path:/usr/bin:/bin" XDG_DATA_HOME=/srv/agents/orca/data \
+  HOME="$TMP/launcher-home" PATH="$TMP/claude-path:/usr/bin:/bin" XDG_DATA_HOME=/srv/agents/orca/data \
     XDG_STATE_HOME=/srv/agents/orca/state sh "$ORCA_TEST_GUEST$launcher" --flag 'two words'
 }
 [ "$(orca_claude)" = "$TMP/launcher-home/.local/bin/claude --flag two words data=unset state=unset" ] \
@@ -1494,15 +1493,6 @@ orca_claude() {
 rm -f "$TMP/launcher-home/.local/bin/claude"
 [ "$(orca_claude)" = "$TMP/claude-path/claude --flag two words data=/srv/agents/orca/data state=/srv/agents/orca/state" ] \
   || fail 'Orca Claude launcher without the developer Claude does not run the stock PATH lookup'
-# The launcher rendered for a real directory skips that directory: its claude there would loop.
-mkdir -p "$TMP/orca-claude"
-printf '#!/bin/sh\nprintf "looped\\n"\n' >"$TMP/orca-claude/claude"
-ORCA_CLAUDE_BIN="$TMP/orca-claude/claude" bash -c '. "$1"; render_claude_bin' _ \
-  "$ROOT/config/profiles/orca/resources/orca/registration-contract.sh" >"$TMP/orca-claude-launcher"
-chmod 0755 "$TMP/orca-claude/claude"
-[ "$(env -u XDG_DATA_HOME -u XDG_STATE_HOME HOME="$TMP/launcher-home" PATH="$TMP/orca-claude:$TMP/claude-path:/usr/bin:/bin" sh "$TMP/orca-claude-launcher" x)" \
-  = "$TMP/claude-path/claude x data=unset state=unset" ] \
-  || fail 'Orca Claude launcher fallback did not skip its own directory on PATH'
 touch "$TMP/codex-defaults-drift"
 ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/codex-plan.json"
