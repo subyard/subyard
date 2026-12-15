@@ -1758,24 +1758,19 @@ pair_yards_cleanup() {
 }
 pair_yard_init() {
   local name="$1" port="$2" profiles="$3"
+  # The exact public image, as the owner registration uses: a new yard
+  # project has its own image store.
+  local base_image="${OWNER_BASE_IMAGE_REFERENCE:-$OWNER_BASE_IMAGE}"
   [ ! -e "$OWNER_YARD_DIR/$name" ] && [ ! -L "$OWNER_YARD_DIR/$name" ] \
     || die "yard $name registration already exists"
   install -d -m 0700 "$OWNER_YARD_DIR/$name"
   printf '# %s\nSSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES=%s\nDEV_UID=%s\nBASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' \
-    "$MARKER" "$port" "$profiles" "$OWNER_DIAGNOSTIC_DEV_UID" "$OWNER_BASE_IMAGE" "$OWNER_BASE_IMAGE" \
+    "$MARKER" "$port" "$profiles" "$OWNER_DIAGNOSTIC_DEV_UID" "$base_image" "$base_image" \
     > "$OWNER_YARD_DIR/$name/config.env"
   chmod 0600 "$OWNER_YARD_DIR/$name/config.env"
   PAIR_YARDS+=("$name")
-  if ! timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes; then
-    # The owner image lives in the default project; a new yard project uses
-    # shared images once init created it empty.
-    incus project show "subyard-$name" >/dev/null 2>&1 \
-      && [ -z "$(incus list --project "subyard-$name" --format csv -c n)" ] \
-      || die "init of yard $name failed"
-    incus project set "subyard-$name" features.images=false
-    timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes \
-      || die "init of yard $name failed"
-  fi
+  timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes \
+    || die "init of yard $name failed"
   runtime_yard -Y "$name" start --yes || die "start of yard $name failed"
 }
 broker_ssh() {

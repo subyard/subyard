@@ -1119,7 +1119,7 @@ for target in "$gateway" 192.168.77.2; do
   ! plain_reaches "$target" || die "isolation left the plain container on the bridge reaching $target"
 done
 ! systemctl is-active --quiet nftables.service || NFT_WAS_ACTIVE=1
-printf '[Service]\nExecStart=\nExecStart=%s delete table inet subyard_egress\nExecReload=\nExecStop=\n' "$(command -v nft)" \
+printf '[Service]\nExecStart=\nExecStart=/usr/sbin/nft delete table inet subyard_egress\nExecReload=\nExecStop=\n' \
   | sudo -n install -D -m 0644 /dev/stdin "$NFT_LANE_DROPIN"
 sudo -n systemctl daemon-reload
 sudo -n systemctl restart nftables.service
