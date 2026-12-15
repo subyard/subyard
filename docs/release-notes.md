@@ -8,7 +8,9 @@
   to `RESOURCE_AWG_PORT` unless that is set, so the AmneziaWG port and an open route are kept.
   `RESOURCE_VPN_PORT` stays for a rollback. A yard defined only in a Git source still needs the
   0.39.0 steps.
-- Such a yard has no `RESOURCE_XRAY_PORT`; set it with `config set` before its first `xray up`.
+- Such a yard has no `RESOURCE_XRAY_PORT`; `xray up` refuses and names the `config set` command
+  until it is set. `awg up` and `xray up` no longer open a route on a default port when the setting
+  is unset.
 - `yard security` names an unset or invalid ingress port setting, and a failed provisioning offer
   after an update says the run did not complete instead of that the profile was not provisioned.
 

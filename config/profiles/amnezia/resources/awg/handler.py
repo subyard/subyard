@@ -140,7 +140,12 @@ def owner_interface():
 
 def owner_port():
     port_setting, default, _, _ = port_contract()
-    port = os.environ.get(port_setting, default)
+    # Owner security requires the setting itself; a fallback here would open a route it refuses.
+    # Every published preset has set the administration port, so only it keeps its fallback.
+    port = os.environ.get(port_setting, default if ADMIN else '')
+    if not port:
+        yard = os.environ.get('YARD_NAME', 'default')
+        raise RuntimeError(f'{port_setting} is not set; set it with yard -Y {yard} config set {port_setting} PORT --scope yard')
     # XRay commonly uses 443; guest port 22 is the administrative SSH target.
     low = 1 if XRAY else 1024
     if not port.isdecimal() or str(int(port)) != port or not low <= int(port) <= 65535:

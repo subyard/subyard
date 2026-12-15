@@ -1439,6 +1439,10 @@ class OwnerHandlerTest(unittest.TestCase):
         os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0')
         links = [{'flags': ['UP'], 'addr_info': [{'local': '10.20.30.40'}]}]
         with self.xray_handler(), mock.patch.object(handler, 'run', return_value=result(json.dumps(links).encode())):
+            # A yard registered before XRay has no port: refuse before opening a route security rejects.
+            with self.assertRaisesRegex(RuntimeError, 'RESOURCE_XRAY_PORT is not set; set it with yard -Y .* config set RESOURCE_XRAY_PORT PORT --scope yard'):
+                handler.endpoint(self.instance())
+            os.environ['RESOURCE_XRAY_PORT'] = '443'
             _, _, port, device = handler.endpoint(self.instance())
             self.assertEqual(port, '443')
             self.assertEqual(device['listen'], 'tcp:10.20.30.40:443')
