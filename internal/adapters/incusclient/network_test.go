@@ -261,6 +261,10 @@ func TestInspectNetworkReadsLiveYardAndCrossProjectReservationsWithoutMutation(t
 	if snapshot.Firewall != "nftables" || !snapshot.Clustered {
 		t.Fatalf("server environment was not projected: %+v", snapshot)
 	}
+	// Every project's instances count, those of foreign projects too.
+	if snapshot.Instances != 6 {
+		t.Fatalf("instances = %d, want 6", snapshot.Instances)
+	}
 	if len(snapshot.Networks) != 1 || snapshot.Networks["incusbr0"].Config["ipv4.address"] != "10.44.0.1/24" {
 		t.Fatalf("managed default networks = %+v", snapshot.Networks)
 	}
@@ -543,6 +547,11 @@ type fakeNetwork struct {
 	Type    string
 	Managed bool
 	Config  map[string]string
+	// Ports are the bridge's kernel ports; Down leaves it without an
+	// interface; Unlisted answers without bridge details, as for OVS.
+	Ports    []string
+	Down     bool
+	Unlisted bool
 }
 
 type fakeProfile struct {
@@ -594,6 +603,8 @@ type networkIncusServer struct {
 	instanceIfMatch      string
 	aclIfMatch           string
 	powerCalls           []fakePowerCall
+	stateReads           int
+	onNetworkState       func()
 	operationWaitBounded []bool
 	nextOperation        int
 }
@@ -634,7 +645,7 @@ func (fake *networkIncusServer) ServeHTTP(writer http.ResponseWriter, request *h
 	switch {
 	case request.Method == http.MethodGet && request.URL.Path == "/1.0":
 		writeNetworkIncusSync(writer, map[string]any{
-			"api_extensions": []string{"projects", "instances", "network", "network_leases", "network_acl", "storage"},
+			"api_extensions": []string{"projects", "instances", "network", "network_leases", "network_acl", "network_state", "storage"},
 			"environment": map[string]any{
 				"server": "incus", "server_version": "6.23", "firewall": "nftables",
 				"server_clustered": fake.clustered,
@@ -650,6 +661,9 @@ func (fake *networkIncusServer) ServeHTTP(writer http.ResponseWriter, request *h
 		leases := fake.leases[project+"/"+name]
 		fake.mu.Unlock()
 		writeNetworkIncusSync(writer, leases)
+	case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/1.0/networks/") &&
+		strings.HasSuffix(request.URL.Path, "/state"):
+		fake.getNetworkState(writer, request)
 	case request.Method == http.MethodGet && request.URL.Path == "/1.0/projects":
 		fake.getProjects(writer)
 	case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/1.0/projects/"):
@@ -755,6 +769,28 @@ func (fake *networkIncusServer) getNetworks(writer http.ResponseWriter, request 
 	}
 	fake.mu.Unlock()
 	writeNetworkIncusSync(writer, result)
+}
+
+func (fake *networkIncusServer) getNetworkState(writer http.ResponseWriter, request *http.Request) {
+	name := strings.TrimSuffix(strings.TrimPrefix(request.URL.Path, "/1.0/networks/"), "/state")
+	fake.mu.Lock()
+	fake.stateReads++
+	network, ok := fake.networks[name]
+	hook := fake.onNetworkState
+	fake.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if !ok || network.Down {
+		// Incus answers so for a network without a kernel interface.
+		writeNetworkIncusError(writer, http.StatusNotFound, fmt.Sprintf("Network interface %q not found", name))
+		return
+	}
+	state := map[string]any{"state": "up", "type": "broadcast"}
+	if network.Type == "bridge" && !network.Unlisted {
+		state["bridge"] = map[string]any{"upper_devices": append([]string{}, network.Ports...)}
+	}
+	writeNetworkIncusSync(writer, state)
 }
 
 func (fake *networkIncusServer) getProjects(writer http.ResponseWriter) {

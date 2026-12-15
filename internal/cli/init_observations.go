@@ -51,9 +51,14 @@ func (cli *CLI) initBatchEligible(ctx context.Context, execution *initExecution)
 		runtime.SourceReader == nil && runtime.PreparedSources == nil && runtime.LegacyContinuation == nil && runtime.ACLToolsAvailable == nil
 }
 
-func initReadyStageObserver(ctx context.Context, runtime reconcileruntime.Runtime, stages []application.ReconcileStage) ports.ReconcileStageRunner {
+func initReadyStageObserver(ctx context.Context, runtime reconcileruntime.Runtime, stages []application.ReconcileStage,
+	known map[ports.ReconcileStageID]ports.ReconcileStageObservation) ports.ReconcileStageRunner {
 	observer := &initStageObserver{Runtime: runtime, stages: stages, results: make([]initStageObservation, len(stages))}
 	observe := func(index int) {
+		if observation, found := known[stages[index].ID]; found {
+			observer.results[index].ReconcileStageObservation, observer.results[index].observed = observation, true
+			return
+		}
 		probe := runtime
 		probe.Stdin = nil
 		probe.Stdout, probe.Stderr = &observer.results[index].output, &observer.results[index].output

@@ -95,11 +95,16 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	// Egress rules cover every instance on the isolated bridge, so they are
 	// applied even when no managed yard is left to start. A yard on another
 	// bridge does not take part: its own start check refuses it.
-	if err := reconciler.ApplyEgress(ctx); err != nil {
+	// A foreign bridge port withholds starts only: desired stops and the host
+	// network guard still run, and running yards keep running.
+	var bridgeErr error
+	if err := reconciler.ApplyEgress(ctx); errors.Is(err, yardnetwork.ErrForeignBridgePort) {
+		bridgeErr = fmt.Errorf("apply host egress rules: %w", err)
+	} else if err != nil {
 		return result, reconciler.stopRunningFailClosed(ctx, fmt.Errorf("apply host egress rules: %w", err))
 	}
 	if len(instances)+len(uninitialized) == 0 {
-		return result, nil
+		return result, bridgeErr
 	}
 	// The network guard powers nothing: it covers the bridges of every
 	// managed yard, including those left to their init, and its failure
@@ -138,10 +143,10 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 		}
 	}
 	if err := reconciler.Network.Check(ctx, bridges); err != nil {
-		return result, reconciler.stopRunningFailClosed(ctx, err)
+		return result, reconciler.stopRunningFailClosed(ctx, domain.CollectRefusals(bridgeErr, err))
 	}
-	if len(instances) == 0 {
-		return result, nil
+	if len(instances) == 0 || bridgeErr != nil {
+		return result, bridgeErr
 	}
 	for _, observed := range instances {
 		instance, err := reconciler.Instances.Instance(ctx, observed.Project, observed.Name)

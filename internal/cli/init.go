@@ -106,6 +106,13 @@ type initExecution struct {
 	// networkServices are the declared host and LAN services the
 	// network-policy stage saves and removes under isolation.
 	networkServices [2][]yardnetwork.HostService
+	// networkStage is the plan of the network-policy stage, or why init
+	// could not plan it.
+	networkStage    yardnetwork.StagePlan
+	networkStageErr error
+	// networkDefault says the stage enables isolation on this new host;
+	// networkMayDefault that it may, on a host init cannot read before it.
+	networkDefault, networkMayDefault bool
 	// bridgeConversion records whether the Incus stage turns off the owned
 	// bridge's IPv4 filter on a host inside a user namespace.
 	bridgeConversion reconcileruntime.BridgeConversion
@@ -443,6 +450,9 @@ func (cli *CLI) initPlatformWithDispatcher(
 	incusPort, executor := cli.statusPorts()
 	configWriter, _ := incusPort.(ports.InstanceConfigWriter)
 	networkPolicy := cli.networkService(networkYards)
+	if networkPolicy != nil {
+		networkPolicy.DefaultOn = cli.initDefaultIsolation
+	}
 	if networkPolicy != nil && networkPolicy.PairSource == nil {
 		// Under isolation, the network-policy stage saves the pairs that this
 		// yard's profiles declare; other yards keep their saved pairs.
@@ -543,6 +553,26 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 	if prepareRuntimeStage {
 		planningStages = stages[:len(stages)-1]
 	}
+	// The network-policy stage is planned once: its observation, its
+	// disclosure and its refusals. A conditional stage or a reset refuses
+	// only a foreign port on the yard's bridge.
+	observations := map[ports.ReconcileStageID]ports.ReconcileStageObservation{}
+	var stageRefusal, bridgeRefusal error
+	execution.networkStage, execution.networkStageErr = yardnetwork.StagePlan{}, nil
+	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok && runtime.NetworkPolicy != nil {
+		execution.networkStage, execution.networkStageErr = runtime.NetworkStage(ctx)
+		if execution.networkStageErr == nil {
+			converged, err := runtime.NetworkStageConverged(ctx, execution.networkStage)
+			observations[ports.ReconcileStageNetworkPolicy] = ports.ReconcileStageObservation{Converged: converged && err == nil}
+			stageRefusal, bridgeRefusal = err, execution.networkStage.Bridge
+		}
+	}
+	stageErr := func(err error) error {
+		if err == nil {
+			return nil
+		}
+		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
+	}
 	if execution.mode == initReset {
 		execution.plan.Steps = make([]application.ReconcileStep, 0, len(stages))
 		for _, stage := range stages {
@@ -552,13 +582,20 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 		var err error
 		var runner ports.ReconcileStageRunner = execution.platform
 		if batchReady {
-			runner = initReadyStageObserver(ctx, execution.platform.(reconcileruntime.Runtime), planningStages)
+			runner = initReadyStageObserver(ctx, execution.platform.(reconcileruntime.Runtime), planningStages, observations)
 		}
-		execution.plan, err = (application.Reconciler{Stages: planningStages, Runner: runner}).Plan(ctx)
+		execution.plan, err = (application.Reconciler{Stages: planningStages, Runner: runner}).PlanObserved(ctx, observations)
 		if err != nil {
-			return err
+			return domain.CollectRefusals(err, stageErr(bridgeRefusal))
 		}
 	}
+	if slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Conditional
+	}) {
+		bridgeRefusal = stageRefusal
+	}
+	// Every other assessment still runs: init reports all its refusals.
+	networkRefusal := stageErr(bridgeRefusal)
 	execution.approvedFinalize = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.FinalizeStage(), Conditional: true}}}
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
 		unavailable := len(execution.plan.Steps) != 0 && !execution.plan.Steps[0].Converged
@@ -569,9 +606,9 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 		execution.runtimePlan, err = runtime.PrepareProfileRuntimes(ctx, unavailable, execution.mode == initReset, dependent)
 		if err != nil {
 			if prepareRuntimeStage && execution.plan.Pending() == 0 {
-				return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageProfileRuntimes, err)
+				err = fmt.Errorf("check init stage %q: %w", ports.ReconcileStageProfileRuntimes, err)
 			}
-			return err
+			return domain.CollectRefusals(networkRefusal, err)
 		}
 		if prepareRuntimeStage {
 			step := application.ReconcileStep{Stage: stages[len(stages)-1], Conditional: execution.plan.Pending() != 0}
@@ -581,19 +618,22 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 			execution.plan.Steps = append(execution.plan.Steps, step)
 		}
 		if err := execution.assessExtrasDetach(ctx, runtime); err != nil {
-			return err
+			return domain.CollectRefusals(networkRefusal, err)
 		}
 		if err := execution.assessRouteRemoval(ctx, runtime); err != nil {
-			return err
+			return domain.CollectRefusals(networkRefusal, err)
 		}
-		if err := execution.assessNetworkPairs(ctx, runtime); err != nil {
+		if err := domain.CollectRefusals(networkRefusal, execution.recordNetworkStage(runtime)); err != nil {
 			return err
 		}
 		if err := execution.assessBridgeConversion(ctx, runtime); err != nil {
-			return err
+			return domain.CollectRefusals(networkRefusal, err)
 		}
 		runtime.RuntimePlan = execution.runtimePlan
 		execution.platform = runtime
+	}
+	if networkRefusal != nil {
+		return networkRefusal
 	}
 	execution.approvedPlan = application.ReconcilePlan{Steps: slices.Clone(execution.plan.Steps)}
 	return nil
@@ -1048,7 +1088,7 @@ func (execution *initExecution) refreshAssessment(ctx context.Context, cli *CLI)
 			slices.EqualFunc(approved.Steps, stages, func(step application.ReconcileStep, stage application.ReconcileStage) bool {
 				return step.Stage == stage && step.Converged && !step.Conditional
 			}) {
-			runner = initReadyStageObserver(ctx, runtime, stages)
+			runner = initReadyStageObserver(ctx, runtime, stages, nil)
 		}
 		plan, err := (application.Reconciler{
 			Stages: stages, Runner: runner,

@@ -50,35 +50,36 @@ type YardNetworkPolicy interface {
 	WithStart(context.Context, yardnetwork.Yard, func() error) error
 }
 
-// networkPairPlanner reports the network pairs a reconcile of the yard saves.
-type networkPairPlanner interface {
-	PairChanges(context.Context, yardnetwork.Yard) (added, removed []yardnetwork.Pair, err error)
+// networkStagePlanner plans and applies the network-policy stage of yard init.
+type networkStagePlanner interface {
+	PlanStage(context.Context, yardnetwork.Yard) (yardnetwork.StagePlan, error)
+	EnsureInit(context.Context, yardnetwork.Yard) error
 }
 
-// NetworkPairChanges reports the pairs that the network-policy stage saves
-// for this yard under isolation, each restarting its target.
-func (runtime Runtime) NetworkPairChanges(ctx context.Context) (added, removed []yardnetwork.Pair, err error) {
-	planner, ok := runtime.NetworkPolicy.(networkPairPlanner)
-	if !ok {
-		return nil, nil, nil
+// NetworkStage plans the network-policy stage for this yard: what it saves
+// and whether it turns isolation on for a new host. A policy without the
+// planner reports the drift of its start check as work.
+func (runtime Runtime) NetworkStage(ctx context.Context) (yardnetwork.StagePlan, error) {
+	if planner, ok := runtime.NetworkPolicy.(networkStagePlanner); ok {
+		return planner.PlanStage(ctx, runtime.networkPolicyYard())
 	}
-	return planner.PairChanges(ctx, runtime.networkPolicyYard())
-}
-
-// networkServicePlanner reports the host and LAN services a reconcile of
-// the yard saves.
-type networkServicePlanner interface {
-	ServiceChanges(context.Context, yardnetwork.Yard) (added, removed []yardnetwork.HostService, err error)
-}
-
-// NetworkServiceChanges reports the host and LAN services that the
-// network-policy stage saves for this yard under isolation.
-func (runtime Runtime) NetworkServiceChanges(ctx context.Context) (added, removed []yardnetwork.HostService, err error) {
-	planner, ok := runtime.NetworkPolicy.(networkServicePlanner)
-	if !ok {
-		return nil, nil, nil
+	err := runtime.NetworkPolicy.Check(ctx, runtime.networkPolicyYard())
+	// Host egress rules behind the policy are drift that the stage applies.
+	if errors.Is(err, yardnetwork.ErrNotConverged) || errors.Is(err, yardnetwork.ErrEgressNotConverged) {
+		return yardnetwork.StagePlan{Work: true}, nil
 	}
-	return planner.ServiceChanges(ctx, runtime.networkPolicyYard())
+	return yardnetwork.StagePlan{Refusal: err}, nil
+}
+
+// NetworkStageConverged is the network-policy stage's convergence from its
+// plan, with every refusal of the plan.
+func (runtime Runtime) NetworkStageConverged(ctx context.Context, stage yardnetwork.StagePlan) (bool, error) {
+	if err := domain.CollectRefusals(stage.Bridge, stage.Refusal); err != nil {
+		return false, err
+	}
+	ctx = readOnlyProbeContext(ctx)
+	drift, routeErr := runtime.previewRouteDrift(ctx, runtime.previewHost(ctx))
+	return !stage.Work && !drift && routeErr == nil, routeErr
 }
 
 type vmIPv4Pinner interface {
@@ -195,21 +196,11 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 		if runtime.NetworkPolicy == nil {
 			return false, errors.New("yard network policy service is required")
 		}
-		err = runtime.NetworkPolicy.Check(ctx, runtime.networkPolicyYard())
-		// Host egress rules behind the policy are drift that the stage applies.
-		if err != nil && !errors.Is(err, yardnetwork.ErrNotConverged) && !errors.Is(err, yardnetwork.ErrEgressNotConverged) {
+		stage, err := runtime.NetworkStage(ctx)
+		if err != nil {
 			return false, err
 		}
-		drift, routeErr := runtime.previewRouteDrift(ctx, runtime.previewHost(ctx))
-		if err != nil || drift || routeErr != nil {
-			return false, routeErr
-		}
-		added, removed, pairErr := runtime.NetworkPairChanges(ctx)
-		if pairErr != nil || len(added)+len(removed) != 0 {
-			return false, pairErr
-		}
-		addedServices, removedServices, serviceErr := runtime.NetworkServiceChanges(ctx)
-		return len(addedServices)+len(removedServices) == 0, serviceErr
+		return runtime.NetworkStageConverged(ctx, stage)
 	case ports.ReconcileStagePower, ports.ReconcileStageFinalize:
 		return runtime.powerReadyForFinalize(ctx)
 	case ports.ReconcileStageNetworkGuard:
@@ -335,6 +326,9 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 		}
 		if err := runtime.preparePreviewRoute(ctx, runtime.previewHost(ctx)); err != nil {
 			return err
+		}
+		if planner, ok := runtime.NetworkPolicy.(networkStagePlanner); ok {
+			return runtime.ensureNetworkPolicyWith(ctx, planner.EnsureInit)
 		}
 		return runtime.ensureNetworkPolicy(ctx)
 	case ports.ReconcileStagePower:
@@ -1291,8 +1285,12 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	if len(artifacts) > 64<<10 {
 		return errors.New("reset teardown artifacts exceed physical guard limit")
 	}
+	bound, err := runtime.networkPolicyBindsYard(ctx)
+	if err != nil {
+		return err
+	}
 	keepShared := "0"
-	if hasOtherRegisteredLocalYard(runtime.Yard.YardName, runtime.powerYards()) {
+	if RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, 0, nil) {
 		keepShared = "1"
 	}
 	services := runtime.TeardownServices
@@ -1324,21 +1322,11 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sharedRetained := hasOtherRegisteredLocalYard(runtime.Yard.YardName, runtime.powerYards())
 	survivors, err := runtime.Incus.ListInstances(ctx)
 	if err != nil {
 		return err
 	}
-	sharedRetained = sharedRetained || len(survivors) != 0
-	for _, resource := range remaining {
-		if resource.Kind == "pool" || resource.Kind == "network" {
-			for _, consumer := range resource.UsedBy {
-				if !strings.HasPrefix(consumer, "/1.0/profiles/default") {
-					sharedRetained = true
-				}
-			}
-		}
-	}
+	sharedRetained := RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, len(survivors), remaining)
 	for _, resource := range remaining {
 		index := slices.IndexFunc(runtime.TeardownResources, func(original ports.TeardownResource) bool {
 			return original.Kind == resource.Kind && original.Pool == resource.Pool && original.Name == resource.Name
@@ -1359,7 +1347,30 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 
 }
 
-func hasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
+// RetainsShared reports whether a teardown of yard current keeps the shared
+// bridge, pool and host profile: another local yard is registered, the saved
+// network policy binds the yard to an address on the bridge, an Incus
+// instance survives, or anything but the default profile uses the bridge or
+// pool among resources.
+func RetainsShared(current string, registered []domain.Context, bound bool, survivors int, resources []ports.TeardownResource) bool {
+	if bound || survivors != 0 || HasOtherRegisteredLocalYard(current, registered) {
+		return true
+	}
+	for _, resource := range resources {
+		if resource.Kind == "pool" || resource.Kind == "network" {
+			for _, consumer := range resource.UsedBy {
+				if !strings.HasPrefix(consumer, "/1.0/profiles/default") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// HasOtherRegisteredLocalYard reports a registered local yard other than
+// current and the default yard.
+func HasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
 	for _, yard := range yards {
 		if yard.AccessKind == domain.AccessLocal &&
 			yard.YardName != "default" && yard.YardName != current {
@@ -1894,7 +1905,35 @@ func (runtime Runtime) withNetworkStart(ctx context.Context, start func() error)
 	if start == nil {
 		return errors.New("yard start callback is required")
 	}
-	return runtime.NetworkPolicy.WithStart(ctx, runtime.networkPolicyYard(), start)
+	if err := runtime.NetworkPolicy.WithStart(ctx, runtime.networkPolicyYard(), start); err != nil {
+		return err
+	}
+	// Without isolation a foreign bridge port refuses nothing; the start shows
+	// it. Under isolation WithStart has checked the bridge already.
+	service, ok := runtime.NetworkPolicy.(*yardnetwork.Service)
+	if !ok || service == nil || runtime.Stderr == nil {
+		return nil
+	}
+	if stored, err := service.Host.ReadPolicy(ctx); err != nil || stored.Policy.Isolation || stored.Policy.AppliedIsolation {
+		return nil
+	}
+	var finding *yardnetwork.BridgePortError
+	if errors.As(service.CheckEgress(ctx, runtime.networkPolicyYard().Network), &finding) {
+		fmt.Fprintf(runtime.Stderr, "warning: %v\n", finding)
+	}
+	return nil
+}
+
+// networkPolicyBindsYard reports whether the saved network policy binds this
+// yard: the reset keeps the shared bridge its binding's fixed address is on.
+func (runtime Runtime) networkPolicyBindsYard(ctx context.Context) (bool, error) {
+	policy, ok := runtime.NetworkPolicy.(interface {
+		BindsYard(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return policy.BindsYard(ctx, runtime.Yard.YardName)
 }
 
 func (runtime Runtime) networkPolicyYard() yardnetwork.Yard {
@@ -2369,7 +2408,17 @@ func instanceIntentionallyStopped(instance ports.InstanceInfo) bool {
 }
 
 func (runtime Runtime) verifyPowerReconciler(ctx context.Context) (bool, error) {
-	return runtime.powerReconcilerConverged(ctx), nil
+	if runtime.powerReconcilerConverged(ctx) {
+		return true, nil
+	}
+	// The power installer applies the host egress rules, which a foreign
+	// bridge port refuses: refuse before it runs.
+	if service, ok := runtime.NetworkPolicy.(*yardnetwork.Service); ok && service != nil {
+		if err := service.CheckEgress(ctx, ""); errors.Is(err, yardnetwork.ErrForeignBridgePort) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 func (runtime Runtime) powerReadyForFinalize(ctx context.Context) (bool, error) {

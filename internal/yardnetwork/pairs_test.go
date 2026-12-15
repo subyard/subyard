@@ -312,13 +312,13 @@ func TestPairChangesReportOnlyTheYardsUnsavedPairsUnderIsolation(t *testing.T) {
 		}
 		return []Pair{declared}, true, nil
 	}
-	if added, removed, err := s.PairChanges(context.Background(), h.Snapshot.Yards[0].Yard); err != nil || added != nil || removed != nil {
-		t.Fatalf("pairs reported without isolation: %+v %+v %v", added, removed, err)
+	if stage, err := s.PlanStage(context.Background(), h.Snapshot.Yards[0].Yard); err != nil || stage.Pairs[0] != nil || stage.Pairs[1] != nil {
+		t.Fatalf("pairs reported without isolation: %+v %v", stage.Pairs, err)
 	}
 	h.Stored.Policy.Isolation = true
-	added, removed, err := s.PairChanges(context.Background(), h.Snapshot.Yards[0].Yard)
-	if err != nil || !slices.Equal(added, []Pair{declared}) || !slices.Equal(removed, []Pair{stale}) {
-		t.Fatalf("added=%+v removed=%+v err=%v", added, removed, err)
+	stage, err := s.PlanStage(context.Background(), h.Snapshot.Yards[0].Yard)
+	if err != nil || !slices.Equal(stage.Pairs[0], []Pair{declared}) || !slices.Equal(stage.Pairs[1], []Pair{stale}) {
+		t.Fatalf("pairs=%+v err=%v", stage.Pairs, err)
 	}
 	if err := s.Ensure(context.Background(), h.Snapshot.Yards[0].Yard); err != nil {
 		t.Fatal(err)

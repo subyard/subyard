@@ -730,7 +730,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	if request.action == "remove" {
 		innerArguments = []string{"--reset-config"}
 	}
-	child := &preparedCommand{CLI: cli, Definition: innerDefinition, Arguments: innerArguments, Loaded: prepared.Loaded, policy: commandPolicy(innerDefinition, prepared.Loaded.Context, innerArguments, nil), interactiveSetup: prepared.interactiveSetup}
+	child := &preparedCommand{CLI: cli, serviceChild: true, Definition: innerDefinition, Arguments: innerArguments, Loaded: prepared.Loaded, policy: commandPolicy(innerDefinition, prepared.Loaded.Context, innerArguments, nil), interactiveSetup: prepared.interactiveSetup}
 	behavior, err := resolveCoreCommand(innerDefinition)
 	if err != nil {
 		return err

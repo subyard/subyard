@@ -49,6 +49,9 @@ type Service struct {
 	// Egress reads the applied host egress rules; a start of a yard under
 	// active isolation refuses without it.
 	Egress EgressHost
+	// DefaultOn lets the network-policy stage of yard init turn isolation on
+	// for a new host: one without a saved policy or any Incus instance.
+	DefaultOn bool
 }
 
 type Status struct {
@@ -161,6 +164,11 @@ func (s Service) prepare(ctx context.Context, stored StoredPolicy, yards []Yard,
 	if err != nil {
 		return Plan{}, err
 	}
+	return s.prepareFrom(stored, snapshot, change)
+}
+
+// prepareFrom plans the change from snapshot.
+func (s Service) prepareFrom(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, error) {
 	// Declarations resolve independently: every failure is reported.
 	var resolveErrs []error
 	if s.PairSource != nil {
@@ -553,61 +561,155 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	return domain.CollectRefusals(refusals...)
 }
 
-// PairChanges reports, under isolation, the pairs from yard y that its
-// profiles declare and the saved policy lacks, and the saved profile pairs
-// from y that they no longer declare. Ensure saves both; saving one changes
-// and restarts its target.
-func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pair, err error) {
-	if s == nil || s.PairSource == nil {
-		return nil, nil, nil
-	}
-	stored, err := s.Host.ReadPolicy(ctx)
-	if err != nil || !stored.Policy.Isolation {
-		return nil, nil, err
-	}
-	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
-	if err != nil {
-		return nil, nil, err
-	}
+// pairChanges are the pairs from yard name that the plan saves and the saved
+// profile pairs from it that the plan removes.
+func (plan Plan) pairChanges(name string) (added, removed []Pair) {
 	for _, pair := range plan.Policy.Pairs {
-		if pair.From == y.Name && !slices.Contains(plan.Before.Policy.Pairs, pair) {
+		if pair.From == name && !slices.Contains(plan.Before.Policy.Pairs, pair) {
 			added = append(added, pair)
 		}
 	}
 	for _, pair := range plan.Before.Policy.Pairs {
-		if pair.From == y.Name && pair.Profile != "" && !slices.Contains(plan.Policy.Pairs, pair) {
+		if pair.From == name && pair.Profile != "" && !slices.Contains(plan.Policy.Pairs, pair) {
 			removed = append(removed, pair)
 		}
 	}
-	return added, removed, nil
+	return added, removed
 }
 
-// ServiceChanges reports, under isolation, the host and LAN services of
-// yard y that its profiles declare and the saved policy lacks, and the saved
-// ones they no longer declare. Ensure saves both without restarting a yard.
-func (s *Service) ServiceChanges(ctx context.Context, y Yard) (added, removed []HostService, err error) {
-	if s == nil || s.ServiceSource == nil {
-		return nil, nil, nil
-	}
-	stored, err := s.Host.ReadPolicy(ctx)
-	if err != nil || !stored.Policy.Isolation {
-		return nil, nil, err
-	}
-	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
-	if err != nil {
-		return nil, nil, err
-	}
+// serviceChanges are the services of yard name that the plan saves and the
+// saved ones it removes.
+func (plan Plan) serviceChanges(name string) (added, removed []HostService) {
 	for _, service := range plan.Policy.Services {
-		if service.From == y.Name && !slices.Contains(plan.Before.Policy.Services, service) {
+		if service.From == name && !slices.Contains(plan.Before.Policy.Services, service) {
 			added = append(added, service)
 		}
 	}
 	for _, service := range plan.Before.Policy.Services {
-		if service.From == y.Name && !slices.Contains(plan.Policy.Services, service) {
+		if service.From == name && !slices.Contains(plan.Policy.Services, service) {
 			removed = append(removed, service)
 		}
 	}
-	return added, removed, nil
+	return added, removed
+}
+
+// StagePlan is the network-policy stage of yard init for one yard.
+type StagePlan struct {
+	Plan Plan
+	// Work says the stage has something to apply; Default that it turns
+	// isolation on for a new host.
+	Work, Default bool
+	// Pairs and Services are what the stage saves and removes for the yard.
+	Pairs    [2][]Pair
+	Services [2][]HostService
+	// Bridge is the foreign-port finding on the yard's bridge, a refusal
+	// under isolation; Refusal collects every other refusal.
+	Bridge, Refusal error
+}
+
+// PlanStage plans the network-policy stage of yard init for yard y from one
+// policy read and at most one network inspection. Without isolation it reads
+// no network, except on a new host when DefaultOn is set: then the stage
+// turns isolation on as yard network isolation on does.
+func (s *Service) PlanStage(ctx context.Context, y Yard) (StagePlan, error) {
+	if s == nil {
+		return StagePlan{}, nil
+	}
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil {
+		return StagePlan{}, err
+	}
+	p := stored.Policy
+	quiet := !p.Isolation && !p.AppliedIsolation && p.AppliedRevision == p.Revision && len(p.PendingStart) == 0 && len(p.Removing) == 0
+	unsaved := stored.Content == "" && stored.Pairs == "" && stored.Services == ""
+	if quiet && !(s.DefaultOn && unsaved) {
+		return StagePlan{}, nil
+	}
+	yards, err := mergeYards([]Yard{y}, p)
+	if err != nil {
+		return StagePlan{}, err
+	}
+	snapshot, err := s.inspectNetwork(ctx, yards)
+	if err != nil {
+		return StagePlan{}, err
+	}
+	var change Change
+	if quiet {
+		if snapshot.Instances != 0 {
+			return StagePlan{}, nil
+		}
+		on := true
+		change.Isolation = &on
+	}
+	plan, planErr := s.prepareFrom(stored, snapshot, change)
+	stage := StagePlan{Plan: plan, Default: quiet, Work: planErr == nil && (plan.Changed || len(plan.Policy.PendingStart) > 0)}
+	var bridges []error
+	if quiet || egressActive(p) {
+		bridges = append(bridges, bridgeFinding(y.Network, snapshot.Networks[y.Network]))
+	}
+	refusals := []error{planErr}
+	egressErr := error(nil)
+	if quiet {
+		_, egressErr = PrepareEgress(plan.FinalPolicy(), y.Network, plan.Snapshot.Networks)
+		if available, ok := s.Egress.(interface{ Available() error }); ok {
+			refusals = append(refusals, available.Available())
+		}
+	} else if target, err := targetFor(p, y.Network); err != nil {
+		egressErr = err
+	} else if planErr == nil && egressActive(p) {
+		egressErr = target.drift(s.Egress, plan.Snapshot.Networks, false)
+	}
+	switch {
+	case errors.Is(egressErr, ErrForeignBridgePort):
+		bridges = append(bridges, egressErr)
+	case errors.Is(egressErr, ErrEgressNotConverged):
+		stage.Work = true
+	default:
+		refusals = append(refusals, egressErr)
+	}
+	if planErr == nil {
+		stage.Pairs[0], stage.Pairs[1] = plan.pairChanges(y.Name)
+		stage.Services[0], stage.Services[1] = plan.serviceChanges(y.Name)
+	}
+	stage.Bridge, stage.Refusal = domain.CollectRefusals(bridges...), domain.CollectRefusals(refusals...)
+	return stage, nil
+}
+
+// Declarations are the pairs and services that the profiles of yard y declare.
+func (s *Service) Declarations(y Yard) ([]Pair, []HostService, error) {
+	var pairs []Pair
+	var services []HostService
+	var pairErr, serviceErr error
+	if s != nil && s.PairSource != nil {
+		pairs, _, pairErr = s.PairSource(y)
+	}
+	if s != nil && s.ServiceSource != nil {
+		services, _, serviceErr = s.ServiceSource(y)
+	}
+	return pairs, services, domain.CollectRefusals(pairErr, serviceErr)
+}
+
+// EnsureInit applies the network-policy stage of yard init for yard y.
+func (s Service) EnsureInit(ctx context.Context, y Yard) error {
+	if s.Lock == nil {
+		return errors.New("host network policy lock is required")
+	}
+	release, err := s.Lock.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	stage, err := s.PlanStage(ctx, y)
+	if err == nil {
+		err = domain.CollectRefusals(stage.Bridge, stage.Refusal)
+	}
+	if err == nil && stage.Plan.Changed {
+		err = s.applyLocked(ctx, stage.Plan)
+	}
+	release()
+	if err == nil {
+		err = s.convergeEgress(ctx)
+	}
+	return err
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {
@@ -985,4 +1087,20 @@ func removalProgress(actual, pending, applying, complete, original Policy, targe
 		}
 	}
 	return false
+}
+
+// BindsYard reports whether the saved policy binds the yard named name: its
+// fixed address is on the shared bridge, which a reset of it keeps.
+func (s *Service) BindsYard(ctx context.Context, name string) (bool, error) {
+	if s == nil || s.Host == nil {
+		return false, nil
+	}
+	stored, err := s.Host.ReadPolicy(ctx)
+	if errors.Is(err, ErrPolicyStoreAbsent) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(stored.Policy.Bindings, func(binding Binding) bool { return binding.Yard.Name == name }), nil
 }

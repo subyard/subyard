@@ -165,6 +165,8 @@ type commandAssessment func(context.Context) (domain.ActionID, domain.ActionDelt
 // A prepared command owns one execution closure and its captured typed state.
 // Project admission is shared lifecycle state, not a second execution variant.
 type preparedCommand struct {
+	// serviceChild is the init or teardown a service lifecycle command runs.
+	serviceChild     bool
 	CLI              *CLI
 	Definition       command.Definition
 	Arguments        []string
@@ -790,6 +792,7 @@ func (prepared *preparedCommand) prepareInit(ctx context.Context, bootstrap *ini
 
 func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootstrap *initBootstrap) error {
 	cli := prepared.CLI
+	cli.initDefaultIsolation = !prepared.serviceChild && !cli.releaseTransitionChild
 	execution, err := cli.prepareInitExecutionPlan(ctx, prepared.Loaded, prepared.Arguments, bootstrap, true)
 	if err != nil {
 		return err

@@ -43,6 +43,11 @@ static-only result rather than claiming to have checked the running boundary; if
 without the yard's project, the network policy is still checked. Use
 `yard security --require-live` when absence of live evidence must fail the audit.
 
+Same-host yard network isolation is on after the first `yard init` of a new host: each yard
+reaches the internet, its linked and paired yards and the host and LAN services its profiles
+declare. An updated host keeps the isolation it had; `yard network isolation on|off` changes it.
+See [yard network policy](control-plane.md#yard-network-policy).
+
 ## Host files and control sockets
 
 Managed host mounts must stay under the selected yard's `HOST_BASE`. Named yards derive separate

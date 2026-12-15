@@ -94,6 +94,10 @@ func (client *Client) InspectNetwork(
 	ctx context.Context,
 	yards []yardnetwork.Yard,
 ) (yardnetwork.Snapshot, error) {
+	return client.inspectNetwork(ctx, yards, false)
+}
+
+func (client *Client) inspectNetwork(ctx context.Context, yards []yardnetwork.Yard, again bool) (yardnetwork.Snapshot, error) {
 	server, err := client.networkServer(ctx)
 	if err != nil {
 		return yardnetwork.Snapshot{}, err
@@ -133,6 +137,7 @@ func (client *Client) InspectNetwork(
 	if err != nil {
 		return yardnetwork.Snapshot{}, normalizeError("list projects for network reservations", err)
 	}
+	hostNames := map[string]bool{}
 	for index := range projects {
 		project := projects[index]
 		projectServer := server.UseProject(project.Name)
@@ -152,6 +157,8 @@ func (client *Client) InspectNetwork(
 			return yardnetwork.Snapshot{}, normalizeError(
 				"list instances for network reservations in project "+project.Name, err)
 		}
+		snapshot.Instances += len(instances)
+		addHostNames(hostNames, instances)
 		for instanceIndex := range instances {
 			if usesDefaultNetworks {
 				addInstanceReservations(snapshot.ReservationClaims, project.Name, &instances[instanceIndex])
@@ -192,6 +199,15 @@ func (client *Client) InspectNetwork(
 			}
 		}
 	}
+	if setForeignPorts(defaultServer, snapshot.Networks, hostNames) && !again {
+		// Incus saves an instance's host interface name just after it
+		// attaches the port, and clears it on stop: inspect once more.
+		retried, err := client.inspectNetwork(ctx, yards, true)
+		if err != nil {
+			return yardnetwork.Snapshot{}, fmt.Errorf("%w: inspect the network again: %w", yardnetwork.ErrForeignBridgePort, err)
+		}
+		return retried, nil
+	}
 	mergedYards := make([]yardnetwork.Yard, 0, len(yardByName))
 	for _, yard := range yardByName {
 		mergedYards = append(mergedYards, yard)
@@ -214,6 +230,51 @@ func (client *Client) InspectNetwork(
 		}
 	}
 	return snapshot, nil
+}
+
+// addHostNames adds the host interface names that Incus records for the
+// instances' NICs.
+func addHostNames(names map[string]bool, instances []api.Instance) {
+	for index := range instances {
+		for _, config := range []map[string]string{instances[index].Config, instances[index].ExpandedConfig} {
+			for key, value := range config {
+				if value != "" && strings.HasPrefix(key, "volatile.") && strings.HasSuffix(key, ".host_name") {
+					names[value] = true
+				}
+			}
+		}
+	}
+}
+
+// setForeignPorts records, for each managed bridge, its ports that are no
+// instance's host interface, or that Incus did not list or read them, and
+// reports whether any bridge has a foreign port. A bridge without a kernel
+// interface has no ports.
+func setForeignPorts(server incus.InstanceServer, networks map[string]yardnetwork.Network, hostNames map[string]bool) bool {
+	found := false
+	for name, network := range networks {
+		if network.Type != "bridge" {
+			continue
+		}
+		network.ForeignPorts, network.PortsUnknown = nil, false
+		state, err := server.GetNetworkState(name)
+		switch {
+		case api.StatusErrorCheck(err, http.StatusNotFound):
+		case err != nil || state.Bridge == nil || state.Bridge.UpperDevices == nil:
+			network.PortsUnknown = true
+		default:
+			for _, port := range state.Bridge.UpperDevices {
+				// Incus adds the <bridge>-mtu dummy port for a bridge.mtu other than 1500.
+				if !hostNames[port] && port != name+"-mtu" {
+					network.ForeignPorts = append(network.ForeignPorts, port)
+				}
+			}
+		}
+		slices.Sort(network.ForeignPorts)
+		found = found || len(network.ForeignPorts) != 0
+		networks[name] = network
+	}
+	return found
 }
 
 func addManagedNetworkYard(

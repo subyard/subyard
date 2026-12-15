@@ -921,6 +921,11 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
 fi
 [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'candidate update'
 ok 'update reached Ready with the same instance and guest data'
+# Without the isolated yards, the published release never enabled isolation,
+# and the update keeps it off.
+[ "$RENAME_CHECKS" = 1 ] || operator_yard network status --json \
+  | jq -e '.isolation == false and ((.bindings // []) | length == 0)' >/dev/null \
+  || die 'the update changed the isolation of a host that never enabled it'
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
   || die "the update granted the stopped yard $POOL_YARD before its init"
 [ "$RENAME_CHECKS" = 0 ] || {

@@ -92,6 +92,8 @@ esac
 . "$ROOT/dev/e2e/power-reconciler-upgrade.sh"
 # shellcheck source=dev/e2e/lib-p0-incus-image.sh
 . "$ROOT/dev/e2e/lib-p0-incus-image.sh"
+# shellcheck source=dev/e2e/lib-network-baseline.sh
+. "$ROOT/dev/e2e/lib-network-baseline.sh"
 if [ -e "$ROOT/.subyard-acceptance/candidate.json" ]; then
   CANDIDATE_VERSION="$(jq -er '.version' "$ROOT/.subyard-acceptance/candidate.json")"
 fi
@@ -167,6 +169,10 @@ proxy_cleanup() {
       if [ "$(ip -j link show dev "$INTERFACE" | jq -r '.[0].ifalias')" = "$MARKER" ]; then
         sudo -n ip link delete dev "$INTERFACE" || failed=1
       else failed=1; fi
+    fi
+    if [ "$(cat "$STATE_ROOT/network-new-host" 2>/dev/null)" = "$MARKER" ]; then
+      operator_yard network isolation off --yes >/dev/null 2>&1 || failed=1
+      network_restore_new_host || failed=1
     fi
     for cleanup_instance in "$READY" "$WAITING"; do
     if incus info "$cleanup_instance" --project "$PROJECT" >/dev/null 2>&1; then
@@ -488,8 +494,23 @@ prepare_proxy() {
     "$RELEASE_ROOT/subyard-install.sh" --version "$CANDIDATE_VERSION" --yes
   write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" \
     "$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
+  # The fixture adds instances to the yard's project, whose isolated profile
+  # NIC would give them the yard's fixed MAC; this lane checks boot address
+  # waits, so it needs isolation off. On a new host its first init enables
+  # isolation: the lane then owns the policy, switches it off and restores
+  # the unsaved policy on cleanup. Elsewhere isolation must already be off.
+  local baseline saved_policy
+  baseline="$(network_host_baseline)" || die 'read the host network baseline before init'
+  if [ "$baseline" = new ]; then
+    printf '%s\n' "$MARKER" > "$STATE_ROOT/network-new-host"
+  else
+    saved_policy="$(incus project get default user.subyard.network_policy)" || die 'read the host network policy'
+    [ -z "$saved_policy" ] || jq -e '.isolation == false and .appliedIsolation == false' <<<"$saved_policy" >/dev/null \
+      || die 'the host has yard network isolation this lane does not own; use a fresh VM'
+  fi
   printf '%s\n' "$MARKER" > "$PROJECT_MUTATION_ARMED"
   operator_yard init --yes
+  [ "$baseline" != new ] || operator_yard network isolation off --yes
   incus project set "$PROJECT" user.p0-power-systemd="$MARKER"
   operator_yard start --yes
   sudo -n ip link add "$INTERFACE" type dummy

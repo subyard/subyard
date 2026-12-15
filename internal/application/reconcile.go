@@ -70,6 +70,11 @@ func (reconciler Reconciler) Plan(ctx context.Context) (ReconcilePlan, error) {
 	return reconciler.plan(ctx, nil)
 }
 
+// PlanObserved is Plan with the observations the caller already made.
+func (reconciler Reconciler) PlanObserved(ctx context.Context, observations map[ports.ReconcileStageID]ports.ReconcileStageObservation) (ReconcilePlan, error) {
+	return reconciler.plan(ctx, observations)
+}
+
 func (reconciler Reconciler) plan(ctx context.Context, observations map[ports.ReconcileStageID]ports.ReconcileStageObservation) (ReconcilePlan, error) {
 	if err := validateStages(reconciler.Stages); err != nil {
 		return ReconcilePlan{}, err

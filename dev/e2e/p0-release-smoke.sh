@@ -194,6 +194,40 @@ prepare_smoke() {
   "$ROOT/dev/package-engine.sh" --output-dir "$RETIRED_RELEASE_ROOT" --version "$RETIRED_VERSION" \
     --release-transition-registry "$RETIRED_REGISTRY" --release-rollback-declaration "$RETIRED_DECLARATION" >/dev/null
   chmod -R a+rX "$RETIRED_RELEASE_ROOT"
+  # Earlier phases of this run ran the first yard init of a new host, which
+  # enabled isolation. The published baseline predates their ID-keyed network
+  # policy, so it starts from a host without the policy or the host egress
+  # rules, as a host it was published for. The smoke clears only policy this
+  # run created: the host had none when the run's preflight recorded its
+  # baseline, and no yard can still depend on it, with no Incus instance in
+  # any project and no yard bound or pending.
+  local leftover key value baseline tables instances egress=0
+  baseline="$(cat "$P0_CAPACITY_STATE_ROOT/network-baseline" 2>/dev/null || true)"
+  leftover="$(incus project get default user.subyard.network_policy)" \
+    || die 'read the host network policy left by earlier phases'
+  tables="$(sudo -n nft list tables inet)" || die 'read the host nft tables'
+  ! grep -Fxq 'table inet subyard_egress' <<<"$tables" || egress=1
+  if [ -n "$leftover" ] || [ "$egress" = 1 ]; then
+    [ "$baseline" = new ] \
+      || die "the host had yard network policy before this run (baseline ${baseline:-unrecorded}); the release smoke clears only policy this run created; use a fresh VM"
+    instances="$(incus list --all-projects --format csv -c n)" || die 'list Incus instances'
+    [ -z "$instances" ] \
+      || die 'the release smoke needs a host without Incus instances to clear the network policy earlier phases left; use a fresh VM'
+    [ -z "$leftover" ] || jq -e '((.bindings // []) | length == 0) and ((.pendingStart // []) | length == 0) and ((.removing // []) | length == 0)' \
+      <<<"$leftover" >/dev/null \
+      || die 'the host network policy binds a yard; the release smoke does not clear it; use a fresh VM'
+    info "clearing the host network policy earlier phases left: ${leftover:-none}"
+    [ -z "$leftover" ] || incus project unset default user.subyard.network_policy
+    for key in network_pairs network_services; do
+      value="$(incus project get default "user.subyard.$key")" || die "read user.subyard.$key"
+      [ -z "$value" ] || incus project unset default "user.subyard.$key"
+    done
+    if [ "$egress" = 1 ]; then
+      info 'removing the host egress rules earlier phases left'
+      sudo -n nft delete table inet subyard_egress
+    fi
+    sudo -n rm -f /run/lock/subyard-network/egress.json
+  fi
   info "installing published baseline $OLD_VERSION"
   curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --connect-timeout 15 --max-time 180 \
     "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" \

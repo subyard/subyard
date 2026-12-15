@@ -50,6 +50,8 @@ unset YARD_ENGINE_PATH
 
 # shellcheck source=scripts/lib/host.sh
 . "$ROOT/scripts/lib/host.sh"
+# shellcheck source=dev/e2e/lib-network-baseline.sh
+. "$ROOT/dev/e2e/lib-network-baseline.sh"
 
 incus() {
   if [ -S /var/lib/incus/unix.socket ] && [ ! -w /var/lib/incus/unix.socket ]; then
@@ -274,6 +276,9 @@ PY
   if [ -f "$STATE/isolation-enabled" ]; then
     yard network isolation off --yes > "$STATE/isolation-cleanup.log" 2>&1 || failed=1
   fi
+  if [ -f "$STATE/network-new-host" ] && [ "$failed" = 0 ]; then
+    network_restore_new_host || failed=1
+  fi
   if [ -f "$SUBYARD_CONFIG_HOME/yards/preview-remote/config.env" ]; then
     yard remote remove preview-remote --yes > "$STATE/cleanup-remote.log" 2>&1 || failed=1
   fi
@@ -378,7 +383,7 @@ INCUS
 fi
 
 setup_yard() {
-  local name="$1" port preview_port config instance project platform marker temporary profiles=''
+  local name="$1" port preview_port config instance project platform marker temporary baseline profiles=''
   if [ "$name" = default ]; then instance=yard; project=subyard; else instance="yard-$name"; project="subyard-$name"; fi
   ! incus info "$instance" --project "$project" >/dev/null 2>&1 || fail 'fixture target already exists'
   read -r port preview_port < <(python3 -c 'import socket; a=socket.socket(); b=socket.socket(); a.bind(("127.0.0.1",0)); b.bind(("127.0.0.1",0)); print(a.getsockname()[1], b.getsockname()[1])')
@@ -413,6 +418,13 @@ EOF
       && [ "$(sudo -n cat "$marker")" = subyard-e2e-platform-v1 ] || fail 'unexpected platform marker'
   fi
   sudo -n install -d -o "$(id -u)" -g "$(id -g)" -m 0711 "$platform"
+  # The first init on a new host enables isolation; only then is the policy
+  # the fixture's to restore. The mark precedes init, so a partial init is
+  # cleaned up as well.
+  if [ ! -f "$STATE/network-new-host" ]; then
+    baseline="$(network_host_baseline)" || fail 'read the host network baseline before init'
+    [ "$baseline" != new ] || touch "$STATE/isolation-enabled" "$STATE/network-new-host"
+  fi
   yard -Y "$name" init --yes > "$STATE/init-$name.log" 2>&1 || {
     tail -n 80 "$STATE/init-$name.log" >&2
     fail 'real yard init failed'

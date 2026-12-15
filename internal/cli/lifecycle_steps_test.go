@@ -18,6 +18,8 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 	"golang.org/x/sys/unix"
 )
 
@@ -221,5 +223,29 @@ func TestTestVMNoOpRejectsNewAllocationBeforeWorker(t *testing.T) {
 	_, err = program.executeTestVMs(context.Background(), nil, loaded, domain.OperationPlan{OperationID: "no-op-slot"}, execution, io.Discard)
 	if !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("new allocation accepted by no-op: %v", err)
+	}
+}
+
+// A reset reads whether the policy binds the yard before its teardown, as
+// the teardown's shared retention does: the yard's ID record the policy keys
+// on need not survive the reset.
+func TestResetBaselineReadsTheBindingBeforeTheTeardown(t *testing.T) {
+	for _, bound := range []bool{false, true} {
+		cliFixture := newFixture(t)
+		policy := allowTestNetworkPolicy()
+		host := policy.Host.(*yardnetworktest.Host)
+		program := cliFixture.New(Options{RepositoryRoot: cliFixture.Root, Program: "yard", Environment: cliFixture.Environment,
+			WorkingDir: cliFixture.Root, Incus: lifecycleIncus(), NetworkPolicy: policy})
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bound {
+			host.Stored.Policy.Bindings = []yardnetwork.Binding{{Yard: networkYard(loaded.Context)}}
+		}
+		baseline, err := program.prepareResetTeardownBaseline(context.Background(), loaded)
+		if err != nil || baseline.execution.bound != bound {
+			t.Fatalf("bound=%t: baseline bound=%v err=%v", bound, baseline != nil && baseline.execution.bound, err)
+		}
 	}
 }

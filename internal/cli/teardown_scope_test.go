@@ -826,3 +826,32 @@ func TestFullTeardownRetiresOnlyOwnedIdentityAuthority(t *testing.T) {
 		})
 	}
 }
+
+// Full teardown runs from its retained runtime copy: the network policy
+// loads the yards it removes from there, not from the original repository
+// root, which may be gone.
+func TestFullTeardownLoadsNetworkYardsFromItsRuntime(t *testing.T) {
+	program, loaded, _, _, _ := teardownResetFixture(t)
+	original := loaded.Context
+	original.Paths.RepositoryRoot = "/missing-original-runtime"
+	original.Paths.ConfigDir = "/missing-original-runtime/config"
+	yards := []uninstall.RecoveryYard{{Context: original, Environment: loaded.Environment}}
+	execution := &teardownExecution{full: true}
+	execution.Yards = yards
+	contexts := program.teardownNetworkContexts(execution)
+	if len(contexts) != 1 || contexts[0].Paths.ConfigDir != filepath.Join(program.options.RepositoryRoot, "config") {
+		t.Fatalf("full teardown network contexts = %+v", contexts)
+	}
+	if _, found, err := program.networkYardLoader(contexts)(networkYard(original)); err != nil || !found {
+		t.Fatalf("load the removed yard from the runtime copy: found=%t err=%v", found, err)
+	}
+	if _, _, err := program.networkYardLoader([]domain.Context{original})(networkYard(original)); err == nil {
+		t.Fatal("the original contexts load from the runtime copy unchanged")
+	}
+	// A yard recovered from its project alone has no registration to load.
+	partial := contexts[0]
+	partial.YardName, partial.IncusProject, partial.YardInstanceName = "partial", "subyard-partial", "yard-partial"
+	if _, found, err := program.networkYardLoader([]domain.Context{partial})(networkYard(partial)); err != nil || found {
+		t.Fatalf("load an unregistered yard: found=%t err=%v", found, err)
+	}
+}

@@ -194,6 +194,11 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 				return Plan{}, err
 			}
 			u := Update{Yard: y, NIC: maps.Clone(b.OriginalNIC), Access: b.OriginalAccess, ACL: y.ACL, RemoveACL: !p.Isolation || removing}
+			// A VM keeps the fixed IPv4 isolation gave it: its address pin
+			// found that address in place and recorded none of its own.
+			if !p.Isolation && !removing && y.InstanceInfo.Type == domain.YardVM && u.NIC["ipv4.address"] == "" {
+				u.NIC["ipv4.address"] = b.IPv4
+			}
 			if p.Isolation && !removing {
 				u.NIC["name"] = "eth0"
 				u.NIC["hwaddr"] = b.MAC
@@ -227,7 +232,10 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	if err != nil {
 		return Plan{}, err
 	}
-	plan.Changed = plan.Physical || string(content) != string(encoded) || p.AppliedRevision != p.Revision || p.AppliedIsolation != p.Isolation || len(p.PendingStart) > 0 || len(p.Removing) > 0
+	plan.Changed = plan.Physical || string(content) != string(encoded) || p.AppliedRevision != p.Revision || p.AppliedIsolation != p.Isolation || len(p.PendingStart) > 0 || len(p.Removing) > 0 ||
+		// An explicit choice on a host without a saved policy is recorded:
+		// yard init then finds a saved policy and keeps it.
+		change.Isolation != nil && stored.Content == ""
 	if plan.Changed {
 		plan.Policy.Revision++
 		if plan.Policy.Revision == 0 {

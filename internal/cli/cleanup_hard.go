@@ -510,13 +510,7 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		return prepared.assess(ctx)
 	}
 	prepared.stepsComplete = true
-	prepared.steps = func() []domain.OperationStep {
-		var steps []domain.OperationStep
-		for _, phase := range []string{"backup", "verify", "reset", "restore"} {
-			steps = append(steps, domain.OperationStep{ID: "cleanup.hard." + phase, Target: loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName, Observed: "owned selected yard and independent backup boundary", Desired: phase + " projects with exact registration and bind semantics", Decision: domain.StepApply, Verify: "native operation completion and project content comparison", Consequence: "recreate selected environment while restoring registered projects from verified backup"})
-		}
-		return steps
-	}
+	prepared.steps = func() []domain.OperationStep { return hardCleanupSteps(loaded.Context) }
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, out io.Writer) (domain.AdapterResult, error) {
 		if err := check(ctx); err != nil {
 			return domain.AdapterResult{}, err
@@ -535,6 +529,21 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		return domain.AdapterResult{Schema: 1, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 	}
 	return nil
+}
+
+// hardCleanupSteps are the steps of yard cleanup --hard, whose
+// consequences its operation plan shows before it deletes anything.
+func hardCleanupSteps(yard domain.Context) []domain.OperationStep {
+	var steps []domain.OperationStep
+	for _, phase := range []string{"backup", "verify", "reset", "restore"} {
+		consequence := "recreate selected environment while restoring registered projects from verified backup"
+		if phase == "reset" {
+			consequence += "; " + defaultIsolationConsequence + "; the recreation refuses if the host cannot isolate, " +
+				"such as without nft or with a foreign port on the yard bridge, until yard network isolation off lets it continue"
+		}
+		steps = append(steps, domain.OperationStep{ID: "cleanup.hard." + phase, Target: yard.IncusProject + "/" + yard.YardInstanceName, Observed: "owned selected yard and independent backup boundary", Desired: phase + " projects with exact registration and bind semantics", Decision: domain.StepApply, Verify: "native operation completion and project content comparison", Consequence: consequence})
+	}
+	return steps
 }
 
 func (cli *CLI) boundHardCleanupRecovery(_ context.Context, loaded config.Loaded, arguments []string) (bool, error) {
@@ -707,6 +716,8 @@ func (cli *CLI) hardCleanupOperation() *CLI {
 	operation := *cli
 	operation.env = maps.Clone(cli.env)
 	operation.env["SUBYARD_PRESERVE_VM_REPORTING"] = "1"
+	// The recreation is the yard's init, from its first stage on.
+	operation.initDefaultIsolation = true
 	return &operation
 }
 
