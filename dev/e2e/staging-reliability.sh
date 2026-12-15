@@ -1779,12 +1779,14 @@ broker_ssh() {
 }
 verify_client_broker_pair() {
   local client=vms-client plain=vms-plain broker_ip
+  # The manually provisioned owner never ran init: the yards' init prepares
+  # the host network lock, and saves the client's pair.
+  pair_yard_init "$client" 2231 test-vms-client
+  pair_yard_init "$plain" 2232 ''
   # Isolating the broker yard restarts it; every lease is released.
   PAIR_ISOLATION=1
   runtime_yard network isolation on --yes || die 'isolation on failed'
   wait_state available 300 >/dev/null
-  pair_yard_init "$client" 2231 test-vms-client
-  pair_yard_init "$plain" 2232 ''
   runtime_yard network status --json | jq -e --arg client "$client" --arg plain "$plain" '
     .isolation and ([.bindings[].yard.name] | index($client) and index($plain) and index("test-yard")) and
     any(.pairs[]?; .from == $client and .to == "test-yard" and .protocol == "tcp" and .port == 22) and
