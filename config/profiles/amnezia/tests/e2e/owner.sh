@@ -93,21 +93,44 @@ else
     || die 'platform marker publication failed'
   candidate_version="$(jq -er '.version | select(type == "string" and test("^[A-Za-z0-9._+-]+$"))' \
     "$root/.subyard-acceptance/candidate.json")"
-  if [ ! -e "$fixture/bin/yard" ] && [ ! -L "$fixture/bin/yard" ]; then
-    YARD_RUNTIME_ROOT="$SUBYARD_HOME/runtime" YARD_RELEASE_CACHE="$SUBYARD_HOME/releases" \
-      YARD_BIN_DIR="$fixture/bin" YARD_SHELL_RC="$fixture/bashrc" YARD_LOGIN_RC="$fixture/profile" \
-      YARD_RELEASE_BASE_URL="file://$root/.subyard-acceptance/release" \
+  install_env=(YARD_RUNTIME_ROOT="$SUBYARD_HOME/runtime" YARD_RELEASE_CACHE="$SUBYARD_HOME/releases"
+    YARD_BIN_DIR="$fixture/bin" YARD_SHELL_RC="$fixture/bashrc" YARD_LOGIN_RC="$fixture/profile")
+  if [ -e "$fixture/bin/yard" ] || [ -L "$fixture/bin/yard" ]; then
+    :
+  elif [ "$phase" = published-init ]; then
+    # The upgrade lanes start from the exact published release pinned for the core upgrade lanes.
+    published_version="${2:-}"
+    IFS=$'\t' read -r _ installer_sha256 runtime_sha256 _ < <(
+      awk -F '\t' -v version="$published_version" '$1 == version' "$root/dev/e2e/published-upgrade-baselines.tsv")
+    [ -n "${runtime_sha256:-}" ] || die "unpinned published release $published_version"
+    installer="$fixture/subyard-install-$published_version.sh"
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 2 --max-time 300 \
+      "https://github.com/Subyard/Subyard/releases/download/v$published_version/subyard-install.sh" -o "$installer"
+    [ "$(sha256sum "$installer" | awk '{print $1}')" = "$installer_sha256" ] || die 'published installer checksum changed'
+    chmod 0700 "$installer"
+    env "${install_env[@]}" YARD_RELEASE_VERSION="$published_version" "$installer" --version "$published_version" --yes >/dev/null
+    [ "$(sha256sum "$SUBYARD_HOME/releases/$published_version/subyard-$published_version-linux-amd64.tar.gz" \
+      | awk '{print $1}')" = "$runtime_sha256" ] || die 'published runtime archive checksum changed'
+    printf '%s\n' "$published_version" > "$fixture/published-release"
+  else
+    env "${install_env[@]}" YARD_RELEASE_BASE_URL="file://$root/.subyard-acceptance/release" \
       YARD_RELEASE_VERSION="$candidate_version" \
       "$root/.subyard-acceptance/release/subyard-install.sh" --yes >/dev/null
   fi
+  # Until the upgrade lanes update to the candidate, the published release stays active.
+  active_version="$candidate_version"
+  [ ! -f "$fixture/published-release" ] || active_version="$(cat "$fixture/published-release")"
   YARD_BIN="$fixture/bin/yard"
   [ -L "$YARD_BIN" ] \
     && [ "$(readlink "$YARD_BIN")" = "$SUBYARD_HOME/runtime/current/bin/yard" ] \
-    && [ "$("$YARD_BIN" version)" = "yard $candidate_version" ] \
-    || die 'installed candidate runtime is not active'
-  printf 'amnezia_installed_candidate_verified=true\n'
+    && [ "$("$YARD_BIN" version)" = "yard $active_version" ] \
+    || die "installed runtime $active_version is not active"
+  printf 'amnezia_installed_runtime_verified=%s\n' "$active_version"
 fi
 yard() { "$YARD_BIN" -Y vpn-e2e "$@"; }
+# Releases before 0.39.0 name the AmneziaWG route vpn.
+awg_resource=awg
+[ "${active_version:-}" != 0.38.0 ] || awg_resource=vpn
 guest() { incus exec yard-vpn-e2e --project subyard-vpn-e2e -- "$@"; }
 repeat_admin_down() {
   yard vpn-admin down --yes || return
@@ -185,7 +208,7 @@ verify_state() {
 verify_enabled() {
   verify_state
   for _ in $(seq 1 45); do
-    if yard awg status | jq -e '.ready and .network_enabled and .ingress and .vpn_running' >/dev/null; then
+    if yard "$awg_resource" status | jq -e '.ready and .network_enabled and .ingress and .vpn_running' >/dev/null; then
       yard security --require-live --quiet
       return
     fi
@@ -386,6 +409,53 @@ case "$phase" in
       die 'administrative status hint is missing'
     fi
     guest findmnt -n -o FSTYPE,SIZE /srv
+    ;;
+  published-init)
+    # A VPN yard of the published release, configured as its release documented.
+    [ ! -f "$SUBYARD_CONFIG_HOME/yards/vpn-e2e/config.env" ] || die 'expected a fresh VPN yard'
+    yard init --profile amnezia --yes
+    route="$(ip -4 -j route get 1.1.1.1)"
+    yard config set RESOURCE_VPN_IPV4 "$(jq -r '.[0].prefsrc' <<<"$route")" --scope yard --yes
+    yard config set RESOURCE_VPN_INTERFACE "$(jq -r '.[0].dev' <<<"$route")" --scope yard --yes
+    port_setting=RESOURCE_AWG_PORT
+    [ "$awg_resource" = awg ] || port_setting=RESOURCE_VPN_PORT
+    yard config set "$port_setting" 51820 --scope yard --yes
+    yard start --yes
+    # shellcheck source=dev/e2e/lib-docker-mirror.sh
+    . "$root/dev/e2e/lib-docker-mirror.sh"
+    e2e_docker_mirror guest
+    yard vpn-admin up --yes
+    yard "$awg_resource" up --yes
+    yard "$awg_resource" status | jq -e '.ready and .network_enabled and .ingress' >/dev/null \
+      || die 'published release did not open the AmneziaWG route'
+    ;;
+  published-update)
+    target="${2:-}"
+    if [ -n "$target" ]; then
+      "$YARD_BIN" update --version "$target" --yes
+      printf '%s\n' "$target" > "$fixture/published-release"
+      [ "$("$YARD_BIN" version)" = "yard $target" ] || die "published release $target is not active"
+      # Report, without requiring, how the published release sees the route it inherited.
+      if yard security --require-live --quiet; then
+        printf 'amnezia_published_security=%s result=pass\n' "$target"
+      else
+        printf 'amnezia_published_security=%s result=refused\n' "$target"
+      fi
+    else
+      env YARD_RELEASE_BASE_URL="file://$root/.subyard-acceptance/release" \
+        YARD_RELEASE_VERSION="$candidate_version" "$YARD_BIN" update --yes
+      rm -f -- "$fixture/published-release"
+      [ "$("$YARD_BIN" version)" = "yard $candidate_version" ] || die 'candidate is not active after update'
+      awg_resource=awg
+      definition="$SUBYARD_CONFIG_HOME/yards/vpn-e2e/config.env"
+      grep -Eqx "RESOURCE_AWG_PORT='?51820'?" "$definition" || die 'update did not carry the AmneziaWG port'
+      grep -Eqx "RESOURCE_VPN_PORT='?51820'?" "$definition" || die 'update removed the rollback port setting'
+      # Server keys, clients, the route and security hold without an operator step.
+      verify_enabled
+      yard provision amnezia --yes
+      verify_enabled
+      printf 'amnezia_published_upgrade=pass\n'
+    fi
     ;;
   admin-down|admin-down-check)
     repeat_admin_down

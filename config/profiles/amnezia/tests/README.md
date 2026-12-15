@@ -15,7 +15,14 @@ config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane maintenance
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane setup
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane share
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane xray
+config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane published
+config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane published-hop
 ```
+
+The `published` lanes start the VPN yard and two native clients on the pinned 0.38.0 release
+and update to the candidate, `published-hop` through 0.39.0. The candidate must keep the route,
+the AmneziaWG port, the server keys and clients, and pass `yard security` and `provision amnezia`
+without an operator step.
 
 Live checks use fresh allocated test VMs and the shared `dev/agent-e2e.sh` lease
 API. Follow [the VM guide](../../../../docs/test-vms.md) before running them.
