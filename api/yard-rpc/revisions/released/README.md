@@ -163,6 +163,13 @@ stable `id` (a lowercase UUID). The ID survives `yard rename`; key a yard by
 `(hostId, id)` and read its current `name` from the inventory. Yards without an
 identity record omit it; older clients ignore it.
 
+With capability `yard-readiness-v1`, each `owner.inventory` yard of an owner
+that checks it may carry `readiness`: the owner's `freshness` of its last
+check (`absent`, `outdated`, `stale` or `current`), its `observedAt`, the
+`findings` and `unknown` counts, `securityFail`, and a `digest` that changes
+when the findings do. Reasons stay in the yard's detailed status. An owner
+asked for its inventory starts a refresh of a check that is not current.
+
 `profile.list` includes unselected profiles. Its `eligibility` reason can be
 `allowed`, `dedicated-role-required`, `exclusive-role`, `lifecycle-only` or
 `policy-disabled`; clients retain the owner's `eligible` decision and reason.
