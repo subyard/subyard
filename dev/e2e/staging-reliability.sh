@@ -1777,6 +1777,17 @@ broker_ssh() {
   timeout --signal=TERM --kill-after=10 30 incus exec "yard-$1" --project "subyard-$1" -- \
     timeout 5 bash -c "exec 3<>/dev/tcp/$2/22" >/dev/null 2>&1
 }
+# An isolation change restarts the broker yard: its address answers again
+# only after the restart, so retry the status until then.
+wait_broker_restarted() {
+  local deadline=$(( $(recovery_monotonic_seconds) + 300 ))
+  until status 30 >/dev/null 2>&1; do
+    [ "$(recovery_monotonic_seconds)" -lt "$deadline" ] \
+      || die "the broker yard did not answer within 300s after isolation $1"
+    sleep 5
+  done
+  wait_state available 300 >/dev/null
+}
 verify_client_broker_pair() {
   local client=vms-client plain=vms-plain broker_ip
   # The manually provisioned owner never ran init: the yards' init prepares
@@ -1786,7 +1797,7 @@ verify_client_broker_pair() {
   # Isolating the broker yard restarts it; every lease is released.
   PAIR_ISOLATION=1
   runtime_yard network isolation on --yes || die 'isolation on failed'
-  wait_state available 300 >/dev/null
+  wait_broker_restarted on
   runtime_yard network status --json | jq -e --arg client "$client" --arg plain "$plain" '
     .isolation and ([.bindings[].yard.name] | index($client) and index($plain) and index("test-yard")) and
     any(.pairs[]?; .from == $client and .to == "test-yard" and .protocol == "tcp" and .port == 22) and
@@ -1797,8 +1808,7 @@ verify_client_broker_pair() {
   broker_ssh "$client" "$broker_ip" || die 'the test-vms-client yard could not reach the broker SSH'
   ! broker_ssh "$plain" "$broker_ip" || die 'a yard without the profile reached the broker SSH'
   pair_yards_cleanup || die 'cleanup of the client-broker yards failed'
-  # Isolation off restarts the broker yard too; evidence collection needs it.
-  wait_state available 300 >/dev/null
+  wait_broker_restarted off
   printf 'STAGING_CLIENT_BROKER_PAIR={"client_reaches_broker_ssh":true,"plain_yard_blocked":true}\n'
 }
 verify_client_broker_pair
