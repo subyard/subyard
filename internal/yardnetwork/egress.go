@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -445,28 +446,33 @@ func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
 // ReapplyEgress applies the host egress rules again after a firewall reload
 // dropped them, as a restart of nftables.service does. Without a record no
 // rules were applied since boot, and the boot reconciler applies them. The
-// record is marked pending first, so a failed apply shows as drift.
-func (s Service) ReapplyEgress(ctx context.Context) error {
+// record is marked pending first, so a failed apply shows as drift. It waits
+// for the host lock as long as a holder, such as a managed start, keeps it;
+// only the apply itself is bounded by limit.
+func (s Service) ReapplyEgress(ctx context.Context, limit time.Duration) error {
 	if s.Lock == nil || s.Egress == nil {
 		return errors.New("host network policy lock and egress rules are required")
 	}
 	// The record lives beside the lock: without it, there is no lock either.
-	if record, err := s.Egress.ReadEgress(); err != nil || record == nil {
+	record, err := s.Egress.ReadEgress()
+	if err != nil || record == nil {
 		return err
 	}
 	release, err := s.Lock.Acquire(ctx)
 	if err != nil {
-		return err
+		// Without the lock the rules stay dropped: show them as drift.
+		return errors.Join(err, s.Egress.MarkEgressPending(record.Bridge))
 	}
 	defer release()
-	record, err := s.Egress.ReadEgress()
-	if err != nil || record == nil {
+	if record, err = s.Egress.ReadEgress(); err != nil || record == nil {
 		return err
 	}
 	if err := s.Egress.MarkEgressPending(record.Bridge); err != nil {
 		return err
 	}
-	return s.applyEgressLocked(ctx, "")
+	bounded, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return s.applyEgressLocked(bounded, "")
 }
 
 func (s Service) applyEgressLocked(ctx context.Context, bridge string) error {

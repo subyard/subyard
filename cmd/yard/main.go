@@ -244,9 +244,7 @@ func main() {
 		case os.Args[2] == "reapply":
 			// nftables.service runs this after it loads or flushes the ruleset;
 			// its oneshot start has no timeout, so a hung Incus must not block it.
-			reapplyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err = service.ReapplyEgress(reapplyCtx)
-			cancel()
+			err = service.ReapplyEgress(ctx, 30*time.Second)
 		case os.Args[2] == "apply":
 			// The lock lives in /run: a converge after a reboot, as a resumed
 			// full uninstall runs, creates it again.

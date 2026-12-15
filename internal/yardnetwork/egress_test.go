@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
@@ -223,23 +224,41 @@ func TestStartCollectsEgressWithPolicyDrift(t *testing.T) {
 	}
 }
 
+// slowLock is a host lock whose holder keeps it for wait.
+type slowLock struct {
+	Locker
+	wait time.Duration
+}
+
+func (l slowLock) Acquire(ctx context.Context) (func(), error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(l.wait):
+	}
+	return l.Locker.Acquire(ctx)
+}
+
 // After a firewall reload drops the table, reapply restores it; when it
 // cannot, the record stays pending and checks report drift. Without a
 // record since boot it does nothing.
 func TestReapplyRestoresTheTableOrLeavesDrift(t *testing.T) {
 	ctx := context.Background()
 	h, s, egress := isolatedEgressHost(t)
-	if err := s.ReapplyEgress(ctx); err != nil || egress.Applied != 0 {
+	if err := s.ReapplyEgress(ctx, time.Minute); err != nil || egress.Applied != 0 {
 		t.Fatalf("reapply without a record = %v, applied %d", err, egress.Applied)
 	}
 	if err := s.ApplyEgress(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReapplyEgress(ctx); err != nil || egress.Applied != 2 || s.CheckEgress(ctx, "") != nil {
+	// A lock held longer than the apply limit, as by a managed start, delays
+	// the reapply but does not drop it.
+	s.Lock = slowLock{Locker: s.Lock, wait: 20 * time.Millisecond}
+	if err := s.ReapplyEgress(ctx, time.Millisecond); err != nil || egress.Applied != 2 || s.CheckEgress(ctx, "") != nil {
 		t.Fatalf("reapply = %v, applied %d, check %v", err, egress.Applied, s.CheckEgress(ctx, ""))
 	}
 	h.FailInspect = errors.New("incus unavailable")
-	if err := s.ReapplyEgress(ctx); err == nil {
+	if err := s.ReapplyEgress(ctx, time.Minute); err == nil {
 		t.Fatal("reapply without Incus succeeded")
 	}
 	h.FailInspect = nil
