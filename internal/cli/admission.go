@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -295,8 +296,13 @@ func (cli *CLI) admitReleaseGate(
 		cli.writeYardGateRefusal(refusal)
 		return 1, true
 	}
-	// The fallback repairs own their completed-history permits.
+	// The fallback repairs own their completed-history permits. A gate that met
+	// an owner writer asks for a retry: no repair applies to it.
 	cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
+	if outcome.Code == releasetransition.CodePlanStale && outcome.Message == releaseruntime.ReleaseStateChanging {
+		cli.writeMutationGateRefusal(outcome, gateInspection)
+		return 1, true
+	}
 	if admission.completedScalarAuthoring {
 		if handled, code := cli.runCompletedConfigScalarAuthoring(ctx, yard, arguments, yes, *outcome, gateInspection); handled {
 			return code, true

@@ -307,7 +307,14 @@ guest runuser -u dev -- sh -c 'cat > "$HOME/.ssh/authorized_keys"' < "$state/gue
 stage 'verify nested checkout and sibling worktree spaces follow their folders'
 guest systemctl is-active --quiet subyard-herdr-discovery.timer
 status="$(yard herdr status)"
-grep -Eq "^hc machine add dev@$address:$port( --name [a-z0-9][a-z0-9._-]*)?\$" <<< "$status"
+if ! grep -Eq "^hc machine add dev@$address:$port( --name [a-z0-9][a-z0-9._-]*)?\$" <<< "$status"; then
+  # Diagnostic: proxied clients share 127.0.0.1, so sshd per-source penalties
+  # may refuse the route probe.
+  printf '%s\n' "$status" >&2
+  guest sh -c "journalctl -u ssh -n 80 --no-pager | grep -iE 'penalt|drop connection';
+    /usr/sbin/sshd -T | grep -i persourcepenalt" >&2 || true
+  fail 'herdr status printed no hc machine add line'
+fi
 # A printed label also names the SSH config block.
 label="$(sed -nE "s/^hc machine add .* --name (.*)\$/\1/p" <<< "$status")"
 [ -z "$label" ] || grep -Fxq "Host $label" <<< "$status"

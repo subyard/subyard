@@ -562,6 +562,10 @@ func newPublicReleaseInspectionError(
 	return publicReleaseInspectionError{cause: cause, outcome: outcome}
 }
 
+// ReleaseStateChanging is the transient refusal of a gate that met an owner
+// writer: a retry may pass.
+const ReleaseStateChanging = "release state is changing; retry"
+
 func observedPublicReleaseOutcome(
 	runtimeRoot string,
 	target releasetransition.ReleaseID,

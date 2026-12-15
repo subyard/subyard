@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
@@ -355,5 +357,42 @@ func TestYardStateRefreshArmsTheNextRun(t *testing.T) {
 	}
 	if len(armed) != 2 || !strings.HasSuffix(armed[0], "-a") || !strings.HasSuffix(armed[1], "-b") {
 		t.Fatalf("armed %v, want one run per release run in alternating slots", armed)
+	}
+}
+
+// A store write shares the owner barrier with observations: the release gate
+// admits a command while the worker writes, and a mutation waits only for the
+// write. Owner writers and other store writers stay excluded.
+func TestYardStateWriteLeavesTheOwnerBarrierToCommands(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	before := store.Change(id)
+	admit := fixture.New(Options{Program: "yard", Incus: incus, Executor: incus}).yardStateWriteAdmission(store)
+	release, admitted, err := admit(context.Background())
+	if err != nil || !admitted {
+		t.Fatalf("store write admitted=%v: %v", admitted, err)
+	}
+	_, observe, err := uninstall.TryOwnerSharedLock(context.Background(), fixture.DataHome)
+	if err != nil {
+		t.Fatalf("a store write refused the release gate's observation: %v", err)
+	}
+	observe()
+	if _, unlock, err := uninstall.TryOwnerLock(context.Background(), fixture.DataHome); err == nil {
+		unlock()
+		t.Fatal("an owner writer was admitted during a store write")
+	}
+	wait, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, _, err := admit(wait); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a second store writer was not serialized: %v", err)
+	}
+	go func() { time.Sleep(100 * time.Millisecond); release() }()
+	var stderr bytes.Buffer
+	program := fixture.New(Options{Program: "yard", Arguments: []string{"config", "set", "DEV_SUDO", "yes", "--scope", "host", "--yes"},
+		Incus: incus, Executor: incus, Stderr: &stderr})
+	program.yardStateRefresh = func(string) bool { return true }
+	if code := program.Run(context.Background()); code != 0 || store.Change(id) == before {
+		t.Fatalf("code=%d: a mutation during a store write kept the counter %q: %s", code, before, stderr.String())
 	}
 }

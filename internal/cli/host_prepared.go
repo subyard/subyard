@@ -179,7 +179,9 @@ func (cli *CLI) prepareHostOperation(ctx context.Context, loaded config.Loaded, 
 	if err != nil {
 		return nil, fmt.Errorf("read authoritative owner inventory: %w", err)
 	}
-	operation.snapshot = cli.hostSnapshot(inventory)
+	// Registration and repair store the recorded projection; their plans and
+	// verification bind exactly that.
+	operation.snapshot = cli.hostSnapshot(inventory).Recorded()
 	operation.step.Verify = "read the registered connection and cached authoritative inventory"
 	if verb == "add" {
 		plan, err := operation.store.PrepareRegistration(ownerinventory.Connection{

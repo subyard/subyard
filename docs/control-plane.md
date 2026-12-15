@@ -2474,14 +2474,17 @@ a start or boot is checked again.
 A prepared execution, from the CLI or RPC `operation.execute`, gives its yard's counter, or the
 host's for shared owner commands and a yard without an ID, a fresh value before it releases the
 owner barrier. Any other mutating invocation, and an RPC project copy finalize or abort, records
-its change after dispatch when the barrier is free, and otherwise hands it to a detached worker
-that waits for the barrier; a command never waits.
+its change after dispatch when no owner mutation holds the barrier, and otherwise hands it to a
+detached worker that waits it out; a command never waits.
 
 After dispatch, any invocation whose yard has no current snapshot, judged from the files alone,
 starts the hidden detached `_yard-state-refresh` worker and does not wait for it. A full uninstall
 starts none. One worker runs per host under a lock in the store, at low priority, with a 60-second
-probe limit per yard. It yields to an owner mutation in progress, writes under the owner write
-admission, and prunes snapshots of yards whose identity record is gone. At the end of a run it
+probe limit per yard. It yields to an owner mutation in progress and prunes snapshots of yards
+whose identity record is gone. Store writes hold the owner barrier shared, as observations such as
+the release gate do, and the store's own lock, so they wait out an owner mutation or a full
+uninstall. A waiting owner writer waits for the brief store write; only a caller that tries the
+exclusive barrier without waiting, such as uninstall recovery-store removal, can be refused then. At the end of a run it
 arms the next one six hours later with a transient `systemd-run --user` timer under one of two
 fixed unit names per installation, replacing the pending one. It arms the installation's
 `current/bin/yard` launcher, and only when it runs as an installed release, so a rollback to a
@@ -2496,7 +2499,7 @@ from a current snapshot at most 15 minutes old without its probe and prints
 a resource without a record and the security check probe live; a live result that differs from
 the snapshot starts the worker. Security findings compare by ID, a hash of the failure message
 without its figures. Without such a snapshot, or with `--refresh`, detailed status probes live
-and writes its records through when the barrier is free.
+and writes its records through when no owner mutation runs.
 
 The status summary renders snapshots without probing. A local yard gets one row only for drift, a
 security failure, or stale or pending data: `drift    2 findings, security FAIL  (as of 14:05; details:

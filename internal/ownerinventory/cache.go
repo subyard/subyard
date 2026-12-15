@@ -28,6 +28,10 @@ func (snapshot Snapshot) journaled() *Snapshot {
 	return &snapshot
 }
 
+// Recorded is the snapshot that registration and repair journal and cache:
+// the journaled projection. A plan built from it binds what is stored.
+func (snapshot Snapshot) Recorded() Snapshot { return *snapshot.journaled() }
+
 type Cache struct {
 	Root   string
 	failIO func(string) error
