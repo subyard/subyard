@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/incusclient"
@@ -241,8 +242,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "usage: _network-egress reapply")
 			os.Exit(2)
 		case os.Args[2] == "reapply":
-			// nftables.service runs this after it loads or flushes the ruleset.
-			err = service.ReapplyEgress(ctx)
+			// nftables.service runs this after it loads or flushes the ruleset;
+			// its oneshot start has no timeout, so a hung Incus must not block it.
+			reapplyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err = service.ReapplyEgress(reapplyCtx)
+			cancel()
 		case os.Args[2] == "apply":
 			// The lock lives in /run: a converge after a reboot, as a resumed
 			// full uninstall runs, creates it again.

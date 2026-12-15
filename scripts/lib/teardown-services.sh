@@ -59,10 +59,16 @@ done <<< "$service_inventory"
 # Recheck private ownership before removing even its unit/helper artifacts.
 [ -z "${SUBYARD_TEARDOWN_PLAN:-}" ] || teardown_guard check-profiles "$SCRIPT_DIR/.."
 
+dropin_dirs=()
 while IFS= read -r artifact; do
   [ -n "$artifact" ] || continue
   teardown_guard remove-artifact "$artifact" || exit 75
+  case "$artifact" in */*.service.d/*) dropin_dirs+=("$(dirname "$artifact")") ;; esac
 done < <(teardown_guard producer-artifacts)
+# A drop-in directory that held only a removed producer drop-in goes too.
+for dropin_dir in "${dropin_dirs[@]}"; do
+  rmdir "$dropin_dir" 2>/dev/null || true
+done
 systemctl daemon-reload
 if [[ "$service_inventory" == *$'user\t'* ]]; then
   control user daemon-reload

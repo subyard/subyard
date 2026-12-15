@@ -105,7 +105,7 @@ if [ "$action" = remove-if-unused ]; then
     fi
   fi
   teardown_stop_services
-  rmdir "$LIBEXEC_DIR" "$NFT_DROPIN_DIR" 2>/dev/null || true
+  rmdir "$LIBEXEC_DIR" 2>/dev/null || true
   ok "removed unused $UNIT_NAME"
   exit 0
 fi
@@ -138,6 +138,13 @@ exec {publication_root_fd}<&-
 install -d -o root -g root -m 0755 "$LIBEXEC_DIR" "$(dirname "$UNIT_PATH")"
 install -o root -g root -m 0755 "$publication_engine" "$RECONCILER_PATH"
 exec {publication_engine_fd}<&-
+# Before the apply below can fail: a rerun finds the unit current only with it.
+nft_dropin="$(sed "s|@SUBYARD_POWER_RECONCILER@|$RECONCILER_PATH|g" "$NFT_DROPIN_TEMPLATE")"
+if [ ! -f "$NFT_DROPIN_PATH" ] || [ "$(cat "$NFT_DROPIN_PATH")" != "$nft_dropin" ]; then
+  install -d -o root -g root -m 0755 "$NFT_DROPIN_DIR"
+  printf '%s\n' "$nft_dropin" | install -o root -g root -m 0644 /dev/stdin "$NFT_DROPIN_PATH"
+  ok "installed $NFT_DROPIN_PATH"
+fi
 # Upgrades can reach this helper without running the new host-network stage.
 # Managed starts and teardown must work before the next host reboot.
 "$RECONCILER_PATH" _network-lock ensure \
@@ -156,12 +163,6 @@ if [ ! -f "$UNIT_PATH" ] || ! cmp -s "$tmp" "$UNIT_PATH"; then
   ok "installed $UNIT_PATH"
 else
   ok "$UNIT_NAME already current"
-fi
-sed "s|@SUBYARD_POWER_RECONCILER@|$RECONCILER_PATH|g" "$NFT_DROPIN_TEMPLATE" > "$tmp"
-install -d -o root -g root -m 0755 "$NFT_DROPIN_DIR"
-if [ ! -f "$NFT_DROPIN_PATH" ] || ! cmp -s "$tmp" "$NFT_DROPIN_PATH"; then
-  install -o root -g root -m 0644 "$tmp" "$NFT_DROPIN_PATH"
-  ok "installed $NFT_DROPIN_PATH"
 fi
 systemctl daemon-reload
 if ! systemctl is-enabled --quiet "$UNIT_NAME"; then

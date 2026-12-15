@@ -129,6 +129,10 @@ EOF
     fail 'install did not prepare the network lock before enabling boot reconciliation'
   fi
   [ -f "$TEST_NETWORK_LOCK" ] || fail 'install left the upgraded host without a network lock'
+  sed "s|@SUBYARD_POWER_RECONCILER@|$SUBYARD_POWER_RECONCILER_PATH|g" \
+    "$ROOT/config/systemd/subyard-nftables-egress.conf.in" \
+    | cmp -s - "$temporary/install/nftables.service.d/subyard-egress.conf" \
+    || fail 'install did not write the nftables.service drop-in for its reconciler'
 
   # Model the operator handoff without host credentials: the query must inherit
   # its own root/engine handles, and replacing the source must not change either

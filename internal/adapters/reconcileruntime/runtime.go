@@ -2469,6 +2469,14 @@ func (runtime Runtime) powerReconcilerConverged(ctx context.Context) bool {
 	if string(contents) != expected {
 		return false
 	}
+	// The nftables.service drop-in beside the unit re-applies the egress table.
+	dropIn, err := os.ReadFile(filepath.Join(filepath.Dir(unit), "nftables.service.d", "subyard-egress.conf"))
+	dropInTemplate, templateErr := os.ReadFile(filepath.Join(runtime.RepositoryRoot,
+		"config", "systemd", "subyard-nftables-egress.conf.in"))
+	if err != nil || templateErr != nil ||
+		string(dropIn) != strings.ReplaceAll(string(dropInTemplate), "@SUBYARD_POWER_RECONCILER@", reconciler) {
+		return false
+	}
 	systemctl, err := runtime.executableFromPath("systemctl")
 	if err != nil {
 		return false
