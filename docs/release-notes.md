@@ -66,8 +66,10 @@
   setting is `RESOURCE_AWG_PORT` (formerly `RESOURCE_VPN_PORT`). A custom `RESOURCE_VPN_PORT` is not
   carried over; set `RESOURCE_AWG_PORT` instead.
 - A new `xray` resource publishes XRay on TCP `RESOURCE_XRAY_PORT` (default 443) of the owner IPv4.
-- `init` and `start` open no public VPN route; open each with `awg up`, `xray up` or `vpn-admin up`.
-  A route the update left closed reopens the same way.
+- `init` and `start` no longer open the public VPN route; open each with `awg up`, `xray up` or
+  `vpn-admin up`. A route the update left closed reopens the same way.
+- Detailed `yard status` shows the published endpoint of `awg`, `xray` and `vpn-admin` as
+  `IPV4:PORT/PROTOCOL` while the resource is up.
 - Run `yard xray down` before rolling back to 0.38.0.
 
 ### Shared credentials
