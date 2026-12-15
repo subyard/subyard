@@ -705,8 +705,8 @@ class Claude:
             elif state == 'started':
                 self.phase = 'started'
                 self.answer_start = len(self.w.answers)
-            elif state == 'completed' and self.phase == 'queued':
-                # Without a started report, the last result before completion is ours.
+            elif state == 'completed':
+                # Our message ended without a result after it started: use the held result, if any.
                 self.turn_end(self.held or {})
         elif kind == 'assistant':
             # Task tool sub-agents stream their messages with the parent tool call ID.

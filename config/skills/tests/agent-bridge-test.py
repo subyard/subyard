@@ -316,6 +316,8 @@ def begin(text):
             {'task_id': 'fixture-task', 'task_type': 'local_bash', 'description': 'Fixture background task'}]})
         Path('fixture-background-task').touch()
         finish('started:background')
+    elif scenario == 'no-result':
+        emit({'type': 'command_lifecycle', 'command_uuid': command, 'state': 'completed', 'session_id': session})
     elif scenario == 'large':
         assert text.split('\n')[-2] == 'x' * (1024 * 1024)
         finish('complete large frame')
@@ -439,7 +441,8 @@ for line in sys.stdin:
     else:
         if message.get('type') == 'user':
             text = message['message']['content'][0]['text']
-            lifecycle = {'type': 'command_lifecycle', 'command_uuid': message.get('uuid'), 'session_id': session}
+            command = message.get('uuid')
+            lifecycle = {'type': 'command_lifecycle', 'command_uuid': command, 'session_id': session}
             emit({**lifecycle, 'state': 'queued'})
             if not scenario and Path('fixture-background-task').exists():
                 # Like the CLI, a resumed session first ends a turn for the task the previous process left.
@@ -686,6 +689,8 @@ class Bridge(unittest.TestCase):
         self.cli('resume', root)
         self.assertEqual(self.done(root), 'resumed:next-task')
         self.assertNotIn('background_tasks', self.result(root))
+        # A started message that completes without a result fails instead of waiting.
+        self.done(self.start('claude', 'no-result'), 'failed')
 
     def test_claude_retires_only_the_followup_that_returned_an_error(self):
         root, gate = self.start_message('claude')
