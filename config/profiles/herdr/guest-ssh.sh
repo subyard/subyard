@@ -45,6 +45,7 @@ user="${2:-}"
 case "${1:-}" in
     check) matches; exit ;;
     absent) absent; exit ;;
+    owned) owned; exit ;;
     ensure)
         if matches; then effective; exit; fi
         stage=$(mktemp "${policy}.XXXXXX")

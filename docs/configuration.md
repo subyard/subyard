@@ -1297,7 +1297,10 @@ Changing `DEV_USER` on an installed yard is reconciled by plain `yard init`; no
 release migration is required. The confirmed plan renames the verified existing
 account and its private primary group, keeps their numeric UID and GID, and moves
 the canonical home in place. Managed profile owners rebind their own account
-references; user data and unrelated configuration remain intact. `DEV_UID` changes
+references; user data and unrelated configuration remain intact. Owners of the
+applied profile selection and deselected profiles that are still installed take part;
+a profile selected in the same init is installed afterwards for the new login.
+`DEV_UID` changes
 are not account migrations. For a stopped yard, the same plan may temporarily start
 it for inspection and restores its desired power afterwards.
 

@@ -1611,6 +1611,20 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 observed=runtime.observe()
                 self.assertEqual(observed['state'], 'current')
                 self.assertEqual(observed['actual'],observed['desired'])
+                # A manager reload or restart changes only process state, which the
+                # stale fingerprint leaves out; a unit state change still shows.
+                states[guest.COLLECTOR].update(ActiveState='active', UnitFileState='enabled')
+                stale = runtime.observe()
+                self.assertEqual(stale['state'], 'stale')
+                shown = dict(line.split('=', 1) for line in manager('show', guest.COLLECTOR).splitlines())
+                prefix = shown['ExecStart'].split(' ; start_time=')[0]
+                for changed in ({'MainPID': '4242'}, {'SubState': 'exited'}, {'ExecStart': prefix+' ; start_time=[n/a] ; pid=0 ; }'}):
+                    states[guest.COLLECTOR].update(changed)
+                    self.assertEqual(runtime.observe()['actual'], stale['actual'], changed)
+                states[guest.COLLECTOR]['ActiveState'] = 'inactive'
+                self.assertNotEqual(runtime.observe()['actual'], stale['actual'])
+                states[guest.COLLECTOR] = dict(ActiveState='inactive', UnitFileState='disabled')
+                self.assertEqual(runtime.observe(), observed)
                 self.assertEqual(marker.read_bytes(), b'history')
                 self.assertTrue((root/'data/drain.json').exists())
                 # A fresh unselected run, packaged or from plain source, needs no

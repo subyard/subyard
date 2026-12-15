@@ -57,6 +57,10 @@ def run(arguments, **kwargs):
                 if settings:
                     print('telemetry: unconverged settings: '+', '.join(settings), file=sys.stderr)
                 continue
+            # The guest builds this line with the identity authority's sanitised refusal.
+            if line.startswith('Telemetry identity: '):
+                print(line, file=sys.stderr)
+                continue
             match = SAFE_GUEST_FAILURE.fullmatch(line)
             if match:
                 print(f'telemetry: local reconciliation failed ({match["kind"]} at {match["location"]})', file=sys.stderr)

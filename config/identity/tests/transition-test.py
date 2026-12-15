@@ -264,6 +264,14 @@ reconcile_dev_sudo "$2"
         self.transition.release_linger(plan)
         self.assertEqual(calls,[['loginctl','disable-linger'],['systemctl','stop']])
 
+    def test_engine_approvals_pass_native_assessment(self):
+        plan=self.plan()
+        approved=dict(plan,owners={},settings={'DEV_USER':'dev'},profiles=['sample'])
+        self.assertEqual(identity.assessed(approved),plan)
+        self.transition.prepared_matches(approved)
+        with self.assertRaisesRegex(ValueError,'identity native state changed'):
+            self.transition.prepared_matches(dict(approved,linger=not plan['linger']))
+
     def test_missing_ssh_socket_requires_an_exact_native_absence_observation(self):
         def show(arguments,**kwargs):
             if arguments[2]=='ssh.service':return SimpleNamespace(returncode=0,stdout='LoadState=loaded\nActiveState=active\nKillMode=process\n')

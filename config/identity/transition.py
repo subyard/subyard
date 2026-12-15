@@ -36,6 +36,11 @@ def fingerprint(value):
     return hashlib.sha256(encoded(value)).hexdigest()
 
 
+# The engine adds these approvals to the native assessment it was given.
+def assessed(plan):
+    return {name: value for name, value in plan.items() if name not in ('owners', 'settings', 'profiles')}
+
+
 class Transition:
     # Tests inject a disposable filesystem and account-tool implementation. The
     # native entrypoint never accepts an alternate root or account tool.
@@ -603,7 +608,7 @@ class Transition:
 
     def prepared_matches(self,plan):
         observed=self.prepare(plan['old']['user'],plan['new']['user'],plan['old']['uid'],plan['source'],plan['yard'],plan['packages'],plan.get('owners'))
-        expected={name:value for name,value in plan.items() if name not in ('owners','settings')}
+        expected=assessed(plan)
         if observed['boot']!=plan['boot']:
             # Native reboot may restart the same enabled listener. Original
             # listener/owner intent remains in the protected approved recipe.
@@ -793,7 +798,7 @@ def main():
         return
     if mode == 'begin':
         plan = request['plan']
-        if request['expected'] not in (fingerprint(plan), fingerprint({name: value for name, value in plan.items() if name not in ('owners', 'settings')})):
+        if request['expected'] not in (fingerprint(plan), fingerprint(assessed(plan))):
             raise IdentityRefusal('identity plan changed')
         with transition.locked():
             if transition.journal.exists() or transition.journal.is_symlink():

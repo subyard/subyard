@@ -32,7 +32,13 @@ cleanup() {
       [ -f "$diagnostic" ] || continue
       printf 'identity diagnostic: %s\n' "${diagnostic##*/}"
       grep -E '^yard:|^Error|^telemetry:|^git-fetch:|identity transition|identity prerequisite|changed since|pending identity|native identity' "$diagnostic" | tail -12
+      printf 'identity diagnostic tail: %s\n' "${diagnostic##*/}"
+      grep -vE '^ *(guard|verify|desired|observed):' "$diagnostic" | tail -25
     done
+    # Owner unit history explains a runtime that turns stale after its apply.
+    guest systemctl show subyard-telemetry.service subyard-telemetry-runs.service --no-pager \
+      -p Id,ActiveState,SubState,UnitFileState,User,MainPID,ExecStart,ActiveEnterTimestamp,InactiveEnterTimestamp,NRestarts || true
+    guest journalctl --no-pager -o short-precise -n 60 -u subyard-telemetry.service -u subyard-telemetry-runs.service || true
     guest python3 - <<'PYG'
 import json,pwd
 from pathlib import Path
@@ -378,3 +384,14 @@ yard start --yes
 yard shell -- id -un | grep -Fx dev
 printf 'PASS: stopped init renames and restores desired power; legacy inspection caches its verified identity\n'
 printf 'PASS: retired identity authority permits a second rename and ordinary repeat init\n'
+# An owner deselected in the renaming init is still applied: it is renamed with
+# the applied selection, then the ordinary refresh after the rename disables it.
+yard config set DEV_USER fixture-scope --scope yard --yes
+yard config set ENVIRONMENT_PROFILES git-fetch --scope yard --yes
+yard init --yes > "$STATE/identity-deselect.log" 2>&1
+yard shell -- id -un | grep -Fx fixture-scope
+guest python3 -c 'import json; from pathlib import Path; assert json.loads(Path("/etc/subyard/guest-runtime.json").read_text())["last_success"]["selected_profiles"]==["git-fetch"]'
+if guest systemctl is-active --quiet subyard-telemetry.service; then
+  printf 'init-settings: deselected telemetry collector still runs after the rename\n' >&2; exit 1
+fi
+printf 'PASS: a rename that deselects an applied owner renames it, then removes it\n'

@@ -3296,7 +3296,8 @@ and profiles with host owner or infrastructure services cannot declare it.
 The hook accepts `observe`, or `apply OPERATION_ID ACTUAL_SHA256 DESIRED_SHA256`, and emits only a
 bounded JSON object with `state`, `actual`, `desired`, optional `hook_binding` and optional
 `ownership_absent`. States are `absent`, `deferred`, `current` and `stale`. Installed states
-carry lowercase SHA-256 fingerprints. Observe must not mutate state.
+carry lowercase SHA-256 fingerprints. Observe must not mutate state. Fingerprints must not depend
+on process state such as a main PID or exec status, which a manager reload or restart changes.
 A `stale` observation may add one `consequence`: a short sentence of at most 200 bytes from a
 plain-text alphabet, such as a service restart that apply performs. Update, migrate and `yard init`
 plans disclose it before their single confirmation; release plans name the yards once per distinct
@@ -3690,6 +3691,12 @@ authority helper, quiesces at `prepared`, then rebinds at `account-ready`. Owner
 preserve unrelated state and accept only their recorded old or projected new
 artifacts on retry. Core does not rewrite arbitrary profile JSON or branch on
 profile names; an installed owner without this contract refuses identity changes.
+First planning fixes which rebind owners take part and the `ENVIRONMENT_PROFILES` value
+their hooks see, and records both in the approved plan. The selection is the applied
+`selected_profiles` from the guest facts; an unselected owner takes part only while its
+`observe` does not prove nothing is installed (`absent`, or `current` with
+`ownership_absent`). Without a readable applied selection, every rebind owner takes part
+with the desired selection. Recovery reads owners and selection only from the plan.
 Independent owners keep no state that names the developer account beyond the home
 and numeric UID that the transition preserves. Each shipped runtime profile must
 declare a contract; a shipped catalog test enforces it. A rebind recipe can list

@@ -125,6 +125,13 @@ def stock_dropin(path, before=None):
             and all(line.decode('latin-1') in LXC_DROPIN for line in lines[1:]))
 
 
+def stable_states(states):
+    """Unit facts without process state: a manager reload or restart changes only the latter."""
+    return {unit: {key: value.split(' ; start_time=', 1)[0] if key == 'ExecStart' else value
+                   for key, value in fields.items() if key not in ('MainPID', 'SubState')}
+            for unit, fields in states.items()}
+
+
 class Runtime:
     def __init__(self, source, user, selected, agents, control=Path('/var/lib/subyard/telemetry-control'),
                  data=Path('/var/lib/subyard/telemetry'), library=Path('/usr/local/lib/subyard-telemetry'),
@@ -608,7 +615,7 @@ class Runtime:
         converged = converged and native_current
         skill_current = not self.selected or self.skill_delivery('check-registered')
         actual = hashlib.sha256(json.dumps({'files': files, 'safefs_receipt': hashlib.sha256(support.receipt or b'').hexdigest(),
-                                            'inventory_current': inventory_current, 'cutover_pending': cutover_pending, 'states': states, 'native_current': native_current, 'skill_current': skill_current, 'policy_current': policy_current}, sort_keys=True).encode()).hexdigest()
+                                            'inventory_current': inventory_current, 'cutover_pending': cutover_pending, 'states': stable_states(states), 'native_current': native_current, 'skill_current': skill_current, 'policy_current': policy_current}, sort_keys=True).encode()).hexdigest()
         converged = converged and skill_current and policy_current
         desired = self.desired()
         result = {'state': 'current' if converged else 'stale', 'actual': desired if converged else actual, 'desired': desired}
