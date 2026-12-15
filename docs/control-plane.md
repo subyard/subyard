@@ -2483,7 +2483,8 @@ starts none. One worker runs per host under a lock in the store, at low priority
 probe limit per yard. It yields to an owner mutation in progress and prunes snapshots of yards
 whose identity record is gone. Store writes hold the owner barrier shared, as observations such as
 the release gate do, and the store's own lock, so they wait out an owner mutation or a full
-uninstall and never refuse a command. At the end of a run it
+uninstall. A waiting owner writer waits for the brief store write; only a caller that tries the
+exclusive barrier without waiting, such as uninstall recovery-store removal, can be refused then. At the end of a run it
 arms the next one six hours later with a transient `systemd-run --user` timer under one of two
 fixed unit names per installation, replacing the pending one. It arms the installation's
 `current/bin/yard` launcher, and only when it runs as an installed release, so a rollback to a

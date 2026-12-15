@@ -730,7 +730,7 @@ func (runtime *Runtime) lockReleaseTransition(ctx context.Context, grant release
 	readOnlyGate := grant == "" && (journalGateLaunch(ctx, request) != nil || observing(ctx))
 	unlock, err := runtime.lockReleaseSelection(ctx, readOnlyGate)
 	if readOnlyGate && errors.Is(err, unix.EWOULDBLOCK) {
-		return nil, staleReleaseState(request.RuntimeRoot, request.Target, "release state is changing; retry", "retry the command")
+		return nil, staleReleaseState(request.RuntimeRoot, request.Target, ReleaseStateChanging, "retry the command")
 	}
 	return unlock, err
 }

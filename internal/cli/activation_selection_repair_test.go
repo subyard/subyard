@@ -1113,8 +1113,8 @@ func TestActivationSelectionRepairCanDisableRemovedProfile(t *testing.T) {
 	}
 }
 
-// A gate refusal that asks for a retry, here release state changing under an
-// owner writer, is reported as is: no repair fallback applies to it.
+// A gate that met an owner writer asks for a retry, and its refusal is
+// reported as is: no repair fallback applies to it.
 func TestActivationSelectionRepairLeavesAPlanStaleGateRefusal(t *testing.T) {
 	cliFixture, root, _, _, environment := newActivationSelectionRepairFixture(t, activationProfileRepairAssets())
 	_, unlock, err := uninstall.TryOwnerLock(context.Background(), cliFixture.DataHome)
