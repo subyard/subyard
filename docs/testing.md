@@ -836,7 +836,9 @@ forwards arguments. Each profile owns its fixtures, assertions and lease cleanup
 Release acceptance inventories core and all shipped profiles against the same candidate, including
 host-free checks and the compatibility matrix. With a schema version 2 catalog, each release lane
 runs at its [declared placement tier](reference/release-publication.md#release-levels) or stronger,
-and a full release uses VMs for every physical check. Release smoke runs on three VM images, and
+and a full release uses VMs for every physical check except the
+[`CI_HOSTED_RUNNER` checks](reference/release-publication.md#hosted-release-checks),
+which run on the hosted runner. Release smoke runs on three VM images, and
 eligible VM checks run through Release VM checks on GitHub-hosted runners. Its nested-VM checks
 run on Intel runners only, in copies with retry runs like the Periodic nested job below; see
 [hosted release checks](reference/release-publication.md#exact-candidate-hosted-release-checks).
@@ -946,8 +948,10 @@ A `vm` or `system-container` check leases from the candidate pool on its runner.
 `lease.cpu` to the matrix's `cpu` field when present, and the hosted wrapper uses it to size the
 pool's VMs. The resolved VM tier and a declared `nested-vm` need select the Intel job and its CPU
 exclusions and retries. Periodic schedules
-`runner` checks only in the `ubuntu-24.04` plan. The OS-dependent `vm:p0-yard-maintenance` also
-runs on the `vm` tier for `debian-13` and `ubuntu-26.04`, with Intel scheduling.
+`runner` checks only in the `ubuntu-24.04` plan. A runner check whose `tier_by_image` names `vm`
+for `debian-13` and `ubuntu-26.04`, such as `vm:p0-yard-maintenance`, the P0 `release` and
+`nested-teardown` lanes, `periodic:disk-tmp-acceptance` and the release runner checks of the
+Android, telemetry and test-vms profiles, also runs on the `vm` tier there, with Intel scheduling.
 `dev/ci/runner-lease.sh` grants the hosted job itself as the single guest. These jobs skip the pool
 and Intel retry scheduling. `periodic:container-pool`
 proves a system-container lease on the candidate pool (acquire, SSH, release, empty slot project)
@@ -998,8 +1002,9 @@ The `periodic:nm-guard/fresh` and `periodic:nm-guard/upgrade` checks use the sel
 lease image and run by default. They are outside release acceptance. So are
 `periodic:yard-network-policy` and `periodic:proxy-address-boot`, which run the same-host network
 policy and delayed proxy-address boot acceptance from the [VM guide](test-vms.md), and the guest
-temporary storage check `periodic:disk-tmp-acceptance`, which boots a VM inside the leased VM and
-therefore runs as a nested check on Intel.
+temporary storage check `periodic:disk-tmp-acceptance`. It boots a VM inside its lease, so it runs on
+the hosted runner on Ubuntu 24.04 and as a nested check on Intel on the other images; its restarts
+are yard stops and starts, not host reboots.
 
 A manual dispatch can name the check ids to run in `checks`. The planner refuses the dispatch if
 any requested check is unavailable for its image, or if `checks` is not empty but names no check

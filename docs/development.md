@@ -190,7 +190,9 @@ detached SHA-256. Runtime releases use the
 [prepare → accept → publish flow](reference/release-publication.md). CI builds the exact assets
 and publication verifies the immutable release. With a schema version 2 catalog, each release lane
 runs at its [declared placement tier](reference/release-publication.md#release-levels) or stronger,
-and a full release uses VMs for every physical check. Release smoke runs on three VM images, and
+and a full release uses VMs for every physical check except the
+[`CI_HOSTED_RUNNER` checks](reference/release-publication.md#hosted-release-checks),
+which run on the hosted runner. Release smoke runs on three VM images, and
 eligible VM checks run through Release VM checks on GitHub-hosted runners.
 Local VM checks use slots 1–4 by default.
 Use `--slots slot-2,slot-4` for an exact set or `--slot-count 2` for the first two slots.

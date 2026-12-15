@@ -668,7 +668,9 @@ lists the lanes without a slot.
 
 With a schema version 2 catalog, each release lane runs at its
 [declared placement tier](reference/release-publication.md#release-levels) or stronger, and a
-full release uses VMs for every physical check. Release smoke runs on Debian 13, Ubuntu 24.04 and
+full release uses VMs for every physical check except the
+[`CI_HOSTED_RUNNER` checks](reference/release-publication.md#hosted-release-checks),
+which run on the hosted runner. Release smoke runs on Debian 13, Ubuntu 24.04 and
 Ubuntu 26.04. Eligible VM checks run through Release VM checks on GitHub-hosted runners.
 
 During the full owner compatibility chain, before current `yard init`, VM1 seeds the legacy
@@ -826,7 +828,8 @@ bash config/profiles/test-vms/tests/e2e/acceptance.sh --slot "$slot" --lane memo
 
 Release acceptance declares it as `profile:test-vms/memory-boundary`, independently of
 the cold-upgrade and full-uninstall lanes. The controller runs the normal test-vms local
-prerequisites and leases one `android-test` VM for the full broker fixture, including
+prerequisites and leases the hosted runner on Ubuntu 24.04, or one `android-test` VM on the
+other images, for the full broker fixture, including
 renewal, natural expiry and clean reacquisition. Telemetry calls the same fixture with
 `--telemetry-resources` for short allocation/held-pair observations and ordinary release;
 it leaves renewal and natural-expiry waits to this owner lane.
@@ -863,7 +866,7 @@ retain host-free contracts.
 | `power-systemd` | VM1 when targeted; VM2 worker in full; real Incus, Ubuntu 24.04/systemd 255; 900-second image-cache fill, 600-second local launch, 300-second restart and bounded TERM-to-KILL Incus commands | test-owned image alias, marker-owned synthetic incompatible-unit parser project plus snapshotted/restored host power runtime | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-power-systemd` |
 | `reboot-verify` | VM1, real Incus and cached image preparation; published-anchor upgrade, refused anchor rollback and a candidate-built compatible rollback/roll-forward fixture; two boot checks with bounded power reconciliation: the desired-running yard is restored after the first and the desired-stopped yard stays stopped after the second | marked upgrade fixture, two guest reboots, snapshotted/restored host power runtime | targeted transport/recovery diagnostic |
 | `legacy-continuation` | VM1 when targeted; VM2 worker in full; frozen installed candidate and two bounded reboots | explicitly synthetic unmarked native project, protected continuation grant and snapshotted/restored host power runtime | targeted grant lifecycle acceptance; required in full; release acceptance runs it as `vm:p0-legacy-continuation` |
-| `yard-maintenance` | Hosted `runner` in Periodic E2E on Ubuntu 24.04; VM1 for full release acceptance. Frozen candidate and pinned 0.28.0 → 0.28.1 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
+| `yard-maintenance` | Hosted `runner` in Periodic E2E and release acceptance on Ubuntu 24.04; VM1 on the other images. Frozen candidate and pinned 0.28.0 → 0.28.1 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
 | `init-settings` | VM1, frozen candidate; one container yard | `config set` to plain `init` without `migrate`, config apply/status and a configured guest file hash, ordinary commands before it, failed-hook retry and same-UID/GID `DEV_USER` rename with a native cut, stopped-yard recovery and a second rename | targeted; run for init-owned settings, release readiness or developer identity changes |
 | `release-smoke` | VM1, shared published anchor, candidate package and one reboot | marked yard/project plus retained operator and guest data | singleton retained-data/reboot evidence; also required in smoke and full |
 | `peer` | pair of system containers for the targeted lane and synthetic keys | marked cross-owner RPC, project and credential fixtures | VM smoke and full also cover fresh init, cross-owner projects and RPC, offline projects, and credentials |

@@ -2775,6 +2775,22 @@ class HostedInventory(unittest.TestCase):
                 "raise AssertionError('candidate executed')\n")
             self.assertEqual(m.hosted_nested_checks(frozen, {}), {name})
 
+    def test_older_candidate_keeps_its_own_runner_placement(self):
+        # The candidate's hosted-tier command places its checks, whatever set the controller pins.
+        gradle, share = "profile:android/gradle", "profile:android/share"
+        entry = {"tier": "runner", "needs": ["kvm", "nested-vm"], "lease": {"cpu": 3}}
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(m, "tiered_catalog", return_value=True), \
+             patch.object(m, "check_declarations", return_value={gradle: entry, share: entry | {"needs": ["kvm"]}}):
+            frozen = Path(temporary)
+            (frozen / "dev").mkdir()
+            for source in (f"CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({{ {share!r} }})\n", ""):
+                (frozen / "dev/release-acceptance.py").write_text(source)
+                with self.subTest(source=source):
+                    self.assertEqual(m.hosted_nested_checks(frozen, {}), {gradle})
+                    self.assertEqual(m.placement_tiers(frozen, {}, "full")[gradle], "vm")
+            self.assertEqual(m.hosted_nested_checks(root, {}), set())
+
     def test_pre_intel_candidate_keeps_frozen_cpu_placement(self):
         ordinary, nested = "profile:fixture", "vm:p0-full"
         frozen_entries = {ordinary: {"needs": ["reboot"]}, nested: {"needs": ["kvm"]}}
@@ -2790,7 +2806,11 @@ class HostedInventory(unittest.TestCase):
 
     def test_runner_tier_hosted_check_leases_its_own_runner(self):
         # The share lane needs a responsive emulator UI; a VM inside the hosted runner VM is too slow.
-        self.assertEqual(m.CI_HOSTED_RUNNER, {"profile:android/share"})
+        # The others run their KVM guests on the runner, so they need no Intel nested-VM job.
+        self.assertEqual(m.CI_HOSTED_RUNNER, {
+            "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
+            "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
+            "vm:p0-yard-maintenance"})
         hosted = ("SUBYARD_E2E_TIER", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")
         environment = {key: value for key, value in os.environ.items() if key not in hosted}
         broker = []
@@ -2823,7 +2843,7 @@ class HostedInventory(unittest.TestCase):
         inventory = m.profile_inventory(m.ROOT)
         self.assertFalse(m.CI_HOSTED_RUNNER & m.hosted_nested_checks(m.ROOT, inventory))
         full = m.placement_tiers(m.ROOT, inventory, "full")
-        self.assertEqual({name for name, tier in full.items() if tier != "vm"}, {"profile:android/share"})
+        self.assertEqual({name for name, tier in full.items() if tier != "vm"}, m.CI_HOSTED_RUNNER)
         self.assertEqual(m.placement_tiers(m.ROOT, inventory, "ordinary")["profile:android/share"], "runner")
         for check, tier in (("profile:android/share", "runner"), ("profile:android/full", "vm")):
             with patch.object(sys, "argv", ["release-acceptance.py", "hosted-tier", check]), \

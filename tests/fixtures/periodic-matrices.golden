@@ -50,11 +50,15 @@
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "cpu": 3, "id": "profile:android/memory-lease", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "cpu": 3, "id": "profile:android/gradle", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local", "--slot", "1"], "id": "profile:telemetry/local", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "debian-13", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm", "reboot"], "tier": "vm"}
+{"command": ["--image", "debian-13", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm"], "tier": "vm"}
 
 [debian-13 all checks]
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "p0-full-uninstall", "--slot", "1"], "id": "vm:p0-full-uninstall", "tier": "vm"}
@@ -131,11 +135,15 @@
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "cpu": 3, "id": "profile:android/memory-lease", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "cpu": 3, "id": "profile:android/gradle", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local", "--slot", "1"], "id": "profile:telemetry/local", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "debian-13", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm", "reboot"], "tier": "vm"}
+{"command": ["--image", "debian-13", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "debian-13", "timeout", "--signal=TERM", "--kill-after=600s", "90m", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus", "--slot", "1"], "id": "p0:real-incus", "manual": true, "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "debian-13", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "yard-adoption", "--", "bash", "dev/e2e/yard-adoption.sh"], "id": "periodic:yard-adoption", "manual": true, "needs": ["kvm", "idmap-shift"], "tier": "vm"}
 {"command": ["--image", "debian-13", "timeout", "--signal=TERM", "--kill-after=600s", "45m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "broker-storage-contract", "--", "bash", "dev/e2e/broker-storage-contract.sh"], "id": "periodic:broker-storage-contract", "manual": true, "needs": ["kvm"], "tier": "vm"}
@@ -175,9 +183,12 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--published-rollback", "--slot", "1"], "id": "profile:telemetry/published-rollback", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "full-uninstall", "--slot", "1"], "id": "profile:test-vms/full-uninstall", "tier": "vm"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms-client/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:test-vms-client", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/user-dotfiles/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-dotfiles", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/user-skills/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-skills", "tier": "vm"}
+{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm", "tier_reason": "the published baseline's route guard rejects the veth uplink of a system-container lease"}
@@ -185,6 +196,7 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", "--slot", "1"], "id": "p0:init-settings", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
 {"command": ["--image", "ubuntu-24.04", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"], "id": "vm:incus-apparmor-probe", "needs": ["apparmor", "idmap-shift"], "tier": "vm", "tier_reason": "the live AppArmor confinement probe requires shifted Incus mounts"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "cleanup-acceptance", "--", "env", "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh", "bash", "dev/e2e/cleanup-acceptance.sh"], "id": "periodic:cleanup-acceptance", "needs": ["idmap-shift"], "tier": "vm", "tier_reason": "needs idmapped shift=true mounts unavailable in system-container leases"}
+{"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm"], "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "90m", "bash", "dev/e2e/yard-network-policy.sh", "--slot", "1"], "id": "periodic:yard-network-policy", "needs": ["host-network", "reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "bash", "dev/e2e/proxy-address-boot.sh", "--slot", "1"], "id": "periodic:proxy-address-boot", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "45m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "sudo-terminal-ownership", "--", "bash", "dev/e2e/sudo-terminal-ownership.sh"], "id": "periodic:sudo-terminal-ownership", "needs": ["idmap-shift"], "tier": "vm", "tier_reason": "needs idmapped shift=true mounts unavailable in system-container leases"}
@@ -196,10 +208,6 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm", "reboot"], "tier": "vm"}
 
 [ubuntu-24.04 all checks]
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "p0-full-uninstall", "--slot", "1"], "id": "vm:p0-full-uninstall", "tier": "vm"}
@@ -242,10 +250,13 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--published-rollback", "--slot", "1"], "id": "profile:telemetry/published-rollback", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "full-uninstall", "--slot", "1"], "id": "profile:test-vms/full-uninstall", "tier": "vm"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms-client/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:test-vms-client", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/user-dotfiles/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-dotfiles", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/user-skills/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-skills", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "transport", "--slot", "1"], "id": "p0:transport", "tier": "system-container"}
+{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm", "tier_reason": "the published baseline's route guard rejects the veth uplink of a system-container lease"}
@@ -259,6 +270,7 @@
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "45m", "bash", "dev/e2e/config-sync-acceptance.sh", "--slot", "1"], "id": "periodic:config-sync", "tier": "system-container"}
 {"command": ["--image", "ubuntu-24.04", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"], "id": "vm:incus-apparmor-probe", "needs": ["apparmor", "idmap-shift"], "tier": "vm", "tier_reason": "the live AppArmor confinement probe requires shifted Incus mounts"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "cleanup-acceptance", "--", "env", "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh", "bash", "dev/e2e/cleanup-acceptance.sh"], "id": "periodic:cleanup-acceptance", "needs": ["idmap-shift"], "tier": "vm", "tier_reason": "needs idmapped shift=true mounts unavailable in system-container leases"}
+{"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm"], "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "90m", "bash", "dev/e2e/yard-network-policy.sh", "--slot", "1"], "id": "periodic:yard-network-policy", "needs": ["host-network", "reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "bash", "dev/e2e/proxy-address-boot.sh", "--slot", "1"], "id": "periodic:proxy-address-boot", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "45m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "sudo-terminal-ownership", "--", "bash", "dev/e2e/sudo-terminal-ownership.sh"], "id": "periodic:sudo-terminal-ownership", "needs": ["idmap-shift"], "tier": "vm", "tier_reason": "needs idmapped shift=true mounts unavailable in system-container leases"}
@@ -285,10 +297,6 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm", "reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "90m", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus", "--slot", "1"], "id": "p0:real-incus", "manual": true, "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "yard-adoption", "--", "bash", "dev/e2e/yard-adoption.sh"], "id": "periodic:yard-adoption", "manual": true, "needs": ["kvm", "idmap-shift"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "timeout", "--signal=TERM", "--kill-after=600s", "45m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "broker-storage-contract", "--", "bash", "dev/e2e/broker-storage-contract.sh"], "id": "periodic:broker-storage-contract", "manual": true, "needs": ["kvm"], "tier": "vm"}
@@ -331,11 +339,15 @@
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "cpu": 3, "id": "profile:android/memory-lease", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "cpu": 3, "id": "profile:android/gradle", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local", "--slot", "1"], "id": "profile:telemetry/local", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm", "reboot"], "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm"], "tier": "vm"}
 
 [ubuntu-26.04 all checks]
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "p0-full-uninstall", "--slot", "1"], "id": "vm:p0-full-uninstall", "tier": "vm"}
@@ -412,11 +424,15 @@
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance", "--slot", "1"], "id": "vm:p0-yard-maintenance", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/release-vm-check.sh", "staging-reliability", "--slot", "1"], "id": "vm:staging-reliability", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--slot", "1"], "cpu": 4, "id": "profile:amnezia", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "cpu": 3, "id": "profile:android/memory-lease", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "cpu": 3, "id": "profile:android/gradle", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local", "--slot", "1"], "id": "profile:telemetry/local", "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade", "--slot", "1"], "id": "profile:test-vms/broker-cold-upgrade", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary", "--slot", "1"], "id": "profile:test-vms/memory-boundary", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "needs": ["kvm"], "tier": "vm"}
-{"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm", "reboot"], "tier": "vm"}
+{"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "disk-tmp-acceptance", "--", "bash", "dev/e2e/disk-tmp-acceptance.sh"], "id": "periodic:disk-tmp-acceptance", "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "90m", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus", "--slot", "1"], "id": "p0:real-incus", "manual": true, "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "60m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "yard-adoption", "--", "bash", "dev/e2e/yard-adoption.sh"], "id": "periodic:yard-adoption", "manual": true, "needs": ["kvm", "idmap-shift"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "45m", "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1", "--purpose", "broker-storage-contract", "--", "bash", "dev/e2e/broker-storage-contract.sh"], "id": "periodic:broker-storage-contract", "manual": true, "needs": ["kvm"], "tier": "vm"}

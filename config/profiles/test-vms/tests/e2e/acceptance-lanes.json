@@ -8,7 +8,7 @@
     {"id": "profile:test-vms/full-uninstall", "tier": "vm", "needs": ["reboot"], "release": true, "schedule": "periodic",
      "lease": {"type": "android-test", "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "full-uninstall"]},
-    {"id": "profile:test-vms/memory-boundary", "tier": "vm", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic",
+    {"id": "profile:test-vms/memory-boundary", "tier": "runner", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic", "tier_by_image": {"debian-13": "vm", "ubuntu-26.04": "vm"},
      "lease": {"type": "android-test", "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary"]},
     {"id": "profile:test-vms/service-container", "tier": "vm", "needs": ["kvm", "nested-vm"], "release": false, "schedule": "dispatch",
