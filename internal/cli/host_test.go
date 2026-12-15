@@ -24,7 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func hostAddSSHFixture(t *testing.T, inventory any) (string, ownerinventory.SSHHostTrust) {
+func hostAddSSHFixture(t *testing.T, inventory any, capabilities ...string) (string, ownerinventory.SSHHostTrust) {
 	t.Helper()
 	public, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -44,7 +44,7 @@ func hostAddSSHFixture(t *testing.T, inventory any) (string, ownerinventory.SSHH
 	codec := rpc.NewCodec(bytes.NewReader(nil), &framed)
 	for _, response := range []rpc.Response{
 		{Version: rpc.ProtocolVersion, Type: "response", ID: "negotiate",
-			Result: map[string]any{"capabilities": []string{ownerinventory.Capability}}},
+			Result: map[string]any{"capabilities": append([]string{ownerinventory.Capability}, capabilities...)}},
 		{Version: rpc.ProtocolVersion, Type: "response", ID: "inventory", Result: inventory},
 	} {
 		if err := codec.Write(response); err != nil {
@@ -127,6 +127,25 @@ func TestHostAddPinsFingerprintAndRegistersInitialSnapshotTogether(t *testing.T)
 	if err != nil || snapshot.FetchedAt.IsZero() ||
 		time.Since(snapshot.FetchedAt) > time.Minute {
 		t.Fatalf("initial snapshot = %#v, %v", snapshot, err)
+	}
+}
+
+// An owner that serves readiness registers: readiness stays out of the
+// recorded snapshot, and verification compares what was stored.
+func TestHostAddFromAnOwnerServingReadinessVerifies(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig())
+	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
+	inventory := inventoryResult("remote-owner", "default", "").inventory
+	inventory.Yards[0].Readiness = &domain.OwnerYardReadiness{Freshness: domain.ReadinessAbsent}
+	hostAddSSHFixture(t, inventory, rpc.CapabilityYardReadinessV1)
+	var stderr bytes.Buffer
+	program := fixture.New(Options{Arguments: []string{"host", "add", "owner-alias"}, Stderr: &stderr, Prompt: &testkit.Prompt{Answers: []bool{true}}})
+	if code := program.Run(context.Background()); code != 0 {
+		t.Fatalf("host add failed: code=%d stderr=%s", code, stderr.String())
+	}
+	snapshot, err := (ownerinventory.Cache{Root: filepath.Join(fixture.Home, ".subyard", "owner-inventory")}).Read("remote-owner")
+	if err != nil || len(snapshot.Inventory.Yards) != 1 || snapshot.Inventory.Yards[0].Readiness != nil {
+		t.Fatalf("recorded snapshot = %#v, %v", snapshot, err)
 	}
 }
 
