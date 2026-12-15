@@ -314,7 +314,7 @@ func (store Store) Read(id string) *Snapshot {
 	return &snapshot
 }
 
-// Write atomically replaces the yard's snapshot. The caller holds the owner
+// Write atomically replaces the yard's snapshot. The caller holds the store's
 // write admission; the store directory is created with mode 0700.
 func (store Store) Write(id string, snapshot Snapshot) error {
 	path, err := store.path(id, ".json")
@@ -338,6 +338,7 @@ const (
 	changedSuffix = ".changed"
 	hostCounter   = "host" + changedSuffix
 	refreshLock   = "refresh.lock"
+	writeLock     = "write.lock"
 )
 
 func (store Store) counter(name string) string {
@@ -359,7 +360,7 @@ func (store Store) Change(id string) string {
 
 // Bump gives the yard's counter, or the host's for an empty id, a fresh value,
 // so every snapshot observed before is outdated. Without a store directory no
-// snapshot exists and nothing is written. The caller holds the owner write
+// snapshot exists and nothing is written. The caller holds the store's write
 // admission.
 func (store Store) Bump(id string) error {
 	name := hostCounter
@@ -381,7 +382,7 @@ func (store Store) Bump(id string) error {
 }
 
 // Prune removes the snapshots and counters of yard IDs not kept. The caller
-// holds the owner write admission.
+// holds the store's write admission.
 func (store Store) Prune(keep map[string]bool) error {
 	entries, err := os.ReadDir(store.Root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -400,6 +401,20 @@ func (store Store) Prune(keep map[string]bool) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// LockWrites serializes the store's writers: snapshot writes, bumps and the
+// prune. It waits until ctx ends. Without a store directory there is nothing
+// to serialize, and it creates nothing.
+func (store Store) LockWrites(ctx context.Context) (release func(), err error) {
+	if _, err := os.Lstat(store.Root); errors.Is(err, os.ErrNotExist) {
+		return func() {}, nil
+	}
+	lock, err := safefs.Lock(ctx, filepath.Join(store.Root, writeLock), false, 5*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	return lock.Release, nil
 }
 
 // LockRefresh takes the host's single refresh-worker lock without waiting.

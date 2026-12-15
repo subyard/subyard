@@ -108,6 +108,12 @@ func TryOwnerSharedLock(ctx context.Context, dataHome string) (Tree, func(), err
 	return ownerLock(ctx, dataHome, nil, false, true)
 }
 
+// OwnerSharedLock waits until ctx ends for an observation hold: it shares the
+// barrier with other observations and waits out a writer.
+func OwnerSharedLock(ctx context.Context, dataHome string) (Tree, func(), error) {
+	return ownerLock(ctx, dataHome, nil, true, true)
+}
+
 // OwnerLockRootEnvironment relocates owner coordination for test runs only.
 // Every release coordinates under /tmp; a run root removes its own copies.
 const OwnerLockRootEnvironment = "SUBYARD_OWNER_LOCK_ROOT"

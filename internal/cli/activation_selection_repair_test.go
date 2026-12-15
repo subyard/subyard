@@ -21,6 +21,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
 func newActivationSelectionRepairFixture(t *testing.T, extraAssets ...map[string]string) (*cliFixture, string, string, string, []string) {
@@ -1109,5 +1110,23 @@ func TestActivationSelectionRepairCanDisableRemovedProfile(t *testing.T) {
 	local := mustReadConfigFixture(t, filepath.Join(home, "yards/default/config.env"))
 	if !strings.Contains(string(local), "ENVIRONMENT_PROFILES='neighbor'") || !bytes.Equal(before, mustReadConfigFixture(t, journalPath)) {
 		t.Fatal("selection repair changed history or lost neighboring selection")
+	}
+}
+
+// A gate refusal that asks for a retry, here release state changing under an
+// owner writer, is reported as is: no repair fallback applies to it.
+func TestActivationSelectionRepairLeavesAPlanStaleGateRefusal(t *testing.T) {
+	cliFixture, root, _, _, environment := newActivationSelectionRepairFixture(t, activationProfileRepairAssets())
+	_, unlock, err := uninstall.TryOwnerLock(context.Background(), cliFixture.DataHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	var stderr bytes.Buffer
+	program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, Stderr: &stderr,
+		Arguments: []string{"config", "set", "ENVIRONMENT_PROFILES", "fixture-selected", "--scope", "yard", "--yes"}})
+	if code := program.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), "(plan-stale)") ||
+		!strings.Contains(stderr.String(), "release state is changing; retry") || strings.Contains(stderr.String(), "reduce-selection") {
+		t.Fatalf("code=%d: %s", code, stderr.String())
 	}
 }
