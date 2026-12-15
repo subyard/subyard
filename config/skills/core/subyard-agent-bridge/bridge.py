@@ -353,6 +353,8 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
         result['cause'] = state['cause']
     if 'model_fallback' in state:
         result['model_fallback'] = state['model_fallback']
+    if state.get('background_tasks'):
+        result['background_tasks'] = state['background_tasks']
     write(turn / 'result.json', json.dumps(result) + '\n')
     if state['status'] == 'done':
         write(turn / 'final.md', '\n\n'.join(answers) + '\n')
@@ -624,13 +626,18 @@ class Claude:
         self.w = worker
         self.inflight = None
         self.answer_start = 0
+        # The CLI replays each user message with our UUID when it takes it up. A result before
+        # that replay ends an earlier turn, such as a background task notification on resume.
+        self.awaiting = None
+        self.tasks = []
 
     def start(self):
         self.user(self.w.task)
 
     def user(self, text):
         self.answer_start = len(self.w.answers)
-        self.w.send({'type': 'user', 'message': {'role': 'user', 'content': [
+        self.awaiting = str(uuid.uuid4())
+        self.w.send({'type': 'user', 'uuid': self.awaiting, 'message': {'role': 'user', 'content': [
             {'type': 'text', 'text': text}]}})
 
     def next_turn(self):
@@ -642,7 +649,8 @@ class Claude:
         return False
 
     def summary(self, event, *, outgoing=False):
-        summary = pick(event, 'type', 'subtype', 'session_id', 'parent_tool_use_id', 'is_error', 'request_id')
+        summary = pick(event, 'type', 'subtype', 'session_id', 'parent_tool_use_id', 'is_error', 'request_id',
+                       'uuid', 'task_id', 'status')
         message = event.get('message')
         if isinstance(message, dict) and isinstance(message.get('content'), list):
             summary['blocks'] = [short(':'.join(filter(None, (block.get('type'), block.get('name')))), 80)
@@ -655,6 +663,14 @@ class Claude:
     def interrupt(self):
         self.w.send({'type': 'control_request', 'request_id': 'interrupt-' + uuid.uuid4().hex,
                      'request': {'subtype': 'interrupt'}})
+        self.report_tasks()
+
+    def report_tasks(self):
+        """Name background tasks still running at turn end; the next resume or stop ends them."""
+        tasks = self.w.redact(self.tasks)
+        self.w.state['background_tasks'] = tasks
+        if tasks:
+            self.w.record('background_tasks', tasks=tasks)
 
     def event(self, event):
         kind = event.get('type')
@@ -677,6 +693,11 @@ class Claude:
                 raise BridgeError('Claude resumed a different session')
             self.w.state['session_id'] = session
             self.w.save()
+        elif kind == 'system' and event.get('subtype') == 'background_tasks_changed':
+            self.tasks = [pick(task, 'task_id', 'task_type', 'description') for task in event.get('tasks') or ()]
+        elif kind == 'user' and self.awaiting and event.get('uuid') == self.awaiting:
+            self.awaiting = None
+            self.answer_start = len(self.w.answers)
         elif kind == 'assistant':
             # Task tool sub-agents stream their messages with the parent tool call ID.
             parent = event.get('parent_tool_use_id')
@@ -689,6 +710,11 @@ class Claude:
                 elif block['type'] == 'tool_use':
                     self.w.record('tool', tool=block['name'], **({'parent_tool_use_id': parent} if parent else {}))
         elif kind == 'result':
+            native = {'native_status': event.get('subtype'), 'is_error': bool(event.get('is_error')),
+                      'session_id': event.get('session_id')}
+            if self.awaiting:
+                self.w.trace('decision', action='ignore_stale_turn_end', **native)
+                return
             if self.inflight:
                 self.inflight.unlink()
                 self.inflight = None
@@ -699,8 +725,8 @@ class Claude:
             if answer and (not answers or answer not in (answers[-1], '\n\n'.join(answers))):
                 self.w.message(answer)
             self.w.outcome = 'failed' if event.get('is_error') or event.get('subtype') != 'success' else 'done'
-            self.w.cause = {'source': 'native', 'native_status': event.get('subtype'),
-                            'is_error': bool(event.get('is_error')), 'session_id': event.get('session_id')}
+            self.w.cause = {'source': 'native', **native}
+            self.report_tasks()
             self.w.trace('decision', action='turn_end', outcome=self.w.outcome, cause=self.w.cause)
 
 
@@ -859,8 +885,8 @@ class Worker:
         else:
             extra = role_arguments(self.config, env) + self.config.get('vendor_args', [])
             argv = [executable, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
-                    '--verbose', '--model', self.config['model'], '--effort', self.config['effort'],
-                    *extra, '--permission-prompt-tool', 'stdio']
+                    '--verbose', '--replay-user-messages', '--model', self.config['model'],
+                    '--effort', self.config['effort'], *extra, '--permission-prompt-tool', 'stdio']
             if self.state.get('session_id'):
                 argv.append('--resume=' + self.state['session_id'])
         for number in (signal.SIGTERM, signal.SIGINT):
