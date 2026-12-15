@@ -64,6 +64,9 @@ func TestResourceIngressVerbAndBarrierHolderDoNotDeadlock(t *testing.T) {
 	for _, order := range []string{"barrier-first", "verb-first"} {
 		t.Run(order, func(t *testing.T) {
 			program, home, output := shutdownGateFixture(t, "attributed")
+			// The holder models another process: it gets its own engine state
+			// instead of writing the verb's environment while the verb runs.
+			holder := program.rpcOperation("barrier-holder")
 			sync := filepath.Join(home, "lock-order")
 			if err := os.Mkdir(sync, 0o700); err != nil {
 				t.Fatal(err)
@@ -89,7 +92,7 @@ func TestResourceIngressVerbAndBarrierHolderDoNotDeadlock(t *testing.T) {
 				// After the retry native apply needs no pause.
 				testkit.WriteFile(t, filepath.Join(sync, "go"), nil, 0o600)
 				proceed := make(chan struct{})
-				go func() { holderDone <- migrateLikeHolder(ctx, program, barrier, proceed) }()
+				go func() { holderDone <- migrateLikeHolder(ctx, holder, barrier, proceed) }()
 				<-barrier
 				go func() { verbDone <- program.Run(ctx) }()
 				select {
@@ -106,7 +109,7 @@ func TestResourceIngressVerbAndBarrierHolderDoNotDeadlock(t *testing.T) {
 			case "verb-first":
 				go func() { verbDone <- program.Run(ctx) }()
 				waitForFile(t, ctx, filepath.Join(sync, "applying"))
-				go func() { holderDone <- migrateLikeHolder(ctx, program, barrier, nil) }()
+				go func() { holderDone <- migrateLikeHolder(ctx, holder, barrier, nil) }()
 				select {
 				case <-barrier:
 					t.Fatal("owner barrier was free while the resource apply held the yard lock")
