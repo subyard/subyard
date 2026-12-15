@@ -266,7 +266,7 @@ cleanup() {
       outer_exec systemctl start --no-block subyard-test-vms-lease-reaper.service || cleanup_rc=3
     fi
   fi
-  if [ "$owner_cleanup_allowed" = 1 ] && { [ -n "${PAIR_YARDS[*]}" ] || [ "$PAIR_ISOLATION" = 1 ]; }; then
+  if [ "$owner_cleanup_allowed" = 1 ] && { [ -n "${PAIR_YARDS[*]-}" ] || [ "${PAIR_ISOLATION:-0}" = 1 ]; }; then
     pair_yards_cleanup || { cleanup_rc=3; owner_cleanup_allowed=0; }
   fi
   if [ "$owner_cleanup_allowed" = 1 ]; then
@@ -1797,6 +1797,8 @@ verify_client_broker_pair() {
   broker_ssh "$client" "$broker_ip" || die 'the test-vms-client yard could not reach the broker SSH'
   ! broker_ssh "$plain" "$broker_ip" || die 'a yard without the profile reached the broker SSH'
   pair_yards_cleanup || die 'cleanup of the client-broker yards failed'
+  # Isolation off restarts the broker yard too; evidence collection needs it.
+  wait_state available 300 >/dev/null
   printf 'STAGING_CLIENT_BROKER_PAIR={"client_reaches_broker_ssh":true,"plain_yard_blocked":true}\n'
 }
 verify_client_broker_pair
