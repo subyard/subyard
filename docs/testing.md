@@ -836,7 +836,9 @@ forwards arguments. Each profile owns its fixtures, assertions and lease cleanup
 Release acceptance inventories core and all shipped profiles against the same candidate, including
 host-free checks and the compatibility matrix. With a schema version 2 catalog, each release lane
 runs at its [declared placement tier](reference/release-publication.md#release-levels) or stronger,
-and a full release uses VMs for every physical check. Release smoke runs on three VM images, and
+and a full release uses VMs for every physical check except the
+[`CI_HOSTED_RUNNER` checks](reference/release-publication.md#hosted-release-checks),
+which run on the hosted runner. Release smoke runs on three VM images, and
 eligible VM checks run through Release VM checks on GitHub-hosted runners. Its nested-VM checks
 run on Intel runners only, in copies with retry runs like the Periodic nested job below; see
 [hosted release checks](reference/release-publication.md#exact-candidate-hosted-release-checks).

@@ -668,7 +668,9 @@ lists the lanes without a slot.
 
 With a schema version 2 catalog, each release lane runs at its
 [declared placement tier](reference/release-publication.md#release-levels) or stronger, and a
-full release uses VMs for every physical check. Release smoke runs on Debian 13, Ubuntu 24.04 and
+full release uses VMs for every physical check except the
+[`CI_HOSTED_RUNNER` checks](reference/release-publication.md#hosted-release-checks),
+which run on the hosted runner. Release smoke runs on Debian 13, Ubuntu 24.04 and
 Ubuntu 26.04. Eligible VM checks run through Release VM checks on GitHub-hosted runners.
 
 During the full owner compatibility chain, before current `yard init`, VM1 seeds the legacy

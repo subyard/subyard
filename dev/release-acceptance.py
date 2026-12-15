@@ -302,12 +302,13 @@ def bundle(root, destination, *extra_paths):
                     str(root), str(destination), *extra_paths], cwd=root, env=clean_environment(), check=True)
 
 
-def resolve_tier(entry, level="ordinary", name=None):
+def resolve_tier(entry, level="ordinary", name=None, runner=None):
     tier = declarations.declared_tier(entry)
     if level not in ("ordinary", "full"):
         raise ValueError("unknown release level")
-    # Full acceptance requires a VM except for the CI_HOSTED_RUNNER checks.
-    return "vm" if level == "full" and not (tier == "runner" and name in CI_HOSTED_RUNNER) else tier
+    # Full acceptance requires a VM except for the candidate's CI_HOSTED_RUNNER checks.
+    runner = CI_HOSTED_RUNNER if runner is None else runner
+    return "vm" if level == "full" and not (tier == "runner" and name in runner) else tier
 
 
 def hosted_runner():
@@ -521,10 +522,26 @@ def hosted_checks(root, version, inventory):
     return sorted(pinned & CI_HOSTED_CHECKS)
 
 
+def hosted_runner_checks(root):
+    # The candidate's own hosted-tier command places its checks, so placement reads its pinned set.
+    node = source_definition(root, "dev/release-acceptance.py", "CI_HOSTED_RUNNER")
+    match node:
+        case None:
+            # Candidates from before the declaration ran only the share lane on the runner.
+            return frozenset({"profile:android/share"})
+        case ast.Assign(value=ast.BinOp(left=ast.Name(id="CI_HOSTED_CHECKS"), op=ast.BitAnd(),
+                                       right=ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set(elts=items)], keywords=[]))) if all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
+            return CI_HOSTED_CHECKS & frozenset(item.value for item in items)
+        case _:
+            raise ValueError("invalid pinned CI_HOSTED_RUNNER declaration")
+
+
 def hosted_nested_checks(root, inventory):
     entries = check_declarations(root, inventory)
+    runner = hosted_runner_checks(root)
     nested = {name for name, entry in entries.items() if name in CI_HOSTED_CHECKS
-              and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name))}
+              and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name, runner))}
     if declarations.RELEASE_SMOKE in nested:
         # Smoke image checks run the declared smoke command on another image.
         nested |= SMOKE_IMAGES.keys() & CI_HOSTED_CHECKS
@@ -1250,7 +1267,8 @@ def placement_tiers(root, inventory, level):
     if not tiered_catalog(root):
         return {}
     declarations = dict.fromkeys(SMOKE_IMAGES, {}) | check_declarations(root, inventory)
-    return {name: resolve_tier(entry, level, name) for name, entry in declarations.items()}
+    runner = hosted_runner_checks(root)
+    return {name: resolve_tier(entry, level, name, runner) for name, entry in declarations.items()}
 
 
 def receipt_tiers(root, receipt):
@@ -1537,11 +1555,12 @@ def preflight(output=None, only=(), exclude=(), broker_status=None, external_rea
             or any(value not in ("available", "unavailable", "unknown") for value in readiness.values())):
             raise ValueError("invalid external readiness declaration")
     declarations = check_declarations(root, receipt["profiles"])
+    runner = hosted_runner_checks(root)
     report = {"schema_version": 1, "candidate": "frozen" if output else "worktree", "superseded": bool(receipt.get("superseded")),
               "checks": [{"id": name, "status": entry["status"], "required": entry["status"] != "not-applicable" and (name in required or not optional_vm_not_run(name, entry)),
                           "selected": name in selected and name not in excluded,
                           "excluded": name in excluded, "physical": is_live(name),
-                          **({"tier": resolve_tier(declarations.get(name, {}), receipt.get("release_level", {}).get("level", "ordinary"), name)} if is_live(name) else {})}
+                          **({"tier": resolve_tier(declarations.get(name, {}), receipt.get("release_level", {}).get("level", "ordinary"), name, runner)} if is_live(name) else {})}
                          for name, entry in checks.items()],
               "pending": [name for name, entry in checks.items() if entry["status"] not in ("passed", "not-applicable")],
               "external_prerequisites": [{"id": name, "status": entry["status"], "required": entry.get("required", True),

@@ -2775,6 +2775,22 @@ class HostedInventory(unittest.TestCase):
                 "raise AssertionError('candidate executed')\n")
             self.assertEqual(m.hosted_nested_checks(frozen, {}), {name})
 
+    def test_older_candidate_keeps_its_own_runner_placement(self):
+        # The candidate's hosted-tier command places its checks, whatever set the controller pins.
+        gradle, share = "profile:android/gradle", "profile:android/share"
+        entry = {"tier": "runner", "needs": ["kvm", "nested-vm"], "lease": {"cpu": 3}}
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(m, "tiered_catalog", return_value=True), \
+             patch.object(m, "check_declarations", return_value={gradle: entry, share: entry | {"needs": ["kvm"]}}):
+            frozen = Path(temporary)
+            (frozen / "dev").mkdir()
+            for source in (f"CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({{ {share!r} }})\n", ""):
+                (frozen / "dev/release-acceptance.py").write_text(source)
+                with self.subTest(source=source):
+                    self.assertEqual(m.hosted_nested_checks(frozen, {}), {gradle})
+                    self.assertEqual(m.placement_tiers(frozen, {}, "full")[gradle], "vm")
+            self.assertEqual(m.hosted_nested_checks(root, {}), set())
+
     def test_pre_intel_candidate_keeps_frozen_cpu_placement(self):
         ordinary, nested = "profile:fixture", "vm:p0-full"
         frozen_entries = {ordinary: {"needs": ["reboot"]}, nested: {"needs": ["kvm"]}}
