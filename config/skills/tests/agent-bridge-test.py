@@ -439,6 +439,8 @@ for line in sys.stdin:
     else:
         if message.get('type') == 'user':
             text = message['message']['content'][0]['text']
+            lifecycle = {'type': 'command_lifecycle', 'command_uuid': message.get('uuid'), 'session_id': session}
+            emit({**lifecycle, 'state': 'queued'})
             if not scenario and Path('fixture-background-task').exists():
                 # Like the CLI, a resumed session first ends a turn for the task the previous process left.
                 Path('fixture-background-task').unlink()
@@ -446,9 +448,7 @@ for line in sys.stdin:
                       'status': 'stopped', 'session_id': session})
                 emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': '', 'session_id': session,
                       'usage': {'input_tokens': 0, 'output_tokens': 0}})
-            if '--replay-user-messages' in sys.argv:
-                emit({'type': 'user', 'uuid': message['uuid'], 'isReplay': True, 'session_id': session,
-                      'message': message['message']})
+            emit({**lifecycle, 'state': 'started'})
             if scenario:
                 if text == 'held follow-up':
                     Path(os.environ['BRIDGE_TEST_HOLD_RESULT'] + '.received').touch()

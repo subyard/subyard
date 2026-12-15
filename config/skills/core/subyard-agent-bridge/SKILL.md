@@ -95,8 +95,8 @@ Keep native stderr in `bridge.log` and protocol bodies private as well.
 Terminal events and `result.json` carry a `cause` (native turn status and thread, interrupt file, signal, closed
 stream with exit code, stop). Only the worker's own Codex thread and turn, or Claude events without
 `parent_tool_use_id`, end the turn or reach `final.md`; Codex sub-agent turn ends and errors are `subagent` events in `events.jsonl`.
-A Claude turn ends with the first result after Claude replays the bridge's message; an earlier result, such as one for a
-background task left by the previous run, is logged as `ignore_stale_turn_end`. Claude background tasks still running
+A Claude turn ends with the first result after Claude reports the bridge's message as started; a result while it is
+only queued, such as one for a background task left by the previous run, is logged as `ignore_stale_turn_end`. Claude background tasks still running
 when a turn ends or is interrupted are listed as `background_tasks` in `result.json` and `events.jsonl`; the next
 `resume` or `stop` ends them, so a worker must wait for tasks its report needs.
 `activity.log` (path in `status` as `activity_log`; previous part `activity.log.1`, together at most 256 KiB)
