@@ -57,7 +57,7 @@ alone never selects a legacy policy.
 ### Hosted release checks
 
 After downloading the preparation artifact, `prepare` dispatches `release-vm.yml` asynchronously for
-the 51 exact IDs in `CI_HOSTED_CHECKS`, which with the CI-prepared checks cover every release check.
+the 54 exact IDs in `CI_HOSTED_CHECKS`, which with the CI-prepared checks cover every release check.
 The request needs a branch whose head is the candidate commit and a candidate `release-vm.yml` blob in
 `CI_HOSTED_NESTED_POLICIES`; otherwise `prepare` prints `CI-HOSTED-SKIP all: REASON` and dispatches
 nothing. Repeating preparation discovers the durable request in `ci-hosted.json` instead of
@@ -68,7 +68,9 @@ never cancels the others).
 
 Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`: the Android `share`,
 `gradle` and `memory-lease` lanes, the telemetry `local` and `resources` lanes,
-`profile:test-vms/memory-boundary` and `vm:p0-yard-maintenance`. Each such job runs
+`profile:test-vms/memory-boundary`, `profile:test-vms/broker-cold-upgrade`, `vm:p0-yard-maintenance`,
+`vm:staging-reliability`, `p0:real-incus` and the P0 `vm:p0-release` and `vm:p0-nested-teardown`
+checks. Each such job runs
 `periodic-e2e.sh acceptance` with `SUBYARD_E2E_TIER=runner` and leases the ubuntu-24.04 runner
 itself at the check's declared runner tier, as Periodic E2E does. This holds at the full release
 level too. Their KVM guests then run one nesting level deep on any hosted CPU, so these jobs need
@@ -80,8 +82,8 @@ physical check requires a VM at the full level. Hosted jobs with a pool set its 
 the candidate check's `lease.cpu` when declared.
 
 Hosted checks that declare `needs: ["nested-vm"]` and resolve to the VM tier at the full release
-level, and the release smoke on all three images, need a supported Intel runner and go in the
-`nested` input. Like the [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each
+level need a supported Intel runner and go in the `nested` input. The release smoke on all three
+images and `vm:p0-full` run with `--real-incus-covered` and `--split-covered` and need no nested VM. Like the [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each
 runs as job `CHECK #1` in the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or
 on an Intel runner under Hyper-V skips the check and leaves no evidence. The `reschedule` job of a
 run's first attempt dispatches the checks whose copies all skipped as `Subyard REQUEST nested attempt N`
@@ -629,10 +631,11 @@ a terminal recorded PASS for that exact selection and recorded cleanup; the coll
 receipt stays incomplete while other checks are unrequested. Acceptance counts verified successful jobs
 of every attempt as `ci-hosted`. Wrong SHA, failed jobs, unknown workflow policies, foreign candidates,
 stale attempts and missing cleanup refuse import and leave the check open. Publication rechecks GitHub execution facts.
-Nested-VM checks, `vm:p0-full --split-covered` included, run in the Intel-gated `nested` job and its
-retry chain described in [hosted release checks](#hosted-release-checks); the non-nested
-power-systemd and legacy-continuation lanes of `vm:p0-full` are the hosted `vm:p0-power-systemd` and
-`vm:p0-legacy-continuation` checks, which its `--split-covered` matrix does not repeat. A check that
+Nested-VM checks run in the Intel-gated `nested` job and its retry chain described in
+[hosted release checks](#hosted-release-checks). The matrix lanes of `vm:p0-full` (release, nested
+teardown, power-systemd and legacy-continuation) are the hosted `vm:p0-release`,
+`vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation` checks, which its
+`--split-covered` run does not repeat; the release smoke's real-Incus lane is `p0:real-incus`. A check that
 exceeds the 350-minute job limit must be split; it cannot leave `CI_HOSTED_CHECKS` and still gate a release.
 See [release publication](release-publication.md) for identity and policy rules. The local
 contracts are `tests/release-acceptance.sh`, `tests/release-publication.sh` and

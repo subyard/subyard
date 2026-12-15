@@ -22,7 +22,8 @@ def p0_lanes(root, catalog):
         raise SystemExit("plan-periodic-checks: P0 full lane inventory is missing")
     split = [line.split("\t", 1)[1].split() for line in lines if line.startswith("split-covered\t")]
     split_lanes = split[0] if len(split) == 1 else []
-    split_owners = {entry["id"]: set(entry["requires"]) for entry in catalog["checks"] if "requires" in entry}
+    split_owners = {entry["id"]: set(entry["requires"]) for entry in catalog["checks"]
+                    if "requires" in entry and "--split-covered" in entry["command"]}
     split_checks = {}
     for entry in catalog["checks"]:
         command = entry["command"]

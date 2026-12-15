@@ -2509,8 +2509,9 @@ class FullSplitRequirement(unittest.TestCase):
         lane_checks = {entry["command"][3]: entry["id"] for entry in catalog
                        if entry["command"][1:3] == ["dev/e2e/p0-acceptance.sh", "--lane"] and len(entry["command"]) == 4}
         self.assertEqual(len(owner), 1)
+        # The smoke skips real-incus, which runs as its own release check.
         self.assertEqual({name: set(required) for name, required in m.core_vm_requirements(root).items()},
-                         {owner[0]: {lane_checks[lane] for lane in split}})
+                         {owner[0]: {lane_checks[lane] for lane in split}, m.declarations.RELEASE_SMOKE: {lane_checks["real-incus"]}})
 
     def test_periodic_physical_diagnostics_are_outside_release_acceptance(self):
         names = {"cleanup-acceptance", "sudo-terminal-ownership", "zabbly-download-smoke"}
@@ -2810,7 +2811,8 @@ class HostedInventory(unittest.TestCase):
         self.assertEqual(m.CI_HOSTED_RUNNER, {
             "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
             "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
-            "vm:p0-yard-maintenance"})
+            "vm:p0-yard-maintenance", "vm:p0-release", "vm:p0-nested-teardown", "p0:real-incus",
+            "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade"})
         hosted = ("SUBYARD_E2E_TIER", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")
         environment = {key: value for key, value in os.environ.items() if key not in hosted}
         broker = []
@@ -2910,7 +2912,7 @@ class HostedInventory(unittest.TestCase):
         }
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
-        self.assertEqual(len(current), 51)
+        self.assertEqual(len(current), 54)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

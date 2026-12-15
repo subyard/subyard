@@ -289,7 +289,7 @@ def clean_environment():
     env = os.environ.copy()
     for key in ("SUBYARD_E2E_CANDIDATE_BUNDLE", "SUBYARD_E2E_CANDIDATE_SHA256",
                 "SUBYARD_E2E_LOCAL_EVIDENCE", "SUBYARD_E2E_LANE", "SUBYARD_E2E_TIER",
-                "SUBYARD_E2E_CONTROLLER_WORKSPACE",
+                "SUBYARD_E2E_CONTROLLER_WORKSPACE", "SUBYARD_E2E_PERIODIC",
                 "SUBYARD_REPOSITORY_ROOT", "YARD_ENGINE_PATH"):
         env.pop(key, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -455,8 +455,8 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:integration-selection/default", "vm:integration-selection/container",
     "vm:integration-selection/special", "vm:disabled-components",
     "profile:test-vms/full-uninstall", "profile:github", "vm:p0-full-uninstall",
-    # Split from vm:p0-full, whose --split-covered matrix keeps only the nested-VM stages.
-    "vm:p0-power-systemd", "vm:p0-legacy-continuation",
+    # Split from vm:p0-full, whose --split-covered run keeps only its boundary and final checks.
+    "vm:p0-power-systemd", "vm:p0-legacy-continuation", "vm:p0-release", "vm:p0-nested-teardown",
     "profile:subyard-dev", "profile:openclaw", "profile:git-fetch", "profile:hermes",
     "profile:telemetry/published-rollback", "profile:user-dotfiles", "profile:user-skills",
     "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
@@ -468,6 +468,8 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:p0-full",
     # Release smoke on the three VM images; the image IDs derive from p0-release-smoke.
     "p0-release-smoke", "vm:p0-release-smoke/ubuntu-24.04", "vm:p0-release-smoke/ubuntu-26.04",
+    # Split from the release smoke, whose --real-incus-covered run skips it.
+    "p0:real-incus",
 })
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so their KVM guests are not nested inside a leased VM and the
@@ -478,7 +480,8 @@ CI_HOSTED_CHECKS = frozenset({
 CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({
     "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
     "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
-    "vm:p0-yard-maintenance",
+    "vm:p0-yard-maintenance", "vm:p0-release", "vm:p0-nested-teardown", "p0:real-incus",
+    "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade",
 })
 # release-vm.yml Git blobs reviewed to execute one exact collector selection per job.
 CI_HOSTED_POLICIES = frozenset({
@@ -713,10 +716,16 @@ def core_vm_checks(root):
 
 
 def core_vm_requirements(root):
-    """Catalog checks that count only together with others: {vm:ID: [vm:REQUIRED, ...]}.
-    A full P0 run with --split-covered requires the checks that run its split lanes."""
-    return {"vm:" + entry["id"]: ["vm:" + name for name in entry["requires"]]
-            for entry in core_vm_catalog(root) if "requires" in entry}
+    """Catalog checks that count only together with others: {ID: [REQUIRED, ...]}.
+    A full P0 run with --split-covered requires the checks that run its split lanes, and the
+    release smoke with --real-incus-covered requires p0:real-incus."""
+    requirements = {"vm:" + entry["id"]: ["vm:" + name for name in entry["requires"]]
+                    for entry in core_vm_catalog(root) if "requires" in entry}
+    catalog = declarations.load_core(root)
+    if catalog and catalog["schema_version"] == 3:
+        requirements.update({entry["id"]: entry["requires"] for entry in catalog["checks"]
+                             if entry["id"] == declarations.RELEASE_SMOKE and "requires" in entry})
+    return requirements
 
 
 def core_vm_catalog(root):

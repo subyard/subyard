@@ -35,6 +35,8 @@ P0_LANE=smoke
 # Release acceptance runs the required smoke on the same candidate bundle; its phases are not repeated.
 P0_SMOKE_COVERED=0
 P0_SPLIT_COVERED=0
+# Release acceptance runs real-incus as its own check of the same candidate; the smoke skips it.
+P0_REAL_INCUS_COVERED=0
 P0_EVIDENCE=''
 P0_FAILURE_LOG=''
 P0_CURRENT_PHASE='startup'
@@ -53,8 +55,8 @@ FULL_P0_LANES=(boundary transport nested-teardown release power-systemd legacy-c
 # VM2 chain of the full matrix, in order.
 FULL_AUX_STAGES=(nested-teardown fixture-platform power-systemd legacy-continuation)
 # Release acceptance runs these full-matrix lanes as their own catalog checks of the same candidate.
-# They must be exactly the VM2 chain after nested teardown and its platform prerequisite.
-FULL_SPLIT_LANES=(power-systemd legacy-continuation)
+# They must be exactly the VM1 owner stage and the VM2 chain without its platform prerequisite.
+FULL_SPLIT_LANES=(release nested-teardown power-systemd legacy-continuation)
 
 # Reuse one ordinary broker lease for the full matrix. This avoids the retired raw SSH-config
 # export and ensures every direct and bundled command addresses the same disposable allocation.
@@ -65,9 +67,12 @@ VM_COUNT=2
 
 die() { printf 'p0-acceptance: %s\n' "$*" >&2; exit 2; }
 assert_split_lanes() {
-  local lane
-  [ "${FULL_AUX_STAGES[*]}" = "nested-teardown fixture-platform ${FULL_SPLIT_LANES[*]}" ] \
-    || die 'split lanes must be exactly the VM2 chain after nested-teardown and fixture-platform'
+  local lane expected=(release)
+  for lane in "${FULL_AUX_STAGES[@]}"; do
+    [ "$lane" = fixture-platform ] || expected+=("$lane")
+  done
+  [ "${FULL_SPLIT_LANES[*]}" = "${expected[*]}" ] \
+    || die 'split lanes must be exactly the owner stage and the VM2 chain without fixture-platform'
   for lane in "${FULL_SPLIT_LANES[@]}"; do
     case " ${FULL_P0_LANES[*]} " in *" $lane "*) ;; *) die "split lane $lane is not a full P0 lane" ;; esac
   done
@@ -107,8 +112,10 @@ The --slot N form runs the release smoke. Use --lane full for the complete compa
 recovery matrix. Targeted lanes are diagnostics; they do not replace the release smoke.
 Release acceptance adds --smoke-covered to --lane full: its required smoke runs on the same
 candidate bundle, so newer-release, release-smoke and peer are not repeated there. It also adds
---split-covered: power-systemd and legacy-continuation run as separate release
-checks of the same candidate, so the full matrix runs only release and nested-teardown.
+--split-covered: release, nested-teardown, power-systemd and legacy-continuation run as separate
+release checks of the same candidate, so the full run keeps only boundary, transport, cleanup and
+final verification. The release smoke gets --real-incus-covered: real-incus runs as the separate
+p0:real-incus check of the same candidate, so the smoke prepares only the Incus platform.
 Every lane sets up its own prerequisites on clean VMs. Record passed, failed and pending
 lanes with source/baseline identity and evidence in the current task plan; invoke remaining
 lanes explicitly. A required full P0 must always run fresh within one lease; in release acceptance
@@ -150,6 +157,7 @@ parse_arguments() {
         ;;
       --smoke-covered) P0_SMOKE_COVERED=1; shift ;;
       --split-covered) P0_SPLIT_COVERED=1; shift ;;
+      --real-incus-covered) P0_REAL_INCUS_COVERED=1; shift ;;
       --resume|--keep-failed) die 'VM state is disposable between leases; record progress and evidence in the current task plan, then run remaining --lane segments with fresh setup' ;;
       --list-lanes) list_lanes; exit 0 ;;
       -h | --help) usage; exit 0 ;;
@@ -164,6 +172,8 @@ parse_arguments() {
     || die '--smoke-covered applies only to --lane full'
   [ "${P0_SPLIT_COVERED:-0}" = 0 ] || [ "$P0_LANE" = full ] \
     || die '--split-covered applies only to --lane full'
+  [ "${P0_REAL_INCUS_COVERED:-0}" = 0 ] || [ "$P0_LANE" = smoke ] \
+    || die '--real-incus-covered applies only to the release smoke'
   [ -n "$LEASE_REQUESTED_SLOT" ] \
     || die '--slot N is required for every executable P0 lane'
   if [ "$PEERS_ONLY" = 1 ] && [ "$lane_seen" = 0 ]; then
@@ -713,11 +723,6 @@ assert_capacity_transport_stable() {
   done
 }
 
-targeted_capacity_report() {
-  assert_capacity_transport_stable
-  capacity_report
-}
-
 verify_cache_lifecycle() {
   local vm after default_after module_after growth max_growth=33554432
   for ((vm=1; vm<=VM_COUNT; vm++)); do
@@ -1063,8 +1068,6 @@ full_aux_lane() (
   FULL_AUX_BLOCKED=''
   FULL_AUX_LAST_STATUS=''
   run_full_aux_stage nested-teardown run_vm 2 nested-teardown
-  # The remaining stages and their platform prerequisite are separate release checks.
-  [ "${P0_SPLIT_COVERED:-0}" = 0 ] || exit 0
   run_full_aux_stage fixture-platform run_vm 2 fixture-platform
   [ "$FULL_AUX_LAST_STATUS" != failed ] || FULL_AUX_BLOCKED="${FULL_AUX_BLOCKED:-depends on failed fixture-platform}"
   [ -e "$FULL_POWER_ARM_FILE" ] || arm_full_fixture "$FULL_POWER_ARM_FILE" 2
@@ -1178,15 +1181,9 @@ run_full_matrix_phase() {
   FULL_AUX_STAGE_FILE="$LOCAL_TEMP/full-aux-stage"
   FULL_AUX_RESULTS_FILE="$LOCAL_TEMP/full-aux-results"
   : > "$FULL_AUX_RESULTS_FILE"
-  if [ "${P0_SPLIT_COVERED:-0}" = 1 ]; then
-    assert_split_lanes
-    # No VM2 upgrade fixture runs, so none is armed for cleanup.
-    FULL_AUX_STAGES=(nested-teardown)
-  else
-    FULL_POWER_ARM_FILE="$LOCAL_TEMP/full-power-vm"
-    POWER_SYSTEMD_LANE_VM=2
-    arm_full_fixture "$FULL_POWER_ARM_FILE" 2
-  fi
+  FULL_POWER_ARM_FILE="$LOCAL_TEMP/full-power-vm"
+  POWER_SYSTEMD_LANE_VM=2
+  arm_full_fixture "$FULL_POWER_ARM_FILE" 2
   printf '  [ .. ] phase=parallel-matrix bundle=%s timeout=%ss\n' \
     "$P0_BUNDLE_HASH" "$FULL_MATRIX_TIMEOUT_SECONDS"
   failures="${#P0_FAILED_PHASES[@]}"
@@ -1376,16 +1373,27 @@ full_uninstall_reboot() {
  wait_reboot_host_ready 1
 }
 
-# The collector passes its output and frozen bundle; its receipt must own the split checks.
-split_covered_by_collector() {
-  local evidence="${SUBYARD_E2E_LOCAL_EVIDENCE:-}" lane checks=()
+# The collector passes its output and frozen bundle; its receipt must own the covering checks.
+covered_by_collector() { # <check>...
+  local evidence="${SUBYARD_E2E_LOCAL_EVIDENCE:-}" checks=("$@")
   [ -n "$evidence" ] && [ "${SUBYARD_E2E_CANDIDATE_BUNDLE:-}" = "$evidence/candidate-bundle.tar.gz" ] \
     && [ -f "$evidence/receipt.json" ] && [ ! -L "$evidence/receipt.json" ] || return 1
-  for lane in "${FULL_SPLIT_LANES[@]}"; do checks+=("vm:p0-$lane"); done
   jq -e --arg sha "${SUBYARD_E2E_CANDIDATE_SHA256:-}" \
     '.candidate_bundle_sha256 == $sha and ($sha | length) == 64 and (.checks | type) == "object"
      and (. as $receipt | $ARGS.positional | all(. as $name | $receipt.checks | has($name)))' \
     "$evidence/receipt.json" --args "${checks[@]}" >/dev/null
+}
+
+split_covered_by_collector() {
+  local lane checks=()
+  for lane in "${FULL_SPLIT_LANES[@]}"; do checks+=("vm:p0-$lane"); done
+  covered_by_collector "${checks[@]}"
+}
+
+# Periodic E2E runs p0:real-incus as its own default check of the same commit and image. Its
+# results never count as release acceptance.
+real_incus_covered() {
+  covered_by_collector p0:real-incus || [ "${SUBYARD_E2E_PERIODIC:-}" = 1 ]
 }
 
 # A capture of each VM before the run, compared by full_final_verify.
@@ -1422,7 +1430,8 @@ full_final_verify() {
   done
   verify_cache_lifecycle
   capacity_report
-  verify_boundary
+  # A hosted runner lease has no broker facade; vm:p0-full keeps the boundary proof.
+  [ "$ENVIRONMENT_TYPE" != subyard-pair ] || verify_boundary
 }
 
 # Matrix fixtures install the frozen candidate; refuse before allocation instead of failing per stage.
@@ -1430,6 +1439,8 @@ full_final_verify() {
   || die '--lane full needs a frozen candidate: run python3 dev/release-acceptance.py prepare and export SUBYARD_E2E_CANDIDATE_BUNDLE and SUBYARD_E2E_CANDIDATE_SHA256'
 [ "${P0_SPLIT_COVERED:-0}" = 0 ] || split_covered_by_collector \
   || die '--split-covered runs only under the release collector, whose receipt for this candidate bundle declares the split lane checks'
+[ "${P0_REAL_INCUS_COVERED:-0}" = 0 ] || real_incus_covered \
+  || die '--real-incus-covered runs only under the release collector, whose receipt for this candidate bundle declares p0:real-incus, or in Periodic E2E'
 enter_lane_run_temp "$@"
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 LEASE_PURPOSE="p0-$P0_LANE"
@@ -1461,11 +1472,14 @@ fi
 case "$P0_LANE" in
   boundary) run_phase boundary verify_boundary ;;
   nested-teardown)
+    # Release acceptance runs this lane alone; it keeps the full run's final verification.
+    capture_final_baseline
     run_phase capacity-preflight preflight_lane
     start_capacity_monitors
     run_phase nested-teardown nested_teardown_lane
     run_phase cleanup cleanup_lane
-    run_phase capacity-report targeted_capacity_report
+    run_phase transport-stable assert_capacity_transport_stable
+    run_phase final-verify full_final_verify
     find "$CAPACITY_LOG_DIR" -depth -delete
     CAPACITY_LOG_DIR=''
     ;;
@@ -1502,11 +1516,14 @@ case "$P0_LANE" in
     run_phase cleanup run_vm 1 capacity-verify-cleanup
     ;;
   release)
+    # Release acceptance runs the owner stage alone; it keeps the full run's final verification.
+    capture_final_baseline
     run_phase capacity-preflight preflight_lane
     start_capacity_monitors
     run_phase release run_vm 1 owner
     run_phase cleanup cleanup_lane
-    run_phase capacity-report targeted_capacity_report
+    run_phase transport-stable assert_capacity_transport_stable
+    run_phase final-verify full_final_verify
     find "$CAPACITY_LOG_DIR" -depth -delete
     CAPACITY_LOG_DIR=''
     ;;
@@ -1549,10 +1566,12 @@ case "$P0_LANE" in
     run_phase transport transport_probes
     if [ "$P0_LANE" = full ]; then
       # Prerequisites above stop the run; these phases report every failure together.
-      run_full_matrix_phase
       if [ "${P0_SPLIT_COVERED:-0}" = 1 ]; then
+        assert_split_lanes
         printf '  [ ok ] phase=%s covered by separate release checks of candidate=%s\n' \
           "$(IFS=,; printf '%s' "${FULL_SPLIT_LANES[*]}")" "${SUBYARD_E2E_CANDIDATE_SHA256:-}"
+      else
+        run_full_matrix_phase
       fi
       if [ "${P0_SMOKE_COVERED:-0}" = 1 ]; then
         printf '  [ ok ] phase=newer-release,release-smoke,peer covered by the release smoke of candidate=%s\n' "${SUBYARD_E2E_CANDIDATE_SHA256:-}"
@@ -1565,7 +1584,13 @@ case "$P0_LANE" in
       run_independent_phase final-verify '1 2' full_final_verify
       finish_independent_phases
     else
-      run_phase real-incus run_vm 1 real-incus
+      if [ "${P0_REAL_INCUS_COVERED:-0}" = 1 ]; then
+        # The later phases use the Incus platform that the real-incus phase would have prepared.
+        run_phase real-incus-platform run_vm 1 fixture-platform
+        printf '  [ ok ] phase=real-incus covered by the p0:real-incus check of candidate=%s\n' "${SUBYARD_E2E_CANDIDATE_SHA256:-}"
+      else
+        run_phase real-incus run_vm 1 real-incus
+      fi
       run_phase newer-release run_vm 1 newer-release
       run_phase release-smoke release_smoke_lane
       run_phase peer-smoke peer_lane
@@ -1589,7 +1614,11 @@ if [ "$P0_LANE" = full ]; then
     printf 'ok: full P0 owner, release and peer matrix passed within one broker lease%s\n' "$full_covered"
   fi
 elif [ "$P0_LANE" = smoke ]; then
-  printf 'ok: P0 release smoke passed within one broker lease\n'
+  if [ "${P0_REAL_INCUS_COVERED:-0}" = 1 ]; then
+    printf 'ok: P0 release smoke passed within one broker lease; real-incus is covered by p0:real-incus\n'
+  else
+    printf 'ok: P0 release smoke passed within one broker lease\n'
+  fi
 else
   printf 'ok: targeted P0 lane %s passed; fresh release smoke is still required\n' "$P0_LANE"
 fi

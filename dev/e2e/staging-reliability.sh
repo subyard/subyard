@@ -10,9 +10,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 # shellcheck source=dev/e2e/lib-power-upgrade-contracts.sh
 . "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
 cd "$ROOT"
-[ "${SUBYARD_E2E_VM:-}" = 1 ] && [ "${SUBYARD_E2E_TYPE:-}" = android-test ] \
+[ "${SUBYARD_E2E_VM:-}" = 1 ] && { [ "${SUBYARD_E2E_TYPE:-}" = android-test ] || [ "${SUBYARD_E2E_TYPE:-}" = runner ]; } \
   && sudo -n test -f /run/subyard-e2e-lease.json \
-  || { echo 'staging-reliability: requires allocated Android VM1' >&2; exit 2; }
+  || { echo 'staging-reliability: requires allocated Android VM1 or the hosted runner' >&2; exit 2; }
+# The hosted runner has a fixed disk: refuse before setup when the cold builder peak and reserve do not fit.
+if [ "$SUBYARD_E2E_TYPE" = runner ] && [ "$(df -B1 --output=avail /var/tmp | tail -1)" -lt 36507222016 ]; then
+  echo 'staging-reliability: hosted runner has less than 34 GiB free for the cold builder' >&2; exit 2
+fi
 readonly -a OUTER_E2E_CONTEXT=("${SUBYARD_E2E_PROJECT:-}" \
   "${SUBYARD_E2E_RUN_ID:-}" "${SUBYARD_E2E_SLOT:-}" "${SUBYARD_E2E_PURPOSE:-}")
 TOKEN=''
