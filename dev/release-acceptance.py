@@ -306,7 +306,7 @@ def resolve_tier(entry, level="ordinary", name=None):
     tier = declarations.declared_tier(entry)
     if level not in ("ordinary", "full"):
         raise ValueError("unknown release level")
-    # Full acceptance requires a VM except for the hosted emulator UI.
+    # Full acceptance requires a VM except for the CI_HOSTED_RUNNER checks.
     return "vm" if level == "full" and not (tier == "runner" and name in CI_HOSTED_RUNNER) else tier
 
 
@@ -459,7 +459,6 @@ CI_HOSTED_CHECKS = frozenset({
     "profile:subyard-dev", "profile:openclaw", "profile:git-fetch", "profile:hermes",
     "profile:telemetry/published-rollback", "profile:user-dotfiles", "profile:user-skills",
     "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
-    # Runs on the hosted runner itself, see CI_HOSTED_RUNNER.
     "profile:android/share",
     "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease",
     "profile:telemetry/local", "profile:telemetry/resources",
@@ -470,10 +469,16 @@ CI_HOSTED_CHECKS = frozenset({
     "p0-release-smoke", "vm:p0-release-smoke/ubuntu-24.04", "vm:p0-release-smoke/ubuntu-26.04",
 })
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
-# ubuntu-24.04 runner is the lease, so the emulator is not nested inside a leased VM. The share
-# lane needs an emulator UI that accepts input, which a VM inside the runner VM is too slow for.
-# This holds at the full release level too, where every other physical check resolves to the vm tier.
-CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({"profile:android/share"})
+# ubuntu-24.04 runner is the lease, so their KVM guests are not nested inside a leased VM and the
+# job runs on any hosted CPU. The share lane needs an emulator UI that accepts input, which a VM
+# inside the runner VM is too slow for. This holds at the full release level too, where every
+# other physical check resolves to the vm tier. Their other images keep a VM proof in Periodic
+# E2E through tier_by_image.
+CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({
+    "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
+    "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
+    "vm:p0-yard-maintenance",
+})
 # release-vm.yml Git blobs reviewed to execute one exact collector selection per job.
 CI_HOSTED_POLICIES = frozenset({
     "911e6588dded3367817a8c21c5a849dd5b945b2e",

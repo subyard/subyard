@@ -66,12 +66,17 @@ downloads the exact preparation run/attempt artifact, uses the shared hosted poo
 fresh collector selection per job (up to 12 jobs at once, each bounded to 350 minutes; one failed job
 never cancels the others).
 
-Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`, currently
-`profile:android/share`: its job runs `periodic-e2e.sh acceptance` with `SUBYARD_E2E_TIER=runner`
-and leases the ubuntu-24.04 runner itself at the check's declared runner tier, as Periodic E2E
-does. This holds at the full release level too: the share lane drives emulator UI, which
-needs a single nesting level, so `profile:android/share` keeps its runner tier there while every
-other physical check requires a VM. Hosted jobs with a pool set its vCPU count from
+Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`: the Android `share`,
+`gradle` and `memory-lease` lanes, the telemetry `local` and `resources` lanes,
+`profile:test-vms/memory-boundary` and `vm:p0-yard-maintenance`. Each such job runs
+`periodic-e2e.sh acceptance` with `SUBYARD_E2E_TIER=runner` and leases the ubuntu-24.04 runner
+itself at the check's declared runner tier, as Periodic E2E does. This holds at the full release
+level too. Their KVM guests then run one nesting level deep on any hosted CPU, so these jobs need
+no Intel runner; the share lane also needs that level for a responsive emulator UI. Release
+acceptance proves them on ubuntu-24.04 only; their `tier_by_image` keeps the `vm` tier for
+`debian-13` and `ubuntu-26.04` in Periodic E2E, whose scheduled runs on master prove `debian-13`
+and whose dispatches on that image prove `ubuntu-26.04`. Every other
+physical check requires a VM at the full level. Hosted jobs with a pool set its vCPU count from
 the candidate check's `lease.cpu` when declared.
 
 Hosted checks that declare `needs: ["nested-vm"]` and resolve to the VM tier at the full release
@@ -133,7 +138,7 @@ can continue the same candidate after `prepare` printed it, as long as it keeps 
 | --- | --- | --- |
 | Continuous | Pull requests, pushes to `release/**`, manual dispatches and scheduled lanes | `verify` and the GitHub-hosted matrix and lanes |
 | Ordinary release or hotfix | No product migration or update-contract change since the previous release | CI preparation, released-caller compatibility, every core and shipped-profile release check at its declared tier or stronger, and release smoke on all three VM images |
-| Full release | Product migration or update-contract changes, or an operator request | The same inventory, with every physical check required on a VM except the `CI_HOSTED_RUNNER` checks, which keep their declared runner tier |
+| Full release | Product migration or update-contract changes, or an operator request | The same inventory, with every physical check required on a VM except the `CI_HOSTED_RUNNER` checks, which keep their declared runner tier on ubuntu-24.04; Periodic E2E proves them on the VM tier on the other images |
 
 A physical check's minimum tier is `system-container`, `runner` or `vm`, in ascending order. Each
 lane-owned grant records the granted type, base fingerprint, guest count, OS image and guest
@@ -472,6 +477,8 @@ A `lease` declares its `type`, VM count (`vms`), CPU count (`cpu`), and `driver`
 A `controller` entry point acquires its own lease. A `guest` command runs through the launcher
 inside a lease. A null lease type or CPU count leaves the existing default in effect.
 A null timeout leaves the existing controller or workflow budget in effect.
+An optional `tier_by_image` maps an image to another tier for Periodic E2E, such as `vm` on the
+images a `runner` check cannot reach.
 `needs: ["nested-vm"]` selects the Intel-gated Periodic job at the VM tier; at the runner tier,
 `needs: ["nested-kvm"]` does so for a check that runs KVM inside a VM on the runner, such as an
 emulator in a VM yard.

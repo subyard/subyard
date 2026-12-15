@@ -455,9 +455,11 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
 assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2", hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job, including the split-covered run.
+# A CI_HOSTED_RUNNER check runs its KVM guests on the hosted runner itself, on any CPU.
 release_declarations = a.check_declarations(root, a.profile_inventory(root))
 hosted_nested = {name for name, entry in release_declarations.items()
-                 if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS
+                 if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS - a.CI_HOSTED_RUNNER
+assert not {name for name in a.CI_HOSTED_RUNNER if "nested-kvm" in release_declarations[name]["needs"]}
 # Release smoke on the other images runs the declared smoke command, so it needs nested VMs too.
 assert "p0-release-smoke" in hosted_nested
 hosted_nested |= a.SMOKE_IMAGES.keys()
@@ -927,19 +929,24 @@ def for_image(entry, image):
     return ({key: value for key, value in entry.items() if key != "manual"}
             | {"command": ["--image", image, *entry["command"][2:]]} | ({"manual": True} if manual else {}))
 maintenance = "vm:p0-yard-maintenance"
+# Runner checks with a VM tier on the other images keep their proof there in the nested job.
+by_image = {name for name, entry in declared_checks.items() if entry.get("tier_by_image")}
+assert by_image >= {maintenance, "profile:android/gradle", "profile:telemetry/local", "profile:test-vms/memory-boundary",
+                    "p0:release", "p0:nested-teardown", "periodic:disk-tmp-acceptance"}
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
-    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] != maintenance]}
+    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in by_image]}
             for kind, group in selected.items()} == {
         kind: {"include": [for_image(entry, image) for entry in group["include"]
-                           if entry["id"] != maintenance and (entry["tier"] != "runner" or image == ubuntu)]}
+                           if entry["id"] not in by_image and (entry["tier"] != "runner" or image == ubuntu)]}
         for kind, group in ubuntu_plan.items()
     }
-    kind, tier = ("checks", "runner") if image == ubuntu else ("nested", "vm")
-    maintenance_entry = next(entry for entry in ubuntu_plan["checks"]["include"] if entry["id"] == maintenance)
-    maintenance_entry = maintenance_entry | {"tier": tier, "command": ["--image", image, *maintenance_entry["command"][2:]]}
-    assert [(group, entry) for group, matrix in selected.items() for entry in matrix["include"]
-            if entry["id"] == maintenance] == [(kind, maintenance_entry)]
+    for name in by_image:
+        tier = declared_checks[name]["tier_by_image"].get(image, declared_checks[name]["tier"])
+        kind = "nested" if tier == "vm" else "checks"
+        entry = next(entry for group in ubuntu_plan.values() for entry in group["include"] if entry["id"] == name)
+        assert [(group, item) for group, matrix in selected.items() for item in matrix["include"]
+                if item["id"] == name] == [(kind, for_image(entry, image) | {"tier": tier})]
 for group in default_plan.values():
     assert all(entry["command"][:2] == ["--image", debian]
                for entry in group["include"])
@@ -1645,7 +1652,7 @@ guest_vms = {}
 for name, duration, guest_env, placement in (
     ("cleanup-acceptance", "60m", ["env",
         "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"], idmap),
-    ("disk-tmp-acceptance", "60m", [], {"tier": "vm", "needs": ["kvm", "reboot"]}),
+    ("disk-tmp-acceptance", "60m", [], {"tier": "vm", "needs": ["kvm"]}),
     ("sudo-terminal-ownership", "45m", [], idmap),
     ("zabbly-download-smoke", "15m", [], {"tier": "system-container"}),
 ):
@@ -1657,7 +1664,7 @@ for name, duration, guest_env, placement in (
     ]}
     assert [entry for group in plan.values() for entry in group["include"]
             if entry["id"] == check_id] == [guest_vms[check_id]]
-    # The /tmp policy check boots a VM inside the leased VM, so it runs only on Intel.
+    # On Debian the /tmp policy check boots a VM inside the leased VM, so it runs only on Intel.
     group = "nested" if name == "disk-tmp-acceptance" else "checks"
     assert guest_vms[check_id] in plan[group]["include"]
 # Controller-side checks that own their lease and reboot it.
@@ -2036,7 +2043,7 @@ assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
     name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
      "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"} | {
-    entry["id"] for entry in profile_checks if not entry["release"] and entry["tier"] == "runner"}
+    entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"] and entry["tier"] == "runner"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
     entry["id"] for entry in [*core["checks"], *profile_checks]
     if "nested-vm" in entry["needs"] and entry["id"] in entries
@@ -2057,15 +2064,15 @@ if runner_nested:
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",
-    "vm:p0-yard-maintenance",
+    "vm:p0-yard-maintenance", "profile:test-vms/memory-boundary",
 }
-# Non-release runner lanes come from their profile declarations.
-runner_lanes = {entry["id"] for entry in profile_checks if not entry["release"] and entry["tier"] == "runner"}
+# Non-release runner lanes come from their declarations.
+runner_lanes = {entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"] and entry["tier"] == "runner"}
 assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks | runner_lanes
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
            for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks | runner_lanes)
-# At the full level only the CI_HOSTED_RUNNER checks keep the runner tier.
-assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == {"profile:android/share"}
+# At the full level only the CI_HOSTED_RUNNER checks keep the runner tier; android/full stays on a VM.
+assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == runner_checks - {"profile:android/full"}
 overrides = {"vm:p0-legacy-continuation": {"tier": "runner", "needs": ["kvm"]},
              maintenance: {"tier": "vm", "lease": declared[maintenance]["lease"] | {"cpu": 5}}}
 moved_core = core | {"checks": [entry | overrides.get(entry["id"], {}) for entry in core["checks"]]}

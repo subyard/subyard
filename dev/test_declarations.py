@@ -150,7 +150,7 @@ def is_live(name):
 
 
 CHECK_FIELDS = {"id", "command", "tier", "needs", "lease", "timeout_seconds", "images", "release", "schedule"}
-CORE_FIELDS = {"requires", "tier_by_image", "p0_full", "slot_index", "purpose", "source_only"}
+CORE_FIELDS = {"requires", "p0_full", "slot_index", "purpose", "source_only"}
 CHECK_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}(?::[a-z0-9][a-z0-9.-]{0,63})?(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,79})?")
 LEASE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 SCRIPT = re.compile(r"(?:dev|config/profiles)/[A-Za-z0-9_./-]+\.sh")
@@ -181,7 +181,7 @@ def validate_checks(root, path, document, profile=None):
             ids[name] += 1
             if entry.get("release") is True:
                 release_ids.add(name)
-        fields = CHECK_FIELDS | {"tier_reason"} | (set() if profile else CORE_FIELDS)
+        fields = CHECK_FIELDS | {"tier_reason", "tier_by_image"} | (set() if profile else CORE_FIELDS)
         if entry.keys() - fields or CHECK_FIELDS - entry.keys():
             refusals.append(f"{label}: unexpected or missing check fields")
         refusals.extend(f"{label}: {problem}" for problem in check_refusals(root, path, entry, profile))

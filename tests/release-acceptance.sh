@@ -2790,7 +2790,11 @@ class HostedInventory(unittest.TestCase):
 
     def test_runner_tier_hosted_check_leases_its_own_runner(self):
         # The share lane needs a responsive emulator UI; a VM inside the hosted runner VM is too slow.
-        self.assertEqual(m.CI_HOSTED_RUNNER, {"profile:android/share"})
+        # The others run their KVM guests on the runner, so they need no Intel nested-VM job.
+        self.assertEqual(m.CI_HOSTED_RUNNER, {
+            "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
+            "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
+            "vm:p0-yard-maintenance"})
         hosted = ("SUBYARD_E2E_TIER", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")
         environment = {key: value for key, value in os.environ.items() if key not in hosted}
         broker = []
@@ -2823,7 +2827,7 @@ class HostedInventory(unittest.TestCase):
         inventory = m.profile_inventory(m.ROOT)
         self.assertFalse(m.CI_HOSTED_RUNNER & m.hosted_nested_checks(m.ROOT, inventory))
         full = m.placement_tiers(m.ROOT, inventory, "full")
-        self.assertEqual({name for name, tier in full.items() if tier != "vm"}, {"profile:android/share"})
+        self.assertEqual({name for name, tier in full.items() if tier != "vm"}, m.CI_HOSTED_RUNNER)
         self.assertEqual(m.placement_tiers(m.ROOT, inventory, "ordinary")["profile:android/share"], "runner")
         for check, tier in (("profile:android/share", "runner"), ("profile:android/full", "vm")):
             with patch.object(sys, "argv", ["release-acceptance.py", "hosted-tier", check]), \
