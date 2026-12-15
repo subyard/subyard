@@ -1,0 +1,6 @@
+# Subyard: nftables.service loads or flushes the whole ruleset, including the
+# yard isolation table inet subyard_egress; apply that table again afterwards.
+[Service]
+ExecStartPost=-@SUBYARD_POWER_RECONCILER@ _network-egress reapply
+ExecReload=-@SUBYARD_POWER_RECONCILER@ _network-egress reapply
+ExecStopPost=-@SUBYARD_POWER_RECONCILER@ _network-egress reapply

@@ -222,3 +222,28 @@ func TestStartCollectsEgressWithPolicyDrift(t *testing.T) {
 		t.Fatalf("start check did not report both refusals: %v", err)
 	}
 }
+
+// After a firewall reload drops the table, reapply restores it; when it
+// cannot, the record stays pending and checks report drift. Without a
+// record since boot it does nothing.
+func TestReapplyRestoresTheTableOrLeavesDrift(t *testing.T) {
+	ctx := context.Background()
+	h, s, egress := isolatedEgressHost(t)
+	if err := s.ReapplyEgress(ctx); err != nil || egress.Applied != 0 {
+		t.Fatalf("reapply without a record = %v, applied %d", err, egress.Applied)
+	}
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReapplyEgress(ctx); err != nil || egress.Applied != 2 || s.CheckEgress(ctx, "") != nil {
+		t.Fatalf("reapply = %v, applied %d, check %v", err, egress.Applied, s.CheckEgress(ctx, ""))
+	}
+	h.FailInspect = errors.New("incus unavailable")
+	if err := s.ReapplyEgress(ctx); err == nil {
+		t.Fatal("reapply without Incus succeeded")
+	}
+	h.FailInspect = nil
+	if err := s.CheckEgress(ctx, ""); !errors.Is(err, ErrEgressNotConverged) {
+		t.Fatalf("check after a failed reapply = %v", err)
+	}
+}

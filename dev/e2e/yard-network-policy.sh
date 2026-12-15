@@ -413,6 +413,18 @@ host_policy_empty() {
   ' <<<"$policy" >/dev/null
 }
 
+# The lane runs nftables.service with a ruleset that drops only the egress
+# table, as a flush of the whole ruleset would, and keeps Incus's rules.
+NFT_LANE_DROPIN=/run/systemd/system/nftables.service.d/zz-yard-network-policy.conf
+NFT_WAS_ACTIVE=0
+nft_service_restore() {
+  [ -e "$NFT_LANE_DROPIN" ] || return 0
+  # Stopping runs the drop-in's stop hook; an active service keeps its ruleset.
+  [ "$NFT_WAS_ACTIVE" = 1 ] || sudo -n systemctl stop nftables.service || return
+  sudo -n rm -f -- /run/systemd/system/nftables.service.d/zz-yard-network-policy.conf || return
+  sudo -n systemctl daemon-reload
+}
+
 cleanup() {
   local rc=$? name project_name instance_name project_marker instance_marker
   local inventory mutation_armed=0 has_instance=0 cleanup_failed=0
@@ -442,6 +454,7 @@ cleanup() {
     mutation_armed=0
   fi
   bridge_ipv6_restore >/dev/null 2>&1 || cleanup_failed=1
+  nft_service_restore >/dev/null 2>&1 || cleanup_failed=1
   # A failure while A selects the synthetic service profile deselects it.
   if [ "$mutation_armed" = 1 ] && [ "${#YARDS[@]}" -gt 0 ] \
     && [ -f "$STATE/config/yards/${YARDS[0]}/config.env" ]; then
@@ -1105,6 +1118,18 @@ sudo -n nft list table inet subyard_egress >/dev/null \
 for target in "$gateway" 192.168.77.2; do
   ! plain_reaches "$target" || die "isolation left the plain container on the bridge reaching $target"
 done
+! systemctl is-active --quiet nftables.service || NFT_WAS_ACTIVE=1
+printf '[Service]\nExecStart=\nExecStart=%s delete table inet subyard_egress\nExecReload=\nExecStop=\n' "$(command -v nft)" \
+  | sudo -n install -D -m 0644 /dev/stdin "$NFT_LANE_DROPIN"
+sudo -n systemctl daemon-reload
+sudo -n systemctl restart nftables.service
+sudo -n nft list table inet subyard_egress >/dev/null \
+  || die 'nftables.service dropped the host egress table and the drop-in did not apply it again'
+status_json | jq -e '.converged' >/dev/null || die 'network status reports drift after the reapply'
+nft_service_restore || die 'could not restore nftables.service'
+sudo -n nft list table inet subyard_egress >/dev/null \
+  || die 'nftables.service left no host egress table'
+ok 'nftables.service dropping the egress table applies it again'
 
 info 'creating the third normal yard after host-wide isolation is enabled'
 create_yard_config "${YARDS[2]}"

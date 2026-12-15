@@ -90,6 +90,9 @@ type EgressHost interface {
 	// on every interface but loopback and bridge, without default routes.
 	ConnectedPrefixes(bridge string) ([]netip.Prefix, error)
 	ApplyEgress(ctx context.Context, script string, record EgressRecord) error
+	// MarkEgressPending records rules on bridge as not applied, so every
+	// check reports drift until an apply completes.
+	MarkEgressPending(bridge string) error
 }
 
 // EgressAllow is a saved service of a yard bound to the isolated bridge:
@@ -436,6 +439,37 @@ func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
 		return err
 	}
 	defer release()
+	return s.applyEgressLocked(ctx, bridge)
+}
+
+// ReapplyEgress applies the host egress rules again after a firewall reload
+// dropped them, as a restart of nftables.service does. Without a record no
+// rules were applied since boot, and the boot reconciler applies them. The
+// record is marked pending first, so a failed apply shows as drift.
+func (s Service) ReapplyEgress(ctx context.Context) error {
+	if s.Lock == nil || s.Egress == nil {
+		return errors.New("host network policy lock and egress rules are required")
+	}
+	// The record lives beside the lock: without it, there is no lock either.
+	if record, err := s.Egress.ReadEgress(); err != nil || record == nil {
+		return err
+	}
+	release, err := s.Lock.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	record, err := s.Egress.ReadEgress()
+	if err != nil || record == nil {
+		return err
+	}
+	if err := s.Egress.MarkEgressPending(record.Bridge); err != nil {
+		return err
+	}
+	return s.applyEgressLocked(ctx, "")
+}
+
+func (s Service) applyEgressLocked(ctx context.Context, bridge string) error {
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
 		return err
