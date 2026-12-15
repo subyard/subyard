@@ -4,11 +4,11 @@
 
 ### Amnezia
 
-- An update copies `RESOURCE_VPN_PORT` of a yard created before 0.39.0 to `RESOURCE_AWG_PORT`
-  unless that is set, so the AmneziaWG port and an open route are kept. `RESOURCE_VPN_PORT` stays
-  for a rollback.
-- Without its own `RESOURCE_XRAY_PORT`, such a yard uses XRay port 443. Run `yard xray down`
-  before rolling it back to 0.39.0.
+- An update copies `RESOURCE_VPN_PORT` in the local registration of a yard created before 0.39.0
+  to `RESOURCE_AWG_PORT` unless that is set, so the AmneziaWG port and an open route are kept.
+  `RESOURCE_VPN_PORT` stays for a rollback. A yard defined only in a Git source still needs the
+  0.39.0 steps.
+- Such a yard has no `RESOURCE_XRAY_PORT`; set it with `config set` before its first `xray up`.
 - `yard security` names an unset or invalid ingress port setting, and a failed provisioning offer
   after an update says the run did not complete instead of that the profile was not provisioned.
 

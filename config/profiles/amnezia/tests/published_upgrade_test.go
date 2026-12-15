@@ -85,8 +85,8 @@ func TestAmneziaYardFromPublishedReleaseKeepsItsRoutes(t *testing.T) {
 
 			upgradeRegisteredSettings(t, configHome, load())
 			loaded := load()
-			if loaded.Environment["RESOURCE_AWG_PORT"] != test.port || loaded.Environment["RESOURCE_XRAY_PORT"] != "443" {
-				t.Fatalf("upgraded ports: awg=%q xray=%q", loaded.Environment["RESOURCE_AWG_PORT"], loaded.Environment["RESOURCE_XRAY_PORT"])
+			if loaded.Environment["RESOURCE_AWG_PORT"] != test.port {
+				t.Fatalf("upgraded AmneziaWG port: %q", loaded.Environment["RESOURCE_AWG_PORT"])
 			}
 			if !test.closed {
 				security := securityruntime.Runtime{Environment: loaded.Environment, Yard: loaded.Context, OwnerIPv4OnInterface: func(string, string) bool { return true }}

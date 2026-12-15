@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 )
@@ -17,8 +18,7 @@ import (
 var presetAssignment = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)=`)
 
 // currentProfileSettings mirrors dev/update-rollback-baseline.py: the names each
-// profile's preset assigns or its declaration owns, plus the former names its
-// rename declaration still carries over.
+// profile's preset assigns or its declaration owns.
 func currentProfileSettings(root string) (map[string][]string, error) {
 	packages, err := profile.Packages(root)
 	if err != nil {
@@ -52,9 +52,11 @@ func currentProfileSettings(root string) (map[string][]string, error) {
 
 // profileSettingsGate refuses a setting that a published profile preset or
 // declaration named and the current profile drops without a declared rename,
-// so yards registered by that release keep their values. A removed profile
-// must be retired.
-func profileSettingsGate(current, previous map[string][]string, renamed []profile.RenamedSetting, retired []profile.RetiredComponent, version string) error {
+// so yards registered by that release keep their values. A name the catalog
+// still declares, or a retired one, is no loss. A removed profile must be
+// retired. Pattern-only names such as RESOURCE_*_PORT are not in known: any
+// yard may assign one, so only the declaring profile gives it meaning.
+func profileSettingsGate(current, previous map[string][]string, known []string, renamed []profile.RenamedSetting, retired []profile.RetiredComponent, version string) error {
 	var refusals []error
 	for _, name := range slicesSortedKeys(previous) {
 		names, present := current[name]
@@ -67,7 +69,9 @@ func profileSettingsGate(current, previous map[string][]string, renamed []profil
 			continue
 		}
 		for _, setting := range previous[name] {
-			carried := slices.ContainsFunc(renamed, func(rename profile.RenamedSetting) bool { return rename.Profile == name && rename.From == setting })
+			carried := slices.ContainsFunc(renamed, func(rename profile.RenamedSetting) bool { return rename.Profile == name && rename.From == setting }) ||
+				slices.Contains(known, setting) ||
+				slices.ContainsFunc(retired, func(component profile.RetiredComponent) bool { return slices.Contains(component.Settings, setting) })
 			if !carried && !slices.Contains(names, setting) {
 				refusals = append(refusals, fmt.Errorf("profile %s drops setting %s of %s; yards registered by it lose the value: declare the rename in config/profiles/%s/%s or keep the setting", name, setting, version, name, profile.RenamedSettingsFile))
 			}
@@ -107,21 +111,30 @@ func TestPublishedProfileSettingsSurvive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := profileSettingsGate(current, baseline.ProfileSettings, renamed, retired, baseline.Version); err != nil {
+	catalog, err := config.LoadCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := []string{}
+	for _, definition := range catalog.SettingCatalog() {
+		known = append(known, definition.Name)
+	}
+	if err := profileSettingsGate(current, baseline.ProfileSettings, known, renamed, retired, baseline.Version); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestProfileSettingsGateRequiresRename(t *testing.T) {
-	previous := map[string][]string{"sample": {"SAMPLE_OLD_PORT"}, "gone": nil}
+	previous := map[string][]string{"sample": {"SAMPLE_OLD_PORT", "SAMPLE_CORE", "SAMPLE_RETIRED"}, "gone": nil}
 	current := map[string][]string{"sample": {"SAMPLE_NEW_PORT"}}
+	known := []string{"SAMPLE_CORE"}
 	var both *domain.Refusals
-	if err := profileSettingsGate(current, previous, nil, nil, "0.30.0"); !errors.As(err, &both) || len(both.Unwrap()) != 2 {
+	if err := profileSettingsGate(current, previous, known, nil, nil, "0.30.0"); !errors.As(err, &both) || len(both.Unwrap()) != 3 {
 		t.Fatalf("undeclared rename and removed profile: %v", err)
 	}
 	renamed := []profile.RenamedSetting{{Profile: "sample", From: "SAMPLE_OLD_PORT", To: "SAMPLE_NEW_PORT"}}
-	retired := []profile.RetiredComponent{{ID: "gone", Kind: "profile"}}
-	if err := profileSettingsGate(current, previous, renamed, retired, "0.30.0"); err != nil {
+	retired := []profile.RetiredComponent{{ID: "gone", Kind: "profile", Settings: []string{"SAMPLE_RETIRED"}}}
+	if err := profileSettingsGate(current, previous, known, renamed, retired, "0.30.0"); err != nil {
 		t.Fatal(err)
 	}
 }

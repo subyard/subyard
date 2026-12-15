@@ -109,6 +109,11 @@ func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles
 		// A converged file stays in the plan, so Desired is the same before and after the copy.
 		desired := slices.Clone(expected.Content)
 		if len(assignments) != 0 {
+			// Refuse before consent, as endpoint import does; Apply checks again under the root lock.
+			if err := checkLocalSettingsTargetWritable(home, path); err != nil {
+				refusals = append(refusals, err)
+				continue
+			}
 			desired, err = settings.EditPersistentAssignmentsContent(path, expected.Content, assignments)
 			if err != nil {
 				refusals = append(refusals, err)

@@ -23,7 +23,7 @@ func (owner interruptedRenamedSettings) Reconcile(ctx context.Context, links rel
 // A synthetic profile renames a setting; each activation copies the former value
 // into yards that select it and leaves other yards and explicit values alone.
 func TestRenamedSettingsTransitionCopiesFormerValueOnce(t *testing.T) {
-	for _, fault := range []string{"", "after-copy"} {
+	for _, fault := range []string{"uninterrupted", "after-copy"} {
 		t.Run(fault, func(t *testing.T) {
 			f := newFixture(t, withWorkingDir(""))
 			if err := os.MkdirAll(filepath.Join(f.Root, "config/profiles/sample"), 0o700); err != nil {
@@ -44,7 +44,7 @@ func TestRenamedSettingsTransitionCopiesFormerValueOnce(t *testing.T) {
 			}
 			cli := f.New(Options{RepositoryRoot: f.Root, Environment: f.Environment, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}})
 			var owner releasetransition.V2ActivationReconciler = &renamedSettingsActivation{cli: cli, home: home}
-			if fault != "" {
+			if fault == "after-copy" {
 				owner = interruptedRenamedSettings{&renamedSettingsActivation{cli: cli, home: home}}
 			}
 			options := releasetransition.V2Options{ConfigHome: home,
@@ -68,7 +68,7 @@ func TestRenamedSettingsTransitionCopiesFormerValueOnce(t *testing.T) {
 				t.Fatalf("preview=%+v err=%v", preview, err)
 			}
 			outcome, err := transition.Converge(ctx, releasetransition.Execution{Plan: preview.Plan})
-			if fault != "" {
+			if fault == "after-copy" {
 				if err != nil || outcome.Status != releasetransition.StatusRecovering {
 					t.Fatalf("interrupted=%+v err=%v", outcome, err)
 				}
