@@ -1,5 +1,17 @@
 # Release notes
 
+## Unreleased
+
+### Amnezia
+
+- An update copies `RESOURCE_VPN_PORT` of a yard created before 0.39.0 to `RESOURCE_AWG_PORT`
+  unless that is set, so the AmneziaWG port and an open route are kept. `RESOURCE_VPN_PORT` stays
+  for a rollback.
+- Without its own `RESOURCE_XRAY_PORT`, such a yard uses XRay port 443. Run `yard xray down`
+  before rolling it back to 0.39.0.
+- `yard security` names an unset or invalid ingress port setting, and a failed provisioning offer
+  after an update says the run did not complete instead of that the profile was not provisioned.
+
 ## 0.39.0
 
 ### Orca
@@ -63,8 +75,10 @@
 ### Amnezia
 
 - The AmneziaWG resource and command are now `awg` (`yard awg`, formerly `yard vpn`), and its port
-  setting is `RESOURCE_AWG_PORT` (formerly `RESOURCE_VPN_PORT`). A custom `RESOURCE_VPN_PORT` is not
-  carried over; set `RESOURCE_AWG_PORT` instead.
+  setting is `RESOURCE_AWG_PORT` (formerly `RESOURCE_VPN_PORT`). `RESOURCE_VPN_PORT` is not carried
+  over, whether `51820` or custom: in a yard created before 0.39.0 `RESOURCE_AWG_PORT` is unset, and
+  `yard security` and `provision amnezia` refuse an open AmneziaWG route. Run `yard awg down`, set
+  `RESOURCE_AWG_PORT` with `config set`, then `yard awg up`.
 - A new `xray` resource publishes XRay on TCP `RESOURCE_XRAY_PORT` (default 443) of the owner IPv4.
 - `init` and `start` no longer open the public VPN route; open each with `awg up`, `xray up` or
   `vpn-admin up`. A route the update left closed reopens the same way.

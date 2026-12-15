@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import tempfile
 import io
+import re
 import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -15,6 +16,23 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args])
+
+
+def profile_settings(source):
+    """Setting names each shipped profile's preset assigns or its declaration owns."""
+    result = {}
+    for directory in sorted((source / "config/profiles").iterdir()):
+        if not directory.is_dir():
+            continue
+        names = set()
+        preset = directory / "yard.env"
+        if preset.is_file():
+            names.update(re.findall(r"^([A-Z][A-Z0-9_]*)=", preset.read_text(), re.MULTILINE))
+        declaration = directory / "profile.json"
+        if declaration.is_file():
+            names.update(item["name"] for item in json.loads(declaration.read_text()).get("settings", []))
+        result[directory.name] = sorted(names)
+    return result
 
 
 def main():
@@ -36,8 +54,10 @@ def main():
         manifest.write_text(json.dumps(sorted(tracked)))
         inventory = json.loads(subprocess.check_output(
             ["go", "run", "./dev/rollback-inventory", str(source), str(manifest)], cwd=ROOT))
+        settings = profile_settings(source)
     snapshot = {"version": version, "bundleSHA256": bundle,
                 "agentSourcesDigest": inventory["digest"], "profiles": inventory["profiles"],
+                "profileSettings": settings,
                 "registryFeatures": declaration.get("registryFeatures", []),
                 "predecessorRegistryDigest": declaration.get("predecessorRegistryDigest", "")}
     fixtures = ROOT / "internal/releasetransition/testdata"

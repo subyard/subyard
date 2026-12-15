@@ -2,6 +2,88 @@
   "agentSourcesDigest": "a5824d242d39e4487fd4d8b7463cc93b6075f50e02ced1e8f96e9d07de10383d",
   "bundleSHA256": "d9ef627c02ce99149f0255683fb2fcf1dabf811afbbde0c996f5faff8af66996",
   "predecessorRegistryDigest": "aa4007773efe0e9862479442a5cb2eb4f6f528f86b9047502167d03568f1768b",
+  "profileSettings": {
+    "amnezia": [
+      "CODING_TOOL_INTEGRATIONS",
+      "DEV_SUDO",
+      "DEV_UID",
+      "ENVIRONMENT_PROFILES",
+      "FORWARD_SSH_AGENT",
+      "HOST_LINKS",
+      "HOST_MOUNTS",
+      "LIMITS_CPU",
+      "LIMITS_MEMORY",
+      "NESTED_E2E_VMS",
+      "RESOURCE_AWG_PORT",
+      "RESOURCE_VPN_ADMIN_PORT",
+      "RESOURCE_VPN_INTERFACE",
+      "RESOURCE_VPN_IPV4",
+      "RESOURCE_XRAY_PORT",
+      "ROOT_DISK_SIZE",
+      "SRV_VOLUME_SIZE",
+      "SRV_VOLUME_TYPE",
+      "SSH_PORT",
+      "VM_CPU_WEIGHT",
+      "VM_FREE_PAGE_REPORTING",
+      "VM_PIN_IPV4",
+      "YARD_CAPABILITIES",
+      "YARD_IMAGE",
+      "YARD_IMAGE_FALLBACK",
+      "YARD_KIND",
+      "YARD_TEMPLATE"
+    ],
+    "android": [
+      "ADB_CONSOLE_EMULATOR_PORT",
+      "ADB_CONSOLE_PROXY_PORT",
+      "ADB_EMULATOR_PORT",
+      "ADB_PROXY_PORT",
+      "ANDROID_WEB_HOST_PORT",
+      "EMULATOR_GPU"
+    ],
+    "default": [],
+    "git-fetch": [],
+    "github": [
+      "GITHUB_GIT_MODE"
+    ],
+    "herdr": [
+      "HERDR_ADVERTISE_HOST",
+      "HERDR_HOST_PORT"
+    ],
+    "hermes": [
+      "CODING_TOOL_INTEGRATIONS",
+      "DEV_SUDO",
+      "ENVIRONMENT_PROFILES",
+      "FORWARD_SSH_AGENT",
+      "HERMES_DASHBOARD_ADVERTISE_HOST",
+      "HERMES_DASHBOARD_HOST_PORT",
+      "HOST_LINKS",
+      "HOST_MOUNTS",
+      "NESTED_E2E_VMS",
+      "SSH_PORT",
+      "YARD_CAPABILITIES"
+    ],
+    "openclaw": [],
+    "orca": [
+      "ORCA_ADVERTISE_HOST",
+      "ORCA_HOST_PORT"
+    ],
+    "subyard-dev": [],
+    "telemetry": [
+      "TELEMETRY_DISK_BUDGET"
+    ],
+    "test-vms": [
+      "DEV_UID",
+      "YARD_TEMPLATE"
+    ],
+    "test-vms-client": [],
+    "user-dotfiles": [
+      "USER_DOTFILES_INSTALL_COMMAND",
+      "USER_DOTFILES_SOURCE"
+    ],
+    "user-skills": [
+      "USER_SKILL_SOURCES"
+    ]
+  },
   "profiles": {
     "git-fetch-runtime": {
       "activation_id": "git-fetch-runtime",

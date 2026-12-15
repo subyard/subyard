@@ -77,7 +77,7 @@ func TestPendingProfileProvisionDeclineKeepsOffer(t *testing.T) {
 	execution, log := pendingProfileFixture(t)
 	cli, output := pendingProfileCLI(log, true, "1")
 	cli.offerPendingProfileProvision(context.Background(), execution, false)
-	if !strings.Contains(output.String(), "the next yard update or yard migrate offers it again") {
+	if !strings.Contains(output.String(), "Provisioning profile synthetic did not complete; the next yard update or yard migrate offers it again") {
 		t.Fatalf("declined provision lost its continuation:\n%s", output)
 	}
 }
