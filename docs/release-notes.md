@@ -49,6 +49,16 @@
   owns, such as an attached uplink. Under isolation it refuses yard starts, `yard init` and `yard update`
   until the port is detached, as do bridge ports that Incus does not list or cannot read. A configured
   uplink that is not attached no longer refuses isolation.
+- `yard network isolation off` keeps each yard's fixed IPv4, so a test-VM broker yard stays reachable
+  at its published address. A broker yard whose isolation was turned off before this release has a
+  new address; turn isolation on and off again to restore the published one.
+- A drop-in for `nftables.service` applies the isolation table again after the service loads,
+  reloads or stops its ruleset. If that apply fails, `yard status`, `yard network status` and
+  `yard security` report the rules as not applied until `yard network reconcile`. A table removed
+  another way, such as by `nft flush ruleset`, is not reported; `yard network reconcile` or a reboot
+  applies it again.
+- After a rollback to 0.38.0 the drop-in does nothing, and a full uninstall of 0.38.0 leaves
+  `/etc/systemd/system/nftables.service.d/subyard-egress.conf`; remove it by hand.
 
 ## 0.38.0
 

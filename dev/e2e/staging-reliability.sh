@@ -42,6 +42,9 @@ REAPER_TIMER_STOPPED=0
 BROKER_INSTALLED=0
 RELEASE_STAGED=0
 MINIMAL_OWNER=0
+# Yards and isolation the client-broker step adds; cleanup removes them.
+PAIR_YARDS=()
+PAIR_ISOLATION=0
 SUPPORTED_UPGRADE_BOUND=0
 OWNER_BASE_IMAGE_FINGERPRINT=''
 BOOTSTRAP_ENGINE_SHA256=''
@@ -262,6 +265,9 @@ cleanup() {
       outer_exec systemctl start subyard-test-vms-lease-reaper.timer || cleanup_rc=3
       outer_exec systemctl start --no-block subyard-test-vms-lease-reaper.service || cleanup_rc=3
     fi
+  fi
+  if [ "$owner_cleanup_allowed" = 1 ] && { [ -n "${PAIR_YARDS[*]-}" ] || [ "${PAIR_ISOLATION:-0}" = 1 ]; }; then
+    pair_yards_cleanup || { cleanup_rc=3; owner_cleanup_allowed=0; }
   fi
   if [ "$owner_cleanup_allowed" = 1 ]; then
     retire_minimal_owner || { cleanup_rc=3; owner_cleanup_allowed=0; }
@@ -1734,4 +1740,82 @@ if [ "$SUPPORTED_UPGRADE" = 1 ]; then
   exit 0
 fi
 verify_singleton_recovery
+
+# Under isolation, a yard that init creates with test-vms-client reaches the
+# broker's SSH through the profile's pair; a yard without the profile does not.
+pair_yards_cleanup() {
+  local name rc=0
+  for name in "${PAIR_YARDS[@]}"; do
+    grep -Fqx "# $MARKER" "$OWNER_YARD_DIR/$name/config.env" 2>/dev/null || continue
+    timeout --signal=TERM --kill-after=30 900 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" teardown --yes || rc=1
+  done
+  PAIR_YARDS=()
+  if [ "$PAIR_ISOLATION" = 1 ]; then
+    runtime_yard network isolation off --yes || rc=1
+    PAIR_ISOLATION=0
+  fi
+  return "$rc"
+}
+pair_yard_init() {
+  local name="$1" port="$2" profiles="$3"
+  # The exact public image, as the owner registration uses: a new yard
+  # project has its own image store.
+  local base_image="${OWNER_BASE_IMAGE_REFERENCE:-$OWNER_BASE_IMAGE}"
+  [ ! -e "$OWNER_YARD_DIR/$name" ] && [ ! -L "$OWNER_YARD_DIR/$name" ] \
+    || die "yard $name registration already exists"
+  install -d -m 0700 "$OWNER_YARD_DIR/$name"
+  printf '# %s\nSSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES=%s\nDEV_UID=%s\nBASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' \
+    "$MARKER" "$port" "$profiles" "$OWNER_DIAGNOSTIC_DEV_UID" "$base_image" "$base_image" \
+    > "$OWNER_YARD_DIR/$name/config.env"
+  chmod 0600 "$OWNER_YARD_DIR/$name/config.env"
+  PAIR_YARDS+=("$name")
+  timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes \
+    || die "init of yard $name failed"
+  runtime_yard -Y "$name" start --yes || die "start of yard $name failed"
+}
+broker_ssh() {
+  timeout --signal=TERM --kill-after=10 30 incus exec "yard-$1" --project "subyard-$1" -- \
+    timeout 5 bash -c "exec 3<>/dev/tcp/$2/22" >/dev/null 2>&1
+}
+# An isolation change restarts the broker yard: its address answers again
+# only after the restart, so retry the status until then.
+wait_broker_restarted() {
+  local deadline=$(( $(recovery_monotonic_seconds) + 300 ))
+  until status 30 >"$STATE_PARENT/broker-wait.log" 2>&1; do
+    if [ "$(recovery_monotonic_seconds)" -ge "$deadline" ]; then
+      printf 'STAGING_BROKER_WAIT_BEGIN\n'
+      tail -n 20 "$STATE_PARENT/broker-wait.log" || true
+      cat "$SUBYARD_E2E_ROUTE_REGISTRY/$YARD/current/route.tsv" || true
+      incus list "$INSTANCE" --project "$PROJECT" --format csv -c ns4 || true
+      printf 'STAGING_BROKER_WAIT_END\n'
+      die "the broker yard did not answer within 300s after isolation $1"
+    fi
+    sleep 5
+  done
+  wait_state available 300 >/dev/null
+}
+verify_client_broker_pair() {
+  local client=vms-client plain=vms-plain broker_ip
+  # The manually provisioned owner never ran init: the yards' init prepares
+  # the host network lock, and saves the client's pair.
+  pair_yard_init "$client" 2231 test-vms-client
+  pair_yard_init "$plain" 2232 ''
+  # Isolating the broker yard restarts it; every lease is released.
+  PAIR_ISOLATION=1
+  runtime_yard network isolation on --yes || die 'isolation on failed'
+  wait_broker_restarted on
+  runtime_yard network status --json | jq -e --arg client "$client" --arg plain "$plain" '
+    .isolation and ([.bindings[].yard.name] | index($client) and index($plain) and index("test-yard")) and
+    any(.pairs[]?; .from == $client and .to == "test-yard" and .protocol == "tcp" and .port == 22) and
+    ([.pairs[]? | select(.from == $plain)] | length == 0)
+  ' >/dev/null || die 'init did not isolate the new yards and save only the client pair'
+  broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
+    || die 'the broker yard is not isolated'
+  broker_ssh "$client" "$broker_ip" || die 'the test-vms-client yard could not reach the broker SSH'
+  ! broker_ssh "$plain" "$broker_ip" || die 'a yard without the profile reached the broker SSH'
+  pair_yards_cleanup || die 'cleanup of the client-broker yards failed'
+  wait_broker_restarted off
+  printf 'STAGING_CLIENT_BROKER_PAIR={"client_reaches_broker_ssh":true,"plain_yard_blocked":true}\n'
+}
+verify_client_broker_pair
 printf 'STAGING_DIAGNOSIS={"cold_validation":true,"first_boot":true,"second_boot":true,"causal_result":"inconclusive_no_stall_observed"}\n'

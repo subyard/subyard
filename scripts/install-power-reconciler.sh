@@ -21,6 +21,11 @@ ENGINE_SOURCE="${SUBYARD_POWER_ENGINE_SOURCE:-}"
 UNIT_PATH="${SUBYARD_POWER_UNIT_PATH:-/etc/systemd/system/subyard-power-reconcile.service}"
 UNIT_NAME="$(basename "$UNIT_PATH")"
 TEMPLATE="$SCRIPT_DIR/../config/systemd/subyard-power-reconcile.service.in"
+# A drop-in beside the unit re-applies the egress table after nftables.service
+# loads or flushes the ruleset.
+NFT_DROPIN_DIR="$(dirname "$UNIT_PATH")/nftables.service.d"
+NFT_DROPIN_PATH="$NFT_DROPIN_DIR/subyard-egress.conf"
+NFT_DROPIN_TEMPLATE="$SCRIPT_DIR/../config/systemd/subyard-nftables-egress.conf.in"
 
 action=install
 for arg in "$@"; do
@@ -67,7 +72,7 @@ if [ "$action" = install ]; then
   announce "Subyard — install guarded yard boot reconciliation" \
     "Install a root-owned systemd service that restores only yards with desired=running after Incus/network guards are ready." \
     "Keep Incus boot.autostart=false; validate NetworkManager and host default routes before and after every yard start." \
-    "Apply the host egress rules of enabled yard isolation (nftables table inet subyard_egress)."
+    "Apply the host egress rules of enabled yard isolation (nftables table inet subyard_egress), and again after nftables.service loads or flushes the ruleset."
 else
   announce "Subyard — remove unused yard boot reconciliation" \
     "Disable and remove the host boot reconciler only when no managed local yard remains."
@@ -106,6 +111,7 @@ if [ "$action" = remove-if-unused ]; then
 fi
 
 [ -r "$TEMPLATE" ] || die "systemd template missing: $TEMPLATE"
+[ -r "$NFT_DROPIN_TEMPLATE" ] || die "systemd template missing: $NFT_DROPIN_TEMPLATE"
 [ -n "$ENGINE_SOURCE" ] || die "SUBYARD_POWER_ENGINE_SOURCE is required"
 [ -f "$ENGINE_SOURCE" ] && [ -x "$ENGINE_SOURCE" ] \
   || die "power engine source must be an executable regular file: $ENGINE_SOURCE"
@@ -132,6 +138,13 @@ exec {publication_root_fd}<&-
 install -d -o root -g root -m 0755 "$LIBEXEC_DIR" "$(dirname "$UNIT_PATH")"
 install -o root -g root -m 0755 "$publication_engine" "$RECONCILER_PATH"
 exec {publication_engine_fd}<&-
+# Before the apply below can fail: a rerun finds the unit current only with it.
+nft_dropin="$(sed "s|@SUBYARD_POWER_RECONCILER@|$RECONCILER_PATH|g" "$NFT_DROPIN_TEMPLATE")"
+if [ ! -f "$NFT_DROPIN_PATH" ] || [ "$(cat "$NFT_DROPIN_PATH")" != "$nft_dropin" ]; then
+  install -d -o root -g root -m 0755 "$NFT_DROPIN_DIR"
+  printf '%s\n' "$nft_dropin" | install -o root -g root -m 0644 /dev/stdin "$NFT_DROPIN_PATH"
+  ok "installed $NFT_DROPIN_PATH"
+fi
 # Upgrades can reach this helper without running the new host-network stage.
 # Managed starts and teardown must work before the next host reboot.
 "$RECONCILER_PATH" _network-lock ensure \

@@ -530,3 +530,65 @@ func TestStoreRemovalFinalPassRefusesUnexpectedEntry(t *testing.T) {
 		t.Fatalf("unexpected entry or plan removed: %v", err)
 	}
 }
+
+// The power producer owns its nftables.service drop-in; a runtime without
+// the drop-in template never installed one.
+func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
+	repository, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	powerTemplate, err := os.ReadFile(filepath.Join(repository, "config/systemd/subyard-power-reconcile.service.in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropInTemplate, err := os.ReadFile(filepath.Join(repository, "config/systemd/subyard-nftables-egress.conf.in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"current", "foreign", "older-runtime"} {
+		t.Run(kind, func(t *testing.T) {
+			home := testkit.TempDir(t)
+			for _, directory := range []string{"older/config/systemd", "units/nftables.service.d"} {
+				if err := os.MkdirAll(filepath.Join(home, directory), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := repository
+			if kind == "older-runtime" {
+				root = filepath.Join(home, "older")
+				testkit.WriteFile(t, filepath.Join(root, "config/systemd/subyard-power-reconcile.service.in"), powerTemplate, 0644)
+			}
+			helper := filepath.Join(home, "helper")
+			testkit.WriteFile(t, helper, []byte("current candidate helper\n"), 0755)
+			unit := filepath.Join(home, "units", "subyard-power.service")
+			render := func(template []byte) []byte {
+				return []byte(strings.ReplaceAll(string(template), "@SUBYARD_POWER_RECONCILER@", helper))
+			}
+			testkit.WriteFile(t, unit, render(powerTemplate), 0644)
+			dropIn := filepath.Join(home, "units", "nftables.service.d", "subyard-egress.conf")
+			body := render(dropInTemplate)
+			if kind == "foreign" {
+				body = append(body, []byte("ExecStartPost=/foreign\n")...)
+			}
+			testkit.WriteFile(t, dropIn, body, 0644)
+			useProducerFixture(t, "/etc/systemd/system")
+			services, err := CaptureProducers(root, RecoveryPlan{Installation: Installation{RuntimeRoot: filepath.Join(home, "runtime")}},
+				map[string]string{"SUBYARD_POWER_UNIT_PATH": unit, "SUBYARD_POWER_RECONCILER_PATH": helper, "SUBYARD_DISPATCHER_PATH": helper},
+				[]string{"power"}, 0, ProducerEvidence{})
+			if (err != nil) != (kind == "foreign") {
+				t.Fatalf("capture: %v", err)
+			}
+			if err != nil {
+				return
+			}
+			captured := false
+			for _, artifact := range services[0].Artifacts {
+				captured = captured || artifact.Path == dropIn
+			}
+			if captured != (kind == "current") {
+				t.Fatalf("drop-in captured=%v: %+v", captured, services[0].Artifacts)
+			}
+		})
+	}
+}

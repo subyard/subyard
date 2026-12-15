@@ -215,6 +215,11 @@ func (e *Egress) ApplyEgress(_ context.Context, script string, record yardnetwor
 	return nil
 }
 
+func (e *Egress) MarkEgressPending(bridge string) error {
+	e.Record = &yardnetwork.EgressRecord{Bridge: bridge}
+	return nil
+}
+
 // CurrentEgress is a host egress table that a root context keeps current
 // with the host's policy, for tests of everything but egress itself.
 type CurrentEgress struct{ Host yardnetwork.Host }
@@ -244,6 +249,8 @@ func (h portlessHost) InspectNetwork(ctx context.Context, yards []yardnetwork.Ya
 func (CurrentEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }
 
 func (CurrentEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error { return nil }
+
+func (CurrentEgress) MarkEgressPending(string) error { return nil }
 
 // Service returns a policy service over the host with a lock, a passing
 // network safety guard and host egress rules kept current.

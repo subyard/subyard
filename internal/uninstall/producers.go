@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -228,7 +230,16 @@ func coreProducers(root string, installation Installation, environment map[strin
 				}
 				powerTemplate = []byte(historical)
 			}
-			if err := add("system", []string{filepath.Base(unit)}, []producerFile{{path: unit, expected: render(powerTemplate)}, {path: helper, helper: true, owned: owned}}, producerSystemUID); err != nil {
+			files := []producerFile{{path: unit, expected: render(powerTemplate)}, {path: helper, helper: true, owned: owned}}
+			// The nftables.service drop-in that re-applies the egress table;
+			// a runtime without its template never installed it.
+			nftTemplate, err := template("subyard-nftables-egress.conf.in")
+			if err == nil {
+				files = append(files, producerFile{path: filepath.Join(filepath.Dir(unit), "nftables.service.d", "subyard-egress.conf"), expected: render(nftTemplate)})
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			if err := add("system", []string{filepath.Base(unit)}, files, producerSystemUID); err != nil {
 				return nil, err
 			}
 		}

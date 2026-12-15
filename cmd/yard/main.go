@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/incusclient"
@@ -228,21 +229,29 @@ func main() {
 		if len(os.Args) == 4 {
 			bridge = os.Args[3]
 		}
-		if len(os.Args) < 3 || len(os.Args) > 4 || os.Args[2] != "apply" && os.Args[2] != "check" ||
+		if len(os.Args) < 3 || len(os.Args) > 4 || os.Args[2] != "apply" && os.Args[2] != "check" && os.Args[2] != "reapply" ||
 			len(os.Args) == 4 && !domain.SafeName(bridge) {
-			fmt.Fprintln(os.Stderr, "usage: _network-egress <apply|check> [BRIDGE]")
+			fmt.Fprintln(os.Stderr, "usage: _network-egress <apply|check> [BRIDGE] | reapply")
 			os.Exit(2)
 		}
 		service := yardnetwork.Service{Host: incusclient.New(os.Getenv("SUBYARD_INCUS_SOCKET"), "projects"),
 			Lock: networkruntime.HostLock{}, Egress: networkruntime.EgressFirewall{}}
 		var err error
-		if os.Args[2] == "apply" {
+		switch {
+		case os.Args[2] == "reapply" && bridge != "":
+			fmt.Fprintln(os.Stderr, "usage: _network-egress reapply")
+			os.Exit(2)
+		case os.Args[2] == "reapply":
+			// nftables.service runs this after it loads or flushes the ruleset;
+			// its oneshot start has no timeout, so a hung Incus must not block it.
+			err = service.ReapplyEgress(ctx, 30*time.Second)
+		case os.Args[2] == "apply":
 			// The lock lives in /run: a converge after a reboot, as a resumed
 			// full uninstall runs, creates it again.
 			if err = networkruntime.EnsureHostLock(); err == nil {
 				err = service.ApplyEgress(ctx, bridge)
 			}
-		} else {
+		default:
 			err = service.CheckEgress(ctx, bridge)
 		}
 		if err != nil {

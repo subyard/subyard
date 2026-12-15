@@ -707,6 +707,11 @@ func TestPowerProbeSeparatesInstallFromFinalMetadata(t *testing.T) {
 	template := string(templateBytes)
 	write(filepath.Join(root, "config", "systemd", "subyard-power-reconcile.service.in"),
 		template, 0o600)
+	dropInTemplate, err := os.ReadFile(filepath.Join(repository, "config", "systemd", "subyard-nftables-egress.conf.in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(root, "config", "systemd", "subyard-nftables-egress.conf.in"), string(dropInTemplate), 0o600)
 	contracts, err := ownerpublication.Load(root)
 	if err != nil {
 		t.Fatal(err)
@@ -807,6 +812,20 @@ exec bash "$1/scripts/install-power-reconciler.sh" --yes
 		})
 	}
 	write(unit, expectedUnit, 0o644)
+	// A missing nftables.service drop-in, as an install interrupted before it
+	// or a manual removal leaves, is not converged.
+	dropIn := filepath.Join(installed, "nftables.service.d", "subyard-egress.conf")
+	installedDropIn, err := os.ReadFile(dropIn)
+	if err != nil || string(installedDropIn) != strings.ReplaceAll(string(dropInTemplate), "@SUBYARD_POWER_RECONCILER@", reconciler) {
+		t.Fatalf("installed drop-in = %q, %v", installedDropIn, err)
+	}
+	if err := os.Remove(dropIn); err != nil {
+		t.Fatal(err)
+	}
+	if verified, err := runtime.VerifyStage(context.Background(), "power"); err != nil || verified {
+		t.Fatalf("missing drop-in verified=%v error=%v", verified, err)
+	}
+	write(dropIn, string(installedDropIn), 0o644)
 	for _, test := range []struct {
 		name       string
 		loadState  string

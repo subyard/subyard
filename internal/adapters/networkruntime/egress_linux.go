@@ -182,6 +182,11 @@ func (firewall EgressFirewall) ApplyEgress(ctx context.Context, script string, r
 	return firewall.writeRecord(record)
 }
 
+// MarkEgressPending records bridge without digests: no target matches it.
+func (firewall EgressFirewall) MarkEgressPending(bridge string) error {
+	return firewall.writeRecord(yardnetwork.EgressRecord{Bridge: bridge})
+}
+
 func (firewall EgressFirewall) writeRecord(record yardnetwork.EgressRecord) error {
 	content, err := json.Marshal(record)
 	if err != nil {

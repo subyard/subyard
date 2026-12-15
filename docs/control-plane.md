@@ -2377,6 +2377,15 @@ running yards keep running, and `yard stop` and `isolation off` proceed. Detach 
 reconciler installer that `yard update` runs, the boot reconciler for the bound bridge
 before any power change (a failure starts no yard), and `yard network` commands through
 `sudo` when isolation toggles or the rules drifted; links and unlinks do not change them.
+The boot reconciler installer also adds the drop-in
+`/etc/systemd/system/nftables.service.d/subyard-egress.conf`: after `nftables.service` loads,
+reloads or stops its ruleset, which flushes every table, the drop-in applies the table again
+when one was applied since boot. It first records the rules as not applied, so when the apply
+fails, for example with Incus down, `yard status`, `yard network status` and `yard security`
+report drift and managed starts refuse until `yard network reconcile`. Status reads that record,
+not the kernel: a table removed another way, such as by `nft flush ruleset`, is not reported,
+and `yard network reconcile` or the next boot applies it again. The last teardown and a full
+uninstall remove the drop-in with the boot reconciler.
 The table applies at once, without restarting yards. Each apply replaces the table in one
 transaction and records its bridge, its digest and the digest of the rules without host
 prefixes in the root-owned `/run/lock/subyard-network/egress.json`; both live until
@@ -2403,7 +2412,8 @@ The typed assessment includes the interruption. Active connections close during 
 restart; removing an ACL allow rule alone would not flush established conntrack entries.
 On failure, desired/applied revisions remain different and pending restarts persist;
 managed starts refuse incomplete policy. Run `yard network reconcile --yes` to retry,
-or explicitly select `isolation off` to restore the recorded original NIC settings.
+or explicitly select `isolation off` to restore the recorded original NIC settings. A yard keeps
+the fixed IPv4 isolation gave it, so its published addresses, such as the test-VM broker route, stay valid.
 
 These power changes are clean and never forced. A stop lets Incus wait up to 180 seconds
 for the guest to power off, above the slowest measured clean stop of a nested VM yard;
