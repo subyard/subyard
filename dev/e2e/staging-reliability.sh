@@ -1787,8 +1787,6 @@ wait_broker_restarted() {
       tail -n 20 "$STATE_PARENT/broker-wait.log" || true
       cat "$SUBYARD_E2E_ROUTE_REGISTRY/$YARD/current/route.tsv" || true
       incus list "$INSTANCE" --project "$PROJECT" --format csv -c ns4 || true
-      incus config device show "$INSTANCE" --project "$PROJECT" || true
-      incus exec "$INSTANCE" --project "$PROJECT" -- ip -4 -o address show || true
       printf 'STAGING_BROKER_WAIT_END\n'
       die "the broker yard did not answer within 300s after isolation $1"
     fi

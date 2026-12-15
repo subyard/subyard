@@ -194,9 +194,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 				return Plan{}, err
 			}
 			u := Update{Yard: y, NIC: maps.Clone(b.OriginalNIC), Access: b.OriginalAccess, ACL: y.ACL, RemoveACL: !p.Isolation || removing}
-			// A VM keeps the fixed IPv4 isolation gave it: its address pin
-			// found that address in place and recorded none of its own.
-			if !p.Isolation && !removing && y.InstanceInfo.Type == domain.YardVM && u.NIC["ipv4.address"] == "" {
+			// A yard keeps the fixed IPv4 isolation gave it, so addresses
+			// published for it, such as the test-VM broker route, stay valid.
+			if !p.Isolation && !removing && u.NIC["ipv4.address"] == "" {
 				u.NIC["ipv4.address"] = b.IPv4
 			}
 			if p.Isolation && !removing {

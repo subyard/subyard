@@ -49,6 +49,8 @@
   owns, such as an attached uplink. Under isolation it refuses yard starts, `yard init` and `yard update`
   until the port is detached, as do bridge ports that Incus does not list or cannot read. A configured
   uplink that is not attached no longer refuses isolation.
+- `yard network isolation off` keeps each yard's fixed IPv4, so a test-VM broker yard stays reachable
+  at its published address.
 - A drop-in for `nftables.service` applies the isolation table again after the service loads,
   reloads or stops its ruleset. If that apply fails, `yard status`, `yard network status` and
   `yard security` report the rules as not applied until `yard network reconcile`. A table removed

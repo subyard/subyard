@@ -2412,7 +2412,8 @@ The typed assessment includes the interruption. Active connections close during 
 restart; removing an ACL allow rule alone would not flush established conntrack entries.
 On failure, desired/applied revisions remain different and pending restarts persist;
 managed starts refuse incomplete policy. Run `yard network reconcile --yes` to retry,
-or explicitly select `isolation off` to restore the recorded original NIC settings.
+or explicitly select `isolation off` to restore the recorded original NIC settings. A yard keeps
+the fixed IPv4 isolation gave it, so its published addresses, such as the test-VM broker route, stay valid.
 
 These power changes are clean and never forced. A stop lets Incus wait up to 180 seconds
 for the guest to power off, above the slowest measured clean stop of a nested VM yard;

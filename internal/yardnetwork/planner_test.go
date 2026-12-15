@@ -133,9 +133,13 @@ func TestPlannerUsesOnlyExplicitPeersAndRestoresOriginalNIC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixed := map[string]string{}
+	for _, b := range restored.Policy.Bindings {
+		fixed[b.Yard.Name] = b.IPv4
+	}
 	for _, u := range restored.Updates {
-		if u.NIC["security.acls"] != "" || u.NIC["ipv4.address"] != "" {
-			t.Fatalf("not restored: %v", u.NIC)
+		if u.NIC["security.acls"] != "" || fixed[u.Yard.Name] == "" || u.NIC["ipv4.address"] != fixed[u.Yard.Name] {
+			t.Fatalf("not restored with the fixed IPv4 kept: %v", u.NIC)
 		}
 	}
 	if len(restored.Policy.Links) != 2 {
