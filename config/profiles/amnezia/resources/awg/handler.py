@@ -422,6 +422,12 @@ def shutdown_guest():
         raise RuntimeError(f'owned {command_name()} ingress closed; guest shutdown is unverified; retry {command_name()} down') from error
 
 
+def configured_port(setting):
+    """The configured port, or None while the setting is unset, as `up` refuses then."""
+    value = os.environ.get(setting, '')
+    return int(value) if value else None
+
+
 def status_report(instance):
     status = runtime_status(instance)
     management = dict(application='AmneziaVPN', host=os.environ.get('RESOURCE_VPN_IPV4', ''),
@@ -430,11 +436,11 @@ def status_report(instance):
         return dict(ready=ready(instance), network_enabled=status.get('xray_enabled', False),
                     ingress=bool(owned(instance)), xray_installed=status.get('xray_installed', False),
                     xray_running=status.get('xray_running', False), management=management,
-                    xray_port=int(os.environ.get('RESOURCE_XRAY_PORT', '443')))
+                    xray_port=configured_port('RESOURCE_XRAY_PORT'))
     return dict(ready=ready(instance), network_enabled=status['enabled'],
                 ingress=bool(owned(instance)), vpn_installed=status.get('vpn_installed', False),
                 vpn_running=status.get('vpn_running', False), management=management,
-                vpn_port=int(os.environ.get('RESOURCE_AWG_PORT', '51820')))
+                vpn_port=configured_port('RESOURCE_AWG_PORT'))
 
 
 def main():
