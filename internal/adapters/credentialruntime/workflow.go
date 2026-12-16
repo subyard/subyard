@@ -1730,10 +1730,14 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 // the target peer are as planned, and refuses a change; when says at which
 // step it changed.
 func (runtime *Runtime) unchangedMoveHead(ctx context.Context, plan movePlan, when string) (domain.CredentialMetadata, error) {
-	scope, head, err := runtime.singleHead(ctx, plan.credentialID)
+	scope, _, heads, err := runtime.credentialHeads(ctx, plan.credentialID)
 	if err != nil {
-		return domain.CredentialMetadata{}, fmt.Errorf("%w: exclusive assignment changed %s: %w", domain.ErrPlanStale, when, err)
+		return domain.CredentialMetadata{}, fmt.Errorf("read the move's credential %s: %w", when, err)
 	}
+	if len(heads) != 1 {
+		return domain.CredentialMetadata{}, fmt.Errorf("%w: credential %q has %d heads %s", domain.ErrPlanStale, plan.credentialID, len(heads), when)
+	}
+	head := heads[0]
 	if scope != sharedLedger || head.RevisionID != plan.expectedRevision ||
 		head.AssignmentEpoch != plan.expectedEpoch || head.AssignedYard != plan.current {
 		return domain.CredentialMetadata{}, fmt.Errorf("%w: exclusive assignment changed %s", domain.ErrPlanStale, when)
