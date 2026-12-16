@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -246,5 +247,42 @@ func TestCrashedWriteLeavesNoPlaintext(t *testing.T) {
 		if strings.HasPrefix(entry.Name(), ".subyard-credential-") {
 			t.Errorf("a crashed write left plaintext %s", entry.Name())
 		}
+	}
+}
+
+// An untrust while a sync runs ends the sync: it makes no further call to the
+// removed peer and leaves it no sync state.
+func TestUntrustDuringSyncEndsTheExchange(t *testing.T) {
+	runtime, _ := pqLedgerFixture(t)
+	pqPeer(t, runtime, "host-beta", true)
+	testPeerLedger(t, runtime)
+	var calls []string
+	untrusted := false
+	runtime.fault = func(call string) error {
+		calls = append(calls, call)
+		if call != "beta pq-statements" || untrusted {
+			return nil
+		}
+		untrusted = true
+		prepared, err := runtime.Prepare(t.Context(), "", []string{"untrust", "@beta"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := prepared.Execute(t.Context()); err != nil {
+			t.Fatalf("untrust during the sync: %v", err)
+		}
+		calls = append(calls, "untrusted")
+		return nil
+	}
+	if err := runtime.syncPeer(t.Context(), "beta"); !errors.Is(err, errPeerChanged) {
+		t.Fatalf("sync across an untrust = %v, want it ended", err)
+	}
+	after := calls[slices.Index(calls, "untrusted")+1:]
+	if len(after) != 0 {
+		t.Fatalf("the sync called the removed peer: %v", after)
+	}
+	state, _ := runtime.statePath("beta")
+	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the sync left the removed peer sync state: %v", err)
 	}
 }

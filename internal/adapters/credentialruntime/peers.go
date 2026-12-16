@@ -471,6 +471,31 @@ func (runtime *Runtime) inLedger(ctx context.Context, run func() error) error {
 	return runtime.withLock(ctx, run)
 }
 
+// errPeerChanged stops an exchange whose peer was removed or changed while
+// the exchange ran without the ledger lock.
+var errPeerChanged = errors.New("credential peer was removed or changed during the exchange")
+
+// inPeerLedger runs a local step of an exchange with peer under the ledger
+// lock while peer is still trusted unchanged, and returns errPeerChanged
+// otherwise: an untrust or re-trust meanwhile ends the exchange.
+func (runtime *Runtime) inPeerLedger(ctx context.Context, peer domain.CredentialPeer, run func() error) error {
+	return runtime.inLedger(ctx, func() error {
+		if err := runtime.peerUnchanged(peer); err != nil {
+			return err
+		}
+		return run()
+	})
+}
+
+// peerUnchanged returns errPeerChanged unless peer is still trusted unchanged.
+// An exchange checks it before each call to the peer too.
+func (runtime *Runtime) peerUnchanged(peer domain.CredentialPeer) error {
+	if current, err := runtime.peer(peer.Name); err != nil || current != peer {
+		return fmt.Errorf("%w: %q", errPeerChanged, peer.Name)
+	}
+	return nil
+}
+
 // syncPreparedPeer synchronizes peer; its caller does not hold the ledger lock.
 func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.CredentialPeer) error {
 	if role, err := peerRole(peer); err != nil || role != "active" {
@@ -480,8 +505,11 @@ func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.Creden
 		return fmt.Errorf("peer %q is passive (respond-only)", peer.Name)
 	}
 	head, pending, err := runtime.syncPeerOnce(ctx, peer)
+	if errors.Is(err, errPeerChanged) {
+		return err
+	}
 	writeState := func(success bool, message, head string) error {
-		return runtime.inLedger(ctx, func() error { return runtime.writeState(peer.Name, success, message, head) })
+		return runtime.inPeerLedger(ctx, peer, func() error { return runtime.writeState(peer.Name, success, message, head) })
 	}
 	if err == nil && pending {
 		// The history converged but the busy peer did not take the statements
@@ -513,15 +541,21 @@ func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.Creden
 const deliveryPending = "delivery pending: the peer was busy; the next sync retries"
 
 func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.CredentialPeer) (head string, pending bool, err error) {
+	if err := runtime.peerUnchanged(peer); err != nil {
+		return "", false, err
+	}
 	url, err := runtime.peerGitURL(ctx, peer)
 	if err != nil {
 		return "", false, err
 	}
 	ref := "refs/remotes/keys/" + peer.Name
-	if err := runtime.inLedger(ctx, func() error { return runtime.refreshShared(ctx) }); err != nil {
+	if err := runtime.inPeerLedger(ctx, peer, func() error { return runtime.refreshShared(ctx) }); err != nil {
 		return "", false, err
 	}
 	if err := runtime.pullPQStatements(ctx, peer); err != nil {
+		return "", false, err
+	}
+	if err := runtime.peerUnchanged(peer); err != nil {
 		return "", false, err
 	}
 	pending, err = runtime.pushPQStatements(ctx, peer)
@@ -529,12 +563,15 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		return "", false, err
 	}
 	for attempt := 1; attempt <= 3; attempt++ {
+		if err := runtime.peerUnchanged(peer); err != nil {
+			return "", false, err
+		}
 		if _, err := runtime.gitWithPeerEnvironment(ctx, peer, "fetch", "-q", "--no-tags", url,
 			"+refs/heads/main:"+ref); err != nil {
 			return "", false, err
 		}
 		var conflicts []string
-		err := runtime.inLedger(ctx, func() error {
+		err := runtime.inPeerLedger(ctx, peer, func() error {
 			// Another sync may fetch into ref at any time: validate and merge
 			// the one commit it names now.
 			fetched, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "--verify", ref+"^{commit}")
@@ -560,6 +597,9 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		if len(conflicts) != 0 {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] unresolved credential heads after sync: %s\n", strings.Join(conflicts, " "))
 		}
+		if err := runtime.peerUnchanged(peer); err != nil {
+			return "", false, err
+		}
 		if _, err := runtime.gitWithPeerEnvironment(ctx, peer, "push", "-q", url, "main:main"); err != nil {
 			if attempt < 3 {
 				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q advanced during sync; retrying (%d/3)\n", peer.Name, attempt)
@@ -571,13 +611,21 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		if err != nil {
 			return "", false, err
 		}
+		if err := runtime.peerUnchanged(peer); err != nil {
+			return "", false, err
+		}
 		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "refresh", identity.ActorID}, nil); peerBusy(err) {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is busy; it applies the synchronized heads on its next sync\n", peer.Name)
 			pending = true
 		} else if err != nil {
 			return "", false, err
 		}
-		_ = runtime.inLedger(ctx, func() error { return runtime.materializeAll(ctx, "", true) })
+		if err := runtime.inPeerLedger(ctx, peer, func() error {
+			_ = runtime.materializeAll(ctx, "", true)
+			return nil
+		}); err != nil {
+			return "", false, err
+		}
 		headBytes, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
 		if err != nil {
 			return "", false, err

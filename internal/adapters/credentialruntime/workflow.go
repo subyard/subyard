@@ -1287,7 +1287,9 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept: %w", name, err)
 		}
 		if err := runtime.withLock(ctx, func() error {
-			if current, err := runtime.peer(name); err != nil || current != peer {
+			if current, err := runtime.peer(name); err != nil {
+				return fmt.Errorf("%w: credential peer %q was removed while it accepted trust; run keys trust again to enroll it", domain.ErrPlanStale, name)
+			} else if current != peer {
 				return fmt.Errorf("%w: credential peer %q changed while it accepted trust; local enrollment is kept, rerun keys trust", domain.ErrPlanStale, name)
 			}
 			return runtime.rekeyShared(ctx, identity.ActorID, true)
