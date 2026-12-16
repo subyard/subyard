@@ -29,7 +29,7 @@ func rollbackInspectionCommand(direction releasetransition.Direction, version st
 }
 
 func (runtime *Runtime) inspectConfigRollback(target *verifiedPublishedCandidate, request releasetransition.ProcessRequest, version semver.Version, command string, fresh bool) (messages []string, details []error) {
-	if version.GTE(semver.MustParse("0.33.0")) {
+	if config.RollbackIgnoresUnknownSettings(version) {
 		return nil, nil
 	}
 	names, err := config.YardNames(request.ConfigHome)

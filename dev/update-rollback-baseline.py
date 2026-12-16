@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Pin rollback inputs from the latest published baseline's local release tag.
+"""Pin rollback inputs from the latest published baseline's local release tag, and
+profile registration inputs from every supported direct baseline's tag.
 
 Run after updating published-upgrade-baselines.tsv. No network or installation.
 """
@@ -17,30 +18,38 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args])
 
 
-def profile_inputs(source):
+def profile_inputs(tag):
     """Each shipped profile's registration inputs as the release ships them: the
-    `yard.env` preset that `init --profile` copies and the declared settings."""
+    `yard.env` preset that `init --profile` copies, the declared settings and the
+    runtime declaration."""
     result = {}
-    for directory in sorted((source / "config/profiles").iterdir()):
-        if not directory.is_dir():
+    for line in git("ls-tree", tag, "config/profiles/").decode().splitlines():
+        meta, path = line.split("\t", 1)
+        if meta.split()[1] != "tree":
             continue
+        files = git("ls-tree", "--name-only", tag, path + "/").decode().splitlines()
         inputs = {}
-        preset = directory / "yard.env"
-        if preset.is_file():
-            inputs["preset"] = preset.read_text()
-        declaration = directory / "profile.json"
-        if declaration.is_file():
-            settings = json.loads(declaration.read_text()).get("settings", [])
-            if settings:
-                inputs["settings"] = settings
-        result[directory.name] = inputs
+        if path + "/yard.env" in files:
+            inputs["preset"] = git("show", f"{tag}:{path}/yard.env").decode()
+        if path + "/profile.json" in files:
+            declaration = json.loads(git("show", f"{tag}:{path}/profile.json"))
+            if declaration.get("settings"):
+                inputs["settings"] = declaration["settings"]
+            if declaration.get("runtime"):
+                inputs["runtime"] = declaration["runtime"]
+        result[path.rsplit("/", 1)[1]] = inputs
     return result
 
 
 def main():
     rows = [line.split() for line in
             (ROOT / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines()]
-    version, _, bundle, _ = max(rows, key=lambda row: tuple(map(int, row[0].split("."))))
+    key = lambda row: tuple(map(int, row[0].split(".")))
+    version, _, bundle, _ = max(rows, key=key)
+    # Supported direct sources: every anchor, hop and direct row from the current update-path anchor.
+    path = json.loads((ROOT / "config/release-update-path.json").read_text())
+    floor = tuple(map(int, path["boundaries"][-1]["anchor"].split(".")))
+    gated = sorted((row for row in rows if row[3] in ("anchor", "hop", "direct") and key(row) >= floor), key=key)
     tag = f"v{version}"
     declaration = (json.loads(git("show", f"{tag}:config/release-rollback.json"))
                    if git("ls-tree", tag, "config/release-rollback.json").strip() else {})
@@ -56,10 +65,9 @@ def main():
         manifest.write_text(json.dumps(sorted(tracked)))
         inventory = json.loads(subprocess.check_output(
             ["go", "run", "./dev/rollback-inventory", str(source), str(manifest)], cwd=ROOT))
-        inputs = profile_inputs(source)
     snapshot = {"version": version, "bundleSHA256": bundle,
                 "agentSourcesDigest": inventory["digest"], "profiles": inventory["profiles"],
-                "profileInputs": inputs,
+                "profileInputs": {row[0]: profile_inputs(f"v{row[0]}") for row in gated},
                 "registryFeatures": declaration.get("registryFeatures", []),
                 "predecessorRegistryDigest": declaration.get("predecessorRegistryDigest", "")}
     fixtures = ROOT / "internal/releasetransition/testdata"

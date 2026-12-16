@@ -12,9 +12,11 @@ import (
 )
 
 // renamedSettingsActivation copies a profile setting's former name into its
-// current one in each local yard registration. Like the dead-settings owner it
-// runs at every activation, so yards updated by a release without the copy are
-// repaired too. The former assignment stays, so it needs no rollback boundary.
+// current one, and adds a setting the profile's preset gained, in each local
+// yard registration. Like the dead-settings owner it runs at every activation,
+// so yards updated by a release without the copy are repaired too. The former
+// assignment stays and an introduced name is one every supported rollback
+// target reads, so it needs no rollback boundary.
 type renamedSettingsActivation struct {
 	cli                 *CLI
 	home                string
@@ -66,6 +68,10 @@ func (owner *renamedSettingsActivation) observe(files *config.ProspectiveFiles) 
 		summary := fmt.Sprintf("%s:%d: %s is now %s; update copies its value", filepath.Base(assignment.Path), assignment.Line, assignment.From, assignment.To)
 		observation.Consequences = append(observation.Consequences, boundedStepFact(assignment.String(), summary, assignment))
 	}
+	for _, assignment := range plan.Introduced {
+		summary := fmt.Sprintf("%s: profile %s now presets %s; update adds it", filepath.Base(assignment.Path), assignment.Profile, assignment.Name)
+		observation.Consequences = append(observation.Consequences, boundedStepFact(assignment.String(), summary, assignment))
+	}
 	return observation, nil
 }
 
@@ -82,6 +88,9 @@ func (owner *renamedSettingsActivation) Reconcile(_ context.Context, _ releasetr
 	owner.converged = true
 	for _, assignment := range owner.plan.Renamed {
 		fmt.Fprintf(owner.cli.options.Stdout, "%s:%d: copied %s to %s; %s stays for rollback\n", assignment.Path, assignment.Line, assignment.From, assignment.To, assignment.From)
+	}
+	for _, assignment := range owner.plan.Introduced {
+		fmt.Fprintf(owner.cli.options.Stdout, "%s: added %s=%s from the %s preset\n", assignment.Path, assignment.Name, assignment.Value, assignment.Profile)
 	}
 	return nil
 }

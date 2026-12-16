@@ -73,6 +73,27 @@ func (loaded Loaded) RollbackAssignments(version semver.Version) []IgnoredAssign
 	return findings
 }
 
+// RollbackIgnoresUnknownSettings reports that a release of version ignores a
+// yard registration assignment it has no declaration for; earlier releases
+// refuse the registration.
+func RollbackIgnoresUnknownSettings(version semver.Version) bool {
+	return version.GTE(semver.MustParse("0.33.0"))
+}
+
+// RollbackReadableSetting reports that a release of version reads an assignment
+// of name added to a yard registration without that release's own profile
+// declarations: it ignores unknown names, or name is a namespaced pattern or a
+// core setting that release declares.
+func RollbackReadableSetting(version semver.Version, name string) bool {
+	if _, pattern := resourceSettingDefinition(name); pattern || RollbackIgnoresUnknownSettings(version) {
+		return true
+	}
+	if _, pattern := agentSettingDefinition(name); pattern {
+		return true
+	}
+	return slices.Contains(rollbackCoreSettings, name) && rollbackCoreSettingAvailable(version, name)
+}
+
 func rollbackCoreSettingAvailable(version semver.Version, name string) bool {
 	switch name {
 	case "CODING_TOOL_GIT_APPROVAL":

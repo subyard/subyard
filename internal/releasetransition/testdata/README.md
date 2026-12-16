@@ -15,9 +15,11 @@ set: each row lists owner-registration, power-metadata and settings floors, whet
 definition-free project-state prefix is declared, and the accepting rule. The 25 rows cover
 5 strictly readable and 20 additional dependency-closed retirements out of 71 candidates.
 
-`published-rollback-baseline.json` pins profile runtime declarations, the registry-reader flags,
-each profile's `yard.env` preset and `profile.json` settings, and a SHA-256 inventory of tracked integration asset sources from the latest published release
-in `dev/e2e/published-upgrade-baselines.tsv`. Its version and bundle checksum must match that
+`published-rollback-baseline.json` pins profile runtime declarations, the registry-reader flags
+and a SHA-256 inventory of tracked integration asset sources from the latest published release
+in `dev/e2e/published-upgrade-baselines.tsv`, and each profile's `yard.env` preset, `profile.json`
+settings and runtime declaration from every supported direct baseline: each anchor, hop and direct
+row from the last anchor of `config/release-update-path.json`. Its version and bundle checksum must match that
 source of truth. `python3 dev/update-rollback-baseline.py` regenerates it and the exact registry
 fixture from the local published tag. The agent inventory hashes sorted relative paths,
 the Git executable flag (owner execute, independent of group/other permissions) and file

@@ -18,14 +18,15 @@ func PublishedProfilePreset(t testing.TB, root, profile string) string {
 		t.Fatal(err)
 	}
 	var baseline struct {
-		ProfileInputs map[string]struct {
+		Version       string `json:"version"`
+		ProfileInputs map[string]map[string]struct {
 			Preset string `json:"preset"`
 		} `json:"profileInputs"`
 	}
 	if err := json.Unmarshal(data, &baseline); err != nil {
 		t.Fatal(err)
 	}
-	preset := baseline.ProfileInputs[profile].Preset
+	preset := baseline.ProfileInputs[baseline.Version][profile].Preset
 	if preset == "" {
 		t.Fatalf("the published release has no %s preset", profile)
 	}

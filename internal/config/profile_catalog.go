@@ -17,6 +17,7 @@ type Catalog struct {
 	integrations []profile.IntegrationDefinition
 	retired      []profile.RetiredComponent
 	renamed      []profile.RenamedSetting
+	introduced   []profile.IntroducedSetting
 	// root is the repository root LoadCatalog read; it also ships the
 	// profile packages that carry no declaration.
 	root string
@@ -64,7 +65,7 @@ func LoadCatalog(root string) (Catalog, error) {
 			integrations = append(integrations, profile.IntegrationDefinition{SchemaVersion: 1, Name: component.ID, Retired: true, RetiredSettings: slices.Clone(component.Settings)})
 		}
 	}
-	renamed, err := profile.LoadRenamedSettings(root)
+	renamed, introduced, err := profile.LoadRenamedSettings(root)
 	if err != nil {
 		return Catalog{}, err
 	}
@@ -73,7 +74,12 @@ func LoadCatalog(root string) (Catalog, error) {
 			return Catalog{}, fmt.Errorf("profile %s renames %s to unknown setting %s", rename.Profile, rename.From, rename.To)
 		}
 	}
-	result.declarations, result.integrations, result.retired, result.renamed, result.root = definitions, integrations, retired, renamed, root
+	result.declarations, result.integrations, result.retired, result.renamed, result.introduced, result.root = definitions, integrations, retired, renamed, introduced, root
+	for _, setting := range introduced {
+		if err := result.ValidateSetting(ScopeYard, setting.Name, setting.Value, false); err != nil {
+			return Catalog{}, fmt.Errorf("profile %s introduces setting %s with an invalid preset value: %w", setting.Profile, setting.Name, err)
+		}
+	}
 	return result, nil
 }
 
