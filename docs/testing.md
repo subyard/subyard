@@ -1018,7 +1018,7 @@ use the same check ID and image.
 
 | Check ID | Controller budget | Fixture |
 | --- | ---: | --- |
-| `p0:real-incus` | 90 min | One VM, real Incus container and nested VM lifecycle, Intel retry |
+| `p0:real-incus` | 90 min | Hosted runner on ubuntu-24.04, one VM with Intel retry on the other images; real Incus container and nested VM lifecycle |
 | `p0:reboot-verify` | 90 min | One VM, published anchor upgrade, compatible rollback and roll-forward, two reboots |
 | `periodic:entity-naming-acceptance` | 60 min | Two VMs, real SSH, host registration and identity lifecycle |
 | `periodic:preview-acceptance` | 90 min | Two VMs, local and remote container previews with a synthetic Tailnet route |
