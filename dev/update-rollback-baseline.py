@@ -12,8 +12,6 @@ import io
 import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-# The upgrade gates cover the anchor, hop and direct baselines from this version on.
-OLDEST_GATED = (0, 31, 0)
 
 
 def git(*args):
@@ -48,7 +46,10 @@ def main():
             (ROOT / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines()]
     key = lambda row: tuple(map(int, row[0].split(".")))
     version, _, bundle, _ = max(rows, key=key)
-    gated = sorted((row for row in rows if row[3] in ("anchor", "hop", "direct") and key(row) >= OLDEST_GATED), key=key)
+    # Supported direct sources: every anchor, hop and direct row from the current update-path anchor.
+    path = json.loads((ROOT / "config/release-update-path.json").read_text())
+    floor = tuple(map(int, path["boundaries"][-1]["anchor"].split(".")))
+    gated = sorted((row for row in rows if row[3] in ("anchor", "hop", "direct") and key(row) >= floor), key=key)
     tag = f"v{version}"
     declaration = (json.loads(git("show", f"{tag}:config/release-rollback.json"))
                    if git("ls-tree", tag, "config/release-rollback.json").strip() else {})

@@ -782,7 +782,7 @@ assert launcher.launch(args) == 0
     def test_v030_and_bearer_policy_migrations_resume_after_every_interruption(self):
         profile = Path(guest.__file__).parent
         token = 'c'*64
-        with tarfile.open(Path(__file__).with_name('fixtures')/'v0.30.0-native.py.tar.gz') as archive:
+        with tarfile.open(Path(__file__).with_name('fixtures')/'runtime-format-1-v0.30.0-native.py.tar.gz') as archive:
             legacy_native = archive.extractfile('config/profiles/telemetry/native.py').read()
         v030 = {}
         exec(compile(legacy_native, 'v0.30.0/native.py', 'exec'), v030)
@@ -1404,7 +1404,7 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 runtime.apply()
                 installed_native = root/'library/native.py'
                 receipt_path = root/'control/assets.json'
-                legacy_fixture = Path(__file__).with_name('fixtures')/'v0.30.0-native.py.tar.gz'
+                legacy_fixture = Path(__file__).with_name('fixtures')/'runtime-format-1-v0.30.0-native.py.tar.gz'
                 with tarfile.open(legacy_fixture) as archive:
                     legacy_native = archive.extractfile('config/profiles/telemetry/native.py').read()
                 # A v0.30 receipt names the token its home documents carry; a

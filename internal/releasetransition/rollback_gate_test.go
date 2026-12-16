@@ -282,7 +282,8 @@ func retireGateRegistry(t *testing.T, registry rt.RegistryV2, floors map[string]
 
 // runtimeOwner is one current profile runtime and the repository evidence of
 // its forward migration: a frozen fixture of the format it migrates from that
-// a test under the profile's tests/ reads, and a release lane that upgrades a
+// a test source (*-test.py, *_test.go or a shell script) under the profile's
+// tests/ reads, and a release lane that upgrades a
 // published yard with the profile.
 type runtimeOwner struct {
 	hook          profile.RuntimeHook
@@ -345,7 +346,9 @@ func currentRuntimeOwners(t *testing.T, root string) map[string]runtimeOwner {
 				t.Fatal(err)
 			}
 			err = filepath.WalkDir(tests, func(path string, entry os.DirEntry, err error) error {
-				if err != nil || entry.IsDir() || strings.HasPrefix(path, filepath.Join(tests, "fixtures")+string(filepath.Separator)) {
+				base := filepath.Base(path)
+				source := strings.HasSuffix(base, "-test.py") || strings.HasSuffix(base, "_test.go") || strings.HasSuffix(base, ".sh")
+				if err != nil || entry.IsDir() || !source || strings.HasPrefix(path, filepath.Join(tests, "fixtures")+string(filepath.Separator)) {
 					return err
 				}
 				content, err := os.ReadFile(path)

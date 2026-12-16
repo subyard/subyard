@@ -251,7 +251,7 @@ class NativeTest(unittest.TestCase):
         self.assertNotIn(self.token, str(error.exception))
 
     def test_v030_cleanup_restores_unchanged_leaves_and_resumes_without_rotating_token(self):
-        fixture = Path(__file__).with_name('fixtures')/'v0.30.0-native.py.tar.gz'
+        fixture = Path(__file__).with_name('fixtures')/'runtime-format-1-v0.30.0-native.py.tar.gz'
         with tarfile.open(fixture) as archive:
             legacy_source = archive.extractfile('config/profiles/telemetry/native.py').read()
         legacy = {}
@@ -392,7 +392,7 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(self.receipt.read_bytes(), receipt)
 
     def legacy_module(self):
-        fixture = Path(__file__).with_name('fixtures')/'v0.30.0-native.py.tar.gz'
+        fixture = Path(__file__).with_name('fixtures')/'runtime-format-1-v0.30.0-native.py.tar.gz'
         with tarfile.open(fixture) as archive:
             source = archive.extractfile('config/profiles/telemetry/native.py').read()
         legacy = {}

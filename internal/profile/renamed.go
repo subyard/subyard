@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/observation"
 )
@@ -94,12 +96,37 @@ func LoadRenamedSettings(root string) ([]RenamedSetting, []IntroducedSetting, er
 				preset[match[1]] = match[2]
 			}
 		}
+		// Only the profile's own names: its declared settings and its resource endpoints.
+		owned := map[string]bool{}
+		if pkg.Descriptor != nil {
+			content, err := pkg.Descriptor.Read()
+			if err != nil {
+				return nil, nil, err
+			}
+			var descriptor struct {
+				Settings []struct {
+					Name string `json:"name"`
+				} `json:"settings"`
+			}
+			if err := json.Unmarshal(content, &descriptor); err != nil {
+				return nil, nil, fmt.Errorf("profile %s descriptor: %w", pkg.Name, err)
+			}
+			for _, setting := range descriptor.Settings {
+				owned[setting.Name] = true
+			}
+		}
+		for _, resource := range pkg.Resources {
+			id := strings.ToUpper(strings.TrimSuffix(filepath.Base(resource.Path), ".res"))
+			for _, suffix := range []string{"_IPV4", "_INTERFACE", "_PORT"} {
+				owned["RESOURCE_"+id+suffix] = true
+			}
+		}
 		seen := map[string]bool{}
 		for _, name := range declaration.Introduced {
 			// The value comes from the current preset. A rename source or target is
 			// refused below: a renamed name already gets the former value.
 			value, assigned := preset[name]
-			if !assigned || seen[name] {
+			if !assigned || !owned[name] || seen[name] {
 				return nil, nil, fmt.Errorf("profile %s has an invalid introduced setting %s", pkg.Name, name)
 			}
 			seen[name] = true

@@ -1384,14 +1384,17 @@ usable in shallow checkouts. After adding a published baseline, fetch the releas
 release. The test rejects a stale snapshot. There is no additional packaging-time gate.
 
 The same snapshot freezes the registration inputs of every profile of each supported direct
-baseline from v0.31.0: its `yard.env` preset, its `profile.json` settings and its runtime
+baseline (each anchor, hop and direct row from the last anchor in `config/release-update-path.json`;
+the test refuses a snapshot that does not cover them): its `yard.env` preset, its `profile.json` settings and its runtime
 declaration. `TestPublishedProfileYardsUpgrade` registers a yard of every such profile from them,
 runs the current registration activation and loads it. It refuses a registration that no longer
 loads, a value that does not reach a name the current release reads unless the package declares
 the rename in `renamed-settings.json`, and a dropped profile unless
 `config/retired-components.json` retires it. A name the current preset assigns and the baseline's
-preset did not must have a default, be optional, be a rename target or be declared `introduced`;
-an introduced name must be one that baseline reads after a rollback. It also loads each published
+preset did not must have a default, be optional, be a rename target or be declared `introduced`.
+An introduced name is one of the profile's declared settings or a `RESOURCE_ID_*` endpoint of one
+of its `resources/ID.res`, and must be one that baseline reads after a rollback. Values compare
+after deprecated value and name aliases. It also loads each published
 enum member and range bound of a declared setting, so a narrowed declaration is refused. Tests of
 earlier-release yards read the frozen preset through `testkit.PublishedProfilePreset`, not the
 current `yard.env`. The declaration is
@@ -1403,8 +1406,9 @@ former assignment stays, so a rollback reads it and the rename needs no boundary
 introduced name with the current preset's plain value when no local, Git, host or shared
 settings file assigns it.
 `TestPublishedRuntimeFormatsMigrate` refuses a runtime whose format differs from a supported
-baseline's unless it declares `migrates_from` that format with its fixture and the profile has a
-release lane `profile:PROFILE/published*`.
+baseline's unless it declares `migrates_from` that format, a `*-test.py`, `*_test.go` or shell test
+under the profile's `tests/` reads its fixture, and the profile has a release lane
+`profile:PROFILE/published*`.
 
 A changed registry must pass the shared `HistoryCompatibility` / `RegistryAdmitted` rule,
 including the target reader features and the predecessor declaration of whichever release is

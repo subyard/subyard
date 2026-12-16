@@ -86,15 +86,25 @@ func presetValues(preset string) map[string]string {
 }
 
 // publishedBaselines returns the frozen registration inputs of every supported
-// direct baseline, oldest first. The snapshot must cover each anchor, hop and
-// direct row of dev/e2e/published-upgrade-baselines.tsv from its oldest frozen
-// version on, including the latest published release.
+// direct baseline, oldest first: each anchor, hop and direct row of
+// dev/e2e/published-upgrade-baselines.tsv from the update-path anchor of
+// config/release-update-path.json on, including the latest published release.
 func publishedBaselines(t *testing.T, root string) ([]string, map[string]map[string]publishedProfileInputs) {
 	t.Helper()
 	var baseline struct {
 		ProfileInputs map[string]map[string]publishedProfileInputs `json:"profileInputs"`
 	}
 	readJSONTest(t, "testdata/published-rollback-baseline.json", &baseline)
+	var path struct {
+		Boundaries []struct {
+			Anchor string `json:"anchor"`
+		} `json:"boundaries"`
+	}
+	readJSONTest(t, filepath.Join(root, "config/release-update-path.json"), &path)
+	if len(path.Boundaries) == 0 {
+		t.Fatal("update path declares no anchor")
+	}
+	floor := semver.MustParse(path.Boundaries[len(path.Boundaries)-1].Anchor)
 	versions := make([]semver.Version, 0, len(baseline.ProfileInputs))
 	for version := range baseline.ProfileInputs {
 		versions = append(versions, semver.MustParse(version))
@@ -112,7 +122,7 @@ func publishedBaselines(t *testing.T, root string) ([]string, map[string]map[str
 		if version.GT(latest) {
 			latest = version
 		}
-		if len(versions) != 0 && version.GTE(versions[0]) && slices.Contains([]string{"anchor", "hop", "direct"}, fields[3]) {
+		if version.GTE(floor) && slices.Contains([]string{"anchor", "hop", "direct"}, fields[3]) {
 			supported = append(supported, version)
 		}
 	}
@@ -124,8 +134,8 @@ func publishedBaselines(t *testing.T, root string) ([]string, map[string]map[str
 	for _, version := range versions {
 		got = append(got, version.String())
 	}
-	if len(got) == 0 || !slices.Equal(got, want) || got[len(got)-1] != latest.String() {
-		t.Fatalf("published profile inputs cover %v, want %v through %s; run python3 dev/update-rollback-baseline.py from the repository root", got, want, latest)
+	if len(got) == 0 || !slices.Equal(got, want) || !slices.Contains(got, floor.String()) || got[len(got)-1] != latest.String() {
+		t.Fatalf("published profile inputs cover %v, want %v from the anchor %s through %s; run python3 dev/update-rollback-baseline.py from the repository root", got, want, floor, latest)
 	}
 	return got, baseline.ProfileInputs
 }
@@ -155,7 +165,7 @@ func (inputs publishedProfileInputs) boundaries() [][2]string {
 // retired. A removed profile must be retired. upgraded maps each profile to its
 // effective environment, nil when gone. known lists the names the current
 // release reads: the catalog and each profile's preset and declarations. A
-// retired or aliased core setting is the core's own migration.
+// retired core setting is the core's own migration.
 // Pattern-only names such as RESOURCE_*_PORT pass through loading unread, so
 // only the declaring profile gives them meaning.
 func profileSettingsGate(previous, upgraded map[string]map[string]string, known func(owner, setting string) bool, renamed []profile.RenamedSetting, retired []profile.RetiredComponent, version string) error {
@@ -181,13 +191,16 @@ func profileSettingsGate(previous, upgraded map[string]map[string]string, known 
 		}
 		slices.Sort(settings)
 		for _, setting := range settings {
-			value := previous[name][setting]
-			carried := known(name, setting) && environment[setting] == value ||
+			// A deprecated value alias such as DEV_SUDO=0 reads as its canonical value,
+			// and a legacy name as its canonical name.
+			value, canonical := previous[name][setting], config.CanonicalSettingName(setting)
+			read := config.CanonicalSettingValue(setting, value)
+			carried := known(name, canonical) && environment[canonical] == read ||
 				slices.ContainsFunc(renamed, func(rename profile.RenamedSetting) bool {
-					return rename.Profile == name && rename.From == setting && known(name, rename.To) && environment[rename.To] == value
+					return rename.Profile == name && rename.From == setting && known(name, rename.To) && environment[rename.To] == read
 				}) ||
 				slices.ContainsFunc(retired, func(component profile.RetiredComponent) bool { return slices.Contains(component.Settings, setting) }) ||
-				config.IsLegacySetting(setting)
+				canonical == setting && config.IsLegacySetting(setting)
 			if !carried {
 				refusals = append(refusals, fmt.Errorf("profile %s drops setting %s=%s of %s; yards registered by it lose the value: declare the rename in config/profiles/%s/%s or keep the setting", name, setting, value, version, name, profile.RenamedSettingsFile))
 			}
