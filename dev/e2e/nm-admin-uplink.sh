@@ -488,16 +488,24 @@ resume)
   yard start --yes >"$STATE/start-again.log" 2>&1 || die 'start failed after removing the later section'
   pass 'a later managed=1 section for veths refuses the start, naming it'
 
-  # The fixture platform owns the shared bridge. Ordinary teardown leaves it in place.
-  bridge_state="$(device_state incusbr0)"
-  bridge_address="$(address_of incusbr0)"
-  [[ -n "$bridge_state" && -n "$bridge_address" ]] || die 'incusbr0 is missing before teardown'
+  # Teardown can delete the selected yard's unused incusbr0. Use a separate
+  # Incus bridge outside the yard and the administrator's unmanaged list.
+  sudo -n /usr/bin/incus network create e2ebr1 ipv4.address=198.18.9.1/24 ipv4.nat=false ipv6.address=none >/dev/null
+  settle 4
+  bridge_state="$(device_state e2ebr1)"
+  bridge_address="$(address_of e2ebr1)"
+  evidence "before teardown: e2ebr1 state=$bridge_state address=$bridge_address"
+  [[ -n "$bridge_state" && "$bridge_state" != unmanaged && "$bridge_address" = 198.18.9.1/24 ]] \
+    || die 'the foreign bridge must be managed and addressed before teardown'
   yard teardown --yes >"$STATE/teardown.log" 2>&1 || die 'teardown failed'
   settle
   [ -f "$admin_conf" ] || die 'teardown removed the administrator file'
   [[ ! -e "$guard" && ! -e "$state_record" ]] || die 'teardown kept the guard or its record after the last yard'
-  [[ "$(device_state incusbr0)" = "$bridge_state" && "$(address_of incusbr0)" = "$bridge_address" ]] \
-    || die 'teardown changed the surviving foreign incusbr0 bridge'
+  bridge_after="$(device_state e2ebr1)"
+  address_after="$(address_of e2ebr1)"
+  evidence "after teardown: e2ebr1 state=$bridge_after address=$address_after"
+  [[ -n "$bridge_after" && "$bridge_after" != unmanaged && "$address_after" = "$bridge_address" ]] \
+    || die 'teardown changed the managedness or address of the foreign bridge e2ebr1'
   uplink_admins 'teardown'
   [ "$(effective_unmanaged)" = "interface-name:$UP,interface-name:docker*" ] || die 'teardown changed the administrator list'
   watchdog_clean
