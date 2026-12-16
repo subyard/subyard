@@ -257,10 +257,10 @@ for owners, marker, accepted in (
     for owner in owners:
         config = {**(owner.get("config") or {}), **(owner.get("expanded_config") or {})}
         ownership = config.get(marker, "")
-        if not ownership:
-            continue
         bridge = config.get(bridge_key, "")
-        if ownership not in accepted or not re.fullmatch(r"[A-Za-z0-9_.:-]+", bridge):
+        if ownership not in accepted or not bridge:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]+", bridge):
             sys.exit(1)
         bridges.add(bridge)
 for bridge in sorted(bridges.intersection(inventory.splitlines())):
@@ -759,7 +759,7 @@ nm_unmanaged_guard_early() { # [conf] [selected bridge]
     bridges="$NM_YARD_BRIDGES"
   else
     nm_guard_released "$conf" \
-      && die "could not verify yard bridge ownership for migration; kept the NetworkManager guard — rerun $POWER_NM_GUARD_COMMAND once Incus inventory works"
+      && die "could not verify yard bridge ownership for migration; kept the NetworkManager guard. If Incus is stopped, run 'sudo systemctl start incus.service'. Once Incus inventory works, rerun $POWER_NM_GUARD_COMMAND"
     bridges="$(nm_guard_bridges_in "$conf")"
   fi
   if nm_guard_released "$conf"; then

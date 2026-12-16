@@ -11,6 +11,7 @@
 #            NetworkManager restart does not count), then init, start, a repair that waits for
 #            another reboot, the boot restore and teardown. Init runs with a decimal-comma
 #            numeric locale; legacy comma records bind across reboots and canonicalize on init.
+#            A foreign Incus bridge stays managed while a pending yard's bridge is guarded at boot.
 # A watchdog restores the uplink address if it changes and fails the lane.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -102,6 +103,8 @@ MODE="${1:?mode}" TOKEN="${2:?token}"
 [[ "$TOKEN" =~ ^[0-9]+$ ]] || { printf 'nm-admin-uplink: invalid token\n' >&2; exit 2; }
 STATE="/var/tmp/subyard-nm-guard-$TOKEN"
 name="nmguard$TOKEN"
+pending_project="subyard-nmguardpending$TOKEN"
+fresh_admin_list='except:interface-name:br0,except:interface-name:e2ebr1,except:interface-name:e2ebr2'
 conf_dir=/etc/NetworkManager/conf.d
 guard="$conf_dir/zz-subyard-unmanaged.conf"
 admin_conf="$conf_dir/00-keep-uplink.conf"
@@ -166,6 +169,14 @@ effective_unmanaged() {
 device_state() { nmcli -t -f DEVICE,STATE device | awk -F: -v d="$1" '$1 == d { print $2 }'; }
 managedness() { nmcli -t -f DEVICE,STATE device | awk -F: '{ print $1 ":" ($2 == "unmanaged" ? "unmanaged" : "managed") }' | sort; }
 address_of() { ip -4 -o addr show dev "$1" scope global 2>/dev/null | awk 'NR == 1 {print $4}'; }
+assert_foreign_bridge() { # <phase>
+  local state address
+  state="$(device_state e2ebr1)"
+  address="$(address_of e2ebr1)"
+  if grep -Eq 'interface-name:e2ebr1(,|$)' "$guard"; then die "$1: the guard lists the foreign bridge e2ebr1"; fi
+  [ "$state"$'\n'"$address" = "$(cat "$STATE/foreign-bridge")" ] \
+    || die "$1: foreign bridge e2ebr1 changed to $state with $address"
+}
 settle() { sleep "${1:-8}"; }
 nm_reloads_since() { sudo -n journalctl -u NetworkManager --since "@$1" --no-pager -q 2>/dev/null | grep -Eci 'config: (signal|update)|reload' || true; }
 load_uplink() { # shellcheck disable=SC1091
@@ -348,9 +359,10 @@ prepare)
   settle 3
   grep -q '^unmanaged-devices' "$guard" && die 'the update kept the released guard'
   grep -q '^\[device-subyard\]' "$guard" || die 'the update wrote no guard section'
+  grep -Eq 'interface-name:incusbr0(,|$)' "$guard" || die 'the migration omitted the partial yard bridge'
   [ ! -e /etc/systemd/system/subyard-power-reconcile.service ] || die 'the guard-only migration installed the boot reconciler'
-  # Every up Incus bridge the released guard named was unmanaged: evidence that NetworkManager held
-  # an adequate guard, so the migration is `held` and only waits for the reboot.
+  # The released guard already kept the partial yard bridge unmanaged. The migration is `held`
+  # until the reboot loads the replacement file.
   [ "$(cut -d ' ' -f1 "$state_record")" = "$(cat /proc/sys/kernel/random/boot_id)" ] \
     && [ "$(cut -d ' ' -f4,5 "$state_record")" = 'held migration' ] || die "the update record: $(cat "$state_record" 2>/dev/null)"
   [ "$(systemctl show -p InvocationID --value NetworkManager)" = "$invocation" ] || die 'the update restarted NetworkManager'
@@ -476,27 +488,27 @@ resume)
   yard start --yes >"$STATE/start-again.log" 2>&1 || die 'start failed after removing the later section'
   pass 'a later managed=1 section for veths refuses the start, naming it'
 
-  # The fixture platform owns the storage pool, so full teardown refuses; the ordinary teardown
-  # keeps the shared bridge and therefore the guard for it.
+  # The fixture platform owns the shared bridge. Ordinary teardown leaves it in place.
+  bridge_state="$(device_state incusbr0)"
+  bridge_address="$(address_of incusbr0)"
+  [[ -n "$bridge_state" && -n "$bridge_address" ]] || die 'incusbr0 is missing before teardown'
   yard teardown --yes >"$STATE/teardown.log" 2>&1 || die 'teardown failed'
   settle
   [ -f "$admin_conf" ] || die 'teardown removed the administrator file'
-  if ip link show incusbr0 >/dev/null 2>&1; then
-    grep -Fq 'interface-name:incusbr0' "$guard" || die 'teardown dropped the guard of the surviving bridge'
-  else
-    [ ! -e "$guard" ] || die 'teardown kept the guard after the last Incus bridge'
-  fi
+  [[ ! -e "$guard" && ! -e "$state_record" ]] || die 'teardown kept the guard or its record after the last yard'
+  [[ "$(device_state incusbr0)" = "$bridge_state" && "$(address_of incusbr0)" = "$bridge_address" ]] \
+    || die 'teardown changed the surviving foreign incusbr0 bridge'
   uplink_admins 'teardown'
   [ "$(effective_unmanaged)" = "interface-name:$UP,interface-name:docker*" ] || die 'teardown changed the administrator list'
   watchdog_clean
-  pass 'teardown left the administrator configuration and the uplink untouched'
+  pass 'teardown removed the last yard guard and left the foreign bridge and administrator uplink intact'
   ;;
 
 final)
   load_uplink
   uplink_admins 'after the final reboot'
   [ "$(effective_unmanaged)" = "interface-name:$UP,interface-name:docker*" ] || die 'the final boot has a different unmanaged-devices list'
-  ! grep -q '^unmanaged-devices' "$guard" 2>/dev/null || die 'a released guard came back'
+  [[ ! -e "$guard" && ! -e "$state_record" ]] || die 'the last yard guard came back after reboot'
   pass 'after the final reboot the uplink and unmanaged-devices list are the administrator'"'"'s alone'
   ;;
 
@@ -508,9 +520,9 @@ fresh-prepare)
   printf 'UP=%q\nUP_ADDRESS=%q\nUP_GATEWAY=%q\n' "$UP" "$UP_ADDRESS" "$UP_GATEWAY" > "$STATE/uplink.env"
   # The fixture platform runs before NetworkManager exists, so it writes no guard.
   bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
-  # An except-only list: NetworkManager manages br0 and nothing else.
+  # Allow NetworkManager to manage br0 and the two Incus bridge fixtures once they appear.
   sudo -n install -d -m 0755 "$conf_dir"
-  printf '[keyfile]\nunmanaged-devices=except:interface-name:br0\n' | sudo -n tee "$admin_conf" >/dev/null
+  printf '[keyfile]\nunmanaged-devices=%s\n' "$fresh_admin_list" | sudo -n tee "$admin_conf" >/dev/null
   watchdog_start
   install_network_manager
   uplink_admins 'NetworkManager install'
@@ -581,7 +593,7 @@ fresh-resume)
   yard start --yes >"$STATE/start.log" 2>&1 || die 'start failed after the reboot'
   settle
   uplink_admins 'except-only list through init and start'
-  [ "$(effective_unmanaged)" = 'except:interface-name:br0' ] || die "effective list differs from the administrator's: $(effective_unmanaged)"
+  [ "$(effective_unmanaged)" = "$fresh_admin_list" ] || die "effective list differs from the administrator's: $(effective_unmanaged)"
   [ "$(device_state br0)" = connected ] && [ "$(address_of br0)" = 198.19.0.1/24 ] || die 'init touched the NM-managed br0'
   grep -Eq 'interface-name:(br0|br-0123456789ab)(,|$)' "$guard" && die 'the guard lists a bridge Incus does not manage'
   yard_devices_unmanaged 'running yard'
@@ -601,18 +613,25 @@ fresh-resume)
   yard_devices_unmanaged 'restarted yard'
   pass 'restarting the guest gives an unmanaged veth'
   sudo -n /usr/bin/incus network create e2ebr1 ipv4.address=198.18.9.1/24 ipv4.nat=false ipv6.address=none >/dev/null
+  sudo -n /usr/bin/incus network create e2ebr2 ipv4.address=198.18.10.1/24 ipv4.nat=false ipv6.address=none >/dev/null
+  sudo -n /usr/bin/incus project create "$pending_project" >/dev/null
+  sudo -n /usr/bin/incus project set "$pending_project" user.subyard.installation=1 user.subyard.bridge=e2ebr2
   settle 4
-  evidence "new Incus bridge e2ebr1 is $(device_state e2ebr1) before init"
+  foreign_state="$(device_state e2ebr1)"
+  [[ -n "$foreign_state" && "$foreign_state" != unmanaged && "$(address_of e2ebr1)" = 198.18.9.1/24 ]] \
+    || die 'the foreign bridge must be managed and addressed before init'
+  printf '%s\n%s\n' "$foreign_state" 198.18.9.1/24 > "$STATE/foreign-bridge"
+  pending_state="$(device_state e2ebr2)"
+  [[ -n "$pending_state" && "$pending_state" != unmanaged ]] || die 'the pending yard bridge must be managed before init'
   record_before="$(cut -d ' ' -f1,3- "$state_record")"
-  yard init --yes >"$STATE/init-bridge.log" 2>&1 || die 'init failed with a second bridge (no reboot is needed for bridge names)'
-  grep -Fq 'interface-name:e2ebr1' "$guard" || die 'the guard does not list the second bridge'
+  yard init --yes >"$STATE/init-bridge.log" 2>&1 || die 'init failed with a pending yard bridge'
+  grep -Eq 'interface-name:e2ebr2(,|$)' "$guard" || die 'the guard does not list the pending yard bridge'
+  assert_foreign_bridge 'after init'
   # Boot, content and state stay; the identity follows Subyard's rewrite of the guard.
   [ "$(cut -d ' ' -f1,3- "$state_record")" = "$record_before" ] \
     && [ "$(cut -d ' ' -f2 "$state_record")" = "$(guard_file_id "$guard")" ] \
     || die "a bridge name changed the record: $(cat "$state_record")"
-  [ "$(device_state e2ebr1)" = unmanaged ] && [ "$(address_of e2ebr1)" = 198.18.9.1/24 ] \
-    || die "the second bridge is $(device_state e2ebr1) with $(address_of e2ebr1)"
-  pass 'a second Incus bridge is listed and unmanaged with its address intact'
+  pass 'init preserved the foreign bridge and wrote a boot guard for the pending yard bridge'
 
   # A yard whose INCUS_BRIDGE names the administrator's br0 refuses; br0 is never guarded or pinned.
   other="nmguardother$TOKEN"
@@ -658,7 +677,13 @@ fresh-final)
   settle
   yard_devices_unmanaged 'yard restored at boot'
   uplink_admins 'after the final reboot'
-  [ "$(device_state br0)" = connected ] && [ "$(device_state e2ebr1)" = unmanaged ] || die 'the reboot changed br0 or e2ebr1'
+  [ "$(device_state br0)" = connected ] || die 'the reboot changed br0'
+  assert_foreign_bridge 'after the final reboot'
+  pending_instances="$(sudo -n /usr/bin/incus list --project "$pending_project" -f csv -c n)"
+  [ -z "$pending_instances" ] || die 'the pending yard unexpectedly has an instance after reboot'
+  grep -Eq 'interface-name:e2ebr2(,|$)' "$guard" || die 'the persisted guard lost the pending yard bridge after reboot'
+  [[ "$(device_state e2ebr2)" = unmanaged && "$(address_of e2ebr2)" = 198.18.10.1/24 ]] \
+    || die 'the reboot changed the state or address of the pending yard bridge'
   [ "$(cut -d ' ' -f2 "$state_record")" = "$(tr '.' ',' < "$STATE/legacy-identity")" ] \
     && [ "$(cut -d ' ' -f1,3- "$state_record")" = "$(cat "$STATE/legacy-fields")" ] \
     || die 'boot reconciliation rewrote the legacy comma record'
@@ -667,18 +692,20 @@ fresh-final)
   [ "$(sudo -n env LC_ALL=C bash -c '. "$1"; power_nm_guard_state' \
     _ "$YARD_RUNTIME_ROOT/current/scripts/lib-power.sh")" = loaded ] \
     || die 'the legacy comma record is not bound after reboot'
-  pass 'the boot reconciler restored the running yard; its veth and both bridges keep their state'
+  pass 'boot kept the running yard and pending yard bridges unmanaged and the foreign bridge intact'
   pass 'boot accepts the unchanged legacy comma record without canonicalizing it'
   yard init --yes >"$STATE/init-repaired.log" 2>&1 || die "init failed after the reboot read the repaired guard: $(tail -5 "$STATE/init-repaired.log")"
   assert_canonical_record
   pass 'after the reboot init accepts the repaired guard'
-  sudo -n /usr/bin/incus network delete e2ebr1 >/dev/null 2>&1 || true
+  sudo -n /usr/bin/incus project delete "$pending_project" >/dev/null
+  sudo -n /usr/bin/incus network delete e2ebr2 >/dev/null
   yard teardown --yes >"$STATE/teardown.log" 2>&1 || die 'teardown failed'
   settle
   [ -f "$admin_conf" ] || die 'teardown removed the administrator file'
+  [[ ! -e "$guard" && ! -e "$state_record" ]] || die 'teardown kept the guard or its record after the last yard'
   uplink_admins 'teardown'
   [ "$(device_state br0)" = connected ] || die 'teardown touched br0'
-  [ "$(effective_unmanaged)" = 'except:interface-name:br0' ] || die 'teardown changed the administrator list'
+  [ "$(effective_unmanaged)" = "$fresh_admin_list" ] || die 'teardown changed the administrator list'
   pass 'teardown left the uplink, br0 and the administrator list untouched'
   ;;
 *) die "unknown mode $MODE" ;;

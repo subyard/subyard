@@ -59,7 +59,7 @@ if [ "$action" = guard-only ]; then
   # Update activation: rewrite a released NetworkManager guard, with or without this unit.
   POWER_NM_GUARD_COMMAND="yard update"
   announce "Subyard — migrate the released NetworkManager guard" \
-    "Replace the released guard, which replaced the administrator's NetworkManager device lists, with a [device-subyard] section for veths, Incus tap devices and Incus bridges." \
+    "Replace the released guard, which replaced the administrator's NetworkManager device lists, with a [device-subyard] section for veths, Incus tap devices and yard bridges." \
     "Refuse without changes if NetworkManager manages a device the administrator's lists mark unmanaged." \
     "Do not reload NetworkManager: reboot the host once afterwards to apply the guard safely."
   proceed_or_die

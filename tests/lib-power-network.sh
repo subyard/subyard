@@ -984,6 +984,8 @@ grep -Eq 'interface-name:br0(,|$)' "$guard_conf" && fail "the guard lists the ad
 grep -Fq 'device set' "$MOCK_NMCLI_LOG" && fail "a non-Incus bridge was pinned"
 MOCK_NM_DEVICES=$'lo:loopback:connected (externally)\nincusbr0:bridge:connected (externally)\nnestedbr0:bridge:unmanaged\nforeignbr0:bridge:connected\nbr0:bridge:connected'
 MOCK_INCUS_NETWORKS='[{"name":"incusbr0","type":"bridge","managed":true},{"name":"nestedbr0","type":"bridge","managed":true},{"name":"foreignbr0","type":"bridge","managed":true}]'
+MOCK_INCUS_YARDS='[{"config":{"user.subyard.managed":"false","user.subyard.bridge":"foreignbr0"}},{"config":{"user.subyard.managed":"true","user.subyard.bridge":""}}]'
+MOCK_INCUS_PROJECTS='[{"config":{"user.subyard.installation":"1","user.subyard.bridge":"nestedbr0"}},{"config":{"user.subyard.installation":"1"}}]'
 nm_guard_write_file "$guard_conf" "$(render $'incusbr0\nnestedbr0\nforeignbr0')"
 mark_loaded
 if nm_guard_file_current "$guard_conf" incusbr0; then fail "planning accepted a guard covering a foreign bridge"; fi
@@ -1237,6 +1239,7 @@ if (MOCK_INCUS_NETWORK_RC=7 nm_unmanaged_guard_early "$guard_conf" >"$tmp/migrat
   fail "early migration accepted a failed inventory"
 fi
 grep -Fq 'could not verify yard bridge ownership for migration' "$tmp/migrate.out" \
+  && grep -Fq "sudo systemctl start incus.service" "$tmp/migrate.out" \
   && [ "$(hash_of "$guard_conf")" = "$before_hash" ] && [ -f "$legacy_conf" ] \
   || fail "early migration changed a released guard after failed inventory"
 # Teardown of a released guard without a hijack removes both files and the record.
