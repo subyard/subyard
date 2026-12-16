@@ -1002,6 +1002,14 @@ func credentialFixture(t *testing.T) *Runtime {
 	for _, name := range []string{"sops", "age-keygen"} {
 		writeCredentialFile(t, filepath.Join(tools, "bin", name), "#!/bin/sh\nexit 0\n", 0o700)
 	}
+	// Git that has committed every record on disk and does nothing else.
+	writeCredentialFile(t, filepath.Join(tools, "bin", "git"), `#!/bin/sh
+while [ "$1" = -C ] || [ "$1" = -c ]; do [ "$1" = -C ] && cd "$2"; shift 2; done
+case "$1" in
+    rev-parse) find records -name '*.json' | sort | cksum ;;
+    ls-tree) find records -name '*.json' ;;
+esac
+`, 0o700)
 	writeCredentialFile(t, filepath.Join(root, "checkout", "config", "profiles", "mapping", "stop.sh"), "#!/bin/sh\nexit 0\n", 0o700)
 	writeCredentialFile(t, filepath.Join(root, "checkout", "config", "profiles", "mapping", "profile.json"), `{"schema_version":1,"consumers":[{"id":"fixture-env","zone":"*","path":"mapped/{zone}.env","format":"file","stop_handler":"stop.sh"}]}`, 0o600)
 	runtime, err := New(Config{
@@ -1012,7 +1020,7 @@ func credentialFixture(t *testing.T) *Runtime {
 		HostBase:       filepath.Join(root, "yards"),
 		Context:        "default",
 		Environment: []string{
-			"SUBYARD_GIT_BIN=/bin/true",
+			"SUBYARD_GIT_BIN=" + filepath.Join(tools, "bin", "git"),
 			"SUBYARD_SSH_KEYGEN_BIN=/bin/true",
 		},
 	})

@@ -791,6 +791,9 @@ func (runtime *Runtime) quarantineTree(root string) {
 }
 
 func (runtime *Runtime) mergeFetched(ctx context.Context, ref string, allowUnrelated bool) error {
+	if err := runtime.recoverCheckout(ctx, sharedLedger); err != nil {
+		return err
+	}
 	arguments := []string{"merge", "-q", "-S", "--no-edit"}
 	if allowUnrelated {
 		if _, relatedErr := runtime.gitRun(ctx, runtime.shared, "merge-base", "main", ref); relatedErr != nil {
