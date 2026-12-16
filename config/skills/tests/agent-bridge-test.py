@@ -311,6 +311,13 @@ def begin(text):
         say(os.environ['BRIDGE_TEST_HEADERS'])
         say(os.environ['BRIDGE_TEST_JSON'])
         finish('ghp_' + 'X' * 36)
+    elif scenario == 'background':
+        emit({'type': 'system', 'subtype': 'background_tasks_changed', 'session_id': session, 'tasks': [
+            {'task_id': 'fixture-task', 'task_type': 'local_bash', 'description': 'Fixture background task'}]})
+        Path('fixture-background-task').touch()
+        finish('started:background')
+    elif scenario == 'no-result':
+        emit({'type': 'command_lifecycle', 'command_uuid': command, 'state': 'completed', 'session_id': session})
     elif scenario == 'large':
         assert text.split('\n')[-2] == 'x' * (1024 * 1024)
         finish('complete large frame')
@@ -434,6 +441,17 @@ for line in sys.stdin:
     else:
         if message.get('type') == 'user':
             text = message['message']['content'][0]['text']
+            command = message.get('uuid')
+            lifecycle = {'type': 'command_lifecycle', 'command_uuid': command, 'session_id': session}
+            emit({**lifecycle, 'state': 'queued'})
+            if not scenario and Path('fixture-background-task').exists():
+                # Like the CLI, a resumed session first ends a turn for the task the previous process left.
+                Path('fixture-background-task').unlink()
+                emit({'type': 'system', 'subtype': 'task_notification', 'task_id': 'fixture-task',
+                      'status': 'stopped', 'session_id': session})
+                emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': '', 'session_id': session,
+                      'usage': {'input_tokens': 0, 'output_tokens': 0}})
+            emit({**lifecycle, 'state': 'started'})
             if scenario:
                 if text == 'held follow-up':
                     Path(os.environ['BRIDGE_TEST_HOLD_RESULT'] + '.received').touch()
@@ -661,6 +679,18 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.done(root), 'first result\n\nmessage:held follow-up\n\nmessage:another follow-up')
         self.assertEqual(list((root / 'inbox').iterdir()), [])
         self.assertEqual(self.result(root)['tokens'], {'input_tokens': 9, 'output_tokens': 6})
+
+    def test_claude_resume_after_a_background_task_runs_the_new_task(self):
+        root = self.start('claude', 'background')
+        self.assertEqual(self.done(root), 'started:background')
+        self.assertEqual(self.result(root)['background_tasks'], [
+            {'task_id': 'fixture-task', 'task_type': 'local_bash', 'description': 'Fixture background task'}])
+        (root / 'task.md').write_text('next-task')
+        self.cli('resume', root)
+        self.assertEqual(self.done(root), 'resumed:next-task')
+        self.assertNotIn('background_tasks', self.result(root))
+        # A started message that completes without a result fails instead of waiting.
+        self.done(self.start('claude', 'no-result'), 'failed')
 
     def test_claude_retires_only_the_followup_that_returned_an_error(self):
         root, gate = self.start_message('claude')

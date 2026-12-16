@@ -353,6 +353,8 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
         result['cause'] = state['cause']
     if 'model_fallback' in state:
         result['model_fallback'] = state['model_fallback']
+    if state.get('background_tasks'):
+        result['background_tasks'] = state['background_tasks']
     write(turn / 'result.json', json.dumps(result) + '\n')
     if state['status'] == 'done':
         write(turn / 'final.md', '\n\n'.join(answers) + '\n')
@@ -624,13 +626,21 @@ class Claude:
         self.w = worker
         self.inflight = None
         self.answer_start = 0
+        # The CLI reports each user message's lifecycle by our UUID: queued, started, completed.
+        # A result between queued and started ends an earlier turn, such as a background task
+        # notification on resume. Without a queued report, every result ends the turn.
+        self.command = None
+        self.phase = None
+        self.held = None
+        self.tasks = []
 
     def start(self):
         self.user(self.w.task)
 
     def user(self, text):
         self.answer_start = len(self.w.answers)
-        self.w.send({'type': 'user', 'message': {'role': 'user', 'content': [
+        self.command, self.phase, self.held = str(uuid.uuid4()), 'sent', None
+        self.w.send({'type': 'user', 'uuid': self.command, 'message': {'role': 'user', 'content': [
             {'type': 'text', 'text': text}]}})
 
     def next_turn(self):
@@ -642,7 +652,8 @@ class Claude:
         return False
 
     def summary(self, event, *, outgoing=False):
-        summary = pick(event, 'type', 'subtype', 'session_id', 'parent_tool_use_id', 'is_error', 'request_id')
+        summary = pick(event, 'type', 'subtype', 'session_id', 'parent_tool_use_id', 'is_error', 'request_id',
+                       'uuid', 'command_uuid', 'state', 'task_id', 'status')
         message = event.get('message')
         if isinstance(message, dict) and isinstance(message.get('content'), list):
             summary['blocks'] = [short(':'.join(filter(None, (block.get('type'), block.get('name')))), 80)
@@ -655,6 +666,14 @@ class Claude:
     def interrupt(self):
         self.w.send({'type': 'control_request', 'request_id': 'interrupt-' + uuid.uuid4().hex,
                      'request': {'subtype': 'interrupt'}})
+        self.report_tasks()
+
+    def report_tasks(self):
+        """Name background tasks still running at turn end; the next resume or stop ends them."""
+        tasks = self.w.redact(self.tasks)
+        self.w.state['background_tasks'] = tasks
+        if tasks:
+            self.w.record('background_tasks', tasks=tasks)
 
     def event(self, event):
         kind = event.get('type')
@@ -677,6 +696,18 @@ class Claude:
                 raise BridgeError('Claude resumed a different session')
             self.w.state['session_id'] = session
             self.w.save()
+        elif kind == 'system' and event.get('subtype') == 'background_tasks_changed':
+            self.tasks = [pick(task, 'task_id', 'task_type', 'description') for task in event.get('tasks') or ()]
+        elif kind == 'command_lifecycle' and self.command and event.get('command_uuid') == self.command:
+            state = event.get('state')
+            if state == 'queued' and self.phase == 'sent':
+                self.phase = 'queued'
+            elif state == 'started':
+                self.phase = 'started'
+                self.answer_start = len(self.w.answers)
+            elif state == 'completed':
+                # Our message ended without a result after it started: use the held result, if any.
+                self.turn_end(self.held or {})
         elif kind == 'assistant':
             # Task tool sub-agents stream their messages with the parent tool call ID.
             parent = event.get('parent_tool_use_id')
@@ -689,19 +720,32 @@ class Claude:
                 elif block['type'] == 'tool_use':
                     self.w.record('tool', tool=block['name'], **({'parent_tool_use_id': parent} if parent else {}))
         elif kind == 'result':
-            if self.inflight:
-                self.inflight.unlink()
-                self.inflight = None
-            if usage := event.get('usage'):
-                self.w.tokens = add_usage(self.w.tokens or {}, usage)
-            answer = event.get('result')
-            answers = self.w.answers[self.answer_start:]
-            if answer and (not answers or answer not in (answers[-1], '\n\n'.join(answers))):
-                self.w.message(answer)
-            self.w.outcome = 'failed' if event.get('is_error') or event.get('subtype') != 'success' else 'done'
-            self.w.cause = {'source': 'native', 'native_status': event.get('subtype'),
-                            'is_error': bool(event.get('is_error')), 'session_id': event.get('session_id')}
-            self.w.trace('decision', action='turn_end', outcome=self.w.outcome, cause=self.w.cause)
+            if self.phase == 'queued':
+                self.held = event
+                self.w.trace('decision', action='ignore_stale_turn_end', **self.native(event))
+            else:
+                self.turn_end(event)
+
+    @staticmethod
+    def native(event):
+        return {'native_status': event.get('subtype'), 'is_error': bool(event.get('is_error')),
+                'session_id': event.get('session_id')}
+
+    def turn_end(self, event):
+        self.command = self.phase = self.held = None
+        if self.inflight:
+            self.inflight.unlink()
+            self.inflight = None
+        if usage := event.get('usage'):
+            self.w.tokens = add_usage(self.w.tokens or {}, usage)
+        answer = event.get('result')
+        answers = self.w.answers[self.answer_start:]
+        if answer and (not answers or answer not in (answers[-1], '\n\n'.join(answers))):
+            self.w.message(answer)
+        self.w.outcome = 'failed' if event.get('is_error') or event.get('subtype') != 'success' else 'done'
+        self.w.cause = {'source': 'native', **self.native(event)}
+        self.report_tasks()
+        self.w.trace('decision', action='turn_end', outcome=self.w.outcome, cause=self.w.cause)
 
 
 class Worker:
