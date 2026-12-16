@@ -20,7 +20,7 @@ import (
 )
 
 // This deliberately boots only empty firmware, never an OS or the full broker.
-// Run inside one allocated subyard-pair guest with SUBYARD_REAL_BROKER_STORAGE=1.
+// Run inside one allocated subyard-pair guest or the hosted runner lease with SUBYARD_REAL_BROKER_STORAGE=1.
 func TestRealBrokerStorageContract(t *testing.T) {
 	if os.Getenv("SUBYARD_REAL_BROKER_STORAGE") != "1" {
 		t.Skip("set SUBYARD_REAL_BROKER_STORAGE=1 inside an allocated E2E guest")
@@ -37,8 +37,8 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	body, err := os.ReadFile("/run/subyard-e2e-lease.json")
 	if err != nil || json.Unmarshal(body, &lease) != nil ||
 		lease.SchemaVersion < 1 || lease.Project == "" || lease.Run == "" || !brokerSlotID.MatchString(lease.Slot) ||
-		os.Getenv("SUBYARD_E2E_TYPE") != EnvironmentPair {
-		t.Fatal("requires root, an allocated guest lease context, and SUBYARD_E2E_TYPE=subyard-pair")
+		os.Getenv("SUBYARD_E2E_TYPE") != EnvironmentPair && os.Getenv("SUBYARD_E2E_TYPE") != "runner" {
+		t.Fatal("requires root, an allocated guest lease context, and SUBYARD_E2E_TYPE=subyard-pair or runner")
 	}
 	must := func(err error) {
 		t.Helper()

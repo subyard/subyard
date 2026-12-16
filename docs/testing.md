@@ -1026,13 +1026,13 @@ use the same check ID and image.
 | `periodic:preview-acceptance/codex-export` | 90 min | Two VMs, Codex export over real SSH with a synthetic desktop handler |
 | `periodic:status-fast-acceptance` | 45 min | One VM, real Incus container space/cache and bind-mount accounting |
 | `periodic:producer-lifecycle` | 120 min | One VM, real container and synthetic profile producer lifecycle |
-| `periodic:yard-adoption` | 60 min | One VM, container and nested VM adoption, Intel retry |
+| `periodic:yard-adoption` | 60 min | Hosted runner on ubuntu-24.04, one VM with Intel retry on the other images; container and nested VM adoption |
 | `periodic:integration-remote` | 60 min | One VM, real loopback SSH and exact remote plans |
 | `periodic:operator-extras-upgrade` | 60 min | One VM, KVM device attachment on the published baseline and detach on the candidate |
-| `periodic:broker-storage-contract` | 45 min | One VM, real storage adapter and a firmware-only nested VM, Intel retry |
+| `periodic:broker-storage-contract` | 45 min | Hosted runner on ubuntu-24.04, one VM with Intel retry on the other images; real storage adapter and a firmware-only nested VM |
 | `profile:github/installed-worker` | 120 min | Two VMs, installed worker with synthetic credentials and real SSH/SOPS sync |
 | `profile:github/release-activation` | 120 min | One VM, published predecessor, candidate and synthetic successor |
-| `profile:test-vms/service-container` | 120 min | One larger VM, service registration with a held nested lease, Intel retry |
+| `profile:test-vms/service-container` | 120 min | Hosted runner on ubuntu-24.04, one larger VM with Intel retry on the other images; service registration with a held nested lease |
 
 Checks whose contract does not depend on the
 lease image run by default only on some images and are `manual` on the others: the

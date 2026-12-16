@@ -993,7 +993,8 @@ dev/agent-e2e.sh --slot "$slot" --type subyard-pair --purpose broker-storage-con
 ```
 
 The launcher compiles as `dev`, then uses guest-local passwordless sudo for the opt-in test.
-The test requires root and the runner's guest context. It creates a uniquely owned
+The test requires root and a lease context: VM1 of a pair, or in Periodic E2E on ubuntu-24.04
+the hosted runner, which installs the same base Incus. It creates a uniquely owned
 `dir` pool and tiny empty VM images, with at most one 512 MiB firmware VM running inside the
 allocated guest. It exercises production deletion guards, root/snapshot removal, pinned image
 retention and pruning, and cleanup from a persisted builder record. It downloads no guest OS.
