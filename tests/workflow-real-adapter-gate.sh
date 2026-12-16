@@ -948,7 +948,8 @@ for name in declared_checks["vm:p0-full"]["requires"]:
 by_image = {name for name, entry in declared_checks.items() if entry.get("tier_by_image")}
 assert by_image >= {maintenance, "profile:android/gradle", "profile:telemetry/local", "profile:test-vms/memory-boundary",
                     "p0:release", "p0:nested-teardown", "periodic:disk-tmp-acceptance", "p0:real-incus",
-                    "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade"}
+                    "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade",
+                    "periodic:broker-storage-contract"}
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
     assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in by_image]}

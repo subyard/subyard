@@ -2,8 +2,9 @@
 # Compile as the normal runner user; elevate only the guest-local Incus test.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-[ "${SUBYARD_E2E_TYPE:-}" = subyard-pair ] && [ -r /run/subyard-e2e-lease.json ] \
-  || { printf 'broker-storage-contract: requires an allocated pair guest\n' >&2; exit 2; }
+# The hosted runner lease is one host with the pair guest's base Incus and KVM.
+{ [ "${SUBYARD_E2E_TYPE:-}" = subyard-pair ] || [ "${SUBYARD_E2E_TYPE:-}" = runner ]; } && [ -r /run/subyard-e2e-lease.json ] \
+  || { printf 'broker-storage-contract: requires an allocated pair guest or the hosted runner\n' >&2; exit 2; }
 binary="$(mktemp /tmp/subyard-broker-storage.XXXXXX)"
 trap 'rm -f -- "$binary"' EXIT
 cd "$ROOT"
