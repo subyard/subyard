@@ -197,7 +197,7 @@ incus_project_has_isolated_images() {
 # would also apply every other file on disk, including administrator edits nobody has applied.
 # Whether NetworkManager read the guard is proven by order (scripts/lib-power.sh
 # power_nm_guard_state), and no yard starts until it has. The only state-changing
-# NetworkManager call marks an Incus-managed bridge unmanaged. Released versions instead
+# NetworkManager call marks the checked yard bridge unmanaged. Released versions instead
 # replaced [main] no-auto-default and [keyfile] unmanaged-devices.
 NM_GUARD_CONF="$POWER_NM_GUARD_CONF"
 NM_DEVICES=''
@@ -395,14 +395,12 @@ nm_guard_file_current() { # <conf> [bridge]
   case "$(power_nm_guard_state "$conf")" in loaded|loaded-reboot|unread-migration) return 0 ;; *) return 1 ;; esac
 }
 
-# Release Incus-managed bridges NetworkManager still manages; a bridge Incus just created is never
-# touched by NetworkManager before this. Each pin is verified.
-nm_guard_pin_bridges() {
-  local device type state
+# Release the checked yard bridge if NetworkManager still manages it, then verify the pin.
+nm_guard_pin_bridges() { # <checked yard bridge>
+  local bridge="$1" device type state
   nm_read_devices || { power_fail "cannot read NetworkManager's devices with nmcli"; return 1; }
   while IFS=: read -r device type state; do
-    [ -n "$device" ] && [ "$type" = bridge ] && [ "$state" != unmanaged ] || continue
-    grep -Fxq -- "$device" <<< "$NM_INVENTORY" || continue
+    [ "$device" = "$bridge" ] && [ "$type" = bridge ] && [ "$state" != unmanaged ] || continue
     nmcli device set "$device" managed no >/dev/null 2>&1 \
       || { power_fail "could not mark the Incus bridge $device unmanaged in NetworkManager"; return 1; }
     state="$(nmcli -g GENERAL.STATE device show "$device" 2>/dev/null)" \
@@ -666,9 +664,9 @@ nm_guard_post_publish() { # <conf> <stop: 1|0>
 }
 
 # Write or remove the current guard (init, setup, teardown): preflight, publish, then stop while
-# NetworkManager has not read it, or pin the Incus bridges it manages.
-nm_guard_apply_current() { # <conf> <desired or empty> <bridges> <stop: 1|0> <pin: 1|0>
-  local conf="$1" desired="$2" bridges="$3"
+# NetworkManager has not read it, or pin the selected yard bridge if requested.
+nm_guard_apply_current() { # <conf> <desired or empty> <bridges> <stop: 1|0> [checked yard bridge to pin]
+  local conf="$1" desired="$2" bridges="$3" pin_bridge="${5:-}"
   if [ -z "$NM_GUARD_BINARY" ] && ! nm_path_exists "$conf" && ! nm_path_exists "$(nm_legacy_guard "$conf")"; then
     ok "NetworkManager is not installed — no guard needed"
     return 0
@@ -684,8 +682,8 @@ nm_guard_apply_current() { # <conf> <desired or empty> <bridges> <stop: 1|0> <pi
   nm_guard_post_publish "$conf" "$4" || rc=$?
   [ "$rc" != 1 ] || return 1
   [ "$rc" = 0 ] || return 0
-  [ "$NM_GUARD_ACTIVE" = 1 ] && [ "$5" = 1 ] || return 0
-  nm_guard_pin_bridges
+  [ "$NM_GUARD_ACTIVE" = 1 ] && [ -n "$pin_bridge" ] || return 0
+  nm_guard_pin_bridges "$pin_bridge"
 }
 
 # Migrate a guard written by a released version: refuse a provable takeover of a device the
@@ -748,11 +746,11 @@ nm_unmanaged_guard_early() { # [conf]
   else
     bridges="$(nm_guard_bridges_in "$conf")"
   fi
-  nm_guard_apply_current "$conf" "$(nm_guard_render "$bridges")" "$bridges" 1 0 || die "$POWER_ERROR"
+  nm_guard_apply_current "$conf" "$(nm_guard_render "$bridges")" "$bridges" 1 || die "$POWER_ERROR"
 }
 
-# Init and setup, after Incus exists: every Incus-managed bridge from this run's inventory, which
-# must include the yard's bridge; pins the ones NetworkManager manages.
+# Init and setup, after Incus exists: use this run's inventory for the guard file and verify
+# the selected yard bridge is in it before allowing a live pin.
 nm_unmanaged_guard() { # <bridge> [conf]
   local bridge="${1:?nm_unmanaged_guard needs the yard bridge}" conf="${2:-$NM_GUARD_CONF}"
   [[ "$bridge" =~ ^[A-Za-z0-9_.:-]+$ ]] || die "unsafe Incus bridge name: $bridge"
@@ -764,7 +762,7 @@ nm_unmanaged_guard() { # <bridge> [conf]
     nm_guard_migrate_with "$conf" "$NM_INVENTORY" 1 || die "$POWER_ERROR"
     return 0
   fi
-  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 1 1 || die "$POWER_ERROR"
+  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 1 "$bridge" || die "$POWER_ERROR"
 }
 
 # Update: migrate a released or legacy guard. Without Incus only the static section is written.
@@ -785,7 +783,7 @@ nm_unmanaged_guard_prepare_recreation() {
   nm_unmanaged_guard_migrate "$NM_GUARD_CONF"
   nm_guard_nm_state || { power_fail "$POWER_ERROR"; return 1; }
   nm_guard_inventory || { power_fail "could not list Incus-managed bridges for recreation"; return 1; }
-  nm_guard_apply_current "$NM_GUARD_CONF" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 0 0
+  nm_guard_apply_current "$NM_GUARD_CONF" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 0
 }
 
 # Teardown: keep the guard for surviving Incus bridges, remove it after the last one. A released
@@ -813,10 +811,10 @@ nm_unmanaged_guard_reconcile() { # [conf]
     return 0
   fi
   if [ -z "$NM_INVENTORY" ]; then
-    nm_guard_apply_current "$conf" '' '' 0 0 || { warn "kept the NetworkManager guard: $POWER_ERROR"; return 1; }
+    nm_guard_apply_current "$conf" '' '' 0 || { warn "kept the NetworkManager guard: $POWER_ERROR"; return 1; }
     return 0
   fi
-  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 0 0 \
+  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 0 \
     || { warn "kept the NetworkManager guard: $POWER_ERROR"; return 1; }
 }
 

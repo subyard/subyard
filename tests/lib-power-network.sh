@@ -633,7 +633,7 @@ guard_case
  before_hash="$(hash_of "$guard_conf")"
  cp() { return 1; }
  MOCK_NMCLI_READ_RC=1
- if nm_guard_apply_current "$guard_conf" "$(render incusbr0)" incusbr0 1 1; then
+ if nm_guard_apply_current "$guard_conf" "$(render incusbr0)" incusbr0 1 incusbr0; then
    fail "a failed preflight copy was accepted"
  fi
  [ -z "$NM_GUARD_PROPOSED" ] || fail "a partial proposal was validated"
@@ -961,7 +961,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 no_reload 'the read state'
 
-# Bridge ownership: names come only from this run's Incus inventory, and only bridges are pinned.
+# Bridge ownership: the guard file uses this run's inventory and live pins target the checked yard bridge.
 guard_case
 nm_guard_write_file "$guard_conf" "$(render incusbr0)"
 mark_loaded
@@ -969,14 +969,16 @@ if (nm_unmanaged_guard br0 "$guard_conf" >"$tmp/guard.out" 2>&1); then fail "ini
 grep -Fq 'the yard bridge br0 is not an Incus-managed bridge' "$tmp/guard.out" || fail "non-Incus bridge refusal: $(cat "$tmp/guard.out")"
 grep -Eq 'interface-name:br0(,|$)' "$guard_conf" && fail "the guard lists the administrator's br0"
 grep -Fq 'device set' "$MOCK_NMCLI_LOG" && fail "a non-Incus bridge was pinned"
-MOCK_NM_DEVICES=$'lo:loopback:connected (externally)\nincusbr0:bridge:unmanaged\nnestedbr0:bridge:connected (externally)\nbr0:bridge:connected\nnestedbr0x:ethernet:connected'
+MOCK_NM_DEVICES=$'lo:loopback:connected (externally)\nincusbr0:bridge:connected (externally)\nnestedbr0:bridge:connected (externally)\nbr0:bridge:connected\nnestedbr0x:ethernet:connected'
 MOCK_INCUS_NETWORKS='[{"name":"incusbr0","type":"bridge","managed":true},{"name":"nestedbr0","type":"bridge","managed":true}]'
 nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null || fail "init failed with a second Incus bridge: $POWER_ERROR"
-[ "$(cat "$MOCK_NMCLI_PINS")" = nestedbr0 ] || fail "pins: $(cat "$MOCK_NMCLI_PINS" 2>/dev/null)"
-rm -f "$MOCK_NMCLI_PINS"
+[ "$(cat "$MOCK_NMCLI_PINS")" = incusbr0 ] || fail "expected only the yard bridge incusbr0 to be pinned; pins: $(cat "$MOCK_NMCLI_PINS" 2>/dev/null)"
+nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null || fail "repeat init failed with a second Incus bridge: $POWER_ERROR"
+[ "$(cat "$MOCK_NMCLI_PINS")" = incusbr0 ] || fail "repeat init added pins: $(cat "$MOCK_NMCLI_PINS")"
+: > "$MOCK_NMCLI_PINS"
 if (MOCK_PIN_RC=1 nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null 2>&1); then fail "a failed pin was accepted"; fi
 if (MOCK_PIN_NOEFFECT=1 nm_unmanaged_guard incusbr0 "$guard_conf" >"$tmp/pin.out" 2>&1); then fail "an ineffective pin was accepted"; fi
-grep -Fq 'still manages the Incus bridge nestedbr0' "$tmp/pin.out" || fail "ineffective pin unreported: $(cat "$tmp/pin.out")"
+grep -Fq 'still manages the Incus bridge incusbr0' "$tmp/pin.out" || fail "ineffective pin unreported: $(cat "$tmp/pin.out")"
 # A failed inventory: planning reports drift, the late call dies, the early call keeps what is listed.
 guard_case
 nm_guard_write_file "$guard_conf" "$(render $'incusbr0\nnestedbr0')"

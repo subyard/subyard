@@ -194,9 +194,12 @@ inactive across the write) proves the read. On a host where it runs, the first i
 migration without evidence wait for one host reboot. The record binds only the guard file and
 trusts systemd's view of NetworkManager: an administrator who restarts NetworkManager on a
 different configuration and then restores the files on disk (a swapped `conf.d`, a temporary
-higher-priority file) is outside what it can detect, so reboot after such changes. Bridge names come only from the Incus-managed bridges
-of the same run, and the only state-changing NetworkManager call marks such a bridge unmanaged. A
-guard written by a released version is rewritten during update, refusing while NetworkManager
+higher-priority file) is outside what it can detect, so reboot after such changes. The guard file
+lists the Incus-managed bridges from the same run and applies to them when NetworkManager reads
+it. The live pin applies only to the selected yard bridge after it passes the Incus bridge check.
+On upgrade, existing unmanaged overrides stay in place because previous versions did not record
+which overrides Subyard set.
+A guard written by a released version is rewritten during update, refusing while NetworkManager
 provably manages a device the administrator's list marks unmanaged; the host then reboots once.
 Bridge-scoped DHCP/DNS and forwarding rules coexist with UFW/host Docker, without broad host
 input openings or hardcoded subnets. Package installation/upgrade and networking must be
