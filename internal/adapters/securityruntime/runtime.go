@@ -301,7 +301,8 @@ func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileSt
 		result = append(result, finding{"fail",
 			fmt.Sprintf("instance %q is privileged", runtime.Yard.YardInstanceName)})
 	}
-	for name, device := range instance.Devices {
+	for _, name := range slices.Sorted(maps.Keys(instance.Devices)) {
+		device := instance.Devices[name]
 		deviceType := device["type"]
 		source := device["source"]
 		path := device["path"]
@@ -321,7 +322,11 @@ func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileSt
 		}
 		if deviceType == "unix-char" {
 			switch {
-			case source == "/dev/kvm", source == "/dev/fuse", renderDevice.MatchString(source):
+			case source == "/dev/kvm":
+				if kvm := runtime.kvmFinding(name); kvm != nil {
+					result = append(result, *kvm)
+				}
+			case source == "/dev/fuse", renderDevice.MatchString(source):
 			case source == "/dev/vsock", source == "/dev/vhost-vsock", source == "/dev/net/tun":
 				if !runtime.Yard.NestedE2EVMs {
 					result = append(result, finding{"fail",
@@ -403,6 +408,66 @@ func selectPreviewOwnerAddress(host string, active map[string]struct{}) (string,
 		return "", errors.New("preview owner address is not active")
 	}
 	return host, nil
+}
+
+// kvmDeviceName is the extras device that a selected profile's
+// YARD_DEVICES=kvm attaches.
+const kvmDeviceName = "yx-dev-kvm"
+
+// kvmFinding checks a /dev/kvm device against its owner. The core "kvm"
+// device belongs to the nested-VM boundary; a profile's YARD_DEVICES=kvm
+// attaches yx-dev-kvm. A failed declaration read is the finding for
+// yx-dev-kvm.
+func (runtime Runtime) kvmFinding(name string) *finding {
+	switch name {
+	case "kvm":
+		return nil
+	case kvmDeviceName:
+		declared, err := runtime.kvmDeclared()
+		if err != nil {
+			return &finding{"fail", err.Error()}
+		}
+		if !declared {
+			return &finding{"fail", fmt.Sprintf("device %q attaches /dev/kvm but no selected profile declares YARD_DEVICES=kvm", name)}
+		}
+		return nil
+	default:
+		return &finding{"fail", fmt.Sprintf("device %q attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)", name)}
+	}
+}
+
+// kvmDeclared reports whether a selected environment profile declares
+// YARD_DEVICES=kvm. Only a profile's own profile.conf declares it, evaluated
+// as the extras stage evaluates it, without operator YARD_* values.
+func (runtime Runtime) kvmDeclared() (bool, error) {
+	base := maps.Clone(runtime.Environment)
+	for _, name := range []string{"YARD_MOUNTS", "YARD_CAPS", "YARD_DEVICES"} {
+		delete(base, name)
+	}
+	var refusals []error
+	declared := false
+	for _, name := range strings.Fields(runtime.Environment["ENVIRONMENT_PROFILES"]) {
+		var pkg profile.Package
+		var err error
+		if configured := runtime.Environment["SUBYARD_PROFILES_DIR"]; configured != "" {
+			pkg, err = profile.ResolvePackageIn(configured, name)
+		} else {
+			pkg, err = profile.ResolvePackage(runtime.RepositoryRoot, name)
+		}
+		if err == nil && pkg.Config == nil {
+			continue
+		}
+		var values map[string]string
+		if err == nil {
+			values, err = config.ProfileValues(pkg.Config, base)
+		}
+		if err != nil {
+			refusals = append(refusals, fmt.Errorf("read selected profile %s device declarations: %w", name, err))
+			continue
+		}
+		declared = declared || slices.Contains(strings.Fields(values["YARD_DEVICES"]), "kvm")
+	}
+	return declared, domain.CollectRefusals(refusals...)
 }
 
 func (runtime Runtime) integrationProxy(name string) *profile.IntegrationDefinition {

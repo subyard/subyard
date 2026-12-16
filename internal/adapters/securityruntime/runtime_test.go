@@ -516,6 +516,61 @@ func TestSecurityRuntimeRejectsUnsupportedAndDisabledNestedDevices(t *testing.T)
 	}
 }
 
+func TestSecurityRuntimeChecksKVMDeviceOwners(t *testing.T) {
+	kvm := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm"}
+	for _, test := range []struct {
+		name     string
+		devices  []string
+		selected string
+		want     []string
+	}{
+		{name: "core device", devices: []string{"kvm"}},
+		{name: "declared profile device", devices: []string{"yx-dev-kvm"}, selected: "emulator"},
+		{name: "undeclared profile device", devices: []string{"yx-dev-kvm"}, selected: "plain",
+			want: []string{`device "yx-dev-kvm" attaches /dev/kvm but no selected profile declares YARD_DEVICES=kvm`}},
+		{name: "foreign devices", devices: []string{"zz-kvm", "host-kvm"}, selected: "emulator", want: []string{
+			`device "host-kvm" attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)`,
+			`device "zz-kvm" attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)`}},
+		{name: "unreadable selection", devices: []string{"yx-dev-kvm"}, selected: "missing",
+			want: []string{"read selected profile missing device declarations: "}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := testRuntime(t)
+			for name, body := range map[string]string{"emulator": "YARD_DEVICES=\"${EMULATOR_DEVICES:-kvm}\"\n", "plain": "YARD_DEVICES=\"\"\n"} {
+				if err := os.Mkdir(filepath.Join(runtime.RepositoryRoot, "config/profiles", name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, filepath.Join(runtime.RepositoryRoot, "config/profiles", name, "profile.conf"), []byte(body), 0o600)
+			}
+			// An operator assignment never declares a device.
+			runtime.Environment["YARD_DEVICES"] = "kvm"
+			runtime.Environment["ENVIRONMENT_PROFILES"] = test.selected
+			state := safeState()
+			for _, name := range test.devices {
+				state.Instance.Devices[name] = kvm
+			}
+			runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
+				return state, true, nil
+			}
+			_, failures, err := runtime.CheckSecurityFailures(context.Background(), true, true)
+			if len(test.want) == 0 {
+				if err != nil {
+					t.Fatalf("unexpected failures %q: %v", failures, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrContract) || len(failures) != len(test.want) {
+				t.Fatalf("failures=%q error=%v, want %q", failures, err, test.want)
+			}
+			for index, want := range test.want {
+				if !strings.HasPrefix(failures[index], want) {
+					t.Fatalf("failure %d = %q, want prefix %q", index, failures[index], want)
+				}
+			}
+		})
+	}
+}
+
 func TestSecurityRuntimeAcceptsNestedDevicePolicy(t *testing.T) {
 	runtime := testRuntime(t)
 	runtime.Yard.NestedE2EVMs = true
