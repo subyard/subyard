@@ -440,8 +440,10 @@ func (runtime *Runtime) pullPQStatements(ctx context.Context, peer domain.Creden
 	if err != nil {
 		return err
 	}
-	_, err = runtime.importPQBundle(ctx, payload)
-	return err
+	return runtime.inLedger(ctx, func() error {
+		_, err := runtime.importPQBundle(ctx, payload)
+		return err
+	})
 }
 
 // pushPQStatements serves this host's statements to the peer before it pushes

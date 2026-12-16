@@ -460,47 +460,40 @@ func (runtime *Runtime) syncPeer(ctx context.Context, peerName string) error {
 	return runtime.syncPreparedPeer(ctx, peer)
 }
 
-// syncPreparedPeer synchronizes peer for a caller that holds the ledger lock.
-func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.CredentialPeer) error {
-	return runtime.syncPreparedPeerLocked(ctx, peer, heldLedger)
-}
-
-// ledgerSection runs a sync step that changes this host's ledger checkout.
-// The steps of one sync run under the lock its caller holds (heldLedger), or
-// each takes the lock itself (runtime.lockedLedger), so a caller that does not
-// hold the lock never holds it across a call to the peer.
-type ledgerSection func(run func() error) error
-
-func heldLedger(run func() error) error { return run() }
-
-func (runtime *Runtime) lockedLedger(ctx context.Context) ledgerSection {
-	return func(run func() error) error {
-		if runtime.lockHeld.Load() != 0 {
-			return errors.New("credential ledger lock is already held by this command")
-		}
-		return runtime.withLock(ctx, run)
+// inLedger runs a step of a peer exchange that changes this host's ledger
+// under the ledger lock. An exchange takes the lock only for such steps, never
+// across a call to the peer, so a hung peer never blocks this host's writes;
+// its caller must not hold the lock.
+func (runtime *Runtime) inLedger(ctx context.Context, run func() error) error {
+	if runtime.lockHeld.Load() != 0 {
+		return errors.New("credential ledger lock is already held by this command")
 	}
+	return runtime.withLock(ctx, run)
 }
 
-func (runtime *Runtime) syncPreparedPeerLocked(ctx context.Context, peer domain.CredentialPeer, ledger ledgerSection) error {
+// syncPreparedPeer synchronizes peer; its caller does not hold the ledger lock.
+func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.CredentialPeer) error {
 	if role, err := peerRole(peer); err != nil || role != "active" {
 		if err != nil {
 			return err
 		}
 		return fmt.Errorf("peer %q is passive (respond-only)", peer.Name)
 	}
-	head, pending, err := runtime.syncPeerOnce(ctx, peer, ledger)
+	head, pending, err := runtime.syncPeerOnce(ctx, peer)
+	writeState := func(success bool, message, head string) error {
+		return runtime.inLedger(ctx, func() error { return runtime.writeState(peer.Name, success, message, head) })
+	}
 	if err == nil && pending {
 		// The history converged but the busy peer did not take the statements
 		// or refresh its checkout: not a full success, so it is retried soon.
-		if stateErr := runtime.writeState(peer.Name, false, deliveryPending, ""); stateErr != nil {
+		if stateErr := writeState(false, deliveryPending, ""); stateErr != nil {
 			return stateErr
 		}
 		fmt.Fprintf(runtime.config.Stderr, "  [warn] credential ledger synchronized with %q; %s\n", peer.Name, deliveryPending)
 		return nil
 	}
 	if err == nil {
-		if stateErr := runtime.writeState(peer.Name, true, "", head); stateErr != nil {
+		if stateErr := writeState(true, "", head); stateErr != nil {
 			return stateErr
 		}
 		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] credential ledger synchronized with %q\n", peer.Name)
@@ -510,7 +503,7 @@ func (runtime *Runtime) syncPreparedPeerLocked(ctx context.Context, peer domain.
 	if len(message) > 300 {
 		message = message[:300]
 	}
-	if stateErr := runtime.writeState(peer.Name, false, message, ""); stateErr != nil {
+	if stateErr := writeState(false, message, ""); stateErr != nil {
 		return errors.Join(err, stateErr)
 	}
 	return fmt.Errorf("credential sync with %q failed: %s", peer.Name, message)
@@ -519,13 +512,13 @@ func (runtime *Runtime) syncPreparedPeerLocked(ctx context.Context, peer domain.
 // deliveryPending is the sync state of a peer that was busy during a sync.
 const deliveryPending = "delivery pending: the peer was busy; the next sync retries"
 
-func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.CredentialPeer, ledger ledgerSection) (head string, pending bool, err error) {
+func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.CredentialPeer) (head string, pending bool, err error) {
 	url, err := runtime.peerGitURL(ctx, peer)
 	if err != nil {
 		return "", false, err
 	}
 	ref := "refs/remotes/keys/" + peer.Name
-	if err := ledger(func() error { return runtime.refreshShared(ctx) }); err != nil {
+	if err := runtime.inLedger(ctx, func() error { return runtime.refreshShared(ctx) }); err != nil {
 		return "", false, err
 	}
 	if err := runtime.pullPQStatements(ctx, peer); err != nil {
@@ -541,7 +534,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 			return "", false, err
 		}
 		var conflicts []string
-		err := ledger(func() error {
+		err := runtime.inLedger(ctx, func() error {
 			// Another sync may fetch into ref at any time: validate and merge
 			// the one commit it names now.
 			fetched, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "--verify", ref+"^{commit}")
@@ -584,7 +577,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		} else if err != nil {
 			return "", false, err
 		}
-		_ = ledger(func() error { return runtime.materializeAll(ctx, "", true) })
+		_ = runtime.inLedger(ctx, func() error { return runtime.materializeAll(ctx, "", true) })
 		headBytes, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
 		if err != nil {
 			return "", false, err
