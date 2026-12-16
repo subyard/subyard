@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,7 +25,7 @@ func newHangingCall(t *testing.T) hangingCall {
 	t.Helper()
 	root := testkit.TempDir(t)
 	call := hangingCall{started: filepath.Join(root, "started"), release: filepath.Join(root, "release")}
-	t.Cleanup(func() { _ = os.WriteFile(call.release, nil, 0o600) })
+	t.Cleanup(func() { testkit.WriteFile(t, call.release, nil, 0o600) })
 	return call
 }
 
@@ -201,5 +204,47 @@ esac
 				t.Fatalf("the sync wrote %s while another process held the ledger lock", written)
 			}
 		})
+	}
+}
+
+// A write that crashes after encrypting its value leaves no plaintext behind,
+// and a write removes the plaintext an older release left.
+func TestCrashedWriteLeavesNoPlaintext(t *testing.T) {
+	if os.Getenv("SUBYARD_TEST_CRASH_WRITE") != "" {
+		runtime, self := pqLedgerFixture(t)
+		runtime.writeFault = func(step string) error {
+			if step == "record-written" {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			}
+			return nil
+		}
+		_, _ = runtime.publish(t.Context(), sharedLedger, revisionSpec{
+			Label: "fixture", Kind: "token", Zone: "qa", Consumer: "fixture-env", State: "active",
+			RecipientActors: []string{self.identity.ActorID}, Syncable: true,
+		}, []byte("TOKEN=plaintext\n"))
+		t.Fatal("the write was not cut")
+	}
+	temporary := testkit.TempDir(t)
+	leftover := filepath.Join(temporary, ".subyard-credential-older")
+	testkit.WriteFile(t, leftover, []byte("TOKEN=older\n"), 0o600)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(leftover, old, old); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(os.Args[0], "-test.run=^TestCrashedWriteLeavesNoPlaintext$")
+	command.Env = append(os.Environ(), "SUBYARD_TEST_CRASH_WRITE=1", "TMPDIR="+temporary)
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("crashing write = %v: %s", err, output)
+	}
+	entries, err := os.ReadDir(temporary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".subyard-credential-") {
+			t.Errorf("a crashed write left plaintext %s", entry.Name())
+		}
 	}
 }
