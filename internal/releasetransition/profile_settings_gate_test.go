@@ -28,13 +28,16 @@ type publishedProfileInputs struct {
 		Type    string   `json:"type"`
 		Default *string  `json:"default"`
 		Enum    []string `json:"enum"`
+		Minimum *int     `json:"minimum"`
+		Maximum *int     `json:"maximum"`
 	} `json:"settings"`
 }
 
 // registration is the yard registration a yard of that release carries for the
 // profile: the preset `init --profile` copied, or the profile selected alone,
-// plus a value for every declared setting the preset does not assign.
-func (inputs publishedProfileInputs) registration(t *testing.T, name string) (string, map[string]string) {
+// plus a value for every declared setting the preset does not assign; override
+// replaces the sample of one declared setting.
+func (inputs publishedProfileInputs) registration(t *testing.T, name string, override [2]string) (string, map[string]string) {
 	t.Helper()
 	content, values := inputs.Preset, map[string]string{}
 	if content == "" {
@@ -49,6 +52,8 @@ func (inputs publishedProfileInputs) registration(t *testing.T, name string) (st
 		}
 		value := ""
 		switch {
+		case setting.Name == override[0]:
+			value = override[1]
 		case setting.Default != nil && *setting.Default != "":
 			value = *setting.Default
 		case len(setting.Enum) != 0:
@@ -66,6 +71,24 @@ func (inputs publishedProfileInputs) registration(t *testing.T, name string) (st
 		content += setting.Name + "=" + value + "\n"
 	}
 	return content, values
+}
+
+// boundaries are the published values a narrowed declaration could reject:
+// every enum member and the range bounds, one declared setting at a time. A
+// preset assignment keeps its own value.
+func (inputs publishedProfileInputs) boundaries() [][2]string {
+	var result [][2]string
+	for _, setting := range inputs.Settings {
+		for _, member := range setting.Enum {
+			result = append(result, [2]string{setting.Name, member})
+		}
+		for _, bound := range []*int{setting.Minimum, setting.Maximum} {
+			if bound != nil {
+				result = append(result, [2]string{setting.Name, fmt.Sprint(*bound)})
+			}
+		}
+	}
+	return result
 }
 
 // profileSettingsGate refuses a value that a yard registered by the published
@@ -169,7 +192,7 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		_, current[pkg.Name] = inputs.registration(t, pkg.Name)
+		_, current[pkg.Name] = inputs.registration(t, pkg.Name, [2]string{})
 	}
 	reads := func(owner, setting string) bool {
 		_, declared := current[owner][setting]
@@ -177,12 +200,7 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 	}
 	previous, upgraded := map[string]map[string]string{}, map[string]map[string]string{}
 	var refusals []error
-	for name, inputs := range baseline.ProfileInputs {
-		content, values := inputs.registration(t, name)
-		previous[name] = values
-		if !slices.ContainsFunc(packages, func(pkg profile.Package) bool { return pkg.Name == name }) {
-			continue
-		}
+	upgrade := func(content string) (config.Loaded, error) {
 		home := testkit.TempDir(t)
 		configHome := filepath.Join(home, ".config", "subyard")
 		registration := filepath.Join(configHome, "yards", "upgrade", "config.env")
@@ -194,20 +212,37 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 			"SUBYARD_OPERATOR_HOME": home, "SUBYARD_CONFIG_HOME": configHome, "SUBYARD_HOME": filepath.Join(home, ".subyard"),
 		}}
 		loaded, err := config.Load(options)
-		if err == nil {
-			var plan config.RenamedSettingsPlan
-			if plan, err = loaded.Catalog.PlanRenamedSettings(configHome, nil); err == nil {
-				if err = plan.Apply(configHome); err == nil {
-					loaded, err = config.Load(options)
-				}
-			}
+		if err != nil {
+			return loaded, err
 		}
+		plan, err := loaded.Catalog.PlanRenamedSettings(configHome, nil)
+		if err == nil {
+			err = plan.Apply(configHome)
+		}
+		if err != nil {
+			return loaded, err
+		}
+		return config.Load(options)
+	}
+	for name, inputs := range baseline.ProfileInputs {
+		content, values := inputs.registration(t, name, [2]string{})
+		previous[name] = values
+		if !slices.ContainsFunc(packages, func(pkg profile.Package) bool { return pkg.Name == name }) {
+			continue
+		}
+		loaded, err := upgrade(content)
 		if err != nil {
 			refusals = append(refusals, fmt.Errorf("profile %s yard of %s does not load after activation: %w", name, baseline.Version, err))
 			delete(previous, name)
 			continue
 		}
 		upgraded[name] = loaded.Environment
+		for _, boundary := range inputs.boundaries() {
+			content, _ := inputs.registration(t, name, boundary)
+			if _, err := upgrade(content); err != nil {
+				refusals = append(refusals, fmt.Errorf("profile %s yard of %s with %s=%s does not load after activation: %w", name, baseline.Version, boundary[0], boundary[1], err))
+			}
+		}
 	}
 	refusals = append(refusals, profileSettingsGate(previous, upgraded, reads, renamed, retired, baseline.Version))
 	if err := domain.CollectRefusals(refusals...); err != nil {
