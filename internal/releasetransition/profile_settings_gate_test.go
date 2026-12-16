@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/blang/semver/v4"
 )
 
 var presetAssignment = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)=(.*)$`)
@@ -22,7 +24,8 @@ var presetAssignment = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)=(.*)$`)
 // publishedProfileInputs are one profile's registration inputs exactly as the
 // published release shipped them; dev/update-rollback-baseline.py records them.
 type publishedProfileInputs struct {
-	Preset   string `json:"preset"`
+	Preset   string               `json:"preset"`
+	Runtime  *profile.RuntimeHook `json:"runtime"`
 	Settings []struct {
 		Name    string   `json:"name"`
 		Type    string   `json:"type"`
@@ -73,6 +76,60 @@ func (inputs publishedProfileInputs) registration(t *testing.T, name string, ove
 	return content, values
 }
 
+// presetValues are the assignments of a yard.env preset.
+func presetValues(preset string) map[string]string {
+	values := map[string]string{}
+	for _, match := range presetAssignment.FindAllStringSubmatch(preset, -1) {
+		values[match[1]] = strings.Trim(match[2], `"`)
+	}
+	return values
+}
+
+// publishedBaselines returns the frozen registration inputs of every supported
+// direct baseline, oldest first. The snapshot must cover each anchor, hop and
+// direct row of dev/e2e/published-upgrade-baselines.tsv from its oldest frozen
+// version on, including the latest published release.
+func publishedBaselines(t *testing.T, root string) ([]string, map[string]map[string]publishedProfileInputs) {
+	t.Helper()
+	var baseline struct {
+		ProfileInputs map[string]map[string]publishedProfileInputs `json:"profileInputs"`
+	}
+	readJSONTest(t, "testdata/published-rollback-baseline.json", &baseline)
+	versions := make([]semver.Version, 0, len(baseline.ProfileInputs))
+	for version := range baseline.ProfileInputs {
+		versions = append(versions, semver.MustParse(version))
+	}
+	semver.Sort(versions)
+	data, err := os.ReadFile(filepath.Join(root, "dev/e2e/published-upgrade-baselines.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var supported []semver.Version
+	latest := semver.Version{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		fields := strings.Fields(line)
+		version := semver.MustParse(fields[0])
+		if version.GT(latest) {
+			latest = version
+		}
+		if len(versions) != 0 && version.GTE(versions[0]) && slices.Contains([]string{"anchor", "hop", "direct"}, fields[3]) {
+			supported = append(supported, version)
+		}
+	}
+	semver.Sort(supported)
+	var want, got []string
+	for _, version := range supported {
+		want = append(want, version.String())
+	}
+	for _, version := range versions {
+		got = append(got, version.String())
+	}
+	if len(got) == 0 || !slices.Equal(got, want) || got[len(got)-1] != latest.String() {
+		t.Fatalf("published profile inputs cover %v, want %v through %s; run python3 dev/update-rollback-baseline.py from the repository root", got, want, latest)
+	}
+	return got, baseline.ProfileInputs
+}
+
 // boundaries are the published values a narrowed declaration could reject:
 // every enum member and the range bounds, one declared setting at a time. A
 // preset assignment keeps its own value.
@@ -97,7 +154,8 @@ func (inputs publishedProfileInputs) boundaries() [][2]string {
 // environment as a name the current release reads, unless the setting is
 // retired. A removed profile must be retired. upgraded maps each profile to its
 // effective environment, nil when gone. known lists the names the current
-// release reads: the catalog and each profile's preset and declarations.
+// release reads: the catalog and each profile's preset and declarations. A
+// retired or aliased core setting is the core's own migration.
 // Pattern-only names such as RESOURCE_*_PORT pass through loading unread, so
 // only the declaring profile gives them meaning.
 func profileSettingsGate(previous, upgraded map[string]map[string]string, known func(owner, setting string) bool, renamed []profile.RenamedSetting, retired []profile.RetiredComponent, version string) error {
@@ -128,7 +186,8 @@ func profileSettingsGate(previous, upgraded map[string]map[string]string, known 
 				slices.ContainsFunc(renamed, func(rename profile.RenamedSetting) bool {
 					return rename.Profile == name && rename.From == setting && known(name, rename.To) && environment[rename.To] == value
 				}) ||
-				slices.ContainsFunc(retired, func(component profile.RetiredComponent) bool { return slices.Contains(component.Settings, setting) })
+				slices.ContainsFunc(retired, func(component profile.RetiredComponent) bool { return slices.Contains(component.Settings, setting) }) ||
+				config.IsLegacySetting(setting)
 			if !carried {
 				refusals = append(refusals, fmt.Errorf("profile %s drops setting %s=%s of %s; yards registered by it lose the value: declare the rename in config/profiles/%s/%s or keep the setting", name, setting, value, version, name, profile.RenamedSettingsFile))
 			}
@@ -137,26 +196,55 @@ func profileSettingsGate(previous, upgraded map[string]map[string]string, known 
 	return domain.CollectRefusals(refusals...)
 }
 
-// Every profile of the latest published release, as a yard of that release
-// registered it, passes the current activation and loads with its values intact.
+// presetIntroductionGate refuses a name a profile's current preset assigns and
+// the preset of the published release did not, so yards that release
+// registered lack it: the package must declare it introduced, as a rename
+// target, or give the setting a default or make it optional. An introduced
+// value must reach the upgraded yard unless the yard already assigned the name,
+// and the release must read it after a rollback. Profiles of that release
+// without a preset registered no preset values and are skipped.
+func presetIntroductionGate(presets, currentPresets, previous, upgraded map[string]map[string]string, defaulted func(string) bool, renamed []profile.RenamedSetting, introduced []profile.IntroducedSetting, version string) error {
+	var refusals []error
+	for _, name := range slices.Sorted(maps.Keys(presets)) {
+		if presets[name] == nil || upgraded[name] == nil {
+			continue
+		}
+		for _, setting := range slices.Sorted(maps.Keys(currentPresets[name])) {
+			if _, published := presets[name][setting]; published {
+				continue
+			}
+			value := currentPresets[name][setting]
+			switch {
+			case slices.Contains(introduced, profile.IntroducedSetting{Profile: name, Name: setting, Value: value}):
+				if _, assigned := previous[name][setting]; !assigned && upgraded[name][setting] != value {
+					refusals = append(refusals, fmt.Errorf("profile %s yard of %s does not receive introduced %s=%s", name, version, setting, value))
+				}
+				if !config.RollbackReadableSetting(semver.MustParse(version), setting) {
+					refusals = append(refusals, fmt.Errorf("profile %s introduces %s, which %s cannot read after a rollback; use a setting name that release reads", name, setting, version))
+				}
+			case slices.ContainsFunc(renamed, func(rename profile.RenamedSetting) bool { return rename.Profile == name && rename.To == setting }), defaulted(setting):
+			default:
+				refusals = append(refusals, fmt.Errorf("profile %s preset introduces %s since %s; yards registered by it lack the setting: declare it in \"introduced\" of config/profiles/%s/%s, as a rename target, or give it a default", name, setting, version, name, profile.RenamedSettingsFile))
+			}
+		}
+	}
+	return domain.CollectRefusals(refusals...)
+}
+
+// Every profile of each supported published release, as a yard of that
+// release registered it, passes the current activation and loads with its
+// values intact and the preset settings it lacked.
 func TestPublishedProfileYardsUpgrade(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var baseline struct {
-		Version       string                            `json:"version"`
-		ProfileInputs map[string]publishedProfileInputs `json:"profileInputs"`
-	}
-	readJSONTest(t, "testdata/published-rollback-baseline.json", &baseline)
-	if len(baseline.ProfileInputs) == 0 {
-		t.Fatal("published profile inputs are missing; run python3 dev/update-rollback-baseline.py from the repository root")
-	}
+	versions, baselines := publishedBaselines(t, root)
 	packages, err := profile.Packages(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	renamed, err := profile.LoadRenamedSettings(root)
+	renamed, introduced, err := profile.LoadRenamedSettings(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,8 +260,12 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 	for _, definition := range catalog.SettingCatalog() {
 		known[definition.Name] = true
 	}
+	defaulted := func(setting string) bool {
+		definition, ok := catalog.LookupSetting(setting)
+		return ok && (definition.Optional || definition.Default != "" || definition.DefaultFrom != nil)
+	}
 	// Names the current release reads for each profile, built as for a published one.
-	current := map[string]map[string]string{}
+	current, currentPresets := map[string]map[string]string{}, map[string]map[string]string{}
 	for _, pkg := range packages {
 		inputs := publishedProfileInputs{}
 		if pkg.Preset != nil {
@@ -182,6 +274,7 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 			inputs.Preset = string(preset)
+			currentPresets[pkg.Name] = presetValues(inputs.Preset)
 		}
 		if pkg.Descriptor != nil {
 			descriptor, err := pkg.Descriptor.Read()
@@ -198,9 +291,22 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 		_, declared := current[owner][setting]
 		return declared || known[setting]
 	}
-	previous, upgraded := map[string]map[string]string{}, map[string]map[string]string{}
-	var refusals []error
-	upgrade := func(content string) (config.Loaded, error) {
+	var upgradeRegistration func(string) (config.Loaded, error)
+	type upgradeResult struct {
+		environment map[string]string
+		err         error
+	}
+	// Releases mostly share registrations; each distinct one is upgraded once.
+	upgrades := map[string]upgradeResult{}
+	upgrade := func(content string) (map[string]string, error) {
+		if result, done := upgrades[content]; done {
+			return result.environment, result.err
+		}
+		loaded, err := upgradeRegistration(content)
+		upgrades[content] = upgradeResult{loaded.Environment, err}
+		return loaded.Environment, err
+	}
+	upgradeRegistration = func(content string) (config.Loaded, error) {
 		home := testkit.TempDir(t)
 		configHome := filepath.Join(home, ".config", "subyard")
 		registration := filepath.Join(configHome, "yards", "upgrade", "config.env")
@@ -224,27 +330,36 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 		}
 		return config.Load(options)
 	}
-	for name, inputs := range baseline.ProfileInputs {
-		content, values := inputs.registration(t, name, [2]string{})
-		previous[name] = values
-		if !slices.ContainsFunc(packages, func(pkg profile.Package) bool { return pkg.Name == name }) {
-			continue
-		}
-		loaded, err := upgrade(content)
-		if err != nil {
-			refusals = append(refusals, fmt.Errorf("profile %s yard of %s does not load after activation: %w", name, baseline.Version, err))
-			delete(previous, name)
-			continue
-		}
-		upgraded[name] = loaded.Environment
-		for _, boundary := range inputs.boundaries() {
-			content, _ := inputs.registration(t, name, boundary)
-			if _, err := upgrade(content); err != nil {
-				refusals = append(refusals, fmt.Errorf("profile %s yard of %s with %s=%s does not load after activation: %w", name, baseline.Version, boundary[0], boundary[1], err))
+	var refusals []error
+	for _, version := range versions {
+		previous, upgraded, presets := map[string]map[string]string{}, map[string]map[string]string{}, map[string]map[string]string{}
+		for _, name := range slices.Sorted(maps.Keys(baselines[version])) {
+			inputs := baselines[version][name]
+			content, values := inputs.registration(t, name, [2]string{})
+			previous[name] = values
+			if inputs.Preset != "" {
+				presets[name] = presetValues(inputs.Preset)
+			}
+			if !slices.ContainsFunc(packages, func(pkg profile.Package) bool { return pkg.Name == name }) {
+				continue
+			}
+			environment, err := upgrade(content)
+			if err != nil {
+				refusals = append(refusals, fmt.Errorf("profile %s yard of %s does not load after activation: %w", name, version, err))
+				delete(previous, name)
+				continue
+			}
+			upgraded[name] = environment
+			for _, boundary := range inputs.boundaries() {
+				content, _ := inputs.registration(t, name, boundary)
+				if _, err := upgrade(content); err != nil {
+					refusals = append(refusals, fmt.Errorf("profile %s yard of %s with %s=%s does not load after activation: %w", name, version, boundary[0], boundary[1], err))
+				}
 			}
 		}
+		refusals = append(refusals, profileSettingsGate(previous, upgraded, reads, renamed, retired, version),
+			presetIntroductionGate(presets, currentPresets, previous, upgraded, defaulted, renamed, introduced, version))
 	}
-	refusals = append(refusals, profileSettingsGate(previous, upgraded, reads, renamed, retired, baseline.Version))
 	if err := domain.CollectRefusals(refusals...); err != nil {
 		t.Fatal(err)
 	}
@@ -269,5 +384,33 @@ func TestProfileSettingsGateRequiresRename(t *testing.T) {
 	upgraded["sample"]["SAMPLE_NEW_PORT"] = "51820"
 	if err := profileSettingsGate(previous, upgraded, known, renamed, retired, "0.30.0"); err == nil {
 		t.Fatal("a declared rename whose value was not carried passed")
+	}
+}
+
+func TestPresetIntroductionGateRequiresDeclaration(t *testing.T) {
+	presets := map[string]map[string]string{"sample": {"ENVIRONMENT_PROFILES": "sample"}, "bare": nil}
+	current := map[string]map[string]string{
+		"sample": {"ENVIRONMENT_PROFILES": "sample", "RESOURCE_ADDED_PORT": "443", "SAMPLE_ADDED": "1", "RESOURCE_NEW_PORT": "51820", "SAMPLE_DEFAULTED": "x"},
+		"bare":   {"RESOURCE_BARE_PORT": "1"},
+	}
+	previous := map[string]map[string]string{"sample": {"ENVIRONMENT_PROFILES": "sample"}, "bare": {}}
+	upgraded := map[string]map[string]string{"sample": {"RESOURCE_ADDED_PORT": "443", "SAMPLE_ADDED": "1"}, "bare": {}}
+	defaulted := func(setting string) bool { return setting == "SAMPLE_DEFAULTED" }
+	renamed := []profile.RenamedSetting{{Profile: "sample", From: "RESOURCE_OLD_PORT", To: "RESOURCE_NEW_PORT"}}
+	introduced := []profile.IntroducedSetting{{Profile: "sample", Name: "RESOURCE_ADDED_PORT", Value: "443"}}
+	var refusals *domain.Refusals
+	if err := presetIntroductionGate(presets, current, previous, upgraded, defaulted, renamed, introduced, "0.31.0"); err == nil || errors.As(err, &refusals) {
+		t.Fatalf("only the undeclared SAMPLE_ADDED must refuse: %v", err)
+	}
+	introduced = append(introduced, profile.IntroducedSetting{Profile: "sample", Name: "SAMPLE_ADDED", Value: "1"})
+	if err := presetIntroductionGate(presets, current, previous, upgraded, defaulted, renamed, introduced, "0.33.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := presetIntroductionGate(presets, current, previous, upgraded, defaulted, renamed, introduced, "0.31.0"); err == nil {
+		t.Fatal("an introduced name 0.31.0 cannot read after a rollback passed")
+	}
+	upgraded["sample"]["RESOURCE_ADDED_PORT"] = ""
+	if err := presetIntroductionGate(presets, current, previous, upgraded, defaulted, renamed, introduced, "0.33.0"); err == nil {
+		t.Fatal("an introduced value that did not reach the yard passed")
 	}
 }

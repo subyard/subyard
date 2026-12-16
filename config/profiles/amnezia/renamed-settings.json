@@ -2,5 +2,6 @@
   "schema_version": 1,
   "settings": [
     {"from": "RESOURCE_VPN_PORT", "to": "RESOURCE_AWG_PORT"}
-  ]
+  ],
+  "introduced": ["RESOURCE_XRAY_PORT"]
 }

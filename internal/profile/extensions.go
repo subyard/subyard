@@ -40,6 +40,10 @@ type RuntimeHook struct {
 	// before a rollback to a release whose runtime has that format.
 	Format             RuntimeFormat `json:"format,omitempty"`
 	PreparesRollbackTo RuntimeFormat `json:"prepares_rollback_to,omitempty"`
+	// MigratesFrom names the earlier format the handler's reconcile converts
+	// installed state from, after an update from a release with that format. A
+	// frozen fixture tests/fixtures/runtime-format-N* proves the conversion.
+	MigratesFrom RuntimeFormat `json:"migrates_from,omitempty"`
 	// ObservesStopped runs observe for a stopped yard too. Its observation
 	// stays deferred and may only disclose what waits for the yard's next init.
 	ObservesStopped bool `json:"observes_stopped,omitempty"`

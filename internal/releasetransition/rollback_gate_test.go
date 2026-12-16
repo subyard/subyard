@@ -2,6 +2,7 @@ package releasetransition_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -277,4 +278,150 @@ func retireGateRegistry(t *testing.T, registry rt.RegistryV2, floors map[string]
 		t.Fatal(err)
 	}
 	return retired
+}
+
+// runtimeOwner is one current profile runtime and the repository evidence of
+// its forward migration: a frozen fixture of the format it migrates from that
+// a test under the profile's tests/ reads, and a release lane that upgrades a
+// published yard with the profile.
+type runtimeOwner struct {
+	hook          profile.RuntimeHook
+	fixture, lane bool
+}
+
+// runtimeFormatGate refuses a runtime whose format differs from that of a
+// supported published baseline unless its handler declares migrates_from that
+// format, proved by a frozen fixture and covered by a release published-upgrade
+// lane. Each baseline is checked, so no supported release escapes the
+// migration. Owners absent from either release are skipped, as for rollback.
+func runtimeFormatGate(current map[string]runtimeOwner, versions []string, baselines map[string]map[string]publishedProfileInputs) error {
+	var refusals []error
+	seen := map[string]bool{}
+	refuse := func(err error) {
+		if !seen[err.Error()] {
+			seen[err.Error()] = true
+			refusals = append(refusals, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(current)) {
+		owner := current[name]
+		if source := owner.hook.MigratesFrom; source != 0 && !owner.fixture {
+			refuse(fmt.Errorf("profile %s runtime migrates from format %d without a frozen fixture config/profiles/%s/tests/fixtures/runtime-format-%d* that its tests read", name, source, name, source))
+		}
+		for _, version := range versions {
+			published := baselines[version][name].Runtime
+			if published == nil || published.EffectiveFormat() == owner.hook.EffectiveFormat() {
+				continue
+			}
+			if before := published.EffectiveFormat(); owner.hook.MigratesFrom != before {
+				refuse(fmt.Errorf("profile %s runtime format %d of %s changed to %d without \"migrates_from\": %d", name, before, version, owner.hook.EffectiveFormat(), before))
+			}
+			if !owner.lane {
+				refuse(fmt.Errorf("profile %s runtime format changed without a release profile:%s/published* lane in config/profiles/%s/tests/e2e/acceptance-lanes.json", name, name, name))
+			}
+		}
+	}
+	return domain.CollectRefusals(refusals...)
+}
+
+// currentRuntimeOwners reads each shipped profile runtime and its migration
+// evidence from the repository.
+func currentRuntimeOwners(t *testing.T, root string) map[string]runtimeOwner {
+	t.Helper()
+	definitions, err := profile.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]runtimeOwner{}
+	for _, definition := range definitions {
+		if definition.Runtime == nil {
+			continue
+		}
+		owner := runtimeOwner{hook: *definition.Runtime}
+		tests := filepath.Join(root, "config/profiles", definition.Name, "tests")
+		if source := owner.hook.MigratesFrom; source != 0 {
+			fixtures, err := filepath.Glob(filepath.Join(tests, "fixtures", fmt.Sprintf("runtime-format-%d*", source)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = filepath.WalkDir(tests, func(path string, entry os.DirEntry, err error) error {
+				if err != nil || entry.IsDir() || strings.HasPrefix(path, filepath.Join(tests, "fixtures")+string(filepath.Separator)) {
+					return err
+				}
+				content, err := os.ReadFile(path)
+				for _, fixture := range fixtures {
+					owner.fixture = owner.fixture || strings.Contains(string(content), filepath.Base(fixture))
+				}
+				return err
+			})
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		var lanes struct {
+			Checks []struct {
+				ID      string `json:"id"`
+				Release bool   `json:"release"`
+			} `json:"checks"`
+		}
+		if data, err := os.ReadFile(filepath.Join(tests, "e2e", "acceptance-lanes.json")); err == nil {
+			if err := json.Unmarshal(data, &lanes); err != nil {
+				t.Fatal(err)
+			}
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		owner.lane = slices.ContainsFunc(lanes.Checks, func(check struct {
+			ID      string `json:"id"`
+			Release bool   `json:"release"`
+		}) bool {
+			return check.Release && strings.HasPrefix(check.ID, "profile:"+definition.Name+"/published")
+		})
+		owners[definition.Name] = owner
+	}
+	return owners
+}
+
+// Every supported published baseline's profile runtime state reaches the
+// current format through a declared, fixture-proved migration.
+func TestPublishedRuntimeFormatsMigrate(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, baselines := publishedBaselines(t, root)
+	if err := runtimeFormatGate(currentRuntimeOwners(t, root), versions, baselines); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuntimeFormatGateRequiresDeclaredMigration(t *testing.T) {
+	baselines := map[string]map[string]publishedProfileInputs{
+		"0.30.0": {"sample": {Runtime: &profile.RuntimeHook{}}},
+		"0.31.0": {"sample": {Runtime: &profile.RuntimeHook{Format: 2}}},
+	}
+	versions := []string{"0.30.0", "0.31.0"}
+	for name, test := range map[string]struct {
+		owner runtimeOwner
+		want  int
+	}{
+		"undeclared":              {runtimeOwner{hook: profile.RuntimeHook{Format: 3}, lane: true}, 2},
+		"declared-one-of-two":     {runtimeOwner{hook: profile.RuntimeHook{Format: 3, MigratesFrom: 2}, fixture: true, lane: true}, 1},
+		"declared-without-proof":  {runtimeOwner{hook: profile.RuntimeHook{Format: 2, MigratesFrom: 1}}, 2},
+		"declared-proved-covered": {runtimeOwner{hook: profile.RuntimeHook{Format: 2, MigratesFrom: 1}, fixture: true, lane: true}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := runtimeFormatGate(map[string]runtimeOwner{"sample": test.owner}, versions, baselines)
+			var refusals *domain.Refusals
+			got := 0
+			if errors.As(err, &refusals) {
+				got = len(refusals.Unwrap())
+			} else if err != nil {
+				got = 1
+			}
+			if got != test.want {
+				t.Fatalf("refusals %d, want %d: %v", got, test.want, err)
+			}
+		})
+	}
 }

@@ -1379,23 +1379,32 @@ it, and its full uninstall leaves the directory in place. Remove it by hand afte
 
 `TestPublishedRollbackGate` compares the current source to the latest version in
 `dev/e2e/published-upgrade-baselines.tsv`. Its checked-in snapshot keeps this check offline and
-usable in shallow checkouts. After adding a published baseline, fetch its release tag and run
+usable in shallow checkouts. After adding a published baseline, fetch the release tags and run
 `python3 dev/update-rollback-baseline.py`; review the snapshot and registry against the published
 release. The test rejects a stale snapshot. There is no additional packaging-time gate.
 
-The same snapshot freezes each published profile's registration inputs: its `yard.env` preset and
-its `profile.json` settings. `TestPublishedProfileYardsUpgrade` registers a yard of every
-published profile from them, runs the current registration activation and loads it. It refuses a
-registration that no longer loads, a value that does not reach a name the current release reads
-unless the package declares the rename in `renamed-settings.json`
-(`{"schema_version":1,"settings":[{"from":"OLD","to":"NEW"}]}`), and a dropped profile unless
-`config/retired-components.json` retires it. It also loads each published enum member and range
-bound of a declared setting, so a narrowed declaration is refused. Tests of earlier-release yards
-read the frozen preset through `testkit.PublishedProfilePreset`, not the current `yard.env`.
-At every activation the `renamed-settings` owner copies the former value to the new name in each
-local yard registration that selects the profile in its own `ENVIRONMENT_PROFILES`, assigns the
-former name once and not the new one. The former assignment stays, so a rollback reads it and the
-rename needs no boundary.
+The same snapshot freezes the registration inputs of every profile of each supported direct
+baseline from v0.31.0: its `yard.env` preset, its `profile.json` settings and its runtime
+declaration. `TestPublishedProfileYardsUpgrade` registers a yard of every such profile from them,
+runs the current registration activation and loads it. It refuses a registration that no longer
+loads, a value that does not reach a name the current release reads unless the package declares
+the rename in `renamed-settings.json`, and a dropped profile unless
+`config/retired-components.json` retires it. A name the current preset assigns and the baseline's
+preset did not must have a default, be optional, be a rename target or be declared `introduced`;
+an introduced name must be one that baseline reads after a rollback. It also loads each published
+enum member and range bound of a declared setting, so a narrowed declaration is refused. Tests of
+earlier-release yards read the frozen preset through `testkit.PublishedProfilePreset`, not the
+current `yard.env`. The declaration is
+`{"schema_version":1,"settings":[{"from":"OLD","to":"NEW"}],"introduced":["NAME"]}`; either list
+may be absent. At every activation the `renamed-settings` owner works on each local yard
+registration that selects the profile in its own `ENVIRONMENT_PROFILES`. It copies the former
+value to the new name when the registration assigns the former name once and not the new one; the
+former assignment stays, so a rollback reads it and the rename needs no boundary. It adds an
+introduced name with the current preset's plain value when no local, Git, host or shared
+settings file assigns it.
+`TestPublishedRuntimeFormatsMigrate` refuses a runtime whose format differs from a supported
+baseline's unless it declares `migrates_from` that format with its fixture and the profile has a
+release lane `profile:PROFILE/published*`.
 
 A changed registry must pass the shared `HistoryCompatibility` / `RegistryAdmitted` rule,
 including the target reader features and the predecessor declaration of whichever release is
@@ -3358,6 +3367,9 @@ DESIRED_SHA256`. Both follow the output, assessment and verification contract of
 rerunnable from any state it can leave, and both `rollback-observe` and the active release's `observe`
 report such an intermediate state as `stale`. `rollback-observe` must refuse any drift that is not
 a preparation state, since a rollback from prepared owners relies on it to route each yard.
+`migrates_from` names the one earlier format the handler's `apply` converts installed state from
+after an update; a frozen fixture `tests/fixtures/runtime-format-N*` of that format, read by a test
+under the profile's `tests/`, proves the conversion.
 [Release migrations](#release-migrations) describe
 how update and rollback use the declared formats.
 

@@ -23,6 +23,16 @@ func (assignment RenamedAssignment) String() string {
 	return fmt.Sprintf("%s:%d: %s is now %s; update adds %s with the same value and keeps %s for rollback", assignment.Path, assignment.Line, assignment.From, assignment.To, assignment.To, assignment.From)
 }
 
+// IntroducedAssignment is one preset value a local yard registration receives
+// for a setting its profile's preset gained after the yard was registered.
+type IntroducedAssignment struct {
+	Path, Profile, Name, Value string
+}
+
+func (assignment IntroducedAssignment) String() string {
+	return fmt.Sprintf("%s: profile %s now presets %s; update adds %s=%s", assignment.Path, assignment.Profile, assignment.Name, assignment.Name, assignment.Value)
+}
+
 // RenamedSettingsFile is the planned edit of one local yard registration.
 type RenamedSettingsFile struct {
 	Path     string
@@ -31,20 +41,23 @@ type RenamedSettingsFile struct {
 }
 
 // RenamedSettingsPlan copies each declared former setting into its current
-// name. The former assignment stays, so an earlier release keeps reading it.
+// name and adds each declared introduced preset value. The former assignment
+// stays, so an earlier release keeps reading it.
 type RenamedSettingsPlan struct {
-	Files   []RenamedSettingsFile
-	Renamed []RenamedAssignment
+	Files      []RenamedSettingsFile
+	Renamed    []RenamedAssignment
+	Introduced []IntroducedAssignment
 }
 
 // PlanRenamedSettings does not change files. A rename applies to a local yard
 // registration that selects the declaring profile in its own literal
 // ENVIRONMENT_PROFILES, assigns the former name once with a valid value and
-// does not assign the current name. Anything else is left to ordinary
-// configuration loading and its diagnostics.
+// does not assign the current name. An introduced setting applies to such a
+// registration when no local, Git, host or shared settings file assigns it.
+// Anything else is left to ordinary configuration loading and its diagnostics.
 func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles) (RenamedSettingsPlan, error) {
 	plan := RenamedSettingsPlan{}
-	if len(settings.renamed) == 0 {
+	if len(settings.renamed) == 0 && len(settings.introduced) == 0 {
 		return plan, nil
 	}
 	read := func(path string) (PersistentFileSnapshot, error) {
@@ -93,10 +106,11 @@ func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles
 		}) != nil {
 			continue
 		}
+		selected := strings.Fields(values["ENVIRONMENT_PROFILES"])
 		var assignments []PersistentAssignment
 		relevant := false
 		for _, rename := range settings.renamed {
-			if !slices.Contains(strings.Fields(values["ENVIRONMENT_PROFILES"]), rename.Profile) || counts[rename.From] != 1 {
+			if !slices.Contains(selected, rename.Profile) || counts[rename.From] != 1 {
 				continue
 			}
 			relevant = true
@@ -105,6 +119,25 @@ func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles
 			}
 			assignments = append(assignments, PersistentAssignment{Name: rename.To, Value: values[rename.From]})
 			plan.Renamed = append(plan.Renamed, RenamedAssignment{Path: path, From: rename.From, To: rename.To, Line: lines[rename.From]})
+		}
+		var layers map[string]bool
+		for _, introduced := range settings.introduced {
+			if !slices.Contains(selected, introduced.Profile) {
+				continue
+			}
+			relevant = true
+			if layers == nil {
+				if layers, err = assignedInLayers(home, yard, read); err != nil {
+					refusals = append(refusals, err)
+					break
+				}
+			}
+			// An unparsable layer is left to configuration loading, as for renames.
+			if layers[""] || counts[introduced.Name] != 0 || layers[introduced.Name] || slices.ContainsFunc(assignments, func(assignment PersistentAssignment) bool { return assignment.Name == introduced.Name }) {
+				continue
+			}
+			assignments = append(assignments, PersistentAssignment{Name: introduced.Name, Value: introduced.Value})
+			plan.Introduced = append(plan.Introduced, IntroducedAssignment{Path: path, Profile: introduced.Profile, Name: introduced.Name, Value: introduced.Value})
 		}
 		if !relevant {
 			continue
@@ -131,8 +164,38 @@ func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles
 	return plan, domain.CollectRefusals(refusals...)
 }
 
-// Converged reports that every planned file already assigns the current names.
-func (plan RenamedSettingsPlan) Converged() bool { return len(plan.Renamed) == 0 }
+// assignedInLayers lists the setting names assigned by the yard's Git settings
+// and by the local and Git host and shared settings files. The empty name marks
+// a file that does not parse.
+func assignedInLayers(home, yard string, read func(string) (PersistentFileSnapshot, error)) (map[string]bool, error) {
+	names := map[string]bool{}
+	for _, git := range []bool{false, true} {
+		for _, scope := range []SettingScope{ScopeYard, ScopeHost, ScopeShared} {
+			if scope == ScopeYard && !git {
+				continue
+			}
+			path := authoredSettingsPath(home, yard, string(scope), git)
+			snapshot, err := read(path)
+			if err != nil {
+				return nil, err
+			}
+			if scanLiteralEnv(bytes.NewReader(snapshot.Content), path, "scalar settings", func(_ envRecord, name, _ string) {
+				if name = CanonicalSettingName(name); name != "" {
+					names[name] = true
+				}
+			}) != nil {
+				names[""] = true
+			}
+		}
+	}
+	return names, nil
+}
+
+// Converged reports that every planned file already assigns the current names
+// and the introduced settings.
+func (plan RenamedSettingsPlan) Converged() bool {
+	return len(plan.Renamed) == 0 && len(plan.Introduced) == 0
+}
 
 // Apply publishes each changed file with one atomic compare-and-swap. A file that
 // changed since planning refuses; files already published stay, and a fresh

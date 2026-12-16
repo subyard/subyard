@@ -295,7 +295,7 @@ func TestRuntimeFormatsDeclareOnePreparedEarlierFormat(t *testing.T) {
 		`,"format":-1`, `,"prepares_rollback_to":-1`, `,"format":0`, `,"format":null`, `,"format":1.5`,
 		`,"format":2,"prepares_rollback_to":0`, `,"format":2,"prepares_rollback_to":null`,
 		`,"prepares_rollback_to":1`, `,"prepares_rollback_to":3`, `,"format":2,"prepares_rollback_to":2`, `,"format":2,"prepares_rollback_to":3`,
-		`,"format":"2"`,
+		`,"format":"2"`, `,"migrates_from":1`, `,"format":2,"migrates_from":2`,
 	} {
 		if _, err := Decode("synthetic", runtime(fields)); err == nil {
 			t.Fatalf("invalid runtime formats were accepted: %s", fields)
