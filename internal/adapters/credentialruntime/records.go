@@ -315,8 +315,13 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 	if err := pending.Commit(); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-
+	if err := runtime.interruptWrite("record-written"); err != nil {
+		return domain.CredentialMetadata{}, err
+	}
 	if err := runtime.signRecord(ctx, destination); err != nil {
+		return domain.CredentialMetadata{}, err
+	}
+	if err := runtime.interruptWrite("signed"); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
 	if err := runtime.commitRecord(ctx, scope, metadata, push); err != nil {
@@ -344,8 +349,14 @@ func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, met
 	if _, err := runtime.gitRun(ctx, repository, "add", "--", revision, signature); err != nil {
 		return err
 	}
+	if err := runtime.interruptWrite("staged"); err != nil {
+		return err
+	}
 	message := fmt.Sprintf("Record %s revision %s", metadata.CredentialID, metadata.RevisionID)
 	if _, err := runtime.gitSigned(ctx, repository, "commit", "-S", "-m", message, "--only", "--", revision, signature); err != nil {
+		return err
+	}
+	if err := runtime.interruptWrite("committed"); err != nil {
 		return err
 	}
 	if push && scope == sharedLedger {
@@ -353,6 +364,14 @@ func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, met
 		return err
 	}
 	return nil
+}
+
+// interruptWrite calls the test-only interruption hook at step of a write.
+func (runtime *Runtime) interruptWrite(step string) error {
+	if runtime.writeFault == nil {
+		return nil
+	}
+	return runtime.writeFault(step)
 }
 
 func (runtime *Runtime) signRecord(ctx context.Context, path string) error {

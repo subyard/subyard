@@ -93,12 +93,16 @@ type Runtime struct {
 
 	retiredMutex sync.Mutex
 	retiredCache map[string]retiredCacheEntry
-	// retiredTrees caches the revision IDs in the tree of a retiredAt commit.
-	retiredTrees map[string]map[string]bool
+	// ledgerTrees caches the revision IDs in the tree of a ledger commit,
+	// keyed by repository and commit.
+	ledgerTrees map[string]map[string]bool
 
 	// fault is a test-only interruption hook before each call to another
 	// yard, named by the target and the exchange action.
 	fault func(string) error
+	// writeFault is a test-only interruption hook at each step of a ledger
+	// write, named by the step.
+	writeFault func(string) error
 }
 
 type Identity struct {
