@@ -39,8 +39,9 @@ attached() {
   local devices
   devices="$(incus config device list "$instance" --project "$project")" \
     || die "cannot read the device list of $instance"
-  grep -Fxq "$device" <<<"$devices"
+  grep -Fxq "${1:-$device}" <<<"$devices"
 }
+boot_id() { incus exec "$instance" --project "$project" -- cat /proc/sys/kernel/random/boot_id; }
 cleanup() {
   local original=$? cleanup_exit=0
   trap - EXIT
@@ -121,7 +122,8 @@ chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$name/config.env"
 yard init --yes >"$STATE/published-init.log" 2>&1 || die 'published init failed'
 yard start --yes >"$STATE/published-start.log" 2>&1 || die 'published start failed'
 attached || die "published $OLD_VERSION did not attach $device from the operator YARD_DEVICES"
-pass "published $OLD_VERSION attached $device from host-scope YARD_DEVICES"
+attached kvm || die "published $OLD_VERSION did not attach its core kvm device"
+pass "published $OLD_VERSION attached $device from host-scope YARD_DEVICES and its core kvm device"
 
 owner env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
   "$launcher" update --version "$CANDIDATE_VERSION" --yes >"$STATE/update.log" 2>&1 \
@@ -161,8 +163,11 @@ grep -Fq 'operation declined' "$STATE/init-plan.log" || die 'init did not reach 
 grep -Fq "  $disclosure" "$STATE/init-plan.log" || die 'the init plan did not disclose the ignored assignment'
 grep -Fq "detaches devices no selected profile requests: $device" "$STATE/init-plan.log" \
   || die "the init plan did not name $device"
+grep -Fq "detaches /dev/kvm device kvm, which no selected profile declares" "$STATE/init-plan.log" \
+  || die 'the init plan did not name the undeclared core kvm device'
 attached || die 'an unconfirmed init detached the device'
-pass "the init plan names $device before confirmation and changes nothing"
+attached kvm || die 'an unconfirmed init detached the core kvm device'
+pass "the init plan names $device and the core kvm device before confirmation and changes nothing"
 
 yard config unset YARD_DEVICES --scope host --local --yes >"$STATE/unset.log" 2>&1 || die 'config unset failed'
 if [ -e "$host_config" ] && grep -q '^YARD_DEVICES=' "$host_config"; then
@@ -172,6 +177,10 @@ yard config show >"$STATE/config-show-after.log" 2>&1 || die 'config show after 
 ! grep -q '^ignored: ' "$STATE/config-show-after.log" || die 'the removed assignment is still disclosed'
 pass 'the printed config unset repair removed the assignment'
 
+boot="$(boot_id)" || die 'cannot read the yard boot identity'
 yard init --yes >"$STATE/init.log" 2>&1 || die 'init after unset failed'
 ! attached || die "init did not detach $device"
-pass "init detached $device that no selected profile requests"
+! attached kvm || die 'init did not detach the undeclared core kvm device'
+incus exec "$instance" --project "$project" -- sh -c '! test -e /dev/kvm' || die 'the yard still has /dev/kvm'
+[ "$(boot_id)" = "$boot" ] || die 'init restarted the yard to detach /dev/kvm'
+pass "init detached $device and the core kvm device live; the yard has no /dev/kvm"

@@ -627,7 +627,8 @@ The operator-extras upgrade lane installs published 0.28.0 with a host-scope `YA
 checks the attached `yx-dev-kvm`, then updates to the frozen candidate. The candidate must disclose
 the ignored assignment in `config show` and `update --check --json`, name the device in the
 unconfirmed `init` plan without changing it, remove it with the printed `config unset` and detach it
-on `init`. This lane needs a VM lease for the real KVM device and the published release's uplink guard.
+on `init`. The same plan and init detach the published release's core `kvm` device live, without
+a restart, because no selected profile declares KVM. This lane needs a VM lease for the real KVM device and the published release's uplink guard.
 
 ```sh
 bash dev/e2e/operator-extras-upgrade.sh --preflight

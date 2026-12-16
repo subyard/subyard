@@ -193,7 +193,7 @@ func (reconciler Reconciler) Apply(ctx context.Context, approved ReconcilePlan) 
 }
 
 func InitStages(yard domain.Context) []ReconcileStage {
-	instance := "Create the yard instance (+ /dev/kvm, /srv volume)"
+	instance := "Create the yard instance (+ /srv volume)"
 	if yard.NestedE2EVMs {
 		instance = "Create the yard instance (+ trusted nested-VM KVM/vsock/BPF boundary, /srv volume)"
 	}

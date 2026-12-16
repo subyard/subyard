@@ -57,7 +57,6 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if err := os.Symlink("/dev/null", filepath.Join(runtime.HostDeviceRoot, "kvm")); err != nil {
 				t.Fatal(err)
 			}
-			incus.Reconcile.Instance.LocalDevices["kvm"] = map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm"}
 			if scenario == "missing" {
 				writeCLIFile(t, filepath.Join(root, "config/profiles/sample/profile.conf"), "YARD_DEVICES=kvm\n", 0600)
 			} else if scenario != "unmarked" {

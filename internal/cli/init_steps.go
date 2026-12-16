@@ -200,6 +200,9 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 			}
 			consequence += ". " + removal
 		}
+		if native.Stage.ID == ports.ReconcileStageInstance && execution.kvmDetach {
+			consequence += fmt.Sprintf(". yard %s: detaches /dev/kvm device kvm, which no selected profile declares (YARD_DEVICES=kvm) and NESTED_E2E_VMS is off; processes that opened it keep it until they exit", yard.YardName)
+		}
 		appendStep("init.stage."+string(native.Stage.ID), scope, desired,
 			"native VerifyStage "+string(native.Stage.ID)+" returns converged", consequence, native.Converged, native.Conditional)
 		if native.Converged && native.Diagnostic != "" {
@@ -401,10 +404,12 @@ func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime 
 	return nil
 }
 
-// assessRouteRemoval records the route mounts that the pending instance stage
-// removes, so the plan names them and a VM yard's restart for them.
+// assessRouteRemoval records the route mounts and the core kvm device that the
+// pending instance stage removes, so the plan names them and a VM yard's
+// restart for route mounts.
 func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime reconcileruntime.Runtime) error {
 	execution.routeRemoval = nil
+	execution.kvmDetach = false
 	if execution.mode == initReset || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageInstance && !step.Converged
 	}) {
@@ -415,6 +420,7 @@ func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime 
 		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageInstance, err)
 	}
 	execution.routeRemoval = removal
+	execution.kvmDetach = runtime.CoreKVMDetached(ctx)
 	return nil
 }
 

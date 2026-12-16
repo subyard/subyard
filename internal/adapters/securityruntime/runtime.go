@@ -323,7 +323,7 @@ func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileSt
 		if deviceType == "unix-char" {
 			switch {
 			case source == "/dev/kvm":
-				if kvm := runtime.kvmFinding(name); kvm != nil {
+				if kvm := runtime.kvmFinding(name, instance.LocalDevices[name] != nil); kvm != nil {
 					result = append(result, *kvm)
 				}
 			case source == "/dev/fuse", renderDevice.MatchString(source):
@@ -416,12 +416,19 @@ const kvmDeviceName = "yx-dev-kvm"
 
 // kvmFinding checks a /dev/kvm device against its owner. The core "kvm"
 // device belongs to the nested-VM boundary; a profile's YARD_DEVICES=kvm
-// attaches yx-dev-kvm. A failed declaration read is the finding for
-// yx-dev-kvm.
-func (runtime Runtime) kvmFinding(name string) *finding {
+// attaches yx-dev-kvm. A local core device that an earlier release attached to
+// every container yard is expected drift: yard init detaches it. A failed
+// declaration read is the finding for yx-dev-kvm.
+func (runtime Runtime) kvmFinding(name string, local bool) *finding {
 	switch name {
 	case "kvm":
-		return nil
+		if runtime.Yard.NestedE2EVMs {
+			return nil
+		}
+		if local {
+			return &finding{"info", fmt.Sprintf("device %q (/dev/kvm) is pending removal: no selected profile declares YARD_DEVICES=kvm and NESTED_E2E_VMS is off; yard init detaches it", name)}
+		}
+		return &finding{"fail", fmt.Sprintf("device %q attaches /dev/kvm from an Incus profile, outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)", name)}
 	case kvmDeviceName:
 		declared, err := runtime.kvmDeclared()
 		if err != nil {
@@ -870,6 +877,12 @@ func render(stdout, stderr io.Writer, findings []finding, quiet bool) (int, int)
 			warnings++
 			if !quiet {
 				fmt.Fprintf(writer(stderr), "  [warn] %s\n", item.message)
+			}
+		case "info":
+			// Expected drift that a named command converges: neither a
+			// failure nor a warning.
+			if !quiet {
+				fmt.Fprintf(writer(stdout), "  [info] %s\n", item.message)
 			}
 		}
 	}

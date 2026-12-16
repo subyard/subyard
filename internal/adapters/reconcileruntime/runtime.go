@@ -820,19 +820,13 @@ func (runtime Runtime) instanceConverged(ctx context.Context, diagnostics *[]str
 			config["security.syscalls.intercept.bpf.devices"] != "" {
 			return false, nil
 		}
-		for _, name := range []string{"e2e-vsock", "e2e-vhost-vsock", "e2e-tun"} {
+		// Core attaches /dev/kvm only for the nested-VM boundary; a profile's
+		// YARD_DEVICES=kvm attaches its own extras device.
+		for _, name := range []string{"e2e-vsock", "e2e-vhost-vsock", "e2e-tun", "kvm"} {
 			if _, exists := devices[name]; exists {
 				return false, nil
 			}
 		}
-	}
-	root := runtime.HostDeviceRoot
-	if root == "" {
-		root = "/dev"
-	}
-	if _, err := os.Stat(filepath.Join(root, "kvm")); err == nil &&
-		!charDeviceMatches(devices["kvm"], "/dev/kvm") {
-		return false, nil
 	}
 	return true, nil
 }

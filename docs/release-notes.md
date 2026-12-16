@@ -1,5 +1,14 @@
 # Release notes
 
+## Unreleased
+
+### Yard devices
+
+- A container yard gets `/dev/kvm` only when a selected profile declares it (`android`) or the yard
+  runs nested test VMs. `yard init` detaches the device from other container yards without a
+  restart and its plan names the detach; until then `yard security` lists it as pending removal.
+  Processes that already opened `/dev/kvm` keep it until they exit.
+
 ## 0.39.1
 
 ### Amnezia

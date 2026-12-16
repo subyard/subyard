@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 03-create-subyard.sh — Phase 2: create the yard instance, pass /dev/kvm, attach /srv volume.
+# 03-create-subyard.sh — Phase 2: create the yard instance and attach the /srv volume.
 # Operator (incus-admin, no sudo). Idempotent.
 # Config: config/incus.project.env + config/subyard.env + config/host.env.
 set -euo pipefail
@@ -208,7 +208,7 @@ fi
 
 announce_confirm "Subyard Phase 2 — create yard instance" \
   "Create Incus instance '$YARD_INSTANCE_NAME' ($YARD_KIND) from $YARD_IMAGE (fallback $YARD_IMAGE_FALLBACK)." \
-  "Pass /dev/kvm through (container) and attach a persistent '$SRV_VOLUME' volume at /srv." \
+  "Attach a persistent '$SRV_VOLUME' volume at /srv." \
   "Reversible: 'incus delete -f $YARD_INSTANCE_NAME ${PROJ[*]}' removes it."
 power_nm_prepare_reader || die "$POWER_ERROR"
 vm_storage_prepare
@@ -436,28 +436,35 @@ else
   done
 fi
 
-# --- 3. /dev/kvm passthrough (container only) --------------------------------
+# --- 3. /dev/kvm ownership ----------------------------------------------------
+# Core attaches /dev/kvm only for the nested-VM boundary above. A selected profile requests it
+# with YARD_DEVICES=kvm, which the extras stage attaches as its own yx-dev-kvm device. Detach a
+# core 'kvm' device that neither owner declares, live: processes that opened it keep it.
 echo "KVM:"
-if [ "$YARD_KIND" = vm ]; then
+if [ "$YARD_KIND" = container ] && [ "${NESTED_E2E_VMS:-0}" != 1 ] && device_exists kvm; then
+  # Re-attach every other device that maps /dev/kvm with its exact configuration, so a
+  # declared device keeps a node of its own in the running yard.
+  kvm_others=()
+  while IFS= read -r name; do
+    [ "$name" != kvm ] && [ "$(device_get "$name" type)" = unix-char ] \
+      && [ "$(device_get "$name" source)" = /dev/kvm ] && kvm_others+=("$name")
+  done < <(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")
+  kvm_devices_json="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -c .devices)" \
+    || die "could not read the yard's /dev/kvm devices"
+  incus config device remove "$YARD_INSTANCE_NAME" kvm "${PROJ[@]}" >/dev/null
+  ok "detached /dev/kvm: no selected profile declares YARD_DEVICES=kvm and NESTED_E2E_VMS is off"
+  for name in ${kvm_others[@]+"${kvm_others[@]}"}; do
+    mapfile -t kvm_settings < <(jq -r --arg name "$name" '.[$name] | to_entries[] | select(.key != "type") | "\(.key)=\(.value)"' <<<"$kvm_devices_json")
+    incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
+    incus config device add "$YARD_INSTANCE_NAME" "$name" unix-char "${PROJ[@]}" "${kvm_settings[@]}" >/dev/null
+    ok "re-attached $name → /dev/kvm"
+  done
+elif [ "$YARD_KIND" = vm ]; then
   ok "vm mode uses nested virtualization — no unix-char passthrough"
-elif device_exists kvm; then
-  ok "kvm device already attached"
-elif [ -e /dev/kvm ]; then
-  # Nested hosts (this host is itself a container) reject the mode property on unix-char
-  # devices — retry without it.
-  if ! err="$(incus config device add "$YARD_INSTANCE_NAME" kvm unix-char "${PROJ[@]}" \
-        source=/dev/kvm path=/dev/kvm mode=0660 2>&1 >/dev/null)"; then
-    case "$err" in
-      *"nested container"*)
-        incus config device add "$YARD_INSTANCE_NAME" kvm unix-char "${PROJ[@]}" \
-          source=/dev/kvm path=/dev/kvm >/dev/null
-        warn "nested host: /dev/kvm attached without an explicit mode" ;;
-      *) printf '%s\n' "$err" >&2; die "could not attach /dev/kvm" ;;
-    esac
-  fi
-  ok "added /dev/kvm passthrough (gid fix deferred to Phase 3, after group 'kvm' exists)"
+elif [ "${NESTED_E2E_VMS:-0}" = 1 ]; then
+  ok "kvm belongs to the nested-VM boundary"
 else
-  warn "/dev/kvm absent on host — emulator won't be hardware-accelerated; skipping passthrough"
+  ok "no core /dev/kvm device"
 fi
 
 # --- 4. persistent /srv volume (idempotent) ----------------------------------
@@ -588,9 +595,8 @@ cat <<MSG
 
 Verify:
   incus list "${PROJ[@]}"                  # $YARD_INSTANCE_NAME is RUNNING
-  incus exec $YARD_INSTANCE_NAME "${PROJ[@]}" -- ls -l /dev/kvm   # present (container)
 
 Next:
   - scripts/05-mount-host-paths.sh   (host dirs under $HOST_BASE + /mnt/host/* mounts)
-  - Phase 3 provisioning (packages, user '$DEV_USER', Docker, SSH) + kvm gid fix
+  - Phase 3 provisioning (packages, user '$DEV_USER', Docker, SSH)
 MSG

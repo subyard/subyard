@@ -100,6 +100,8 @@ type initExecution struct {
 	extrasDetach reconcileruntime.ExtrasDetach
 	// routeRemoval names the route mounts the instance stage removes.
 	routeRemoval []string
+	// kvmDetach reports that the instance stage detaches the core kvm device.
+	kvmDetach bool
 	// networkPairs are the declared pairs the network-policy stage saves
 	// and removes under isolation.
 	networkPairs [2][]yardnetwork.Pair

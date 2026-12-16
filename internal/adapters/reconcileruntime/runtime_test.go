@@ -2403,9 +2403,17 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	if err := os.WriteFile(filepath.Join(deviceRoot, "kvm"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	assertStageConverged(t, runtime, false, "missing host KVM mapping")
+	// A host /dev/kvm alone does not reach the yard; a profile's
+	// YARD_DEVICES=kvm attaches its own extras device.
+	assertStageConverged(t, runtime, true, "host KVM without an owner")
+	if runtime.CoreKVMDetached(context.Background()) {
+		t.Fatal("plan names an absent core KVM device")
+	}
 	incus.Reconcile.Instance.LocalDevices["kvm"] = charDevice("/dev/kvm")
-	assertStageConverged(t, runtime, true, "host KVM mapping")
+	assertStageConverged(t, runtime, false, "undeclared core KVM device")
+	if !runtime.CoreKVMDetached(context.Background()) {
+		t.Fatal("plan omits the undeclared core KVM device")
+	}
 
 	runtime.Yard.NestedE2EVMs = true
 	incus.Reconcile.Instance.LocalConfig["security.syscalls.intercept.bpf"] = "true"
@@ -2414,8 +2422,14 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	incus.Reconcile.Instance.LocalDevices["e2e-vhost-vsock"] = charDevice("/dev/vhost-vsock")
 	incus.Reconcile.Instance.LocalDevices["e2e-tun"] = charDevice("/dev/net/tun")
 	assertStageConverged(t, runtime, true, "nested VM boundary")
+	if runtime.CoreKVMDetached(context.Background()) {
+		t.Fatal("plan detaches the nested KVM device")
+	}
 	delete(incus.Reconcile.Instance.LocalDevices, "e2e-vhost-vsock")
 	assertStageConverged(t, runtime, false, "missing vhost-vsock mapping")
+	incus.Reconcile.Instance.LocalDevices["e2e-vhost-vsock"] = charDevice("/dev/vhost-vsock")
+	delete(incus.Reconcile.Instance.LocalDevices, "kvm")
+	assertStageConverged(t, runtime, false, "missing nested KVM mapping")
 
 	runtime.Yard.YardKind = domain.YardVM
 	incus.Reconcile.Instance.LocalConfig = nil

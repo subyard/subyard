@@ -322,7 +322,7 @@ if incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null | gre
     warn "could not resolve in-yard 'kvm' GID — skipping gid fix"
   fi
 else
-  ok "no kvm device attached (vm mode or /dev/kvm absent) — nothing to fix"
+  ok "no core kvm device (nested-VM yards only) — nothing to fix"
 fi
 
 # --- summary -----------------------------------------------------------------

@@ -1884,7 +1884,7 @@ func TestInitRefreshesProfilesOnEveryInitAsWarningOnly(t *testing.T) {
 }
 
 // The init plan names each route mount the pending instance stage removes, and
-// why a VM yard restarts for it.
+// why a VM yard restarts for it, and the undeclared core kvm device it detaches.
 func TestInitPlanDisclosesRouteMountRemoval(t *testing.T) {
 	instance := application.ReconcileStage{ID: ports.ReconcileStageInstance, Label: "yard instance"}
 	execution := &initExecution{mode: initReconcile, loaded: config.Loaded{Context: domain.Context{YardName: "box", YardKind: domain.YardVM, IncusProject: "subyard-box", YardInstanceName: "yard-box"}}}
@@ -1898,5 +1898,9 @@ func TestInitPlanDisclosesRouteMountRemoval(t *testing.T) {
 	execution.loaded.Context.YardKind = domain.YardContainer
 	if step := execution.operationSteps()[index]; strings.Contains(step.Consequence, "restarts") || !strings.Contains(step.Consequence, "subyard-e2e-routes") {
 		t.Fatalf("container instance step = %#v", step)
+	}
+	execution.routeRemoval, execution.kvmDetach = nil, true
+	if step := execution.operationSteps()[index]; step.Consequence != "yard instance. yard box: detaches /dev/kvm device kvm, which no selected profile declares (YARD_DEVICES=kvm) and NESTED_E2E_VMS is off; processes that opened it keep it until they exit" {
+		t.Fatalf("core KVM detach step = %#v", step)
 	}
 }

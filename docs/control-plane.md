@@ -2855,7 +2855,14 @@ mappings and local root-disk overrides cannot bypass the role or its root disk b
 
 Only a profile's own `profile.conf` declares `YARD_MOUNTS`, `YARD_CAPS` and `YARD_DEVICES`; the
 extras resolver evaluates it without operator values for them and reports every independent
-declaration refusal together. The catalog allows these settings only at shipped scope. The loader
+declaration refusal together. A container yard gets `/dev/kvm` only from a selected profile's
+`YARD_DEVICES=kvm`, as the extras device `yx-dev-kvm`, or from `NESTED_E2E_VMS=1`, as the core
+`kvm` device of the nested-VM boundary. The instance stage detaches a core `kvm` device that an
+earlier release attached to every container yard, live, and re-attaches every other `/dev/kvm`
+device with its exact settings so a declared one keeps its own node; the init plan names the
+detach. Until that init, `yard security` reports the device as pending removal; a `/dev/kvm`
+device under any other name, an Incus profile's `kvm`, or a `yx-dev-kvm` that no selected profile
+declares is a finding. The catalog allows these settings only at shipped scope. The loader
 discards each operator assignment, at any scope or in the command environment, in one place, as it
 discards retired settings, while the file is read: its expression, and a default of the name inside
 another record's expression, is evaluated in isolation, so no later record sees it or any default

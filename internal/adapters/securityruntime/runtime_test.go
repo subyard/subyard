@@ -522,9 +522,17 @@ func TestSecurityRuntimeChecksKVMDeviceOwners(t *testing.T) {
 		name     string
 		devices  []string
 		selected string
+		nested   bool
+		inherit  bool
+		info     string
 		want     []string
 	}{
-		{name: "core device", devices: []string{"kvm"}},
+		{name: "nested core device", devices: []string{"kvm"}, nested: true},
+		// An earlier release attached kvm to every container yard; init detaches it.
+		{name: "undeclared core device", devices: []string{"kvm"}, selected: "emulator",
+			info: `device "kvm" (/dev/kvm) is pending removal: no selected profile declares YARD_DEVICES=kvm and NESTED_E2E_VMS is off; yard init detaches it`},
+		{name: "inherited core device", devices: []string{"kvm"}, inherit: true,
+			want: []string{`device "kvm" attaches /dev/kvm from an Incus profile`}},
 		{name: "declared profile device", devices: []string{"yx-dev-kvm"}, selected: "emulator"},
 		{name: "undeclared profile device", devices: []string{"yx-dev-kvm"}, selected: "plain",
 			want: []string{`device "yx-dev-kvm" attaches /dev/kvm but no selected profile declares YARD_DEVICES=kvm`}},
@@ -545,17 +553,31 @@ func TestSecurityRuntimeChecksKVMDeviceOwners(t *testing.T) {
 			// An operator assignment never declares a device.
 			runtime.Environment["YARD_DEVICES"] = "kvm"
 			runtime.Environment["ENVIRONMENT_PROFILES"] = test.selected
+			runtime.Yard.NestedE2EVMs = test.nested
 			state := safeState()
+			if test.nested {
+				state.ProjectConfig["restricted.containers.interception"] = "allow"
+				state.Instance.LocalConfig["security.syscalls.intercept.bpf"] = "true"
+				state.Instance.LocalConfig["security.syscalls.intercept.bpf.devices"] = "true"
+			}
 			for _, name := range test.devices {
 				state.Instance.Devices[name] = kvm
+				if !test.inherit {
+					state.Instance.LocalDevices[name] = kvm
+				}
 			}
 			runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
 				return state, true, nil
 			}
-			_, failures, err := runtime.CheckSecurityFailures(context.Background(), true, true)
+			var stdout, stderr bytes.Buffer
+			runtime.Stdout, runtime.Stderr = &stdout, &stderr
+			_, failures, err := runtime.CheckSecurityFailures(context.Background(), true, false)
+			if strings.Contains(stdout.String(), "[info]") != (test.info != "") || test.info != "" && !strings.Contains(stdout.String(), "  [info] "+test.info+"\n") {
+				t.Fatalf("stdout=%q, want info %q", stdout.String(), test.info)
+			}
 			if len(test.want) == 0 {
-				if err != nil {
-					t.Fatalf("unexpected failures %q: %v", failures, err)
+				if err != nil || strings.Contains(stderr.String(), "[warn]") {
+					t.Fatalf("unexpected failures %q (%q): %v", failures, stderr.String(), err)
 				}
 				return
 			}
