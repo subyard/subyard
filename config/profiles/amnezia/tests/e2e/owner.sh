@@ -435,6 +435,8 @@ case "$phase" in
       "$YARD_BIN" update --version "$target" --yes
       printf '%s\n' "$target" > "$fixture/published-release"
       [ "$("$YARD_BIN" version)" = "yard $target" ] || die "published release $target is not active"
+      ! grep -Eq '^RESOURCE_AWG_PORT=' "$SUBYARD_CONFIG_HOME/yards/vpn-e2e/config.env" \
+        || die "published release $target already assigned RESOURCE_AWG_PORT"
       # Report, without requiring, how the published release sees the route it inherited.
       if yard security --require-live --quiet; then
         printf 'amnezia_published_security=%s result=pass\n' "$target"
@@ -442,10 +444,15 @@ case "$phase" in
         printf 'amnezia_published_security=%s result=refused\n' "$target"
       fi
     else
+      boot_before="$(guest cat /proc/sys/kernel/random/boot_id)"
       env YARD_RELEASE_BASE_URL="file://$root/.subyard-acceptance/release" \
         YARD_RELEASE_VERSION="$candidate_version" "$YARD_BIN" update --yes
       rm -f -- "$fixture/published-release"
       [ "$("$YARD_BIN" version)" = "yard $candidate_version" ] || die 'candidate is not active after update'
+      # The update neither closes the route nor restarts the VPN VM.
+      incus query '/1.0/instances/yard-vpn-e2e?project=subyard-vpn-e2e' \
+        | jq -e '.devices["amnezia-vpn"] != null' >/dev/null || die 'update closed the AmneziaWG route'
+      [ "$(guest cat /proc/sys/kernel/random/boot_id)" = "$boot_before" ] || die 'update restarted the VPN VM'
       awg_resource=awg
       definition="$SUBYARD_CONFIG_HOME/yards/vpn-e2e/config.env"
       grep -Eqx "RESOURCE_AWG_PORT='?51820'?" "$definition" || die 'update did not carry the AmneziaWG port'

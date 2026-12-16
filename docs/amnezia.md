@@ -223,7 +223,7 @@ from native installation:
 | `xray_installed`, `vpn_installed` | A recognized native XRay or AmneziaWG container exists |
 | `xray_running`, `vpn_running` | That container is running and publishing the configured port |
 | `management` | AmneziaVPN application, host, administration port and username |
-| `xray_port`, `vpn_port` | The configured XRay TCP or AmneziaWG UDP port |
+| `xray_port`, `vpn_port` | The configured XRay TCP or AmneziaWG UDP port; `null` while its setting is unset |
 
 An installed or running container does not by itself prove a working client connection. In
 particular, the app's container can remain running while `xray down` or `awg down` has disabled
