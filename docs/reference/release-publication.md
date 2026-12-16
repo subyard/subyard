@@ -82,11 +82,8 @@ physical check requires a VM at the full level. Hosted jobs with a pool set its 
 the candidate check's `lease.cpu` when declared.
 
 Hosted checks that declare `needs: ["nested-vm"]` and resolve to the VM tier at the full release
-level need a supported Intel runner and go in the `nested` input. The release smoke runs on all
-three images; on `debian-13` and `ubuntu-26.04` it includes its nested real-Incus phase and goes in
-`nested`. On `ubuntu-24.04` its `requires_by_image` makes it run with `--real-incus-covered` and require
-`vm:p0-release`, whose owner stage runs real-incus on the hosted runner, so it needs no nested VM.
-`vm:p0-full --split-covered` needs no nested VM either. Like the [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each
+level, and the release smoke on all three images, need a supported Intel runner and go in the
+`nested` input. `vm:p0-full --split-covered` needs no nested VM. Like the [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each
 runs as job `CHECK #1` in the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or
 on an Intel runner under Hyper-V skips the check and leaves no evidence. The `reschedule` job of a
 run's first attempt dispatches the checks whose copies all skipped as `Subyard REQUEST nested attempt N`

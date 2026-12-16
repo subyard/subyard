@@ -3,7 +3,7 @@
   "p0_excluded": ["boundary", "cleanup"],
   "published_images": ["debian-13"],
   "checks": [
-    {"id": "p0-release-smoke", "tier": "vm", "needs": ["nested-vm"], "release": true, "schedule": "periodic", "requires_by_image": {"ubuntu-24.04": ["vm:p0-release"]},
+    {"id": "p0-release-smoke", "tier": "vm", "needs": ["nested-vm"], "release": true, "schedule": "periodic",
      "lease": {"type": null, "vms": 2, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "dev/e2e/p0-acceptance.sh"]},
     {"id": "vm:p0-full", "tier": "vm", "needs": [], "release": true, "schedule": "periodic", "requires": ["vm:p0-release", "vm:p0-nested-teardown", "vm:p0-power-systemd", "vm:p0-legacy-continuation"],

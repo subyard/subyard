@@ -289,7 +289,7 @@ def clean_environment():
     env = os.environ.copy()
     for key in ("SUBYARD_E2E_CANDIDATE_BUNDLE", "SUBYARD_E2E_CANDIDATE_SHA256",
                 "SUBYARD_E2E_LOCAL_EVIDENCE", "SUBYARD_E2E_LANE", "SUBYARD_E2E_TIER",
-                "SUBYARD_E2E_CONTROLLER_WORKSPACE", "SUBYARD_E2E_PERIODIC",
+                "SUBYARD_E2E_CONTROLLER_WORKSPACE",
                 "SUBYARD_REPOSITORY_ROOT", "YARD_ENGINE_PATH"):
         env.pop(key, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -541,12 +541,11 @@ def hosted_runner_checks(root):
 def hosted_nested_checks(root, inventory):
     entries = check_declarations(root, inventory)
     runner = hosted_runner_checks(root)
-    placed = dict(entries)
-    if smoke := entries.get(declarations.RELEASE_SMOKE):
-        # Smoke image checks run the declared smoke command on another image.
-        placed |= {name: declarations.smoke_image_entry(smoke, image) for name, image in SMOKE_IMAGES.items()}
-    nested = {name for name, entry in placed.items() if name in CI_HOSTED_CHECKS
+    nested = {name for name, entry in entries.items() if name in CI_HOSTED_CHECKS
               and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name, runner))}
+    if declarations.RELEASE_SMOKE in nested:
+        # Smoke image checks run the declared smoke command on another image.
+        nested |= SMOKE_IMAGES.keys() & CI_HOSTED_CHECKS
     legacy = {name for name in entries.keys() & CI_HOSTED_CHECKS if "cpu" not in entries[name].get("lease", {})}
     if not legacy:
         return nested
@@ -715,17 +714,10 @@ def core_vm_checks(root):
 
 
 def core_vm_requirements(root):
-    """Catalog checks that count only together with others: {ID: [REQUIRED, ...]}.
-    A full P0 run with --split-covered requires the checks that run its split lanes, and a
-    release smoke image in requires_by_image requires the checks that cover its real-Incus phase."""
-    requirements = {"vm:" + entry["id"]: ["vm:" + name for name in entry["requires"]]
-                    for entry in core_vm_catalog(root) if "requires" in entry}
-    catalog = declarations.load_core(root)
-    if catalog and catalog["schema_version"] == 3:
-        smoke = next((entry for entry in catalog["checks"] if entry["id"] == declarations.RELEASE_SMOKE), {})
-        requirements.update({name: smoke["requires_by_image"][image] for name, image in SMOKE_IMAGES.items()
-                             if image in smoke.get("requires_by_image", {})})
-    return requirements
+    """Catalog checks that count only together with others: {vm:ID: [vm:REQUIRED, ...]}.
+    A full P0 run with --split-covered requires the checks that run its split lanes."""
+    return {"vm:" + entry["id"]: ["vm:" + name for name in entry["requires"]]
+            for entry in core_vm_catalog(root) if "requires" in entry}
 
 
 def core_vm_catalog(root):
@@ -805,12 +797,9 @@ def commands(root, version, inventory, periodic=False):
     else:
         result[smoke] = ["bash", "dev/e2e/p0-acceptance.sh"]
     if catalog.get("schema_version") in (2, 3) and not periodic and smoke in result:
-        entry = next((entry for entry in catalog.get("checks", []) if entry.get("id") == smoke), None)
         for name, image in SMOKE_IMAGES.items():
-            command = result[smoke]
-            if entry and catalog["schema_version"] == 3:
-                command = declarations.release_command(declarations.smoke_image_entry(entry, image))
-            result[name] = command if name == smoke else [*command, "--image", image]
+            if name not in result:
+                result[name] = [*result[smoke], "--image", image]
     for entry in declarations.core_checks(catalog):
         if entry["release"] and entry["id"].startswith("vm:"):
             result[entry["id"]] = declarations.release_command(entry)
@@ -2373,7 +2362,6 @@ def main():
         if not env.get("SUBYARD_E2E_TIER"):
             env["SUBYARD_E2E_TIER"] = local_lease_tier(resolve_tier(entry))
         token = f"{int(time.time())}{args.slot}"
-        entry = declarations.smoke_image_entry(entry, args.image or SMOKE_IMAGES[declarations.RELEASE_SMOKE])
         command = declarations.launch_command(entry, int(args.slot), release=True, token=token, image=args.image)
         os.chdir(ROOT)
         os.execvpe(command[0], command, env)

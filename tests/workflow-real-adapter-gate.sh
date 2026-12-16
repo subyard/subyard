@@ -149,22 +149,34 @@ hosted_without_reschedule_write="$(grep -v -Fx '      actions: write' "$HOSTED_W
 grep -Fq 'bash dev/ci/periodic-e2e.sh acceptance' "$HOSTED_WORKFLOW" \
   && grep -Fq 'python3 -B dev/ci/release-vm.py' "$HOSTED_WORKFLOW" \
   || fail 'hosted VM workflow must reuse pool setup and verify terminal collector selection'
-# A hosted job certifies exactly one selection: vm:p0-full leaves its catalog-required split
-# checks, which have their own hosted jobs, out of its collector invocation.
+# A hosted job certifies exactly one selection: each hosted check leaves the checks that the
+# collector would select with it, such as the split checks of vm:p0-full, out of its invocation.
 selection_tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-hosted-selection.XXXXXX")"
 eval "$(sed -n '/^run_collector_selection() {/,/^}$/p' "$ROOT/dev/ci/periodic-e2e.sh")"
 install -d -m 0700 "$selection_tmp/bin"
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ARGS_SEEN"\n' > "$selection_tmp/bin/python3"
 chmod 0700 "$selection_tmp/bin/python3"
-for selection in vm:p0-full profile:github; do
+selection_rows="$(PYTHONDONTWRITEBYTECODE=1 python3 -B - "$ROOT" <<'PY'
+import importlib.util, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("release_acceptance", root / "dev/release-acceptance.py")
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+receipt = {"requirements": a.core_vm_requirements(root)}
+for name in a.hosted_checks(root, "0.0.0", a.profile_inventory(root)):
+    print(name + "\t" + " ".join(sorted(a.selected_requirements(receipt, [name]))))
+PY
+)" || fail 'hosted selection rows could not be computed'
+grep -q $'^vm:p0-full\t.' <<<"$selection_rows" || fail 'hosted vm:p0-full lost its required split checks'
+while IFS=$'\t' read -r selection expected_excludes; do
+  : > "$selection_tmp/args"
   # shellcheck disable=SC2034 # read by the evaluated run_collector_selection
-  WORKSPACE="$ROOT" DOCKER_MIRROR=m PATH="$selection_tmp/bin:$PATH" ARGS_SEEN="$selection_tmp/$selection" \
+  WORKSPACE="$ROOT" DOCKER_MIRROR=m PATH="$selection_tmp/bin:$PATH" ARGS_SEEN="$selection_tmp/args" \
     run_collector_selection "$selection_tmp/out" "$selection" >/dev/null 2>&1 || true
-done
-[ "$(awk 'previous == "--exclude" { print } { previous = $0 }' "$selection_tmp/vm:p0-full" | sort | xargs)" \
-  = 'vm:p0-legacy-continuation vm:p0-nested-teardown vm:p0-power-systemd vm:p0-release' ] \
-  && ! grep -q -x -- --exclude "$selection_tmp/profile:github" \
-  || fail 'hosted vm:p0-full must exclude exactly its required split checks'
+  grep -qx -- "$selection" "$selection_tmp/args" \
+    && [ "$(awk 'previous == "--exclude" { print } { previous = $0 }' "$selection_tmp/args" | sort | xargs)" = "$expected_excludes" ] \
+    || fail "hosted $selection must exclude exactly the checks its selection requires"
+done <<<"$selection_rows"
 rm -rf -- "$selection_tmp"
 # A rerun attempt of an older run is not stale: age counts from the latest attempt's start.
 STALE_WORKFLOW="$ROOT/.github/workflows/stale-runs.yml"
@@ -460,11 +472,9 @@ release_declarations = a.check_declarations(root, a.profile_inventory(root))
 hosted_nested = {name for name, entry in release_declarations.items()
                  if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS - a.CI_HOSTED_RUNNER
 assert not {name for name in a.CI_HOSTED_RUNNER if "nested-kvm" in release_declarations[name]["needs"]}
-# The split-covered full run needs no nested VM. The smoke runs real-incus nested except on the
-# images whose requires_by_image checks cover it.
-covered = release_declarations["p0-release-smoke"]["requires_by_image"]
-assert "vm:p0-full" not in hosted_nested and "p0-release-smoke" in hosted_nested and covered
-hosted_nested |= {name for name, image in a.SMOKE_IMAGES.items() if image not in covered}
+# The split-covered full run needs no nested VM; the release smoke on all three images does.
+assert "vm:p0-full" not in hosted_nested and "p0-release-smoke" in hosted_nested
+hosted_nested |= a.SMOKE_IMAGES.keys()
 assert a.hosted_nested_checks(root, a.profile_inventory(root)) == hosted_nested
 publication = module("publication", "dev/release-publication.py")
 hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_text()))
@@ -939,19 +949,14 @@ by_image = {name for name, entry in declared_checks.items() if entry.get("tier_b
 assert by_image >= {maintenance, "profile:android/gradle", "profile:telemetry/local", "profile:test-vms/memory-boundary",
                     "p0:release", "p0:nested-teardown", "periodic:disk-tmp-acceptance", "p0:real-incus",
                     "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade"}
-# The smoke runs real-incus nested except where its requires_by_image checks cover it.
-smoke = "p0-release-smoke"
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
-    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in by_image | {smoke}]}
+    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in by_image]}
             for kind, group in selected.items()} == {
         kind: {"include": [for_image(entry, image) for entry in group["include"]
-                           if entry["id"] not in by_image | {smoke} and (entry["tier"] != "runner" or image == ubuntu)]}
+                           if entry["id"] not in by_image and (entry["tier"] != "runner" or image == ubuntu)]}
         for kind, group in ubuntu_plan.items()
     }
-    covered = image in declared_checks[smoke]["requires_by_image"]
-    assert [("--real-incus-covered" in entry["command"], kind) for kind, group in selected.items()
-            for entry in group["include"] if entry["id"] == smoke] == [(covered, "checks" if covered else "nested")]
     for name in by_image & {entry["id"] for group in ubuntu_plan.values() for entry in group["include"]}:
         tier = declared_checks[name]["tier_by_image"].get(image, declared_checks[name]["tier"])
         kind = "nested" if tier == "vm" else "checks"

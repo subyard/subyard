@@ -1036,16 +1036,6 @@ SUBYARD_E2E_CANDIDATE_BUNDLE="$TMP/standalone-bundle.tar.gz" SUBYARD_E2E_LOCAL_E
   && grep -Fq -- '--split-covered runs only under the release collector' "$cli_output" \
   && [ ! -s "$cli_mktemp_log" ] \
   || fail 'standalone full P0 accepted --split-covered without the release collector'
-run_p0_cli_fixture --slot 1 --lane full --real-incus-covered
-[ "$P0_CLI_RC" = 2 ] \
-  && grep -Fq -- '--real-incus-covered applies only to the release smoke' "$cli_output" \
-  || fail 'P0 accepted --real-incus-covered outside the smoke'
-SUBYARD_E2E_CANDIDATE_BUNDLE="$TMP/standalone-bundle.tar.gz" SUBYARD_E2E_LOCAL_EVIDENCE='' SUBYARD_E2E_PERIODIC='' \
-  run_p0_cli_fixture --slot 1 --real-incus-covered
-[ "$P0_CLI_RC" = 2 ] \
-  && grep -Fq -- '--real-incus-covered runs only under the release collector' "$cli_output" \
-  && [ ! -s "$cli_mktemp_log" ] \
-  || fail 'standalone smoke accepted --real-incus-covered outside release acceptance and Periodic E2E'
 
 run_p0_cli_fixture --slot
 [ "$P0_CLI_RC" = 2 ] \
@@ -4966,7 +4956,7 @@ for split_binding in bound no-evidence other-bundle other-sha missing-check; do
   split_rc=0
   (
     eval "$p0_matrix_lists"
-    eval "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" covered_by_collector split_covered_by_collector)"
+    eval "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" split_covered_by_collector)"
     export SUBYARD_E2E_LOCAL_EVIDENCE="$split_evidence" SUBYARD_E2E_CANDIDATE_BUNDLE="$split_evidence/candidate-bundle.tar.gz" \
       SUBYARD_E2E_CANDIDATE_SHA256="$split_sha"
     case "$split_binding" in

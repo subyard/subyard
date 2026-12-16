@@ -22,8 +22,7 @@ def p0_lanes(root, catalog):
         raise SystemExit("plan-periodic-checks: P0 full lane inventory is missing")
     split = [line.split("\t", 1)[1].split() for line in lines if line.startswith("split-covered\t")]
     split_lanes = split[0] if len(split) == 1 else []
-    split_owners = {entry["id"]: set(entry["requires"]) for entry in catalog["checks"]
-                    if "requires" in entry and "--split-covered" in entry["command"]}
+    split_owners = {entry["id"]: set(entry["requires"]) for entry in catalog["checks"] if "requires" in entry}
     split_checks = {}
     for entry in catalog["checks"]:
         command = entry["command"]
@@ -149,9 +148,6 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
 
     available = {}
     for entry, check in include:
-        if entry.get("id") == declarations.RELEASE_SMOKE:
-            entry = declarations.smoke_image_entry(entry, image)
-            check["command"] = declarations.launch_command(entry, SLOT)
         tier = entry.get("tier_by_image", {}).get(image, declarations.declared_tier(entry))
         if tier == "runner" and image != declarations.RUNNER_IMAGE:
             continue

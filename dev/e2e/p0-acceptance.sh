@@ -35,8 +35,6 @@ P0_LANE=smoke
 # Release acceptance runs the required smoke on the same candidate bundle; its phases are not repeated.
 P0_SMOKE_COVERED=0
 P0_SPLIT_COVERED=0
-# On ubuntu-24.04 the release owner stage, vm:p0-release, runs real-incus for the same candidate.
-P0_REAL_INCUS_COVERED=0
 P0_EVIDENCE=''
 P0_FAILURE_LOG=''
 P0_CURRENT_PHASE='startup'
@@ -114,8 +112,7 @@ Release acceptance adds --smoke-covered to --lane full: its required smoke runs 
 candidate bundle, so newer-release, release-smoke and peer are not repeated there. It also adds
 --split-covered: release, nested-teardown, power-systemd and legacy-continuation run as separate
 release checks of the same candidate, so the full run keeps only boundary, transport, cleanup and
-final verification. On ubuntu-24.04 the release smoke gets --real-incus-covered: the owner stage of
-vm:p0-release runs real-incus for the same candidate, so the smoke prepares only the Incus platform.
+final verification.
 Every lane sets up its own prerequisites on clean VMs. Record passed, failed and pending
 lanes with source/baseline identity and evidence in the current task plan; invoke remaining
 lanes explicitly. A required full P0 must always run fresh within one lease; in release acceptance
@@ -157,7 +154,6 @@ parse_arguments() {
         ;;
       --smoke-covered) P0_SMOKE_COVERED=1; shift ;;
       --split-covered) P0_SPLIT_COVERED=1; shift ;;
-      --real-incus-covered) P0_REAL_INCUS_COVERED=1; shift ;;
       --resume|--keep-failed) die 'VM state is disposable between leases; record progress and evidence in the current task plan, then run remaining --lane segments with fresh setup' ;;
       --list-lanes) list_lanes; exit 0 ;;
       -h | --help) usage; exit 0 ;;
@@ -172,8 +168,6 @@ parse_arguments() {
     || die '--smoke-covered applies only to --lane full'
   [ "${P0_SPLIT_COVERED:-0}" = 0 ] || [ "$P0_LANE" = full ] \
     || die '--split-covered applies only to --lane full'
-  [ "${P0_REAL_INCUS_COVERED:-0}" = 0 ] || [ "$P0_LANE" = smoke ] \
-    || die '--real-incus-covered applies only to the release smoke'
   [ -n "$LEASE_REQUESTED_SLOT" ] \
     || die '--slot N is required for every executable P0 lane'
   if [ "$PEERS_ONLY" = 1 ] && [ "$lane_seen" = 0 ]; then
@@ -1373,27 +1367,16 @@ full_uninstall_reboot() {
  wait_reboot_host_ready 1
 }
 
-# The collector passes its output and frozen bundle; its receipt must own the covering checks.
-covered_by_collector() { # <check>...
-  local evidence="${SUBYARD_E2E_LOCAL_EVIDENCE:-}" checks=("$@")
+# The collector passes its output and frozen bundle; its receipt must own the split checks.
+split_covered_by_collector() {
+  local evidence="${SUBYARD_E2E_LOCAL_EVIDENCE:-}" lane checks=()
   [ -n "$evidence" ] && [ "${SUBYARD_E2E_CANDIDATE_BUNDLE:-}" = "$evidence/candidate-bundle.tar.gz" ] \
     && [ -f "$evidence/receipt.json" ] && [ ! -L "$evidence/receipt.json" ] || return 1
+  for lane in "${FULL_SPLIT_LANES[@]}"; do checks+=("vm:p0-$lane"); done
   jq -e --arg sha "${SUBYARD_E2E_CANDIDATE_SHA256:-}" \
     '.candidate_bundle_sha256 == $sha and ($sha | length) == 64 and (.checks | type) == "object"
      and (. as $receipt | $ARGS.positional | all(. as $name | $receipt.checks | has($name)))' \
     "$evidence/receipt.json" --args "${checks[@]}" >/dev/null
-}
-
-split_covered_by_collector() {
-  local lane checks=()
-  for lane in "${FULL_SPLIT_LANES[@]}"; do checks+=("vm:p0-$lane"); done
-  covered_by_collector "${checks[@]}"
-}
-
-# Periodic E2E runs the owner stage as p0:release, a default check of the same commit and image.
-# Its results never count as release acceptance.
-real_incus_covered() {
-  covered_by_collector vm:p0-release || [ "${SUBYARD_E2E_PERIODIC:-}" = 1 ]
 }
 
 # A capture of each VM before the run, compared by full_final_verify.
@@ -1439,8 +1422,6 @@ full_final_verify() {
   || die '--lane full needs a frozen candidate: run python3 dev/release-acceptance.py prepare and export SUBYARD_E2E_CANDIDATE_BUNDLE and SUBYARD_E2E_CANDIDATE_SHA256'
 [ "${P0_SPLIT_COVERED:-0}" = 0 ] || split_covered_by_collector \
   || die '--split-covered runs only under the release collector, whose receipt for this candidate bundle declares the split lane checks'
-[ "${P0_REAL_INCUS_COVERED:-0}" = 0 ] || real_incus_covered \
-  || die '--real-incus-covered runs only under the release collector, whose receipt for this candidate bundle declares vm:p0-release, or in Periodic E2E'
 enter_lane_run_temp "$@"
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 LEASE_PURPOSE="p0-$P0_LANE"
@@ -1584,14 +1565,7 @@ case "$P0_LANE" in
       run_independent_phase final-verify '1 2' full_final_verify
       finish_independent_phases
     else
-      if [ "${P0_REAL_INCUS_COVERED:-0}" = 1 ]; then
-        # The later phases use the Incus platform that the real-incus phase would have prepared.
-        run_phase real-incus-platform run_vm 1 fixture-platform
-        printf '  [ ok ] phase=real-incus covered by the release owner stage%s\n' \
-          "${SUBYARD_E2E_CANDIDATE_SHA256:+ of candidate=$SUBYARD_E2E_CANDIDATE_SHA256}"
-      else
-        run_phase real-incus run_vm 1 real-incus
-      fi
+      run_phase real-incus run_vm 1 real-incus
       run_phase newer-release run_vm 1 newer-release
       run_phase release-smoke release_smoke_lane
       run_phase peer-smoke peer_lane
@@ -1615,11 +1589,7 @@ if [ "$P0_LANE" = full ]; then
     printf 'ok: full P0 owner, release and peer matrix passed within one broker lease%s\n' "$full_covered"
   fi
 elif [ "$P0_LANE" = smoke ]; then
-  if [ "${P0_REAL_INCUS_COVERED:-0}" = 1 ]; then
-    printf 'ok: P0 release smoke passed within one broker lease; real-incus is covered by the release owner stage\n'
-  else
-    printf 'ok: P0 release smoke passed within one broker lease\n'
-  fi
+  printf 'ok: P0 release smoke passed within one broker lease\n'
 else
   printf 'ok: targeted P0 lane %s passed; fresh release smoke is still required\n' "$P0_LANE"
 fi

@@ -2509,11 +2509,8 @@ class FullSplitRequirement(unittest.TestCase):
         lane_checks = {entry["command"][3]: entry["id"] for entry in catalog
                        if entry["command"][1:3] == ["dev/e2e/p0-acceptance.sh", "--lane"] and len(entry["command"]) == 4}
         self.assertEqual(len(owner), 1)
-        # On ubuntu-24.04 the smoke skips real-incus, which the release owner stage runs.
         self.assertEqual({name: set(required) for name, required in m.core_vm_requirements(root).items()},
-                         {owner[0]: {lane_checks[lane] for lane in split},
-                          "vm:p0-release-smoke/ubuntu-24.04": {lane_checks["release"]}})
-        self.assertEqual(m.commands(root, "0.0.0", {})["vm:p0-release-smoke/ubuntu-24.04"][2:3], ["--real-incus-covered"])
+                         {owner[0]: {lane_checks[lane] for lane in split}})
 
     def test_periodic_physical_diagnostics_are_outside_release_acceptance(self):
         names = {"cleanup-acceptance", "sudo-terminal-ownership", "zabbly-download-smoke"}

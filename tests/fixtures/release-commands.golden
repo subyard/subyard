@@ -5,7 +5,7 @@
 {"command": ["bash", "tests/real-host/adapter-contracts.sh"], "id": "local-adapters"}
 {"command": ["python3", "dev/verify-release-upgrades.py", "--release-dir", "${SOURCE}/.subyard-acceptance/release", "--version", "0.0.0"], "id": "compatibility"}
 {"command": ["bash", "dev/e2e/p0-acceptance.sh"], "id": "p0-release-smoke"}
-{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--real-incus-covered", "--image", "ubuntu-24.04"], "id": "vm:p0-release-smoke/ubuntu-24.04"}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--image", "ubuntu-24.04"], "id": "vm:p0-release-smoke/ubuntu-24.04"}
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--image", "ubuntu-26.04"], "id": "vm:p0-release-smoke/ubuntu-26.04"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-full"], "id": "vm:p0-full"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-power-systemd"], "id": "vm:p0-power-systemd"}
@@ -126,7 +126,7 @@
 {"id": "vm:p0-nested-teardown", "job": "check"}
 {"id": "vm:p0-power-systemd", "job": "check"}
 {"id": "vm:p0-release", "job": "check"}
-{"id": "vm:p0-release-smoke/ubuntu-24.04", "job": "check"}
+{"id": "vm:p0-release-smoke/ubuntu-24.04", "job": "nested"}
 {"id": "vm:p0-release-smoke/ubuntu-26.04", "job": "nested"}
 {"id": "vm:p0-yard-maintenance", "job": "check"}
 {"id": "vm:published-upgrade/0.31.0", "job": "check"}
