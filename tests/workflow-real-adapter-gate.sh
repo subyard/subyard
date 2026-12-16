@@ -67,7 +67,7 @@ from textwrap import dedent
 root = Path(sys.argv[1])
 
 sys.path.insert(0, str(root / "tests/helpers"))
-from workflow_yaml import action, load_workflows, runs, select_step, steps, triggers
+from workflow_yaml import action, load_workflows, runs, scalar_strings, select_step, steps, triggers
 
 workflows = load_workflows(root)
 ci_workflow = workflows["ci.yml"]
@@ -95,18 +95,6 @@ except AssertionError as error:
     assert str(error) == "core CI trigger set differs from the required events"
 else:
     raise AssertionError("core CI accepted a missing merge group trigger")
-
-
-def scalar_strings(value):
-    if isinstance(value, dict):
-        for key, item in value.items():
-            yield key
-            yield from scalar_strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from scalar_strings(item)
-    elif isinstance(value, str):
-        yield value
 
 
 secret = re.compile(r"\bsecrets\s*(?:\.|\[)", re.I)
@@ -151,7 +139,8 @@ for document in (ci_workflow, release):
     for step in native["steps"]:
         if step.get("run", "").startswith("bash "):
             assert (root / step["run"].split()[1]).is_file(), step
-    assert "scripts/install-key-tools.sh" not in runs(steps(document))
+    assert not any("scripts/install-key-tools.sh" in value for value in scalar_strings(document)), (
+        "workflow bypasses the prepared-context installer")
 
 prepare = release_jobs["prepare"]
 assert set(prepare["needs"]) == {"host-free-verify", "native-engine-arm64"}

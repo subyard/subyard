@@ -30,9 +30,25 @@ def steps(workflow):
     return [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
 
 
-def select_step(job, **properties):
-    matches = [step for step in job["steps"] if all(step.get(key) == value for key, value in properties.items())]
-    assert len(matches) == 1, f"expected one step matching {properties}, found {len(matches)}"
+def scalar_strings(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from scalar_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from scalar_strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def select_step(job, *, run=None, **properties):
+    matches = [
+        step for step in job["steps"]
+        if all(step.get(key) == value for key, value in properties.items())
+        and (run is None or step.get("run", "").rstrip("\n") == run)
+    ]
+    assert len(matches) == 1, f"expected one step matching {properties} and run={run!r}, found {len(matches)}"
     return matches[0]
 
 

@@ -26,7 +26,7 @@ from contextlib import redirect_stdout
 
 ROOT = Path(sys.argv[1])
 sys.path.insert(0, str(ROOT / "tests/helpers"))
-from workflow_yaml import action, load_workflows, runs, select_step, steps, triggers
+from workflow_yaml import action, load_workflows, runs, scalar_strings, select_step, triggers
 
 sys.argv = [sys.argv[0]]
 spec = importlib.util.spec_from_file_location("publication", ROOT / "dev/release-publication.py")
@@ -1727,7 +1727,8 @@ class Contracts(unittest.TestCase):
         policy = m.PREPARATION_WORKFLOW_POLICIES.get(m.a.git_blob_sha((ROOT / ".github/workflows/release.yml").read_bytes()))
         self.assertEqual(policy, {"validate", "host-free-verify", "native-engine-arm64", "prepare"})
         self.assertNotIn("push", triggers(prep))
-        self.assertNotIn("git/refs", runs(steps(prep)))
+        self.assertFalse(any("git/refs" in value for value in scalar_strings(prep)),
+                         "preparation workflow must not write Git refs")
         self.assertEqual(prep["permissions"]["contents"], "read")
         for job in prep["jobs"].values():
             job_steps = job.get("steps", [])
@@ -1754,7 +1755,8 @@ class Contracts(unittest.TestCase):
             self.assertIn(gate, verify_run)
         packages = next(line.split() for line in verify_run.splitlines() if "bash dev/ci/apt-install.sh " in line)
         self.assertIn("acl", packages)
-        self.assertNotIn("ui-browser-test.py", verify_run)
+        self.assertFalse(any("ui-browser-test.py" in value for value in scalar_strings(verify)),
+                         "host-free verification must not run the browser test")
         diagnostics = select_step(verify, name="Preserve failed host-free diagnostics")
         self.assertEqual(diagnostics["if"], "failure()")
         self.assertEqual(action(diagnostics), "actions/upload-artifact")
