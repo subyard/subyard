@@ -179,7 +179,7 @@ func TestYardStatusShowsPostQuantumRotationHint(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			keysRoot := filepath.Join(testkit.TempDir(t), "keys")
-			fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot))
+			fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot, cliCredentialGit(t)))
 			installCLICredentialStoreWithRecipient(t, keysRoot, test.hostRecipient)
 			record := writeCLICredentialRecordWithRecipient(t, keysRoot, "active", test.headRecipient)
 			if test.wantUnknown {
@@ -236,7 +236,7 @@ func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
 		{"remote alias summary unreadable ledger", []string{"-Y", "peer", "status", "--all"}, "", "default", true, "yard -Y default keys status"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_YARD="+test.inheritedYard))
+			fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_YARD="+test.inheritedYard, cliCredentialGit(t)))
 			ledgers := testkit.TempDir(t)
 			for _, name := range []string{"default", "demo"} {
 				fixture.Write(filepath.Join(fixture.ConfigHome, "yards", name, "config.env"),
@@ -270,7 +270,7 @@ func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
 }
 
 func TestYardStatusSummaryRotationHintsIgnoreSelector(t *testing.T) {
-	fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_HOST_ID=owner-a"))
+	fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_HOST_ID=owner-a", cliCredentialGit(t)))
 	ledgers := testkit.TempDir(t)
 	defaultKeys := filepath.Join(ledgers, "default")
 	demoKeys := filepath.Join(ledgers, "demo")
@@ -317,7 +317,7 @@ func TestYardStatusSummaryRotationHintsIgnoreSelector(t *testing.T) {
 
 func TestYardStatusSummaryShowsRotationHintWithRegistrationError(t *testing.T) {
 	keysRoot := filepath.Join(testkit.TempDir(t), "keys")
-	fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot))
+	fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot, cliCredentialGit(t)))
 	installCLICredentialStoreWithRecipient(t, keysRoot, testkit.SyntheticPQRecipient("summary"))
 	writeCLICredentialRecord(t, keysRoot, "active")
 	flat, nested := "yards/broken.env", "yards/broken/config.env"
@@ -453,7 +453,7 @@ func credentialCLIFixture(
 			"SUBYARD_KEYS_ROOT":          keysRoot,
 			"SUBYARD_KEYS_CONSUMER_ROOT": filepath.Join(temp, "consumers"),
 			"SUBYARD_KEYS_TOOLS_DIR":     toolsRoot,
-			"SUBYARD_GIT_BIN":            "/bin/true",
+			"SUBYARD_GIT_BIN":            testkit.CredentialLedgerGit(t, filepath.Join(temp, "git")),
 			"SUBYARD_SSH_KEYGEN_BIN":     "/bin/true",
 		},
 	}
@@ -461,6 +461,13 @@ func credentialCLIFixture(
 		installCLICredentialStore(t, keysRoot)
 	}
 	return program, loaded, definition, keysRoot
+}
+
+// cliCredentialGit is the SUBYARD_GIT_BIN assignment of a git that has
+// committed every record a test writes.
+func cliCredentialGit(t *testing.T) string {
+	t.Helper()
+	return "SUBYARD_GIT_BIN=" + testkit.CredentialLedgerGit(t, testkit.TempDir(t))
 }
 
 func installCLICredentialStore(t *testing.T, keysRoot string) {

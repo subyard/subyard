@@ -141,8 +141,9 @@ func (runtime *Runtime) checkoutRecords(ctx context.Context, scope ledgerScope) 
 		metadata, err := runtime.readRecordMetadata(path)
 		if err != nil {
 			if committed == nil {
-				if committed, err = runtime.committedRevisions(ctx, scope); err != nil {
-					return err
+				var commitErr error
+				if committed, commitErr = runtime.committedRevisions(ctx, scope); commitErr != nil {
+					return commitErr
 				}
 			}
 			if !committed[strings.TrimSuffix(entry.Name(), ".json")] {
