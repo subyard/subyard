@@ -1272,6 +1272,7 @@ class OwnerHandlerTest(unittest.TestCase):
     def test_disabled_status_with_unset_endpoint_is_read_only(self):
         os.environ.update(SUBYARD_RESOURCE_MODE='apply', SUBYARD_RESOURCE_ACTION='status',
                           SUBYARD_OPERATION_ID='op-test')
+        del os.environ['RESOURCE_AWG_PORT']  # as in a registration from before 0.39.0
         with mock.patch.object(handler, 'inspect', return_value=self.instance()), \
                 mock.patch.object(handler, 'runtime_status', return_value={'ready': False, 'running': False, 'enabled': False}), \
                 mock.patch.object(handler, 'incus', side_effect=AssertionError('status wrote Incus state')), \
@@ -1284,7 +1285,7 @@ class OwnerHandlerTest(unittest.TestCase):
         self.assertFalse(status['vpn_installed'])
         self.assertFalse(status['vpn_running'])
         self.assertEqual(status['management'], dict(application='AmneziaVPN', host='', port=2226, user='amnezia'))
-        self.assertEqual(status['vpn_port'], 51820)
+        self.assertIsNone(status['vpn_port'])
 
     def test_stopped_runtime_status_has_management_and_native_vpn_facts(self):
         instance = self.instance()
@@ -1439,6 +1440,10 @@ class OwnerHandlerTest(unittest.TestCase):
         os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0')
         links = [{'flags': ['UP'], 'addr_info': [{'local': '10.20.30.40'}]}]
         with self.xray_handler(), mock.patch.object(handler, 'run', return_value=result(json.dumps(links).encode())):
+            # A yard registered before XRay has no port: refuse before opening a route security rejects.
+            with self.assertRaisesRegex(RuntimeError, 'RESOURCE_XRAY_PORT is not set; set it with yard -Y .* config set RESOURCE_XRAY_PORT PORT --scope yard'):
+                handler.endpoint(self.instance())
+            os.environ['RESOURCE_XRAY_PORT'] = '443'
             _, _, port, device = handler.endpoint(self.instance())
             self.assertEqual(port, '443')
             self.assertEqual(device['listen'], 'tcp:10.20.30.40:443')
@@ -1471,7 +1476,7 @@ class OwnerHandlerTest(unittest.TestCase):
         self.assertLess(message.index('RESOURCE_VPN_IPV4'), message.index('work projects'))
 
     def test_xray_lifecycle_uses_its_own_guest_state_and_route(self):
-        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0',
+        os.environ.update(RESOURCE_VPN_IPV4='10.20.30.40', RESOURCE_VPN_INTERFACE='eth0', RESOURCE_XRAY_PORT='443',
                           SUBYARD_RESOURCE_MODE='apply', SUBYARD_OPERATION_ID='op-test')
         want = {'type': 'proxy', 'bind': 'host', 'nat': 'true',
                 'listen': 'tcp:10.20.30.40:443', 'connect': 'tcp:10.80.0.10:443'}

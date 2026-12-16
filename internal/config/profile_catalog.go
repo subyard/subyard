@@ -16,6 +16,7 @@ type Catalog struct {
 	declarations []profile.Definition
 	integrations []profile.IntegrationDefinition
 	retired      []profile.RetiredComponent
+	renamed      []profile.RenamedSetting
 	// root is the repository root LoadCatalog read; it also ships the
 	// profile packages that carry no declaration.
 	root string
@@ -63,7 +64,16 @@ func LoadCatalog(root string) (Catalog, error) {
 			integrations = append(integrations, profile.IntegrationDefinition{SchemaVersion: 1, Name: component.ID, Retired: true, RetiredSettings: slices.Clone(component.Settings)})
 		}
 	}
-	result.declarations, result.integrations, result.retired, result.root = definitions, integrations, retired, root
+	renamed, err := profile.LoadRenamedSettings(root)
+	if err != nil {
+		return Catalog{}, err
+	}
+	for _, rename := range renamed {
+		if _, ok := result.LookupSetting(rename.To); !ok {
+			return Catalog{}, fmt.Errorf("profile %s renames %s to unknown setting %s", rename.Profile, rename.From, rename.To)
+		}
+	}
+	result.declarations, result.integrations, result.retired, result.renamed, result.root = definitions, integrations, retired, renamed, root
 	return result, nil
 }
 

@@ -1695,7 +1695,7 @@ assert container_pool["id"] not in commands
 assert plan["checks"]["include"].count(incus_group) == 1
 assert incus_group["id"] not in commands
 manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-storage-contract",
-                 "profile:test-vms/service-container"}
+                 "profile:test-vms/service-container", "profile:amnezia/published", "profile:amnezia/published-hop"}
 manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",

@@ -3,6 +3,12 @@
   "checks": [
     {"id": "profile:amnezia", "tier": "vm", "needs": ["kvm", "reboot", "nested-vm"], "release": true, "schedule": "periodic",
      "lease": {"type": null, "vms": 2, "cpu": 4, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
-     "command": ["bash", "config/profiles/amnezia/tests/e2e/acceptance.sh"]}
+     "command": ["bash", "config/profiles/amnezia/tests/e2e/acceptance.sh"]},
+    {"id": "profile:amnezia/published", "tier": "vm", "needs": ["kvm", "nested-vm"], "release": false, "schedule": "dispatch",
+     "lease": {"type": null, "vms": 2, "cpu": 4, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13"],
+     "command": ["bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--lane", "published"]},
+    {"id": "profile:amnezia/published-hop", "tier": "vm", "needs": ["kvm", "nested-vm"], "release": false, "schedule": "dispatch",
+     "lease": {"type": null, "vms": 2, "cpu": 4, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13"],
+     "command": ["bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--lane", "published-hop"]}
   ]
 }

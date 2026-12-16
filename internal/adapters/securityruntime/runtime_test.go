@@ -227,6 +227,8 @@ func TestSecurityRuntimePublicUDPProxyRequiresExactOwnerAndGuest(t *testing.T) {
 		}, false},
 		{"inherited proxy", func(_ *Runtime, s *ports.ReconcileState) { delete(s.Instance.LocalDevices, "sample-relay") }, false},
 		{"unowned", func(_ *Runtime, s *ports.ReconcileState) { delete(s.Instance.LocalConfig, contract.OwnershipKey()) }, false},
+		// The refusal names the setting an older registration left unset.
+		{"port unset", func(r *Runtime, _ *ports.ReconcileState) { delete(r.Environment, "SAMPLE_PORT") }, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			runtime := testRuntime(t)
@@ -249,8 +251,8 @@ func TestSecurityRuntimePublicUDPProxyRequiresExactOwnerAndGuest(t *testing.T) {
 				scenario.mutate(&runtime, &state)
 			}
 			runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) { return state, true, nil }
-			_, err := runtime.CheckSecurity(context.Background(), true, true)
-			if (err == nil) != scenario.valid {
+			_, failures, err := runtime.CheckSecurityFailures(context.Background(), true, true)
+			if (err == nil) != scenario.valid || scenario.name == "port unset" && !strings.Contains(strings.Join(failures, "\n"), "SAMPLE_PORT is not set") {
 				t.Fatalf("valid=%t err=%v", scenario.valid, err)
 			}
 		})

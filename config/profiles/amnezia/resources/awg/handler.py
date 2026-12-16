@@ -140,7 +140,12 @@ def owner_interface():
 
 def owner_port():
     port_setting, default, _, _ = port_contract()
-    port = os.environ.get(port_setting, default)
+    # Owner security requires the setting itself; a fallback here would open a route it refuses.
+    # Every published preset has set the administration port, so only it keeps its fallback.
+    port = os.environ.get(port_setting, default if ADMIN else '')
+    if not port:
+        yard = os.environ.get('YARD_NAME', 'default')
+        raise RuntimeError(f'{port_setting} is not set; set it with yard -Y {yard} config set {port_setting} PORT --scope yard')
     # XRay commonly uses 443; guest port 22 is the administrative SSH target.
     low = 1 if XRAY else 1024
     if not port.isdecimal() or str(int(port)) != port or not low <= int(port) <= 65535:
@@ -417,6 +422,12 @@ def shutdown_guest():
         raise RuntimeError(f'owned {command_name()} ingress closed; guest shutdown is unverified; retry {command_name()} down') from error
 
 
+def configured_port(setting):
+    """The configured port, or None while the setting is unset, as `up` refuses then."""
+    value = os.environ.get(setting, '')
+    return int(value) if value else None
+
+
 def status_report(instance):
     status = runtime_status(instance)
     management = dict(application='AmneziaVPN', host=os.environ.get('RESOURCE_VPN_IPV4', ''),
@@ -425,11 +436,11 @@ def status_report(instance):
         return dict(ready=ready(instance), network_enabled=status.get('xray_enabled', False),
                     ingress=bool(owned(instance)), xray_installed=status.get('xray_installed', False),
                     xray_running=status.get('xray_running', False), management=management,
-                    xray_port=int(os.environ.get('RESOURCE_XRAY_PORT', '443')))
+                    xray_port=configured_port('RESOURCE_XRAY_PORT'))
     return dict(ready=ready(instance), network_enabled=status['enabled'],
                 ingress=bool(owned(instance)), vpn_installed=status.get('vpn_installed', False),
                 vpn_running=status.get('vpn_running', False), management=management,
-                vpn_port=int(os.environ.get('RESOURCE_AWG_PORT', '51820')))
+                vpn_port=configured_port('RESOURCE_AWG_PORT'))
 
 
 def main():

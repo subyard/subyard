@@ -286,7 +286,9 @@ exception and is dropped in every scope. A new setting is therefore additive: it
 the previous behavior, and it must not change how an existing setting's value is read, widen an
 existing setting's scopes or syncability, or restrict a default that an older release grants. A
 rename, including an alias-only one where operators write the new name, follows the same rule: it
-needs a settings migration with a down path or a rollback boundary; no gate checks this. A new
+needs a settings migration with a down path or a rollback boundary. Only a profile setting is
+gated: one dropped since the latest published release needs a declared rename
+([published profile settings](../control-plane.md#declared-rollback-boundaries)). A new
 value of an existing setting is not additive either, except an unknown profile or integration in a
 selection list, which is dropped. A new integration-init setting stays out of the applied snapshot
 at its default.

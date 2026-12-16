@@ -11,7 +11,7 @@ VM_COUNT=2
 # The original arguments, for enter_lane_run_temp.
 LANE_ARGS=("$@")
 lane=full
-usage() { printf 'Usage: config/profiles/amnezia/tests/e2e/acceptance.sh --slot N [--cpu N] [--lane full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect]\n'; }
+usage() { printf 'Usage: config/profiles/amnezia/tests/e2e/acceptance.sh --slot N [--cpu N] [--lane full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect|published|published-hop]\n'; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --slot)
@@ -21,8 +21,8 @@ while [ "$#" -gt 0 ]; do
       ;;
     --cpu) allocation_option "$@"; shift 2 ;;
     --lane)
-      [ "$#" -ge 2 ] || die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled or reconnect'
-      case "$2" in full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect) lane="$2" ;; *) die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled or reconnect' ;; esac
+      [ "$#" -ge 2 ] || die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled, reconnect, published or published-hop'
+      case "$2" in full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect|published|published-hop) lane="$2" ;; *) die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled, reconnect, published or published-hop' ;; esac
       shift 2
       ;;
     -h|--help) usage; exit 0 ;;
@@ -577,6 +577,23 @@ verify_boot_result() {
   done
 }
 
+# A VPN yard of 0.38.0 with two native clients updates to the candidate, directly or through
+# 0.39.0, and keeps its route, port, server keys and clients without an operator step.
+if [ "$lane" = published ] || [ "$lane" = published-hop ]; then
+  owner_phase published-init 0.38.0
+  prepare_native_clients
+  [ "$lane" = published ] || owner_phase published-update 0.39.0
+  owner_phase published-update
+  native_admin admin-check
+  client_probe
+  client_denied one
+  for client in one two; do
+    guest 2 env SUBYARD_E2E_VM=2 bash "${GUEST_DIRS[2]}/src/config/profiles/amnezia/tests/e2e/client.sh" cleanup --client "$client" </dev/null
+  done
+  native_app close
+  printf 'amnezia_acceptance=result-pass source_bundle_sha256=%s lane=%s\n' "$bundle_hash" "$lane"
+  exit 0
+fi
 # A fresh dev session receives product platform enrollment for the remaining commands.
 owner_phase bootstrap
 if [ "$lane" = disabled ] || [ "$lane" = reconnect ]; then

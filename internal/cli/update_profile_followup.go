@@ -88,7 +88,8 @@ func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *rel
 		command.Env = environmentList(environment, map[string]string{"SUBYARD_OPERATION_ID": newOperationID()})
 		command.Stdin, command.Stdout, command.Stderr = cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
 		if command.Run() != nil {
-			fmt.Fprintf(output, "  Profile %s was not provisioned; the next yard update or yard migrate offers it again.\n", item.profile)
+			// A failed run may leave the earlier installation in place; it only did not finish.
+			fmt.Fprintf(output, "  Provisioning profile %s did not complete; the next yard update or yard migrate offers it again.\n", item.profile)
 		}
 		if ctx.Err() != nil {
 			return

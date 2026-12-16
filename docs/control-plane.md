@@ -1383,6 +1383,15 @@ usable in shallow checkouts. After adding a published baseline, fetch its releas
 `python3 dev/update-rollback-baseline.py`; review the snapshot and registry against the published
 release. The test rejects a stale snapshot. There is no additional packaging-time gate.
 
+The same snapshot records each profile's setting names: those its `yard.env` preset assigns and
+its `profile.json` declares. `TestPublishedProfileSettingsSurvive` refuses a name the current
+profile drops unless the package declares the rename in `renamed-settings.json`
+(`{"schema_version":1,"settings":[{"from":"OLD","to":"NEW"}]}`), and a dropped profile unless
+`config/retired-components.json` retires it. At every activation the `renamed-settings` owner
+copies the former value to the new name in each local yard registration that selects the profile in
+its own `ENVIRONMENT_PROFILES`, assigns the former name once and not the new one. The former
+assignment stays, so a rollback reads it and the rename needs no boundary.
+
 A changed registry must pass the shared `HistoryCompatibility` / `RegistryAdmitted` rule,
 including the target reader features and the predecessor declaration of whichever release is
 the retiring successor, or carry a `registry` boundary. A format change for an activation ID

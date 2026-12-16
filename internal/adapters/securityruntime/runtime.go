@@ -519,8 +519,17 @@ func (runtime Runtime) checkOwnedProxy(
 }
 
 func (runtime Runtime) checkOwnedPublicIngressProxy(name string, device, instanceConfig, guestNIC, localDevice map[string]string, contract resource.ProxyContract) error {
-	hostPort, _ := strconv.Atoi(runtime.Environment[contract.HostPortSetting])
-	protocol, guestPort, validGuestPort := contract.GuestEndpoint(hostPort)
+	portText := runtime.Environment[contract.HostPortSetting]
+	port, portErr := strconv.Atoi(portText)
+	invalidPort := portErr != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portText
+	if invalidPort && contract.IsOwnerIPv4Ingress() && contract.HostPortSetting != "" {
+		state := "is not set"
+		if portText != "" {
+			state = "is not a valid port"
+		}
+		return fmt.Errorf("proxy device %q has no valid owner ingress port: %s %s", name, contract.HostPortSetting, state)
+	}
+	protocol, guestPort, validGuestPort := contract.GuestEndpoint(port)
 	if !validGuestPort || !contract.IsOwnerIPv4Ingress() ||
 		contract.Profile == "" || contract.Resource == "" || contract.Device != name || !contract.OwnershipMetadata ||
 		runtime.Yard.YardKind != domain.YardVM || runtime.Yard.YardName == "" || runtime.Yard.YardName == "default" ||
@@ -551,11 +560,6 @@ func (runtime Runtime) checkOwnedPublicIngressProxy(name string, device, instanc
 	}
 	if interfaceName == "" || !validInterface(interfaceName, address.String()) {
 		return fmt.Errorf("proxy device %q owner IPv4 is not active on its configured interface", name)
-	}
-	portText := runtime.Environment[contract.HostPortSetting]
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portText {
-		return fmt.Errorf("proxy device %q has no valid owner ingress port", name)
 	}
 	guestIP := guestNIC["ipv4.address"]
 	guest, err := netip.ParseAddr(guestIP)
