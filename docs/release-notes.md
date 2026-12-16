@@ -1,18 +1,24 @@
 # Release notes
 
-## Unreleased
+## 0.39.1
 
 ### Amnezia
 
 - An update copies `RESOURCE_VPN_PORT` in the local registration of a yard created before 0.39.0
   to `RESOURCE_AWG_PORT` unless that is set, so the AmneziaWG port and an open route are kept.
   `RESOURCE_VPN_PORT` stays for a rollback. A yard defined only in a Git source still needs the
-  0.39.0 steps.
+  manual 0.39.0 steps.
 - Such a yard has no `RESOURCE_XRAY_PORT`; `xray up` refuses and names the `config set` command
   until it is set. `awg up` and `xray up` no longer open a route on a default port when the setting
   is unset.
 - `yard security` names an unset or invalid ingress port setting, and a failed provisioning offer
   after an update says the run did not complete instead of that the profile was not provisioned.
+
+### Agent bridge
+
+- A resumed Claude worker no longer finishes with `done` and an empty report when its previous turn
+  left a background task running. Background tasks still running when a turn ends are listed as
+  `background_tasks` in `result.json` and `events.jsonl`; the next `resume` or `stop` ends them.
 
 ## 0.39.0
 
@@ -79,8 +85,8 @@
 - The AmneziaWG resource and command are now `awg` (`yard awg`, formerly `yard vpn`), and its port
   setting is `RESOURCE_AWG_PORT` (formerly `RESOURCE_VPN_PORT`). `RESOURCE_VPN_PORT` is not carried
   over, whether `51820` or custom: in a yard created before 0.39.0 `RESOURCE_AWG_PORT` is unset, and
-  `yard security` and `provision amnezia` refuse an open AmneziaWG route. Run `yard awg down`, set
-  `RESOURCE_AWG_PORT` with `config set`, then `yard awg up`.
+  `yard security` and `provision amnezia` refuse an open AmneziaWG route. The 0.39.1 update sets it;
+  on 0.39.0, run `yard awg down`, set `RESOURCE_AWG_PORT` with `config set`, then `yard awg up`.
 - A new `xray` resource publishes XRay on TCP `RESOURCE_XRAY_PORT` (default 443) of the owner IPv4.
 - `init` and `start` no longer open the public VPN route; open each with `awg up`, `xray up` or
   `vpn-admin up`. A route the update left closed reopens the same way.
