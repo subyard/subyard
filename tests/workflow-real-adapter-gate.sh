@@ -149,22 +149,34 @@ hosted_without_reschedule_write="$(grep -v -Fx '      actions: write' "$HOSTED_W
 grep -Fq 'bash dev/ci/periodic-e2e.sh acceptance' "$HOSTED_WORKFLOW" \
   && grep -Fq 'python3 -B dev/ci/release-vm.py' "$HOSTED_WORKFLOW" \
   || fail 'hosted VM workflow must reuse pool setup and verify terminal collector selection'
-# A hosted job certifies exactly one selection: vm:p0-full leaves its catalog-required split
-# checks, which have their own hosted jobs, out of its collector invocation.
+# A hosted job certifies exactly one selection: each hosted check leaves the checks that the
+# collector would select with it, such as the split checks of vm:p0-full, out of its invocation.
 selection_tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-hosted-selection.XXXXXX")"
 eval "$(sed -n '/^run_collector_selection() {/,/^}$/p' "$ROOT/dev/ci/periodic-e2e.sh")"
 install -d -m 0700 "$selection_tmp/bin"
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ARGS_SEEN"\n' > "$selection_tmp/bin/python3"
 chmod 0700 "$selection_tmp/bin/python3"
-for selection in vm:p0-full profile:github; do
+selection_rows="$(PYTHONDONTWRITEBYTECODE=1 python3 -B - "$ROOT" <<'PY'
+import importlib.util, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("release_acceptance", root / "dev/release-acceptance.py")
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+receipt = {"requirements": a.core_vm_requirements(root)}
+for name in a.hosted_checks(root, "0.0.0", a.profile_inventory(root)):
+    print(name + "\t" + " ".join(sorted(a.selected_requirements(receipt, [name]))))
+PY
+)" || fail 'hosted selection rows could not be computed'
+grep -q $'^vm:p0-full\t.' <<<"$selection_rows" || fail 'hosted vm:p0-full lost its required split checks'
+while IFS=$'\t' read -r selection expected_excludes; do
+  : > "$selection_tmp/args"
   # shellcheck disable=SC2034 # read by the evaluated run_collector_selection
-  WORKSPACE="$ROOT" DOCKER_MIRROR=m PATH="$selection_tmp/bin:$PATH" ARGS_SEEN="$selection_tmp/$selection" \
+  WORKSPACE="$ROOT" DOCKER_MIRROR=m PATH="$selection_tmp/bin:$PATH" ARGS_SEEN="$selection_tmp/args" \
     run_collector_selection "$selection_tmp/out" "$selection" >/dev/null 2>&1 || true
-done
-[ "$(awk 'previous == "--exclude" { print } { previous = $0 }' "$selection_tmp/vm:p0-full" | sort | xargs)" \
-  = 'vm:p0-legacy-continuation vm:p0-power-systemd' ] \
-  && ! grep -q -x -- --exclude "$selection_tmp/profile:github" \
-  || fail 'hosted vm:p0-full must exclude exactly its required split checks'
+  grep -qx -- "$selection" "$selection_tmp/args" \
+    && [ "$(awk 'previous == "--exclude" { print } { previous = $0 }' "$selection_tmp/args" | sort | xargs)" = "$expected_excludes" ] \
+    || fail "hosted $selection must exclude exactly the checks its selection requires"
+done <<<"$selection_rows"
 rm -rf -- "$selection_tmp"
 # A rerun attempt of an older run is not stale: age counts from the latest attempt's start.
 STALE_WORKFLOW="$ROOT/.github/workflows/stale-runs.yml"
@@ -454,14 +466,14 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 hosted_blob}
 assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2", hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
-# Hosted release work that needs nested VMs uses the Intel-gated job, including the split-covered run.
+# Hosted release work that needs nested VMs uses the Intel-gated job.
 # A CI_HOSTED_RUNNER check runs its KVM guests on the hosted runner itself, on any CPU.
 release_declarations = a.check_declarations(root, a.profile_inventory(root))
 hosted_nested = {name for name, entry in release_declarations.items()
                  if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS - a.CI_HOSTED_RUNNER
 assert not {name for name in a.CI_HOSTED_RUNNER if "nested-kvm" in release_declarations[name]["needs"]}
-# Release smoke on the other images runs the declared smoke command, so it needs nested VMs too.
-assert "p0-release-smoke" in hosted_nested
+# The split-covered full run needs no nested VM; the release smoke on all three images does.
+assert "vm:p0-full" not in hosted_nested and "p0-release-smoke" in hosted_nested
 hosted_nested |= a.SMOKE_IMAGES.keys()
 assert a.hosted_nested_checks(root, a.profile_inventory(root)) == hosted_nested
 publication = module("publication", "dev/release-publication.py")
@@ -930,9 +942,13 @@ def for_image(entry, image):
             | {"command": ["--image", image, *entry["command"][2:]]} | ({"manual": True} if manual else {}))
 maintenance = "vm:p0-yard-maintenance"
 # Runner checks with a VM tier on the other images keep their proof there in the nested job.
+# Periodic runs the split checks of vm:p0-full under their P0 lane IDs.
+for name in declared_checks["vm:p0-full"]["requires"]:
+    declared_checks["p0:" + declared_checks[name]["command"][3]] = declared_checks[name]
 by_image = {name for name, entry in declared_checks.items() if entry.get("tier_by_image")}
 assert by_image >= {maintenance, "profile:android/gradle", "profile:telemetry/local", "profile:test-vms/memory-boundary",
-                    "p0:release", "p0:nested-teardown", "periodic:disk-tmp-acceptance"}
+                    "p0:release", "p0:nested-teardown", "periodic:disk-tmp-acceptance", "p0:real-incus",
+                    "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade"}
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
     assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in by_image]}
@@ -941,7 +957,7 @@ for image in images:
                            if entry["id"] not in by_image and (entry["tier"] != "runner" or image == ubuntu)]}
         for kind, group in ubuntu_plan.items()
     }
-    for name in by_image:
+    for name in by_image & {entry["id"] for group in ubuntu_plan.values() for entry in group["include"]}:
         tier = declared_checks[name]["tier_by_image"].get(image, declared_checks[name]["tier"])
         kind = "nested" if tier == "vm" else "checks"
         entry = next(entry for group in ubuntu_plan.values() for entry in group["include"] if entry["id"] == name)
@@ -2043,10 +2059,12 @@ assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
     name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
      "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"} | {
-    entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"] and entry["tier"] == "runner"}
+    entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"] and entry["tier"] == "runner"} | {
+    "p0:" + declared[name]["command"][3] for name in declared["vm:p0-full"]["requires"] if declared[name]["tier"] == "runner"}
+split_lanes = {"p0:" + declared[name]["command"][3]: declared[name] for name in declared["vm:p0-full"]["requires"]}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
-    entry["id"] for entry in [*core["checks"], *profile_checks]
-    if "nested-vm" in entry["needs"] and entry["id"] in entries
+    name for name, entry in [*((entry["id"], entry) for entry in [*core["checks"], *profile_checks]), *split_lanes.items()]
+    if "nested-vm" in entry["needs"] and name in entries
     and (entry["tier"] == "vm" or entry.get("tier_by_image", {}).get(debian) == "vm")}
 # A runner-tier check reaches the Intel-gated job only with nested-kvm, never with nested-vm alone;
 # the VM tier keeps nested-vm.
@@ -2065,9 +2083,11 @@ runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",
     "vm:p0-yard-maintenance", "profile:test-vms/memory-boundary",
+    "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade",
 }
-# Non-release runner lanes come from their declarations.
+# Non-release runner lanes come from their declarations; split lanes from their release checks.
 runner_lanes = {entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"] and entry["tier"] == "runner"}
+runner_lanes |= {name for name, entry in split_lanes.items() if entry["tier"] == "runner"}
 assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks | runner_lanes
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
            for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks | runner_lanes)
@@ -2082,7 +2102,7 @@ with patch.object(p.declarations, "load_core", return_value=moved_core):
     assert tiers["p0:legacy-continuation"] == "runner" and tiers["vm:p0-yard-maintenance"] == "vm"
     # A check restored to the VM tier also resumes its Intel scheduling.
     nested = {item["id"] for item in moved["nested"]["include"]}
-    assert {"vm:p0-yard-maintenance", "vm:staging-reliability"} <= nested
+    assert maintenance in nested
     assert next(item["cpu"] for item in moved["nested"]["include"] if item["id"] == maintenance) == 5
     runner = [item for item in moved["checks"]["include"] if item["id"] == "p0:legacy-continuation"]
     assert runner[0]["command"][:2] == ["--image", "ubuntu-24.04"]

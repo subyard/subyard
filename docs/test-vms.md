@@ -790,7 +790,9 @@ timeout --signal=TERM --kill-after=120 7200 dev/agent-e2e.sh \
 ```
 
 Release acceptance runs the same fixture as `vm:staging-reliability` through
-`dev/e2e/release-vm-check.sh`, whose lease purpose is `release-staging-reliability`. The allocated
+`dev/e2e/release-vm-check.sh`, whose lease purpose is `release-staging-reliability`. On Ubuntu 24.04
+it leases the hosted `runner` itself, after `periodic-e2e.sh` freed the runner's tool cache; the
+fixture refuses before setup when less than 34 GiB stays free for the cold builder peak and reserve. The allocated
 VM APT actor accepts only that purpose, `staging-reliability` and the test-vms
 `broker-cold-upgrade` lane.
 
@@ -856,13 +858,13 @@ retain host-free contracts.
 | `smoke` (default) | both allocated VMs; capacity/dependency preflight and one reboot | marked Incus, release and peer fixtures described below | publication smoke; see skill policy |
 | `boundary` | one broker lease; SSH connect deadlines | read-only facade, routes and negative probes | required in smoke and full |
 | `transport` | one system-container lease for the targeted lane and a bounded SSH disconnect probe | one marker-owned remote stdin reader that must end on disconnect, and a temporary controller log | also required in VM smoke and full |
-| `nested-teardown` | frozen current candidate, VM2, KVM and nested Incus; bounded install, boot and cleanup waits | marker-owned outer VM and nested yard, each bootstrapped through the public installer; data-boundary fixtures | targeted diagnostic; required in full |
+| `nested-teardown` | frozen current candidate, VM2, KVM and nested Incus; bounded install, boot and cleanup waits | marker-owned outer VM and nested yard, each bootstrapped through the public installer; data-boundary fixtures | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-nested-teardown` |
 | `full-uninstall` | one allocated VM and installed current candidate; bounded phase/reboot deadlines and a sink delay longer than 60 seconds | marker-owned yards, producers, credentials and installation roots; preserve foreign resources and selected-yard neighbors | singleton held-lease uninstall, interruption/retry and reboot acceptance |
 | `dependencies` | system-container lease with immutable image baseline and a 20-minute cold Go download deadline | marker-owned cold caches only | manual Periodic check `p0:dependencies` |
 | `real-incus` | VM1 when targeted/smoke and in the full owner chain; KVM, persistent Incus pool and 15-minute mutation deadlines | marked project, container, VM and image aliases | required in smoke and full |
 | `profile-resource` | VM1 and current candidate | marked bound-resource profile | `yard bind` needs idmapped `shift=true` devices, unavailable in system-container leases |
 | `newer-release` | VM1; published v0.32.0 direct pin with the staged candidate's migration registry, Go toolchain and prepared base image | marked fixture project and isolated runtime under `/var/tmp` | required in smoke and full |
-| `release` | VM1 fixture with two-VM allocation/preflight; bounded nested install/boot deadlines | fresh candidate yards, current and legacy convergence | targeted diagnostic; covered by the full owner chain |
+| `release` | VM1 fixture with two-VM allocation/preflight; bounded nested install/boot deadlines | fresh candidate yards, current and legacy convergence | targeted diagnostic; covered by the full owner chain; release acceptance runs it as `vm:p0-release` |
 | `power-systemd` | VM1 when targeted; VM2 worker in full; real Incus, Ubuntu 24.04/systemd 255; 900-second image-cache fill, 600-second local launch, 300-second restart and bounded TERM-to-KILL Incus commands | test-owned image alias, marker-owned synthetic incompatible-unit parser project plus snapshotted/restored host power runtime | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-power-systemd` |
 | `reboot-verify` | VM1, real Incus and cached image preparation; published-anchor upgrade, refused anchor rollback and a candidate-built compatible rollback/roll-forward fixture; two boot checks with bounded power reconciliation: the desired-running yard is restored after the first and the desired-stopped yard stays stopped after the second | marked upgrade fixture, two guest reboots, snapshotted/restored host power runtime | targeted transport/recovery diagnostic |
 | `legacy-continuation` | VM1 when targeted; VM2 worker in full; frozen installed candidate and two bounded reboots | explicitly synthetic unmarked native project, protected continuation grant and snapshotted/restored host power runtime | targeted grant lifecycle acceptance; required in full; release acceptance runs it as `vm:p0-legacy-continuation` |
@@ -1418,9 +1420,10 @@ SUBYARD_P0_WAIT_SECONDS=1200 \
 Release acceptance runs `vm:p0-full` as `--lane full --smoke-covered`: its required
 `p0-release-smoke` runs on the same candidate bundle, so the full check reports newer-release,
 release smoke and peer as covered instead of repeating them. It also adds `--split-covered`:
-power-systemd and legacy-continuation run as the separate
-`vm:p0-power-systemd` and `vm:p0-legacy-continuation` checks of the same candidate (hosted in
-release preparation), so VM2 runs only nested teardown. A standalone `--lane full` runs them all.
+release, nested teardown, power-systemd and legacy-continuation run as the separate
+`vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation`
+checks of the same candidate (hosted in release preparation), so the full check keeps only boundary,
+transport, cleanup and final verification on its two VMs. A standalone `--lane full` runs them all.
 
 After capacity preflight, boundary and transport pass, `--lane full` does not stop at the first failed
 phase. The parallel owner and auxiliary chain both finish, auxiliary stages continue after a failure,
@@ -1447,7 +1450,8 @@ operation and limit. The fixture never starts a second remote pull or launch aft
 
 The full matrix keeps the historical owner, real-Incus contract, release and broker-migration chain on VM1.
 VM2 independently runs nested teardown, container-image preparation, power-systemd and legacy-continuation in that order;
-with `--split-covered` it runs nested teardown only.
+with `--split-covered` the matrix does not run. A standalone split lane runs its own capacity preflight,
+cleanup and final verification; the boundary proof stays with `vm:p0-full`.
 Independent power-systemd, legacy-continuation, reboot-verify and release-smoke lanes reconcile Incus and cache
 their container image without repeating the real-Incus contract's container/VM launches and Go tests.
 The owner fixture packages its candidate once and reuses those exact assets across its independent

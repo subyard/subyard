@@ -1898,7 +1898,7 @@ while IFS= read -r lane; do
 done <<<"$lane_inventory"
 grep -Fq $'full\tboundary transport nested-teardown release power-systemd legacy-continuation newer-release release-smoke peer cleanup' <<<"$lane_inventory" \
   || fail 'continuous P0 gate lost a mandatory public-contract phase'
-grep -Fxq $'split-covered\tpower-systemd legacy-continuation' <<<"$lane_inventory" \
+grep -Fxq $'split-covered\trelease nested-teardown power-systemd legacy-continuation' <<<"$lane_inventory" \
   || fail 'P0 lane listing lost the lanes release acceptance runs as separate checks'
 
 (
@@ -4780,9 +4780,9 @@ full_dispatch_case() { # <name> <failing phases> <VMs whose recovery fails> <exp
   printf 'retained\n' > "$capacity/marker"
   set +e
   P0_DISPATCH="$reboot_lane_dispatch" P0_FUNCTIONS="$p0_independent_functions" FAILING=" $failing " DIRTY=" $dirty " \
-    CAPACITY_LOG_DIR="$capacity" bash -c '
+    CAPACITY_LOG_DIR="$capacity" P0_SPLIT_COVERED="${P0_SPLIT_COVERED:-0}" bash -c '
       set -euo pipefail
-      P0_LANE=full VM_COUNT=2 P0_BUNDLE_HASH=fixture boundary_calls=0
+      P0_LANE=full VM_COUNT=2 P0_BUNDLE_HASH=fixture boundary_calls=0 ENVIRONMENT_TYPE=subyard-pair
       P0_FAILED_PHASES=() P0_BLOCKED_PHASES=() P0_FAILURE_LOG_MODE=truncate P0_ACTIVE_PHASE_VMS=""
       declare -A P0_DIRTY_VM=() HOME_STATE_BEFORE=() DEFAULT_BUILD_CACHE_BEFORE=() MODULE_CACHE_BEFORE=()
       eval "$P0_FUNCTIONS"
@@ -4798,6 +4798,7 @@ full_dispatch_case() { # <name> <failing phases> <VMs whose recovery fails> <exp
       }
       transport_probes() { :; }
       run_full_matrix_phase() { step matrix 44; }
+      assert_split_lanes() { step split-lanes 44; }
       run_vm() { step "$2" 48; }
       release_smoke_lane() { step release-smoke 47; }
       peer_lane() { step peer 49; }
@@ -4827,6 +4828,8 @@ full_dispatch_case cleanup cleanup '' 45 $'matrix\nnewer-release\nevidence newer
 full_dispatch_case final-boundary final-boundary '' 45 $'matrix\nnewer-release\nevidence newer-release passed 0\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify failed 45\nrecover-vm1\nrecover-vm2'
 full_dispatch_case independent 'newer-release release-smoke' 1 48 $'matrix\nnewer-release\nevidence newer-release failed 48\nrecover-vm1\nevidence release-smoke blocked null\nevidence peer blocked null\ncleanup\nevidence cleanup passed 0\nevidence final-verify blocked null'
 full_dispatch_case recovered 'newer-release release-smoke' '' 48 $'matrix\nnewer-release\nevidence newer-release failed 48\nrecover-vm1\nrelease-smoke\nevidence release-smoke failed 47\nrecover-vm1\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
+# Release acceptance runs every matrix stage as its own check; the full run keeps only its final checks.
+P0_SPLIT_COVERED=1 full_dispatch_case split-covered '' '' 0 $'split-lanes\nnewer-release\nevidence newer-release passed 0\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
 grep -Fq 'full P0 failed=newer-release(48),release-smoke(47) blocked=' "$TMP/full-dispatch-recovered.log" \
   && grep -Fq 'full P0 failed=newer-release(48) blocked=release-smoke,peer,final-verify' "$TMP/full-dispatch-independent.log" \
   || fail 'full P0 summary lost the fixed failure or blocked order'
@@ -4905,16 +4908,6 @@ full_matrix_case unrecovered-last legacy-continuation 2 \
   $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/fixture-platform passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix/legacy-continuation failed 34\nparallel-matrix failed 1' \
   'parallel-matrix/legacy-continuation:34'
 [ "$(cat "$TMP/full-matrix-unrecovered-last/dirty")" = 2 ] || fail 'unverified VM2 after the last stage did not block later phases'
-# Release acceptance runs the VM2 upgrade stages as separate checks: only nested teardown remains, unarmed.
-P0_SPLIT_COVERED=1 full_matrix_case split-covered '' '' 'nested-teardown' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix passed 0' ''
-[ -z "$(find "$TMP/full-matrix-split-covered" -name 'full-*-vm')" ] \
-  || fail 'split-covered full matrix armed an upgrade fixture it does not run'
-P0_SPLIT_COVERED=1 full_matrix_case split-covered-unrecovered nested-teardown 2 $'nested-teardown\nrecover-vm2' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown failed 31\nparallel-matrix failed 1' \
-  'parallel-matrix/nested-teardown:31'
-[ "$(cat "$TMP/full-matrix-split-covered-unrecovered/dirty")" = 2 ] \
-  || fail 'split-covered full matrix lost the unverified VM2 blocker'
 # The split lanes must be exactly the VM2 tail; a new VM2 stage or a renamed lane refuses.
 for split_mutation in none extra-stage missing-split foreign-lane; do
   split_rc=0
@@ -4957,7 +4950,8 @@ install -d -m 0700 "$split_evidence"
 split_sha="$(printf '%064d' 7)"
 for split_binding in bound no-evidence other-bundle other-sha missing-check; do
   jq -n --arg sha "$split_sha" --arg missing "$split_binding" \
-    '{candidate_bundle_sha256: $sha, checks: ({"vm:p0-full": {}, "vm:p0-power-systemd": {}, "vm:p0-legacy-continuation": {}}
+    '{candidate_bundle_sha256: $sha, checks: ({"vm:p0-full": {}, "vm:p0-power-systemd": {}, "vm:p0-legacy-continuation": {},
+                                              "vm:p0-release": {}, "vm:p0-nested-teardown": {}}
       | if $missing == "missing-check" then del(.["vm:p0-power-systemd"]) else . end)}' > "$split_evidence/receipt.json"
   split_rc=0
   (

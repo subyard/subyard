@@ -2810,7 +2810,8 @@ class HostedInventory(unittest.TestCase):
         self.assertEqual(m.CI_HOSTED_RUNNER, {
             "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
             "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
-            "vm:p0-yard-maintenance"})
+            "vm:p0-yard-maintenance", "vm:p0-release", "vm:p0-nested-teardown",
+            "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade"})
         hosted = ("SUBYARD_E2E_TIER", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")
         environment = {key: value for key, value in os.environ.items() if key not in hosted}
         broker = []
@@ -2910,7 +2911,7 @@ class HostedInventory(unittest.TestCase):
         }
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
-        self.assertEqual(len(current), 51)
+        self.assertEqual(len(current), 53)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

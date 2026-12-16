@@ -455,8 +455,8 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:integration-selection/default", "vm:integration-selection/container",
     "vm:integration-selection/special", "vm:disabled-components",
     "profile:test-vms/full-uninstall", "profile:github", "vm:p0-full-uninstall",
-    # Split from vm:p0-full, whose --split-covered matrix keeps only the nested-VM stages.
-    "vm:p0-power-systemd", "vm:p0-legacy-continuation",
+    # Split from vm:p0-full, whose --split-covered run keeps only its boundary and final checks.
+    "vm:p0-power-systemd", "vm:p0-legacy-continuation", "vm:p0-release", "vm:p0-nested-teardown",
     "profile:subyard-dev", "profile:openclaw", "profile:git-fetch", "profile:hermes",
     "profile:telemetry/published-rollback", "profile:user-dotfiles", "profile:user-skills",
     "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
@@ -478,7 +478,8 @@ CI_HOSTED_CHECKS = frozenset({
 CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({
     "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
     "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
-    "vm:p0-yard-maintenance",
+    "vm:p0-yard-maintenance", "vm:p0-release", "vm:p0-nested-teardown",
+    "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade",
 })
 # release-vm.yml Git blobs reviewed to execute one exact collector selection per job.
 CI_HOSTED_POLICIES = frozenset({

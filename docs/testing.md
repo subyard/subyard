@@ -1018,7 +1018,7 @@ use the same check ID and image.
 
 | Check ID | Controller budget | Fixture |
 | --- | ---: | --- |
-| `p0:real-incus` | 90 min | One VM, real Incus container and nested VM lifecycle, Intel retry |
+| `p0:real-incus` | 90 min | Hosted runner on ubuntu-24.04, one VM with Intel retry on the other images; real Incus container and nested VM lifecycle |
 | `p0:reboot-verify` | 90 min | One VM, published anchor upgrade, compatible rollback and roll-forward, two reboots |
 | `periodic:entity-naming-acceptance` | 60 min | Two VMs, real SSH, host registration and identity lifecycle |
 | `periodic:preview-acceptance` | 90 min | Two VMs, local and remote container previews with a synthetic Tailnet route |
@@ -1105,12 +1105,13 @@ singleton. Commands and exact coverage are documented in
 | T1 | Affected host-free package, race, shell, CLI or frontend checks. Typical target: at most 3 minutes; broader owning checks may take longer. |
 | T2 | The full host-free suite, `./tests/run.sh`. |
 | T3 | Existing targeted E2E lanes or real-host checks for affected physical boundaries. |
-| T4 | A fresh full P0 of a frozen candidate: `dev/e2e/p0-acceptance.sh --slot N --lane full` with `SUBYARD_E2E_CANDIDATE_BUNDLE` and `SUBYARD_E2E_CANDIDATE_SHA256` from `dev/release-acceptance.py prepare`; release acceptance runs it as `vm:p0-full` with `--split-covered` plus the separate `vm:p0-power-systemd` and `vm:p0-legacy-continuation` checks. |
+| T4 | A fresh full P0 of a frozen candidate: `dev/e2e/p0-acceptance.sh --slot N --lane full` with `SUBYARD_E2E_CANDIDATE_BUNDLE` and `SUBYARD_E2E_CANDIDATE_SHA256` from `dev/release-acceptance.py prepare`; release acceptance runs it as `vm:p0-full` with `--split-covered` plus the separate `vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation` checks. |
 
 A fresh standalone full pass also satisfies its contained T3 lanes: smoke, boundary, transport, nested
 teardown, real Incus, release, power/systemd (including reboot verification), legacy
 continuation, peer and cleanup. In release acceptance, full P0 is a fresh `vm:p0-full --split-covered`
-plus its split lane checks (`vm:p0-power-systemd`, `vm:p0-legacy-continuation`)
+plus its split lane checks (`vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd`,
+`vm:p0-legacy-continuation`)
 of the same frozen candidate. The catalog's `requires` field on `p0-full` declares them: once
 `vm:p0-full` is requested or has any recorded result (run, imported or transferred), the aggregate is
 not `passed` until each of them passes. Each runs the full pass's final home, cache, capacity and

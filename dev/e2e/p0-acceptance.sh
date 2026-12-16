@@ -53,8 +53,8 @@ FULL_P0_LANES=(boundary transport nested-teardown release power-systemd legacy-c
 # VM2 chain of the full matrix, in order.
 FULL_AUX_STAGES=(nested-teardown fixture-platform power-systemd legacy-continuation)
 # Release acceptance runs these full-matrix lanes as their own catalog checks of the same candidate.
-# They must be exactly the VM2 chain after nested teardown and its platform prerequisite.
-FULL_SPLIT_LANES=(power-systemd legacy-continuation)
+# They must be exactly the VM1 owner stage and the VM2 chain without its platform prerequisite.
+FULL_SPLIT_LANES=(release nested-teardown power-systemd legacy-continuation)
 
 # Reuse one ordinary broker lease for the full matrix. This avoids the retired raw SSH-config
 # export and ensures every direct and bundled command addresses the same disposable allocation.
@@ -65,9 +65,12 @@ VM_COUNT=2
 
 die() { printf 'p0-acceptance: %s\n' "$*" >&2; exit 2; }
 assert_split_lanes() {
-  local lane
-  [ "${FULL_AUX_STAGES[*]}" = "nested-teardown fixture-platform ${FULL_SPLIT_LANES[*]}" ] \
-    || die 'split lanes must be exactly the VM2 chain after nested-teardown and fixture-platform'
+  local lane expected=(release)
+  for lane in "${FULL_AUX_STAGES[@]}"; do
+    [ "$lane" = fixture-platform ] || expected+=("$lane")
+  done
+  [ "${FULL_SPLIT_LANES[*]}" = "${expected[*]}" ] \
+    || die 'split lanes must be exactly the owner stage and the VM2 chain without fixture-platform'
   for lane in "${FULL_SPLIT_LANES[@]}"; do
     case " ${FULL_P0_LANES[*]} " in *" $lane "*) ;; *) die "split lane $lane is not a full P0 lane" ;; esac
   done
@@ -107,8 +110,9 @@ The --slot N form runs the release smoke. Use --lane full for the complete compa
 recovery matrix. Targeted lanes are diagnostics; they do not replace the release smoke.
 Release acceptance adds --smoke-covered to --lane full: its required smoke runs on the same
 candidate bundle, so newer-release, release-smoke and peer are not repeated there. It also adds
---split-covered: power-systemd and legacy-continuation run as separate release
-checks of the same candidate, so the full matrix runs only release and nested-teardown.
+--split-covered: release, nested-teardown, power-systemd and legacy-continuation run as separate
+release checks of the same candidate, so the full run keeps only boundary, transport, cleanup and
+final verification.
 Every lane sets up its own prerequisites on clean VMs. Record passed, failed and pending
 lanes with source/baseline identity and evidence in the current task plan; invoke remaining
 lanes explicitly. A required full P0 must always run fresh within one lease; in release acceptance
@@ -713,11 +717,6 @@ assert_capacity_transport_stable() {
   done
 }
 
-targeted_capacity_report() {
-  assert_capacity_transport_stable
-  capacity_report
-}
-
 verify_cache_lifecycle() {
   local vm after default_after module_after growth max_growth=33554432
   for ((vm=1; vm<=VM_COUNT; vm++)); do
@@ -1063,8 +1062,6 @@ full_aux_lane() (
   FULL_AUX_BLOCKED=''
   FULL_AUX_LAST_STATUS=''
   run_full_aux_stage nested-teardown run_vm 2 nested-teardown
-  # The remaining stages and their platform prerequisite are separate release checks.
-  [ "${P0_SPLIT_COVERED:-0}" = 0 ] || exit 0
   run_full_aux_stage fixture-platform run_vm 2 fixture-platform
   [ "$FULL_AUX_LAST_STATUS" != failed ] || FULL_AUX_BLOCKED="${FULL_AUX_BLOCKED:-depends on failed fixture-platform}"
   [ -e "$FULL_POWER_ARM_FILE" ] || arm_full_fixture "$FULL_POWER_ARM_FILE" 2
@@ -1178,15 +1175,9 @@ run_full_matrix_phase() {
   FULL_AUX_STAGE_FILE="$LOCAL_TEMP/full-aux-stage"
   FULL_AUX_RESULTS_FILE="$LOCAL_TEMP/full-aux-results"
   : > "$FULL_AUX_RESULTS_FILE"
-  if [ "${P0_SPLIT_COVERED:-0}" = 1 ]; then
-    assert_split_lanes
-    # No VM2 upgrade fixture runs, so none is armed for cleanup.
-    FULL_AUX_STAGES=(nested-teardown)
-  else
-    FULL_POWER_ARM_FILE="$LOCAL_TEMP/full-power-vm"
-    POWER_SYSTEMD_LANE_VM=2
-    arm_full_fixture "$FULL_POWER_ARM_FILE" 2
-  fi
+  FULL_POWER_ARM_FILE="$LOCAL_TEMP/full-power-vm"
+  POWER_SYSTEMD_LANE_VM=2
+  arm_full_fixture "$FULL_POWER_ARM_FILE" 2
   printf '  [ .. ] phase=parallel-matrix bundle=%s timeout=%ss\n' \
     "$P0_BUNDLE_HASH" "$FULL_MATRIX_TIMEOUT_SECONDS"
   failures="${#P0_FAILED_PHASES[@]}"
@@ -1422,7 +1413,8 @@ full_final_verify() {
   done
   verify_cache_lifecycle
   capacity_report
-  verify_boundary
+  # A hosted runner lease has no broker facade; vm:p0-full keeps the boundary proof.
+  [ "$ENVIRONMENT_TYPE" = runner ] || verify_boundary
 }
 
 # Matrix fixtures install the frozen candidate; refuse before allocation instead of failing per stage.
@@ -1461,11 +1453,14 @@ fi
 case "$P0_LANE" in
   boundary) run_phase boundary verify_boundary ;;
   nested-teardown)
+    # Release acceptance runs this lane alone; it keeps the full run's final verification.
+    capture_final_baseline
     run_phase capacity-preflight preflight_lane
     start_capacity_monitors
     run_phase nested-teardown nested_teardown_lane
     run_phase cleanup cleanup_lane
-    run_phase capacity-report targeted_capacity_report
+    run_phase transport-stable assert_capacity_transport_stable
+    run_phase final-verify full_final_verify
     find "$CAPACITY_LOG_DIR" -depth -delete
     CAPACITY_LOG_DIR=''
     ;;
@@ -1502,11 +1497,14 @@ case "$P0_LANE" in
     run_phase cleanup run_vm 1 capacity-verify-cleanup
     ;;
   release)
+    # Release acceptance runs the owner stage alone; it keeps the full run's final verification.
+    capture_final_baseline
     run_phase capacity-preflight preflight_lane
     start_capacity_monitors
     run_phase release run_vm 1 owner
     run_phase cleanup cleanup_lane
-    run_phase capacity-report targeted_capacity_report
+    run_phase transport-stable assert_capacity_transport_stable
+    run_phase final-verify full_final_verify
     find "$CAPACITY_LOG_DIR" -depth -delete
     CAPACITY_LOG_DIR=''
     ;;
@@ -1549,10 +1547,12 @@ case "$P0_LANE" in
     run_phase transport transport_probes
     if [ "$P0_LANE" = full ]; then
       # Prerequisites above stop the run; these phases report every failure together.
-      run_full_matrix_phase
       if [ "${P0_SPLIT_COVERED:-0}" = 1 ]; then
+        assert_split_lanes
         printf '  [ ok ] phase=%s covered by separate release checks of candidate=%s\n' \
           "$(IFS=,; printf '%s' "${FULL_SPLIT_LANES[*]}")" "${SUBYARD_E2E_CANDIDATE_SHA256:-}"
+      else
+        run_full_matrix_phase
       fi
       if [ "${P0_SMOKE_COVERED:-0}" = 1 ]; then
         printf '  [ ok ] phase=newer-release,release-smoke,peer covered by the release smoke of candidate=%s\n' "${SUBYARD_E2E_CANDIDATE_SHA256:-}"

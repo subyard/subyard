@@ -10,9 +10,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 # shellcheck source=dev/e2e/lib-power-upgrade-contracts.sh
 . "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
 cd "$ROOT"
-[ "${SUBYARD_E2E_VM:-}" = 1 ] && [ "${SUBYARD_E2E_TYPE:-}" = android-test ] \
+[ "${SUBYARD_E2E_VM:-}" = 1 ] && { [ "${SUBYARD_E2E_TYPE:-}" = android-test ] || [ "${SUBYARD_E2E_TYPE:-}" = runner ]; } \
   && sudo -n test -f /run/subyard-e2e-lease.json \
-  || { echo 'staging-reliability: requires allocated Android VM1' >&2; exit 2; }
+  || { echo 'staging-reliability: requires allocated Android VM1 or the hosted runner' >&2; exit 2; }
+# The hosted runner has a fixed disk: refuse before setup when the cold builder peak and reserve do not fit.
+if [ "$SUBYARD_E2E_TYPE" = runner ] && [ "$(df -B1 --output=avail /var/tmp | tail -1)" -lt 36507222016 ]; then
+  echo 'staging-reliability: hosted runner has less than 34 GiB free for the cold builder' >&2; exit 2
+fi
 readonly -a OUTER_E2E_CONTEXT=("${SUBYARD_E2E_PROJECT:-}" \
   "${SUBYARD_E2E_RUN_ID:-}" "${SUBYARD_E2E_SLOT:-}" "${SUBYARD_E2E_PURPOSE:-}")
 TOKEN=''
@@ -485,6 +489,12 @@ reclaim_owner_apt_indexes() {
     outer_vm) executor=(sudo -n timeout --signal=TERM --kill-after=5 30) ;;
     *) return 1 ;;
   esac
+  # This reclaim only frees disk on a disposable VM. A runner lease is the hosted machine, whose
+  # APT state comes from its image; periodic-e2e.sh freed its disk and the guard above checked it.
+  if [ "$scope" = outer_vm ] && [ "$SUBYARD_E2E_TYPE" = runner ]; then
+    printf 'staging-reliability: skipped the allocated VM APT reclaim on the hosted runner\n'
+    return 0
+  fi
   # Installation is complete. These downloaded indexes are reproduced by
   # apt-get update; keep sources, package databases and all native lock inodes.
   "${executor[@]}" python3 - "$scope" "$P0_CAPACITY_STATE_ROOT" "$MARKER" "$(id -u)" \
@@ -495,7 +505,7 @@ root=pathlib.Path('/var/lib/apt/lists')
 archives=pathlib.Path('/var/cache/apt/archives') if scope=='outer_vm' else None
 locks=['/var/lib/dpkg/lock-frontend','/var/lib/dpkg/lock','/var/lib/apt/lists/lock']
 def canonical(path):
-    if path.resolve()!=path or not path.exists(): raise RuntimeError('unsafe APT metadata path')
+    if path.resolve()!=path or not path.exists(): raise RuntimeError(f'unsafe APT metadata path: {path}')
     return path.lstat()
 def private_file(path,owner,mode):
     item=canonical(path)
