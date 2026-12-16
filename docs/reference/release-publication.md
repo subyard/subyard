@@ -57,7 +57,7 @@ alone never selects a legacy policy.
 ### Hosted release checks
 
 After downloading the preparation artifact, `prepare` dispatches `release-vm.yml` asynchronously for
-the 54 exact IDs in `CI_HOSTED_CHECKS`, which with the CI-prepared checks cover every release check.
+the 53 exact IDs in `CI_HOSTED_CHECKS`, which with the CI-prepared checks cover every release check.
 The request needs a branch whose head is the candidate commit and a candidate `release-vm.yml` blob in
 `CI_HOSTED_NESTED_POLICIES`; otherwise `prepare` prints `CI-HOSTED-SKIP all: REASON` and dispatches
 nothing. Repeating preparation discovers the durable request in `ci-hosted.json` instead of
@@ -69,7 +69,7 @@ never cancels the others).
 Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`: the Android `share`,
 `gradle` and `memory-lease` lanes, the telemetry `local` and `resources` lanes,
 `profile:test-vms/memory-boundary`, `profile:test-vms/broker-cold-upgrade`, `vm:p0-yard-maintenance`,
-`vm:staging-reliability`, `p0:real-incus` and the P0 `vm:p0-release` and `vm:p0-nested-teardown`
+`vm:staging-reliability` and the P0 `vm:p0-release` and `vm:p0-nested-teardown`
 checks. Each such job runs
 `periodic-e2e.sh acceptance` with `SUBYARD_E2E_TIER=runner` and leases the ubuntu-24.04 runner
 itself at the check's declared runner tier, as Periodic E2E does. This holds at the full release
@@ -82,8 +82,11 @@ physical check requires a VM at the full level. Hosted jobs with a pool set its 
 the candidate check's `lease.cpu` when declared.
 
 Hosted checks that declare `needs: ["nested-vm"]` and resolve to the VM tier at the full release
-level need a supported Intel runner and go in the `nested` input. The release smoke on all three
-images and `vm:p0-full` run with `--real-incus-covered` and `--split-covered` and need no nested VM. Like the [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each
+level need a supported Intel runner and go in the `nested` input. The release smoke runs on all
+three images; on `debian-13` and `ubuntu-26.04` it includes its nested real-Incus phase and goes in
+`nested`. On `ubuntu-24.04` its `requires_by_image` makes it run with `--real-incus-covered` and require
+`vm:p0-release`, whose owner stage runs real-incus on the hosted runner, so it needs no nested VM.
+`vm:p0-full --split-covered` needs no nested VM either. Like the [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each
 runs as job `CHECK #1` in the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or
 on an Intel runner under Hyper-V skips the check and leaves no evidence. The `reschedule` job of a
 run's first attempt dispatches the checks whose copies all skipped as `Subyard REQUEST nested attempt N`
@@ -635,7 +638,7 @@ Nested-VM checks run in the Intel-gated `nested` job and its retry chain describ
 [hosted release checks](#hosted-release-checks). The matrix lanes of `vm:p0-full` (release, nested
 teardown, power-systemd and legacy-continuation) are the hosted `vm:p0-release`,
 `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation` checks, which its
-`--split-covered` run does not repeat; the release smoke's real-Incus lane is `p0:real-incus`. A check that
+`--split-covered` run does not repeat. A check that
 exceeds the 350-minute job limit must be split; it cannot leave `CI_HOSTED_CHECKS` and still gate a release.
 See [release publication](release-publication.md) for identity and policy rules. The local
 contracts are `tests/release-acceptance.sh`, `tests/release-publication.sh` and

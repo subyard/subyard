@@ -13,6 +13,9 @@ IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 RUNNER_IMAGE = "ubuntu-24.04"
 RELEASE_SMOKE = "p0-release-smoke"
 RELEASE_SMOKE_IMAGES = {RELEASE_SMOKE: IMAGES[0], **{f"vm:{RELEASE_SMOKE}/{image}": image for image in IMAGES[1:]}}
+# On an image in its requires_by_image, the release smoke skips its nested real-Incus phase, which
+# the listed checks of the same candidate run.
+REAL_INCUS_COVERED = "--real-incus-covered"
 CORE_PREFIXES = ("vm:", "p0:", "periodic:", "published:")
 RELEASE_WRAPPER = "dev/e2e/release-vm-check.sh"
 
@@ -113,6 +116,14 @@ def slot_command(command, slot, index=None):
     return [*command[:index], "--slot", str(slot), *command[index:]]
 
 
+def smoke_image_entry(entry, image):
+    """The release smoke declaration as run on one image."""
+    if entry.get("id") != RELEASE_SMOKE or image not in entry.get("requires_by_image", {}):
+        return entry
+    return entry | {"command": [*entry["command"], REAL_INCUS_COVERED],
+                    "needs": [need for need in entry["needs"] if need != "nested-vm"]}
+
+
 def launch_command(entry, slot, *, release=False, token=None, image=None):
     """Build the physical invocation, preserving the existing release and Periodic timeout boundaries."""
     command = entry["command"]
@@ -150,7 +161,7 @@ def is_live(name):
 
 
 CHECK_FIELDS = {"id", "command", "tier", "needs", "lease", "timeout_seconds", "images", "release", "schedule"}
-CORE_FIELDS = {"requires", "p0_full", "slot_index", "purpose", "source_only"}
+CORE_FIELDS = {"requires", "requires_by_image", "p0_full", "slot_index", "purpose", "source_only"}
 CHECK_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}(?::[a-z0-9][a-z0-9.-]{0,63})?(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,79})?")
 LEASE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 SCRIPT = re.compile(r"(?:dev|config/profiles)/[A-Za-z0-9_./-]+\.sh")
@@ -206,9 +217,15 @@ def validate_checks(root, path, document, profile=None):
             refusals.append("p0_excluded must list distinct lane names")
         if "published_images" in document and not valid_images(document["published_images"]):
             refusals.append("published_images must list distinct supported default images")
-        release_checks = [entry for entry in checks if isinstance(entry, dict) and entry.get("release") is True
-                          and isinstance(entry.get("id"), str)]
-        refusals.extend(requirement_refusals(release_checks))
+        release_vm_checks = [entry for entry in checks if isinstance(entry, dict) and entry.get("release") is True
+                             and isinstance(entry.get("id"), str) and entry["id"].startswith("vm:")]
+        refusals.extend(requirement_refusals(release_vm_checks))
+        release_vm_ids = {entry["id"] for entry in release_vm_checks}
+        for entry in checks:
+            if isinstance(entry, dict) and isinstance(entry.get("requires_by_image"), dict) and any(
+                    not isinstance(names, list) or not names or len(set(map(str, names))) != len(names)
+                    or any(name not in release_vm_ids for name in names) for names in entry["requires_by_image"].values()):
+                refusals.append(f"{entry.get('id')}: requires_by_image must list distinct release VM checks")
     if refusals:
         raise ValueError(f"{path.relative_to(root)}: " + "; ".join(refusals))
 
@@ -262,8 +279,13 @@ def check_refusals(root, path, entry, profile):
     if "purpose" in entry and (driver != "guest" or not isinstance(entry["purpose"], str) or not LEASE_NAME.fullmatch(entry["purpose"])):
         yield "purpose must name a guest lease"
     if "requires" in entry and (entry["requires"] is None or entry.get("release") is not True
-                                or not isinstance(name, str) or not (name.startswith("vm:") or name == RELEASE_SMOKE)):
-        yield "requires must list other release checks of a release VM check or the release smoke"
+                                or not isinstance(name, str) or not name.startswith("vm:")):
+        yield "requires must list other release VM checks"
+    if "requires_by_image" in entry and (name != RELEASE_SMOKE or not isinstance(entry["requires_by_image"], dict)
+                                         or not entry["requires_by_image"]
+                                         or any(image not in IMAGES for image in entry["requires_by_image"])
+                                         or not isinstance(command, list) or REAL_INCUS_COVERED in command):
+        yield "requires_by_image must map supported images of the release smoke to the checks that cover its real-Incus phase"
     if entry.get("source_only") and driver != "guest":
         yield "source_only applies only to guest checks"
 
@@ -451,10 +473,6 @@ def profile_checks(name, profile):
     return checks
 
 
-# A covered run skips work that the checks in its requires run separately for the same candidate.
-COVERED_FLAGS = ("--split-covered", "--real-incus-covered")
-
-
 def requirement_refusals(entries):
     refusals = []
     ids = {entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
@@ -462,15 +480,15 @@ def requirement_refusals(entries):
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             continue
         requires = entry.get("requires")
-        split = isinstance(entry.get("command"), list) and any(flag in entry["command"] for flag in COVERED_FLAGS)
+        split = isinstance(entry.get("command"), list) and "--split-covered" in entry["command"]
         if requires is None:
             if split:
-                refusals.append(f"{entry['id']}: a covered run needs the checks that run its split lanes in requires")
+                refusals.append(f"{entry['id']}: --split-covered needs the checks that run its split lanes in requires")
         elif (not isinstance(requires, list) or not requires or len(set(map(str, requires))) != len(requires)
               or any(not isinstance(name, str) or name == entry["id"] or name not in ids for name in requires)):
             refusals.append(f"{entry['id']}: requires must list distinct other catalog checks")
         elif not split:
-            refusals.append(f"{entry['id']}: requires applies only to a --split-covered full P0 run or a --real-incus-covered smoke")
+            refusals.append(f"{entry['id']}: requires applies only to a --split-covered full P0 run")
     return refusals
 
 

@@ -861,7 +861,7 @@ retain host-free contracts.
 | `nested-teardown` | frozen current candidate, VM2, KVM and nested Incus; bounded install, boot and cleanup waits | marker-owned outer VM and nested yard, each bootstrapped through the public installer; data-boundary fixtures | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-nested-teardown` |
 | `full-uninstall` | one allocated VM and installed current candidate; bounded phase/reboot deadlines and a sink delay longer than 60 seconds | marker-owned yards, producers, credentials and installation roots; preserve foreign resources and selected-yard neighbors | singleton held-lease uninstall, interruption/retry and reboot acceptance |
 | `dependencies` | system-container lease with immutable image baseline and a 20-minute cold Go download deadline | marker-owned cold caches only | manual Periodic check `p0:dependencies` |
-| `real-incus` | VM1 when targeted/smoke and in the full owner chain; KVM, persistent Incus pool and 15-minute mutation deadlines | marked project, container, VM and image aliases | required in smoke and full; release acceptance runs it as `p0:real-incus` (hosted `runner` on Ubuntu 24.04, VM elsewhere) |
+| `real-incus` | VM1 when targeted/smoke and in the full owner chain; KVM, persistent Incus pool and 15-minute mutation deadlines | marked project, container, VM and image aliases | required in smoke and full; on Ubuntu 24.04 release acceptance covers it by the `vm:p0-release` owner stage |
 | `profile-resource` | VM1 and current candidate | marked bound-resource profile | `yard bind` needs idmapped `shift=true` devices, unavailable in system-container leases |
 | `newer-release` | VM1; published v0.32.0 direct pin with the staged candidate's migration registry, Go toolchain and prepared base image | marked fixture project and isolated runtime under `/var/tmp` | required in smoke and full |
 | `release` | VM1 fixture with two-VM allocation/preflight; bounded nested install/boot deadlines | fresh candidate yards, current and legacy convergence | targeted diagnostic; covered by the full owner chain; release acceptance runs it as `vm:p0-release` |
@@ -1423,10 +1423,12 @@ release smoke and peer as covered instead of repeating them. It also adds `--spl
 release, nested teardown, power-systemd and legacy-continuation run as the separate
 `vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation`
 checks of the same candidate (hosted in release preparation), so the full check keeps only boundary,
-transport, cleanup and final verification on its two VMs. Likewise the release smoke runs with
-`--real-incus-covered`: its real-Incus phase is the separate `p0:real-incus` check, and the smoke
-prepares only the fixture platform. Outside the release collector this flag is accepted only in
-Periodic E2E, which runs `p0:real-incus` itself. A standalone `--lane full` or smoke runs them all.
+transport, cleanup and final verification on its two VMs. The release smoke runs on all three
+images. On `debian-13` and `ubuntu-26.04` it includes its nested real-Incus phase. On `ubuntu-24.04`
+it runs with `--real-incus-covered` and requires `vm:p0-release`, whose owner stage runs real-incus
+for the same candidate; the smoke then prepares only the fixture platform. Outside the release
+collector this flag is accepted only in Periodic E2E, which runs that stage as `p0:release`.
+A standalone `--lane full` or smoke runs them all.
 
 After capacity preflight, boundary and transport pass, `--lane full` does not stop at the first failed
 phase. The parallel owner and auxiliary chain both finish, auxiliary stages continue after a failure,

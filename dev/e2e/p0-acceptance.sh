@@ -35,7 +35,7 @@ P0_LANE=smoke
 # Release acceptance runs the required smoke on the same candidate bundle; its phases are not repeated.
 P0_SMOKE_COVERED=0
 P0_SPLIT_COVERED=0
-# Release acceptance runs real-incus as its own check of the same candidate; the smoke skips it.
+# On ubuntu-24.04 the release owner stage, vm:p0-release, runs real-incus for the same candidate.
 P0_REAL_INCUS_COVERED=0
 P0_EVIDENCE=''
 P0_FAILURE_LOG=''
@@ -114,8 +114,8 @@ Release acceptance adds --smoke-covered to --lane full: its required smoke runs 
 candidate bundle, so newer-release, release-smoke and peer are not repeated there. It also adds
 --split-covered: release, nested-teardown, power-systemd and legacy-continuation run as separate
 release checks of the same candidate, so the full run keeps only boundary, transport, cleanup and
-final verification. The release smoke gets --real-incus-covered: real-incus runs as the separate
-p0:real-incus check of the same candidate, so the smoke prepares only the Incus platform.
+final verification. On ubuntu-24.04 the release smoke gets --real-incus-covered: the owner stage of
+vm:p0-release runs real-incus for the same candidate, so the smoke prepares only the Incus platform.
 Every lane sets up its own prerequisites on clean VMs. Record passed, failed and pending
 lanes with source/baseline identity and evidence in the current task plan; invoke remaining
 lanes explicitly. A required full P0 must always run fresh within one lease; in release acceptance
@@ -1390,10 +1390,10 @@ split_covered_by_collector() {
   covered_by_collector "${checks[@]}"
 }
 
-# Periodic E2E runs p0:real-incus as its own default check of the same commit and image. Its
-# results never count as release acceptance.
+# Periodic E2E runs the owner stage as p0:release, a default check of the same commit and image.
+# Its results never count as release acceptance.
 real_incus_covered() {
-  covered_by_collector p0:real-incus || [ "${SUBYARD_E2E_PERIODIC:-}" = 1 ]
+  covered_by_collector vm:p0-release || [ "${SUBYARD_E2E_PERIODIC:-}" = 1 ]
 }
 
 # A capture of each VM before the run, compared by full_final_verify.
@@ -1431,7 +1431,7 @@ full_final_verify() {
   verify_cache_lifecycle
   capacity_report
   # A hosted runner lease has no broker facade; vm:p0-full keeps the boundary proof.
-  [ "$ENVIRONMENT_TYPE" != subyard-pair ] || verify_boundary
+  [ "$ENVIRONMENT_TYPE" = runner ] || verify_boundary
 }
 
 # Matrix fixtures install the frozen candidate; refuse before allocation instead of failing per stage.
@@ -1440,7 +1440,7 @@ full_final_verify() {
 [ "${P0_SPLIT_COVERED:-0}" = 0 ] || split_covered_by_collector \
   || die '--split-covered runs only under the release collector, whose receipt for this candidate bundle declares the split lane checks'
 [ "${P0_REAL_INCUS_COVERED:-0}" = 0 ] || real_incus_covered \
-  || die '--real-incus-covered runs only under the release collector, whose receipt for this candidate bundle declares p0:real-incus, or in Periodic E2E'
+  || die '--real-incus-covered runs only under the release collector, whose receipt for this candidate bundle declares vm:p0-release, or in Periodic E2E'
 enter_lane_run_temp "$@"
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 LEASE_PURPOSE="p0-$P0_LANE"
@@ -1587,7 +1587,8 @@ case "$P0_LANE" in
       if [ "${P0_REAL_INCUS_COVERED:-0}" = 1 ]; then
         # The later phases use the Incus platform that the real-incus phase would have prepared.
         run_phase real-incus-platform run_vm 1 fixture-platform
-        printf '  [ ok ] phase=real-incus covered by the p0:real-incus check of candidate=%s\n' "${SUBYARD_E2E_CANDIDATE_SHA256:-}"
+        printf '  [ ok ] phase=real-incus covered by the release owner stage%s\n' \
+          "${SUBYARD_E2E_CANDIDATE_SHA256:+ of candidate=$SUBYARD_E2E_CANDIDATE_SHA256}"
       else
         run_phase real-incus run_vm 1 real-incus
       fi
@@ -1615,7 +1616,7 @@ if [ "$P0_LANE" = full ]; then
   fi
 elif [ "$P0_LANE" = smoke ]; then
   if [ "${P0_REAL_INCUS_COVERED:-0}" = 1 ]; then
-    printf 'ok: P0 release smoke passed within one broker lease; real-incus is covered by p0:real-incus\n'
+    printf 'ok: P0 release smoke passed within one broker lease; real-incus is covered by the release owner stage\n'
   else
     printf 'ok: P0 release smoke passed within one broker lease\n'
   fi

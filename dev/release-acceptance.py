@@ -468,8 +468,6 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:p0-full",
     # Release smoke on the three VM images; the image IDs derive from p0-release-smoke.
     "p0-release-smoke", "vm:p0-release-smoke/ubuntu-24.04", "vm:p0-release-smoke/ubuntu-26.04",
-    # Split from the release smoke, whose --real-incus-covered run skips it.
-    "p0:real-incus",
 })
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so their KVM guests are not nested inside a leased VM and the
@@ -480,7 +478,7 @@ CI_HOSTED_CHECKS = frozenset({
 CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({
     "profile:android/share", "profile:android/gradle", "profile:android/memory-lease",
     "profile:telemetry/local", "profile:telemetry/resources", "profile:test-vms/memory-boundary",
-    "vm:p0-yard-maintenance", "vm:p0-release", "vm:p0-nested-teardown", "p0:real-incus",
+    "vm:p0-yard-maintenance", "vm:p0-release", "vm:p0-nested-teardown",
     "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade",
 })
 # release-vm.yml Git blobs reviewed to execute one exact collector selection per job.
@@ -543,11 +541,12 @@ def hosted_runner_checks(root):
 def hosted_nested_checks(root, inventory):
     entries = check_declarations(root, inventory)
     runner = hosted_runner_checks(root)
-    nested = {name for name, entry in entries.items() if name in CI_HOSTED_CHECKS
-              and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name, runner))}
-    if declarations.RELEASE_SMOKE in nested:
+    placed = dict(entries)
+    if smoke := entries.get(declarations.RELEASE_SMOKE):
         # Smoke image checks run the declared smoke command on another image.
-        nested |= SMOKE_IMAGES.keys() & CI_HOSTED_CHECKS
+        placed |= {name: declarations.smoke_image_entry(smoke, image) for name, image in SMOKE_IMAGES.items()}
+    nested = {name for name, entry in placed.items() if name in CI_HOSTED_CHECKS
+              and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name, runner))}
     legacy = {name for name in entries.keys() & CI_HOSTED_CHECKS if "cpu" not in entries[name].get("lease", {})}
     if not legacy:
         return nested
@@ -717,14 +716,15 @@ def core_vm_checks(root):
 
 def core_vm_requirements(root):
     """Catalog checks that count only together with others: {ID: [REQUIRED, ...]}.
-    A full P0 run with --split-covered requires the checks that run its split lanes, and the
-    release smoke with --real-incus-covered requires p0:real-incus."""
+    A full P0 run with --split-covered requires the checks that run its split lanes, and a
+    release smoke image in requires_by_image requires the checks that cover its real-Incus phase."""
     requirements = {"vm:" + entry["id"]: ["vm:" + name for name in entry["requires"]]
                     for entry in core_vm_catalog(root) if "requires" in entry}
     catalog = declarations.load_core(root)
     if catalog and catalog["schema_version"] == 3:
-        requirements.update({entry["id"]: entry["requires"] for entry in catalog["checks"]
-                             if entry["id"] == declarations.RELEASE_SMOKE and "requires" in entry})
+        smoke = next((entry for entry in catalog["checks"] if entry["id"] == declarations.RELEASE_SMOKE), {})
+        requirements.update({name: smoke["requires_by_image"][image] for name, image in SMOKE_IMAGES.items()
+                             if image in smoke.get("requires_by_image", {})})
     return requirements
 
 
@@ -805,9 +805,12 @@ def commands(root, version, inventory, periodic=False):
     else:
         result[smoke] = ["bash", "dev/e2e/p0-acceptance.sh"]
     if catalog.get("schema_version") in (2, 3) and not periodic and smoke in result:
+        entry = next((entry for entry in catalog.get("checks", []) if entry.get("id") == smoke), None)
         for name, image in SMOKE_IMAGES.items():
-            if name not in result:
-                result[name] = [*result[smoke], "--image", image]
+            command = result[smoke]
+            if entry and catalog["schema_version"] == 3:
+                command = declarations.release_command(declarations.smoke_image_entry(entry, image))
+            result[name] = command if name == smoke else [*command, "--image", image]
     for entry in declarations.core_checks(catalog):
         if entry["release"] and entry["id"].startswith("vm:"):
             result[entry["id"]] = declarations.release_command(entry)
@@ -2370,6 +2373,7 @@ def main():
         if not env.get("SUBYARD_E2E_TIER"):
             env["SUBYARD_E2E_TIER"] = local_lease_tier(resolve_tier(entry))
         token = f"{int(time.time())}{args.slot}"
+        entry = declarations.smoke_image_entry(entry, args.image or SMOKE_IMAGES[declarations.RELEASE_SMOKE])
         command = declarations.launch_command(entry, int(args.slot), release=True, token=token, image=args.image)
         os.chdir(ROOT)
         os.execvpe(command[0], command, env)

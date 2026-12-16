@@ -460,8 +460,11 @@ release_declarations = a.check_declarations(root, a.profile_inventory(root))
 hosted_nested = {name for name, entry in release_declarations.items()
                  if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS - a.CI_HOSTED_RUNNER
 assert not {name for name in a.CI_HOSTED_RUNNER if "nested-kvm" in release_declarations[name]["needs"]}
-# The split-covered full run and the real-Incus-covered smoke on all three images need no nested VM.
-assert not hosted_nested & ({"vm:p0-full"} | a.SMOKE_IMAGES.keys())
+# The split-covered full run needs no nested VM. The smoke runs real-incus nested except on the
+# images whose requires_by_image checks cover it.
+covered = release_declarations["p0-release-smoke"]["requires_by_image"]
+assert "vm:p0-full" not in hosted_nested and "p0-release-smoke" in hosted_nested and covered
+hosted_nested |= {name for name, image in a.SMOKE_IMAGES.items() if image not in covered}
 assert a.hosted_nested_checks(root, a.profile_inventory(root)) == hosted_nested
 publication = module("publication", "dev/release-publication.py")
 hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_text()))
@@ -936,14 +939,19 @@ by_image = {name for name, entry in declared_checks.items() if entry.get("tier_b
 assert by_image >= {maintenance, "profile:android/gradle", "profile:telemetry/local", "profile:test-vms/memory-boundary",
                     "p0:release", "p0:nested-teardown", "periodic:disk-tmp-acceptance", "p0:real-incus",
                     "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade"}
+# The smoke runs real-incus nested except where its requires_by_image checks cover it.
+smoke = "p0-release-smoke"
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
-    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in by_image]}
+    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in by_image | {smoke}]}
             for kind, group in selected.items()} == {
         kind: {"include": [for_image(entry, image) for entry in group["include"]
-                           if entry["id"] not in by_image and (entry["tier"] != "runner" or image == ubuntu)]}
+                           if entry["id"] not in by_image | {smoke} and (entry["tier"] != "runner" or image == ubuntu)]}
         for kind, group in ubuntu_plan.items()
     }
+    covered = image in declared_checks[smoke]["requires_by_image"]
+    assert [("--real-incus-covered" in entry["command"], kind) for kind, group in selected.items()
+            for entry in group["include"] if entry["id"] == smoke] == [(covered, "checks" if covered else "nested")]
     for name in by_image & {entry["id"] for group in ubuntu_plan.values() for entry in group["include"]}:
         tier = declared_checks[name]["tier_by_image"].get(image, declared_checks[name]["tier"])
         kind = "nested" if tier == "vm" else "checks"
@@ -1697,7 +1705,8 @@ assert plan["checks"]["include"].count(container_pool) == 1
 assert container_pool["id"] not in commands
 assert plan["checks"]["include"].count(incus_group) == 1
 assert incus_group["id"] not in commands
-manual_nested = {"periodic:yard-adoption", "periodic:broker-storage-contract", "profile:test-vms/service-container"}
+manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-storage-contract",
+                 "profile:test-vms/service-container"}
 manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
@@ -2068,7 +2077,7 @@ if runner_nested:
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",
-    "vm:p0-yard-maintenance", "profile:test-vms/memory-boundary", "p0:real-incus",
+    "vm:p0-yard-maintenance", "profile:test-vms/memory-boundary",
     "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade",
 }
 # Non-release runner lanes come from their declarations; split lanes from their release checks.
