@@ -75,8 +75,9 @@ func (native *adoptionNative) Exec(context.Context, string, string, ports.Instan
 	return ports.InstanceExecResult{}, nil
 }
 
-// A VM yard as an earlier release left it: a pinned profile NIC and a block /srv
-// disk, with the shipped declarations and preset deciding what is accepted.
+// A VM yard as an earlier release left it: a pinned profile NIC, a block /srv
+// disk and the latest published preset; the current declarations decide what is
+// accepted.
 func amneziaAdoptionFixture(t *testing.T, registrationSettings func(preset string) string) (*migration.RegisteredYardMigration, *migration.RegisteredYardMigration, *adoptionNative, string) {
 	t.Helper()
 	root := filepath.Clean(filepath.Join("..", "..", "..", ".."))
@@ -84,10 +85,7 @@ func amneziaAdoptionFixture(t *testing.T, registrationSettings func(preset strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	preset, err := os.ReadFile(filepath.Join(root, "config/profiles/amnezia/yard.env"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	preset := testkit.PublishedProfilePreset(t, root, "amnezia")
 	home := testkit.TempDir(t)
 	configHome := filepath.Join(home, "config")
 	for _, directory := range []string{"overrides/host/agents", "overrides/shared/agents", "yards/default/overrides/agents", ".sync/settings/overrides/host/agents"} {
@@ -96,7 +94,7 @@ func amneziaAdoptionFixture(t *testing.T, registrationSettings func(preset strin
 		}
 	}
 	registration := filepath.Join(configHome, "yards", "vpn", "config.env")
-	writeFixture(t, registration, registrationSettings(string(preset)))
+	writeFixture(t, registration, registrationSettings(preset))
 	options := config.LoadOptions{RepositoryRoot: root, OperatorHome: home, YardName: "vpn", Environment: map[string]string{"SUBYARD_CONFIG_HOME": configHome}}
 	loaded, err := config.Load(options)
 	if err != nil {
