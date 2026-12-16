@@ -8,7 +8,6 @@ import pathlib
 import subprocess
 import tempfile
 import io
-import re
 import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -18,20 +17,23 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args])
 
 
-def profile_settings(source):
-    """Setting names each shipped profile's preset assigns or its declaration owns."""
+def profile_inputs(source):
+    """Each shipped profile's registration inputs as the release ships them: the
+    `yard.env` preset that `init --profile` copies and the declared settings."""
     result = {}
     for directory in sorted((source / "config/profiles").iterdir()):
         if not directory.is_dir():
             continue
-        names = set()
+        inputs = {}
         preset = directory / "yard.env"
         if preset.is_file():
-            names.update(re.findall(r"^([A-Z][A-Z0-9_]*)=", preset.read_text(), re.MULTILINE))
+            inputs["preset"] = preset.read_text()
         declaration = directory / "profile.json"
         if declaration.is_file():
-            names.update(item["name"] for item in json.loads(declaration.read_text()).get("settings", []))
-        result[directory.name] = sorted(names)
+            settings = json.loads(declaration.read_text()).get("settings", [])
+            if settings:
+                inputs["settings"] = settings
+        result[directory.name] = inputs
     return result
 
 
@@ -54,10 +56,10 @@ def main():
         manifest.write_text(json.dumps(sorted(tracked)))
         inventory = json.loads(subprocess.check_output(
             ["go", "run", "./dev/rollback-inventory", str(source), str(manifest)], cwd=ROOT))
-        settings = profile_settings(source)
+        inputs = profile_inputs(source)
     snapshot = {"version": version, "bundleSHA256": bundle,
                 "agentSourcesDigest": inventory["digest"], "profiles": inventory["profiles"],
-                "profileSettings": settings,
+                "profileInputs": inputs,
                 "registryFeatures": declaration.get("registryFeatures", []),
                 "predecessorRegistryDigest": declaration.get("predecessorRegistryDigest", "")}
     fixtures = ROOT / "internal/releasetransition/testdata"

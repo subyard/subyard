@@ -1383,11 +1383,14 @@ usable in shallow checkouts. After adding a published baseline, fetch its releas
 `python3 dev/update-rollback-baseline.py`; review the snapshot and registry against the published
 release. The test rejects a stale snapshot. There is no additional packaging-time gate.
 
-The same snapshot records each profile's setting names: those its `yard.env` preset assigns and
-its `profile.json` declares. `TestPublishedProfileSettingsSurvive` refuses a name the current
-profile drops unless the package declares the rename in `renamed-settings.json`
+The same snapshot freezes each published profile's registration inputs: its `yard.env` preset and
+its `profile.json` settings. `TestPublishedProfileYardsUpgrade` registers a yard of every
+published profile from them, runs the current registration activation and loads it. It refuses a
+registration that no longer loads, a value that does not reach a name the current release reads
+unless the package declares the rename in `renamed-settings.json`
 (`{"schema_version":1,"settings":[{"from":"OLD","to":"NEW"}]}`), and a dropped profile unless
-`config/retired-components.json` retires it. At every activation the `renamed-settings` owner
+`config/retired-components.json` retires it. Tests of earlier-release yards read the frozen
+preset through `testkit.PublishedProfilePreset`, not the current `yard.env`. At every activation the `renamed-settings` owner
 copies the former value to the new name in each local yard registration that selects the profile in
 its own `ENVIRONMENT_PROFILES`, assigns the former name once and not the new one. The former
 assignment stays, so a rollback reads it and the rename needs no boundary.
