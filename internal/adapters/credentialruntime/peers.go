@@ -474,7 +474,12 @@ type ledgerSection func(run func() error) error
 func heldLedger(run func() error) error { return run() }
 
 func (runtime *Runtime) lockedLedger(ctx context.Context) ledgerSection {
-	return func(run func() error) error { return runtime.withLock(ctx, run) }
+	return func(run func() error) error {
+		if runtime.lockHeld.Load() != 0 {
+			return errors.New("credential ledger lock is already held by this command")
+		}
+		return runtime.withLock(ctx, run)
+	}
 }
 
 func (runtime *Runtime) syncPreparedPeerLocked(ctx context.Context, peer domain.CredentialPeer, ledger ledgerSection) error {
@@ -537,10 +542,17 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		}
 		var conflicts []string
 		err := ledger(func() error {
-			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
+			// Another sync may fetch into ref at any time: validate and merge
+			// the one commit it names now.
+			fetched, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "--verify", ref+"^{commit}")
+			if err != nil {
 				return err
 			}
-			if err := runtime.mergeFetched(ctx, ref, true); err != nil {
+			commit := strings.TrimSpace(string(fetched))
+			if err := runtime.validateFetched(ctx, peer, commit); err != nil {
+				return err
+			}
+			if err := runtime.mergeFetched(ctx, commit, true); err != nil {
 				return err
 			}
 			conflicts, err = runtime.publishShared(ctx, true)

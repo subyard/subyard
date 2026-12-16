@@ -524,3 +524,32 @@ exec git "$@"
 		})
 	}
 }
+
+// A fetch by another sync can move the peer ref between validation and merge;
+// the sync merges the commit it validated.
+func TestSyncMergesTheValidatedPeerCommit(t *testing.T) {
+	runtime, _ := pqLedgerFixture(t)
+	pqPeer(t, runtime, "host-beta", true)
+	peerBare := testPeerLedger(t, runtime)
+	unchecked := filepath.Join(testkit.TempDir(t), "unchecked")
+	testLedgerGit(t, runtime, "", "clone", "-q", peerBare, unchecked)
+	testLedgerGit(t, runtime, unchecked, "-c", "user.name=fixture", "-c", "user.email=fixture@subyard.invalid",
+		"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "unchecked history")
+	testLedgerGit(t, runtime, runtime.shared, "fetch", "-q", unchecked, "main:refs/unchecked")
+	swapped := testLedgerGit(t, runtime, runtime.shared, "rev-parse", "refs/unchecked")
+	git := filepath.Join(testkit.TempDir(t), "git")
+	testkit.WriteFile(t, git, []byte(`#!/bin/sh
+case " $* " in
+    *" merge "*) command git -C `+shellquote.Word(runtime.shared)+` update-ref refs/remotes/keys/beta `+swapped+` ;;
+esac
+exec git "$@"
+`), 0o700)
+	runtime.git = git
+	if err := runtime.syncPeer(t.Context(), "beta"); err != nil {
+		t.Fatalf("sync while the peer ref moved: %v", err)
+	}
+	runtime.git = "git"
+	if _, err := runtime.gitRun(t.Context(), runtime.shared, "merge-base", "--is-ancestor", swapped, "HEAD"); err == nil {
+		t.Fatal("sync merged a peer commit it did not validate")
+	}
+}

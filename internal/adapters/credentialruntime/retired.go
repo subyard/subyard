@@ -114,12 +114,13 @@ func (runtime *Runtime) withoutUnmergedRetired(ctx context.Context, revisions []
 // commit. A commit not in the local history yet, as after an enrollment
 // import before the first sync, lists none until it arrives.
 func (runtime *Runtime) retiredTree(ctx context.Context, commit string) (map[string]bool, error) {
-	return runtime.ledgerTree(ctx, runtime.shared, commit)
+	return runtime.ledgerTree(ctx, runtime.shared, commit, true)
 }
 
 // ledgerTree lists the revision IDs recorded in the tree of commit in the
-// ledger repository, or none while commit is not in its history.
-func (runtime *Runtime) ledgerTree(ctx context.Context, repository, commit string) (map[string]bool, error) {
+// ledger repository. A commit not in its history lists none when
+// missingEmpty is set and fails otherwise.
+func (runtime *Runtime) ledgerTree(ctx context.Context, repository, commit string, missingEmpty bool) (map[string]bool, error) {
 	key := repository + "\x00" + commit
 	runtime.retiredMutex.Lock()
 	cached, found := runtime.ledgerTrees[key]
@@ -128,6 +129,9 @@ func (runtime *Runtime) ledgerTree(ctx context.Context, repository, commit strin
 		return cached, nil
 	}
 	if _, err := runtime.gitRun(ctx, repository, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		if !missingEmpty {
+			return nil, fmt.Errorf("ledger commit %s: %w", commit, err)
+		}
 		return map[string]bool{}, nil
 	}
 	names, err := runtime.gitRun(ctx, repository, "ls-tree", "-r", "--name-only", commit, "--", "records")

@@ -171,7 +171,7 @@ func (runtime *Runtime) committedRevisions(ctx context.Context, scope ledgerScop
 	if err != nil {
 		return nil, fmt.Errorf("read the %s credential ledger commit: %w", scope, err)
 	}
-	return runtime.ledgerTree(ctx, runtime.repository(scope), strings.TrimSpace(string(head)))
+	return runtime.ledgerTree(ctx, runtime.repository(scope), strings.TrimSpace(string(head)), false)
 }
 
 // countedRevisions marks the committed revisions of stored and, through

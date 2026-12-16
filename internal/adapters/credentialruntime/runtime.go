@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -84,6 +85,8 @@ type Runtime struct {
 	sharedBare     string
 	local          string
 	lockFile       string
+	// lockHeld counts the ledger lock sections this runtime is inside.
+	lockHeld atomic.Int32
 
 	sops       string
 	ageKeygen  string
@@ -417,6 +420,8 @@ func (runtime *Runtime) withLock(ctx context.Context, run func() error) error {
 		return err
 	}
 	defer lock.Release()
+	runtime.lockHeld.Add(1)
+	defer runtime.lockHeld.Add(-1)
 	return run()
 }
 
@@ -443,6 +448,8 @@ func (runtime *Runtime) withPeerLock(ctx context.Context, run func() error) erro
 		return err
 	}
 	defer lock.Release()
+	runtime.lockHeld.Add(1)
+	defer runtime.lockHeld.Add(-1)
 	return run()
 }
 

@@ -94,8 +94,8 @@ new heads without that recipient, but cannot erase data already received; stop c
 revoke the real upstream credential.
 
 A revision counts once it is committed to the ledger. A write interrupted before its commit leaves
-nothing current: the next write on this host, including the automatic sync, removes what it left,
-so rerun the interrupted command.
+nothing current: the next write to the same ledger on this host removes what it left, as does a
+peer sync for the shared ledger, so rerun the interrupted command.
 
 ## Automatic synchronization
 
