@@ -489,6 +489,12 @@ reclaim_owner_apt_indexes() {
     outer_vm) executor=(sudo -n timeout --signal=TERM --kill-after=5 30) ;;
     *) return 1 ;;
   esac
+  # This reclaim only frees disk on a disposable VM. A runner lease is the hosted machine, whose
+  # APT state comes from its image; periodic-e2e.sh freed its disk and the guard above checked it.
+  if [ "$scope" = outer_vm ] && [ "$SUBYARD_E2E_TYPE" = runner ]; then
+    printf 'staging-reliability: skipped the allocated VM APT reclaim on the hosted runner\n'
+    return 0
+  fi
   # Installation is complete. These downloaded indexes are reproduced by
   # apt-get update; keep sources, package databases and all native lock inodes.
   "${executor[@]}" python3 - "$scope" "$P0_CAPACITY_STATE_ROOT" "$MARKER" "$(id -u)" \
@@ -499,7 +505,7 @@ root=pathlib.Path('/var/lib/apt/lists')
 archives=pathlib.Path('/var/cache/apt/archives') if scope=='outer_vm' else None
 locks=['/var/lib/dpkg/lock-frontend','/var/lib/dpkg/lock','/var/lib/apt/lists/lock']
 def canonical(path):
-    if path.resolve()!=path or not path.exists(): raise RuntimeError('unsafe APT metadata path')
+    if path.resolve()!=path or not path.exists(): raise RuntimeError(f'unsafe APT metadata path: {path}')
     return path.lstat()
 def private_file(path,owner,mode):
     item=canonical(path)
