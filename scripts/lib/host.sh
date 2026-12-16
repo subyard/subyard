@@ -192,7 +192,7 @@ incus_project_has_isolated_images() {
 
 # --- NetworkManager guard --------------------------------------------------------------------
 # A self-contained [device-subyard] section marks Subyard's own devices unmanaged: veths, Incus
-# tap devices and Incus-managed bridges. NetworkManager reads it when it starts and applies it to
+# tap devices and checked yard bridges. NetworkManager reads it when it starts and applies it to
 # a device when the device appears. Subyard never reloads or restarts NetworkManager: a reload
 # would also apply every other file on disk, including administrator edits nobody has applied.
 # Whether NetworkManager read the guard is proven by order (scripts/lib-power.sh
@@ -201,9 +201,7 @@ incus_project_has_isolated_images() {
 # replaced [main] no-auto-default and [keyfile] unmanaged-devices.
 NM_GUARD_CONF="$POWER_NM_GUARD_CONF"
 NM_DEVICES=''
-# Set by nm_guard_inventory: known (NM_INVENTORY holds every Incus-managed bridge, possibly
-# none) or unknown (incus is installed but its network list failed).
-NM_INVENTORY_STATE='' NM_INVENTORY=''
+NM_INVENTORY='' NM_YARD_BRIDGES=''
 
 nm_path_exists() { [ -e "$1" ] || [ -L "$1" ]; }
 nm_legacy_guard() { printf '%s/99-subyard-unmanaged.conf\n' "${1%/*}"; } # <conf>
@@ -213,20 +211,61 @@ nm_legacy_guard() { printf '%s/99-subyard-unmanaged.conf\n' "${1%/*}"; } # <conf
 # Incus bridge can exist, so the empty inventory is authoritative.
 nm_guard_inventory() {
   local listing
-  NM_INVENTORY='' NM_INVENTORY_STATE=known
+  NM_INVENTORY=''
   command -v incus >/dev/null 2>&1 || return 0
-  if ! listing="$(incus network list --project default --format json 2>/dev/null)" \
+  if ! listing="$(incus network list local: --project default --format json 2>/dev/null)" \
     || ! NM_INVENTORY="$(python3 -I -c '
 import json, re, sys
-for network in json.loads(sys.stdin.read().strip() or "[]") or []:
+networks = json.load(sys.stdin)
+if networks is not None and not isinstance(networks, list):
+    sys.exit(1)
+for network in networks or []:
     name = network.get("name", "")
     if network.get("managed") is True and network.get("type") == "bridge" and re.fullmatch(r"[A-Za-z0-9_.:-]+", name):
         print(name)
 ' <<< "$listing" 2>/dev/null)"; then
-    NM_INVENTORY='' NM_INVENTORY_STATE=unknown
+    NM_INVENTORY=''
     return 1
   fi
   NM_INVENTORY="$(printf '%s\n' "$NM_INVENTORY" | sed '/^$/d' | LC_ALL=C sort -u)"
+}
+
+# Include installed yards (even when stopped) and owned projects whose instance is still
+# pending. The selected bridge can precede both ownership records during first init.
+# Every candidate must also appear in the Incus-managed bridge inventory.
+nm_guard_yard_inventory() { # [selected bridge]
+  local projects instances
+  NM_YARD_BRIDGES=''
+  nm_guard_inventory || return 1
+  command -v incus >/dev/null 2>&1 || return 0
+  projects="$(incus project list local: --format json 2>/dev/null)" || return 1
+  instances="$(incus list local: --all-projects --format json 2>/dev/null)" || return 1
+  NM_YARD_BRIDGES="$(printf '[%s,%s]\n' "$projects" "$instances" | python3 -I -c '
+import json, re, sys
+
+inventory, selected, managed_key, bridge_key = sys.argv[1:]
+bridges = {selected}
+projects, instances = json.load(sys.stdin)
+for owners, marker, accepted in (
+    (projects, "user.subyard.installation", {"1", "adopted-v1"}),
+    (instances, managed_key, {"true"}),
+):
+    if owners is None:
+        continue
+    if not isinstance(owners, list):
+        sys.exit(1)
+    for owner in owners:
+        config = {**(owner.get("config") or {}), **(owner.get("expanded_config") or {})}
+        ownership = config.get(marker, "")
+        if not ownership:
+            continue
+        bridge = config.get(bridge_key, "")
+        if ownership not in accepted or not re.fullmatch(r"[A-Za-z0-9_.:-]+", bridge):
+            sys.exit(1)
+        bridges.add(bridge)
+for bridge in sorted(bridges.intersection(inventory.splitlines())):
+    print(bridge)
+' "$NM_INVENTORY" "${1:-}" "$POWER_KEY_MANAGED" "$POWER_KEY_BRIDGE" 2>/dev/null)"
 }
 
 # The current format, classified exactly as hostruntime.NetworkManagerGuardCurrent does and
@@ -371,13 +410,13 @@ nm_guard_static_listed() { # <conf>: a current-format guard lists every static e
   for entry in $POWER_NM_GUARD_STATIC; do grep -Fxq -- "$entry" <<< "$entries" || return 1; done
 }
 
-# Planning: no released guard, a known inventory whose bridges the guard all lists, every static
+# Planning: no released guard, an exact match for the checked yard bridges, every static
 # entry, and an active NetworkManager that has read it (a migration waiting for its reboot is no
 # drift init could repair). A legacy decimal-comma record still needs canonicalization.
 nm_guard_file_current() { # <conf> [bridge]
   local conf="$1" bridge="${2:-}" listed rc record='' recorded_file
   nm_guard_released "$conf" && return 1
-  nm_guard_inventory || return 1
+  nm_guard_yard_inventory "$bridge" || return 1
   if ! nm_path_exists "$conf"; then
     [ -z "$bridge" ] || ! power_nm_binary >/dev/null
     return
@@ -385,9 +424,7 @@ nm_guard_file_current() { # <conf> [bridge]
   nm_guard_static_listed "$conf" || return 1
   listed="$(nm_guard_bridges_in "$conf")"
   [ -z "$bridge" ] || grep -Fxq -- "$bridge" <<< "$NM_INVENTORY" || return 1
-  while IFS= read -r bridge; do
-    [ -z "$bridge" ] || grep -Fxq -- "$bridge" <<< "$listed" || return 1
-  done <<< "$NM_INVENTORY"
+  [ "$listed" = "$NM_YARD_BRIDGES" ] || return 1
   { IFS= read -r record < "$POWER_NM_GUARD_STATE"; } 2>/dev/null || true
   read -r _ recorded_file _ <<< "$record"
   case "$recorded_file" in *,*) return 1 ;; esac
@@ -515,12 +552,12 @@ nm_guard_released_names() { # <conf>: exact interface names a released or legacy
   done | tr ',;' '\n\n' | sed -n 's/^[[:space:]]*interface-name:\([A-Za-z0-9_.:-]*\)[[:space:]]*$/\1/p' | LC_ALL=C sort -u
 }
 
-nm_guard_released_evidence() { # <conf>: any failed read means no evidence
+nm_guard_released_evidence() { # <conf> <yard bridges>: any failed read means no evidence
   local name names link named=0
-  [ "$NM_INVENTORY_STATE" = known ] && [ -n "$NM_DEVICES" ] || return 1
+  [ -n "$NM_DEVICES" ] || return 1
   names="$(nm_guard_released_names "$1")"
   while IFS= read -r name; do
-    [ -n "$name" ] && grep -Fxq -- "$name" <<< "$NM_INVENTORY" || continue
+    [ -n "$name" ] && grep -Fxq -- "$name" <<< "$2" || continue
     link="$(ip -o link show dev "$name" 2>/dev/null)" || return 1
     grep -q '[<,]UP[,>]' <<< "$link" || continue
     named=1
@@ -560,8 +597,8 @@ nm_guard_inactive_state() { # <active at the first sample> <binary>
 # Publish one guard change; the file is rewritten only when its bytes differ.
 # - Equal bytes keep a record bound to this file; without that binding what NetworkManager holds
 #   is unknown, so the file is recorded `unread` for this boot.
-# - A bridge-only rewrite of a bound guard keeps boot and state and refreshes the identity:
-#   bridge names need no reboot, each is pinned.
+# - A bridge-only rewrite of a bound guard keeps boot and state and refreshes the identity.
+#   Live pins and start-time checks cover yard bridges while NetworkManager holds the older file.
 # - Any other change, a repair included, first removes the record durably, then renames the guard,
 #   then records `unread` for this boot. `held` needs NetworkManager explicitly inactive at both
 #   samples, or a migration with evidence that NetworkManager holds the released guard.
@@ -700,7 +737,7 @@ nm_guard_migrate_with() { # <conf> <bridges> <stop: 1|0>
     return 1
   fi
   local evidence=0
-  [ "$NM_GUARD_ACTIVE" = 0 ] || ! nm_guard_released "$conf" || ! nm_guard_released_evidence "$conf" || evidence=1
+  [ "$NM_GUARD_ACTIVE" = 0 ] || ! nm_guard_released "$conf" || ! nm_guard_released_evidence "$conf" "$2" || evidence=1
   nm_guard_publish "$conf" "$desired" migration "$NM_GUARD_ACTIVE" "$NM_GUARD_BINARY" "$evidence" || return 1
   nm_guard_render_notices
   [ -n "$NM_GUARD_BINARY" ] || return 0
@@ -713,56 +750,38 @@ nm_guard_migrate_with() { # <conf> <bridges> <stop: 1|0>
   esac
 }
 
-# The early install call, before Incus is installed or initialized: the static section and the
-# Incus bridges already listed (never new ones), no pins.
-nm_unmanaged_guard_early() { # [conf]
-  local conf="${1:-$NM_GUARD_CONF}" bridges=''
+# Before Incus package changes: keep protection for known yards and the selected bridge if
+# it already exists. With no trustworthy inventory keep the current file's bridge names.
+nm_unmanaged_guard_early() { # [conf] [selected bridge]
+  local conf="${1:-$NM_GUARD_CONF}" bridges
   nm_guard_nm_state || die "$POWER_ERROR"
+  if nm_guard_yard_inventory "${2:-}"; then
+    bridges="$NM_YARD_BRIDGES"
+  else
+    nm_guard_released "$conf" \
+      && die "could not verify yard bridge ownership for migration; kept the NetworkManager guard — rerun $POWER_NM_GUARD_COMMAND once Incus inventory works"
+    bridges="$(nm_guard_bridges_in "$conf")"
+  fi
   if nm_guard_released "$conf"; then
-    # Without an inventory only released names NetworkManager reports as unmanaged bridges stay
-    # listed: keeping them unmanaged changes nothing NetworkManager does now. An administrator's
-    # bridge NetworkManager runs (a non-Incus INCUS_BRIDGE such as br0) is dropped. When
-    # NetworkManager is inactive or nmcli cannot be read, every released name stays, as it was.
-    # Ownership is unknowable here; a later call with an inventory decides.
-    if nm_guard_inventory; then bridges="$NM_INVENTORY"
-    elif [ "$NM_GUARD_ACTIVE" = 1 ] && command -v nmcli >/dev/null 2>&1 && nm_read_devices; then
-      local name
-      while IFS= read -r name; do
-        [ -n "$name" ] && awk -F: -v d="$name" '$1 == d && $2 == "bridge" && $3 == "unmanaged" { found = 1 } END { exit !found }' <<< "$NM_DEVICES" \
-          && bridges+="$name"$'\n'
-      done < <(nm_guard_released_names "$conf")
-    else
-      bridges="$(nm_guard_released_names "$conf")"
-    fi
     nm_guard_migrate_with "$conf" "$bridges" 1 || die "$POWER_ERROR"
     return 0
-  fi
-  if nm_guard_inventory; then
-    local listed name
-    listed="$(nm_guard_bridges_in "$conf")"
-    while IFS= read -r name; do
-      [ -n "$name" ] && grep -Fxq -- "$name" <<< "$NM_INVENTORY" && bridges+="$name"$'\n'
-    done <<< "$listed"
-  else
-    bridges="$(nm_guard_bridges_in "$conf")"
   fi
   nm_guard_apply_current "$conf" "$(nm_guard_render "$bridges")" "$bridges" 1 || die "$POWER_ERROR"
 }
 
-# Init and setup, after Incus exists: use this run's inventory for the guard file and verify
-# the selected yard bridge is in it before allowing a live pin.
+# Init and setup: keep every checked yard bridge in the file and pin the selected bridge.
 nm_unmanaged_guard() { # <bridge> [conf]
   local bridge="${1:?nm_unmanaged_guard needs the yard bridge}" conf="${2:-$NM_GUARD_CONF}"
   [[ "$bridge" =~ ^[A-Za-z0-9_.:-]+$ ]] || die "unsafe Incus bridge name: $bridge"
   nm_guard_nm_state || die "$POWER_ERROR"
-  nm_guard_inventory || die "could not list Incus-managed bridges for the NetworkManager guard; nothing was changed — rerun $POWER_NM_GUARD_COMMAND once incus network list works"
+  nm_guard_yard_inventory "$bridge" || die "could not verify yard bridge ownership for the NetworkManager guard; nothing was changed — rerun $POWER_NM_GUARD_COMMAND once Incus inventory works"
   grep -Fxq -- "$bridge" <<< "$NM_INVENTORY" \
     || die "the yard bridge $bridge is not an Incus-managed bridge; Subyard guards and pins only Incus bridges — set INCUS_BRIDGE to an Incus bridge"
   if nm_guard_released "$conf"; then
-    nm_guard_migrate_with "$conf" "$NM_INVENTORY" 1 || die "$POWER_ERROR"
+    nm_guard_migrate_with "$conf" "$NM_YARD_BRIDGES" 1 || die "$POWER_ERROR"
     return 0
   fi
-  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 1 "$bridge" || die "$POWER_ERROR"
+  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_YARD_BRIDGES")" "$NM_YARD_BRIDGES" 1 "$bridge" || die "$POWER_ERROR"
 }
 
 # Update: migrate a released or legacy guard. Without Incus only the static section is written.
@@ -773,8 +792,8 @@ nm_unmanaged_guard_migrate() { # [conf]
     return 0
   fi
   nm_guard_nm_state || die "$POWER_ERROR"
-  nm_guard_inventory || die "could not list Incus-managed bridges to migrate the released NetworkManager guard; nothing was changed — rerun $POWER_NM_GUARD_COMMAND once incus network list works"
-  nm_guard_migrate_with "$conf" "$NM_INVENTORY" 0 || die "$POWER_ERROR"
+  nm_guard_yard_inventory || die "could not verify yard bridge ownership for migration; kept the NetworkManager guard — rerun $POWER_NM_GUARD_COMMAND once Incus inventory works"
+  nm_guard_migrate_with "$conf" "$NM_YARD_BRIDGES" 0 || die "$POWER_ERROR"
 }
 
 # Before release recreation: bind an unrecorded guard without stopping a yard,
@@ -782,21 +801,21 @@ nm_unmanaged_guard_migrate() { # [conf]
 nm_unmanaged_guard_prepare_recreation() {
   nm_unmanaged_guard_migrate "$NM_GUARD_CONF"
   nm_guard_nm_state || { power_fail "$POWER_ERROR"; return 1; }
-  nm_guard_inventory || { power_fail "could not list Incus-managed bridges for recreation"; return 1; }
-  nm_guard_apply_current "$NM_GUARD_CONF" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 0
+  nm_guard_yard_inventory || { power_fail "could not verify yard bridge ownership for recreation"; return 1; }
+  nm_guard_apply_current "$NM_GUARD_CONF" "$(nm_guard_render "$NM_YARD_BRIDGES")" "$NM_YARD_BRIDGES" 0
 }
 
-# Teardown: keep the guard for surviving Incus bridges, remove it after the last one. A released
+# Teardown: keep the guard for surviving yard bridges, remove it after the last one. A released
 # guard goes through the migration's refusal; any refusal warns and keeps the guard.
 nm_unmanaged_guard_reconcile() { # [conf]
   local conf="${1:-$NM_GUARD_CONF}"
   nm_guard_nm_state || { warn "$POWER_ERROR"; return 1; }
-  if ! nm_guard_inventory; then
-    warn "could not inventory surviving Incus bridges — keeping the NetworkManager guard fail-closed"
+  if ! nm_guard_yard_inventory; then
+    warn "could not verify surviving yard bridges — keeping the NetworkManager guard"
     return 1
   fi
   if nm_guard_released "$conf"; then
-    if [ -z "$NM_INVENTORY" ]; then
+    if [ -z "$NM_YARD_BRIDGES" ]; then
       nm_guard_preflight "$conf" '' '' "$NM_GUARD_ACTIVE" "$NM_GUARD_BINARY"
       [ "$NM_GUARD_ACTIVE" = 0 ] || nm_guard_hijack_check
       if [ -n "$NM_GUARD_REFUSALS" ]; then
@@ -807,14 +826,14 @@ nm_unmanaged_guard_reconcile() { # [conf]
       nm_guard_render_notices
       return
     fi
-    nm_guard_migrate_with "$conf" "$NM_INVENTORY" 0 || { warn "kept the NetworkManager guard: $POWER_ERROR"; return 1; }
+    nm_guard_migrate_with "$conf" "$NM_YARD_BRIDGES" 0 || { warn "kept the NetworkManager guard: $POWER_ERROR"; return 1; }
     return 0
   fi
-  if [ -z "$NM_INVENTORY" ]; then
+  if [ -z "$NM_YARD_BRIDGES" ]; then
     nm_guard_apply_current "$conf" '' '' 0 || { warn "kept the NetworkManager guard: $POWER_ERROR"; return 1; }
     return 0
   fi
-  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_INVENTORY")" "$NM_INVENTORY" 0 \
+  nm_guard_apply_current "$conf" "$(nm_guard_render "$NM_YARD_BRIDGES")" "$NM_YARD_BRIDGES" 0 \
     || { warn "kept the NetworkManager guard: $POWER_ERROR"; return 1; }
 }
 
