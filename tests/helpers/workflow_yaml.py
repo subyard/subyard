@@ -31,7 +31,9 @@ def steps(workflow):
 
 
 def select_step(job, **properties):
-    return next(step for step in job["steps"] if all(step.get(key) == value for key, value in properties.items()))
+    matches = [step for step in job["steps"] if all(step.get(key) == value for key, value in properties.items())]
+    assert len(matches) == 1, f"expected one step matching {properties}, found {len(matches)}"
+    return matches[0]
 
 
 def runs(steps):

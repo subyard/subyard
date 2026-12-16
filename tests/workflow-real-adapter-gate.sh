@@ -80,18 +80,19 @@ release_jobs = release["jobs"]
 
 
 def ci_triggers(events):
-    assert {"push", "pull_request", "merge_group", "schedule", "workflow_dispatch"} <= events.keys(), (
-        "core CI is missing a required trigger")
+    assert {"push", "pull_request", "merge_group", "schedule", "workflow_dispatch"} == events.keys(), (
+        "core CI trigger set differs from the required events")
     assert events["push"] == {"branches": ["release/**"]}
-    assert not events["pull_request"] and not events["merge_group"]
-    assert "13 2,10 * * *" in {entry["cron"] for entry in events["schedule"]}
+    for event in ("pull_request", "merge_group", "workflow_dispatch"):
+        assert events[event] in (None, {}), f"core CI {event} must be unfiltered"
+    assert events["schedule"] == [{"cron": "13 2,10 * * *"}], "core CI schedule must match the required cron"
 
 
 ci_triggers(triggers(ci_workflow))
 try:
     ci_triggers({event: config for event, config in triggers(ci_workflow).items() if event != "merge_group"})
 except AssertionError as error:
-    assert str(error) == "core CI is missing a required trigger"
+    assert str(error) == "core CI trigger set differs from the required events"
 else:
     raise AssertionError("core CI accepted a missing merge group trigger")
 
@@ -109,16 +110,16 @@ def scalar_strings(value):
 
 
 secret = re.compile(r"\bsecrets\s*(?:\.|\[)", re.I)
+privileged = re.compile(r"self-hosted|pull_request_target|/dev/kvm|dev/agent-e2e|dev/e2e/")
 for document in (ci_workflow, deep):
     assert document["permissions"]["contents"] == "read"
-    assert "pull_request_target" not in triggers(document)
     for name, job in document["jobs"].items():
         assert job["runs-on"] == ("ubuntu-24.04-arm" if name == "native-engine-arm64" else "ubuntu-24.04"), name
         assert type(job["timeout-minutes"]) is int and job["timeout-minutes"] > 0, name
         assert "write" not in job.get("permissions", {}).values(), name
     assert "write" not in document["permissions"].values()
-    assert not any(secret.search(value) for value in scalar_strings(document))
-    assert not re.search(r"/dev/kvm|dev/agent-e2e|dev/e2e/", runs(steps(document)))
+    assert not any(secret.search(value) or privileged.search(value) for value in scalar_strings(document)), (
+        "host-free workflow contains a privileged CI mechanism")
     actions = [step for step in steps(document) if "uses" in step]
     assert all(re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", step["uses"]) for step in actions)
     assert {"actions/checkout", "actions/setup-go"} <= {action(step) for step in actions}
@@ -205,16 +206,17 @@ for age, endpoint in (("1470", "cancel"), ("1560", "force-cancel")):
         else:
             assert "::error" in result.stdout and f"{url}: gh: Cancellation refused. (HTTP 500)" in result.stderr, result
 
-for lane, command, extra in (
-    ("go", "./tests/run.sh --go", ("make lint 2>&1 | tee .build/ci-logs/lint.log", "make cli-docs-check")),
-    ("shell", "./tests/run.sh --shell", ("bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh")),
-    ("profiles", "}", ("bash dev/test-profiles.sh --e2e --list",
-                       "bash dev/test-profiles.sh --permissions-only &&\n"
-                       "    make build VERSION=0.29.0-test &&\n"
-                       "    bash dev/test-profiles.sh --after-permissions")),
+for lane, command, standalone, extra in (
+    ("go", "./tests/run.sh --go", "make cli-docs-check", "make lint 2>&1 | tee .build/ci-logs/lint.log"),
+    ("shell", "./tests/run.sh --shell", "bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"),
+    ("profiles", "}", "bash dev/test-profiles.sh --e2e --list",
+     "bash dev/test-profiles.sh --permissions-only &&\n"
+     "    make build VERSION=0.29.0-test &&\n"
+     "    bash dev/test-profiles.sh --after-permissions"),
 ):
     job = ci[f"verify-{lane}"]
-    for contract in (*extra, "set -o pipefail", f"{command} 2>&1 | tee .build/ci-logs/verify-{lane}.log"):
+    select_step(job, run=standalone)
+    for contract in (extra, "set -o pipefail", f"{command} 2>&1 | tee .build/ci-logs/verify-{lane}.log"):
         assert contract in runs(job["steps"]), (lane, contract)
     diagnostics = select_step(job, name="Preserve failed host-free diagnostics")
     assert diagnostics["if"] == "failure()"
@@ -242,6 +244,7 @@ def blocking(block):
 EXACT_GUARD = 'test "$WORKFLOW_SHA" = "$COMMIT" && test "$(git rev-parse HEAD)" = "$COMMIT"'
 CANDIDATE_REF = "${{ steps.candidate.outputs.commit }}"
 HEAD_REF = "${{ github.sha }}"
+cpu_condition = "steps.cpu.outputs.run == 'true'"
 
 
 def dispatch_contract(name, document):
@@ -268,16 +271,21 @@ def dispatch_contract(name, document):
                 if name in ("release.yml", "release-vm.yml"):
                     guard = job_steps[index + 1] if index + 1 < len(job_steps) else {}
                     # On an unsupported CPU the nested copy skips checkout and guard together.
-                    gated = (name == "release-vm.yml" and step.get("if") == guard.get("if")
-                             and guard.get("continue-on-error", False) is False)
-                    assert (blocking(body) or name == "release-vm.yml") and (blocking(guard) or gated), (
+                    if name == "release-vm.yml" and job == "nested":
+                        assert step.get("if") == guard.get("if") == cpu_condition, (
+                            context + " requires the exact CPU gate for checkout and guard")
+                        guard_blocks = guard.get("continue-on-error", False) is False
+                    else:
+                        guard_blocks = blocking(guard)
+                    assert (blocking(body) or name == "release-vm.yml") and guard_blocks, (
                         context + " requires an unconditional blocking job and guard")
                     env = guard.get("env", {})
                     assert (env.get("COMMIT"), env.get("WORKFLOW_SHA"), guard.get("run", "").strip()) == (
                         "${{ inputs.commit }}", HEAD_REF, EXACT_GUARD), (
                         context + " must immediately require exact workflow and candidate commit")
             if uses == "actions/setup-go" and name == "release.yml":
-                assert arguments.get("cache") in (False, "false"), context + " must set cache: false"
+                cache = arguments.get("cache")
+                assert cache is False or cache == "false", context + " must set cache: false"
 
 
 for filename, document in workflows.items():
@@ -333,10 +341,12 @@ publish = workflows["release-publish.yml"]
 require_refusal("other.yml", publish)
 unsafe = deepcopy(publish)
 publish_steps = unsafe["jobs"]["publish"]["steps"]
-checkout = next(step for step in publish_steps if action(step) == "actions/checkout")
+checkout, = [step for step in publish_steps if action(step) == "actions/checkout"
+             and step.get("with", {}).get("ref") == CANDIDATE_REF]
 checkout["with"]["ref"] = "${{ steps.other.outputs.commit }}"
 require_refusal("release-publish.yml", unsafe)
-checkout["with"]["ref"] = CANDIDATE_REF
+
+unsafe = deepcopy(publish)
 producer = select_step(unsafe["jobs"]["publish"], id="candidate")
 producer["run"] = producer["run"].replace("identity = module.fetch", "identity = unchecked_fetch")
 require_refusal("release-publish.yml", unsafe)
@@ -383,7 +393,6 @@ hosted_run_name = "Run exact collector selection through the shared pool setup"
 pool_run_name = "Install the pool and hold one lease"
 hosted = hosted_vm["jobs"]
 periodic_jobs = workflow["jobs"]
-cpu_condition = "steps.cpu.outputs.run == 'true'"
 assert triggers(hosted_vm).keys() == {"workflow_dispatch"}
 assert hosted_vm["permissions"] == {"contents": "read", "actions": "read"}
 assert hosted["reschedule"]["permissions"] == {"contents": "read", "actions": "write"}
@@ -410,8 +419,11 @@ for name in ("check", "nested"):
 
 for document, jobs in ((hosted_vm, {"check": hosted_run_name, "nested": hosted_run_name}),
                        (workflow, {"pool": pool_run_name, "check": "Run the check", "nested": "Run the check"})):
+    document_steps = steps(document)
     for name in (snapshot_name, upload_name):
-        assert sum(step.get("name") == name for step in steps(document)) == len(jobs)
+        assert sum(step.get("name") == name for step in document_steps) == len(jobs)
+    assert sum(step.get("name") in jobs.values() for step in document_steps) == len(jobs), (
+        "unexpected number of hosted check run steps")
     for job_id, run_name in jobs.items():
         job = document["jobs"][job_id]
         snapshot = select_step(job, name=snapshot_name)
@@ -471,13 +483,19 @@ retry_guard = "${{ !cancelled() && needs.nested.result != 'skipped' && github.ru
 reschedule = hosted["reschedule"]
 assert reschedule["needs"] in ("nested", ["nested"]) and reschedule["if"] == retry_guard
 assert not any("uses" in step for step in reschedule["steps"]) and "bash dev/" not in runs(reschedule["steps"])
-dispatch = select_step(reschedule, name=publication.HOSTED_DISPATCH_STEP)["run"]
-assert 'if [ "$head" != "$COMMIT" ]; then' in dispatch and "branch moved" in dispatch
+missed_step = select_step(reschedule, id="missed")
+dispatch_step = select_step(reschedule, name=publication.HOSTED_DISPATCH_STEP)
+assert reschedule["steps"].index(missed_step) < reschedule["steps"].index(dispatch_step), (
+    "Release VM must find missed checks before dispatching retries")
+dispatch_script = dispatch_step["run"]
+assert 'if [ "$head" != "$COMMIT" ]; then' in dispatch_script and "branch moved" in dispatch_script
 assert type(hosted_vm["env"]["NESTED_ATTEMPTS"]) is int
 
 regular_checks = periodic_jobs["check"]
 activation_fetch = select_step(regular_checks, name="Fetch the activation predecessor release")
 activation_run = select_step(regular_checks, name="Run the check")
+assert regular_checks["steps"].index(activation_fetch) < regular_checks["steps"].index(activation_run), (
+    "Periodic E2E must fetch the activation predecessor before running the check")
 # This credentialed step reads the version pin and calls GitHub without running checkout code.
 assert activation_fetch["if"] == "matrix.id == 'profile:github/release-activation'"
 assert activation_fetch["run"].splitlines() == [
@@ -524,6 +542,9 @@ for name in ("check", "nested"):
     assert run["env"]["SUBYARD_E2E_POOL_CPU"] == "${{ matrix.cpu }}", f"{name} must pass the matrix CPU to the pool"
     assert run["env"]["CHECK_COMMAND"] == "${{ toJSON(matrix.command) }}"
     assert 'tar.gz" "${command[@]}"' in run["run"]
+assert runs(steps(workflow)).count('tar.gz" "${command[@]}"') == 2, "Periodic E2E must invoke only the two check commands"
+assert sum(step.get("env", {}).get("CHECK_COMMAND") == "${{ toJSON(matrix.command) }}"
+           for step in steps(workflow)) == 2
 gh = r'''
 gh() {
   case "$1 $2" in
@@ -851,8 +872,7 @@ print("ok: nested VM checks skip AMD and Intel under Hyper-V and reschedule on o
 # Release VM: the same CPU gate, and a reschedule that keeps the request, commit and candidate inputs,
 # refuses a moved branch and stops after NESTED_ATTEMPTS.
 assert hosted_cpu["name"] == cpu_name
-find_script = select_step(reschedule, id="missed")["run"]
-dispatch_script = dispatch
+find_script = missed_step["run"]
 release_actions = r"""
 gh() {
   case "$*" in

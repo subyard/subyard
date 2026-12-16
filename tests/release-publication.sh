@@ -1738,7 +1738,8 @@ class Contracts(unittest.TestCase):
                                                   for step in job_steps))
             for step in job_steps:
                 if action(step) == "actions/setup-go":
-                    self.assertIn(step["with"]["cache"], (False, "false"))
+                    cache = step["with"]["cache"]
+                    self.assertTrue(cache is False or cache == "false", "setup-go cache must be false")
         self.assertIn("native-engine-arm64", prep["jobs"])
         prepare = prep["jobs"]["prepare"]
         for gate in ("tests/real-host/adapter-contracts.sh", "dev/verify-release-upgrades.py"):
@@ -1768,7 +1769,9 @@ class Contracts(unittest.TestCase):
         accept, publication = (publish["jobs"][job] for job in ("accept", "publish"))
         self.assertIn("dev/release-publication.py accept-ci", runs(accept["steps"]))
         acceptance_checkout, = [step for step in accept["steps"] if action(step) == "actions/checkout"]
-        self.assertEqual(acceptance_checkout["with"]["fetch-depth"], 0)
+        fetch_depth = acceptance_checkout["with"]["fetch-depth"]
+        self.assertIs(type(fetch_depth), int)
+        self.assertEqual(fetch_depth, 0)
         self.assertNotIn("environment", accept)
         self.assertNotEqual(accept.get("permissions", publish["permissions"]).get("contents"), "write")
         self.assertIn(publication["needs"], ("accept", ["accept"]))
