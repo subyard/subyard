@@ -434,14 +434,19 @@ func fetchPQBundle(call func([]string, io.Reader) ([]byte, error)) ([]byte, erro
 
 // pullPQStatements imports an active peer's statements before its history is verified.
 func (runtime *Runtime) pullPQStatements(ctx context.Context, peer domain.CredentialPeer) error {
+	if err := runtime.peerUnchanged(peer); err != nil {
+		return err
+	}
 	payload, err := fetchPQBundle(func(arguments []string, stdin io.Reader) ([]byte, error) {
 		return runtime.callPeer(ctx, peer, arguments, stdin)
 	})
 	if err != nil {
 		return err
 	}
-	_, err = runtime.importPQBundle(ctx, payload)
-	return err
+	return runtime.inPeerLedger(ctx, peer, func() error {
+		_, err := runtime.importPQBundle(ctx, payload)
+		return err
+	})
 }
 
 // pushPQStatements serves this host's statements to the peer before it pushes

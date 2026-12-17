@@ -948,7 +948,9 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 		if len(selected) == 0 && len(byName) == 0 {
 			return nil
 		}
-		return runtime.withLock(ctx, func() error {
+		// The lock covers the checks and the local assignments; each peer
+		// sync takes it only for its local steps.
+		if err := runtime.withLock(ctx, func() error {
 			if err := runtime.requireInitialized(); err != nil {
 				return err
 			}
@@ -957,24 +959,22 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
 			}
-			if err := runtime.keyAssignmentsByID(ctx, byName); err != nil {
-				return err
-			}
-			var failures []error
 			for _, expected := range selected {
-				peer, err := runtime.peer(expected.Name)
-				if err != nil {
+				if peer, err := runtime.peer(expected.Name); err != nil || peer != expected {
 					return fmt.Errorf("%w: credential peer %q changed while awaiting confirmation", domain.ErrPlanStale, expected.Name)
-				}
-				if peer != expected {
-					return fmt.Errorf("%w: credential peer %q changed while awaiting confirmation", domain.ErrPlanStale, expected.Name)
-				}
-				if err := runtime.syncPreparedPeer(ctx, expected); err != nil {
-					failures = append(failures, err)
 				}
 			}
-			return errors.Join(failures...)
-		})
+			return runtime.keyAssignmentsByID(ctx, byName)
+		}); err != nil {
+			return err
+		}
+		var failures []error
+		for _, expected := range selected {
+			if err := runtime.syncPreparedPeer(ctx, expected); err != nil {
+				failures = append(failures, err)
+			}
+		}
+		return errors.Join(failures...)
 	})
 	// Each re-keyed assignment is its own step, so a plan without active peers
 	// still names what the sync changes.
@@ -1254,7 +1254,11 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 		if err != nil || currentIdentity != identity {
 			return fmt.Errorf("%w: credential peer %q identity changed while awaiting confirmation", domain.ErrPlanStale, name)
 		}
-		return runtime.withLock(ctx, func() error {
+		// The ledger lock is never held across a call to the peer, which
+		// takes its own lock to import this host's trust: two hosts trusting
+		// each other at once would wait on each other forever.
+		var peer domain.CredentialPeer
+		if err := runtime.withLock(ctx, func() error {
 			currentPeers, err := runtime.peers()
 			if err != nil || !slices.Equal(currentPeers, expectedPeers) {
 				return fmt.Errorf("%w: credential peer policy changed while awaiting confirmation", domain.ErrPlanStale)
@@ -1263,7 +1267,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
 			}
-			peer, err := runtime.storePeer(name, identity, target.Transport, target.Destination, target.OwnerYardName, manual)
+			peer, err = runtime.storePeer(name, identity, target.Transport, target.Destination, target.OwnerYardName, manual)
 			if err != nil {
 				return fmt.Errorf("peer trust metadata was rejected: %w", err)
 			}
@@ -1275,27 +1279,37 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			} else if err := runtime.writeRetiredImports(current); err != nil {
 				return err
 			}
-			if err := runtime.sendReciprocalTrust(ctx, target, local); err != nil {
-				return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept: %w", name, err)
-			}
-			if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
-				return err
-			}
-			if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
-				var others []string
-				for _, other := range expectedPeers {
-					if other.ActorID != identity.ActorID {
-						others = append(others, "trust @"+other.Name)
-					}
-				}
-				if !strings.Contains(err.Error(), unverifiedHistory) || len(others) == 0 {
-					return fmt.Errorf("%w; enrollment kept", err)
-				}
-				return fmt.Errorf("%w; enrollment kept; run %s on %s, then sync again", err, strings.Join(others, ", "), name)
-			}
-			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] trusted credential peer %q\n", name)
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		if err := runtime.sendReciprocalTrust(ctx, target, local); err != nil {
+			return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept: %w", name, err)
+		}
+		if err := runtime.withLock(ctx, func() error {
+			if current, err := runtime.peer(name); err != nil {
+				return fmt.Errorf("%w: credential peer %q was removed while it accepted trust; run keys trust again to enroll it", domain.ErrPlanStale, name)
+			} else if current != peer {
+				return fmt.Errorf("%w: credential peer %q changed while it accepted trust; local enrollment is kept, rerun keys trust", domain.ErrPlanStale, name)
+			}
+			return runtime.rekeyShared(ctx, identity.ActorID, true)
+		}); err != nil {
+			return err
+		}
+		if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
+			var others []string
+			for _, other := range expectedPeers {
+				if other.ActorID != identity.ActorID {
+					others = append(others, "trust @"+other.Name)
+				}
+			}
+			if !strings.Contains(err.Error(), unverifiedHistory) || len(others) == 0 {
+				return fmt.Errorf("%w; enrollment kept", err)
+			}
+			return fmt.Errorf("%w; enrollment kept; run %s on %s, then sync again", err, strings.Join(others, ", "), name)
+		}
+		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] trusted credential peer %q\n", name)
+		return nil
 	}).withPlan("credential-peer/"+name, "actor "+identity.ActorID, strings.Join(desired, "; "), "captured peer identity enrolled and native reciprocal exchange and ledger verification succeed", []any{target, identity, expectedPeers, expectedHeads, manual, pqBundle, retiredImports}), nil
 }
 
@@ -1322,12 +1336,13 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 		"keep its public keys and the ledger commit of its retirement; ignore its later revisions no trusted host built on",
 		"plaintext or ciphertext already received cannot be erased; rotate upstream values separately",
 	}, func(ctx context.Context) error {
-		return runtime.withLock(ctx, func() error {
+		// The peer is removed before it is told, without the ledger lock: no
+		// later write here encrypts to it, and a peer that imports the untrust
+		// under its own lock never waits on this host.
+		var others []domain.CredentialPeer
+		if err := runtime.withLock(ctx, func() error {
 			current, err := runtime.peer(name)
-			if err != nil {
-				return fmt.Errorf("%w: credential peer %q changed while awaiting confirmation", domain.ErrPlanStale, name)
-			}
-			if current != peer {
+			if err != nil || current != peer {
 				return fmt.Errorf("%w: credential peer %q changed while awaiting confirmation", domain.ErrPlanStale, name)
 			}
 			currentHeads, err := runtime.headSnapshot(ctx)
@@ -1340,29 +1355,29 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 			if err := runtime.preserveRetiredActor(ctx, peer); err != nil {
 				return err
 			}
-			identity, err := runtime.Identity()
-			if err != nil {
-				return err
-			}
-			if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil &&
-				strings.Contains(err.Error(), unverifiedHistory) {
-				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q refused history it cannot verify; reciprocal trust remains\n", name)
-			} else if err != nil {
-				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q was unreachable; reciprocal trust remains\n", name)
-			}
 			if err := runtime.removePeer(peer.Name); err != nil {
 				return err
 			}
-			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] removed credential peer %q\n", name)
-			others, err := runtime.peers()
-			if err != nil {
-				return err
-			}
-			for _, other := range others {
-				fmt.Fprintf(runtime.config.Stderr, "  [next] on peer %q, untrust the peer whose actor is %s (here @%s)\n", other.Name, peer.ActorID, name)
-			}
-			return nil
-		})
+			others, err = runtime.peers()
+			return err
+		}); err != nil {
+			return err
+		}
+		identity, err := runtime.Identity()
+		if err != nil {
+			return err
+		}
+		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil &&
+			strings.Contains(err.Error(), unverifiedHistory) {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q refused history it cannot verify; reciprocal trust remains\n", name)
+		} else if err != nil {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q was unreachable; reciprocal trust remains\n", name)
+		}
+		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] removed credential peer %q\n", name)
+		for _, other := range others {
+			fmt.Fprintf(runtime.config.Stderr, "  [next] on peer %q, untrust the peer whose actor is %s (here @%s)\n", other.Name, peer.ActorID, name)
+		}
+		return nil
 	}).withPlan("credential-peer/"+name, "actor "+peer.ActorID, "remove recipient from shared successors and local signing trust", "peer metadata and signing trust absent; shared successors exclude recipient", []any{peer, expectedHeads}), nil
 }
 
@@ -1764,7 +1779,7 @@ func (runtime *Runtime) finishMove(ctx context.Context, plan movePlan, previous 
 		previousActor, _, _ = splitAssignment(previous)
 	}
 	if plan.expectedPeer != nil && previousActor != plan.targetActor {
-		if err := runtime.syncPreparedPeerLocked(ctx, *plan.expectedPeer, runtime.lockedLedger(ctx)); err != nil {
+		if err := runtime.syncPreparedPeer(ctx, *plan.expectedPeer); err != nil {
 			return errors.New("handoff was published, but the target host did not synchronize; rerun keys move to finish")
 		}
 	}
@@ -2030,12 +2045,15 @@ func (runtime *Runtime) prepareAutoWorker(arguments []string) (Prepared, error) 
 		if !changed {
 			return nil
 		}
-		return runtime.withLock(ctx, func() error {
+		if err := runtime.withLock(ctx, func() error {
 			if runtime.Initialized() {
 				runtime.ensurePQIdentityBestEffort(ctx)
 			}
-			return runtime.syncAll(ctx, true)
-		})
+			return nil
+		}); err != nil {
+			return err
+		}
+		return runtime.syncAll(ctx, true)
 	}), nil
 }
 
@@ -2674,7 +2692,7 @@ func (runtime *Runtime) syncAssignmentHost(ctx context.Context, assignment strin
 	if err != nil || !found {
 		return firstError(err, errors.New("assignment host is not enrolled"))
 	}
-	return runtime.syncPreparedPeerLocked(ctx, peer, runtime.lockedLedger(ctx))
+	return runtime.syncPreparedPeer(ctx, peer)
 }
 
 func (runtime *Runtime) refreshAssignment(ctx context.Context, assignment string) error {

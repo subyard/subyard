@@ -18,10 +18,12 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -343,24 +345,18 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-	plain, err := os.CreateTemp("", ".subyard-credential-*") //nolint:forbidigo // Unpublished SOPS input.
+	removeStalePlaintext()
+	// The plaintext SOPS input lives in memory only, so a crash leaves none.
+	fd, err := unix.MemfdCreate("subyard-credential", unix.MFD_CLOEXEC)
 	if err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-	plainPath := plain.Name()
-	defer os.Remove(plainPath)
-	if err := plain.Chmod(0o600); err != nil {
-		plain.Close()
-		return domain.CredentialMetadata{}, err
-	}
+	plain := os.NewFile(uintptr(fd), "subyard-credential")
+	defer plain.Close()
 	envelope := recordEnvelope{CredentialMetadata: metadata, Payload: base64.StdEncoding.EncodeToString(payload)}
 	encoder := json.NewEncoder(plain)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(envelope); err != nil {
-		plain.Close()
-		return domain.CredentialMetadata{}, err
-	}
-	if err := plain.Close(); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
 	destination := runtime.recordPath(scope, metadata.CredentialID, metadata.RevisionID)
@@ -373,7 +369,8 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 
 	command := execCommandContext(ctx, runtime.sops,
 		"encrypt", "--age", strings.Join(recipients, ","), "--encrypted-regex", "^(payload)$",
-		"--input-type", "json", "--output-type", "json", plainPath)
+		"--input-type", "json", "--output-type", "json", "/dev/fd/3")
+	command.ExtraFiles = []*os.File{plain}
 	command.Dir = runtime.config.RepositoryRoot
 	command.Env = runtime.config.Environment
 	command.Stdout = pending.File()
@@ -405,6 +402,25 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 		return domain.CredentialMetadata{}, errors.New("published credential metadata differs from approved revision")
 	}
 	return metadata, nil
+}
+
+// stalePlaintextAge keeps removeStalePlaintext off the input of a write an
+// older release may still be running.
+const stalePlaintextAge = 10 * time.Minute
+
+// removeStalePlaintext removes the plaintext SOPS inputs that writes of older
+// releases left in the temporary directory when they crashed.
+func removeStalePlaintext() {
+	paths, _ := filepath.Glob(filepath.Join(os.TempDir(), ".subyard-credential-*"))
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < stalePlaintextAge {
+			continue
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid == uint32(os.Geteuid()) {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 // execCommandContext is a variable so record construction can stay explicit in tests without a shell.

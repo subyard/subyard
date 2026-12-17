@@ -106,7 +106,8 @@ peers accept the active side's exchange. A reachable automatic peer should not r
 for 24 hours. Two active peers may sync each other at once: an exchange action a peer calls waits up
 to 10 seconds for this host's ledger, then the caller reports the peer as busy. That sync is
 recorded as `error=delivery pending` rather than a success and is retried after the first
-failure backoff; the retry delivers the statements and the refresh. Use `auto-sync pause|resume` for an active route's explicit policy change and
+failure backoff; the retry delivers the statements and the refresh. Sync, `trust` and `untrust` lock this host's ledger only for their local steps, so a peer that
+hangs blocks only that command. Use `auto-sync pause|resume` for an active route's explicit policy change and
 `yard keys sync --now` for an immediate explicit attempt. Opening VS Code or a shell never starts
 credential synchronization.
 
