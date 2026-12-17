@@ -1096,29 +1096,28 @@ def owed_notices(state):
 def notify_parent(root, state, deadline, *, timed=False):
     """Send each owed notice until it is sent, within the monotonic deadline; a failed send is never fatal.
 
-    The run retries with backoff (``timed``); status, wait and resume retry an unsent notice once.
-    Delivery is at least once.
+    The run retries with backoff (``timed``), sleeping without the lock; status, wait and resume
+    retry an unsent notice once. Delivery is at least once.
     """
     owed = owed_notices(state)
-    if not owed:
-        return
-    with suppress(OSError, ValueError, KeyError, TypeError):
-        lock = lock_until(root / 'notice.lock', deadline)
-        if lock is None:
-            return
-        with lock:
-            path = root / 'notices.json'
-            notices = json.loads(read(path)) if path.exists() else {}
-            for event in owed:
-                record = notices.setdefault(state['generation'] + ':' + event, {'status': 'pending', 'attempts': 0})
-                while record['status'] == 'pending':
+    while owed:
+        wake = None
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            lock = lock_until(root / 'notice.lock', deadline)
+            if lock is None:
+                return
+            with lock:
+                path = root / 'notices.json'
+                notices = json.loads(read(path)) if path.exists() else {}
+                for event in owed:
+                    record = notices.setdefault(state['generation'] + ':' + event, {'status': 'pending', 'attempts': 0})
                     delay = record.get('retry_at', 0) - time.time() if timed else 0
-                    if delay > deadline - time.monotonic():
-                        break
-                    time.sleep(max(delay, 0))
                     remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
+                    if record['status'] != 'pending' or remaining <= 0:
+                        continue
+                    if delay > 0:
+                        wake = min(wake or delay, delay)
+                        continue
                     reason = send_notice(state['parent'], notice_text(root, state, event), min(NOTICE_TIMEOUT, remaining))
                     record['attempts'] += 1
                     record.pop('retry_at', None)
@@ -1127,11 +1126,13 @@ def notify_parent(root, state, deadline, *, timed=False):
                     elif record['attempts'] >= NOTICE_ATTEMPTS:
                         record.update(status='refused', reason=reason)
                     else:
-                        record.update(reason=reason, retry_at=time.time() + NOTICE_DELAYS[
-                            min(record['attempts'], len(NOTICE_DELAYS)) - 1])
+                        delay = NOTICE_DELAYS[min(record['attempts'], len(NOTICE_DELAYS)) - 1]
+                        record.update(reason=reason, retry_at=time.time() + delay)
+                        wake = min(wake or delay, delay)
                     write(path, json.dumps(notices) + '\n')
-                    if not timed:
-                        break
+        if not timed or wake is None or wake > deadline - time.monotonic():
+            return
+        time.sleep(wake)
 
 
 def snapshot(root):
