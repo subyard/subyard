@@ -89,7 +89,9 @@ for name in default demo demo-code; do
     grep -Fxq "$setting" "$TEST_SSH_PROOF" || fail "login proof lacks $setting"
   done
   grep -Fxq "$snippet" "$TEST_SSH_PROOF.published" || fail 'snippet was not published by same-directory rename'
-  normal="$(/usr/bin/ssh -G -F "$snippet" "$SSH_HOST" 2>/dev/null)"
+  # A later operator default makes a missing opt-out observable in ssh -G.
+  printf 'Include "%s"\nHost *\n    ForwardAgent yes\n' "$snippet" > "$TMP/client-config"
+  normal="$(/usr/bin/ssh -G -F "$TMP/client-config" "$SSH_HOST" 2>/dev/null)"
   ! grep -q '^localforward ' <<< "$normal" || fail 'ordinary alias forwards preview'
   ! grep -q '\.code' "$snippet" || fail 'SSH snippet retains a code alias'
   grep -qx 'identitiesonly yes' <<< "$normal" || fail 'ordinary alias lost dedicated transport identity'

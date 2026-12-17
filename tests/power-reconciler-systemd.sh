@@ -37,19 +37,32 @@ from configparser import ConfigParser
 from pathlib import Path
 import sys
 
-unit = ConfigParser(interpolation=None, delimiters=("=",))
+
+class UnitOptions(dict):
+    def __setitem__(self, key, value):
+        # ConfigParser collects each assignment as a list before joining its lines.
+        append = key == "Wants" or (key == "RestartForceExitStatus" and value != [""])
+        if append and isinstance(value, list) and key in self:
+            self[key].extend(value)
+        else:
+            super().__setitem__(key, value)
+
+
+source = Path(sys.argv[1]).read_text()
+unit = ConfigParser(interpolation=None, delimiters=("=",), strict=False, dict_type=UnitOptions)
 unit.optionxform = str
-with Path(sys.argv[1]).open() as source:
-    unit.read_file(source)
-assert {"network-online.target", "incus.service", "incus.socket"} <= set(unit["Unit"]["Wants"].split())
+unit.read_string(source)
+wants = set(unit["Unit"].get("Wants", "").split())
+required_wants = {"network-online.target", "incus.service", "incus.socket"}
+assert required_wants <= wants, "power reconciler lacks required Wants dependencies"
 assert unit["Unit"]["StartLimitIntervalSec"] == "0"
 service = unit["Service"]
-for key, value in {"Restart": "on-failure", "RestartForceExitStatus": "75",
-                   "RestartSec": "30s", "RuntimeMaxSec": "120"}.items():
+forced_statuses = set(service.get("RestartForceExitStatus", "").split())
+assert forced_statuses == {"75"}, "power reconciler has unexpected RestartForceExitStatus"
+for key, value in {"Restart": "on-failure", "RestartSec": "30s", "RuntimeMaxSec": "120"}.items():
     assert service[key] == value, f"power reconciler has unexpected {key}"
-service["Type"] = "oneshot"
-with Path(sys.argv[2]).open("w") as target:
-    unit.write(target, space_around_delimiters=False)
+# Let systemd override Type while preserving all other directives verbatim.
+Path(sys.argv[2]).write_text(source + "\n[Service]\nType=oneshot\n")
 PY_UNIT
 
 if [ "$systemd_version" -lt 256 ] && systemd-analyze verify "$incompatible_unit" 2>"$diagnostics"; then

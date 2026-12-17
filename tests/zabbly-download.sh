@@ -143,8 +143,12 @@ if subyard_download_https_atomic \
 fi
 
 # Direct download commands in either caller bypass the policy above.
-if grep -Eq '(^|[;&|({])[[:blank:]]*(command[[:blank:]]+)?(/[^[:space:]]*/)?(curl|wget)[[:blank:]]' \
-  "$ROOT/scripts/lib/host.sh" "$ROOT/scripts/e2e-lab/provision.sh"; then
+# Exempt the availability probe and its literal warning, keeping any shell code.
+if sed -E '/^[[:blank:]]*command[[:blank:]]+-v[[:blank:]]+curl([[:blank:]]|$)/ {
+    s///
+    s/\<warn[[:blank:]]+"[^"$`\\]*"//
+  }' "$ROOT/scripts/lib/host.sh" | grep -wE 'curl|wget' >/dev/null \
+  || grep -qwE 'curl|wget' "$ROOT/scripts/e2e-lab/provision.sh"; then
   fail 'an Incus installer downloads directly'
 fi
 
