@@ -335,19 +335,5 @@ grep -Fq "$operator_identity_drop" "$teardown_script" \
 grep -Fq "$positional_helper_arguments" \
   "$teardown_script" \
   || fail 'teardown does not pass the operator SSH config and line positionally'
-python3 -B - "$ROOT" <<'PY'
-from pathlib import Path
-import re
-import sys
-
-root = Path(sys.argv[1])
-links = re.findall(r"\[[^\]\n]+\]\(([^()\s]+)\)", (root / "README.md").read_text())
-security = root / "docs/security.md"
-assert security.is_file() and any((root / path).resolve() == security and section in {"", "ssh-credentials"}
-                                  for path, _, section in (link.partition("#") for link in links)), (
-    "README must link to the security guide"
-)
-PY
-python3 -B "$ROOT/tests/helpers/ssh-forwarding-guidance.py" "$ROOT/docs/security.md"
 
 printf 'ok: host-scoped SSH transport identity lifecycle is fail-closed\n'

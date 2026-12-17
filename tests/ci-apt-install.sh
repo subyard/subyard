@@ -7,7 +7,6 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT" <<'PY'
-import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,20 +20,15 @@ from threading import Event, Thread
 root = Path(sys.argv[1])
 helper = root / "dev/ci/apt-install.sh"
 
-# Inspect the runner and workflow commands without executing CI code.
-workflows = sorted((root / ".github/workflows").glob("*.y*ml"))
-assert workflows, "no workflows found"
-documents = subprocess.check_output(
-    ["go", "run", "./tests/helpers/yaml-to-json", *map(str, workflows)], cwd=root, text=True)
+sys.path.insert(0, str(root / "tests/helpers"))
+from workflow_yaml import load_workflows, scalar_strings
+
+# The broad deny pattern covers nested shell snippets without evaluating them.
+deny = re.compile(r"\bapt(?!-install\.sh(?![\w.-]))")
+for name, workflow in load_workflows(root).items():
+    assert not any(deny.search(value) for value in scalar_strings(workflow)), f"{name} bypasses apt-install.sh"
 runner = root / "dev/ci/periodic-e2e.sh"
-scripts = {str(runner): runner.read_text()}
-for path, document in zip(workflows, documents.splitlines(), strict=True):
-    for job, spec in json.loads(document)["jobs"].items():
-        for index, step in enumerate(spec.get("steps", []), 1):
-            if "run" in step:
-                scripts[f"{path.name}:{job}:step {index}"] = re.sub(r"\$\{\{.*?\}\}", "workflow_expression", step["run"])
-subprocess.run(["go", "run", "./tests/helpers/ci-apt-policy"], cwd=root,
-               input=json.dumps(scripts), text=True, check=True)
+assert not deny.search(runner.read_text()), f"{runner.name} bypasses apt-install.sh"
 
 with tempfile.TemporaryDirectory(prefix="subyard-ci-apt-", dir="/tmp") as temporary:
     fixture = Path(temporary)

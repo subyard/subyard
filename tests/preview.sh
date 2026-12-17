@@ -69,12 +69,19 @@ for name in default demo demo-code; do
     || { cat "$TMP/access.out" >&2; fail "$name repeated SSH setup"; }
   [ "$(sha256sum "$snippet")" = "$before" ] || fail 'repeated SSH setup changed snippet'
   if [ "$name" = default ]; then
-    cp "$TMP/access.out" "$TMP/default-plan"
+    mapfile -t default_plan < <(sed -n 's/^  • //p' "$TMP/access.out")
     FORWARD_SSH_AGENT=1 bash "$ROOT/scripts/07-ssh-access.sh" > "$TMP/access.out" 2>&1 \
       || fail 'opt-in SSH setup failed'
     forwarded="$(/usr/bin/ssh -G -F "$snippet" "$SSH_HOST" 2>/dev/null)"
     grep -qx 'forwardagent yes' <<< "$forwarded" || fail 'opt-in did not enable agent forwarding'
-    python3 -B "$ROOT/tests/helpers/ssh-forwarding-guidance.py" "$TMP/default-plan" "$TMP/access.out"
+    mapfile -t opt_in_plan < <(sed -n 's/^  • //p' "$TMP/access.out")
+    (( ${#opt_in_plan[@]} == ${#default_plan[@]} + 1 )) \
+      || fail 'opt-in forwarding must add one plan item'
+    i=0
+    for item in "${opt_in_plan[@]}"; do
+      if [ "$item" = "${default_plan[i]-}" ]; then i=$((i + 1)); fi
+    done
+    [ "$i" -eq "${#default_plan[@]}" ] || fail 'opt-in forwarding changed the default plan'
   fi
 done
 printf 'ok: local and named SSH options without preview forwarding and repeat setup\n'
