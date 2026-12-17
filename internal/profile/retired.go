@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -21,6 +22,9 @@ type RetiredComponent struct {
 	Settings     []string               `json:"settings,omitempty"`
 	AdoptionKeys []string               `json:"adoption_keys,omitempty"`
 	Route        *RetiredComponentRoute `json:"route,omitempty"`
+	// GuestCleanup names a guest script under config/ that removes only what
+	// the removed owner left in a guest: "assess" exits 10 while work remains.
+	GuestCleanup string `json:"guest_cleanup,omitempty"`
 }
 
 type RetiredComponentRoute struct {
@@ -32,6 +36,8 @@ type RetiredComponentRoute struct {
 	Guard  bool `json:"guard,omitempty"`
 	Remove bool `json:"remove,omitempty"`
 }
+
+var retiredGuestCleanup = regexp.MustCompile(`^retired/[a-z0-9][a-z0-9-]*\.sh$`)
 
 // LoadRetired reads the owning data declaration. Fixture roots may omit it.
 func LoadRetired(root string) ([]RetiredComponent, error) {
@@ -79,6 +85,9 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 					return nil, fmt.Errorf("invalid retired setting %q", setting)
 				}
 			}
+		}
+		if component.GuestCleanup != "" && !retiredGuestCleanup.MatchString(component.GuestCleanup) {
+			return nil, errors.New("invalid retired guest cleanup")
 		}
 		for _, key := range component.AdoptionKeys {
 			if !strings.HasPrefix(key, "user.subyard.") || !textSafe(key) || strings.ContainsAny(key, " \t\r\n") {

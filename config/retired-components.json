@@ -45,7 +45,8 @@
         "device_name": "openlit-dashboard",
         "guest_port": 3000,
         "remove": true
-      }
+      },
+      "guest_cleanup": "retired/openlit-guest-cleanup.sh"
     }
   ]
 }
