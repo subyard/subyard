@@ -7,7 +7,10 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'viewer.html'), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
+// The page has one inline script: everything between its opening tag and the last closing tag.
+const PAGE = fs.readFileSync(path.join(__dirname, '..', 'viewer.html'), 'utf8');
+const SCRIPT_START = PAGE.indexOf('>', PAGE.toLowerCase().indexOf('<script')) + 1;
+const SOURCE = PAGE.slice(SCRIPT_START, PAGE.toLowerCase().lastIndexOf('</script'));
 const WIDTH = 1000, HEIGHT = 2000;
 const DOWN = 0, UP = 1, MOVE = 2;
 
