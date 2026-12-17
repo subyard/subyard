@@ -1426,14 +1426,15 @@ release smoke and peer as covered instead of repeating them. It also adds `--spl
 release, nested teardown, power-systemd and legacy-continuation run as the separate
 `vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation`
 checks of the same candidate (hosted in release preparation), so the full check keeps only boundary,
-transport, cleanup and final verification on its two VMs. A standalone `--lane full` runs them all.
+transport, cleanup and final verification on its two VMs; the collector counts it only together
+with those checks. A standalone `--lane full` runs them all.
 
 After capacity preflight, boundary and transport pass, `--lane full` does not stop at the first failed
 phase. The parallel owner and auxiliary chain both finish, auxiliary stages continue after a failure,
 and newer-release, release smoke, peer, cleanup and final verification still run. After each failure
 the controller removes every owned fixture on that phase's VMs and verifies capacity cleanup; a VM
-that is not verified clean blocks later phases on it, and a failed `fixture-platform` blocks its
-dependent auxiliary stages. Evidence records every phase as passed, failed or blocked. The run ends
+that is not verified clean blocks later phases on it. Each phase prepares its own Incus platform and
+container image and reads no other phase's results. Evidence records every phase as passed, failed or blocked. The run ends
 with one `full P0 failed=... blocked=...` line in phase order and exits with the first failure status,
 or 3 when cleanup failed.
 
@@ -1452,14 +1453,16 @@ The cache fill and local launch both emit progress. Their independent positive-i
 operation and limit. The fixture never starts a second remote pull or launch after a timeout.
 
 The full matrix keeps the historical owner, real-Incus contract, release and broker-migration chain on VM1.
-VM2 independently runs nested teardown, container-image preparation, power-systemd and legacy-continuation in that order;
+VM2 independently runs nested teardown, power-systemd and legacy-continuation in that order, each
+preparing its own container image;
 with `--split-covered` the matrix does not run. A standalone split lane runs its own capacity preflight,
 cleanup and final verification; the boundary proof stays with `vm:p0-full`.
 Independent power-systemd, legacy-continuation, reboot-verify and release-smoke lanes reconcile Incus and cache
 their container image without repeating the real-Incus contract's container/VM launches and Go tests.
 The owner fixture packages its candidate once and reuses those exact assets across its independent
 predecessor installations, active/inactive broker checks and rollback scenarios.
-The two chains join before the newer-release replacement lane on VM1 and the shared release-smoke phase and full peer checks, followed by cleanup
+The two chains join before the newer-release replacement lane on VM1, the release-smoke phase with its own
+platform preparation and full peer checks, followed by cleanup
 and final boundary verification. Host-free `./tests/run.sh`, prepared loopback SSH/crypto contracts
 and the owner engine-release contract run in their own required gates and are not repeated here.
 The parallel matrix passes only after both chains pass. It has a
@@ -1486,8 +1489,7 @@ source or baseline changes. Do not infer test progress from VM files or a previo
 independent `--lane` segments; each prepares its prerequisites on fresh VMs. Reboot continuation
 within one active lease still works. A required full P0 always runs fresh within a single lease;
 a collection of targeted passes does not replace that gate. Release acceptance's full P0 is a fresh
-`vm:p0-full` plus its split lane checks of the same frozen candidate; `--split-covered` refuses outside
-the release collector. No Markdown parser executes the plan.
+`vm:p0-full` plus its split lane checks of the same frozen candidate. No Markdown parser executes the plan.
 
 Open an unrestricted root guest session or run a root command:
 
