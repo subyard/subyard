@@ -255,6 +255,8 @@ mkdir -m 0700 "$cleanup_home"
 mkdir -m 0700 "$cleanup_home/.ssh"
 printf 'Include subyard-demo.config\nHost retained\n' > "$cleanup_home/.ssh/config"
 printf 'Host yard-demo\n' > "$cleanup_home/.ssh/subyard-demo.config"
+printf 'config.tmp canary\n' > "$TMP/config-tmp-canary"
+ln -s "$TMP/config-tmp-canary" "$cleanup_home/.ssh/config.tmp"
 cleanup_block="$(sed -n '/^sshdir=/,/^known=/p' "$teardown_script" | sed '$d')"
 [ -n "$cleanup_block" ] || fail 'operator SSH cleanup block is absent'
 (
@@ -264,7 +266,15 @@ cleanup_block="$(sed -n '/^sshdir=/,/^known=/p' "$teardown_script" | sed '$d')"
   export YARD_SNIP=subyard-demo.config
   # The privileged leaf owns the dispatcher; the operator child never reopens it.
   engine="${YARD_ENGINE_PATH:-$ROOT/.build/yard}"
-  teardown_guard() { "$engine" _teardown-guard "$@"; }
+  teardown_guard() {
+    if [ "$1" != capture-artifact ]; then
+      [ "$#" = 3 ] && [ "$1" = remove-artifact-as ] && [ "$2" = "$OPERATOR_USER" ] \
+        && [ "$3" = "$cleanup_home/.ssh/$YARD_SNIP" ] || fail 'wrong snippet removal authority'
+      [ "$refuse_guard" = 0 ] || return 74
+      printf 'unlink\n' > "$TMP/ssh-cleanup.trace"
+    fi
+    "$engine" _teardown-guard "$@"
+  }
   SUBYARD_TEARDOWN_ARTIFACTS="$(SNIPPET="$cleanup_home/.ssh/$YARD_SNIP" python3 -c 'import json, os; print(json.dumps({"Path": os.environ["SNIPPET"]}))' \
     | teardown_guard capture-artifact \
     | python3 -c 'import json, sys; item = json.load(sys.stdin); print(json.dumps([{"Path": item["Path"], "Binding": item["Binding"]}]))')"
@@ -272,17 +282,28 @@ cleanup_block="$(sed -n '/^sshdir=/,/^known=/p' "$teardown_script" | sed '$d')"
   # Run the real child bash without host privileges. Its source pathname is
   # deliberately unavailable, as it is after the actual identity drop.
   sudo() {
-    [ "$1" = -n ] && [ "$2" = -u ] && [ "$3" = "$OPERATOR_USER" ] && [ "$4" = -- ] \
-      || return 1
+    [ "$#" = 9 ] && [ "$1" = -n ] && [ "$2" = -u ] && [ "$3" = "$OPERATOR_USER" ] \
+      && [ "$4" = -- ] && [ "$5" = bash ] && [ "$6" = -s ] && [ "$7" = -- ] \
+      && [ "$8" = "$cleanup_home/.ssh/config" ] && [ "$9" = "Include $YARD_SNIP" ] \
+      || fail 'operator SSH config rewrite received the wrong credentials or arguments'
+    [ "$(cat "$TMP/ssh-cleanup.trace")" = unlink ] \
+      || fail 'operator SSH config rewrite ran before the guard'
     [ ! -e "$SUBYARD_OPERATOR_HOME/.ssh/$YARD_SNIP" ] \
       || fail 'approved snippet was not removed by the pinned guard before the identity drop'
+    printf 'rewrite-config\n' >> "$TMP/ssh-cleanup.trace"
     shift 4
     env -u SUBYARD_DISPATCHER_PATH -u SUBYARD_TEARDOWN_ARTIFACTS "$@"
   }
   ok() { :; }
   die() { fail "$*"; }
+  refuse_guard=1 rc=0
+  ( eval "$cleanup_block" ) || rc=$?
+  [ "$rc" = 75 ] && [ -f "$cleanup_home/.ssh/$YARD_SNIP" ] \
+    && [ ! -e "$TMP/ssh-cleanup.trace" ] || fail 'SSH cleanup did not fail closed on guard refusal'
+  refuse_guard=0
   eval "$cleanup_block"
 ) || fail 'operator SSH cleanup reopened the inaccessible runtime'
+[ "$(cat "$TMP/ssh-cleanup.trace")" = $'unlink\nrewrite-config' ] || fail 'operator SSH cleanup did not use both boundaries'
 [ ! -e "$cleanup_home/.ssh/subyard-demo.config" ] || fail 'operator snippet remains'
 [ ! -e "$TMP/injected" ] && [ ! -e "$ROOT/injected" ] \
   || fail 'operator SSH cleanup evaluated a literal path as shell code'
@@ -290,32 +311,16 @@ cleanup_block="$(sed -n '/^sshdir=/,/^known=/p' "$teardown_script" | sed '$d')"
   || fail 'operator cleanup did not preserve unrelated SSH config'
 [ "$(stat -c '%u:%a' "$cleanup_home/.ssh/config")" = "$(id -u):600" ] \
   || fail 'operator cleanup changed SSH config ownership or mode'
+[ -L "$cleanup_home/.ssh/config.tmp" ] \
+  && [ "$(readlink "$cleanup_home/.ssh/config.tmp")" = "$TMP/config-tmp-canary" ] \
+  && [ "$(cat "$TMP/config-tmp-canary")" = 'config.tmp canary' ] \
+  || fail 'operator cleanup changed the config.tmp symlink or its target'
 
 ! grep -Eq 'rm .*(id_ed25519|/ssh(["[:space:]]|$))' "$teardown_script" \
   || fail 'teardown removes the shared transport identity'
-legacy_config_tmp_pattern="\$cfg.tmp"
-typed_ssh_dir="sshdir=\"\$SUBYARD_OPERATOR_HOME/.ssh\""
-typed_ssh_paths="snip=\"\$sshdir/\$YARD_SNIP\"; cfg=\"\$sshdir/config\""
-root_snippet_remove="rm -f \"\$snip\""
-remove_helper_call="teardown_guard remove-artifact-as \"\$OPERATOR_USER\" \"\$snip\" || exit 75"
-operator_identity_drop="sudo -n -u \"\$OPERATOR_USER\" -- bash -s"
-positional_helper_arguments="bash -s -- \"\$cfg\" \"Include \$YARD_SNIP\""
-! grep -Fq "$legacy_config_tmp_pattern" "$teardown_script" \
-  || fail 'teardown still writes or renames through predictable config.tmp'
-if ! grep -Fq "$typed_ssh_dir" "$teardown_script" \
-  || ! grep -Fq "$typed_ssh_paths" "$teardown_script"; then
-  fail 'teardown does not use the typed operator home for SSH cleanup'
-fi
 ! grep -Fq 'OPERATOR_HOME=' "$teardown_script" \
   || fail 'teardown recomputes the typed operator home from passwd'
-! grep -Fq "$root_snippet_remove" "$teardown_script" \
-  || fail 'teardown root still removes the operator SSH snippet'
-grep -Fq "$remove_helper_call" "$teardown_script" \
-  || fail 'teardown does not unlink the snippet with operator credentials through the pinned guard'
-grep -Fq "$operator_identity_drop" "$teardown_script" \
-  || fail 'teardown does not drop non-interactively to the operator for SSH cleanup'
-grep -Fq "$positional_helper_arguments" \
-  "$teardown_script" \
-  || fail 'teardown does not pass the operator SSH config and line positionally'
+! grep -Eq 'rm .*(\$snip|\$\{?YARD_SNIP)' "$teardown_script" \
+  || fail 'teardown root unlinks the operator SSH snippet'
 
 printf 'ok: host-scoped SSH transport identity lifecycle is fail-closed\n'

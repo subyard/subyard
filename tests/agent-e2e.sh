@@ -1109,19 +1109,9 @@ run_entity_cli_fixture --slot 0
   || fail 'entity naming acceptance initialized temp/key state before rejecting an invalid slot'
 
 nested_teardown_script="$ROOT/dev/e2e/nested-teardown-data-boundary.sh"
-owned_backend_cleanup_line="$(grep -nF \
-  'remove_owned_outer_backend || die' "$nested_teardown_script" \
-  | tail -n 1 | cut -d: -f1 || true)"
-host_network_assert_line="$(grep -nF \
-  'assert_host_network_unchanged' "$nested_teardown_script" \
-  | tail -n 1 | cut -d: -f1 || true)"
-[ -n "$owned_backend_cleanup_line" ] \
-  && [ -n "$host_network_assert_line" ] \
-  && [ "$owned_backend_cleanup_line" -lt "$host_network_assert_line" ] \
-  || fail "nested teardown checks host networking before removing its marker-owned backend"
-remove_owned_outer_backend_source="$(fixture_functions "$nested_teardown_script" remove_owned_outer_backend)"
 network_cleanup_function="$TMP/remove-owned-outer-backend.sh"
-printf '%s\n' "$remove_owned_outer_backend_source" > "$network_cleanup_function"
+fixture_functions "$nested_teardown_script" remove_owned_outer_backend verify_outer_teardown \
+  > "$network_cleanup_function"
 network_cleanup_bin="$TMP/nested-network-cleanup-bin"
 mkdir -p "$network_cleanup_bin"
 cat > "$network_cleanup_bin/incus" <<'EOF_NESTED_NETWORK_INCUS'
@@ -1129,6 +1119,8 @@ cat > "$network_cleanup_bin/incus" <<'EOF_NESTED_NETWORK_INCUS'
 set -eu
 printf '%s\n' "$*" >> "$NETWORK_CLEANUP_LOG"
 case "$1 $2" in
+  'storage show'|'storage delete') exit 0 ;;
+  'storage get') printf 'nested-teardown-e2e-v1\n' ;;
   'network show') exit 0 ;;
   'network get')
     if [ "$NETWORK_CLEANUP_CASE" = foreign-owner ]; then
@@ -1164,7 +1156,15 @@ for network_cleanup_case in empty used foreign-owner query-failure malformed; do
         . "$NETWORK_CLEANUP_FUNCTION"
         OUTER_POOL=""
         OUTER_BRIDGE="owned-bridge"
-        if remove_owned_outer_backend; then exit 0; else exit $?; fi
+        if [ "$NETWORK_CLEANUP_CASE" = empty ]; then
+          OUTER_POOL=owned-pool
+          die() { exit 2; }
+          assert_default_pool_unchanged() { printf "check-default-pool\n" >> "$NETWORK_CLEANUP_LOG"; }
+          assert_host_network_unchanged() { printf "check-host-network\n" >> "$NETWORK_CLEANUP_LOG"; }
+          verify_outer_teardown
+        else
+          if remove_owned_outer_backend; then exit 0; else exit $?; fi
+        fi
       ' 2>&1
   )"
   network_cleanup_rc=$?
@@ -1174,8 +1174,11 @@ for network_cleanup_case in empty used foreign-owner query-failure malformed; do
   case "$network_cleanup_case" in
     empty)
       [ "$network_cleanup_rc" = 0 ] \
-        && grep -Fqx 'network delete owned-bridge --project default' "$network_cleanup_log" \
-        || fail "nested teardown did not delete an empty owned network: rc=$network_cleanup_rc output=$network_cleanup_output"
+        || fail "nested teardown failed on empty owned resources: rc=$network_cleanup_rc output=$network_cleanup_output"
+      printf '%s\n' 'storage delete owned-pool --project default' \
+        'network delete owned-bridge --project default' check-default-pool check-host-network \
+        | diff -u - <(sed -nE '/^(storage delete |network delete |check-)/p' "$network_cleanup_log") \
+        || fail 'nested teardown did not remove the owned backend before checking host state'
       ;;
     *)
       [ "$network_cleanup_rc" != 0 ] \
@@ -1284,17 +1287,21 @@ nested_console_output="$(NESTED_EVIDENCE_SOURCE="$nested_evidence_source" bash -
   && [ "$(tail -n 1 <<<"$nested_console_output")" = 'quiet boot 250' ] \
   && [ "$(wc -l <<<"$nested_console_output")" = 101 ] \
   || fail "nested console without a fault did not keep its newest 100 lines: $nested_console_output"
-nested_bridge_create_line="$(grep -nF 'incus network create "$OUTER_BRIDGE" ipv4.address=auto ipv6.address=none' \
-  "$nested_teardown_script" | cut -d: -f1)"
-nested_yard_init_line="$(grep -nF 'yard init --yes' "$nested_teardown_script" \
-  | sed -n '1p' | cut -d: -f1)"
-[ -n "$nested_bridge_create_line" ] && [ -n "$nested_yard_init_line" ] \
-  && [ "$nested_bridge_create_line" -lt "$nested_yard_init_line" ] \
-  && grep -A1 -F 'incus storage create "$OUTER_POOL" dir' "$nested_teardown_script" \
-    | grep -F 'user.subyard.owner=nested-teardown-e2e-v1' >/dev/null \
-  && grep -A1 -F 'incus network create "$OUTER_BRIDGE" ipv4.address=auto ipv6.address=none' \
-    "$nested_teardown_script" | grep -F 'user.subyard.owner=nested-teardown-e2e-v1' >/dev/null \
-  || fail 'nested teardown does not publish marker-owned pool and bridge before yard init'
+(
+  eval "$(fixture_functions "$nested_teardown_script" prepare_outer_yard)"
+  # shellcheck disable=SC2034
+  STATE="$TMP/nested-create" OUTER_YARD=owned-yard OUTER_POOL=owned-pool OUTER_BRIDGE=owned-bridge
+  trace="$TMP/nested-create.trace"
+  incus() { printf 'incus %s\n' "$*" >> "$trace"; }
+  yard() { printf 'yard %s\n' "$*" >> "$trace"; }
+  ss() { :; }
+  release_candidate_install() { printf '%s\n' "$STATE/yard"; }
+  require_nested_memory_reserve() { :; }
+  prepare_outer_yard >/dev/null
+  printf '%s\n' 'incus storage create owned-pool dir user.subyard.owner=nested-teardown-e2e-v1 --project default' \
+    'incus network create owned-bridge ipv4.address=auto ipv6.address=none user.subyard.owner=nested-teardown-e2e-v1 --project default' \
+    'yard init --yes' | diff -u - "$trace"
+) || fail 'nested teardown does not create its owned pool and bridge before yard init'
 # Execute the nested fixture's passive Docker prerequisite with stateful native stubs.
 docker_ready_function="$TMP/nested-docker-ready.sh"
 fixture_functions "$nested_teardown_script" capture_outer_docker_failure require_outer_docker_ready \
@@ -3056,11 +3063,12 @@ for newer_case in empty retained partial helper unit enablement; do
     set -euo pipefail
     source "$1/dev/e2e/release-transition-fixture.sh" 123
     newer="$1/dev/e2e/release-transition-newer-release-replacement.sh"
+    eval "$(sed -n "/^prepare_newer_fixture() {/,/^}/p;/^main_newer_release() {/,/^}/p" "$newer")"
     probe=$2 scenario=$3
     STATE_ROOT="$probe/state" SUCCESS_ROOT="$probe/state/success"
-    MARKER=newer-handoff CLEANUP_ARMED=1
-    install -d -m 0700 "$STATE_ROOT" "$probe/defaults"
-    printf "%s\n" "$MARKER" > "$STATE_ROOT/.subyard-p0-marker"
+    ASSET_ROOT="$STATE_ROOT/assets" SOURCE_ASSETS="$STATE_ROOT/assets/source"
+    TOKEN=123 PREFLIGHT=0 MARKER=newer-handoff SOURCE_BUNDLE=bundle VERSIONS=() SUBYARD_E2E_VM=1
+    install -d -m 0700 "$probe/defaults"
     eval "$(declare -f select_fixture | sed "1s/select_fixture/select_fixture_native/")"
     select_fixture() {
       select_fixture_native "$1"
@@ -3084,12 +3092,17 @@ for newer_case in empty retained partial helper unit enablement; do
     systemctl() { printf "not-found\n"; return 4; }
     write_fixture_config() { :; }
     prepare_operator_user_bus() { :; }
-    eval "$(sed -n "/^prepare_newer_fixture() {/,/^}/p" "$newer")"
-    setup="$(sed -n "/^main_newer_release() {/,/^}/p" "$newer" | sed -n "/^  prepare_.*fixture/p")"
-    [ -n "$setup" ]
-    eval "$setup"
-    [ "$SUCCESS_ARMED" = 1 ] && fixture_root_is_marked
-    if [ "$scenario" = retained ]; then [ -n "$POWER_COORDINATION_BINDING" ]; fi
+    curl() { :; }; go() { :; }; incus() { [ "$*" = info ]; }
+    fetch_source_assets() { :; }
+    cleanup_newer_release() { :; }
+    fixture_env() {
+      [ "$1" = bash ] && [ "$2" = "$SOURCE_ASSETS/subyard-install-runtime-release.sh" ] \
+        && [ "$SUCCESS_ARMED" = 1 ] && fixture_root_is_marked || exit 91
+      if [ "$scenario" = retained ]; then [ -n "$POWER_COORDINATION_BINDING" ] || exit 91; fi
+      exit 0
+    }
+    main_newer_release
+    exit 91
   ' handoff "$ROOT" "$newer_probe" "$newer_case" > "$newer_probe/log" 2>&1 || newer_rc=$?
   newer_expected=2
   case "$newer_case" in empty|retained) newer_expected=0 ;; esac
@@ -3123,7 +3136,7 @@ done
 # End newer fixture handoff contract.
 
 # Exercise the actual EXIT cleanup and yard alias with shared default power paths.
-for newer_release_cleanup_case in failed-exit helper unit enablement loaded active main-pid control-pid late-unit absent foreign-project; do
+for newer_release_cleanup_case in failed-exit helper unit enablement loaded active main-pid control-pid late-unit absent foreign-project sink; do
   bash -c '
     set -euo pipefail
     source "$1" 123
@@ -3167,6 +3180,18 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     case "$scenario" in
       failed-exit|enablement) ln -s unit "$POWER_UNIT_ENABLEMENT" ;;
     esac
+    if [ "$scenario" = sink ]; then
+      touch "$TEST_VMS_SINK" "$TEST_VMS_SINK_TIMER"
+      printf "ExecStart=%s _test-vms-host-sink sync\n" "$TEST_VMS_SINK" > "$TEST_VMS_SINK_SERVICE"
+    fi
+    stat() {
+      # Model root ownership only for the fixture sink artifacts.
+      case "$*" in
+        "-c %u:%g $TEST_VMS_SINK"|"-c %u:%g $TEST_VMS_SINK_SERVICE"|"-c %u:%g $TEST_VMS_SINK_TIMER")
+          printf "0:0\n" ;;
+        *) command stat "$@" ;;
+      esac
+    }
     capture_fixture_failure_logs() { printf "%s\n" "$FIXTURE" >> "$probe/failure-capture"; }
     snapshot() {
       local path
@@ -3188,7 +3213,7 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     }
     incus() {
       case "$1:$2" in
-        project:show) [ "$scenario" != absent ] && [ ! -e "$probe/project-removed" ] ;;
+        project:show) [[ "$scenario" != absent && "$scenario" != sink ]] && [ ! -e "$probe/project-removed" ] ;;
         project:get) if [ "$scenario" = foreign-project ]; then printf "foreign\n"; else printf "%s\n" "$FIXTURE_MARKER"; fi ;;
         list:--project) printf "owned-instance\n" ;;
         config:get) printf "true\n" ;;
@@ -3196,13 +3221,27 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
       esac
     }
     sudo() {
-      if [ "$scenario" = absent ] && [ "$1:$2:$4:$5" = "-n:find:-depth:-delete" ] \
-        && [ "$3" = "$SUCCESS_ROOT" ]; then
-        command find "$3" -depth -delete
-      else
-        printf "sudo\n" >> "$probe/commands"
-        return 97
+      if [ "$scenario" = sink ]; then
+        case "$*" in
+          "-n systemctl disable --now $TEST_VMS_SINK_TIMER_NAME")
+            printf "disable-timer\n" >> "$probe/sink-order"; return ;;
+          "-n systemctl stop $TEST_VMS_SINK_SERVICE_NAME")
+            printf "stop-service\n" >> "$probe/sink-order"; return ;;
+          "-n systemctl daemon-reload") return 0 ;;
+          "-n find $TEST_VMS_SINK_TIMER -maxdepth 0 -type f -delete"|\
+          "-n find $TEST_VMS_SINK_SERVICE -maxdepth 0 -type f -delete"|\
+          "-n find $TEST_VMS_SINK -maxdepth 0 -type f -delete")
+            command find "$3" -maxdepth 0 -type f -delete; return ;;
+        esac
       fi
+      case "$scenario:$*" in
+        "sink:-n find $SUCCESS_ROOT -depth -delete")
+          printf "delete-marked-root\n" >> "$probe/sink-order"
+          command find "$SUCCESS_ROOT" -depth -delete ;;
+        "absent:-n find $SUCCESS_ROOT -depth -delete")
+          command find "$SUCCESS_ROOT" -depth -delete ;;
+        *) printf "sudo\n" >> "$probe/commands"; return 97 ;;
+      esac
     }
     observed=0
     (
@@ -3226,8 +3265,9 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     else
       [ "$(snapshot)" = "$before" ]
     fi
-    if [ "$scenario" = absent ]; then
-      [ "$observed" = 0 ] && [ ! -e "$STATE_ROOT" ]
+    if [[ "$scenario" = absent || "$scenario" = sink ]]; then
+      [ "$observed" = 0 ]
+      [ ! -e "$STATE_ROOT" ]
     else
       [ "$observed" = 3 ]
       [ "$(cat "$SUCCESS_ROOT/.subyard-p0-marker")" = "$MARKER:success" ]
@@ -3237,13 +3277,15 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     else
       [ ! -e "$probe/failure-capture" ]
     fi
+    if [ "$scenario" = sink ]; then
+      printf "%s\n" disable-timer stop-service delete-marked-root | diff -u - "$probe/sink-order"
+      for path in "$TEST_VMS_SINK_TIMER" "$TEST_VMS_SINK_SERVICE" "$TEST_VMS_SINK"; do
+        [ ! -e "$path" ]
+      done
+    fi
   ' _ "$newer_release_recovery" "$TMP/newer_release-cleanup-$newer_release_cleanup_case" "$newer_release_cleanup_case" \
-    || fail "historical recovery cleanup changed shared power state: $newer_release_cleanup_case"
+    || fail "release fixture cleanup violated its safeguards: $newer_release_cleanup_case"
 done
-grep -Fq 'cleanup_test_vms_sink' "$newer_release_recovery" \
-  && grep -Fq 'systemctl disable --now "$TEST_VMS_SINK_TIMER_NAME"' "$newer_release_recovery" \
-  && grep -Fq 'sudo -n find "$FIXTURE_ROOT" -depth -delete' "$newer_release_recovery" \
-  || fail 'newer-release fixture does not stop its unique sink before privileged marked-root cleanup'
 ensure_identity
 lease_blob="$(awk '{print $2}' "$IDENTITY.pub")"
 lease_response="$(printf '{"schema_version":1,"status":"ok","grant":{"environment":{"type":"subyard-pair","vm_count":2,"cpu_per_vm":4,"memory_per_vm":"4GiB","disk_per_vm":"20GiB","lifecycle":"disposable-v1"},"base_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot_id":"slot-001","resource_generation":5,"lease_id":"aabb","capability":"ccdd","lease_epoch":3,"data_user":"subyard-e2e-slot-1","targets":[{"selector":1,"name":"e2e-vm-1","address":"10.42.1.11","host_key_type":"ssh-ed25519","host_key_blob":"%s"},{"selector":2,"name":"e2e-vm-2","address":"10.42.1.12","host_key_type":"ssh-ed25519","host_key_blob":"%s"}]}}' "$lease_blob" "$lease_blob")"
