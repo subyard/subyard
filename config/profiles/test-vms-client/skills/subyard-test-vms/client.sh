@@ -512,6 +512,8 @@ lease_acquire_input() {
 lease_keeper_stop_jobs() {
   local pid listed
   local -a pids=("$keeper_timer_pid" "$keeper_job_pid")
+  # A trapped signal during cleanup could be misparsed in `jobs -p` or cut cleanup short.
+  trap '' INT TERM
   # A signal between a fork and its PID assignment leaves the job only in the job table;
   # an orphaned timer would hold the caller's captured streams until it expires.
   listed="$(jobs -p)"
@@ -544,6 +546,8 @@ lease_acquire_guard() {
   kill -KILL -- "-$keeper_job_pid" >/dev/null 2>&1 || true
   wait "$keeper_job_pid" >/dev/null 2>&1 || true
   keeper_job_pid=''
+  # No job is left to stop; the release below may be interrupted by the default action.
+  trap - INT TERM
   # EOF already asks the server to drain. Confirm cleanup when early credentials arrived.
   if IFS= read -r reservation < "$LEASE_ACQUIRE_REPLY" && parse_lease_reservation "$reservation"; then
     release_lease || printf '%s: interrupted acquire cleanup remains unconfirmed: slot=%s run=%s\n' "$E2E_PROGRAM" "$LEASE_SLOT" "$LEASE_RUN" >&2
