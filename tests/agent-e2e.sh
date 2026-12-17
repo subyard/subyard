@@ -125,7 +125,7 @@ done
     [ "$(lane_vm_count)" = 2 ] || fail "two-host P0 lane lost its pair: $P0_LANE"
   done
   for P0_LANE in boundary nested-teardown transport dependencies real-incus profile-resource producer-reboot release \
-    power-systemd newer-release legacy-continuation yard-maintenance init-settings reboot-verify peer-cleanup cleanup full-uninstall; do
+    power-systemd newer-release legacy-continuation yard-maintenance init-settings reboot-verify full-uninstall; do
     [ "$(lane_vm_count)" = 1 ] || fail "single-host P0 lane requested a pair: $P0_LANE"
   done
   P0_LANE=nested-teardown P0_NESTED_VM=2
@@ -1063,7 +1063,7 @@ PATH="$cli_fixture_bin:$PATH" \
   TMPDIR="$TMP/acceptance-cli-tmp" \
   SUBYARD_E2E_STATE_DIR="$TMP/p0-cli-state" \
   SUBYARD_P0_SLOT=2 \
-  "$ROOT/dev/e2e/p0-acceptance.sh" --lane cleanup >"$cli_output" 2>&1
+  "$ROOT/dev/e2e/p0-acceptance.sh" --lane peer >"$cli_output" 2>&1
 p0_env_slot_rc=$?
 set -e
 [ "$p0_env_slot_rc" = 2 ] \
@@ -1906,8 +1906,8 @@ while IFS= read -r lane; do
   grep -Fq "\`$lane\`" <<<"$lane_table" \
     || fail "public P0 lane table omitted $lane"
 done <<<"$lane_inventory"
-grep -Fq $'full\tboundary transport nested-teardown release power-systemd legacy-continuation newer-release release-smoke peer cleanup' <<<"$lane_inventory" \
-  || fail 'continuous P0 gate lost a mandatory public-contract phase'
+grep -Fxq $'full\tboundary transport nested-teardown release power-systemd legacy-continuation newer-release release-smoke peer' <<<"$lane_inventory" \
+  || fail 'continuous P0 gate lane inventory changed'
 grep -Fxq $'split-covered\trelease nested-teardown power-systemd legacy-continuation' <<<"$lane_inventory" \
   || fail 'P0 lane listing lost the lanes release acceptance runs as separate checks'
 

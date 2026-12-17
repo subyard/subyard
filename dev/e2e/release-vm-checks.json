@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "p0_full_order": ["p0:boundary", "p0:transport", "vm:p0-nested-teardown", "vm:p0-release", "vm:p0-power-systemd",
-                    "vm:p0-legacy-continuation", "p0:newer-release", "p0:release-smoke", "p0:peer", "p0:cleanup"],
+                    "vm:p0-legacy-continuation", "p0:newer-release", "p0:release-smoke", "p0:peer"],
   "published_images": ["debian-13"],
   "checks": [
     {"id": "p0-release-smoke", "tier": "vm", "needs": ["nested-vm"], "release": true, "schedule": "periodic",
@@ -85,12 +85,6 @@
     {"id": "p0:producer-reboot", "tier": "vm", "needs": ["reboot"], "release": false, "schedule": "dispatch", "periodic_id": null,
      "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "producer-reboot"]},
-    {"id": "p0:peer-cleanup", "tier": "vm", "needs": [], "release": false, "schedule": "dispatch", "periodic_id": null,
-     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
-     "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "peer-cleanup"]},
-    {"id": "p0:cleanup", "tier": "vm", "needs": [], "release": false, "schedule": "dispatch", "periodic_id": null,
-     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
-     "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "cleanup"]},
     {"id": "p0:newer-release", "tier": "vm", "needs": [], "release": false, "schedule": "periodic", "tier_reason": "legacy-route-guard",
      "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release"]},

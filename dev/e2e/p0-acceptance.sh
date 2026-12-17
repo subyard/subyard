@@ -49,7 +49,7 @@ declare -A P0_DIRTY_VM=()
 P0_FAILURE_LOG_MODE=truncate
 P0_ACTIVE_PHASE_VMS=''
 FULL_AUX_RESULTS_FILE=''
-FULL_P0_LANES=(boundary transport nested-teardown release power-systemd legacy-continuation newer-release release-smoke peer cleanup)
+FULL_P0_LANES=(boundary transport nested-teardown release power-systemd legacy-continuation newer-release release-smoke peer)
 # VM2 chain of the full matrix, in order.
 FULL_AUX_STAGES=(nested-teardown fixture-platform power-systemd legacy-continuation)
 # Release acceptance runs these full-matrix lanes as their own catalog checks of the same candidate.
@@ -124,7 +124,7 @@ list_lanes() {
   printf '%s\n' \
     smoke boundary nested-teardown full-uninstall transport dependencies real-incus profile-resource release \
     power-systemd newer-release legacy-continuation yard-maintenance init-settings \
-    reboot-verify release-smoke peer peer-cleanup cleanup
+    reboot-verify release-smoke peer
   printf 'full\t%s\n' "${FULL_P0_LANES[*]}"
   printf 'split-covered\t%s\n' "${FULL_SPLIT_LANES[*]}"
   printf 'producer-reboot\tdiagnostic-only\n'
@@ -161,7 +161,7 @@ parse_arguments() {
     esac
   done
   case "$P0_LANE" in
-    smoke|boundary|nested-teardown|full-uninstall|transport|dependencies|real-incus|profile-resource|producer-reboot|release|power-systemd|newer-release|legacy-continuation|yard-maintenance|init-settings|reboot-verify|release-smoke|peer|peer-cleanup|cleanup|full) ;;
+    smoke|boundary|nested-teardown|full-uninstall|transport|dependencies|real-incus|profile-resource|producer-reboot|release|power-systemd|newer-release|legacy-continuation|yard-maintenance|init-settings|reboot-verify|release-smoke|peer|full) ;;
     *) die "unknown lane '$P0_LANE'" ;;
   esac
   [ "${P0_SMOKE_COVERED:-0}" = 0 ] || [ "$P0_LANE" = full ] \
@@ -1537,8 +1537,6 @@ case "$P0_LANE" in
     run_phase peer peer_lane
     run_phase cleanup cleanup_lane
     ;;
-  peer-cleanup) run_phase peer-cleanup cleanup_lane ;;
-  cleanup) run_phase cleanup cleanup_lane ;;
   smoke|full)
     capture_final_baseline
     run_phase capacity-preflight preflight_lane

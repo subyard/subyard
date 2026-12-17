@@ -1792,6 +1792,11 @@ for image in images:
         assert f"unavailable for {image}: profile:android/full runs on {ubuntu}" in mixed.stderr
 unknown = subprocess.run(planner + ["--checks", "p0:peer profile:typo"], cwd=root, text=True, capture_output=True)
 assert unknown.returncode != 0 and "unknown check profile:typo" in unknown.stderr
+retired = ("p0:cleanup", "p0:peer-cleanup")
+assert set(retired).isdisjoint(commands)
+refused = subprocess.run([*planner, "--checks", " ".join(retired)], cwd=root, text=True, capture_output=True)
+assert refused.returncode != 0 and not refused.stdout
+assert all(f"unknown check {name}" in refused.stderr for name in retired), refused.stderr
 # A covered schedule plans no checks, so only candidate and pool run.
 selected = json.loads(subprocess.check_output(
     ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
