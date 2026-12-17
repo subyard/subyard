@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
@@ -52,6 +53,10 @@ SECRET_TEXT = re.compile(
 # The previous generation is kept as activity.log.1, so the log holds at most twice the limit.
 ACTIVITY_LOG = 'activity.log'
 ACTIVITY_LIMIT = 128 * 1024
+# Codex parent notices: run retries after these delays, then status, wait and resume retry at once.
+NOTICE_DELAYS = (0.5, 1, 2)
+NOTICE_ATTEMPTS = 6
+NOTICE_TIMEOUT = 5
 PRIVATE_KEY = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)',
                          re.DOTALL)
 
@@ -116,7 +121,7 @@ def codex_arguments(args):
 
 # Each CLI sets its own session marker for its tools; a worker must not inherit its parent's
 # marker, or a nested start would name the grandparent instead of its own parent.
-SESSION_MARKERS = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')
+SESSION_MARKERS = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'CODEX_THREAD_ID')
 
 
 def worker_preamble(own):
@@ -775,6 +780,8 @@ class Worker:
         self.interrupted = False
         self.interrupt_cause = None
         self.cause = None
+        self.parent_check = 0
+        self.notifier = None
         self.adapter = Codex(self) if self.config['vendor'] == 'codex' else Claude(self)
 
     def save(self):
@@ -798,6 +805,21 @@ class Worker:
     def interrupt_by(self, cause):
         self.interrupted = True
         self.interrupt_cause = self.interrupt_cause or cause
+
+    def watch_parent(self):
+        """About once a second: stop when the recorded parent session's process is gone; send owed notices."""
+        if time.monotonic() < self.parent_check:
+            return
+        self.parent_check = time.monotonic() + 1
+        parent = self.state.get('parent')
+        if parent and parent.get('pid') and not parent_alive(parent):
+            self.interrupt_by({'source': 'parent_exit', 'parent_vendor': parent['vendor'], 'parent_pid': parent['pid']})
+        if owed_notices(self.state) and not (self.notifier and self.notifier.is_alive()):
+            # Codex may be slow; approvals, steering and the parent check must not wait for it.
+            self.notifier = threading.Thread(target=notify_parent, daemon=True, args=(
+                self.root, {**self.state, 'pending_approvals': list(self.state['pending_approvals'])},
+                time.monotonic() + 2 * NOTICE_TIMEOUT), kwargs={'timed': True})
+            self.notifier.start()
 
     def interrupt_file(self):
         path = self.turn / 'interrupt'
@@ -868,6 +890,7 @@ class Worker:
         self.record('approval_decision', id=name, decision=decision)
 
     def controls(self):
+        self.watch_parent()
         self.interrupt_file()
         if self.interrupted:
             return
@@ -887,7 +910,8 @@ class Worker:
             self.adapter.steer()
 
     def run(self):
-        if self.interrupt_file():
+        self.watch_parent()
+        if self.interrupt_file() or self.interrupted:
             self.outcome = 'interrupted'
             self.cause = self.interrupt_cause
             return
@@ -980,12 +1004,135 @@ class Worker:
         self.trace('decision', action='publish', status=self.state['status'], cause=self.state['cause'])
 
 
-def process_identity(pid):
+def process_stat(pid):
     try:
         fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
-        return None if fields[0] == 'Z' else fields[19]
+        return None if fields[0] == 'Z' else fields
     except (FileNotFoundError, ProcessLookupError):
         return None
+
+
+def process_identity(pid):
+    fields = process_stat(pid)
+    return fields and fields[19]
+
+
+def process_executable(pid):
+    try:
+        return os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')
+    except OSError:
+        return None
+
+
+def process_arguments(pid):
+    try:
+        return Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[1:]
+    except OSError:
+        return []
+
+
+def parent_link(env):
+    """Name the nearest ancestor agent session: Claude by CLAUDE_PID, Codex by its executable.
+
+    A Codex app or exec server serves many threads and outlives each, so its PID is not watched.
+    """
+    claude, claude_pid, thread = env.get('CLAUDE_CODE_SESSION_ID'), env.get('CLAUDE_PID'), env.get('CODEX_THREAD_ID')
+    pid = os.getppid()
+    for _ in range(64):
+        fields = pid > 1 and process_stat(pid)
+        start = fields and process_identity(pid)
+        if not start:
+            return None
+        if claude and claude_pid == str(pid):
+            return dict(vendor='claude', session=claude, pid=pid, start_time=start)
+        if thread and Path(executable := process_executable(pid) or '').name == 'codex':
+            server = {b'app-server', b'exec-server'} & set(process_arguments(pid))
+            return dict(vendor='codex', session=thread, pid=None if server else pid,
+                        start_time=None if server else start, codex_exe=executable)
+        pid = int(fields[1])
+    return None
+
+
+def parent_alive(parent):
+    return process_identity(parent['pid']) == parent['start_time']
+
+
+def notice_text(root, state, event):
+    name = ''.join(char if char.isprintable() else '?' for char in str(state.get('name', root.name)))
+    folder = shlex.quote(str(root))
+    status = 'waiting for approval ' + event[len('approval-'):] if event.startswith('approval-') else event
+    return (f'[subyard-bridge] worker {name} ({folder}, generation {state["generation"]}) {status}; read with: '
+            f'python3 {shlex.quote(str(Path(__file__).resolve()))} status --dir {folder}')
+
+
+def send_notice(parent, text, timeout):
+    """Queue one message for the Codex parent thread; return None or the failure reason."""
+    executable = parent.get('codex_exe')
+    if not executable or not os.access(executable, os.X_OK):
+        # A self-updated Codex removes its previous versioned executable.
+        executable = shutil.which('codex')
+    if not executable:
+        return 'Codex executable unavailable'
+    try:
+        result = subprocess.run([executable, 'queue', '--thread', parent['session'], '--message', text],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return type(error).__name__
+    if result.returncode == 0:
+        return None
+    line = (result.stderr.strip().splitlines() or [''])[-1]
+    return short(event_redactor(os.environ)(f'exit {result.returncode}: {line}'), 200)
+
+
+def owed_notices(state):
+    """Codex parents get one notice per generation for the terminal status and for each pending approval."""
+    if (state.get('parent') or {}).get('vendor') != 'codex' or not state.get('generation'):
+        return []
+    if state['status'] in EXIT_CODES:
+        return [state['status']]
+    return ['approval-' + name for name in state.get('pending_approvals', ())] if state['status'] == 'running' else []
+
+
+def notify_parent(root, state, deadline, *, timed=False):
+    """Send each owed notice until it is sent, within the monotonic deadline; a failed send is never fatal.
+
+    The run retries with backoff (``timed``), sleeping without the lock; status, wait and resume
+    retry an unsent notice once. Delivery is at least once.
+    """
+    owed = owed_notices(state)
+    while owed:
+        wake = None
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            lock = lock_until(root / 'notice.lock', deadline)
+            if lock is None:
+                return
+            with lock:
+                path = root / 'notices.json'
+                notices = json.loads(read(path)) if path.exists() else {}
+                for event in owed:
+                    record = notices.setdefault(state['generation'] + ':' + event, {'status': 'pending', 'attempts': 0})
+                    delay = record.get('retry_at', 0) - time.time() if timed else 0
+                    remaining = deadline - time.monotonic()
+                    if record['status'] != 'pending' or remaining <= 0:
+                        continue
+                    if delay > 0:
+                        wake = min(wake or delay, delay)
+                        continue
+                    reason = send_notice(state['parent'], notice_text(root, state, event), min(NOTICE_TIMEOUT, remaining))
+                    record['attempts'] += 1
+                    record.pop('retry_at', None)
+                    if reason is None:
+                        record.update(status='sent', reason=None)
+                    elif record['attempts'] >= NOTICE_ATTEMPTS:
+                        record.update(status='refused', reason=reason)
+                    else:
+                        delay = NOTICE_DELAYS[min(record['attempts'], len(NOTICE_DELAYS)) - 1]
+                        record.update(reason=reason, retry_at=time.time() + delay)
+                        wake = min(wake or delay, delay)
+                    write(path, json.dumps(notices) + '\n')
+        if not timed or wake is None or wake > deadline - time.monotonic():
+            return
+        time.sleep(wake)
 
 
 def snapshot(root):
@@ -1151,7 +1298,7 @@ def launch(root, state, config, task, deadline):
                      status='launching', pid=os.getpid(), process_start=process_identity(os.getpid()),
                      turn_id=None, pending_approvals=[], generation=generation, scope=scope,
                      cleanup='unverified', vendor=config['vendor'], name=config['name'],
-                     model=model, started_at=time.time())
+                     model=model, started_at=time.time(), parent=parent_link(os.environ))
         directory(root / 'turns')
         turn = turn_dir(root, state)
         directory(turn)
@@ -1243,6 +1390,8 @@ def worker_view(root, state, deadline=None):
     if state['status'] in EXIT_CODES:
         state['cleanup'] = 'verified' if scope_stopped(root, state, deadline=deadline) else 'unverified'
     state['activity_log'] = str(root / ACTIVITY_LOG)
+    with suppress(OSError, ValueError):
+        state['parent_notified'] = json.loads(read(root / 'notices.json'))
     return state
 
 
@@ -1279,6 +1428,7 @@ def parse_args():
         if name == 'list':
             command.add_argument('--root', '--dir', type=Path, required=True, help='parent of worker directories')
             command.add_argument('--json', action='store_true', help='show full worker records as JSON')
+            command.add_argument('--mine', action='store_true', help='only workers started or resumed by this session')
         else:
             command.add_argument('--dir', type=Path, required=True, help='worker state directory')
         if name in ('approve', 'deny'):
@@ -1395,6 +1545,9 @@ def main():
     args, vendor_args = parse_args()
     if args.command == 'list':
         root = args.root
+        mine = parent_link(os.environ) if args.mine else None
+        if args.mine and not mine:
+            raise BridgeError('list --mine requires a Claude Code or Codex session')
         if os.path.lexists(root):
             directory(root, create=False)
         workers = []
@@ -1405,8 +1558,12 @@ def main():
                     continue
                 directory(path.parent, create=False)
                 state = worker_view(path.parent, snapshot(path.parent), deadline)
+                if mine and pick(state.get('parent'), 'vendor', 'session') != pick(mine, 'vendor', 'session'):
+                    continue
                 workers.append({'dir': str(path.parent), **state})
             except (OSError, ValueError, KeyError):
+                if mine:
+                    continue
                 workers.append({'dir': str(path.parent), 'status': 'failed', 'cleanup': 'unverified'})
         if args.json:
             print(json.dumps(workers))
@@ -1475,6 +1632,8 @@ def main():
             if worker and not state.get('result_file'):
                 with locked(root / 'inbox.lock'):
                     worker.finish()
+        # Notify after releasing the worker lock, so stop and resume need not wait for Codex.
+        notify_parent(root, state, time.monotonic() + 4, timed=True)
         # Stop the whole scope after publishing the result. Explicit stop and
         # resume verify cleanup independently.
         scope_command('--no-block', 'stop', state['scope'])
@@ -1482,6 +1641,7 @@ def main():
     if args.command == 'wait':
         deadline = time.monotonic() + args.timeout
         state, code = wait(root, deadline)
+        notify_parent(root, state, deadline)
         if code == 2:
             for request in state['approval_requests']:
                 summary = approval_summary(request)
@@ -1493,6 +1653,7 @@ def main():
     if args.command == 'status':
         state = snapshot(root)
         approval_view(root, state)
+        notify_parent(root, state, time.monotonic() + 2)
         print(json.dumps(worker_view(root, state)))
         return 0
     if args.command == 'tail':
@@ -1566,6 +1727,7 @@ def main():
                 state = snapshot(root)
                 if state['status'] in ACTIVE_STATES or not state['session_id']:
                     raise BridgeError('resume requires a stopped worker with a session id')
+                notify_parent(root, state, deadline)
                 config = json.loads(read(root / 'config.json'))
                 task = read(args.task or root / 'task.md')
             return launch(root, state, config, task, deadline)
