@@ -170,10 +170,8 @@ proxy_cleanup() {
         sudo -n ip link delete dev "$INTERFACE" || failed=1
       else failed=1; fi
     fi
-    if [ "$(cat "$STATE_ROOT/network-new-host" 2>/dev/null)" = "$MARKER" ]; then
-      operator_yard network isolation off --yes >/dev/null 2>&1 || failed=1
-      network_restore_new_host || failed=1
-    fi
+    # The fixture instances use the yard's default profile; remove them before
+    # restoring the network policy, which changes that profile.
     for cleanup_instance in "$READY" "$WAITING"; do
     if incus info "$cleanup_instance" --project "$PROJECT" >/dev/null 2>&1; then
       if [ "$(incus config get "$cleanup_instance" user.subyard.e2e --project "$PROJECT")" = "$MARKER" ]; then
@@ -182,6 +180,10 @@ proxy_cleanup() {
       else failed=1; fi
     fi
     done
+    if [ "$(cat "$STATE_ROOT/network-new-host" 2>/dev/null)" = "$MARKER" ]; then
+      operator_yard network isolation off --yes >/dev/null 2>&1 || failed=1
+      network_restore_new_host || failed=1
+    fi
   fi
   [ "$failed" = 0 ] || rc=3
   (exit "$rc")
