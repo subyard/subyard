@@ -22,6 +22,8 @@ printf '%s\n' "$RUN_ID" > "$STATE/.fixture-run"
 name="extras-${STATE##*.}"
 name="${name,,}"
 project="subyard-$name" instance="yard-$name" launcher=''
+# A second yard selects the shipped android profile, which declares YARD_DEVICES=kvm.
+kvm_name="$name-k" kvm_project="subyard-$name-k" kvm_instance="yard-$name-k" kvm_created=0
 host_config=''
 device=yx-dev-kvm
 
@@ -35,12 +37,14 @@ owner() {
 }
 yard() { owner "$launcher" -Y "$name" "$@"; }
 # Presence is decided only from a device list that was read; a failed read stops the lane.
-attached() {
+attached_to() { # <instance> <project> <device>
   local devices
-  devices="$(incus config device list "$instance" --project "$project")" \
-    || die "cannot read the device list of $instance"
-  grep -Fxq "$device" <<<"$devices"
+  devices="$(incus config device list "$1" --project "$2")" \
+    || die "cannot read the device list of $1"
+  grep -Fxq "$3" <<<"$devices"
 }
+attached() { attached_to "$instance" "$project" "${1:-$device}"; }
+boot_id() { incus exec "${1:-$instance}" --project "${2:-$project}" -- cat /proc/sys/kernel/random/boot_id; }
 cleanup() {
   local original=$? cleanup_exit=0
   trap - EXIT
@@ -57,6 +61,10 @@ cleanup() {
     install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/platform-sentinel"
     printf 'SSH_PORT=64996\n' > "$SUBYARD_CONFIG_HOME/yards/platform-sentinel/config.env"
     chmod 0600 "$SUBYARD_CONFIG_HOME/yards/platform-sentinel/config.env"
+    if [ "$kvm_created" = 1 ]; then
+      owner "$launcher" -Y "$kvm_name" teardown --yes || cleanup_exit=3
+      if incus project show "$kvm_project" >/dev/null 2>&1; then cleanup_exit=3; fi
+    fi
     yard teardown --yes || cleanup_exit=3
     if incus project show "$project" >/dev/null 2>&1; then cleanup_exit=3; fi
   fi
@@ -120,8 +128,18 @@ EOF
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$name/config.env"
 yard init --yes >"$STATE/published-init.log" 2>&1 || die 'published init failed'
 yard start --yes >"$STATE/published-start.log" 2>&1 || die 'published start failed'
+install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$kvm_name"
+sed -e "s/^SSH_PORT=.*/SSH_PORT=$((port + 1))/" -e 's/^ENVIRONMENT_PROFILES=.*/ENVIRONMENT_PROFILES=android/' \
+  "$SUBYARD_CONFIG_HOME/yards/$name/config.env" > "$SUBYARD_CONFIG_HOME/yards/$kvm_name/config.env"
+chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$kvm_name/config.env"
+kvm_created=1
+owner "$launcher" -Y "$kvm_name" init --yes >"$STATE/published-kvm-init.log" 2>&1 || die 'published android yard init failed'
+owner "$launcher" -Y "$kvm_name" start --yes >"$STATE/published-kvm-start.log" 2>&1 || die 'published android yard start failed'
+attached_to "$kvm_instance" "$kvm_project" kvm || die "published $OLD_VERSION did not attach kvm to the android yard"
+attached_to "$kvm_instance" "$kvm_project" "$device" || die "published $OLD_VERSION did not attach $device to the android yard"
 attached || die "published $OLD_VERSION did not attach $device from the operator YARD_DEVICES"
-pass "published $OLD_VERSION attached $device from host-scope YARD_DEVICES"
+attached kvm || die "published $OLD_VERSION did not attach its core kvm device"
+pass "published $OLD_VERSION attached $device from host-scope YARD_DEVICES and its core kvm device"
 
 owner env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
   "$launcher" update --version "$CANDIDATE_VERSION" --yes >"$STATE/update.log" 2>&1 \
@@ -161,8 +179,11 @@ grep -Fq 'operation declined' "$STATE/init-plan.log" || die 'init did not reach 
 grep -Fq "  $disclosure" "$STATE/init-plan.log" || die 'the init plan did not disclose the ignored assignment'
 grep -Fq "detaches devices no selected profile requests: $device" "$STATE/init-plan.log" \
   || die "the init plan did not name $device"
+grep -Fq "detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it)" "$STATE/init-plan.log" \
+  || die 'the init plan did not name the undeclared core kvm device'
 attached || die 'an unconfirmed init detached the device'
-pass "the init plan names $device before confirmation and changes nothing"
+attached kvm || die 'an unconfirmed init detached the core kvm device'
+pass "the init plan names $device and the core kvm device before confirmation and changes nothing"
 
 yard config unset YARD_DEVICES --scope host --local --yes >"$STATE/unset.log" 2>&1 || die 'config unset failed'
 if [ -e "$host_config" ] && grep -q '^YARD_DEVICES=' "$host_config"; then
@@ -172,6 +193,21 @@ yard config show >"$STATE/config-show-after.log" 2>&1 || die 'config show after 
 ! grep -q '^ignored: ' "$STATE/config-show-after.log" || die 'the removed assignment is still disclosed'
 pass 'the printed config unset repair removed the assignment'
 
+boot="$(boot_id)" || die 'cannot read the yard boot identity'
 yard init --yes >"$STATE/init.log" 2>&1 || die 'init after unset failed'
 ! attached || die "init did not detach $device"
-pass "init detached $device that no selected profile requests"
+! attached kvm || die 'init did not detach the undeclared core kvm device'
+incus exec "$instance" --project "$project" -- sh -c '! test -e /dev/kvm' || die 'the yard still has /dev/kvm'
+[ "$(boot_id)" = "$boot" ] || die 'init restarted the yard to detach /dev/kvm'
+pass "init detached $device and the core kvm device live; the yard has no /dev/kvm"
+
+# A yard whose selected profile declares YARD_DEVICES=kvm loses only the core device and
+# keeps a working /dev/kvm through its own profile device, without a restart.
+boot="$(boot_id "$kvm_instance" "$kvm_project")" || die 'cannot read the android yard boot identity'
+owner "$launcher" -Y "$kvm_name" init --yes >"$STATE/kvm-init.log" 2>&1 || die 'android yard init failed'
+! attached_to "$kvm_instance" "$kvm_project" kvm || die 'init kept the core kvm device of the android yard'
+attached_to "$kvm_instance" "$kvm_project" "$device" || die "init detached the declared $device"
+incus exec "$kvm_instance" --project "$kvm_project" -- sh -c 'test -c /dev/kvm && exec 3<>/dev/kvm' \
+  || die 'the android yard cannot open /dev/kvm'
+[ "$(boot_id "$kvm_instance" "$kvm_project")" = "$boot" ] || die 'init restarted the android yard'
+pass "init detached the core kvm device live; the android yard opens /dev/kvm through $device"

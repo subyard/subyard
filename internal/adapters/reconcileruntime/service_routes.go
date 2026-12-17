@@ -75,3 +75,19 @@ func (runtime Runtime) RouteMountsRemoved(ctx context.Context) ([]string, error)
 	slices.Sort(names)
 	return names, nil
 }
+
+// CoreKVMDetached reports whether the instance stage detaches the core "kvm"
+// device: a container yard has it while NESTED_E2E_VMS is off. A profile's
+// YARD_DEVICES=kvm keeps its own extras device. A yard without a readable
+// instance reports none; the stage itself reports why.
+func (runtime Runtime) CoreKVMDetached(ctx context.Context) bool {
+	if runtime.Yard.NestedE2EVMs || runtime.Yard.YardKind != domain.YardContainer {
+		return false
+	}
+	state, err := runtime.reconcileState(readOnlyProbeContext(ctx))
+	if err != nil || !state.InstanceFound {
+		return false
+	}
+	_, attached := state.Instance.LocalDevices["kvm"]
+	return attached
+}

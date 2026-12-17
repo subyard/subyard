@@ -56,7 +56,10 @@ printf '%s\n' "$*" >> "$MOCK_INCUS_LOG"
 case "${1:-} ${2:-} ${3:-}" in
   'info  ' | 'info yard --project' | 'project show subyard' | 'storage volume show') ;;
   'config device list')
-    printf 'srv\nsubyard-e2e-routes\nkvm\neth0\n'
+    printf 'srv\nsubyard-e2e-routes\n'
+    # Earlier releases attached kvm to every container yard; a profile adds yx-dev-kvm.
+    for device in kvm yx-dev-kvm; do [ ! -e "$MOCK_STATE_DIR/device-$device" ] || printf '%s\n' "$device"; done
+    printf 'eth0\n'
     if [ "$MOCK_DEVICE_LIST_PADDING" = 1 ]; then printf 'fixture-device-%05d\n' {1..10000}; fi
     ;;
   'config device get')
@@ -68,10 +71,15 @@ case "${1:-} ${2:-} ${3:-}" in
       subyard-e2e-routes:source) printf '%s/e2e/routes\n' "$SUBYARD_HOME" ;;
       subyard-e2e-routes:path) printf '/var/lib/subyard/e2e-routes\n' ;;
       subyard-e2e-routes:readonly) printf 'true\n' ;;
+      kvm:type | yx-dev-kvm:type) printf 'unix-char\n' ;;
+      kvm:source | yx-dev-kvm:source) printf '/dev/kvm\n' ;;
       *) exit 90 ;;
     esac ;;
   'query /1.0/instances/yard?project=subyard ')
-    printf '{"devices":{"eth0":{"type":"nic","network":"incusbr0","ipv4.address":"%s"}}}\n' "$(cat "$MOCK_STATE_DIR/ipv4-pin")" ;;
+    printf '{"devices":{"eth0":{"type":"nic","network":"incusbr0","ipv4.address":"%s"}' "$(cat "$MOCK_STATE_DIR/ipv4-pin")"
+    [ ! -e "$MOCK_STATE_DIR/device-kvm" ] || printf ',"kvm":{"type":"unix-char","source":"/dev/kvm","path":"/dev/kvm","mode":"0660","gid":"992"}'
+    [ ! -e "$MOCK_STATE_DIR/device-yx-dev-kvm" ] || printf ',"yx-dev-kvm":{"type":"unix-char","source":"/dev/kvm","path":"/dev/kvm","mode":"0666"}'
+    printf '}}\n' ;;
   'config device set')
     [ "$5" = eth0 ] && [ "$6" = ipv4.address=10.80.0.10 ] || exit 90
     printf '10.80.0.10\n' > "$MOCK_STATE_DIR/ipv4-pin" ;;
@@ -99,7 +107,18 @@ case "${1:-} ${2:-} ${3:-}" in
       *) exit 90 ;;
     esac ;;
   'config unset yard') ;;
-  'config device remove') [ "$5" = subyard-e2e-routes ] || exit 90 ;;
+  'config device remove')
+    case "$5" in
+      subyard-e2e-routes) ;;
+      kvm)
+        [ ! -e "$MOCK_STATE_DIR/fail-kvm-remove" ] || { rm "$MOCK_STATE_DIR/fail-kvm-remove"; exit 1; }
+        rm "$MOCK_STATE_DIR/device-$5" ;;
+      yx-dev-kvm) rm "$MOCK_STATE_DIR/device-$5" ;;
+      *) exit 90 ;;
+    esac ;;
+  'config device add')
+    [ "$5" = yx-dev-kvm ] && [ "$6" = unix-char ] && [ ! -e "$MOCK_STATE_DIR/device-$5" ] || exit 90
+    : > "$MOCK_STATE_DIR/device-$5" ;;
   'profile get default') [ "$4" != raw.qemu.conf ] || printf '%s' "${MOCK_PROFILE_RAW:-}" ;;
   'exec yard --project')
     case "$*" in
@@ -199,6 +218,36 @@ for YARD_KIND in container vm; do
     [ "$(grep -c '^stop ' "$MOCK_INCUS_LOG")" = 1 ] || fail 'VM removed a route mount while running'
   else
     ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to remove a route mount'
+  fi
+
+  # Core attaches /dev/kvm only for nested VMs: a running container yard detaches an earlier
+  # release's kvm device live and re-attaches the declared profile device with its own settings.
+  if [ "$YARD_KIND" = container ]; then
+    : > "$MOCK_STATE_DIR/device-kvm"
+    : > "$MOCK_STATE_DIR/device-yx-dev-kvm"
+    : > "$MOCK_INCUS_LOG"
+    run_create
+    [ ! -e "$MOCK_STATE_DIR/device-kvm" ] && [ -e "$MOCK_STATE_DIR/device-yx-dev-kvm" ] \
+      || fail 'container kept the undeclared core kvm device or lost the profile device'
+    # The profile device goes first, so no interruption leaves it on the core device's node.
+    [ "$(grep -E '^config device (add|remove) ' "$MOCK_INCUS_LOG")" = "$(printf '%s\n' \
+      'config device remove yard yx-dev-kvm --project subyard' \
+      'config device remove yard kvm --project subyard' \
+      'config device add yard yx-dev-kvm unix-char --project subyard source=/dev/kvm path=/dev/kvm mode=0666')" ] \
+      || fail 'kvm devices were not detached profile-first and re-attached with exact settings'
+    ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to detach kvm'
+    : > "$MOCK_INCUS_LOG"
+    run_create
+    ! grep -Eq '^config device (add|remove) ' "$MOCK_INCUS_LOG" || fail 'converged kvm devices were changed'
+    # Interrupted before kvm went: the profile device is missing and kvm remains, so the
+    # instance stage repeats and the extras stage re-attaches the profile device.
+    : > "$MOCK_STATE_DIR/device-kvm"
+    : > "$MOCK_STATE_DIR/fail-kvm-remove"
+    ! run_create || fail 'a failed kvm detach was not reported'
+    [ -e "$MOCK_STATE_DIR/device-kvm" ] && [ ! -e "$MOCK_STATE_DIR/device-yx-dev-kvm" ] \
+      || fail 'interrupted detach did not leave kvm for the repeated stage'
+    run_create
+    [ ! -e "$MOCK_STATE_DIR/device-kvm" ] || fail 'repeated stage kept the core kvm device'
   fi
 
   # Change one limit without rewriting the matching one.

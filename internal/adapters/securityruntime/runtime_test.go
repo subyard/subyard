@@ -516,6 +516,83 @@ func TestSecurityRuntimeRejectsUnsupportedAndDisabledNestedDevices(t *testing.T)
 	}
 }
 
+func TestSecurityRuntimeChecksKVMDeviceOwners(t *testing.T) {
+	kvm := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm"}
+	for _, test := range []struct {
+		name     string
+		devices  []string
+		selected string
+		nested   bool
+		inherit  bool
+		info     string
+		want     []string
+	}{
+		{name: "nested core device", devices: []string{"kvm"}, nested: true},
+		// An earlier release attached kvm to every container yard; init detaches it.
+		{name: "undeclared core device", devices: []string{"kvm"}, selected: "emulator",
+			info: `device "kvm" is pending removal: yard init detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm`},
+		{name: "inherited core device", devices: []string{"kvm"}, inherit: true,
+			want: []string{`device "kvm" attaches /dev/kvm from an Incus profile`}},
+		{name: "declared profile device", devices: []string{"yx-dev-kvm"}, selected: "emulator"},
+		{name: "undeclared profile device", devices: []string{"yx-dev-kvm"}, selected: "plain",
+			want: []string{`device "yx-dev-kvm" attaches /dev/kvm but no selected profile declares YARD_DEVICES=kvm`}},
+		{name: "foreign devices", devices: []string{"zz-kvm", "host-kvm"}, selected: "emulator", want: []string{
+			`device "host-kvm" attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)`,
+			`device "zz-kvm" attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)`}},
+		{name: "unreadable selection", devices: []string{"yx-dev-kvm"}, selected: "missing",
+			want: []string{"read selected profile device declarations: "}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := testRuntime(t)
+			for name, body := range map[string]string{"emulator": "YARD_DEVICES=\"${EMULATOR_DEVICES:-kvm}\"\n", "plain": "YARD_DEVICES=\"\"\n"} {
+				if err := os.Mkdir(filepath.Join(runtime.RepositoryRoot, "config/profiles", name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, filepath.Join(runtime.RepositoryRoot, "config/profiles", name, "profile.conf"), []byte(body), 0o600)
+			}
+			// An operator assignment never declares a device.
+			runtime.Environment["YARD_DEVICES"] = "kvm"
+			runtime.Environment["ENVIRONMENT_PROFILES"] = test.selected
+			runtime.Yard.NestedE2EVMs = test.nested
+			state := safeState()
+			if test.nested {
+				state.ProjectConfig["restricted.containers.interception"] = "allow"
+				state.Instance.LocalConfig["security.syscalls.intercept.bpf"] = "true"
+				state.Instance.LocalConfig["security.syscalls.intercept.bpf.devices"] = "true"
+			}
+			for _, name := range test.devices {
+				state.Instance.Devices[name] = kvm
+				if !test.inherit {
+					state.Instance.LocalDevices[name] = kvm
+				}
+			}
+			runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
+				return state, true, nil
+			}
+			var stdout, stderr bytes.Buffer
+			runtime.Stdout, runtime.Stderr = &stdout, &stderr
+			_, failures, err := runtime.CheckSecurityFailures(context.Background(), true, false)
+			if strings.Contains(stdout.String(), "[info]") != (test.info != "") || test.info != "" && !strings.Contains(stdout.String(), "  [info] "+test.info+"\n") {
+				t.Fatalf("stdout=%q, want info %q", stdout.String(), test.info)
+			}
+			if len(test.want) == 0 {
+				if err != nil || strings.Contains(stderr.String(), "[warn]") {
+					t.Fatalf("unexpected failures %q (%q): %v", failures, stderr.String(), err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrContract) || len(failures) != len(test.want) {
+				t.Fatalf("failures=%q error=%v, want %q", failures, err, test.want)
+			}
+			for index, want := range test.want {
+				if !strings.HasPrefix(failures[index], want) {
+					t.Fatalf("failure %d = %q, want prefix %q", index, failures[index], want)
+				}
+			}
+		})
+	}
+}
+
 func TestSecurityRuntimeAcceptsNestedDevicePolicy(t *testing.T) {
 	runtime := testRuntime(t)
 	runtime.Yard.NestedE2EVMs = true

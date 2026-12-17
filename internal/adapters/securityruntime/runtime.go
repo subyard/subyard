@@ -301,7 +301,8 @@ func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileSt
 		result = append(result, finding{"fail",
 			fmt.Sprintf("instance %q is privileged", runtime.Yard.YardInstanceName)})
 	}
-	for name, device := range instance.Devices {
+	for _, name := range slices.Sorted(maps.Keys(instance.Devices)) {
+		device := instance.Devices[name]
 		deviceType := device["type"]
 		source := device["source"]
 		path := device["path"]
@@ -321,7 +322,11 @@ func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileSt
 		}
 		if deviceType == "unix-char" {
 			switch {
-			case source == "/dev/kvm", source == "/dev/fuse", renderDevice.MatchString(source):
+			case source == "/dev/kvm":
+				if kvm := runtime.kvmFinding(name, instance.LocalDevices[name] != nil); kvm != nil {
+					result = append(result, *kvm)
+				}
+			case source == "/dev/fuse", renderDevice.MatchString(source):
 			case source == "/dev/vsock", source == "/dev/vhost-vsock", source == "/dev/net/tun":
 				if !runtime.Yard.NestedE2EVMs {
 					result = append(result, finding{"fail",
@@ -403,6 +408,56 @@ func selectPreviewOwnerAddress(host string, active map[string]struct{}) (string,
 		return "", errors.New("preview owner address is not active")
 	}
 	return host, nil
+}
+
+// kvmDeviceName is the extras device that a selected profile's
+// YARD_DEVICES=kvm attaches.
+const kvmDeviceName = "yx-dev-kvm"
+
+// kvmFinding checks a /dev/kvm device against its owner. The core "kvm"
+// device belongs to the nested-VM boundary; a profile's YARD_DEVICES=kvm
+// attaches yx-dev-kvm. A local core device that an earlier release attached to
+// every container yard is expected drift: yard init detaches it. A failed
+// declaration read is the finding for yx-dev-kvm.
+func (runtime Runtime) kvmFinding(name string, local bool) *finding {
+	switch name {
+	case "kvm":
+		if runtime.Yard.NestedE2EVMs {
+			return nil
+		}
+		if local {
+			return &finding{"info", fmt.Sprintf("device %q is pending removal: yard init detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm", name)}
+		}
+		return &finding{"fail", fmt.Sprintf("device %q attaches /dev/kvm from an Incus profile, outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)", name)}
+	case kvmDeviceName:
+		declared, err := runtime.kvmDeclared()
+		if err != nil {
+			return &finding{"fail", err.Error()}
+		}
+		if !declared {
+			return &finding{"fail", fmt.Sprintf("device %q attaches /dev/kvm but no selected profile declares YARD_DEVICES=kvm", name)}
+		}
+		return nil
+	default:
+		return &finding{"fail", fmt.Sprintf("device %q attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)", name)}
+	}
+}
+
+// kvmDeclared reports whether a selected environment profile declares
+// YARD_DEVICES=kvm, evaluated as the extras stage evaluates it.
+func (runtime Runtime) kvmDeclared() (bool, error) {
+	declarations, refusals := config.SelectedYardDeclarations(runtime.Environment, func(name string) (profile.Package, error) {
+		if configured := runtime.Environment["SUBYARD_PROFILES_DIR"]; configured != "" {
+			return profile.ResolvePackageIn(configured, name)
+		}
+		return profile.ResolvePackage(runtime.RepositoryRoot, name)
+	})
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		return false, fmt.Errorf("read selected profile device declarations: %w", err)
+	}
+	return slices.ContainsFunc(declarations, func(declaration config.YardDeclaration) bool {
+		return slices.Contains(strings.Fields(declaration.Values["YARD_DEVICES"]), "kvm")
+	}), nil
 }
 
 func (runtime Runtime) integrationProxy(name string) *profile.IntegrationDefinition {
@@ -805,6 +860,12 @@ func render(stdout, stderr io.Writer, findings []finding, quiet bool) (int, int)
 			warnings++
 			if !quiet {
 				fmt.Fprintf(writer(stderr), "  [warn] %s\n", item.message)
+			}
+		case "info":
+			// Expected drift that a named command converges: neither a
+			// failure nor a warning.
+			if !quiet {
+				fmt.Fprintf(writer(stdout), "  [info] %s\n", item.message)
 			}
 		}
 	}
