@@ -2939,11 +2939,10 @@ done
   [ "$((SECONDS - started))" -le 4 ] \
     && ! kill -0 -- "-$holder_pid" >/dev/null 2>&1
 ) || fail 'lease holder process-group shutdown exceeded its deadline'
-grep -Fq 'SOURCE_INGRESS_ROOT' "$ROOT/dev/bootstrap-runtime.sh" \
-  && grep -Fq 'Sources before v0.11.0 are unsupported.' "$ROOT/dev/bootstrap-runtime.sh" \
-  && [ ! -e "$ROOT/scripts/migrate-source-install.sh" ] \
+# engine-release.sh exercises the retired source-only bootstrap refusal.
+[ ! -e "$ROOT/scripts/migrate-source-install.sh" ] \
   && [ ! -e "$ROOT/scripts/restore-source-install.sh" ] \
-  || fail "retired source bootstrap lacks its refusal or still ships mutation scripts"
+  || fail "retired source bootstrap still ships mutation scripts"
 grep -Fq 'export SUBYARD_POWER_RECONCILER_PATH="$TMP/missing-power-reconciler"' \
   "$ROOT/tests/engine-release.sh" \
   && grep -Fq 'export SUBYARD_POWER_UNIT_PATH="$TMP/missing-power-unit"' \

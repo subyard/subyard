@@ -13,11 +13,6 @@ import tempfile
 
 root = Path(sys.argv[1])
 script = root / "dev/ci/broker-state.sh"
-runner = (root / "dev/ci/periodic-e2e.sh").read_text()
-keep = runner[runner.index("keep_diagnostics() {"):]
-keep = keep[:keep.index("\n}\n")]
-assert "broker-state.sh" in keep and '"${output}broker-state.log"' in keep, keep
-assert "sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s" in keep, keep
 
 with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") as temporary:
     fixture = Path(temporary)
@@ -169,14 +164,27 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
             diagnostics.update(boot_console_log="boot console tail", boot_qemu_log="boot QEMU tail",
                                builder_incus_events="QEMU exit event")
             (state / "spool/incidents/pair.json").write_text(json.dumps({"incident_id": "pair", "diagnostics": diagnostics}))
-            captured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=True).stdout
             logs, artifact = fixture / "logs", fixture / "artifact"
-            logs.mkdir()
-            (logs / "broker-state.log").write_text(captured)
+            fake_sudo = tools / "sudo"
+            fake_sudo.write_text("""#!/bin/bash
+[ "$#" = 9 ] && [ "$*" = '-n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s' ] || exit 99
+shift 7
+exec "$@"
+""")
+            fake_sudo.chmod(0o700)
+            subprocess.run(["bash", "-ec", """
+                source "$1"
+                LOGS="$2"
+                DIAGNOSTICS_PREFIX='fixture-'
+                EVENT_MARK=unscoped
+                UNSCOPED_EVENTS='fixture has no event mark'
+                keep_diagnostics
+            """, "broker-state-test", str(root / "dev/ci/periodic-e2e.sh"), str(logs)],
+                env=env, capture_output=True, check=True)
             subprocess.run([sys.executable, "-B", str(root / "dev/ci/release-vm.py"), "--diagnostics",
                             "--output", str(fixture / "acceptance"), "--logs", str(logs), "--destination", str(artifact),
                             "--check", "vm:p0-dependencies", "--status", "failure"], capture_output=True, check=True)
-            uploaded = (artifact / "runner/broker-state.log").read_text()
+            uploaded = (artifact / "runner/fixture-broker-state.log").read_text()
             for value in ("boot console tail", "boot QEMU tail", "QEMU exit event"):
                 assert value in uploaded, (value, uploaded)
                 assert uploaded.index(value) < uploaded.index("vm_2_state:"), uploaded

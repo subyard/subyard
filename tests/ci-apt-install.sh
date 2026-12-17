@@ -20,10 +20,15 @@ from threading import Event, Thread
 root = Path(sys.argv[1])
 helper = root / "dev/ci/apt-install.sh"
 
-# Workflows and the hosted runner install packages only through the helper, so no apt failure
-# can be skipped inside an && list that a later command in the same step outlives.
-for path in [*(root / ".github/workflows").glob("*.yml"), root / "dev/ci/periodic-e2e.sh"]:
-    assert "apt-get" not in path.read_text(), f"{path.name} calls apt-get instead of dev/ci/apt-install.sh"
+sys.path.insert(0, str(root / "tests/helpers"))
+from workflow_yaml import load_workflows, scalar_strings
+
+# The broad deny pattern covers nested shell snippets without evaluating them.
+deny = re.compile(r"\bapt(?!-install\.sh(?![\w.-]))")
+for name, workflow in load_workflows(root).items():
+    assert not any(deny.search(value) for value in scalar_strings(workflow)), f"{name} bypasses apt-install.sh"
+runner = root / "dev/ci/periodic-e2e.sh"
+assert not deny.search(runner.read_text()), f"{runner.name} bypasses apt-install.sh"
 
 with tempfile.TemporaryDirectory(prefix="subyard-ci-apt-", dir="/tmp") as temporary:
     fixture = Path(temporary)

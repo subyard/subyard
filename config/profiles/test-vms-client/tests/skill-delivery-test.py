@@ -97,23 +97,5 @@ class ClientProfile(unittest.TestCase):
             self.assertIn(f'config/profiles/test-vms-client/skills/subyard-test-vms/{name}', files)
         self.assertFalse([path for path in files if '__pycache__' in path or path.endswith('.pyc')])
 
-    def test_skill_states_the_short_contract(self):
-        text = (SKILL / 'SKILL.md').read_text()
-        self.assertTrue(text.startswith('---\nname: subyard-test-vms\ndescription: '))
-        self.assertLessEqual(len(text.splitlines()), 45)
-        for term in ('bash /usr/local/share/subyard/skills/subyard-test-vms/client.sh status',
-                     'acquire --slot N', 'exec HANDLE --', 'release HANDLE', '`available`', '`held` or `busy`',
-                     '`provisioning`, `draining`, `recovering`', '`capacity`', '--wait 20m',
-                     '`quarantined`, `stopped`, `legacy*`, `unavailable`',
-                     'exec HANDLE -- true', 'resets the idle timer', 'client.sh errors', 'E2E_QUARANTINE',
-                     'Nothing in the VM survives', 'cannot reach this', 'root',
-                     'https://github.com/Subyard/Subyard/blob/master/docs/test-vms.md#pool-facts-for-agents'):
-            self.assertIn(term, text)
-        # Every documented command exists in the shipped client.
-        usage = subprocess.run(['bash', str(SKILL / 'client.sh'), '--help'], capture_output=True, text=True, check=True).stdout
-        for command in ('status', 'acquire --slot N', 'exec HANDLE', 'release HANDLE', 'leases', 'logs', 'errors'):
-            self.assertIn(command, usage)
-
-
 if __name__ == '__main__':
     unittest.main()

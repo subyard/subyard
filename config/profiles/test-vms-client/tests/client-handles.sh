@@ -218,6 +218,29 @@ wait_for() {
 }
 : > "$TMP/facade.log"
 
+# Run the skill's shell examples against the same facade as the handle lifecycle.
+SUBYARD_E2E_ROLLOUT_YARD=test-yard python3 -B - "$CLIENT" "$TMP/vm" <<'PYTHON'
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+client = Path(sys.argv[1])
+installed = Path('/usr/local/share/subyard/skills') / client.parent.name / client.name
+subprocess.run(['bash', str(client), '--help'], capture_output=True, check=True)
+validated = 0
+for block in re.findall(r'^```(?:sh|bash|shell)[ \t]*\n(.*?)^```[ \t]*$', client.with_name('SKILL.md').read_text(), re.M | re.S):
+    for line in block.replace('\\\n', '').splitlines():
+        if args := shlex.split(line, comments=True):
+            assert len(args) >= 2 and args[0] == 'bash' and Path(args[1]) == installed, line
+            result = subprocess.run(['bash', str(client), *args[2:]], cwd=sys.argv[2], capture_output=True, text=True)
+            assert result.returncode == 0, f"{line}: {result.stderr}"
+            validated += 1
+assert validated > 0, 'skill must contain at least one shell example command'
+PYTHON
+: > "$TMP/facade.log"
+
 # A refused key names the owner-side fix: init where the profile installed the
 # client, otherwise enabling the profile.
 touch "$TMP/denied"

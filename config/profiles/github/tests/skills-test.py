@@ -106,6 +106,9 @@ die() { exit 2; }
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertTrue((home/'.agents/skills/subyard-github/SKILL.md').is_file())
             canonical = root/'installed/usr/local/share/subyard/skills/subyard-github/SKILL.md'
+            hermes = home/'.hermes/skills/subyard-github'
+            self.assertTrue(hermes.is_symlink())
+            self.assertEqual(hermes.resolve(), canonical.parent)
             canonical.write_text('stale static guidance')
             owner_profile = root/'owner-profile'
             owner_profile.mkdir()
