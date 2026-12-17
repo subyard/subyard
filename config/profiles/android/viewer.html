@@ -102,13 +102,26 @@ function onPacket(buffer) {
 
 function send(bytes) { if (control && socket && socket.readyState === WebSocket.OPEN) socket.send(bytes); }
 
-function touch(action, x, y) {
+// scrcpy pointer ids: the mouse drives the generic finger, Ctrl or Shift adds the virtual finger.
+const MOUSE_FINGER = -2n, VIRTUAL_FINGER = -3n, DOWN = 0, UP = 1, MOVE = 2;
+
+function touch(action, x, y, pointer = MOUSE_FINGER) {
   const message = new DataView(new ArrayBuffer(32));
   message.setUint8(0, 2); message.setUint8(1, action);
-  message.setBigInt64(2, -2n);  // generic finger
+  message.setBigInt64(2, pointer);
   message.setInt32(10, x); message.setInt32(14, y);
   message.setUint16(18, width); message.setUint16(20, height);
-  message.setUint16(22, action === 1 ? 0 : 0xffff);
+  message.setUint16(22, action === UP ? 0 : 0xffff);
+  send(message.buffer);
+}
+
+function scroll(x, y, horizontal, vertical) {
+  // Values are in wheel notches; scrcpy normalizes their range [-16, 16] to [-1, 1].
+  const fixed = value => Math.round(Math.max(-1, Math.min(1, value / 16)) * 0x7fff);
+  const message = new DataView(new ArrayBuffer(21));
+  message.setUint8(0, 3); message.setInt32(1, x); message.setInt32(5, y);
+  message.setUint16(9, width); message.setUint16(11, height);
+  message.setInt16(13, fixed(horizontal)); message.setInt16(15, fixed(vertical));
   send(message.buffer);
 }
 
@@ -136,27 +149,118 @@ function position(event) {
   return [Math.max(0, Math.min(width - 1, x)), Math.max(0, Math.min(height - 1, y))];
 }
 
-let pressed = false;
-canvas.addEventListener('pointerdown', event => {
-  if (!width || event.button !== 0) return;
-  canvas.focus(); canvas.setPointerCapture(event.pointerId); pressed = true;
-  touch(0, ...position(event)); event.preventDefault();
-});
-canvas.addEventListener('pointermove', event => { if (pressed) touch(2, ...position(event)); });
-for (const name of ['pointerup', 'pointercancel']) {
-  canvas.addEventListener(name, event => { if (pressed) { pressed = false; touch(1, ...position(event)); } });
+// Fingers held on the device: key -> { id, x, y }. A browser touch pointer gets the lowest free
+// scrcpy pointer id; the mouse gets the generic finger and, for a pinch, the virtual finger.
+const fingers = new Map();
+let pinch = null;  // a Ctrl+wheel zoom in progress: { timer, zoom (pending notches), x, y }
+
+function press(key, id, action, x, y) {
+  if (action === UP) fingers.delete(key); else fingers.set(key, { id, x, y });
+  touch(action, x, y, id);
 }
+
+function freeTouchId() {
+  const used = new Set([...fingers.values()].map(finger => finger.id));
+  for (let id = 0n; ; id++) if (!used.has(id)) return id;
+}
+
+function releaseAll() {
+  if (pinch) { clearTimeout(pinch.timer); pinch = null; }
+  for (const [key, finger] of [...fingers]) press(key, finger.id, UP, finger.x, finger.y);
+}
+
+// scrcpy mirrors the virtual finger through the screen centre: Ctrl pinches and rotates,
+// Shift tilts vertically, Ctrl+Shift tilts horizontally.
+function mirror([x, y], invert) {
+  return [invert.x ? width - x : x, invert.y ? height - y : y];
+}
+
+let invert = null;
+canvas.addEventListener('pointerdown', event => {
+  if (!width) return;
+  const mouse = event.pointerType === 'mouse';
+  if (mouse && event.button !== 0) return;
+  canvas.focus(); canvas.setPointerCapture(event.pointerId); event.preventDefault();
+  if (pinch) releaseAll();
+  const point = position(event);
+  if (!mouse) { press(event.pointerId, freeTouchId(), DOWN, ...point); return; }
+  if (fingers.has('mouse')) return;
+  press('mouse', MOUSE_FINGER, DOWN, ...point);
+  invert = event.ctrlKey || event.shiftKey ? { x: event.ctrlKey !== event.shiftKey, y: event.ctrlKey } : null;
+  if (invert) press('virtual', VIRTUAL_FINGER, DOWN, ...mirror(point, invert));
+});
+canvas.addEventListener('pointermove', event => {
+  const key = event.pointerType === 'mouse' ? 'mouse' : event.pointerId;
+  const finger = fingers.get(key);
+  if (!finger || pinch) return;  // a Ctrl+wheel pinch owns the fingers
+  const point = position(event);
+  press(key, finger.id, MOVE, ...point);
+  if (key === 'mouse' && fingers.has('virtual')) press('virtual', VIRTUAL_FINGER, MOVE, ...mirror(point, invert));
+});
+for (const name of ['pointerup', 'pointercancel']) {
+  canvas.addEventListener(name, event => {
+    const key = event.pointerType === 'mouse' ? 'mouse' : event.pointerId;
+    const finger = fingers.get(key);
+    if (!finger || pinch) return;
+    const point = name === 'pointerup' ? position(event) : [finger.x, finger.y];
+    press(key, finger.id, UP, ...point);
+    if (key === 'mouse' && fingers.has('virtual')) press('virtual', VIRTUAL_FINGER, UP, ...mirror(point, invert));
+  });
+}
+// A finger must never stay down on the device once the page stops receiving its events.
+window.addEventListener('blur', releaseAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+
+// Wheel deltas in notches: browsers report about 100 px or 3 lines per notch.
+function notches(event, delta) {
+  const box = canvas.getBoundingClientRect();
+  return delta * [1, 100 / 3, box.height][event.deltaMode] / 100;
+}
+
+// Ctrl+wheel (also a touchpad pinch) zooms around the pointer with short two-finger pinches: each
+// notch scales the finger distance by ZOOM_STEP. Notches that arrive meanwhile join the next pinch.
+const ZOOM_STEP = 1.25, PINCH_MOVES = 12, PINCH_MOVE_MS = 25, PINCH_REST_MS = 100, PINCH_GATHER_MS = 40;
+function pinchStep() {
+  const { x, y } = pinch, factor = Math.max(1 / 4, Math.min(4, ZOOM_STEP ** pinch.zoom));
+  pinch.zoom = 0;
+  // The fingers move along a diagonal through the pointer and stay on the screen.
+  const outer = Math.max(8, Math.min(width, height) / 5);
+  const cx = Math.max(outer, Math.min(width - 1 - outer, x)), cy = Math.max(outer, Math.min(height - 1 - outer, y));
+  const [from, to] = factor >= 1 ? [outer / factor, outer] : [outer, outer * factor];
+  const at = offset => [[Math.round(cx - offset), Math.round(cy - offset)], [Math.round(cx + offset), Math.round(cy + offset)]];
+  let [first, second] = at(from);
+  press('mouse', MOUSE_FINGER, DOWN, ...first);
+  press('virtual', VIRTUAL_FINGER, DOWN, ...second);
+  let step = 0;
+  const move = () => {
+    if (step < PINCH_MOVES) {
+      step++;
+      [first, second] = at(from + (to - from) * step / PINCH_MOVES);
+      press('mouse', MOUSE_FINGER, MOVE, ...first);
+      press('virtual', VIRTUAL_FINGER, MOVE, ...second);
+      // The fingers rest before they lift, so the app sees no fling.
+      pinch.timer = setTimeout(move, step < PINCH_MOVES ? PINCH_MOVE_MS : PINCH_REST_MS);
+      return;
+    }
+    press('mouse', MOUSE_FINGER, UP, ...first);
+    press('virtual', VIRTUAL_FINGER, UP, ...second);
+    if (pinch.zoom) pinch.timer = setTimeout(pinchStep, PINCH_MOVE_MS); else pinch = null;
+  };
+  pinch.timer = setTimeout(move, PINCH_MOVE_MS);
+}
+
 canvas.addEventListener('wheel', event => {
+  event.preventDefault();
   if (!width) return;
   const [x, y] = position(event);
-  const message = new DataView(new ArrayBuffer(21));
-  message.setUint8(0, 3); message.setInt32(1, x); message.setInt32(5, y);
-  message.setUint16(9, width); message.setUint16(11, height);
-  const amount = Math.max(-1, Math.min(1, -event.deltaY / 100));
-  message.setInt16(15, Math.round(amount / 16 * 0x7fff));
-  send(message.buffer); event.preventDefault();
+  if (!event.ctrlKey) { scroll(x, y, notches(event, event.deltaX), notches(event, -event.deltaY)); return; }
+  const zoom = notches(event, -event.deltaY);
+  if (pinch) { pinch.zoom += zoom; pinch.x = x; pinch.y = y; return; }
+  if (!zoom || fingers.size) return;  // a held finger owns the gesture
+  pinch = { timer: setTimeout(pinchStep, PINCH_GATHER_MS), zoom, x, y };
 }, { passive: false });
-canvas.addEventListener('contextmenu', event => { event.preventDefault(); back(); });
+// A Ctrl+click on macOS also opens the context menu: it is a pinch there, not Back.
+canvas.addEventListener('contextmenu', event => { event.preventDefault(); if (!fingers.has('mouse')) back(); });
 
 const KEYS = { Enter: 66, Backspace: 67, Tab: 61, Delete: 112, ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22 };
 canvas.addEventListener('keydown', event => {
