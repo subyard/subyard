@@ -3123,7 +3123,7 @@ done
 # End newer fixture handoff contract.
 
 # Exercise the actual EXIT cleanup and yard alias with shared default power paths.
-for newer_release_cleanup_case in failed-exit helper unit enablement loaded active main-pid control-pid late-unit absent foreign-project; do
+for newer_release_cleanup_case in failed-exit helper unit enablement loaded active main-pid control-pid late-unit absent foreign-project sink; do
   bash -c '
     set -euo pipefail
     source "$1" 123
@@ -3167,6 +3167,18 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     case "$scenario" in
       failed-exit|enablement) ln -s unit "$POWER_UNIT_ENABLEMENT" ;;
     esac
+    if [ "$scenario" = sink ]; then
+      touch "$TEST_VMS_SINK" "$TEST_VMS_SINK_TIMER"
+      printf "ExecStart=%s _test-vms-host-sink sync\n" "$TEST_VMS_SINK" > "$TEST_VMS_SINK_SERVICE"
+    fi
+    stat() {
+      # Model root ownership only for the fixture sink artifacts.
+      case "$*" in
+        "-c %u:%g $TEST_VMS_SINK"|"-c %u:%g $TEST_VMS_SINK_SERVICE"|"-c %u:%g $TEST_VMS_SINK_TIMER")
+          printf "0:0\n" ;;
+        *) command stat "$@" ;;
+      esac
+    }
     capture_fixture_failure_logs() { printf "%s\n" "$FIXTURE" >> "$probe/failure-capture"; }
     snapshot() {
       local path
@@ -3188,7 +3200,7 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     }
     incus() {
       case "$1:$2" in
-        project:show) [ "$scenario" != absent ] && [ ! -e "$probe/project-removed" ] ;;
+        project:show) [[ "$scenario" != absent && "$scenario" != sink ]] && [ ! -e "$probe/project-removed" ] ;;
         project:get) if [ "$scenario" = foreign-project ]; then printf "foreign\n"; else printf "%s\n" "$FIXTURE_MARKER"; fi ;;
         list:--project) printf "owned-instance\n" ;;
         config:get) printf "true\n" ;;
@@ -3196,13 +3208,27 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
       esac
     }
     sudo() {
-      if [ "$scenario" = absent ] && [ "$1:$2:$4:$5" = "-n:find:-depth:-delete" ] \
-        && [ "$3" = "$SUCCESS_ROOT" ]; then
-        command find "$3" -depth -delete
-      else
-        printf "sudo\n" >> "$probe/commands"
-        return 97
+      if [ "$scenario" = sink ]; then
+        case "$*" in
+          "-n systemctl disable --now $TEST_VMS_SINK_TIMER_NAME")
+            printf "disable-timer\n" >> "$probe/sink-order"; return ;;
+          "-n systemctl stop $TEST_VMS_SINK_SERVICE_NAME")
+            printf "stop-service\n" >> "$probe/sink-order"; return ;;
+          "-n systemctl daemon-reload") return 0 ;;
+          "-n find $TEST_VMS_SINK_TIMER -maxdepth 0 -type f -delete"|\
+          "-n find $TEST_VMS_SINK_SERVICE -maxdepth 0 -type f -delete"|\
+          "-n find $TEST_VMS_SINK -maxdepth 0 -type f -delete")
+            command find "$3" -maxdepth 0 -type f -delete; return ;;
+        esac
       fi
+      case "$scenario:$*" in
+        "sink:-n find $SUCCESS_ROOT -depth -delete")
+          printf "delete-marked-root\n" >> "$probe/sink-order"
+          command find "$SUCCESS_ROOT" -depth -delete ;;
+        "absent:-n find $SUCCESS_ROOT -depth -delete")
+          command find "$SUCCESS_ROOT" -depth -delete ;;
+        *) printf "sudo\n" >> "$probe/commands"; return 97 ;;
+      esac
     }
     observed=0
     (
@@ -3226,8 +3252,9 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     else
       [ "$(snapshot)" = "$before" ]
     fi
-    if [ "$scenario" = absent ]; then
-      [ "$observed" = 0 ] && [ ! -e "$STATE_ROOT" ]
+    if [[ "$scenario" = absent || "$scenario" = sink ]]; then
+      [ "$observed" = 0 ]
+      [ ! -e "$STATE_ROOT" ]
     else
       [ "$observed" = 3 ]
       [ "$(cat "$SUCCESS_ROOT/.subyard-p0-marker")" = "$MARKER:success" ]
@@ -3237,13 +3264,15 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     else
       [ ! -e "$probe/failure-capture" ]
     fi
+    if [ "$scenario" = sink ]; then
+      printf "%s\n" disable-timer stop-service delete-marked-root | diff -u - "$probe/sink-order"
+      for path in "$TEST_VMS_SINK_TIMER" "$TEST_VMS_SINK_SERVICE" "$TEST_VMS_SINK"; do
+        [ ! -e "$path" ]
+      done
+    fi
   ' _ "$newer_release_recovery" "$TMP/newer_release-cleanup-$newer_release_cleanup_case" "$newer_release_cleanup_case" \
-    || fail "historical recovery cleanup changed shared power state: $newer_release_cleanup_case"
+    || fail "release fixture cleanup violated its safeguards: $newer_release_cleanup_case"
 done
-grep -Fq 'cleanup_test_vms_sink' "$newer_release_recovery" \
-  && grep -Fq 'systemctl disable --now "$TEST_VMS_SINK_TIMER_NAME"' "$newer_release_recovery" \
-  && grep -Fq 'sudo -n find "$FIXTURE_ROOT" -depth -delete' "$newer_release_recovery" \
-  || fail 'newer-release fixture does not stop its unique sink before privileged marked-root cleanup'
 ensure_identity
 lease_blob="$(awk '{print $2}' "$IDENTITY.pub")"
 lease_response="$(printf '{"schema_version":1,"status":"ok","grant":{"environment":{"type":"subyard-pair","vm_count":2,"cpu_per_vm":4,"memory_per_vm":"4GiB","disk_per_vm":"20GiB","lifecycle":"disposable-v1"},"base_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot_id":"slot-001","resource_generation":5,"lease_id":"aabb","capability":"ccdd","lease_epoch":3,"data_user":"subyard-e2e-slot-1","targets":[{"selector":1,"name":"e2e-vm-1","address":"10.42.1.11","host_key_type":"ssh-ed25519","host_key_blob":"%s"},{"selector":2,"name":"e2e-vm-2","address":"10.42.1.12","host_key_type":"ssh-ed25519","host_key_blob":"%s"}]}}' "$lease_blob" "$lease_blob")"
