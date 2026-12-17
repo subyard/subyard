@@ -25,9 +25,42 @@ INCUS_FEATURES_IMAGES=true
 incus_project_has_isolated_images fixture \
   || fail 'isolated project images were not treated as yard-owned'
 
-grep -Fq 'STORAGE_POOL="${STORAGE_POOL:-$SRV_POOL}"' \
-  "$ROOT/scripts/teardown-physical.sh" \
-  || fail 'teardown does not inherit the configured yard storage pool'
+(
+  # Run the real teardown leaf up to the first storage lookup. Stub profile
+  # services and refuse all unrelated native operations.
+  # shellcheck source=tests/helpers/test-context.sh
+  . "$ROOT/tests/helpers/test-context.sh"
+  setup_test_context "$TMP/pool-context"
+  mkdir "$TMP/pool-scripts"
+  cp "$ROOT/scripts/teardown-physical.sh" "$TMP/pool-scripts/"
+  ln -s "$ROOT/scripts/lib" "$ROOT/scripts/lib-power.sh" "$TMP/pool-scripts/"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/pool-scripts/profile-services.sh"
+  cat > "$TMP/pool-engine" <<'MOCK'
+#!/bin/sh
+case "$*" in
+  "_teardown-guard validate"|"_teardown-guard guard-all "*|"_teardown-guard guard-artifacts"|"_teardown-guard remove-shared --selected") exit 0 ;;
+  *) exit 74 ;;
+esac
+MOCK
+  chmod 0700 "$TMP/pool-scripts/profile-services.sh" "$TMP/pool-engine"
+  export SUBYARD_DISPATCHER_PATH="$TMP/pool-engine" POOL_TRACE="$TMP/pool-trace"
+  export SUBYARD_TEARDOWN_KEEP_DATA=0 SUBYARD_TEARDOWN_KEEP_SHARED=0 SUBYARD_TEARDOWN_FULL=1
+  id() { if [ "$*" = -u ]; then printf '0\n'; else command id "$@"; fi; }
+  incus() {
+    case "$1:${2:-}" in
+      info:|list:*) return 0 ;;
+      storage:show) printf '%s\n' "$*" > "$POOL_TRACE"; exit 73 ;;
+      *) return 1 ;;
+    esac
+  }
+  export -f id incus
+  for setting in '' explicit-pool; do
+    rc=0
+    STORAGE_POOL="$setting" SRV_POOL=yard-pool bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null || rc=$?
+    [ "$rc" = 73 ] && [ "$(cat "$POOL_TRACE")" = "storage show ${setting:-yard-pool} --project default" ] \
+      || fail 'teardown did not resolve the configured storage pool'
+  done
+)
 
 data_home="$TMP/shared-home"
 install -d "$data_home/workspaces" "$data_home/runtime/current/bin" "$data_home/logs"

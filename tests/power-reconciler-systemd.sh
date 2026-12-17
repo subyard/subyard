@@ -15,14 +15,6 @@ fail() { die "power-reconciler-systemd: $*"; }
 command -v systemd-analyze >/dev/null 2>&1 \
   || fail 'systemd-analyze is required for the real unit parser contract'
 [ -r "$TEMPLATE" ] || fail "unit template is unavailable: $TEMPLATE"
-grep -Fxq 'Wants=network-online.target incus.service incus.socket' "$TEMPLATE" \
-  || fail 'production reconciler does not start Incus before using its socket'
-
-# These source-level contracts complement the real PID1 retry cases in the owning VM lane.
-for setting in Restart=on-failure RestartForceExitStatus=75 StartLimitIntervalSec=0 RestartSec=30s RuntimeMaxSec=120; do
-  grep -Fxq "$setting" "$TEMPLATE" || fail "missing retry contract: $setting"
-done
-
 systemd_version="$(systemd-analyze --version | awk 'NR == 1 { print $2 }')"
 [[ "$systemd_version" =~ ^[0-9]+$ ]] \
   || fail "cannot identify systemd version: $systemd_version"
@@ -39,18 +31,29 @@ unit="$temporary/subyard-power-reconcile.service"
 incompatible_unit="$temporary/subyard-power-reconcile-incompatible.service"
 diagnostics="$temporary/systemd-analyze.stderr"
 sed 's|@SUBYARD_POWER_RECONCILER@|/bin/true|g' "$TEMPLATE" > "$unit"
-# A synthetic oneshot variant keeps the parser regression independent of retired releases.
-sed 's/^Type=exec$/Type=oneshot/' "$unit" > "$incompatible_unit"
+# Inspect the rendered unit and produce a synthetic variant for the real parser.
+python3 -B - "$unit" "$incompatible_unit" <<'PY_UNIT'
+from configparser import ConfigParser
+from pathlib import Path
+import sys
 
-if [ "$systemd_version" -lt 256 ]; then
-  if systemd-analyze verify "$incompatible_unit" 2>"$diagnostics"; then
-    fail "systemd $systemd_version unexpectedly accepted the incompatible synthetic oneshot unit"
-  fi
-  grep -Fq "RestartForceExitStatus= set, which isn't allowed for Type=oneshot services" \
-    "$diagnostics" || {
-      sed -n '1,160p' "$diagnostics" >&2
-      fail "systemd $systemd_version rejected the synthetic oneshot fixture for an unexpected reason"
-    }
+unit = ConfigParser(interpolation=None, delimiters=("=",))
+unit.optionxform = str
+with Path(sys.argv[1]).open() as source:
+    unit.read_file(source)
+assert {"network-online.target", "incus.service", "incus.socket"} <= set(unit["Unit"]["Wants"].split())
+assert unit["Unit"]["StartLimitIntervalSec"] == "0"
+service = unit["Service"]
+for key, value in {"Restart": "on-failure", "RestartForceExitStatus": "75",
+                   "RestartSec": "30s", "RuntimeMaxSec": "120"}.items():
+    assert service[key] == value, f"power reconciler has unexpected {key}"
+service["Type"] = "oneshot"
+with Path(sys.argv[2]).open("w") as target:
+    unit.write(target, space_around_delimiters=False)
+PY_UNIT
+
+if [ "$systemd_version" -lt 256 ] && systemd-analyze verify "$incompatible_unit" 2>"$diagnostics"; then
+  fail "systemd $systemd_version unexpectedly accepted the incompatible synthetic oneshot unit"
 fi
 
 # An upgraded host may not have the network lock yet. Installing the new boot

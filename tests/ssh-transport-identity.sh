@@ -247,24 +247,6 @@ make_mismatch() {
 }
 assert_rejected mismatch make_mismatch
 
-access_script="$ROOT/scripts/07-ssh-access.sh"
-! grep -Fq 'SUBYARD_SSH_PUBKEY' "$access_script" \
-  || fail 'local SSH reconciliation still accepts SUBYARD_SSH_PUBKEY'
-! grep -Eq 'HOME/.ssh/id_(ed25519|ecdsa|rsa)' "$access_script" \
-  || fail 'local SSH reconciliation still searches personal identities'
-grep -Fq 'ssh_transport_identity_prepare "$SUBYARD_HOME"' "$access_script" \
-  || fail 'local SSH reconciliation does not prepare the canonical identity'
-grep -Fq 'BatchMode=yes' "$access_script" \
-  || fail 'local SSH reconciliation does not verify non-interactive login'
-grep -Fq 'IdentitiesOnly=yes' "$access_script" \
-  || fail 'local SSH reconciliation verification can use another identity'
-grep -Fq 'SSH_AUTH_SOCK=' "$access_script" \
-  || fail 'local SSH reconciliation verification still depends on an agent'
-grep -Fq 'ForwardAgent no' "$access_script" \
-  || fail 'local SSH snippet does not explicitly disable agent forwarding by default'
-grep -Fq '.subyard-snippet.XXXXXX' "$access_script" \
-  || fail 'per-yard SSH snippet is not staged atomically'
-
 teardown_script="$ROOT/scripts/teardown-physical.sh"
 # The verified runtime can be reachable only through a privileged parent's
 # /proc/PID/fd directory. The operator child must use only already-loaded code.

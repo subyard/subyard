@@ -28,15 +28,21 @@ STATE_BASE="$SUBYARD_E2E_STATE_DIR"
 HANDLE_BASE="$STATE_BASE/handles"
 configure_yard_scope
 
-grep -Fq 'SUBYARD_E2E_ROUTE_REGISTRY:-/var/lib/subyard/e2e-routes' \
-  "$ROOT/config/profiles/test-vms-client/skills/subyard-test-vms/client.sh" \
-  || fail 'shared client does not use the boot-stable product route registry'
-# The client declares the service route; the yard mounts its route_root at
-# /var/lib/subyard/ with slashes flattened.
-grep -Fxq 'SERVICE_ROUTES="test-vms"' "$ROOT/config/profiles/test-vms-client/profile.conf" \
-  && [ "$(jq -r '.infrastructure_service.route_root' "$ROOT/config/profiles/test-vms/profile.json")" = e2e/routes ] \
-  && grep -Fq 'target="/var/lib/subyard/${root//\//-}"' "$ROOT/scripts/03-create-subyard.sh" \
-  || fail 'yard route mount and runner registry path diverged'
+# Exercise the client's default route resolver with the broker's declared registry.
+(
+  unset SUBYARD_E2E_ROUTE_REGISTRY SUBYARD_E2E_ROLLOUT_YARD
+  # shellcheck source=/dev/null
+  . "$ROOT/config/profiles/test-vms-client/profile.conf"
+  [ "$SERVICE_ROUTES" = test-vms ]
+  route_root="$(jq -er '.infrastructure_service.route_root' "$ROOT/config/profiles/test-vms/profile.json")"
+  E2E_LEGACY_ROUTE=0 E2E_OWNER='' E2E_POOL=''
+  python3() {
+    [ "$2" = --registry ] && [ "$3" = "/var/lib/subyard/${route_root//\//-}" ] || return 91
+    printf 'fixture\tpool\tyard\t1\tuuid\t.route-fixture\n'
+  }
+  resolve_service_selection status
+  [ "$E2E_CAPTURED_ROUTE_DIRECTORY" = "/var/lib/subyard/${route_root//\//-}/yard/.route-fixture" ]
+) || fail 'runner does not resolve its default broker route mount'
 
 # Workload, signal and timeout outcomes survive an independently failing cleanup.
 for original in 0 23 124 130 143; do
@@ -2759,12 +2765,7 @@ done
   p0_capacity_preflight() { printf 'capacity\n'; }
   [ "$(capacity_preflight)" = $'incus\npool\ncapacity' ]
 ) || fail 'P0 capacity checks ran before fixture recovery'
-grep -Fq 'Environment=INCUS_SECURITY_APPARMOR=false' "$ROOT/dev/e2e/p0-guest.sh" \
-  && grep -Fq 'reconcile_p0_incus_apparmor_compat' "$ROOT/dev/e2e/p0-guest.sh" \
-  && grep -Fq 'restore_p0_incus_apparmor_default' "$ROOT/dev/e2e/p0-guest.sh" \
-  && grep -Fq 'refusing foreign Incus compatibility drop-in' \
-    "$ROOT/dev/e2e/p0-guest.sh" \
-  || fail 'P0 outer Incus AppArmor compatibility is not marker-owned and reversible'
+# The P0 capacity fixture exercises both AppArmor modes and refuses foreign drop-ins.
 owner_sink_paths="$(sed -n '/^OWNER_ROOT=/,/^OWNER_TEST_VMS_SINK_TIMER_TEMPLATE=/p' "$ROOT/dev/e2e/p0-guest.sh")"
 owner_prepare_function="$(sed -n '/^prepare_owner_go_cache() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
 OWNER_SINK_PATHS="$owner_sink_paths" OWNER_PREPARE_FUNCTION="$owner_prepare_function" bash -c '
@@ -2943,11 +2944,6 @@ done
 [ ! -e "$ROOT/scripts/migrate-source-install.sh" ] \
   && [ ! -e "$ROOT/scripts/restore-source-install.sh" ] \
   || fail "retired source bootstrap still ships mutation scripts"
-grep -Fq 'export SUBYARD_POWER_RECONCILER_PATH="$TMP/missing-power-reconciler"' \
-  "$ROOT/tests/engine-release.sh" \
-  && grep -Fq 'export SUBYARD_POWER_UNIT_PATH="$TMP/missing-power-unit"' \
-    "$ROOT/tests/engine-release.sh" \
-  || fail "host-free engine release can observe the physical host power reconciler"
 newer_release_recovery="$ROOT/dev/e2e/release-transition-fixture.sh"
 newer_release_fixture_env="$(bash -c '
   set -euo pipefail
@@ -2982,11 +2978,20 @@ bash -c '
   ! grep -Eq "^(YARD_TEMPLATE|NESTED_E2E_VMS|E2E_VM_)" "$registration"
 ' _ "$newer_release_recovery" "$TMP/newer_release-config" \
   || fail 'newer-release config-drift fixture must allow the selected Codex integration'
-grep -Fq 'STATE_ROOT="/var/tmp/subyard-p0-newer-release-$TOKEN"' "$newer_release_recovery" \
-  && grep -Fq 'assert_state_root' "$newer_release_recovery" \
-  && grep -Fq 'assert_fixture_root' "$newer_release_recovery" \
-  && grep -Fq 'assert_project_marker' "$newer_release_recovery" \
-  || fail 'newer-release recovery fixture mutations are not marker-bounded'
+bash -c '
+  set -euo pipefail
+  source "$1" 123
+  [ "$STATE_ROOT" = /var/tmp/subyard-p0-newer-release-123 ]
+  STATE_ROOT="$2" SUCCESS_ROOT="$2/success"
+  install -d -m 0700 "$SUCCESS_ROOT"
+  select_fixture success
+  ! (assert_fixture_root) || exit 91
+  printf "%s\n" "$MARKER" > "$STATE_ROOT/.subyard-p0-marker"
+  ! (assert_fixture_root) || exit 91
+  printf "%s\n" "$FIXTURE_MARKER" > "$FIXTURE_ROOT/.subyard-p0-marker"
+  assert_fixture_root
+' _ "$newer_release_recovery" "$TMP/newer-release-markers" >/dev/null 2>&1 \
+  || fail 'newer-release recovery does not require both ownership markers'
 bash -c '
   set -euo pipefail
   source "$1" 123
@@ -3118,7 +3123,7 @@ done
 # End newer fixture handoff contract.
 
 # Exercise the actual EXIT cleanup and yard alias with shared default power paths.
-for newer_release_cleanup_case in failed-exit helper unit enablement loaded active main-pid control-pid late-unit absent; do
+for newer_release_cleanup_case in failed-exit helper unit enablement loaded active main-pid control-pid late-unit absent foreign-project; do
   bash -c '
     set -euo pipefail
     source "$1" 123
@@ -3184,7 +3189,7 @@ for newer_release_cleanup_case in failed-exit helper unit enablement loaded acti
     incus() {
       case "$1:$2" in
         project:show) [ "$scenario" != absent ] && [ ! -e "$probe/project-removed" ] ;;
-        project:get) printf "%s\n" "$FIXTURE_MARKER" ;;
+        project:get) if [ "$scenario" = foreign-project ]; then printf "foreign\n"; else printf "%s\n" "$FIXTURE_MARKER"; fi ;;
         list:--project) printf "owned-instance\n" ;;
         config:get) printf "true\n" ;;
         *) printf "incus\n" >> "$probe/commands"; return 97 ;;

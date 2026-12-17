@@ -142,12 +142,10 @@ if subyard_download_https_atomic \
   fail "non-HTTPS URL was accepted"
 fi
 
-grep -Fq 'subyard_download_https_atomic https://pkgs.zabbly.com/key.asc "$key" 0644 root root' \
-  "$ROOT/scripts/lib/host.sh" \
-  || fail "host Incus installer does not use the shared downloader"
-grep -Fq 'subyard_download_https_atomic' "$ROOT/scripts/e2e-lab/provision.sh" \
-  && ! grep -Fq 'curl -fsSL https://pkgs.zabbly.com/key.asc' \
-    "$ROOT/scripts/e2e-lab/provision.sh" \
-  || fail "test-vms provisioner bypasses the shared downloader"
+# Direct download commands in either caller bypass the policy above.
+if grep -Eq '(^|[;&|({])[[:blank:]]*(command[[:blank:]]+)?(/[^[:space:]]*/)?(curl|wget)[[:blank:]]' \
+  "$ROOT/scripts/lib/host.sh" "$ROOT/scripts/e2e-lab/provision.sh"; then
+  fail 'an Incus installer downloads directly'
+fi
 
 printf 'PASS: bounded atomic Zabbly signing-key download\n'

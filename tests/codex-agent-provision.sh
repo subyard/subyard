@@ -10,8 +10,8 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "missing test dependency: $1"; }
 for command in jq sha256sum python3; do need "$command"; done
 [ -x "$HOOK" ] || fail "Codex provision hook is not executable"
-# The home rules carry no Git gate; the provisioned requirements own it.
-if grep -Fq 'pattern = ["git"' "$ROOT/config/agents/codex/rules/repo.rules"; then
+# Deny quoted Git tokens irrespective of whitespace or rule layout.
+if grep -Eq "[\"']git[\"']" "$ROOT/config/agents/codex/rules/repo.rules"; then
   fail "Codex home rules carry a Git gate"
 fi
 

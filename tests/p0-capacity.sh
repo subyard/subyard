@@ -848,9 +848,6 @@ for refused in 6.0.6 6.21 7.0.0 bogus; do
   ! daemon_line_check 6.0.7 "$refused" || fail "P0 accepted the unsupported daemon $refused"
 done
 ! daemon_line_check 6.0.7 6.0.6 || fail 'P0 trusted the client version over a stale daemon'
-grep -Fq 'peer-prepare-resume) peer_incus_ready; peer_prepare_finish ;;' "$ROOT/dev/e2e/p0-guest.sh" \
-  || fail 'P0 peer group re-exec skips the daemon-line check'
-
 nested_bin="$TMP/nested-bin"
 nested_probe="$TMP/nested-cache-probe"
 install -d -m 0700 "$nested_bin"
@@ -860,7 +857,7 @@ printf '%s\n' \
   'case "$*" in' \
   '  info) ;;' \
   '  --version) printf "6.0.7\n" ;;' \
-  '  "query /1.0") printf "{\"environment\":{\"server_version\":\"6.0.7\"}}\n" ;;' \
+  '  "query /1.0") printf "{\"environment\":{\"server_version\":\"%s\"}}\n" "${P0_TEST_DAEMON_VERSION:-6.0.7}" ;;' \
   '  "storage show default --project default") ;;' \
   '  "network show incusbr0 --project default") ;;' \
   '  "admin waitready") ;;' \
@@ -900,6 +897,25 @@ printf '%s\n' \
   'printf "ok\n" > "$P0_NESTED_CACHE_PROBE"' \
   > "$nested_bin/bash"
 chmod 0700 "$nested_bin/bash"
+# Both runs stop at the missing synthetic peer source. Only an admitted
+# daemon may reach the preparation step that creates the build cache.
+resume_token=$$
+[ ! -e "/tmp/subyard-p0-peer-$resume_token" ] || fail 'peer resume fixture path is in use'
+install -d -m 0711 "$HOME/.cache/subyard-p0-$resume_token"
+printf 'subyard-p0-%s\n' "$resume_token" > "$HOME/.cache/subyard-p0-$resume_token/.subyard-p0-marker"
+resume_marker="$HOME/.cache/subyard-p0-$resume_token/go-build/.subyard-p0-marker"
+for daemon in 6.0.6 6.0.7; do
+  if PATH="$nested_bin:$PATH" SUBYARD_E2E_VM=2 P0_TEST_DAEMON_VERSION="$daemon" \
+    P0_E2E_INCUS_APPARMOR_DROPIN="$TMP/peer-incus.service.d/compat.conf" \
+    /bin/bash "$ROOT/dev/e2e/p0-guest.sh" peer-prepare-resume "$resume_token" >"$TMP/peer-resume.log" 2>&1; then
+    fail 'peer resume unexpectedly reached a real source'
+  fi
+  if [ "$daemon" = 6.0.6 ]; then
+    [ ! -e "$resume_marker" ] || fail 'peer resume prepared a stale Incus daemon'
+  else
+    [ "$(cat "$resume_marker")" = "subyard-p0-$resume_token" ] || { cat "$TMP/peer-resume.log" >&2; fail 'peer resume did not admit the supported daemon'; }
+  fi
+done
 if ! env -u GOCACHE -u GOMODCACHE \
   PATH="$nested_bin:$PATH" P0_NESTED_CACHE_PROBE="$nested_probe" SUBYARD_E2E_VM=2 \
   P0_E2E_INCUS_APPARMOR_DROPIN="$TMP/p0-incus.service.d/compat.conf" \
@@ -919,6 +935,16 @@ if ! env -u GOCACHE -u GOMODCACHE \
 fi
 [ "$(cat "$nested_probe.apparmor" 2>/dev/null)" = ok ] \
   || fail 'AppArmor platform preparation did not reach the prepare-only fixture'
+printf 'foreign fixture\n' > "$TMP/p0-incus.service.d/compat.conf"
+for mode in nested-teardown fixture-platform-apparmor; do
+  if PATH="$nested_bin:$PATH" P0_NESTED_CACHE_PROBE="$nested_probe.foreign" SUBYARD_E2E_VM=2 \
+    P0_E2E_INCUS_APPARMOR_DROPIN="$TMP/p0-incus.service.d/compat.conf" \
+    /bin/bash "$ROOT/dev/e2e/p0-guest.sh" "$mode" 136 >"$TMP/foreign-dropin.log" 2>&1; then
+    fail "$mode accepted a foreign Incus drop-in"
+  fi
+  [ "$(cat "$TMP/p0-incus.service.d/compat.conf")" = 'foreign fixture' ] && [ ! -e "$nested_probe.foreign" ] \
+    || fail "$mode changed a foreign Incus drop-in or continued"
+done
 find "$HOME/.cache/subyard-p0-134" -depth -delete
 
 printf 'ok: P0 capacity layout is persistent and marker-guarded\n'

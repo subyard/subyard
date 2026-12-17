@@ -509,8 +509,17 @@ grep -q '^init images:ubuntu/24.04 yard --project subyard ' "$MOCK_INCUS_LOG" ||
 
 # Kind is part of availability, including the unchanged VM launch flag.
 reset_creation
-YARD_KIND=vm VM_FREE_PAGE_REPORTING=0 run_create
+SUBYARD_SERVICE_ROUTES=fixture/routes YARD_KIND=vm VM_FREE_PAGE_REPORTING=0 run_create
+grep -Fq "source=$SUBYARD_HOME/fixture/routes path=/var/lib/subyard/fixture-routes readonly=true" "$MOCK_INCUS_LOG" \
+  || fail 'service route registry was not mounted read-only at the boot-stable location'
 grep -q '^init images:ubuntu/24.04 yard --project subyard --vm ' "$MOCK_INCUS_LOG" || fail 'container image was used for a VM'
+# Incus must see the persistent disk before the fresh VM can boot.
+awk '
+  /^config device add yard srv disk / && /(^| )path=\/srv( |$)/ { disk = 1 }
+  /^launch / { exit 1 }
+  /^start / { if (!disk) exit 1; started = 1 }
+  END { if (!started) exit 1 }
+' "$MOCK_INCUS_LOG" || fail 'fresh VM boot bypassed storage attachment'
 # A new VM is headless from its first boot, without a stop.
 [ "$(cat "$MOCK_INSTANCE_FILE.raw")" = '[device "qemu_gpu"]' ] || fail 'new VM kept the emulated display'
 sed -n '/^config set yard raw.qemu.conf /,$p' "$MOCK_INCUS_LOG" | grep -Fx >/dev/null 'engine _vm-start-policy subyard yard ' \

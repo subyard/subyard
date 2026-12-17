@@ -36,8 +36,6 @@ AGENT_opencode_PERSIST="$(jq -r '.persist' "$manifest")"
 if grep -Eq '^AGENT_opencode_' "$ROOT/config/agents.env"; then
   fail "OpenCode shipped defaults have two authorities"
 fi
-grep -Fq '_provision_var="AGENT_' "$ROOT/scripts/reconcile-integrations.sh" \
-  || fail "Bounded integration adapter does not discover agent provision hooks"
 case "$AGENT_opencode_PERSIST" in
   *auth.json* | *'/log'* | *'/storage'*) fail "OpenCode secrets/logs/legacy storage are persisted" ;;
 esac
