@@ -222,14 +222,13 @@ func (runtime Runtime) checkLegacyContinuation(ctx context.Context) error {
 }
 
 // legacyPendingExtrasKVM restores, for assessment only, a declared yx-dev-kvm
-// that the instance stage removed while detaching the core kvm device: an
-// interruption before it re-attached the device leaves it pending for extras.
+// that the instance stage removed to detach the core kvm device: an interruption
+// before it re-attached the device leaves it pending for extras.
 // Its usual attached form keeps the stored binding; a present device stays as found.
 func (runtime Runtime) legacyPendingExtrasKVM(state ports.ReconcileState) ports.ReconcileState {
 	_, local := state.Instance.LocalDevices["yx-dev-kvm"]
 	_, expanded := state.Instance.Devices["yx-dev-kvm"]
-	_, core := state.Instance.LocalDevices["kvm"]
-	if runtime.LegacyContinuation == nil || local || expanded || core || runtime.Yard.YardKind != domain.YardContainer || runtime.Yard.NestedE2EVMs {
+	if runtime.LegacyContinuation == nil || local || expanded || runtime.Yard.YardKind != domain.YardContainer || runtime.Yard.NestedE2EVMs {
 		return state
 	}
 	extras, err := runtime.extrasContext()

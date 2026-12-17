@@ -667,14 +667,14 @@ func TestLegacyContinuationRejectsUnknownInitialPermission(t *testing.T) {
 }
 
 func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
-	for _, change := range []string{"GPU", "project-feature", "profile-device", "profile-nic-security", "profile-config", "escape-disk", "instance-security", "instance-raw", "device-source", "device-permission", "nic-override", "unknown-config", "idmap-change", "runtime-only", "managed-apparmor", "managed-preview", "publication-only", "completion-mark", "canonical-kvm", "detached-kvm", "pending-extras-kvm", "changed-extras-kvm", "managed-disk-tmp", "preexisting-disk-tmp", "disk-tmp-empty", "disk-tmp-unknown", "disk-tmp-inherited"} {
+	for _, change := range []string{"GPU", "project-feature", "profile-device", "profile-nic-security", "profile-config", "escape-disk", "instance-security", "instance-raw", "device-source", "device-permission", "nic-override", "unknown-config", "idmap-change", "runtime-only", "managed-apparmor", "managed-preview", "publication-only", "completion-mark", "canonical-kvm", "detached-kvm", "pending-extras-kvm", "pending-core-extras-kvm", "changed-extras-kvm", "managed-disk-tmp", "preexisting-disk-tmp", "disk-tmp-empty", "disk-tmp-unknown", "disk-tmp-inherited"} {
 		t.Run(change, func(t *testing.T) {
 			program, execution, incus, _ := legacyContinuationInstalledFixture(t)
 			if change == "preexisting-disk-tmp" {
 				incus.Reconcile.Instance.Config["user.subyard.disk_tmp"] = "v1"
 				incus.Reconcile.Instance.LocalConfig["user.subyard.disk_tmp"] = "v1"
 			}
-			if change == "canonical-kvm" || change == "detached-kvm" {
+			if change == "canonical-kvm" || change == "detached-kvm" || change == "pending-core-extras-kvm" {
 				device := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0660", "gid": "108"}
 				incus.Reconcile.Instance.LocalDevices["kvm"] = maps.Clone(device)
 				incus.Reconcile.Instance.Devices["kvm"] = maps.Clone(device)
@@ -788,7 +788,7 @@ func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
 				// The instance stage detaches the historical core kvm device.
 				delete(incus.Reconcile.Instance.LocalDevices, "kvm")
 				delete(incus.Reconcile.Instance.Devices, "kvm")
-			case "pending-extras-kvm":
+			case "pending-extras-kvm", "pending-core-extras-kvm":
 				// Interrupted after the core kvm detach removed the profile's device.
 				delete(incus.Reconcile.Instance.LocalDevices, "yx-dev-kvm")
 				delete(incus.Reconcile.Instance.Devices, "yx-dev-kvm")
@@ -812,7 +812,7 @@ func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
 			}
 			nativeApply := execution.platform.(reconcileruntime.Runtime)
 			nativeErr := nativeApply.ApplyStage(context.Background(), ports.ReconcileStageProject)
-			accepted := change == "runtime-only" || change == "managed-apparmor" || change == "managed-preview" || change == "publication-only" || change == "completion-mark" || change == "canonical-kvm" || change == "detached-kvm" || change == "pending-extras-kvm" || change == "managed-disk-tmp" || change == "preexisting-disk-tmp"
+			accepted := change == "runtime-only" || change == "managed-apparmor" || change == "managed-preview" || change == "publication-only" || change == "completion-mark" || change == "canonical-kvm" || change == "detached-kvm" || change == "pending-extras-kvm" || change == "pending-core-extras-kvm" || change == "managed-disk-tmp" || change == "preexisting-disk-tmp"
 			if accepted {
 				if nativeErr != nil {
 					t.Fatal("runtime guard rejected unchanged policy", nativeErr)
@@ -843,7 +843,7 @@ func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
 					t.Fatal("fresh-session assessment rewrote grant/native state", readErr)
 				}
 			}
-			if (change == "canonical-kvm" || change == "detached-kvm") && (len(incus.ExecCalls) != 1 || !reflect.DeepEqual(incus.ExecCalls[0].Request.Command, []string{"getent", "group", "kvm"})) {
+			if (change == "canonical-kvm" || change == "detached-kvm" || change == "pending-core-extras-kvm") && (len(incus.ExecCalls) != 1 || !reflect.DeepEqual(incus.ExecCalls[0].Request.Command, []string{"getent", "group", "kvm"})) {
 				t.Fatal("KVM assessment did not retain its one read-only guest observation", incus.ExecCalls)
 			}
 		})
