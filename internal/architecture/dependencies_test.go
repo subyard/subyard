@@ -4,8 +4,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,6 +43,140 @@ func TestDomainAndPortsHaveNoPlatformDependencies(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The CLI may keep, but not grow, its direct adapter imports: orchestration
+// moves to internal/application. Remove an entry when its import goes away.
+var cliAdapterImports = map[string][]string{
+	"activation_selection_repair.go":    {"releaseruntime"},
+	"admission.go":                      {"releaseruntime"},
+	"applied_identity_hint.go":          {"reconcileruntime"},
+	"check.go":                          {"hostruntime"},
+	"cleanup_hard.go":                   {"reconcileruntime", "shelladapter"},
+	"client_integrations.go":            {"codexdesktop"},
+	"client_projects.go":                {"transport"},
+	"cli.go":                            {"credentialmeta", "hostruntime", "incusclient", "projectruntime", "reconcileruntime", "releaseruntime", "shelladapter", "statusruntime", "transport"},
+	"config_alias_repair.go":            {"releaseruntime"},
+	"config_apply_gate.go":              {"releaseruntime"},
+	"config_command.go":                 {"configmaterial"},
+	"config_diagnostics.go":             {"reconcileruntime"},
+	"config_prepared.go":                {"configmaterial"},
+	"disk_tmp.go":                       {"reconcileruntime"},
+	"host_prepared.go":                  {"shelladapter"},
+	"host_rename_source.go":             {"releaseruntime"},
+	"init_adoption.go":                  {"reconcileruntime"},
+	"init_developer_identity.go":        {"reconcileruntime"},
+	"init.go":                           {"reconcileruntime"},
+	"init_identity_inspection.go":       {"reconcileruntime"},
+	"init_legacy_continuation.go":       {"reconcileruntime", "releaseruntime"},
+	"init_observations.go":              {"incusclient", "reconcileruntime"},
+	"init_profile_provision.go":         {"hostruntime"},
+	"init_profiles.go":                  {"credentialruntime"},
+	"init_profiles_sync.go":             {"credentialruntime"},
+	"init_registration.go":              {"reconcileruntime"},
+	"init_steps.go":                     {"reconcileruntime"},
+	"installation_check.go":             {"hostruntime", "releaseruntime", "transport"},
+	"installation.go":                   {"releaseruntime"},
+	"integrations.go":                   {"reconcileruntime", "statusruntime"},
+	"keys.go":                           {"credentialruntime", "shelladapter"},
+	"keys_prepared.go":                  {"shelladapter"},
+	"lifecycle.go":                      {"shelladapter"},
+	"lifecycle_steps.go":                {"reconcileruntime", "sshagentruntime"},
+	"migrate.go":                        {"releaseruntime"},
+	"network_commands.go":               {"hostruntime", "networkruntime", "shelladapter"},
+	"owner_inventory.go":                {"transport"},
+	"prepared_command.go":               {"hostruntime", "reconcileruntime", "remotecontrol", "shelladapter"},
+	"profile_activation.go":             {"reconcileruntime"},
+	"project_export_plan.go":            {"projectruntime", "shelladapter"},
+	"project_remote_plan.go":            {"reconcileruntime", "shelladapter"},
+	"provision_endpoint.go":             {"hostruntime"},
+	"provision.go":                      {"shelladapter"},
+	"registered_yard_migration.go":      {"reconcileruntime"},
+	"release_configuration.go":          {"reconcileruntime"},
+	"release_pending_init.go":           {"reconcileruntime"},
+	"release_source_activation.go":      {"reconcileruntime"},
+	"release_transition.go":             {"hostruntime", "reconcileruntime", "releaseruntime"},
+	"remote_commands.go":                {"remotecontrol"},
+	"remote_operation.go":               {"transport"},
+	"resource_bootstrap.go":             {"reconcileruntime"},
+	"resource_ingress.go":               {"hostruntime"},
+	"security.go":                       {"securityruntime"},
+	"service_recreation.go":             {"reconcileruntime"},
+	"services.go":                       {"shelladapter"},
+	"space.go":                          {"statusruntime"},
+	"ssh_agent.go":                      {"shelladapter", "sshagentruntime"},
+	"ssh_trust.go":                      {"remotecontrol", "transport"},
+	"start_readiness.go":                {"hostruntime"},
+	"status_release.go":                 {"releaseruntime", "transport"},
+	"teardown_full_apply.go":            {"shelladapter", "sshagentruntime"},
+	"teardown_full.go":                  {"incusclient", "releaseruntime", "sshagentruntime"},
+	"teardown_full_legacy_ownership.go": {"releaseruntime"},
+	"teardown.go":                       {"reconcileruntime", "shelladapter", "sshagentruntime"},
+	"test_vms.go":                       {"shelladapter", "testvmsruntime"},
+	"update.go":                         {"hostruntime", "releaseruntime", "shelladapter"},
+	"update_path.go":                    {"releaseruntime"},
+	"yard_rename_adoption.go":           {"credentialruntime"},
+	"yard_rename.go":                    {"credentialruntime", "networkruntime", "sshagentruntime"},
+	"yard_scoped_gate.go":               {"releaseruntime"},
+	"yard_state.go":                     {"statusruntime"},
+}
+
+func TestCLIAdapterImportsOnlyShrink(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	const prefix = "github.com/Subyard/Subyard/internal/adapters/"
+	actual := map[string][]string{}
+	walkGoFiles(t, filepath.Join(root, "internal", "cli"), func(path string, file *ast.File) {
+		name, err := filepath.Rel(filepath.Join(root, "internal", "cli"), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, imported := range imports(file) {
+			if adapter, ok := strings.CutPrefix(imported, prefix); ok && !slices.Contains(actual[name], adapter) {
+				actual[name] = append(actual[name], adapter)
+			}
+		}
+	})
+	for _, name := range slices.Sorted(maps.Keys(actual)) {
+		for _, adapter := range actual[name] {
+			if !slices.Contains(cliAdapterImports[name], adapter) {
+				t.Errorf("internal/cli/%s imports adapter %s; keep new adapter use out of the CLI", name, adapter)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cliAdapterImports)) {
+		for _, adapter := range cliAdapterImports[name] {
+			if !slices.Contains(actual[name], adapter) {
+				t.Errorf("internal/cli/%s no longer imports adapter %s; remove it from the allowlist", name, adapter)
+			}
+		}
+	}
+}
+
+// Test VMs stay in core as an explicit exception; no new core code may reach
+// their runtime adapter. See docs/reference/decisions-and-glossary.md.
+func TestTestVMsRuntimeImportersArePinned(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	expected := []string{
+		"cmd/yard/main.go",
+		"internal/adapters/reconcileruntime/extras.go",
+		"internal/adapters/reconcileruntime/legacy_continuation.go",
+		"internal/adapters/reconcileruntime/runtime.go",
+		"internal/cli/test_vms.go",
+	}
+	var actual []string
+	walkGoFiles(t, root, func(path string, file *ast.File) {
+		if slices.Contains(imports(file), "github.com/Subyard/Subyard/internal/adapters/testvmsruntime") {
+			name, err := filepath.Rel(root, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual = append(actual, filepath.ToSlash(name))
+		}
+	})
+	slices.Sort(actual)
+	if !slices.Equal(actual, expected) {
+		t.Errorf("production importers of testvmsruntime = %v, want %v", actual, expected)
 	}
 }
 
