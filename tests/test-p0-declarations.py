@@ -26,8 +26,14 @@ def main():
     groups = dict(row.split("\t", 1) for row in listed if "\t" in row)
     full, = [entry for entry in entries if lanes[entry["id"]] == "full"]
     assert [lanes[name] for name in catalog["p0_full_order"]] == groups["full"].split(), "full P0 order differs"
-    split = [lanes[name] for name in full["requires"]]
-    assert Counter(split) == Counter(groups["split-covered"].split()), "full P0 split checks differ"
+    split = [entry for entry in entries if entry["id"] in full["requires"]]
+    split_lanes = Counter(lanes[entry["id"]] for entry in split)
+    assert split_lanes == Counter(groups["split-covered"].split()), "full P0 split checks differ"
+    for entry in split:
+        name = entry["id"]
+        expected_alias = f"p0:{lanes[name]}"
+        alias = entry.get("periodic_id")
+        assert alias == expected_alias, f"{name}: expected Periodic alias {expected_alias}, got {alias!r}"
 
 
 if __name__ == "__main__":
