@@ -164,8 +164,9 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False, rele
         raise SystemExit("Periodic checks: the checks input names no check IDs; "
                          "leave it empty to run the default checks")
     if unavailable := requested - available.keys():
-        reasons = [f"{name} runs on {declarations.RUNNER_IMAGE}" if name in check_ids and not release_vm
-                   else f"unknown check {name}" for name in sorted(unavailable)]
+        reason = "is not in the daily release VM selection" if release_vm else f"runs on {declarations.RUNNER_IMAGE}"
+        reasons = [f"{name} {reason}" if name in check_ids else f"unknown check {name}"
+                   for name in sorted(unavailable)]
         raise SystemExit(f"Periodic checks unavailable for {image}: " + "; ".join(reasons))
     include = list(available.values())
     if requested:

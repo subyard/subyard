@@ -523,6 +523,8 @@ assert " ".join(concurrency["group"].split()) == (
     f" || format(':image:{{0}}', {lease_image}) }}}}"
 )
 assert "|| (inputs.checks && format('{0}, selected checks', github.workflow)) || github.workflow }}" in run_name
+# Supersede recognizes daily runs and their retry origins by this title.
+assert f"|| (({release_vm_input}) && format('{{0}}, release VM checks', github.workflow))" in run_name
 assert concurrency["cancel-in-progress"] == "${{ !inputs.origin }}"
 pool_run = select_step(periodic_jobs["pool"], name=pool_run_name)["run"]
 assert '--image "$LEASE_IMAGE" bash dev/e2e/p0-acceptance.sh --lane boundary --slot 1' in pool_run
@@ -1841,6 +1843,13 @@ assert set(retired).isdisjoint(commands)
 refused = subprocess.run([*planner, "--checks", " ".join(retired)], cwd=root, text=True, capture_output=True)
 assert refused.returncode != 0 and not refused.stdout
 assert all(f"unknown check {name}" in refused.stderr for name in retired), refused.stderr
+unavailable = subprocess.run(planner + ["--release-vm", "--checks", "p0:peer profile:typo"],
+                             cwd=root, text=True, capture_output=True)
+assert unavailable.returncode != 0 and not unavailable.stdout
+assert unavailable.stderr.strip() == (
+    f"Periodic checks unavailable for {debian}: "
+    "p0:peer is not in the daily release VM selection; unknown check profile:typo"
+)
 # A covered schedule plans no checks, so only candidate and pool run.
 selected = json.loads(subprocess.check_output(
     ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
