@@ -16,6 +16,13 @@
   `subyard-yard-state-*` user timer left by a 0.39.0 or 0.39.1 full uninstall runs once within six
   hours and fails; a reboot also removes it.
 
+### Agent bridge
+
+- A worker stops when the Claude Code or Codex session that started or resumed it exits, and can
+  be resumed. Ctrl+C and Esc in that session leave it running. `list --mine` shows the session's
+  own workers. A Codex parent gets a `codex queue` message when its worker ends or waits for an
+  approval.
+
 ## 0.39.1
 
 ### Amnezia
