@@ -88,7 +88,7 @@ class ProfilePreflightTests(unittest.TestCase):
         def execute(name, command, root, output, env, slot=None):
             calls.append((name, slot))
             if name.startswith("profile-preflight:"):
-                self.assertEqual(env["SUBYARD_E2E_LOCAL_EVIDENCE"], str(self.root))
+                self.assertNotIn("SUBYARD_E2E_LOCAL_EVIDENCE", env)
                 self.assertNotIn("SUBYARD_E2E_CANDIDATE_BUNDLE", env)
                 if stop:
                     m.STOP.set()

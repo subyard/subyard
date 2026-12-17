@@ -160,7 +160,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p .build/ci-logs
-          ./tests/run.sh --shell 2>&1 | tee .build/ci-logs/verify-shell.log
+          ./tests/run.sh --shell --shuffle "$GITHUB_RUN_ID" 2>&1 | tee .build/ci-logs/verify-shell.log
       - name: Real local crypto and OpenSSH adapter contracts
         run: bash tests/real-host/adapter-contracts.sh
       - name: Preserve failed host-free diagnostics
@@ -210,9 +210,8 @@ jobs:
           set -o pipefail
           mkdir -p .build/ci-logs
           {
-            bash dev/test-profiles.sh --permissions-only &&
-              make build VERSION=0.29.0-test &&
-              bash dev/test-profiles.sh --after-permissions
+            make build VERSION=0.29.0-test &&
+              bash dev/test-profiles.sh --shuffle "$GITHUB_RUN_ID"
           } 2>&1 | tee .build/ci-logs/verify-profiles.log
       - name: Preserve failed host-free diagnostics
         if: failure()

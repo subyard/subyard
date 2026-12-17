@@ -145,15 +145,10 @@ The normal host-free entrypoints (`make test`, `make verify`, `./tests/run.sh`,
 including their Shell/Python checks. This changes only the runner's process and children.
 Live `dev/test-profiles.sh --e2e` keeps the caller's environment and mask.
 
-Short permission checks run before builds and Go suites. Core owns
-[`tests/suites/preflight.list`](../tests/suites/preflight.list); profiles can own a
-`tests/permissions.sh` hook, discovered by the existing profile runner. The hook's checks
-must be omitted from the later normal profile loop. `make test` and `make verify` first
-run `bash dev/test-profiles.sh --permissions-only`, then core checks, then
-`bash dev/test-profiles.sh --after-permissions`. These two modes split a single invocation's
-work; use `--after-permissions` only after that same unchanged checkout's preflight passed.
-Ordinary profile discovery runs both phases itself; a direct profile runner runs its own
-preflight. There is no persistent PASS marker.
+Core permission checks run before builds and Go suites through
+[`tests/suites/preflight.list`](../tests/suites/preflight.list). Profile runners own their
+permission checks. Telemetry runs its permission matrix before its remaining producer checks
+and uses the same collector build for both.
 
 [`permission-umasks.sh`](../tests/helpers/permission-umasks.sh) runs only the supplied short
 Shell/Python checks under `0022`, `0002` and `0077` in separate processes. It prints each
@@ -279,7 +274,7 @@ A native-only checkout gets neutral guidance. The diagnostic environment value
 | Broker slot quarantine, recovery and cross-slot isolation | `go:adapters/testvmsruntime` covers exact-slot identity, quarantine, automatic recovery, public status, release, pool resize and drain before broker recreation through `broker_pool_test.go` and the lease store and facade tests | `tests/test-vms.sh` checks the firewall rule. `config/profiles/test-vms-client/tests/client-handles.sh` checks busy wait and banner attribution | `vm:staging-reliability` checks installed quarantine, reaper recovery and lease context after guest reboot. Test-vms `memory-boundary` checks namespace TCP forwarding, held renewal, requester-death expiry and clean reuse | Broker release, recovery, slot identity, data access, firewall or lease-context changes |
 | Stopped-yard runtime disclosure and test-VM pool grants | `go:adapters/testvmsruntime`: `TestBuildGrants*`, `TestGrantListAdmitsOnlyValidEd25519Grants`, facade attribution and delivery; `config/profiles/test-vms-client/tests/grant-test.py`: selection, stopped and deselected states, key validation and bounded delivery | `go:adapters/reconcileruntime`: `TestStoppedYardRuntimeObservationIsDeferredDisclosureOnly` (`observes_stopped`), `TestDeferredRuntimeReportNamesDisclosedWork`; `go:cli`: `TestDeferredRuntimeDisclosureIsPlannedWithoutApply`, `TestInitPlanDisclosesRouteMountRemoval` | `profile:test-vms-client`: grant follows rename and deselection; `vm:published-upgrade/0.36.0`: the update plan names a stopped selecting yard and yards that lose access; `vm:p0-yard-maintenance`: a VM-yard init removes the undeclared route mount | Grant records, the broker grant list, `observes_stopped` or `SERVICE_ROUTES` |
 | Profile runtime format and rollback hooks | `go:profile`: runtime `format`, `prepares_rollback_to` and `migrates_from` metadata; `go:releasetransition`: `TestPublishedRuntimeFormatsMigrate` against every supported baseline; `go:adapters/reconcileruntime`: `rollback-observe` and `rollback-apply` transport | `go:adapters/releaseruntime`: `TestRollback*` and `TestRollbackPreparation*` with synthetic owners: two commands, every refusal, rechecks, resume and owner next steps; `TestRetainedReleaseIgnoresInertIntroducedRuntime`: an `inert_for_older_releases` runtime the target lacks does not block rollback, one it has under any profile does | `vm:published-upgrade/0.36.0`: rollback, Ready, unchanged history and the update after it, over the inert `test-vms-client-runtime`; `profile:telemetry/published-rollback`: the same lane with telemetry enabled, which needs no preparation for the format-2 reader; the declared boundaries refuse rollback to v0.35.0 and older, including v0.30.0, the format-1 reader | Core rollback preparation, a declared runtime format, or a profile `rollback-observe`/`rollback-apply` hook |
-| Broker bundled base recipe and supported upgrade | `config/profiles/test-vms`: `TestBaseRecipeInstallerContract`, both real archived environment recipes and installer with minimal context | Owning `tests/run.sh --preflight`: installer identity regression → bundled recipe contract; nonzero required cases and zero skips, validated collector PASS reuse. The full profile run repeats the installer check except under `make verify`, whose passed core suite sets `SUBYARD_CORE_INSTALLER_CHECKED=1` | `config/profiles/test-vms/tests/e2e/acceptance.sh --slot N --lane broker-cold-upgrade`: pinned actual 0.28.0 updater → frozen candidate → cold acquire, new base/boot/SSH/release/cleanup | Recipe or archive producer, installer/called libraries, broker activation or release migrations; T0/T1 before T3. Synthetic rollback and full-uninstall remain separate required coverage |
+| Broker bundled base recipe and supported upgrade | `config/profiles/test-vms`: `TestBaseRecipeInstallerContract`, both real archived environment recipes and installer with minimal context | Owning `tests/run.sh --preflight` runs the bundled recipe contract and checks required cases and skips. The core suite separately runs `tests/install-incus-data-home.sh` | `config/profiles/test-vms/tests/e2e/acceptance.sh --slot N --lane broker-cold-upgrade`: pinned actual 0.28.0 updater → frozen candidate → cold acquire, new base/boot/SSH/release/cleanup | Recipe or archive producer, installer/called libraries, broker activation or release migrations; T0/T1 before T3. Synthetic rollback and full-uninstall remain separate required coverage |
 | Frozen historical producer ownership | `TestHistoricalUninstallSourceIgnoresMigrationReadiness`: frozen public bytes and independent production hash oracle; unknown/tampered/unsealed/rehashed negatives | Existing release/uninstall filesystem contracts preserve refusal and retained journals | Host-free historical producer contracts; current full-uninstall lane for native deletion and checkpoint resume | Historical recognition/migration changes; owning frozen fixtures with provenance, T0/T1 |
 | Static skill inventory, transport and readiness | `go:adapters/reconcileruntime`: `TestAgentSkillSourcesParityWithCapturedReadiness`, unsafe-source refusal and captured-source guest readiness; `tests/agent-skills.sh`: delivery under three umasks | `tests/release-candidate.sh`: actual wrapper against a strict nonexecuting shim, independent synthetic inventory, all checkout/private/frozen layouts and umasks, exact member/command mutants; `go:internal/testkit/cmd/empty-incus`: `TestHistoryReadinessContract` connects public runtime readiness through the native Incus adapter to the migration-history responder | `config/profiles/android/tests/e2e/acceptance.sh --slot N --lane skills`: packaged delivery, repeat refresh, discovery repair and disable with unrelated content retained | Shared skill producer, helpers, source admission or transport changes; local contracts before T3 |
 | Published evidence and resumable staging | `go:releasetransition`: existing pending/store recovery and unsafe-link/refusal cases; independent Python oracle negatives | `TestEvidenceOracleContract`: actual POSIX publication cuts, Python-owned snapshot/handshake, public completion and no-op retry; published mode/inode/mtime/digest remain fixed while allowed staging retains its inode/mode/prefix | Go history/checkpoint reader contracts and the published hop row (`published:0.28.1`) | Evidence writer, recovery or compatibility-oracle changes; prefix retention does not prove complete-record validity |
@@ -747,6 +742,10 @@ hook-observation tests use synthetic Git metadata. Ordinary Orca projects accept
 small native fixtures; mass Git-root generation belongs only to the
 [extended/manual diagnostic](#extendedmanual-diagnostics) on a leased disposable VM.
 
+Use `./tests/run.sh --shell TEST.sh ...` for selected manifest entries. CI passes
+`--shuffle SEED` to the core shell and profile runners. Both print the seed for replay.
+The core runner shuffles across unit, contract and integration suites after preflight and build.
+
 The runner prints one start/result line per check and a final `SUMMARY` with its
 status, check count, elapsed seconds and original exit code. Successful check output
 stays in separate logs under a unique `.build/test-runs/run.*/` directory. On the
@@ -770,9 +769,9 @@ a check fails.
 
 The two top-level host-free runners (`tests/run.sh`, `dev/test-profiles.sh`) and their
 Makefile entrypoints give each invocation a private root under `/tmp`, with `TMPDIR`
-and `GOTMPDIR` (and `SUBYARD_OWNER_LOCK_ROOT`, below) pointing into it. Nested runners
-reuse that root. The runner holds an exclusive flock on the directory itself, inherited
-by children; the owner removes its root only once unlocked, otherwise the next run does.
+and `GOTMPDIR` (and `SUBYARD_OWNER_LOCK_ROOT`, below) pointing into it. Each dispatched
+check gets its own scratch and log directory. Nested runners and their children inherit the
+exclusive flock on the run root. The owner removes the unlocked root, or the next run does.
 Descendants started with closed descriptors (the Python `subprocess` default, `sudo`, `ssh`)
 do not hold the lock, so a root can be removed while such a process still writes into it.
 Lane controllers that source `dev/agent-e2e.sh` (P0 and the core and profile `tests/e2e`

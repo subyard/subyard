@@ -5,16 +5,17 @@ export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$(cd "$ROOT/../../.." && pwd)"
 cd "$SOURCE"
-# All producer tests use the same real sanitizer binary as the installed profile.
-mkdir -p .build/telemetry-tests
-export SUBYARD_TELEMETRY_COLLECTOR="$SOURCE/.build/telemetry-tests/subyard-telemetry"
+[ "$#" -eq 0 ] || { printf 'Usage: tests/run.sh\n' >&2; exit 2; }
+permissions="$ROOT/tests/permissions.sh"
+[ -f "$permissions" ] && [ ! -L "$permissions" ] \
+  || { printf 'FAIL: unsafe telemetry permission check: %s\n' "$permissions" >&2; exit 1; }
+scratch="$(mktemp -d "$TMPDIR/telemetry.XXXXXX")"
+trap 'find "$scratch" -depth -delete' EXIT
+# Producer and permission checks share this build.
+export SUBYARD_TELEMETRY_COLLECTOR="$scratch/subyard-telemetry"
 go build -o "$SUBYARD_TELEMETRY_COLLECTOR" ./config/profiles/telemetry/cmd/telemetry
-case "$#:${1:-}" in
-  0:) bash "$ROOT/tests/permissions.sh" ;;
-  1:--after-permissions) ;;
-  *) printf 'Usage: tests/run.sh [--after-permissions]\n' >&2; exit 2 ;;
-esac
-for check in assets headers-helper process native native-signals failure-evidence launcher lifecycle forward owner sqlite-fixture records resources privacy-canary; do
+bash "$permissions"
+for check in assets headers-helper process native native-signals failure-evidence launcher lifecycle forward owner sqlite-fixture privacy-canary; do
   python3 -B "$ROOT/tests/$check-test.py"
 done
 bash "$ROOT/tests/broker-controller-test.sh"

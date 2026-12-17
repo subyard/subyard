@@ -112,9 +112,12 @@ def sweep(parent, created_before=None):
 def inherited():
     fd = int(os.environ["SUBYARD_RUN_TEMP_FD"])
     path = Path(os.environ["SUBYARD_RUN_TEMP"])
-    if path.parent != Path("/tmp") or not path.name.startswith(PREFIX) or not valid(fd):
-        raise ValueError("invalid inherited test root")
-    info = path.lstat()
+    # The descriptor pins the run root, including for a check using a subdirectory.
+    root = Path(*path.parts[:3])
+    if (root.parent != Path("/tmp") or not root.name.startswith(PREFIX) or not valid(fd)
+            or path.resolve(strict=True) != path or not path.is_dir()):
+        raise ValueError("invalid inherited test root or scratch directory")
+    info = root.lstat()
     if identity(fd) != [info.st_dev, info.st_ino]:
         raise ValueError("inherited test root replaced")
     # The same open file description retains its lock through exec and nested runners.

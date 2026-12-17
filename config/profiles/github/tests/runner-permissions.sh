@@ -52,4 +52,9 @@ awk '!/-count=1/ { exit 1 }
   }
   END { if (NR != 3 || full != 1 || focused["0002"] != 1 || focused["0077"] != 1) exit 1 }
 ' "$tmp/github-go.log" || fail 'GitHub full/focused permission coverage drifted'
+SUBYARD_E2E_LOCAL_EVIDENCE="$tmp/unrelated-evidence" PATH="$tmp/tools:$PATH" RUNNER_GO_LOG="$tmp/preflight-go.log" \
+  bash "$fixture/config/profiles/github/tests/run.sh" --preflight > "$tmp/preflight.out" 2>&1
+[ "$(wc -l < "$tmp/preflight-go.log")" -eq 1 ] \
+  && grep -q '^0022 .*test -json -race -count=1 -run .* ./config/profiles/github/broker$' "$tmp/preflight-go.log" \
+  || fail 'GitHub preflight did not execute its owning protocol checks'
 printf 'ok: GitHub runner preserves full/focused uncached permission coverage\n'

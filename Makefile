@@ -14,12 +14,10 @@ test verify:
 	bash dev/with-test-temp.sh $(MAKE) $@-in-run
 
 test-in-run:
-	bash dev/test-profiles.sh --permissions-only
-	bash tests/agent-skills.sh
-	umask 0022 && $(MAKE) build VERSION="$(TEST_VERSION)"
+	SUBYARD_TEST_BUILD_VERSION="$(TEST_VERSION)" ./tests/run.sh --shell agent-skills.sh install-incus-data-home.sh
 	umask 0022 && $(GO) test -count=1 -timeout=20m ./cmd/... ./internal/...
 	umask 0022 && $(GO) -C keyanswer test -count=1 -timeout=20m ./...
-	bash dev/test-profiles.sh --after-permissions
+	bash dev/test-profiles.sh
 
 # Help generation uses its own engine so it never republishes the runtime under test.
 CLI_DOCS_ENGINE := .build/cli-docs/yard
@@ -36,12 +34,10 @@ cli-docs-check: cli-docs-engine
 lint:
 	bash dev/lint.sh
 
-# Profiles skip the installer check that the core suite already passed in this run.
 verify-in-run: rpc-vocabulary-check
-	bash dev/test-profiles.sh --permissions-only
 	$(MAKE) lint
 	./tests/run.sh
-	SUBYARD_CORE_INSTALLER_CHECKED=1 bash dev/test-profiles.sh --after-permissions
+	bash dev/test-profiles.sh
 
 clean:
 	@find .build -maxdepth 1 -type f -name 'yard' -delete 2>/dev/null || true

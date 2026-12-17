@@ -7,19 +7,20 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 original_args=("$@")
 suite=run.sh
 list=0
-permissions=normal
+seed=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --permissions-only) permissions=only; shift ;;
-    --after-permissions) permissions=passed; shift ;;
+    --shuffle)
+      [[ "${2:-}" =~ ^[0-9]+$ ]] || { printf 'PROFILE TESTS --shuffle needs an integer seed\n' >&2; exit 2; }
+      seed="$2"; shift 2 ;;
     --e2e) suite=e2e/acceptance.sh; shift ;;
     --list) list=1; shift ;;
     --) shift; break ;;
     *) break ;;
   esac
 done
-if [ "$suite" != run.sh ] && [ "$permissions" != normal ]; then
-  printf 'PROFILE TESTS permission modes apply only to host-free checks\n' >&2
+if [ -n "$seed" ] && { [ "$suite" != run.sh ] || [ "$list" = 1 ]; }; then
+  printf 'PROFILE TESTS --shuffle applies only when running host-free checks\n' >&2
   exit 2
 fi
 if [ "$list" = 1 ] && [ "$#" -gt 0 ]; then
@@ -88,20 +89,7 @@ if [ "$suite" = run.sh ]; then
   flock -x "$run_log_fd"
   python3 "$ROOT/dev/test-run-temp.py" retain "$ROOT/.build/profile-test-runs"
   printf 'PROFILE TESTS logs: %s\n' "$log_dir"
-  if [ "$permissions" != passed ]; then
-    for runner in "${runners[@]}"; do
-      preflight="${runner%run.sh}permissions.sh"
-      if [ -e "$preflight" ] || [ -L "$preflight" ]; then
-        [ -f "$preflight" ] && [ ! -L "$preflight" ] \
-          || { printf 'PROFILE TESTS unsafe permission preflight: %s\n' "$preflight" >&2; exit 1; }
-        profile="${runner%/tests/run.sh}"
-        printf 'PROFILE PERMISSIONS %s\n' "${preflight#"$ROOT/"}"
-        bash "$preflight" 2>&1 | tee "$log_dir/${profile##*/}.log"
-      fi
-    done
-  fi
-  [ "$permissions" != only ] || exit 0
-  python3 "$ROOT/dev/run-profile-tests.py" "$log_dir" "${#runners[@]}" "${runners[@]}" "$@" &
+  python3 "$ROOT/dev/run-profile-tests.py" "$log_dir" "$seed" "${#runners[@]}" "${runners[@]}" "$@" &
   profile_pid=$!
   trap 'kill -INT "$profile_pid" 2>/dev/null || :; wait "$profile_pid" || :; exit 130' INT
   trap 'kill -TERM "$profile_pid" 2>/dev/null || :; wait "$profile_pid" || :; exit 143' TERM

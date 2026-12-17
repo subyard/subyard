@@ -645,19 +645,6 @@ def run_preflights(root):
     return 1 if failed else 0
 
 
-def verify_evidence_applies(root, output):
-    """Whether validated local or CI-prepared verify evidence covers this source."""
-    source, receipt = load_bound(output)
-    check = receipt["checks"]["verify"]
-    if source.resolve() != root.resolve() or check["status"] != "passed":
-        return False
-    if check.get("command") == command_identity(["make", "verify"], source):
-        return check.get("execution_environment") == execution_environment()
-    return (check.get("execution") == "ci-preparation" and "preparation" in receipt
-            and counts_ci_preparation(source)
-            and check.get("command") == ci_prepared_result("verify", receipt["preparation"]["candidate_id"]))
-
-
 OPTIONAL_VM_NOT_RUN = {"status": "not-run", "reason": "optional VM check; run explicitly with --with-vms or --only"}
 
 
@@ -1902,10 +1889,8 @@ def run_checks(output, slots, only, rerun, first=(), exclude=(), with_vms=False)
             with lock:
                 receipt["checks"][name] = {"status": "running", "command": command_identity(checks[name], root)}
                 save(output, receipt)  # Invalidate a previous PASS before any child can start.
-            check_env = dict(env, SUBYARD_E2E_LOCAL_EVIDENCE=str(output)) if name in preflights else env
             required_tier = tiers.get(name) if slot else None
-            if required_tier:
-                check_env = dict(check_env, SUBYARD_E2E_TIER=local_lease_tier(required_tier))
+            check_env = dict(env, SUBYARD_E2E_TIER=local_lease_tier(required_tier)) if required_tier else env
             result = execute(name, checks[name], root, output, check_env, slot) if slot else execute(name, checks[name], root, output, check_env)
             if required_tier and result["status"] == "passed":
                 issue = placement_issue(name, result.get("environments"), required_tier)

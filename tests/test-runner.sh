@@ -104,8 +104,9 @@ printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf "hidden successful output\\n
 printf '#!/usr/bin/env bash\nprintf "following test ran\\n"\n' > "$fixture/tests/after-input.sh"
 
 run_fixture() {
-  env PATH="$tmp/tools:$PATH" RUNNER_GO_LOG="$tmp/$1.go" TMPDIR="$fixture/.build" \
-    bash "$fixture/tests/run.sh" > "$tmp/$1.out" 2>&1
+  local label="$1"; shift
+  env PATH="$tmp/tools:$PATH" RUNNER_GO_LOG="$tmp/$label.go" TMPDIR="$fixture/.build" \
+    bash "$fixture/tests/run.sh" "$@" > "$tmp/$label.out" 2>&1
 }
 summary_path() { sed -n 's/^RESULTS //p' "$tmp/$1.out"; }
 
@@ -143,6 +144,25 @@ unit_log="$(awk -F '\t' '$3 == "tests/unit.sh" { print $7 }' "$summary")"
 grep -q 'hidden successful output' "$(dirname "$summary")/$unit_log" || fail 'successful log was lost'
 (umask 0002; run_fixture second)
 [ "$(summary_path second)" != "$summary" ] && [ -f "$summary" ] || fail 'second run overwrote first run'
+
+# Shuffle across suites, preserve the selected checks, and replay the same seed.
+for test_name in unit contract integration; do
+  cat > "$fixture/tests/$test_name.sh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[ "$TMPDIR" = "$GOTMPDIR" ] && [ "$TMPDIR" = "$SUBYARD_OWNER_LOCK_ROOT" ]
+[ -d "$SUBYARD_TEST_LOG_DIR" ] && [ ! -e "$TMPDIR/fixture" ]
+: > "$TMPDIR/fixture"
+SH
+done
+for label in shuffled replay; do
+  run_fixture "$label" --shell --shuffle 1 unit.sh contract.sh integration.sh
+  grep -Fxq 'SHUFFLE seed=1' "$tmp/$label.out" || fail 'shuffle seed was not printed'
+  awk -F '\t' '$3 ~ /^tests\// { print $3 }' "$(summary_path "$label")" > "$tmp/$label.order"
+done
+cmp -s "$tmp/shuffled.order" "$tmp/replay.order" || fail 'same seed changed execution order'
+printf 'tests/contract.sh\ntests/integration.sh\ntests/unit.sh\n' > "$tmp/expected.order"
+cmp -s "$tmp/shuffled.order" "$tmp/expected.order" || fail 'shuffle did not cross suite boundaries'
 
 # Permission failures stop before any expensive Go/build stages.
 printf '#!/usr/bin/env bash\nexit 31\n' > "$fixture/tests/preflight.sh"
@@ -323,10 +343,14 @@ env -u SUBYARD_RUN_TEMP_FD -u SUBYARD_RUN_TEMP -u SUBYARD_RUN_TEMP_OWNER TMPDIR=
   bash -c 'export SUBYARD_RUN_TEMP_ENTERED=$$; exec bash "$1"' _ "$fixture/dev/test-profiles.sh" \
   > "$tmp/profiles-spoof.out" 2>&1
 grep -Fxq 'PROFILE TESTS example passed' "$tmp/profiles.out" || fail 'profile tests were not discovered'
-grep -Fxq 'profile check ran' "$fixture"/.build/profile-test-runs/run.*/example.log \
+grep -Fxq 'profile check ran' "$fixture"/.build/profile-test-runs/run.*/example/output.log \
   || fail 'successful profile output was not retained'
 cp "$ROOT/Makefile" "$fixture/Makefile"
-cp "$fixture/tests/preflight.sh" "$fixture/tests/agent-skills.sh"
+mv "$fixture/scripts/00-broken.sh" "$tmp/00-broken.sh"
+printf 'agent-skills.sh\n' >> "$fixture/tests/suites/preflight.list"
+printf 'install-incus-data-home.sh\n' >> "$fixture/tests/suites/contract.list"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture/tests/agent-skills.sh"
+cp "$fixture/tests/agent-skills.sh" "$fixture/tests/install-incus-data-home.sh"
 TMPDIR="$fixture/.build" PATH="$tmp/tools:$PATH" RUNNER_BASIC_GO_LOG="$tmp/make-test.go" \
   make -s -C "$fixture" test > "$tmp/make-test.out" 2>&1
 grep -Fxq 'test -count=1 -timeout=20m ./cmd/... ./internal/...' "$tmp/make-test.go" \
@@ -397,60 +421,25 @@ cp "$ROOT/dev/test-profiles.sh" "$empty/dev/test-profiles.sh"
 rc=0
 bash "$empty/dev/test-profiles.sh" > "$tmp/profiles-empty.out" 2>&1 || rc=$?
 [ "$rc" -ne 0 ] || fail 'empty profile discovery passed'
-# Generic profile preflight ordering and split phases preserve a single invocation.
 rm "$fixture/config/profiles/undeclared/tests/e2e/acceptance.sh"
 rm "$fixture/config/profiles/undeclared/tests/e2e/acceptance.not-applicable"
 rmdir "$fixture/config/profiles/undeclared/tests/e2e" "$fixture/config/profiles/undeclared/tests" "$fixture/config/profiles/undeclared"
-cat > "$fixture/config/profiles/example/tests/permissions.sh" <<'SH'
-#!/usr/bin/env bash
-[ "$(umask)" = 0022 ] || exit 30
-printf 'permission preflight\n'
-printf 'permission diagnostic\n' >&2
-exit "${RUNNER_PERMISSION_FAILURE:-0}"
-SH
-cat > "$fixture/config/profiles/example/tests/run.sh" <<'SH'
-#!/usr/bin/env bash
-[ "$(umask)" = 0022 ] || exit 30
-[ "$1" = --after-permissions ] || exit 32
-printf 'remaining profile checks\n'
-SH
-(umask 0077; bash "$fixture/dev/test-profiles.sh") > "$tmp/profile-order.out"
-[ "$(grep -c '^permission preflight$' "$tmp/profile-order.out")" -eq 1 ] || fail 'profile preflight repeated'
-[ "$(tail -n 1 "$tmp/profile-order.out")" = 'PROFILE TESTS example passed' ] || fail 'profile ordering lost'
-bash "$fixture/dev/test-profiles.sh" --permissions-only > "$tmp/profile-split.out"
-bash "$fixture/dev/test-profiles.sh" --after-permissions >> "$tmp/profile-split.out"
-[ "$(grep -c '^permission preflight$' "$tmp/profile-split.out")" -eq 1 ] || fail 'split preflight repeated'
-for mode in normal --permissions-only; do
-  options=()
-  [ "$mode" = normal ] || options+=("$mode")
-  rc=0
-  RUNNER_PERMISSION_FAILURE=33 bash "$fixture/dev/test-profiles.sh" "${options[@]}" \
-    > "$tmp/profile-permission-fail.out" 2>&1 || rc=$?
-  [ "$rc" -eq 33 ] || fail 'profile preflight hid native exit'
-  ! grep -q '^PROFILE TESTS example starting$' "$tmp/profile-permission-fail.out" || fail 'failed preflight ran profile suite'
-  logs="$(sed -n 's/^PROFILE TESTS logs: //p' "$tmp/profile-permission-fail.out")"
-  grep -Fxq 'permission diagnostic' "$tmp/profile-permission-fail.out" \
-    && [ -n "$logs" ] \
-    && grep -Fxq 'permission preflight' "$logs/example.log" \
-    && grep -Fxq 'permission diagnostic' "$logs/example.log" \
-    || fail 'profile preflight output was not retained'
-done
-rc=0
-bash "$fixture/dev/test-profiles.sh" --e2e --permissions-only > /dev/null 2>&1 || rc=$?
-[ "$rc" -eq 2 ] || fail 'host-free preflight changed E2E execution'
 
 # The second profile can start while the first is still running, and a failure
 # prints its output while preserving both logs and the original exit code.
 mkdir -p "$fixture/config/profiles/second/tests"
 cat > "$fixture/config/profiles/example/tests/run.sh" <<'SH'
 #!/usr/bin/env bash
-[[ "$#" == 2 && "$1" == --after-permissions && "$2" == 'forwarded argument' ]] || exit 32
+[[ "$#" == 1 && "$1" == 'forwarded argument' ]] || exit 32
+[ ! -e "$TMPDIR/fixture" ] || exit 35
+: > "$TMPDIR/fixture"
 if [[ "${SUBYARD_PROFILE_TESTS_SERIAL:-}" != 1 ]]; then
   for ((i=0; i<100; i++)); do
     [[ ! -f "$PROFILE_MARKER" ]] || break
     sleep 0.1
   done
   [[ -f "$PROFILE_MARKER" ]] || exit 34
+  [[ "$TMPDIR" != "$(cat "$PROFILE_MARKER")" ]] || exit 35
 fi
 printf 'failure stdout\n'
 printf 'failure stderr\n' >&2
@@ -459,18 +448,21 @@ SH
 cat > "$fixture/config/profiles/second/tests/run.sh" <<'SH'
 #!/usr/bin/env bash
 [[ "$#" == 1 && "$1" == 'forwarded argument' ]] || exit 32
-: > "$PROFILE_MARKER"
+[ ! -e "$TMPDIR/fixture" ] || exit 35
+printf '%s\n' "$TMPDIR" > "$PROFILE_MARKER.pending"
+mv "$PROFILE_MARKER.pending" "$PROFILE_MARKER"
 printf 'second profile output\n'
 SH
 rc=0
 env -u SUBYARD_PROFILE_TESTS_SERIAL PROFILE_MARKER="$tmp/parallel-started" \
-  bash "$fixture/dev/test-profiles.sh" -- 'forwarded argument' > "$tmp/parallel.out" 2>&1 || rc=$?
+  bash "$fixture/dev/test-profiles.sh" --shuffle 1 -- 'forwarded argument' > "$tmp/parallel.out" 2>&1 || rc=$?
 [ "$rc" -eq 29 ] || fail 'parallel runner lost the failing profile exit'
+grep -Fxq 'PROFILE TESTS SHUFFLE seed=1' "$tmp/parallel.out" || fail 'profile shuffle seed was not printed'
 grep -Fxq 'failure stdout' "$tmp/parallel.out" && grep -Fxq 'failure stderr' "$tmp/parallel.out" \
   || fail 'parallel runner lost failing profile output'
 grep -Fxq 'PROFILE TESTS second passed' "$tmp/parallel.out" || fail 'parallel runner missed a sibling result'
 logs="$(sed -n 's/^PROFILE TESTS logs: //p' "$tmp/parallel.out")"
-grep -Fxq 'failure stderr' "$logs/example.log" && grep -Fxq 'second profile output' "$logs/second.log" \
+grep -Fxq 'failure stderr' "$logs/example/output.log" && grep -Fxq 'second profile output' "$logs/second/output.log" \
   || fail 'parallel runner did not keep separate profile logs'
 rc=0
 SUBYARD_PROFILE_TESTS_SERIAL=1 PROFILE_MARKER="$tmp/serial-started" \

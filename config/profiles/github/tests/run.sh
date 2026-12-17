@@ -6,19 +6,6 @@ export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 preflight=0
 case "$#:${1:-}" in 0:) ;; 1:--preflight) preflight=1 ;; *) printf 'Usage: tests/run.sh [--preflight]\n' >&2; exit 2 ;; esac
-if [ "$preflight" = 1 ] && [ -n "${SUBYARD_E2E_LOCAL_EVIDENCE:-}" ]; then
-  # Reuse only the existing collector's fully validated, command-bound verify gate.
-  python3 - "$ROOT" "$SUBYARD_E2E_LOCAL_EVIDENCE" <<'PY'
-import importlib.util,pathlib,sys
-root=pathlib.Path(sys.argv[1])
-spec=importlib.util.spec_from_file_location('acceptance',root/'dev/release-acceptance.py')
-module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-if not module.verify_evidence_applies(root,pathlib.Path(sys.argv[2])):
-    raise SystemExit('FAIL: local prerequisite evidence is not applicable')
-print('GitHub local preflight: reuse validated make verify PASS; protocol, ownership and fixture checks already executed')
-PY
-  exit 0
-fi
 log="$(mktemp "${TMPDIR:-/tmp}/subyard-github-checks.XXXXXX")"
 trap 'rm -f -- "$log"' EXIT
 required='TestConnectionFixtureIssuerLocal|TestClientHandlerAndFakeGitHubContractOverUnixSocket|TestRuntimeStatusReportsLoadedExecutableWithoutCredentials|TestClientRuntimeStatusRejectsPredecessorAndIncompatibleIdentity'
@@ -52,15 +39,7 @@ python3 -B "$ROOT/config/profiles/github/tests/skills-test.py"
 python3 -B "$ROOT/config/profiles/github/tests/owner-registration-test.py"
 python3 "$ROOT/config/profiles/github/tests/release-activation-test.py"
 python3 -B "$ROOT/config/profiles/github/tests/e2e/runtime-hook-trace-test.py"
-if [ "$preflight" = 1 ]; then
-  bash "$ROOT/tests/installed-runtime-refresh.sh"
-  if bash "$ROOT/tests/install-incus-data-home.sh" >"$log" 2>&1; then
-    tail -n 1 "$log"
-  else
-    rc=$?; cat "$log"; exit "$rc"
-  fi
-  exit 0
-fi
+[ "$preflight" = 0 ] || exit 0
 mapfile -t unformatted < <(gofmt -l "$ROOT/config/profiles/github")
 [ "${#unformatted[@]}" -eq 0 ] \
   || { printf 'FAIL: gofmt required: %s\n' "${unformatted[*]}" >&2; exit 1; }

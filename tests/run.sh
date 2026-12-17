@@ -3,14 +3,6 @@
 set -euo pipefail
 umask 0022
 
-selection=all
-case "$#:${1:-}" in
-  0:) ;;
-  1:--go) selection=go ;;
-  1:--shell) selection=shell ;;
-  *) printf 'Usage: %s [--go|--shell]\n' "$0" >&2; exit 2 ;;
-esac
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 [ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
   || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
@@ -23,11 +15,29 @@ export PYTHONDONTWRITEBYTECODE=1
 
 trap 'rc=$?; exec {SUBYARD_RUN_TEMP_FD}<&-; python3 "$ROOT/dev/test-run-temp.py" clean || { [ "$rc" -ne 0 ] || rc=1; }; exit "$rc"' EXIT
 
+selection=all
+case "${1:-}" in
+  --go) selection=go; shift ;;
+  --shell) selection=shell; shift ;;
+esac
+usage() { printf 'Usage: %s [--go|--shell] [--shuffle SEED] [TEST.sh ...]\n' "$0" >&2; exit 2; }
+seed=''
+if [ "${1:-}" = --shuffle ]; then
+  [[ "${2:-}" =~ ^[0-9]+$ && "$selection" != go ]] || usage
+  seed="$2"; shift 2
+fi
+[ "$#" -eq 0 ] || [ "$selection" = shell ] || usage
+declare -A requested=()
+for test_name in "$@"; do
+  [[ "$test_name" =~ ^[a-zA-Z0-9_-]+\.sh$ ]] && grep -Fxq -- "$test_name" "$ROOT"/tests/suites/{preflight,unit,contract,integration}.list \
+    || { printf 'Unknown shell test: %s\n' "$test_name" >&2; exit 2; }
+  requested["$test_name"]=1
+done
+
 mkdir -p "$ROOT/.build/test-runs"
 RUN_DIR="$(mktemp -d "$ROOT/.build/test-runs/run.XXXXXX")"
 exec {run_log_fd}<"$RUN_DIR"
 flock -x "$run_log_fd"
-export SUBYARD_TEST_LOG_DIR="$RUN_DIR"
 python3 "$ROOT/dev/test-run-temp.py" retain "$ROOT/.build/test-runs"
 # Tests keep disposable state outside the checkout; see tests/helpers/checkout-guard.sh.
 CHECKOUT_TRACKED=0
@@ -38,6 +48,7 @@ fi
 SUMMARY="$RUN_DIR/summary.tsv"
 printf 'kind\tsuite\tcheck\tstatus\texit_code\tduration_seconds\tlog\n' > "$SUMMARY"
 printf 'RESULTS %s\n' "$SUMMARY"
+[ -z "$seed" ] || printf 'SHUFFLE seed=%s\n' "$seed"
 RUN_STARTED=$SECONDS
 CHECK_NAME=''
 CHECK_COUNT=0
@@ -89,10 +100,19 @@ run_check() {
   CHECK_NAME="$1"; shift
   CHECK_COUNT=$((CHECK_COUNT + 1))
   CHECK_STARTED=$SECONDS
-  printf -v CHECK_LOG '%03d.log' "$CHECK_COUNT"
+  local log_subdir
+  printf -v log_subdir '%03d' "$CHECK_COUNT"
+  CHECK_LOG="$log_subdir/output.log"
+  mkdir "$RUN_DIR/$log_subdir"
   printf 'RUN %s\n' "$CHECK_NAME"
   # Do not put this command in an if/||: that disables errexit inside functions.
-  (trap - EXIT; "$@") < /dev/null > "$RUN_DIR/$CHECK_LOG" 2>&1
+  (
+    trap - EXIT
+    scratch="$(mktemp -d "$SUBYARD_RUN_TEMP/c.XXXX")"
+    export SUBYARD_RUN_TEMP="$scratch" TMPDIR="$scratch" GOTMPDIR="$scratch"
+    export SUBYARD_OWNER_LOCK_ROOT="$scratch" SUBYARD_TEST_LOG_DIR="$RUN_DIR/$log_subdir"
+    "$@"
+  ) < /dev/null > "$RUN_DIR/$CHECK_LOG" 2>&1
   record_check 0
 }
 
@@ -166,10 +186,15 @@ check_checkout_unchanged() {
   bash "$ROOT/tests/helpers/checkout-guard.sh" check "$ROOT" "$RUN_DIR"
 }
 
+selected_test() {
+  [ "${#requested[@]}" -eq 0 ] || [ -n "${requested[$1]:-}" ]
+}
+
 if [ "$selection" != go ]; then
   run_check syntax check_syntax
   while IFS= read -r test_name; do
     case "$test_name" in '' | '# '*) continue ;; esac
+    selected_test "$test_name" || continue
     run_check "tests/$test_name" python3 "$ROOT/dev/test-processes.py" bash "$ROOT/tests/$test_name"
   done < "$ROOT/tests/suites/preflight.list"
 fi
@@ -181,6 +206,7 @@ if [ "$selection" != shell ]; then
   run_check go-vet go -C "$ROOT" vet ./cmd/... ./internal/... github.com/Subyard/Subyard/keyanswer/...
 fi
 run_check build make -C "$ROOT" build VERSION="${SUBYARD_TEST_BUILD_VERSION:-0.29.0-test}"
+export SUBYARD_TEST_BUILD_ENGINE="$ROOT/.build/yard"
 if [ "$selection" != shell ]; then
   run_check build-layout check_build_layout
 fi
@@ -199,16 +225,30 @@ fi
 [ "$selection" != go ] || { run_check checkout-unchanged check_checkout_unchanged; exit 0; }
 run_check manifests check_manifests
 
-for suite in unit contract integration; do
-  CURRENT_SUITE="$suite"
-  printf 'SUITE %s\n' "$suite"
-  while IFS= read -r test_name; do
-    case "$test_name" in '' | '# '*) continue ;; esac
-    # Split CI runs this prerequisite in the profiles job before testing the recipe.
-    if [ "$selection" = shell ] && [ "$test_name" = install-incus-data-home.sh ]; then
-      continue
-    fi
-    run_check "tests/$test_name" python3 "$ROOT/dev/test-processes.py" bash "$ROOT/tests/$test_name"
-  done < "$ROOT/tests/suites/$suite.list"
-done
+shell_plan() {
+  local suite test_name
+  for suite in unit contract integration; do
+    while IFS= read -r test_name; do
+      case "$test_name" in '' | '# '*) continue ;; esac
+      selected_test "$test_name" || continue
+      printf '%s\t%s\n' "$suite" "$test_name"
+    done < "$ROOT/tests/suites/$suite.list"
+  done
+}
+
+plan="$(shell_plan)"
+if [ -n "$seed" ] && [ -n "$plan" ]; then
+  plan="$(python3 -c 'import random, sys
+checks = sys.stdin.read().splitlines()
+random.Random(int(sys.argv[1])).shuffle(checks)
+print("\n".join(checks))' "$seed" <<< "$plan")"
+fi
+while IFS=$'\t' read -r suite test_name; do
+  [ -n "$test_name" ] || continue
+  if [ "$suite" != "$CURRENT_SUITE" ]; then
+    CURRENT_SUITE="$suite"
+    printf 'SUITE %s\n' "$suite"
+  fi
+  run_check "tests/$test_name" python3 "$ROOT/dev/test-processes.py" bash "$ROOT/tests/$test_name"
+done <<< "$plan"
 run_check checkout-unchanged check_checkout_unchanged

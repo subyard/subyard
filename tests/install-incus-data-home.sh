@@ -181,9 +181,13 @@ cat > "$TMP/bin/apt-get" <<'SH'
 #!/usr/bin/env bash
 [ "$*" = 'install -y -qq --no-install-recommends acl' ] || exit 97
 SH
-export TEST_NATIVE_ENGINE="${YARD_ENGINE_PATH:-$ROOT/.build/yard}"
-if [ -z "${YARD_ENGINE_PATH:-}" ]; then
-  TMPDIR=/tmp bash "$ROOT/dev/build-engine.sh"
+export TEST_NATIVE_ENGINE="${YARD_ENGINE_PATH:-}"
+if [ -z "$TEST_NATIVE_ENGINE" ] && [ "${SUBYARD_TEST_BUILD_ENGINE:-}" = "$ROOT/.build/yard" ]; then
+  TEST_NATIVE_ENGINE="$SUBYARD_TEST_BUILD_ENGINE"
+fi
+if [ -z "$TEST_NATIVE_ENGINE" ]; then
+  TEST_NATIVE_ENGINE="$TMP/yard-engine"
+  bash "$ROOT/dev/build-engine.sh" --output "$TEST_NATIVE_ENGINE"
 fi
 [ -x "$TEST_NATIVE_ENGINE" ] || fail "test engine is unavailable"
 cat > "$TMP/bin/dispatcher" <<'SH'
