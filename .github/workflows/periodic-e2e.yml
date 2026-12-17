@@ -2,6 +2,7 @@ name: Periodic E2E
 run-name: >-
   ${{ inputs.origin && format('Nested VM checks on Intel, attempt {0}, for run {1}', inputs.attempt, inputs.origin)
   || (github.event_name == 'push' && github.event.head_commit.message)
+  || ((inputs.release_vm || github.event.schedule == '0 5 * * *') && format('{0}, release VM checks', github.workflow))
   || (inputs.checks && format('{0}, selected checks', github.workflow)) || github.workflow }}${{
   format(' ({0})',
   inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
@@ -13,6 +14,7 @@ run-name: >-
 on:
   schedule:
     - cron: '23 0,12 * * *' # debian-13, UTC
+    - cron: '0 5 * * *' # release VM checks, debian-13, UTC
     - cron: '23 6,18 * * *' # ubuntu-24.04, UTC
   workflow_dispatch:
     inputs:
@@ -28,6 +30,10 @@ on:
         description: Space-separated check ids to run instead of all
         type: string
         default: ''
+      release_vm:
+        description: Use the daily release VM selection on Debian 13
+        type: boolean
+        default: false
       # Set by the reschedule job, which runs nested VM checks again until they land on Intel.
       # A retry tests the branch's latest commit, like any run that starts then. A manual run
       # leaves both empty; attempt counts only together with origin.
@@ -49,7 +55,7 @@ permissions:
 concurrency:
   group: >-
     periodic-e2e-${{ github.ref }}${{ inputs.origin && format('-retry-{0}', inputs.origin)
-    || inputs.checks && format(':selected:{0}', github.run_id)
+    || (inputs.checks || inputs.release_vm || github.event.schedule == '0 5 * * *') && format(':selected:{0}', github.run_id)
     || format(':image:{0}',
     inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
   # A full run replaces the unfinished earlier full run on the branch for the same image. A run of
@@ -61,6 +67,7 @@ concurrency:
 env:
   CANDIDATE_VERSION: 1.0.0-ci.periodic-e2e
   LEASE_IMAGE: ${{ inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13' }}
+  RELEASE_VM: ${{ inputs.release_vm || github.event.schedule == '0 5 * * *' }}
   # A retry runs each nested VM check on this many runners at once. Intel's share of hosted
   # runners varies from about one in four to one in twenty, so a single copy may need dozens of
   # retries; a second copy on Intel only repeats the check.
@@ -89,7 +96,7 @@ jobs:
           HEAD: ${{ github.sha }}
         run: |
           matrix=true
-          if [ "$EVENT" = schedule ]; then
+          if [ "$EVENT" = schedule ] && [ "$RELEASE_VM" != true ]; then
             # A run covers its commit only once its checks started: one that failed before its
             # pool was ready checked nothing. A pool-only run skips supersede and covers nothing,
             # so a cancelled Re-run of the covering run brings the full matrix back.
@@ -118,7 +125,9 @@ jobs:
   # run of selected checks skips this job, and its retries are never replaced.
   supersede:
     needs: changes
-    if: ${{ needs.changes.outputs.matrix == 'true' && (inputs.origin || !inputs.checks) }}
+    if: >-
+      ${{ needs.changes.outputs.matrix == 'true' && (inputs.origin || !inputs.checks)
+      && !inputs.release_vm && github.event.schedule != '0 5 * * *' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -134,12 +143,13 @@ jobs:
         run: |
           retry='Nested VM checks on Intel, '
           selected='Periodic E2E, selected checks ('
+          release_vm='Periodic E2E, release VM checks ('
           previous="$(gh run list --workflow periodic-e2e.yml --branch "$REF" --limit 100 \
             --json databaseId,status,displayTitle,event)"
           # Only runs for this lease image count. Pushes run Debian; dispatches show the image in
           # their titles. A legacy schedule proves Debian for its unlabelled retries, even after it
           # finishes. A retry continues a full run only when its origin is a listed full run.
-          previous="$(jq -c --arg image "$LEASE_IMAGE" --arg retry "$retry" --arg selected "$selected" '
+          previous="$(jq -c --arg image "$LEASE_IMAGE" --arg retry "$retry" --arg selected "$selected" --arg release_vm "$release_vm" '
             def legacy_debian: .event == "schedule" and .displayTitle == "Periodic E2E";
             map(select(legacy_debian) | .databaseId) as $legacy
             | map(
@@ -154,7 +164,7 @@ jobs:
                 else
                   select((.event == "push" and $image == "debian-13")
                     or (.event != "push" and (.displayTitle | endswith(" (\($image))"))))
-                  | . + {selected: (.event == "workflow_dispatch" and (.displayTitle | startswith($selected)))}
+                  | . + {selected: (.event != "push" and (.displayTitle | startswith($selected) or startswith($release_vm)))}
                 end
               )
             | (map(select((has("retry_origin") | not) and (.selected | not)) | .databaseId)) as $full
@@ -228,7 +238,9 @@ jobs:
           MATRIX: ${{ needs.changes.outputs.matrix }}
         run: |
           # Short container checks share runners in batches; each keeps its own result row and log.
-          plan="$(python3 -B dev/ci/plan-periodic-checks.py --image "$LEASE_IMAGE" --checks="$ONLY" --batch)"
+          options=(--image "$LEASE_IMAGE" --checks="$ONLY" --batch)
+          if [ "${RELEASE_VM:-false}" = true ]; then options+=(--release-vm); fi
+          plan="$(python3 -B dev/ci/plan-periodic-checks.py "${options[@]}")"
           if [ "$MATRIX" != true ]; then
             plan="$(jq -c 'map_values(.include = [])' <<<"$plan")"
             echo 'Covered commit: only candidate and pool run' >> "$GITHUB_STEP_SUMMARY"
@@ -576,6 +588,6 @@ jobs:
             exit 1
           fi
           gh workflow run periodic-e2e.yml --ref "$REF" -f checks="$checks" -f origin="$ORIGIN" \
-            -f attempt="$attempt" -f image="$LEASE_IMAGE"
+            -f attempt="$attempt" -f image="$LEASE_IMAGE" -f release_vm="$RELEASE_VM"
           printf 'Rescheduled on new runners at the latest %s commit on %s, attempt %s of %s: %s\n\nLook for "Nested VM checks on Intel, attempt N, for run %s" in the run title.\n' \
             "$REF" "$LEASE_IMAGE" "$attempt" "$NESTED_ATTEMPTS" "$checks" "$ORIGIN" >> "$GITHUB_STEP_SUMMARY"

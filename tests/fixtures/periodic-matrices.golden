@@ -449,3 +449,15 @@
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--lane", "published", "--slot", "1"], "cpu": 4, "id": "profile:amnezia/published", "manual": true, "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/amnezia/tests/e2e/acceptance.sh", "--lane", "published-hop", "--slot", "1"], "cpu": 4, "id": "profile:amnezia/published-hop", "manual": true, "needs": ["kvm"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "120m", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "service-container", "--slot", "1"], "id": "profile:test-vms/service-container", "manual": true, "needs": ["kvm"], "tier": "vm"}
+
+[debian-13 daily release VM checks]
+{"command": ["--image", "debian-13", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "full", "--slot", "1"], "cpu": 3, "id": "profile:android/full", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/git-fetch/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:git-fetch", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/hermes/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:hermes", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "bootstrap", "--slot", "1"], "id": "profile:orca/bootstrap", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "resource", "--slot", "1"], "id": "profile:orca/resource", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "ssh-agent", "--slot", "1"], "id": "profile:orca/ssh-agent", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "identity-rename", "--slot", "1"], "id": "profile:orca/identity-rename", "tier": "vm"}
+{"command": ["--image", "debian-13", "bash", "config/profiles/subyard-dev/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:subyard-dev", "tier": "vm"}
+
+[debian-13 daily release VM nested]

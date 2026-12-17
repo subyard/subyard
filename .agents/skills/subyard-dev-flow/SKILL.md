@@ -80,6 +80,9 @@ Read by task; links are relative to this skill.
 - Select owning lanes, including profile-owned lanes and transitive validators, from
   [coverage ownership](../../../docs/testing.md#coverage-ownership). Mocks cannot close a
   contract the map assigns to a physical lane.
+- On branches, prefer the faster runner tier for owning lanes. Use the VM tier for VM-dependent
+  changes or when runner results leave doubt. Release acceptance requires every check to pass.
+  Run both tiers when in doubt.
 - Also run the existing tests and lanes the change can break outside its own area: shared code,
   callers, affected profiles. A whole Periodic run is not required. Merge only when they show
   nothing existing breaks.
