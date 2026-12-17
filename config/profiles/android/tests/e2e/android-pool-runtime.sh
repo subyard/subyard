@@ -256,8 +256,16 @@ if any(item["name"] == pool for item in json.load(sys.stdin)):
     cleanup_status=3
     [ "$status" -ne 0 ] || status=3
   fi
+  # A yard command leaves a detached yard-state worker of the installed release in
+  # $state, which writes its data home after the command returns. Remove the state
+  # only after every process running from it has exited.
+  for ((attempt = 0; attempt < 300; attempt++)); do
+    [ -n "$(sudo -n find /proc -mindepth 2 -maxdepth 2 -name exe -lname "$state/*" -print -quit 2>/dev/null)" ] \
+      || break
+    sleep 0.2
+  done
   if [ "$(cat "$state/.marker" 2>/dev/null)" = subyard-android-pool-runtime-v1 ]; then
-    sudo -n find "$state" -depth -delete >/dev/null 2>&1
+    sudo -n find "$state" -depth -delete >/dev/null
   else
     false
   fi || {
