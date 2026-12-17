@@ -667,7 +667,7 @@ func TestLegacyContinuationRejectsUnknownInitialPermission(t *testing.T) {
 }
 
 func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
-	for _, change := range []string{"GPU", "project-feature", "profile-device", "profile-nic-security", "profile-config", "escape-disk", "instance-security", "instance-raw", "device-source", "device-permission", "nic-override", "unknown-config", "idmap-change", "runtime-only", "managed-apparmor", "managed-preview", "publication-only", "completion-mark", "canonical-kvm", "detached-kvm", "managed-disk-tmp", "preexisting-disk-tmp", "disk-tmp-empty", "disk-tmp-unknown", "disk-tmp-inherited"} {
+	for _, change := range []string{"GPU", "project-feature", "profile-device", "profile-nic-security", "profile-config", "escape-disk", "instance-security", "instance-raw", "device-source", "device-permission", "nic-override", "unknown-config", "idmap-change", "runtime-only", "managed-apparmor", "managed-preview", "publication-only", "completion-mark", "canonical-kvm", "detached-kvm", "pending-extras-kvm", "changed-extras-kvm", "managed-disk-tmp", "preexisting-disk-tmp", "disk-tmp-empty", "disk-tmp-unknown", "disk-tmp-inherited"} {
 		t.Run(change, func(t *testing.T) {
 			program, execution, incus, _ := legacyContinuationInstalledFixture(t)
 			if change == "preexisting-disk-tmp" {
@@ -682,6 +682,21 @@ func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
 				native := execution.platform.(reconcileruntime.Runtime)
 				native.Executor = incus
 				execution.platform = native
+			}
+			if strings.HasSuffix(change, "-extras-kvm") {
+				native := execution.platform.(reconcileruntime.Runtime)
+				native.RepositoryRoot, native.HostDeviceRoot = testkit.TempDir(t), testkit.TempDir(t)
+				if err := os.MkdirAll(filepath.Join(native.RepositoryRoot, "config/profiles/kvm-tools"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, filepath.Join(native.RepositoryRoot, "config/profiles/kvm-tools/profile.conf"), []byte("YARD_DEVICES=kvm\n"), 0600)
+				if err := os.Symlink("/dev/null", filepath.Join(native.HostDeviceRoot, "kvm")); err != nil {
+					t.Fatal(err)
+				}
+				native.Environment = append(native.Environment, "ENVIRONMENT_PROFILES=kvm-tools")
+				execution.platform = native
+				device := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0666"}
+				incus.Reconcile.Instance.LocalDevices["yx-dev-kvm"], incus.Reconcile.Instance.Devices["yx-dev-kvm"] = device, maps.Clone(device)
 			}
 			if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{continueLegacy: true}); err != nil {
 				t.Fatal(err)
@@ -773,6 +788,13 @@ func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
 				// The instance stage detaches the historical core kvm device.
 				delete(incus.Reconcile.Instance.LocalDevices, "kvm")
 				delete(incus.Reconcile.Instance.Devices, "kvm")
+			case "pending-extras-kvm":
+				// Interrupted after the core kvm detach removed the profile's device.
+				delete(incus.Reconcile.Instance.LocalDevices, "yx-dev-kvm")
+				delete(incus.Reconcile.Instance.Devices, "yx-dev-kvm")
+			case "changed-extras-kvm":
+				delete(incus.Reconcile.Instance.LocalDevices["yx-dev-kvm"], "mode")
+				delete(incus.Reconcile.Instance.Devices["yx-dev-kvm"], "mode")
 			case "device-source":
 				incus.Reconcile.Instance.LocalDevices["srv"] = map[string]string{"type": "disk", "source": "/etc", "path": "/srv"}
 				incus.Reconcile.Instance.Devices["srv"] = incus.Reconcile.Instance.LocalDevices["srv"]
@@ -790,7 +812,7 @@ func TestLegacyContinuationFreshSessionPolicyBinding(t *testing.T) {
 			}
 			nativeApply := execution.platform.(reconcileruntime.Runtime)
 			nativeErr := nativeApply.ApplyStage(context.Background(), ports.ReconcileStageProject)
-			accepted := change == "runtime-only" || change == "managed-apparmor" || change == "managed-preview" || change == "publication-only" || change == "completion-mark" || change == "canonical-kvm" || change == "detached-kvm" || change == "managed-disk-tmp" || change == "preexisting-disk-tmp"
+			accepted := change == "runtime-only" || change == "managed-apparmor" || change == "managed-preview" || change == "publication-only" || change == "completion-mark" || change == "canonical-kvm" || change == "detached-kvm" || change == "pending-extras-kvm" || change == "managed-disk-tmp" || change == "preexisting-disk-tmp"
 			if accepted {
 				if nativeErr != nil {
 					t.Fatal("runtime guard rejected unchanged policy", nativeErr)

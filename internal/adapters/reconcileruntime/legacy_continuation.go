@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -40,6 +41,9 @@ func (runtime Runtime) InspectLegacyContinuation(ctx context.Context) (ports.Rec
 }
 
 func (runtime Runtime) inspectLegacyYard(ctx context.Context, state ports.ReconcileState, adopt, registered bool) (ports.ReconcileState, []ports.TeardownResource, error) {
+	if !adopt {
+		state = runtime.legacyPendingExtrasKVM(state)
+	}
 	if runtime.Yard.AccessKind != domain.AccessLocal || runtime.Yard.IncusProject == "default" ||
 		!state.ProjectFound || !state.ProfileFound || !state.InstanceFound || !state.VolumeFound {
 		return state, nil, runtime.adoptionRefusal("legacy continuation requires an existing dedicated local project, profile, instance and volume")
@@ -215,6 +219,40 @@ func (runtime Runtime) checkLegacyContinuation(ctx context.Context) error {
 		return config.OwnerMetadataError("", "legacy continuation", "legacy continuation identity changed", strings.Join(differences, "; "), domain.ErrPlanStale)
 	}
 	return nil
+}
+
+// legacyPendingExtrasKVM restores, for assessment only, a declared yx-dev-kvm
+// that the instance stage removed while detaching the core kvm device: an
+// interruption before it re-attached the device leaves it pending for extras.
+// Its usual attached form keeps the stored binding; a present device stays as found.
+func (runtime Runtime) legacyPendingExtrasKVM(state ports.ReconcileState) ports.ReconcileState {
+	_, local := state.Instance.LocalDevices["yx-dev-kvm"]
+	_, expanded := state.Instance.Devices["yx-dev-kvm"]
+	_, core := state.Instance.LocalDevices["kvm"]
+	if runtime.LegacyContinuation == nil || local || expanded || core || runtime.Yard.YardKind != domain.YardContainer || runtime.Yard.NestedE2EVMs {
+		return state
+	}
+	extras, err := runtime.extrasContext()
+	if err != nil || !slices.Contains(strings.Fields(extras["SUBYARD_EXTRAS_DEVICES"]), "kvm") {
+		return state
+	}
+	root := runtime.HostDeviceRoot
+	if root == "" {
+		root = "/dev"
+	}
+	if _, err := os.Stat(filepath.Join(root, "kvm")); err != nil {
+		return state
+	}
+	device := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0666"}
+	state.Instance.LocalDevices, state.Instance.Devices = maps.Clone(state.Instance.LocalDevices), maps.Clone(state.Instance.Devices)
+	if state.Instance.LocalDevices == nil {
+		state.Instance.LocalDevices = map[string]map[string]string{}
+	}
+	if state.Instance.Devices == nil {
+		state.Instance.Devices = map[string]map[string]string{}
+	}
+	state.Instance.LocalDevices["yx-dev-kvm"], state.Instance.Devices["yx-dev-kvm"] = device, maps.Clone(device)
+	return state
 }
 
 // LegacyContinuationSecurityBinding covers stable native policy, not power,
