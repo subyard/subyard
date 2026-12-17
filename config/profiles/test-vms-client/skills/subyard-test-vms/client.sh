@@ -512,12 +512,19 @@ lease_acquire_input() {
 lease_keeper_stop_jobs() {
   local pid listed
   local -a pids=("$keeper_timer_pid" "$keeper_job_pid")
+  # A trapped signal during cleanup could be misparsed in `jobs -p` or cut cleanup short.
+  trap '' INT TERM
   # A signal between a fork and its PID assignment leaves the job only in the job table;
   # an orphaned timer would hold the caller's captured streams until it expires.
   listed="$(jobs -p)"
   [ -z "$listed" ] || mapfile -t -O "${#pids[@]}" pids <<<"$listed"
+  # Kill every group before waiting: when TERM interrupts `wait` as a timer exits, Bash can
+  # block on that reaped PID until another child changes state.
   for pid in "${pids[@]}"; do
-    [ -z "$pid" ] || { kill -KILL -- "-$pid" >/dev/null 2>&1 || true; wait "$pid" >/dev/null 2>&1 || true; }
+    [ -z "$pid" ] || kill -KILL -- "-$pid" >/dev/null 2>&1 || true
+  done
+  for pid in "${pids[@]}"; do
+    [ -z "$pid" ] || wait "$pid" >/dev/null 2>&1 || true
   done
 }
 
@@ -539,6 +546,8 @@ lease_acquire_guard() {
   kill -KILL -- "-$keeper_job_pid" >/dev/null 2>&1 || true
   wait "$keeper_job_pid" >/dev/null 2>&1 || true
   keeper_job_pid=''
+  # No job is left to stop; the release below may be interrupted by the default action.
+  trap - INT TERM
   # EOF already asks the server to drain. Confirm cleanup when early credentials arrived.
   if IFS= read -r reservation < "$LEASE_ACQUIRE_REPLY" && parse_lease_reservation "$reservation"; then
     release_lease || printf '%s: interrupted acquire cleanup remains unconfirmed: slot=%s run=%s\n' "$E2E_PROGRAM" "$LEASE_SLOT" "$LEASE_RUN" >&2
@@ -1332,12 +1341,21 @@ lease_process_identity() {
   read -r -a fields <<<"${stat##*) }"
   [ "${fields[0]:-Z}" != Z ] && [ "${fields[0]:-X}" != X ] \
     && [[ "${fields[19]:-}" =~ ^[0-9]+$ && "${fields[1]:-}" =~ ^[0-9]+$ ]] || return 1
-  printf '%s:%s\n' "${fields[19]}" "${fields[1]}"
+  if [ "$#" = 2 ]; then
+    printf -v "$2" '%s:%s' "${fields[19]}" "${fields[1]}"
+  else
+    printf '%s:%s\n' "${fields[19]}" "${fields[1]}"
+  fi
 }
 
 lease_keeper_owner_alive() {
-  [ "$(lease_process_identity "$owner_pid")" = "$owner_identity" ] \
-    && [ "$(lease_process_identity "$requester_pid")" = "$requester_identity" ]
+  local current_identity
+  # Keeper loops run under a TERM trap; Bash can lose or misparse that trap when TERM
+  # lands in a command substitution, so these loops read state without substitutions.
+  lease_process_identity "$owner_pid" current_identity \
+    && [ "$current_identity" = "$owner_identity" ] \
+    && lease_process_identity "$requester_pid" current_identity \
+    && [ "$current_identity" = "$requester_identity" ]
 }
 
 lease_keeper_wait() {
@@ -1353,7 +1371,7 @@ lease_keeper_wait() {
 
 lease_keeper() {
   local owner_pid="$1" owner_identity="$2" requester_pid="$3" requester_identity="$4"
-  local response response_file keeper_timer_pid='' keeper_job_pid='' renew_rc=0
+  local response_file keeper_timer_pid='' keeper_job_pid='' renew_rc=0
   # Separate background process groups let cleanup close every transport descendant's streams.
   set -m
   response_file="$(mktemp "${LOCAL_TEMP:?lease keeper requires local temporary storage}/.subyard-lease-renew.XXXXXX")"
@@ -1375,17 +1393,16 @@ lease_keeper() {
     renew_rc=0
     wait "$keeper_job_pid" 2>/dev/null || renew_rc=$?
     keeper_job_pid=''
-    response="$(cat "$response_file")"
     if [ "$renew_rc" != 0 ] ||
-      [ "$(jq -r '.status // empty' <<<"$response")" != ok ]; then
+      ! jq -es 'map(.status // empty) == ["ok"]' "$response_file" >/dev/null; then
       [ -z "$LEASE_KEEPER_LOG" ] \
-        || printf '%s\tfailure\n' "$(date +%s)" >> "$LEASE_KEEPER_LOG"
+        || printf '%(%s)T\tfailure\n' -1 >> "$LEASE_KEEPER_LOG"
       printf '%s: lease lost; stopping payload transport\n' "$E2E_PROGRAM" >&2
       lease_keeper_owner_alive && kill -TERM "$owner_pid" >/dev/null 2>&1 || true
       exit 1
     fi
     [ -z "$LEASE_KEEPER_LOG" ] \
-      || printf '%s\tok\n' "$(date +%s)" >> "$LEASE_KEEPER_LOG"
+      || printf '%(%s)T\tok\n' -1 >> "$LEASE_KEEPER_LOG"
   done
 }
 
@@ -1897,7 +1914,8 @@ handle_keeper_main() {
   set +e
   # Job control gives each renewal its own process group.
   set -m
-  trap 'exit 0' INT TERM
+  # INT and TERM keep their default action: the keeper has no exit cleanup, and a trapped
+  # signal that lands in a command substitution can be lost or misparsed by Bash.
   exec 9<"$dir/keeper.lock" || exit 1
   flock -n 9 || exit 0
   load_handle "$dir" || exit 0

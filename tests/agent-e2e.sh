@@ -194,24 +194,21 @@ assert_phase_markers "$phase_clock_output" $'packing:start:0:-\npacking:end:23:-
 # Keeper shutdown must reap its timer and close captured streams immediately.
 keeper_probe_dir="$TMP/keeper-probe"
 mkdir "$keeper_probe_dir"
+mkfifo -m 0600 "$keeper_probe_dir/timer"
 keeper_probe_rc=0
 keeper_probe_output="$(timeout 5 bash -c '
   set -euo pipefail
   . "$1/dev/agent-e2e.sh"
-  timer_file="$2/timer"
+  timer_fifo="$2/timer"
   sleep() {
-    [ "$1" != 300 ] || printf "%s\n" "$BASHPID" > "$timer_file"
+    [ "$1" != 300 ] || printf "%s\n" "$BASHPID" > "$timer_fifo"
     exec /bin/sleep "$@"
   }
   LOCAL_TEMP="$2"
   start_lease_keeper
   trap "kill \"\$LEASE_KEEPER_PID\" >/dev/null 2>&1 || true" EXIT
-  for ((attempt=0; attempt<100; attempt++)); do
-    [ ! -s "$timer_file" ] || break
-    /bin/sleep 0.01
-  done
-  [ -s "$timer_file" ]
-  timer_pid="$(cat "$timer_file")"
+  # The renewal timer reports its PID once it runs; the keeper loop is then active.
+  read -r timer_pid < "$timer_fifo"
   kill -TERM "$LEASE_KEEPER_PID"
   wait "$LEASE_KEEPER_PID"
   ! kill -0 "$timer_pid" >/dev/null 2>&1
