@@ -670,29 +670,32 @@ incus storage show "$OUTER_POOL" --project default >/dev/null 2>&1 \
   && die "refusing existing pool $OUTER_POOL"
 incus network show "$OUTER_BRIDGE" --project default >/dev/null 2>&1 \
   && die "refusing existing network $OUTER_BRIDGE"
-incus storage create "$OUTER_POOL" dir user.subyard.owner=nested-teardown-e2e-v1 \
-  --project default >/dev/null
 
-export SUBYARD_OPERATOR_HOME="$STATE/operator"
-export SUBYARD_CONFIG_HOME="$STATE/config"
-export SUBYARD_HOME="$STATE/data"
-export YARD_RUNTIME_ROOT="$STATE/runtime"
-export STORAGE_PATH="$STATE/storage"
-export SUBYARD_NO_AUDIT=1
-export SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1
-export MIN_DISK_GIB=1
-install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME/yards/$OUTER_YARD"
-
-# Commit the current release's protected reader boundary before any yard effects.
 # shellcheck source=tests/helpers/release-candidate.sh
 . "$ROOT/tests/helpers/release-candidate.sh"
-YARD_BIN="$(release_candidate_install "$ROOT" "$STATE")"
 
-ssh_port=$((32000 + ($$ % 10000)))
-while ss -H -ltn "sport = :$ssh_port" 2>/dev/null | grep >/dev/null .; do
-  ssh_port=$((ssh_port + 1))
-done
-cat > "$SUBYARD_CONFIG_HOME/yards/$OUTER_YARD/config.env" <<EOF
+prepare_outer_yard() {
+  incus storage create "$OUTER_POOL" dir user.subyard.owner=nested-teardown-e2e-v1 \
+    --project default >/dev/null
+
+  export SUBYARD_OPERATOR_HOME="$STATE/operator"
+  export SUBYARD_CONFIG_HOME="$STATE/config"
+  export SUBYARD_HOME="$STATE/data"
+  export YARD_RUNTIME_ROOT="$STATE/runtime"
+  export STORAGE_PATH="$STATE/storage"
+  export SUBYARD_NO_AUDIT=1
+  export SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1
+  export MIN_DISK_GIB=1
+  install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME/yards/$OUTER_YARD"
+
+  # Commit the current release's protected reader boundary before any yard effects.
+  YARD_BIN="$(release_candidate_install "$ROOT" "$STATE")"
+
+  ssh_port=$((32000 + ($$ % 10000)))
+  while ss -H -ltn "sport = :$ssh_port" 2>/dev/null | grep >/dev/null .; do
+    ssh_port=$((ssh_port + 1))
+  done
+  cat > "$SUBYARD_CONFIG_HOME/yards/$OUTER_YARD/config.env" <<EOF
 SSH_PORT=$ssh_port
 CODING_TOOL_INTEGRATIONS=
 YARD_KIND=vm
@@ -709,12 +712,15 @@ DEV_SUDO=yes
 NESTED_E2E_VMS=0
 EOF
 
-require_nested_memory_reserve
-# Publish ownership with creation so cleanup also works when yard init fails.
-incus network create "$OUTER_BRIDGE" ipv4.address=auto ipv6.address=none \
-  user.subyard.owner=nested-teardown-e2e-v1 --project default >/dev/null
-printf '  [ .. ] creating the outer yard\n'
-yard init --yes
+  require_nested_memory_reserve
+  # Publish ownership with creation so cleanup also works when yard init fails.
+  incus network create "$OUTER_BRIDGE" ipv4.address=auto ipv6.address=none \
+    user.subyard.owner=nested-teardown-e2e-v1 --project default >/dev/null
+  printf '  [ .. ] creating the outer yard\n'
+  yard init --yes
+}
+
+prepare_outer_yard
 OUTER_DATA_HOME_METADATA="$(outer_data_home_metadata)"
 yard start --yes
 [ "$(incus config get "$OUTER_INSTANCE" user.subyard.managed --project "$OUTER_PROJECT")" = true ] \
@@ -886,8 +892,12 @@ yard teardown --yes
 [ -L "$legacy_config_tmp" ] && [ "$(readlink "$legacy_config_tmp")" = "$teardown_canary" ] \
   || die 'outer teardown changed the legacy config.tmp symlink'
 sudo -n -u "$operator_user" -- rm -f -- "$legacy_config_tmp"
-remove_owned_outer_backend || die 'could not remove the marker-owned outer backend'
-assert_default_pool_unchanged
-assert_host_network_unchanged
+verify_outer_teardown() {
+  remove_owned_outer_backend || die 'could not remove the marker-owned outer backend'
+  assert_default_pool_unchanged
+  assert_host_network_unchanged
+}
+
+verify_outer_teardown
 
 printf 'ok: nested teardown preserves the outer yard boundary, foreign data and default pool\n'
