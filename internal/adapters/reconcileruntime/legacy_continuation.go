@@ -242,7 +242,7 @@ func (runtime Runtime) LegacyContinuationSecurityBinding(state ports.ReconcileSt
 		Devices                        map[string]map[string]string
 		Config, LocalConfig            map[string]string
 		EffectiveDevices, LocalDevices map[string]map[string]string
-	}{project, profile, state.ProfileDevices, effectiveConfig, localConfig, legacyStableDevices(state.Instance.Devices), legacyStableDevices(state.Instance.LocalDevices)})
+	}{project, profile, state.ProfileDevices, effectiveConfig, localConfig, runtime.legacyStableDevices(state.Instance.Devices, state.ProfileDevices), runtime.legacyStableDevices(state.Instance.LocalDevices, nil)})
 	return fmt.Sprintf("%x", sha256.Sum256(payload)), nil
 }
 
@@ -634,7 +634,7 @@ func legacyStableConfig(values map[string]string) map[string]string {
 	return result
 }
 
-func legacyStableDevices(values map[string]map[string]string) map[string]map[string]string {
+func (runtime Runtime) legacyStableDevices(values, inherited map[string]map[string]string) map[string]map[string]string {
 	result := maps.Clone(values)
 	if result == nil {
 		result = map[string]map[string]string{}
@@ -644,6 +644,15 @@ func legacyStableDevices(values map[string]map[string]string) map[string]map[str
 	// found; its native digest, not this binding, pins their exact bytes before consent.
 	result["subyard-docker-apparmor"] = legacyAppArmorDevice()
 	delete(result, previewroute.DeviceName)
+	// The instance stage detaches the core kvm device that older releases attached
+	// to every container yard, so its target is absence or the Incus profile's own.
+	if runtime.Yard.YardKind == domain.YardContainer && !runtime.Yard.NestedE2EVMs {
+		if device, ok := inherited["kvm"]; ok {
+			result["kvm"] = device
+		} else {
+			delete(result, "kvm")
+		}
+	}
 	return result
 }
 
