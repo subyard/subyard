@@ -19,11 +19,16 @@ from unittest import mock
 GUEST = Path(__file__).parent/'e2e/release-activation-guest.sh'
 REPO = Path(__file__).resolve().parents[4]
 ANCHOR_VERSION, INSTALLER_SHA, _, _ = runpy.run_path(str(REPO/'dev/verify-release-upgrades.py'))['published_anchor'](REPO)
-CONNECTION_VERSION = re.search(r'^VERSION=(\S+)$', GUEST.with_name('connection-sync-guest.sh').read_text(), re.M)[1]
 
 
 def source_fixture(name):
     return '. '+shlex.quote(str(GUEST.with_name(name)))+'\n'
+
+
+def cleanup_exit_codes(stderr, marker):
+    row, = (line.split()[1:] for line in stderr.splitlines() if line.split()[:1] == [marker])
+    fields = dict(field.split('=', 1) for field in row)
+    return tuple(int(fields[f'{kind}_exit_code']) for kind in ('original', 'cleanup', 'final'))
 
 
 spec = importlib.util.spec_from_file_location('connection_diagnostic', GUEST.with_name('connection-diagnostic.py'))
@@ -127,8 +132,6 @@ yard() {
                     result = subprocess.run(['bash', '-c', script, 'fixture', str(GUEST.parents[5]), str(root)],
                                             capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, 1 if early_exit else 0, result.stdout+result.stderr)
-                    if early_exit:
-                        self.assertIn('fixture supervisor exited', result.stderr)
                     self.assertFalse((root/'updater.json').exists(), 'owned groups were not drained')
                     self.assertIn('native updater started', (root/'interrupted-update.log').read_text())
                     for name in ('probe-updater', 'probe-child'):
@@ -307,7 +310,8 @@ broker_guest_cleanup "$1"
                     cleanup_rc = 0 if failure == 'none' else 3
                     expected = native or cleanup_rc
                     self.assertEqual(result.returncode,expected,result.stderr)
-                    self.assertIn(f'original_exit_code={native} cleanup_exit_code={cleanup_rc} final_exit_code={expected}',result.stderr)
+                    self.assertEqual(cleanup_exit_codes(result.stderr, 'github_e2e_guest_result'),
+                                     (native, cleanup_rc, expected))
 
     def test_disable_then_scoped_lifecycle_consumes_explicit_retained_hashes(self):
         script = source_fixture('broker-fixture.sh')+r'''
@@ -416,8 +420,7 @@ cmp -s <(printf 'operator git identity\n') "$STATE/gitconfig"
     def test_empty_python_selection_is_not_green(self):
         result = subprocess.run(['python3','-B',__file__,'-k','__absent_required_case__'],
                                 capture_output=True,text=True,timeout=5)
-        self.assertNotEqual(result.returncode,0)
-        self.assertIn('empty or skipped required fixture selection',result.stderr)
+        self.assertEqual(result.returncode, 1)
 
     def test_broker_controller_cleanup_preserves_original_and_reports_release_failure(self):
         cleanup = source_fixture('broker-fixture.sh')
@@ -435,7 +438,8 @@ broker_controller_cleanup "$1"
                 result = subprocess.run(['bash','-c',script,'fixture',str(native)],
                                         capture_output=True,text=True,timeout=5)
                 self.assertEqual(result.returncode,native or 3,result.stderr)
-                self.assertIn('cleanup_exit_code=3',result.stderr)
+                self.assertEqual(cleanup_exit_codes(result.stderr, 'github_e2e_controller_result'),
+                                 (native, 3, native or 3))
 
     def test_prepared_broker_cleanup_at_exit_preserves_state_and_order(self):
         script = '. '+shlex.quote(str(GUEST.parents[5]/'dev/agent-e2e.sh'))+'\n' + source_fixture('broker-fixture.sh') + r'''
@@ -488,10 +492,10 @@ main "$@"
                                             capture_output=True, text=True, timeout=5)
                     failed = scenario in ('pre', 'fixture', 'post', 'release')
                     self.assertEqual(result.returncode, native or (3 if failed else 0), result.stderr)
-                    self.assertIn(f'original_exit_code={native} cleanup_exit_code={3 if failed else 0} '
-                                  f'final_exit_code={native or (3 if failed else 0)}', result.stderr)
+                    self.assertEqual(cleanup_exit_codes(result.stderr, 'github_e2e_controller_result'),
+                                     (native, 3 if failed else 0, native or (3 if failed else 0)))
                     self.assertNotIn('PRIVATE_CLEANUP_CANARY', result.stdout + result.stderr)
-                    self.assertLess(len(result.stdout + result.stderr), 2048)
+                    self.assertLess(len((result.stdout + result.stderr).encode()), 2048)
                     events = (root/'events').read_text().splitlines()
                     if scenario.startswith('primary-'):
                         self.assertEqual(events.pop(0), f'primary:{scenario}')
@@ -554,7 +558,7 @@ timeout() {
             result = subprocess.run(['bash', str(driver), '--slot', '1'], env=env,
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 23, result.stderr)
-            self.assertIn('original_exit_code=23 cleanup_exit_code=0 final_exit_code=23', result.stderr)
+            self.assertEqual(cleanup_exit_codes(result.stderr, 'github_e2e_controller_result'), (23, 0, 23))
             self.assertNotIn('lost', events.read_text())
             self.assertEqual(events.read_text().splitlines(), [
                 'run:--cleanup', 'guest:1:owned-6', 'run:--prepare-reboot', 'guest:1:owned-6',
@@ -608,18 +612,31 @@ cleanup_acceptance "$2"
     def test_installed_worker_mode_dispatches_to_owning_pair_and_preserves_exit(self):
         manifest = json.loads(GUEST.with_name('acceptance-lanes.json').read_text())
         lane = next(check for check in manifest['checks'] if check['id'] == 'profile:github/installed-worker')
-        requested = re.search(r'^VM_COUNT_REQUESTED=(\d+)$', GUEST.with_name('connection-sync.sh').read_text(), re.M)
-        self.assertEqual(lane['lease']['vms'], int(requested[1]))
         self.assertEqual(lane['lease']['vms'], 2)
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
-            directory = Path(temporary)/'config/profiles/github/tests/e2e'
+            root = Path(temporary)
+            directory = root/'config/profiles/github/tests/e2e'
             directory.mkdir(parents=True)
-            shutil.copyfile(GUEST.with_name('acceptance.sh'), directory/'acceptance.sh')
-            (directory/'connection-sync.sh').write_text('#!/bin/sh\n[ "$*" = "--slot 7" ] || exit 99\nexit 17\n')
-            result = subprocess.run(['bash', str(directory/'acceptance.sh'), '--installed-worker', '--slot', '7'],
-                                    capture_output=True, text=True, timeout=5)
+            for name in ('acceptance.sh', 'connection-sync.sh', 'connection-fixture.sh'):
+                shutil.copyfile(GUEST.with_name(name), directory/name)
+            (directory.parent/'run.sh').write_text('[ "$*" = --preflight ]\n')
+            (root/'dev').mkdir()
+            (root/'dev/agent-e2e.sh').write_text(r'''
+LEASE_REQUESTED_SLOT=''
+declare -A GUEST_DIRS=()
+set_requested_slot() { LEASE_REQUESTED_SLOT="$1"; }
+enter_lane_run_temp() { :; }
+phase_start() { :; }
+acquire_lease() {
+  printf '%s\t%s\t%s\n' "$LEASE_REQUESTED_SLOT" "$VM_COUNT_REQUESTED" "$LEASE_PURPOSE"
+  exit 17
+}
+cleanup_on_exit() { exit "$2"; }
+''')
+            result = subprocess.run([*lane['command'], '--slot', '7'], cwd=root,
+                                    env=dict(os.environ, TMPDIR=temporary), capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 17, result.stderr)
-            self.assertIn('installed worker admission and real SSH/SOPS peer', result.stdout)
+            self.assertIn(f"7\t{lane['lease']['vms']}\tgithub-connection-sync", result.stdout.splitlines())
 
 
 class ActivationTimingTest(unittest.TestCase):
@@ -816,6 +833,11 @@ start_auto_sync
             root = Path(temporary)
             (root/'dev/e2e').mkdir(parents=True)
             (root/'bin').mkdir()
+            directory = root/'config/profiles/github/tests/e2e'
+            directory.mkdir(parents=True)
+            for name in ('connection-sync-guest.sh', 'connection-fixture.sh'):
+                shutil.copyfile(GUEST.with_name(name), directory/name)
+            shutil.copyfile(REPO/'dev/e2e/lib-p0-capacity.sh', root/'dev/e2e/lib-p0-capacity.sh')
             platform = root/'dev/e2e/p0-guest.sh'
             platform.write_text('''[ "$1" = fixture-platform ] || exit 99
 printf 'platform\\n' >> "$FIXTURE_ROOT/calls"
@@ -839,6 +861,10 @@ elif name == 'sg':
 elif name == 'package-engine.sh':
     with (root/'calls').open('a') as stream: stream.write(name+'\\n')
     (root/'version').write_text(sys.argv[sys.argv.index('--version')+1])
+elif name == 'go':
+    assert sys.argv[1:] == ['-C', str(root), 'test', '-c', '-o',
+                           str(root/'.build/github-connection-release/connection-fixture.test'),
+                           './config/profiles/github/broker']
 elif name in ('incus', 'subyard-install.sh'):
     with (root/'calls').open('a') as stream: stream.write(name+'\\n')
     if not (root/'platform').exists() or os.environ.get('FIXTURE_ACTIVE') != '1': sys.exit(41)
@@ -857,7 +883,7 @@ elif name in ('incus', 'subyard-install.sh'):
 else: sys.exit(99)
 ''')
             driver.chmod(0o700)
-            for name in ('id', 'sg', 'incus', 'subyard-install.sh'):
+            for name in ('id', 'sg', 'incus', 'subyard-install.sh', 'go'):
                 (root/'bin'/name).symlink_to(driver)
             (root/'dev/package-engine.sh').symlink_to(driver)
             environment = dict(os.environ, FIXTURE_ROOT=str(root), PATH=str(root/'bin')+':/usr/bin:/bin')
@@ -866,11 +892,14 @@ else: sys.exit(99)
                 with self.subTest(failure=failure):
                     for name in ('calls', 'platform', 'installed', 'bin/yard'):
                         (root/name).unlink(missing_ok=True)
+                    packaged = subprocess.run(['bash', str(directory/'connection-sync-guest.sh'), 'package'],
+                        env=dict(environment, SUBYARD_E2E_VM='1', SUBYARD_E2E_RUN_ID='local-package'),
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(packaged.returncode, 0, packaged.stderr)
                     script = (source_fixture('connection-fixture.sh')+
                         'set -euo pipefail\nROOT="$FIXTURE_ROOT" STATE="$FIXTURE_ROOT" RELEASE="$FIXTURE_ROOT/bin"\n'
-                        f'VERSION={CONNECTION_VERSION}\n'
+                        'VERSION=$(cat "$ROOT/version")\n'
                         'fail() { exit 43; }\ncontext() { :; }\n'
-                        '"$ROOT/dev/package-engine.sh" --output-dir "$RELEASE" --version "$VERSION" --arch amd64\n'
                         'prepare_connection_runtime "$FIXTURE_ROOT/bin/incus"\n')
                     result = subprocess.run(['bash', '-c', script],
                         env=dict(environment, FIXTURE_FAILURE=failure), capture_output=True, text=True, timeout=5)

@@ -7,14 +7,14 @@ PROFILE="$ROOT/config/profiles/hermes"
 E2E="$ROOT/config/profiles/hermes/tests/e2e/hermes-profile.sh"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-if grep -Eq 'hermes (doctor|setup|model|gateway|cron|update)|hermes-agent\.git|scripts/install\.sh|release_tag|faster[_-]whisper|telegram|config\.yaml|/srv/hermes|HERMES_DASHBOARD_BASIC|HERMES_PROVIDER' \
+if grep -Eiq 'hermes[[:space:]]+(doctor|setup|model|gateway|cron|update)|hermes-agent\.git|scripts/install\.sh|release_tag|faster[_-]whisper|telegram|config\.yaml|/srv/hermes|HERMES_DASHBOARD_BASIC|HERMES_PROVIDER' \
   "$E2E"; then
   fail 'real lane validates or configures Hermes application behavior'
 fi
 if grep -Eq 'write_yard_config|cat >.*yards/.*/config\.env' "$E2E"; then
   fail 'Hermes E2E writes a named-yard definition directly'
 fi
-if grep -Eq '^export (ENVIRONMENT_PROFILES|CODING_TOOL_INTEGRATIONS|DEV_SUDO|FORWARD_SSH_AGENT|NESTED_E2E_VMS)=' \
+if grep -Eq '(^|[;[:space:]])(export|env)[[:space:]]+.*(ENVIRONMENT_PROFILES|CODING_TOOL_INTEGRATIONS|DEV_SUDO|FORWARD_SSH_AGENT|NESTED_E2E_VMS)=' \
   "$E2E"; then
   fail 'Hermes E2E masks the shipped preset with command environment values'
 fi
@@ -49,7 +49,7 @@ SEED
   set -e
   [ "$rc" = 23 ] && [ -f "$STATE/listener-closed" ] || fail 'early seed failure did not run cleanup'
 )
-bootstrap="$(sed -n '/^# Keep the synthetic owner endpoint stable/,/^printf .*provisioning only/p' "$E2E")"
+bootstrap="$(sed -n '/^octet=/,/^hermes_repeat_init$/p' "$E2E")"
 fault="$(sed -n '/^cat >.*faultbin\/timeout/,/^rm -f -- .*faultbin\/timeout/p' "$E2E")"
 [ -n "$bootstrap" ] && [ -n "$fault" ] || fail 'missing fixture setup or fault operation'
 for scenario in free busy occupied-address container-seeded container-first-init-fails; do
@@ -97,6 +97,7 @@ for scenario in free busy occupied-address container-seeded container-first-init
           : >"$STATE/port-selected" ;;
         init)
           if [ "$2" = --profile ]; then
+            [ "$3" = hermes ] || fail 'init did not select the shipped Hermes preset'
             install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$YARD"
             install -m 0600 "$PROFILE/yard.env" "$SUBYARD_CONFIG_HOME/yards/$YARD/config.env"
           fi
@@ -137,7 +138,7 @@ for scenario in free busy occupied-address container-seeded container-first-init
 done
 
 # A substrate-only yard may have no workspace project store to remove.
-teardown="$(sed -n '/^printf .*tearing down only/,$p' "$E2E")"
+teardown="$(sed -n '/^definition_before_teardown=/,$p' "$E2E")"
 cat > "$fixture/teardown-contract.sh" <<'CONTRACT'
 set -euo pipefail
 STATE="$1" scenario="$2"
@@ -212,11 +213,20 @@ done
   operator_yard() {
     if [ "$1 $2 $3" = 'config sync connect' ]; then
       ! grep -rEq '^SSH_PORT=' "$GIT_ROOT/source/hosts" || fail 'baseline authors SSH ports in Git'
-      grep -Fxq 'SSH_PORT=2222' "$CONFIG_HOME/yards/default/config.env"
-      grep -Fxq 'SSH_PORT=2233' "$CONFIG_HOME/yards/hermes/config.env"
-      grep -Fxq 'ENVIRONMENT_PROFILES="hermes github"' "$CONFIG_HOME/yards/hermes/config.env"
-      ! grep -q '^CODING_TOOL_INTEGRATIONS=' "$CONFIG_HOME/yards/hermes/config.env" \
-        || fail 'baseline masks inherited integration selection'
+      (
+        unset SSH_PORT ENVIRONMENT_PROFILES CODING_TOOL_INTEGRATIONS
+        # shellcheck disable=SC1091
+        . "$CONFIG_HOME/yards/default/config.env"
+        [ "${SSH_PORT:-}" = 2222 ] || fail 'default SSH port is not local'
+        unset SSH_PORT ENVIRONMENT_PROFILES CODING_TOOL_INTEGRATIONS
+        # shellcheck disable=SC1091
+        . "$CONFIG_HOME/yards/hermes/config.env"
+        [ "${SSH_PORT:-}" = 2233 ] || fail 'Hermes SSH port is not local'
+        read -r -a profiles <<< "${ENVIRONMENT_PROFILES:-}"
+        [ "${#profiles[@]}" = 2 ] && [[ " ${profiles[*]} " = *' hermes '* && " ${profiles[*]} " = *' github '* ]] \
+          || fail 'baseline did not select Hermes and GitHub'
+        [ ! -v CODING_TOOL_INTEGRATIONS ] || fail 'baseline masks inherited integration selection'
+      ) || return
       : > "$STATE_ROOT/sync-connected"
       return
     fi

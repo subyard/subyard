@@ -18,10 +18,11 @@ spec.loader.exec_module(deliver)
 
 class GitHubSkill(unittest.TestCase):
     def test_first_registration_waits_for_successful_owner_activation(self):
-        owner = (PROFILE/'owner.sh').read_text().split('# Static skill repair',1)[1]
+        owner = 'payload_current=0\n'+(PROFILE/'owner.sh').read_text().split('\npayload_current=0\n',1)[1]
         provision = (PROFILE/'provision.sh').read_text()
         parser = provision.split('mode=apply\n',1)[1].split('\nDEV_USER=',1)[0]
-        special = provision.split('# Static refresh cannot register',1)[1].split('\nchanged=0',1)[0]
+        special = provision.split('\nif [ "$mode" = refresh-skills ]; then\n',1)[1].split('\nchanged=0',1)[0]
+        special = 'if [ "$mode" = refresh-skills ]; then\n'+special
         ordinary = provision.rsplit('\nskill_delivery apply',1)[1]
         ordinary = 'skill_delivery apply'+ordinary
         with tempfile.TemporaryDirectory(prefix='subyard-github-first-registration-',dir='/tmp') as temporary:
@@ -60,8 +61,8 @@ boot_registration_current() { :; }
 sleep() { :; }
 die() { exit 2; }
 '''
-                    guest = 'guest_hook() ( mode=apply\n'+parser+'\n# Static refresh cannot register'+special+'\n'+ordinary+'\n)\n'
-                    result = subprocess.run(['bash','-euc',setup+guest+'\n# Static skill repair'+owner],
+                    guest = 'guest_hook() ( mode=apply\n'+parser+'\n'+special+'\n'+ordinary+'\n)\n'
+                    result = subprocess.run(['bash','-euc',setup+guest+owner],
                         env=environment,capture_output=True,text=True,timeout=10)
                     receipt = root/'var/lib/subyard/agent-skills/profile-github.json'
                     if scenario == 'success':
@@ -98,11 +99,14 @@ die() { exit 2; }
             python = commands/'python3'
             python.write_text('#!/bin/sh\nexec /usr/bin/python3 "$@" --root "$FIXTURE_ROOT"\n')
             python.chmod(0o755)
+            getent = commands/'getent'
+            getent.write_text('#!/bin/sh\n[ "$1" = passwd ] || exit 99\nprintf "%s:x:%s:%s::%s:/bin/bash\\n" "$2" "$(id -u)" "$(id -g)" "$DEV_HOME"\n')
+            getent.chmod(0o755)
             home = root/'home'
             home.mkdir()
-            boundary = (guest/'provision.sh').read_text().split('skill_delivery() {',1)[1].split('\n}',1)[0]
-            environment.update(DEV_HOME=str(home),FIXTURE_ROOT=str(root/'installed'))
-            result = subprocess.run(['bash','-euc','skill_delivery() {'+boundary+'\n}\nskill_delivery apply',str(guest/'provision.sh')],env=environment,capture_output=True,text=True)
+            environment.update(DEV_HOME=str(home),FIXTURE_ROOT=str(root/'installed'), PROVISION=str(guest/'provision.sh'))
+            result = subprocess.run(['bash', str(guest/'provision.sh'), '--register-skills'],
+                                    env=environment,capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertTrue((home/'.agents/skills/subyard-github/SKILL.md').is_file())
             canonical = root/'installed/usr/local/share/subyard/skills/subyard-github/SKILL.md'
@@ -119,8 +123,9 @@ die() { exit 2; }
             manager.write_text('unchanged manager')
             engine.write_text('unchanged executable')
             environment.update(PROFILE_DIR=str(owner_profile),mode='apply',CANONICAL_SKILL=str(canonical),EXPECTED_SKILL=str(guest/'SKILL.md'),MANAGER=str(manager),ENGINE=str(engine))
-            fast_path = (PROFILE/'owner.sh').read_text().split('# Static skill repair',1)[1].split('\ninstall -d -m 0700',1)[0]
-            script = 'skill_delivery() {'+boundary+'\n}\nguest_hook() { skill_delivery apply --registered; }\n# Static skill repair'+fast_path+'\nprintf mutated > "$MANAGER"\nprintf mutated > "$ENGINE"\n'
+            fast_path = (PROFILE/'owner.sh').read_text().split('\npayload_current=0\n',1)[1].split('\nif [ "$payload_current" = 0 ]; then\n',1)[0]
+            script = ('guest_hook() { bash "$PROVISION" "$@"; }\npayload_current=0\n'+fast_path
+                      +'\nprintf mutated > "$MANAGER"\nprintf mutated > "$ENGINE"\n')
             result = subprocess.run(['bash','-euc',script,str(guest/'provision.sh')],env=environment,capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(canonical.read_bytes(),(PROFILE/'SKILL.md').read_bytes())

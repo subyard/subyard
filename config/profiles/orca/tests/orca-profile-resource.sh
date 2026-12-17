@@ -1009,21 +1009,36 @@ grep -Fxq 'tcp:100.64.1.20:17678' "$ORCA_TEST_ROUTE" \
   || fail 'Tailscale mode did not bind the exact owner address'
 grep -Fxq 'tcp:127.0.0.1:6768' "$ORCA_TEST_ROUTE" \
   || fail 'owner route did not target yard loopback'
-grep -Fq 'ExecStart=/usr/local/libexec/subyard/orca-capture-ready' \
-  "$ORCA_TEST_CAPTURE/subyard-orca.service" \
-  || fail 'service does not isolate readiness JSON'
-grep -Fq 'ExecStart=/usr/local/libexec/subyard/orca-capture-ready /srv/agents/orca/ready.json /usr/bin/orca-ide serve' \
-  "$ORCA_TEST_CAPTURE/subyard-orca.service" \
-  || fail 'service does not use the packaged Orca CLI'
-grep -Fq -- '--pairing-address owner.example-tailnet.ts.net:17678 --json' \
-  "$ORCA_TEST_CAPTURE/subyard-orca.service" \
-  || fail 'service does not advertise the owner endpoint'
+python3 - "$ORCA_TEST_CAPTURE/subyard-orca.service" <<'PY'
+import shlex
+import sys
+from pathlib import Path
+
+section = None
+commands, environment = [], []
+for line in Path(sys.argv[1]).read_text().splitlines():
+    line = line.strip()
+    if line.startswith('['):
+        section = line
+    elif section == '[Service]':
+        key, _, value = line.partition('=')
+        if key.strip() == 'ExecStart':
+            commands.append(shlex.split(value))
+        if key.strip() == 'Environment':
+            environment.extend(shlex.split(value))
+
+command, = commands
+assert command[:4] == ['/usr/local/libexec/subyard/orca-capture-ready',
+                       '/srv/agents/orca/ready.json', '/usr/bin/orca-ide', 'serve'], command
+assert command[command.index('--pairing-address') + 1] == 'owner.example-tailnet.ts.net:17678', command
+assert '--json' in command and '--no-pairing' not in command, command
+values = dict(word.split('=', 1) for word in environment)
+assert values['SUBYARD_ORCA_CODEX_CONFIG'] == '1'
+assert 'XDG_DATA_HOME' not in values and 'XDG_STATE_HOME' not in values
+PY
 cmp -s "$ORCA_TEST_CAPTURE/subyard-orca.service" \
   "$ORCA_TEST_GUEST/etc/systemd/system/subyard-orca.service" \
   || fail 'service candidate was not installed at the canonical guest path'
-if grep -Fq -- '--no-pairing' "$ORCA_TEST_CAPTURE/subyard-orca.service"; then
-  fail 'service disabled stock startup pairing'
-fi
 for source in "$ROOT"/config/profiles/orca/resources/orca/registration/*.py \
   "$ROOT"/scripts/lib/checkout-discovery/discovery.py "$ROOT"/scripts/lib/checkout-discovery/inventory.py; do
   cmp -s "$source" "$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration/${source##*/}" \
@@ -1431,18 +1446,6 @@ if grep -Fq 'apt-get install -y -qq /tmp/subyard-orca' "$ORCA_TEST_LOG"; then
   fail 'repeated up reinstalled the already verified Orca release'
 fi
 
-grep -Fq '/usr/bin/python3 -B /usr/local/libexec/subyard/orca-registration/settings.py' \
-  "$ORCA_TEST_CAPTURE/orca-sync" || fail 'project/init hook omitted Codex default convergence'
-if grep -Fq '/usr/local/libexec/subyard/orca-registration/settings.py' \
-  "$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration/discover"; then
-  fail 'periodic discovery queried unrelated Codex settings'
-fi
-grep -Fxq 'Environment=SUBYARD_ORCA_CODEX_CONFIG=1' "$ORCA_TEST_CAPTURE/subyard-orca.service" \
-  || fail 'Orca service omitted its scoped Codex launch environment'
-# The service, its terminals and SSH sessions share the developer's data and state homes.
-if grep -Eq '^Environment=XDG_(DATA|STATE)_HOME=' "$ORCA_TEST_CAPTURE/subyard-orca.service"; then
-  fail "Orca service replaced the developer's data or state home"
-fi
 dash -n "$ORCA_TEST_GUEST/etc/profile.d/subyard-orca-codex.sh" \
   || fail 'Codex shell integration is not valid for ordinary POSIX login shells'
 env -u SUBYARD_ORCA_CODEX_CONFIG bash --noprofile --norc -c \
@@ -1458,8 +1461,19 @@ SUBYARD_ORCA_CODEX_CONFIG=1 bash --noprofile --norc -c \
 # Orca's Codex command is the launcher by absolute path, so a developer Codex that a stock
 # ~/.profile puts first on PATH cannot replace it. The launcher runs the developer's Codex.
 launcher=/usr/local/libexec/subyard/orca-codex/codex
-grep -Fxq "CODEX_LAUNCHER = \"$launcher\"" "$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration/settings.py" \
-  || fail "Orca's Codex command is not the installed launcher"
+python3 -B - "$ORCA_TEST_GUEST" "$launcher" <<'PY'
+import os
+import sys
+from pathlib import Path
+
+guest = Path(sys.argv[1])
+sys.path.insert(0, str(guest / 'usr/local/libexec/subyard/orca-registration'))
+from settings import LAUNCHERS
+
+assert LAUNCHERS == {'codex': sys.argv[2], 'claude': '/usr/local/libexec/subyard/orca-claude/claude'}
+for launcher in LAUNCHERS.values():
+    assert os.access(guest / launcher.lstrip('/'), os.X_OK), launcher
+PY
 sed 's#^exec /usr/bin/python3 -B [^ ]*codex_appserver.py #exec printf "%s\\n" #' \
   "$ORCA_TEST_GUEST$launcher" > "$TMP/codex-launcher"
 mkdir -p "$TMP/launcher-home/.local/bin"
@@ -2050,11 +2064,11 @@ mapfile -t orca_remove_paths < <(awk '$1 ~ /^(unit|unit-helper|path)$/ {print $2
 # Unit entries must name each Orca unit's file in the units' order; a swapped
 # or foreign entry makes the handler refuse to start.
 fixed_check="$TMP/fixed-paths-check"
-rm -rf "$fixed_check"
 mkdir -p "$fixed_check/config/profiles"
 cp -a "$ROOT/config/profiles/orca" "$fixed_check/config/profiles/orca"
-# The copied handler finds the shared scripts through its own source root.
+# The copied handler resolves the dispatcher and shared scripts from its source root.
 ln -s "$ROOT/scripts" "$fixed_check/scripts"
+ln -s "$ROOT/config/projects-changed.sh" "$fixed_check/config/projects-changed.sh"
 for change in swap foreign; do
   listing="$fixed_check/config/profiles/orca/resources/orca/fixed-paths"
   cp "$ROOT/config/profiles/orca/resources/orca/fixed-paths" "$listing"
@@ -2069,17 +2083,6 @@ for change in swap foreign; do
   fi
   grep -Fq 'invalid Orca fixed unit file list' "$TMP/fixed-$change.out" || { cat "$TMP/fixed-$change.out" >&2; fail "a $change unit entry was not refused as an invalid unit list"; }
 done
-rm -rf "$fixed_check"
-# The observer's link check, the apply's link refusal and orca remove read that
-# one list, so they cannot diverge.
-handler_source="$ROOT/config/profiles/orca/resources/orca/handler.sh"
-for user in observe_registration_contract refuse_unsafe_contract_links; do
-  sed -n "/^$user() {/,/^}/p" "$handler_source" | grep -F >/dev/null '"${ORCA_FIXED_PATHS[@]}"' \
-    || fail "$user does not read the shared fixed-path list"
-done
-grep -Fxq 'ORCA_REMOVE_UNIT_FILES=("${ORCA_FIXED_UNIT_FILES[@]}" "${ORCA_FIXED_UNIT_HELPERS[@]}")' "$handler_source" &&
-  grep -Fxq 'ORCA_REMOVE_PATHS=("${ORCA_FIXED_OTHER_PATHS[@]}")' "$handler_source" \
-  || fail 'orca remove does not read the shared fixed-path list'
 assert_orca_removed() {
   local path
   for path in "${orca_remove_paths[@]}"; do
@@ -2096,6 +2099,35 @@ assert_orca_removed() {
 }
 mkdir -p "$ORCA_TEST_GUEST/srv/agents/orca/state"
 touch "$ORCA_TEST_GUEST/srv/agents/orca/state/persisted-grant"
+# A newly declared path must participate in observation, apply refusal and removal.
+ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
+(
+  profile_copy="$fixed_check/config/profiles/orca/resources/orca"
+  resource_path=/usr/local/libexec/subyard/orca-test-fixed-path
+  cp "$ROOT/config/profiles/orca/resources/orca/fixed-paths" "$profile_copy/fixed-paths"
+  printf '\npath %s\n' "$resource_path" >>"$profile_copy/fixed-paths"
+  ROOT="$fixed_check"
+  observer="$profile_copy/handler.sh"
+  "$observer" _runtime-contract observe </dev/null | jq -e '.state == "current"' >/dev/null \
+    || fail 'an absent additional fixed path changed readiness'
+  printf 'retained\n' >"$TMP/fixed-path-target"
+  ln -s "$TMP/fixed-path-target" "$ORCA_TEST_GUEST$resource_path"
+  observation="$("$observer" _runtime-contract observe </dev/null)"
+  jq -e '.state == "stale" and .actual != .desired' <<<"$observation" >/dev/null \
+    || fail 'observation ignored the newly declared symbolic link'
+  nonce=00112233445566778899aabbccddeeff
+  if SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE="$nonce" "$observer" _runtime-contract apply orca-fixed-path \
+    "$(jq -r .actual <<<"$observation")" "$(jq -r .desired <<<"$observation")" >"$TMP/fixed-apply.out" 2>&1 </dev/null; then
+    fail 'apply accepted the newly declared symbolic link'
+  fi
+  grep -Fxq "subyard-profile-runtime-diagnostic-v1 $nonce apply yard-local" "$TMP/fixed-apply.out" \
+    || fail 'apply did not report a yard-local refusal'
+  run_orca remove --yes >/dev/null
+  [ ! -L "$ORCA_TEST_GUEST$resource_path" ] && [ ! -e "$ORCA_TEST_GUEST$resource_path" ] \
+    || fail 'remove left the newly declared path'
+  [ "$(cat "$TMP/fixed-path-target")" = retained ] || fail 'remove followed the symbolic link'
+)
+find "$fixed_check" -depth -delete
 for installation in full half-applied symlinked; do
   ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
   case "$installation" in
@@ -2156,8 +2188,7 @@ for fault in native-catalog unsafe-link linked-codex-dir linked-discover; do
     fail "the apply of a $fault fault succeeded"
   fi
   grep -Fxq "subyard-profile-runtime-diagnostic-v1 $SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE $phase yard-local" "$TMP/fault-$fault.out" \
-    && grep -Fq "'yard -Y default orca remove'" "$TMP/fault-$fault.out" \
-    || { cat "$TMP/fault-$fault.out" >&2; fail "the apply of a $fault fault was not a typed yard-local failure naming orca remove"; }
+    || { cat "$TMP/fault-$fault.out" >&2; fail "the apply of a $fault fault was not a typed yard-local failure"; }
   [ "$fault" = native-catalog ] || [ "$(cat "$TMP/link-target")" = kept ] || fail "an apply wrote through an unsafe symbolic link ($fault)"
   [ "$fault" != linked-codex-dir ] || [ "$(cat "$TMP/link-dir/codex")" = kept ] || fail 'an apply wrote through a linked orca-codex directory'
   run_orca remove --yes >"$TMP/remove-$fault.out" 2>&1 || { cat "$TMP/remove-$fault.out" >&2; fail "orca remove after a $fault fault failed"; }

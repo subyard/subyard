@@ -315,6 +315,11 @@ def cleanup(actions, primary):
         raise failures[0]
 
 
+def start_fixture(guest, fixture, before):
+    return guest(START, json.dumps(fixture), str(before['gid']), before['home'],
+                 timeout=native_signals.RESOURCE_EXERCISE_TIMEOUT + 140)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine', type=Path)
@@ -445,8 +450,7 @@ except BaseException as error:
         cli('profile', 'enable', 'telemetry', '--yes')
         assert guest(REPEAT_FACTS, timeout=25) == repeat_facts, 'repeated enable changed telemetry units'
         unit_requested = True
-        output = guest(START, json.dumps(fixture), str(before['gid']), before['home'],
-                       timeout=native_signals.RESOURCE_EXERCISE_TIMEOUT + 140)
+        output = start_fixture(guest, fixture, before)
         for line in output.splitlines():
             if line.startswith('{') and json.loads(line).get('schema') == 'subyard.telemetry.acceptance-example/v1':
                 print(line, flush=True)

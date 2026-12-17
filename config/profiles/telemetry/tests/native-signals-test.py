@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import ast
 import base64
 import datetime
 from contextlib import ExitStack, closing, contextmanager, redirect_stdout
@@ -242,29 +241,36 @@ pathlib.Path(sys.argv[2]).write_text('export acknowledged')
         self.assertEqual(profile.native_signals.RESOURCE_EXERCISE_TIMEOUT, budget)
         self.assertGreater(fixture.RESOURCE_CODEX_TIMEOUT, fixture.RESOURCE_TOOL_TIMEOUT_MS // 1000)
         self.assertGreater(fixture.RESOURCE_CLAUDE_TIMEOUT, fixture.RESOURCE_TOOL_TIMEOUT_MS // 1000)
-        environment = next(node for node in ast.walk(ast.parse(Path(fixture.__file__).read_text()))
-            if isinstance(node, ast.keyword) and node.arg == 'BASH_MAX_TIMEOUT_MS')
-        maximum = eval(compile(ast.Expression(environment.value), '<fixture-budget>', 'eval'),
-                       {'RESOURCE_TOOL_TIMEOUT_MS': fixture.RESOURCE_TOOL_TIMEOUT_MS})
-        self.assertGreaterEqual(int(maximum), fixture.RESOURCE_TOOL_TIMEOUT_MS)
+        claude_env = fixture.resource_claude_environment(8080)
+        self.assertGreaterEqual(int(claude_env['BASH_MAX_TIMEOUT_MS']), fixture.RESOURCE_TOOL_TIMEOUT_MS)
 
-        def timeout_value(tree, matches, environment):
-            call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call) and matches(node))
-            value = next(item.value for item in call.keywords if item.arg == 'timeout')
-            return eval(compile(ast.Expression(value), '<fixture-budget>', 'eval'), environment)
+        class ExerciseStarted(Exception):
+            pass
 
-        exercise = timeout_value(ast.parse(profile.PREPARE),
-            lambda call: isinstance(call.func, ast.Attribute) and call.func.attr == 'run'
-            and isinstance(call.func.value, ast.Name) and call.func.value.id == 'failure_evidence',
-            {'NATIVE_EXERCISE_TIMEOUT': budget})
-        self.assertEqual(exercise, budget)
-        deadline = next(node.value.right.value for node in ast.walk(ast.parse(profile.START))
-            if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'deadline' for target in node.targets))
-        guest = timeout_value(ast.parse(Path(profile.__file__).read_text()),
-            lambda call: isinstance(call.func, ast.Name) and call.func.id == 'guest' and call.args
-            and isinstance(call.args[0], ast.Name) and call.args[0].id == 'START', {'native_signals': profile.native_signals})
-        self.assertGreater(deadline, exercise)
-        self.assertGreater(guest, deadline)
+        with tempfile.TemporaryDirectory(prefix='subyard-telemetry-delegated.', dir='/tmp') as directory:
+            root = Path(directory)
+            namespace = dict(FIXTURE_SOURCE='pass', NATIVE_STAGE=directory, FIXTURE_YARD='fixture',
+                             NATIVE_EXERCISE_TIMEOUT=budget, evidence_root=root, secrets=(),
+                             failure_evidence=profile.failure_evidence)
+            with patch.object(Path, 'is_file', return_value=True), patch.object(tempfile, 'mkdtemp', return_value=directory), \
+                    patch.object(subprocess, 'run'), patch.object(sys, 'argv', []), patch.dict(os.environ), \
+                    patch.object(profile.failure_evidence, 'run', side_effect=ExerciseStarted) as exercise:
+                with self.assertRaises(ExerciseStarted):
+                    exec(profile.PREPARE, namespace)
+            self.assertEqual(exercise.call_args.kwargs['timeout'], budget)
+
+            (root/'marker').write_bytes(b'subyard-telemetry-delegated-v1')
+            (root/'result').write_bytes(b'complete\n')
+            def execute_start(script, *arguments, timeout):
+                with patch.object(subprocess, 'run'), patch.object(sys, 'argv', ['fixture', *arguments]):
+                    with patch.object(time, 'monotonic', side_effect=(0, budget+1)), redirect_stdout(io.StringIO()) as output:
+                        exec(script, {})
+                    self.assertEqual(output.getvalue(), 'complete\n')
+                    with patch.object(time, 'monotonic', side_effect=(0, timeout)), self.assertRaises(AssertionError):
+                        exec(script, {})
+
+            profile.start_fixture(execute_start, dict(root=directory, unit='fixture.service'),
+                                  dict(gid=os.getgid(), home=directory))
 
     def test_native_agent_delivery_uses_verified_fixture_archives(self):
         def package(files):
