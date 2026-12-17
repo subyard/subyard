@@ -114,9 +114,10 @@ the workers this session started or resumed.
 `start` and `resume` record the calling Claude Code or Codex session as `parent` in `state`
 (vendor, session or thread ID, PID and its start time). When that process exits, crashes or is
 killed, the bridge interrupts the turn and stops the worker within about a second with cause
-`parent_exit`; `resume` continues the session. Ctrl+C or Esc in the parent does not stop
-workers; run `stop`, or `interrupt` to end only the turn. Workers without a parent record are
-never stopped this way.
+`parent_exit`; `resume` continues the session. Ctrl+C or Esc that ends only the parent's turn
+leaves workers running (Ctrl+C in an idle Codex exits it, which stops them); run `stop`, or
+`interrupt` to end only the worker's turn. Workers without a parent PID are never stopped this
+way, including those started from a Codex app or exec server, which serves many threads.
 
 A Claude parent runs `wait` as a background command and is notified when it ends. A Codex
 parent receives `[subyard-bridge] worker NAME (DIR, generation G) STATUS` through

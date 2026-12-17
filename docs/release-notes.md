@@ -19,8 +19,8 @@
 ### Agent bridge
 
 - A worker stops when the Claude Code or Codex session that started or resumed it exits, and can
-  be resumed. Ctrl+C and Esc in that session leave it running. `list --mine` shows the session's
-  own workers. A Codex parent gets a `codex queue` message when its worker ends or waits for an
+  be resumed. Ctrl+C or Esc that ends only a turn of that session leaves it running. `list --mine`
+  shows the session's own workers. A Codex parent gets a `codex queue` message when its worker ends or waits for an
   approval.
 
 ## 0.39.1

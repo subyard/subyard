@@ -502,7 +502,8 @@ for line in sys.stdin:
     result = subprocess.run(request['argv'], env=env, text=True, capture_output=True, stdin=subprocess.DEVNULL)
     print(json.dumps([result.returncode, result.stdout, result.stderr]), flush=True)
 '''
-# A Codex parent is recognized by its executable: report the fixture codex for the calling process.
+# A Codex parent is recognized by its executable: report the fixture codex for the calling process,
+# optionally as a shared server or with another start time (a reused PID).
 CODEX_CLI = r'''
 import os, runpy, sys
 bridge, executable, start = sys.argv[1:4]
@@ -510,7 +511,10 @@ del sys.argv[1:4]
 namespace = runpy.run_path(bridge)['main'].__globals__
 parent, real_executable, real_identity = os.getppid(), namespace['process_executable'], namespace['process_identity']
 namespace['process_executable'] = lambda pid: executable if pid == parent else real_executable(pid)
-if start:
+if start == 'server':
+    real_arguments = namespace['process_arguments']
+    namespace['process_arguments'] = lambda pid: [b'app-server'] if pid == parent else real_arguments(pid)
+elif start:
     namespace['process_identity'] = lambda pid: start if pid == parent else real_identity(pid)
 raise SystemExit(namespace['main']())
 '''
@@ -543,6 +547,7 @@ class Bridge(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')}
         self.env['PATH'] = str(self.bin) + os.pathsep + os.environ['PATH']
+        self.env['BRIDGE_TEST_QUEUE_LOG'] = str(self.root / 'queue.jsonl')
         self.mask = -1
         self.workers = []
         self.addCleanup(self.cleanup)
@@ -597,13 +602,13 @@ class Bridge(unittest.TestCase):
         run.process = process
         return run
 
-    def parent_start(self, parent, vendor, task):
+    def parent_start(self, parent, vendor, task, *args):
         root = self.root / str(len(self.workers))
         root.mkdir(mode=0o700)
         (root / 'task.md').write_text(task)
         self.workers.append(root)
         parent('start', root, '--vendor', vendor, '--model', 'fixture', '--effort', 'low',
-               '--cwd', self.root, '--executable', self.bin / vendor)
+               '--cwd', self.root, '--executable', self.bin / vendor, *args)
         return root
 
     def notices(self, root):
@@ -1281,14 +1286,17 @@ runpy.run_path(bridge, run_name='__main__')
                 with self.subTest(case=index, vendor=vendor):
                     capture = self.root / f'otel-{index}-{vendor}.json'
                     preamble = self.root / f'preamble-{index}-{vendor}.txt'
-                    saved = dict(self.env)
-                    self.env.update(own)
-                    try:
-                        root = self.start(vendor, 'complete', '--env', 'BRIDGE_TEST_CAPTURE=' + str(capture),
-                                          '--env', 'BRIDGE_TEST_PREAMBLE=' + str(preamble), *overrides)
-                        self.done(root)
-                    finally:
-                        self.env = saved
+                    args = ('--env', 'BRIDGE_TEST_CAPTURE=' + str(capture),
+                            '--env', 'BRIDGE_TEST_PREAMBLE=' + str(preamble), *overrides)
+                    # Start through a fixture parent, so the ancestry never reaches a real session.
+                    marker = next((name for name in ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID') if name in own), None)
+                    if marker:
+                        rest = {key: value for key, value in own.items() if key != marker}
+                        session = self.parent('claude' if marker.startswith('CLAUDE') else 'codex', own[marker], **rest)
+                        root = self.parent_start(session, vendor, 'complete', *args)
+                    else:
+                        root = self.start(vendor, 'complete', *args)
+                    self.done(root)
                     self.assertEqual(json.loads(capture.read_text())['otel'], expected)
                     self.assertEqual(json.loads(capture.read_text())['sessions'], [])
                     self.assertIn(f'started by {parent}, your parent agent', preamble.read_text())
@@ -2117,6 +2125,12 @@ main()
         root = self.parent_start(reused, 'codex', 'pending')
         self.done(root, 'interrupted')
         self.assertEqual(self.result(root)['cause']['source'], 'parent_exit')
+        # A shared Codex server outlives its threads: notices go to the thread, no PID is watched.
+        server = self.parent('codex', 'thread-s', start='server')
+        root = self.parent_start(server, 'codex', 'complete')
+        self.done(root)
+        self.assertEqual({key: self.state(root)['parent'][key] for key in ('session', 'pid', 'start_time')},
+                         {'session': 'thread-s', 'pid': None, 'start_time': None})
 
     def test_codex_parent_notices_are_retried_deduplicated_and_bounded(self):
         log = self.root / 'queue.jsonl'
@@ -2146,8 +2160,8 @@ main()
         refusing = self.parent('codex', 'thread-c')
         root = self.parent_start(refusing, 'codex', 'complete')
         key = self.state(root)['generation'] + ':done'
-        self.until(lambda: self.notices(root).get(key, {}).get('attempts') == 4)
-        for _ in range(3):
+        self.until(lambda: not process_alive(self.state(root)['pid']))
+        for _ in range(7):
             self.cli('status', root)
         self.assertEqual((self.notices(root)[key]['status'], self.notices(root)[key]['reason']),
                          ('refused', 'exit 1: Error: fixture queue failure'))
