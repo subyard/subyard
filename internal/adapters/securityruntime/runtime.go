@@ -463,7 +463,7 @@ func (runtime Runtime) kvmDeclared() (bool, error) {
 func (runtime Runtime) integrationProxy(name string) *profile.IntegrationDefinition {
 	retired, _ := profile.LoadRetired(runtime.RepositoryRoot)
 	for _, component := range retired {
-		if route := component.Route; route != nil && route.Guard && route.DeviceName == name {
+		if route := component.Route; route != nil && (route.Guard || route.Remove) && route.DeviceName == name {
 			return &profile.IntegrationDefinition{Name: component.ID, Retired: true, Dashboard: &profile.IntegrationDashboard{GuestPort: route.GuestPort, ContainerRoute: &profile.IntegrationRoute{MarkerKey: route.MarkerKey, DeviceName: route.DeviceName}}}
 		}
 	}

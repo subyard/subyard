@@ -27,8 +27,10 @@ type RetiredComponentRoute struct {
 	MarkerKey  string `json:"marker_key"`
 	DeviceName string `json:"device_name"`
 	GuestPort  int    `json:"guest_port"`
-	Guard      bool   `json:"guard,omitempty"`
-	Defer      bool   `json:"defer,omitempty"`
+	// Guard keeps an owned listener of a removed component acceptable;
+	// Remove deletes the owned listener and its receipts on update.
+	Guard  bool `json:"guard,omitempty"`
+	Remove bool `json:"remove,omitempty"`
 }
 
 // LoadRetired reads the owning data declaration. Fixture roots may omit it.
@@ -61,7 +63,9 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 	seen := map[string]bool{}
 	for _, component := range manifest.Components {
 		identity := component.Kind + ":" + component.ID
-		if !domain.SafeName(component.ID) || seen[identity] || (component.Kind != "integration" && component.Kind != "profile") {
+		// A route component keeps only stored listener state of a removed owner.
+		if !domain.SafeName(component.ID) || seen[identity] || (component.Kind != "integration" && component.Kind != "profile" && component.Kind != "route") ||
+			component.Kind == "route" && (component.Route == nil || len(component.Settings) != 0 || len(component.AdoptionKeys) != 0) {
 			return nil, errors.New("invalid retired component identity")
 		}
 		seen[identity] = true
@@ -82,7 +86,7 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 			}
 		}
 		if route := component.Route; route != nil {
-			if !domain.SafeName(route.DeviceName) || !strings.HasPrefix(route.MarkerKey, "user.subyard.") || !textSafe(route.MarkerKey) || strings.ContainsAny(route.MarkerKey, " \t\r\n") || route.GuestPort < 1 || route.GuestPort > 65535 {
+			if !domain.SafeName(route.DeviceName) || !strings.HasPrefix(route.MarkerKey, "user.subyard.") || !textSafe(route.MarkerKey) || strings.ContainsAny(route.MarkerKey, " \t\r\n") || route.GuestPort < 1 || route.GuestPort > 65535 || route.Guard == route.Remove {
 				return nil, errors.New("invalid retired route")
 			}
 		}

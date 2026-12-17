@@ -351,6 +351,34 @@ func (fake *Incus) SetInstanceConfig(
 	return nil
 }
 
+// RemoveInstanceEntries removes the chosen local and expanded entries.
+func (fake *Incus) RemoveInstanceEntries(_ context.Context, project, name string, selectEntries func(ports.InstanceInfo) ([]string, []string, error)) error {
+	if fake.Err != nil {
+		return fake.Err
+	}
+	key := project + "/" + name
+	instance, exists := fake.Instances[key]
+	if !exists {
+		return ports.ErrInstanceNotFound
+	}
+	keys, devices, err := selectEntries(instance)
+	if err != nil || len(keys)+len(devices) == 0 {
+		return err
+	}
+	instance.Config, instance.LocalConfig = maps.Clone(instance.Config), maps.Clone(instance.LocalConfig)
+	instance.Devices, instance.LocalDevices = maps.Clone(instance.Devices), maps.Clone(instance.LocalDevices)
+	for _, field := range keys {
+		delete(instance.Config, field)
+		delete(instance.LocalConfig, field)
+	}
+	for _, device := range devices {
+		delete(instance.Devices, device)
+		delete(instance.LocalDevices, device)
+	}
+	fake.Instances[key] = instance
+	return nil
+}
+
 // SetProjectConfig merges values into the reconcile state's project.
 func (fake *Incus) SetProjectConfig(_ context.Context, project string, values map[string]string) error {
 	if fake.Err != nil {

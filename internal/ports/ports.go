@@ -79,6 +79,12 @@ type RegisteredInstanceAdopter interface {
 	AdoptRegisteredInstance(context.Context, InstanceInfo, map[string]string) error
 }
 
+// InstanceEntryRemover removes the local config keys and devices that selectEntries
+// chooses from a fresh read, under that read's ETag. Nothing chosen writes nothing.
+type InstanceEntryRemover interface {
+	RemoveInstanceEntries(ctx context.Context, project, name string, selectEntries func(InstanceInfo) (keys, devices []string, err error)) error
+}
+
 type InstanceInventory interface {
 	ListInstances(context.Context) ([]InstanceInfo, error)
 }
