@@ -415,6 +415,13 @@ require_outer_docker_ready() {
             if [ "$observed" = 0 ]; then report service-state waiting 0; observed=1; fi
             sleep 1
             ;;
+          # Until boot completes, a queued start job leaves the unit inactive.
+          loaded:inactive:dead)
+            system=$(timeout 3 systemctl is-system-running) || :
+            case "$system" in initializing|starting) ;; *) report service-state rejected 0; exit 2 ;; esac
+            if [ "$observed" = 0 ]; then report service-state waiting 0; observed=1; fi
+            sleep 1
+            ;;
           *) report service-state rejected 0; exit 2 ;;
         esac
       done

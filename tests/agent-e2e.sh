@@ -1365,6 +1365,9 @@ case "$*" in
     fi
     printf 'Type=notify\nLoadState=loaded\nActiveState=%s\nSubState=%s\nResult=success\nMainPID=123\nNRestarts=0\n' "$active" "$sub"
     exit 0 ;;
+  is-system-running)
+    [ "$DOCKER_READY_CASE" != booting ] || { printf 'starting\n'; exit 1; }
+    printf 'running\n'; exit 0 ;;
 esac
 [ "$*" = 'show docker.service --property=LoadState --property=ActiveState --property=SubState' ] || exit 91
 count=$(cat "$DOCKER_READY_COUNT")
@@ -1373,6 +1376,7 @@ printf 'state\n' >> "$DOCKER_READY_LOG"
 load=loaded active=active sub=running
 case "$DOCKER_READY_CASE" in
   activating) [ "$count" -gt 0 ] || { active=activating; sub=start; } ;;
+  booting) [ "$count" -gt 0 ] || { active=inactive; sub=dead; } ;;
   failed) active=failed; sub=failed ;;
   inactive) active=inactive; sub=dead ;;
   load-unknown) load=not-found ;;
@@ -1433,7 +1437,7 @@ EOF_DOCKER_READY_TIMEOUT
 chmod 0700 "$docker_ready_bin/incus" "$docker_ready_bin/systemctl" "$docker_ready_bin/docker" "$docker_ready_bin/journalctl" \
   "$docker_ready_bin/sleep" "$docker_ready_bin/timeout"
 for docker_ready_case in diagnostic-utf8-overflow diagnostic-injection diagnostic-overflow diagnostic-empty diagnostic-duplicate query-timeout invalid-enum unexpected-field \
-  active activating failed inactive load-unknown malformed duplicate active-exited unavailable expiry \
+  active activating booting failed inactive load-unknown malformed duplicate active-exited unavailable expiry \
   enumeration-failure enumeration-timeout capture-foreign-vm capture-query-failure capture-followup-failure capture-bounds capture-inactive capture-failed \
   query-failure foreign-vm foreign-pool clock-failure; do
   docker_ready_log="$TMP/nested-docker-ready-$docker_ready_case.log"
@@ -1521,10 +1525,10 @@ for docker_ready_case in diagnostic-utf8-overflow diagnostic-injection diagnosti
       ;;
   esac
   case "$docker_ready_case" in
-    active|activating)
+    active|activating|booting)
       [ "$docker_ready_rc" = 0 ] \
         && [ "$(grep -Fxc enumeration "$docker_ready_log")" = 1 ] \
-        && [ "$(cat "$docker_ready_count")" = "$([ "$docker_ready_case" = activating ] && printf 2 || printf 1)" ] \
+        && [ "$(cat "$docker_ready_count")" = "$([ "$docker_ready_case" = active ] && printf 1 || printf 2)" ] \
         || fail "Docker prerequisite did not observe $docker_ready_case before one enumeration"
       ;;
     enumeration-failure|enumeration-timeout|capture-foreign-vm|capture-query-failure|capture-followup-failure|capture-bounds|capture-inactive|capture-failed)
