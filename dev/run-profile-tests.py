@@ -5,18 +5,24 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import islice
 import os
 from pathlib import Path
+import random
 import shutil
 import signal
 import subprocess
 import sys
+from tempfile import mkdtemp
 from threading import Lock
 
 
 def main():
     log_dir = Path(sys.argv[1])
-    count = int(sys.argv[2])
-    runners = [Path(arg) for arg in sys.argv[3:3 + count]]
-    args = sys.argv[3 + count:]
+    seed = sys.argv[2]
+    count = int(sys.argv[3])
+    runners = [Path(arg) for arg in sys.argv[4:4 + count]]
+    args = sys.argv[4 + count:]
+    if seed:
+        print(f"PROFILE TESTS SHUFFLE seed={seed}", flush=True)
+        random.Random(int(seed)).shuffle(runners)
     stopped = []
     launch_lock = Lock()
 
@@ -32,16 +38,20 @@ def main():
 
     def run(runner):
         name = runner.parent.parent.name
-        log = log_dir / f"{name}.log"
-        preflight = ["--after-permissions"] if runner.with_name("permissions.sh").is_file() else []
-        with log.open("ab") as output:
+        check_logs = log_dir / name
+        check_logs.mkdir()
+        log = check_logs / "output.log"
+        with log.open("wb") as output:
             with launch_lock:
                 if stopped:
                     return name, log, 128 + stopped[0]
+                scratch = mkdtemp(prefix="p.", dir=os.environ["SUBYARD_RUN_TEMP"])
+                env = dict(os.environ, TMPDIR=scratch, GOTMPDIR=scratch, SUBYARD_RUN_TEMP=scratch,
+                           SUBYARD_OWNER_LOCK_ROOT=scratch, SUBYARD_TEST_LOG_DIR=str(check_logs))
                 print(f"PROFILE TESTS {name} starting", flush=True)
                 # Inherit the caller's process group and the run-lock descriptors.
-                process = subprocess.Popen(["bash", runner, *preflight, *args], stdout=output,
-                                           stderr=subprocess.STDOUT, close_fds=False)
+                process = subprocess.Popen(["bash", runner, *args], stdin=subprocess.DEVNULL,
+                                           stdout=output, stderr=subprocess.STDOUT, close_fds=False, env=env)
             code = process.wait()
         return name, log, code if code >= 0 else 128 - code
 

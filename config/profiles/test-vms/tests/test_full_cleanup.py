@@ -224,22 +224,19 @@ class SinkOwnershipTests(unittest.TestCase):
 
 
 class RecipePreflightTests(unittest.TestCase):
-    def test_installer_precedes_required_recipe_cases_and_failures_stop(self):
+    def test_required_recipe_cases_run_without_receipt_reuse(self):
         required = ["TestBaseRecipeInstallerContract", "TestBaseRecipeInstallerContract/subyard-pair",
                     "TestBaseRecipeInstallerContract/android-test",
                     "TestServicePoolFenceIsAtomicWithAdmissionAndDoesNotRevokeBeforeStop",
                     "TestServiceProfileAndNativePoolBindingAgree",
                     "TestServiceContextRereadsShippedPresetAndPreservesCustomPort",
                     "TestServiceRemovedRuntimeIsAbsentForReleaseAdmission"]
-        for kind in ("pass", "missing", "skip", "installer-failure", "full", "full-after-core", "preflight-after-core"):
+        for kind in ("pass", "missing", "skip", "full"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory(dir="/tmp") as directory:
                 root = pathlib.Path(directory)
                 runner = root / "config/profiles/test-vms/tests/run.sh"
                 runner.parent.mkdir(parents=True)
                 runner.write_bytes((PROFILE / "tests/run.sh").read_bytes())
-                (root / "tests").mkdir()
-                (root / "tests/install-incus-data-home.sh").write_text(
-                    'printf "installer\\n" >> "$CHECK_ORDER"\nexit "${INSTALLER_EXIT:-0}"\n')
                 (runner.parent / "test_full_cleanup.py").write_text('')
                 (runner.parent / "test_service_route.py").write_text('')
                 observer = root / "dev/e2e/staging-reliability-test.py"
@@ -256,19 +253,13 @@ class RecipePreflightTests(unittest.TestCase):
                 go.chmod(0o700)
                 order = root / "order"
                 environment = dict(os.environ, PATH=str(tools)+":"+os.environ["PATH"], CHECK_ORDER=str(order),
-                                   INSTALLER_EXIT="23" if kind == "installer-failure" else "0")
-                environment.pop("SUBYARD_E2E_LOCAL_EVIDENCE", None)
-                environment.pop("SUBYARD_CORE_INSTALLER_CHECKED", None)
-                if kind.endswith("-after-core"):
-                    environment["SUBYARD_CORE_INSTALLER_CHECKED"] = "1"
-                # Only a full run after the passed core suite of `make verify` skips the installer.
-                arguments = [] if kind.startswith("full") else ["--preflight"]
+                                   SUBYARD_E2E_LOCAL_EVIDENCE=str(root / "unrelated-evidence"))
+                arguments = [] if kind == "full" else ["--preflight"]
                 result = subprocess.run(["bash", str(runner), *arguments], env=environment,
                                         capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode == 0, kind not in ("missing", "skip", "installer-failure"),
+                self.assertEqual(result.returncode == 0, kind not in ("missing", "skip"),
                                  result.stdout + result.stderr)
-                expected = {"installer-failure": ["installer"], "full-after-core": ["go"]}.get(kind, ["installer", "go"])
-                self.assertEqual(order.read_text().splitlines(), expected)
+                self.assertEqual(order.read_text().splitlines(), ["go"])
 
 
 class AcceptanceRunnerTests(unittest.TestCase):

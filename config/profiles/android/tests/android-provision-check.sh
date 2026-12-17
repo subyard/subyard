@@ -3,7 +3,6 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../" && pwd)"
 HOOK="$ROOT/config/profiles/android/provision.sh"
-# Leave room for the nested ambient-TMPDIR case and the broker's Unix socket.
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/a.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 test_root="$tmp/root"
@@ -118,8 +117,16 @@ SHA
 chmod +x "$fake_bin/sha256sum"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$test_root/srv/cache/android-sdk/.subyard/bin/android-broker"
 chmod +x "$test_root/srv/cache/android-sdk/.subyard/bin/android-broker"
-env "${common_env[@]}" /usr/bin/python3 -c 'import socket, sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' \
-  "$test_root/srv/cache/android-sdk/.subyard/control.sock"
+# Use a relative address so the nested TMPDIR does not count toward the socket path limit.
+/usr/bin/python3 - "$test_root" <<'PYSOCKET'
+import os
+import socket
+import sys
+
+os.chdir(sys.argv[1])
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind("srv/cache/android-sdk/.subyard/control.sock")
+PYSOCKET
 for command in curl unzip flock setsid cage Xwayland socat systemctl slirp4netns ip; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/$command"
   chmod +x "$fake_bin/$command"

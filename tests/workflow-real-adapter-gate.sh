@@ -198,11 +198,10 @@ for age, endpoint in (("1470", "cancel"), ("1560", "force-cancel")):
 
 for lane, command, standalone, extra in (
     ("go", "./tests/run.sh --go", "make cli-docs-check", "make lint 2>&1 | tee .build/ci-logs/lint.log"),
-    ("shell", "./tests/run.sh --shell", "bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"),
+    ("shell", './tests/run.sh --shell --shuffle "$GITHUB_RUN_ID"', "bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"),
     ("profiles", "}", "bash dev/test-profiles.sh --e2e --list",
-     "bash dev/test-profiles.sh --permissions-only &&\n"
-     "    make build VERSION=0.29.0-test &&\n"
-     "    bash dev/test-profiles.sh --after-permissions"),
+     'make build VERSION=0.29.0-test &&\n'
+     '    bash dev/test-profiles.sh --shuffle "$GITHUB_RUN_ID"'),
 ):
     job = ci[f"verify-{lane}"]
     select_step(job, run=standalone)

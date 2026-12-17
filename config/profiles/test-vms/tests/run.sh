@@ -10,29 +10,8 @@ export PYTHONDONTWRITEBYTECODE=1 TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 unset SUBYARD_E2E_TIER
 preflight=0
 case "$#:${1:-}" in 0:) ;; 1:--preflight) preflight=1 ;; *) printf 'Usage: tests/run.sh [--preflight]\n' >&2; exit 2 ;; esac
-if [ "$preflight" = 1 ] && [ -n "${SUBYARD_E2E_LOCAL_EVIDENCE:-}" ]; then
-  python3 - "$ROOT" "$SUBYARD_E2E_LOCAL_EVIDENCE" <<'PYREUSE'
-import importlib.util,pathlib,sys
-root=pathlib.Path(sys.argv[1])
-spec=importlib.util.spec_from_file_location('acceptance',root/'dev/release-acceptance.py')
-module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-if not module.verify_evidence_applies(root,pathlib.Path(sys.argv[2])):
-    raise SystemExit('FAIL: test-vms prerequisite evidence is not applicable')
-print('test-vms preflight: reuse validated make verify PASS; installer then bundled recipe prerequisites already passed')
-PYREUSE
-  exit 0
-fi
 log="$(mktemp "${TMPDIR:-/tmp}/subyard-test-vms-checks.XXXXXX")"
 trap 'rm -f -- "$log"' EXIT
-# `make verify` sets the signal after its core suite passed this installer check.
-if [ "$preflight" = 1 ] || [ "${SUBYARD_CORE_INSTALLER_CHECKED:-}" != 1 ]; then
-  printf 'test-vms prerequisite: installer package-only identity regression before bundled base recipe\n'
-  if bash "$ROOT/tests/install-incus-data-home.sh" >"$log" 2>&1; then
-    tail -n 1 "$log"
-  else
-    rc=$?; cat "$log"; exit "$rc"
-  fi
-fi
 selection=()
 [ "$preflight" = 0 ] || selection=(-run '^(TestBaseRecipeInstallerContract|TestServicePoolFenceIsAtomicWithAdmissionAndDoesNotRevokeBeforeStop|TestServiceProfileAndNativePoolBindingAgree|TestServiceContextRereadsShippedPresetAndPreservesCustomPort|TestServiceRemovedRuntimeIsAbsentForReleaseAdmission)$')
 if go -C "$ROOT" test -json -count=1 ./config/profiles/test-vms "${selection[@]}" >"$log"; then :; else

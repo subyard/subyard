@@ -5,9 +5,10 @@ umask 0022
 export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 profile="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 root="$(cd "$profile/../../.." && pwd)"
-install -d "$root/.build/git-fetch"
-go -C "$root" build -o "$root/.build/git-fetch/github-client" ./config/profiles/github/cmd/broker
-export GIT_FETCH_TEST_GITHUB_CLIENT="$root/.build/git-fetch/github-client"
+scratch="$(mktemp -d "$TMPDIR/git-fetch.XXXXXX")"
+trap 'find "$scratch" -depth -delete' EXIT
+export GIT_FETCH_TEST_GITHUB_CLIENT="$scratch/github-client"
+go -C "$root" build -o "$GIT_FETCH_TEST_GITHUB_CLIENT" ./config/profiles/github/cmd/broker
 python3 -B "$profile/tests/fetch-test.py"
 python3 -B "$profile/tests/guest-test.py"
 python3 -B "$profile/tests/release-observation-test.py"

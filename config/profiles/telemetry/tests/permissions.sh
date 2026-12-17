@@ -3,10 +3,10 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 if [ -z "${SUBYARD_TELEMETRY_COLLECTOR:-}" ]; then
-  cd "$ROOT"
-  mkdir -p .build/telemetry-tests
-  export SUBYARD_TELEMETRY_COLLECTOR="$ROOT/.build/telemetry-tests/subyard-telemetry"
-  go build -o "$SUBYARD_TELEMETRY_COLLECTOR" ./config/profiles/telemetry/cmd/telemetry
+  scratch="$(mktemp -d "${SUBYARD_RUN_TEMP:-/tmp}/telemetry.XXXXXX")"
+  trap 'find "$scratch" -depth -delete' EXIT
+  export SUBYARD_TELEMETRY_COLLECTOR="$scratch/subyard-telemetry"
+  go -C "$ROOT" build -o "$SUBYARD_TELEMETRY_COLLECTOR" ./config/profiles/telemetry/cmd/telemetry
 fi
 bash "$ROOT/tests/helpers/permission-umasks.sh" \
   "$ROOT/config/profiles/telemetry/tests/records-test.py" \
