@@ -25,6 +25,9 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 
 ROOT = Path(sys.argv[1])
+sys.path.insert(0, str(ROOT / "tests/helpers"))
+from workflow_yaml import action, load_workflows, runs, scalar_strings, select_step, triggers
+
 sys.argv = [sys.argv[0]]
 spec = importlib.util.spec_from_file_location("publication", ROOT / "dev/release-publication.py")
 m = importlib.util.module_from_spec(spec)
@@ -1719,49 +1722,73 @@ class Contracts(unittest.TestCase):
                 m.candidate_parts(invalid)
 
     def test_workflow_contract_no_tag_trigger_pinned_checks_serialized_publication(self):
-        prep = (ROOT / ".github/workflows/release.yml").read_text()
-        publish = (ROOT / ".github/workflows/release-publish.yml").read_text()
+        workflows = load_workflows(ROOT, "release.yml", "release-publish.yml")
+        prep, publish = workflows["release.yml"], workflows["release-publish.yml"]
         policy = m.PREPARATION_WORKFLOW_POLICIES.get(m.a.git_blob_sha((ROOT / ".github/workflows/release.yml").read_bytes()))
         self.assertEqual(policy, {"validate", "host-free-verify", "native-engine-arm64", "prepare"})
-        self.assertNotIn("  push:", prep)
-        self.assertNotIn("git/refs", prep)
-        self.assertIn("contents: read", prep)
-        self.assertNotIn("          ref:", prep)
-        self.assertEqual(prep.count("uses: actions/checkout@"), prep.count("name: Require exact workflow and candidate commit"))
-        self.assertEqual(prep.count("uses: actions/setup-go@"), prep.count("cache: false"))
-        for gate in ("native-engine-arm64", "make verify", "make cli-docs-check",
-                     "dev/test-profiles.sh --e2e --list", "tests/real-host/adapter-contracts.sh", "dev/verify-release-upgrades.py"):
-            self.assertIn(gate, prep)
-        self.assertIn("release-candidate-${{ github.run_attempt }}", prep)
-        verify = prep.split("  host-free-verify:\n", 1)[1].split("\n  prepare:", 1)[0]
-        self.assertIn("needs: validate", verify)
-        packages = next(line.split() for line in verify.splitlines() if "bash dev/ci/apt-install.sh " in line)
+        self.assertNotIn("push", triggers(prep))
+        self.assertFalse(any("git/refs" in value for value in scalar_strings(prep)),
+                         "preparation workflow must not write Git refs")
+        self.assertEqual(prep["permissions"]["contents"], "read")
+        for job in prep["jobs"].values():
+            job_steps = job.get("steps", [])
+            checkouts = [step for step in job_steps if action(step) == "actions/checkout"]
+            for checkout in checkouts:
+                self.assertNotIn("ref", checkout.get("with", {}))
+            self.assertEqual(len(checkouts), sum(step.get("name") == "Require exact workflow and candidate commit"
+                                                  for step in job_steps))
+            for step in job_steps:
+                if action(step) == "actions/setup-go":
+                    cache = step["with"]["cache"]
+                    self.assertTrue(cache is False or cache == "false", "setup-go cache must be false")
+        self.assertIn("native-engine-arm64", prep["jobs"])
+        prepare = prep["jobs"]["prepare"]
+        for gate in ("tests/real-host/adapter-contracts.sh", "dev/verify-release-upgrades.py"):
+            self.assertIn(gate, runs(prepare["steps"]))
+        self.assertIn("release-candidate-${{ github.run_attempt }}",
+                      [step["with"]["name"] for step in prepare["steps"] if action(step) == "actions/upload-artifact"])
+        verify = prep["jobs"]["host-free-verify"]
+        self.assertIn(verify["needs"], ("validate", ["validate"]))
+        verify_run = runs(verify["steps"])
+        for gate in ("make verify", "make cli-docs-check", "dev/test-profiles.sh --e2e --list",
+                     "python3 -B dev/release-acceptance.py run-preflights"):
+            self.assertIn(gate, verify_run)
+        packages = next(line.split() for line in verify_run.splitlines() if "bash dev/ci/apt-install.sh " in line)
         self.assertIn("acl", packages)
-        self.assertNotIn("ui-browser-test.py", verify)
-        self.assertIn("Preserve failed host-free diagnostics", verify)
-        self.assertIn("needs: [host-free-verify, native-engine-arm64]", prep)
-        self.assertIn("group: subyard-release-publication-stable", publish)
-        self.assertIn("cancel-in-progress: false", publish)
-        self.assertIn("queue: max", publish)
-        self.assertNotIn("  push:", publish)
-        self.assertIn("ref: ${{ steps.candidate.outputs.commit }}", publish)
-        self.assertIn("python3 -B dev/release-acceptance.py run-preflights", verify)
+        self.assertFalse(any("ui-browser-test.py" in value for value in scalar_strings(verify)),
+                         "host-free verification must not run the browser test")
+        diagnostics = select_step(verify, name="Preserve failed host-free diagnostics")
+        self.assertEqual(diagnostics["if"], "failure()")
+        self.assertEqual(action(diagnostics), "actions/upload-artifact")
+        self.assertEqual(set(prepare["needs"]), {"host-free-verify", "native-engine-arm64"})
+        self.assertEqual(publish["concurrency"], {
+            "group": "subyard-release-publication-stable", "cancel-in-progress": False, "queue": "max",
+        })
+        events = triggers(publish)
+        self.assertNotIn("push", events)
         # Acceptance runs in its own job from CI results; publication consumes only its artifact.
-        self.assertNotIn("attestation:", publish.split("\njobs:", 1)[0])
-        accept = publish.split("  accept:\n", 1)[1].split("\n  publish:", 1)[0]
-        publication = publish.split("\n  publish:\n", 1)[1]
-        self.assertIn("dev/release-publication.py accept-ci", accept)
-        self.assertIn("fetch-depth: 0", accept)
-        self.assertNotIn("environment:", accept)
-        self.assertNotIn("contents: write", accept)
-        self.assertIn("name: release-acceptance-${{ github.run_attempt }}", accept)
-        self.assertIn("needs: accept", publication)
-        self.assertIn("environment: release", publication)
-        self.assertIn("name: release-acceptance-${{ github.run_attempt }}", publication)
-        self.assertIn('--attestation "$RUNNER_TEMP/accepted/attestation.json"', publication)
-        install = "bash dev/ci/apt-install.sh ripgrep"
-        self.assertIn(install, publish)
-        self.assertLess(publish.index(install), publish.index("dev/release-publication.py publish-ci"))
+        self.assertNotIn("attestation", events["workflow_dispatch"]["inputs"])
+        accept, publication = (publish["jobs"][job] for job in ("accept", "publish"))
+        self.assertIn("dev/release-publication.py accept-ci", runs(accept["steps"]))
+        acceptance_checkout, = [step for step in accept["steps"] if action(step) == "actions/checkout"]
+        fetch_depth = acceptance_checkout["with"]["fetch-depth"]
+        self.assertIs(type(fetch_depth), int)
+        self.assertEqual(fetch_depth, 0)
+        self.assertNotIn("environment", accept)
+        self.assertNotEqual(accept.get("permissions", publish["permissions"]).get("contents"), "write")
+        self.assertIn(publication["needs"], ("accept", ["accept"]))
+        self.assertEqual(publication["environment"], "release")
+        upload, = [step for step in accept["steps"] if action(step) == "actions/upload-artifact"]
+        download, = [step for step in publication["steps"] if action(step) == "actions/download-artifact"]
+        self.assertEqual(upload["with"]["name"], "release-acceptance-${{ github.run_attempt }}")
+        self.assertEqual(download["with"]["name"], upload["with"]["name"])
+        self.assertTrue(any(action(step) == "actions/checkout"
+                            and step["with"].get("ref") == "${{ steps.candidate.outputs.commit }}"
+                            for step in publication["steps"]))
+        install = select_step(publication, run="bash dev/ci/apt-install.sh ripgrep")
+        publish_step = next(step for step in publication["steps"] if "dev/release-publication.py publish-ci" in step.get("run", ""))
+        self.assertIn('--attestation "$RUNNER_TEMP/accepted/attestation.json"', publish_step["run"])
+        self.assertLess(publication["steps"].index(install), publication["steps"].index(publish_step))
 
     def test_two_operator_candidates_same_version_cannot_adopt_or_overwrite(self):
         self.github.fail = "ref"
