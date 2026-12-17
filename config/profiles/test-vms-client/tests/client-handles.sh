@@ -229,12 +229,15 @@ import sys
 client = Path(sys.argv[1])
 installed = Path('/usr/local/share/subyard/skills') / client.parent.name / client.name
 subprocess.run(['bash', str(client), '--help'], capture_output=True, check=True)
-for block in re.findall(r'^```sh[ \t]*\n(.*?)^```[ \t]*$', client.with_name('SKILL.md').read_text(), re.M | re.S):
-    for line in block.splitlines():
+validated = 0
+for block in re.findall(r'^```(?:sh|bash|shell)[ \t]*\n(.*?)^```[ \t]*$', client.with_name('SKILL.md').read_text(), re.M | re.S):
+    for line in block.replace('\\\n', '').splitlines():
         if args := shlex.split(line, comments=True):
             assert len(args) >= 2 and args[0] == 'bash' and Path(args[1]) == installed, line
             result = subprocess.run(['bash', str(client), *args[2:]], cwd=sys.argv[2], capture_output=True, text=True)
             assert result.returncode == 0, f"{line}: {result.stderr}"
+            validated += 1
+assert validated > 0, 'skill must contain at least one shell example command'
 PYTHON
 : > "$TMP/facade.log"
 
