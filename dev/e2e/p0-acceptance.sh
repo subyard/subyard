@@ -1566,12 +1566,14 @@ esac
 
 if [ "$P0_LANE" = full ]; then
   full_covered=''
-  [ "${P0_SPLIT_COVERED:-0}" = 0 ] \
-    || full_covered+="; ${FULL_SPLIT_LANES[*]} are separate checks, not run here"
-  if [ "${P0_SMOKE_COVERED:-0}" = 1 ]; then
-    printf 'ok: full P0 owner and release matrix passed within one broker lease; newer-release, release-smoke and peer are covered by the release smoke%s\n' "$full_covered"
+  [ "${P0_SMOKE_COVERED:-0}" = 0 ] \
+    || full_covered+="; newer-release, release-smoke and peer are covered by the release smoke"
+  if [ "${P0_SPLIT_COVERED:-0}" = 1 ]; then
+    # Without the split checks this run is not a full P0; only the release collector combines them.
+    printf 'partial: full P0 boundary, transport, cleanup and final verification passed within one broker lease; %s did not run here, so this is not a full P0 and counts only in release acceptance together with those checks%s\n' \
+      "${FULL_SPLIT_LANES[*]}" "$full_covered"
   else
-    printf 'ok: full P0 owner, release and peer matrix passed within one broker lease%s\n' "$full_covered"
+    printf 'ok: full P0 owner, release matrix and final verification passed within one broker lease%s\n' "$full_covered"
   fi
 elif [ "$P0_LANE" = smoke ]; then
   printf 'ok: P0 release smoke passed within one broker lease\n'

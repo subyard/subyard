@@ -1427,14 +1427,15 @@ release, nested teardown, power-systemd and legacy-continuation run as the separ
 `vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation`
 checks of the same candidate (hosted in release preparation), so the full check keeps only boundary,
 transport, cleanup and final verification on its two VMs; the collector counts it only together
-with those checks. A standalone `--lane full` runs them all.
+with those checks, and a run with that flag reports itself as `partial`. A standalone `--lane full`
+runs them all.
 
 After capacity preflight, boundary and transport pass, `--lane full` does not stop at the first failed
 phase. The parallel owner and auxiliary chain both finish, auxiliary stages continue after a failure,
 and newer-release, release smoke, peer, cleanup and final verification still run. After each failure
 the controller removes every owned fixture on that phase's VMs and verifies capacity cleanup; a VM
-that is not verified clean blocks later phases on it. Each phase prepares its own Incus platform and
-container image and reads no other phase's results. Evidence records every phase as passed, failed or blocked. The run ends
+that is not verified clean blocks later phases on it. Each phase that needs a platform prepares its own
+Incus platform and container image; no phase reads another phase's results. Evidence records every phase as passed, failed or blocked. The run ends
 with one `full P0 failed=... blocked=...` line in phase order and exits with the first failure status,
 or 3 when cleanup failed.
 
