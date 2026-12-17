@@ -53,7 +53,5 @@ for name in code shell start; do
     || fail "$name must not require confirmation"
 done
 
-! grep -q "cmds='check\|cmds=( check" "$ROOT/completions/yard.bash" "$ROOT/completions/yard.zsh" \
-  || fail "completion contains a duplicate fallback command list"
 
 printf 'ok: command registry drives dispatch metadata, list, help and completions\n'

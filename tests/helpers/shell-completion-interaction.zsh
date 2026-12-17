@@ -35,7 +35,8 @@ yard() {
   case "$1" in
     --list)
       [ "$#" -eq 1 ] || return 99
-      printf '%s\n' code config shell status
+      [ "$TEST_PROVIDER_MODE" = success ] || return 2
+      printf '%s\n' code config shell status synthetic-command
       ;;
     --command-completion|--command-options|--command-verbs)
       [ "$#" -eq 2 ] || return 99
@@ -148,6 +149,7 @@ for editing_mode in emacs vi; do
   for command_name in yard sy; do
     zpty -w completion "TEST_COMPLETION_COMMAND=$command_name; printf '\\nCASE%s\\n' READY"
     wait_for_marker CASEREADY
+    run_line command-from-provider "$command_name synt"$'\t' "<$command_name><synthetic-command>"
     run_line command-first "$command_name c"$'\t' "<$command_name><code>" config
     run_line command-next "$command_name c"$'\t\t' "<$command_name><config>"
     run_line command-back "$command_name c"$'\t\t\e[Z' "<$command_name><code>"
@@ -165,6 +167,7 @@ for editing_mode in emacs vi; do
     for provider_mode in empty failure; do
       zpty -w completion "TEST_PROVIDER_MODE=$provider_mode; printf '\\nCASE%s\\n' READY"
       wait_for_marker CASEREADY
+      run_line "$provider_mode-command" "$command_name che"$'\t' "<$command_name><che>"
       run_line "$provider_mode-yard" "$command_name -Y de"$'\t'" status" "<$command_name><-Y><default><status>"
       run_line "$provider_mode-project" "$command_name code Nat"$'\t' "<$command_name><code><Nat>"
     done

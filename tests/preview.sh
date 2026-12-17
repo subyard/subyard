@@ -17,7 +17,10 @@ unset FORWARD_SSH_AGENT
 # shellcheck source=config/subyard.env
 . "$ROOT/config/subyard.env"
 export FORWARD_SSH_AGENT
-mkdir -p "$HOME" "$TMP/bin"
+mkdir -p "$HOME/.ssh" "$TMP/bin"
+printf 'personal public key\n' > "$HOME/.ssh/id_ed25519.pub"
+export SUBYARD_SSH_PUBKEY='unexpected override' SSH_AUTH_SOCK="$TMP/agent.sock"
+export TEST_SSH_PROOF="$TMP/ssh-proof"
 cat > "$TMP/bin/incus" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -36,6 +39,9 @@ case "$1" in
       *) exit 90 ;;
     esac ;;
   exec)
+    for arg in "$@"; do
+      case "$arg" in PUBKEY=*) printf '%s\n' "${arg#PUBKEY=}" > "$TEST_SSH_PROOF.pubkey" ;; esac
+    done
     if [[ "$*" == *ssh_host_ed25519_key.pub* ]]; then
       printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n'
     else
@@ -44,8 +50,24 @@ case "$1" in
   *) exit 90 ;;
 esac
 MOCK
-printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/ssh"
-chmod 0755 "$TMP/bin/incus" "$TMP/bin/ssh"
+cat > "$TMP/bin/ssh" <<'MOCK'
+#!/bin/bash
+printf '%s\n' "${SSH_AUTH_SOCK:-}" > "$TEST_SSH_PROOF.socket"
+/usr/bin/ssh -G "$@" > "$TEST_SSH_PROOF"
+MOCK
+cat > "$TMP/bin/mv" <<'MOCK'
+#!/bin/bash
+source_path="${@: -2:1}"
+destination="${@: -1}"
+case "$destination" in
+  "$HOME"/.ssh/subyard*.config)
+    if [ "$source_path" != "$destination" ] && [ "${source_path%/*}" = "${destination%/*}" ]; then
+      printf '%s\n' "$destination" >> "$TEST_SSH_PROOF.published"
+    fi ;;
+esac
+exec /usr/bin/mv "$@"
+MOCK
+chmod 0755 "$TMP/bin/incus" "$TMP/bin/ssh" "$TMP/bin/mv"
 export PATH="$TMP/bin:$PATH"
 for name in default demo demo-code; do
   export YARD_NAME="$name"
@@ -58,7 +80,18 @@ for name in default demo demo-code; do
   fi
   bash "$ROOT/scripts/07-ssh-access.sh" > "$TMP/access.out" 2>&1 \
     || { cat "$TMP/access.out" >&2; fail "$name SSH setup"; }
-  normal="$(/usr/bin/ssh -G -F "$snippet" "$SSH_HOST" 2>/dev/null)"
+  identity="$SUBYARD_HOME/ssh/id_ed25519"
+  [ "$(cat "$TEST_SSH_PROOF.pubkey")" = "$(awk 'NR == 1 {print $1, $2}' "$identity.pub")" ] \
+    || fail 'guest did not receive the canonical public key'
+  [ -f "$TEST_SSH_PROOF.socket" ] && [ -z "$(cat "$TEST_SSH_PROOF.socket")" ] \
+    || fail 'login proof can use the operator agent'
+  for setting in 'batchmode yes' 'identitiesonly yes' "identityfile $identity"; do
+    grep -Fxq "$setting" "$TEST_SSH_PROOF" || fail "login proof lacks $setting"
+  done
+  grep -Fxq "$snippet" "$TEST_SSH_PROOF.published" || fail 'snippet was not published by same-directory rename'
+  # A later operator default makes a missing opt-out observable in ssh -G.
+  printf 'Include "%s"\nHost *\n    ForwardAgent yes\n' "$snippet" > "$TMP/client-config"
+  normal="$(/usr/bin/ssh -G -F "$TMP/client-config" "$SSH_HOST" 2>/dev/null)"
   ! grep -q '^localforward ' <<< "$normal" || fail 'ordinary alias forwards preview'
   ! grep -q '\.code' "$snippet" || fail 'SSH snippet retains a code alias'
   grep -qx 'identitiesonly yes' <<< "$normal" || fail 'ordinary alias lost dedicated transport identity'

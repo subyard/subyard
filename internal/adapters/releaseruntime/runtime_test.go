@@ -109,40 +109,6 @@ func TestUpdateReportsInstalledVersionBeforeLatestLookup(t *testing.T) {
 	}
 }
 
-func TestProductionTransitionPathDoesNotDelegateToLegacyMutation(t *testing.T) {
-	source, err := os.ReadFile("runtime.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := bytes.Index(source, []byte("func (runtime *Runtime) PrepareTransition("))
-	end := bytes.Index(source, []byte("func (runtime *Runtime) prepareRetainedTransition("))
-	if start < 0 || end <= start {
-		t.Fatal("could not isolate production release transition entry point")
-	}
-	entrypoint := source[start:end]
-	for _, forbidden := range [][]byte{
-		[]byte("runtime.Prepare(ctx, arguments)"),
-		[]byte("_migrate\", \"apply"),
-		[]byte("_migrate\", \"finalize"),
-		[]byte("_migrate\", \"rollback"),
-		[]byte("_migrate\", \"cleanup"),
-	} {
-		if bytes.Contains(entrypoint, forbidden) {
-			t.Fatalf("production transition entry point contains superseded delegation %q", forbidden)
-		}
-	}
-
-	installer, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "install-runtime-release.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, verb := range []string{"apply", "finalize", "rollback", "cleanup"} {
-		if bytes.Contains(installer, []byte("_migrate "+verb)) {
-			t.Fatalf("current installer still invokes mutating _migrate %s", verb)
-		}
-	}
-}
-
 func TestCandidateBlockedInspectionCheckReturnsStructuredPublicOutcome(t *testing.T) {
 	root := testkit.TempDir(t)
 	response := `{"schemaVersion":1,"inspection":{"plan":"plan-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assessment":{"action":"release.transition.v2","effect":"mutation","changed":true,"impacts":["local-metadata","persistent-data","yard-runtime"],"recovery":"reversible","consequences":["inspect the blocked transition"]},"blockers":[{"code":"migration-stale","resource":"yard.fixture","message":"the resource changed","retry":"run yard update --check"}],"outcome":{"status":"operator-action-required","reachedGoal":false,"active":"release-a","previous":"release-z","target":"release-b","code":"migration-stale","message":"the resource changed","retry":"run yard update --check","transaction":"tx-0123456789abcdef"}}}`
@@ -1115,9 +1081,11 @@ func TestPrepareTransitionRepairsCompletedActivationDriftWithOneGrant(t *testing
 		`{"schemaVersion":1,"activationReconciliationOwned":true,"outcome":{"status":"ready","reachedGoal":true,"active":%q,"previous":"release-a","target":%q,"code":"ready","message":"verified","transaction":%q}}`,
 		fixture.target, fixture.target, repairTransaction,
 	)
+	legacyCall := filepath.Join(filepath.Dir(fixture.runtimeRoot), "legacy-mutation")
 	engine := fmt.Sprintf(`#!/bin/sh
 case "${1:-}" in
   --version) printf 'yard-engine 1.2.3\n' ;;
+  _migrate) printf '%%s\n' "$*" >> %q; exit 64 ;;
   _release-transition)
     request=$(cat)
     case "$request" in
@@ -1143,7 +1111,7 @@ case "${1:-}" in
     ;;
   *) exit 64 ;;
 esac
-`, marker, recoveringInspection, driftInspection, grants, marker, ready, marker, interrupted)
+`, legacyCall, marker, recoveringInspection, driftInspection, grants, marker, ready, marker, interrupted)
 	writeProtectedRuntimeFixtureEngine(t, fixture, engine)
 	runtime := New(Config{
 		Inputs: fixtureCommandInputs(fixture.environment()), Installer: fixture.installer,
@@ -1236,6 +1204,9 @@ esac
 	if len(grantLines) != 2 || !strings.HasPrefix(grantLines[0], "grant-v1-") ||
 		grantLines[1] != "none" {
 		t.Fatalf("activation repair grants = %q", grantPayload)
+	}
+	if _, err := os.Lstat(legacyCall); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("release repair reached the legacy migration engine: %v", err)
 	}
 }
 
