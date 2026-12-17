@@ -184,7 +184,7 @@ canvas.addEventListener('pointerdown', event => {
   if (pinch) releaseAll();
   const point = position(event);
   if (!mouse) { press(event.pointerId, freeTouchId(), DOWN, ...point); return; }
-  if (fingers.has('mouse')) return;
+  lift('mouse');  // a mouse finger whose release the page missed
   press('mouse', MOUSE_FINGER, DOWN, ...point);
   invert = event.ctrlKey || event.shiftKey ? { x: event.ctrlKey !== event.shiftKey, y: event.ctrlKey } : null;
   if (invert) press('virtual', VIRTUAL_FINGER, DOWN, ...mirror(point, invert));
@@ -197,14 +197,19 @@ canvas.addEventListener('pointermove', event => {
   press(key, finger.id, MOVE, ...point);
   if (key === 'mouse' && fingers.has('virtual')) press('virtual', VIRTUAL_FINGER, MOVE, ...mirror(point, invert));
 });
-for (const name of ['pointerup', 'pointercancel']) {
+// Lifts a held finger, and the virtual finger with the mouse, at a point or where it last was.
+function lift(key, point) {
+  const finger = fingers.get(key);
+  if (!finger) return;
+  point = point || [finger.x, finger.y];
+  press(key, finger.id, UP, ...point);
+  if (key === 'mouse' && fingers.has('virtual')) press('virtual', VIRTUAL_FINGER, UP, ...mirror(point, invert));
+}
+for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   canvas.addEventListener(name, event => {
     const key = event.pointerType === 'mouse' ? 'mouse' : event.pointerId;
-    const finger = fingers.get(key);
-    if (!finger || pinch) return;
-    const point = name === 'pointerup' ? position(event) : [finger.x, finger.y];
-    press(key, finger.id, UP, ...point);
-    if (key === 'mouse' && fingers.has('virtual')) press('virtual', VIRTUAL_FINGER, UP, ...mirror(point, invert));
+    if (pinch || !fingers.has(key)) return;
+    lift(key, name === 'pointerup' ? position(event) : null);
   });
 }
 // A finger must never stay down on the device once the page stops receiving its events.

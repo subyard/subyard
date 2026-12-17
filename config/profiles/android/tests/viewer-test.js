@@ -91,6 +91,16 @@ test('leaving the page lifts every held finger', () => {
   }
 });
 
+test('a mouse finger whose release was missed is lifted, never left stuck', () => {
+  const page = viewer();
+  page.fire('pointerdown', { clientX: 400, clientY: 900, ctrlKey: true });
+  page.fire('pointerdown', { clientX: 100, clientY: 200 });
+  page.fire('lostpointercapture');
+  assert.deepEqual(page.touches(), [
+    [-2, DOWN, 400, 900], [-3, DOWN, 600, 1100], [-2, UP, 400, 900], [-3, UP, 600, 1100],
+    [-2, DOWN, 100, 200], [-2, UP, 100, 200]]);
+});
+
 test('the wheel scrolls one notch per 100 px or 3 lines, both axes', () => {
   const page = viewer();
   const scrolls = () => page.sent.splice(0).map(buffer => {
