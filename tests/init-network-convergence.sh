@@ -80,7 +80,8 @@ cat > "$TMP/bin/incus" <<'SH'
 set -euo pipefail
 case "$*" in
   info) exit 0 ;;
-  "network list --project default --format json") printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n' ;;
+  "network list local: --project default --format json") printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n' ;;
+  "project list local: --format json"|"list local: --all-projects --format json") printf '[]\n' ;;
   "info yard --project subyard")
     [ "${MOCK_INSTANCE_EXISTS:-1}" = 1 ]
     ;;

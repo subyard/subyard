@@ -145,7 +145,16 @@ cat > "$tmp/bin/incus" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 case "${1:-}" in
-  list) printf '%s,STOPPED\n' "$2" ;;
+  list)
+    if [ "$*" = 'list local: --all-projects --format json' ]; then
+      [ "${MOCK_INCUS_YARD_RC:-0}" = 0 ] || exit "$MOCK_INCUS_YARD_RC"
+      printf '%s\n' "${MOCK_INCUS_YARDS:-[]}"
+    else
+      printf '%s,STOPPED\n' "$2"
+    fi ;;
+  project)
+    [ "$*" = 'project list local: --format json' ] || exit 90
+    printf '%s\n' "${MOCK_INCUS_PROJECTS:-[]}" ;;
   network)
     [ "$*" != "network show incusbr0 --project default" ] || exit 0
     [ "${2:-}" = list ] || exit 90
@@ -261,7 +270,8 @@ reset_case() {
   export MOCK_TERMINAL=1 MOCK_NM_STATE=active MOCK_UID=1000 MOCK_SUDO_V_RC=0 MOCK_SUDO_N_RC=0 \
     MOCK_SUDO_REQUIRE_V=1 MOCK_NM_MODE=valid MOCK_RELOAD_RC=0 MOCK_NMCLI_RC=1 \
     MOCK_INCUS_STOP_RC=0 MOCK_INCUS_EXEC_READY_AFTER=1 MOCK_INCUS_EXEC_HANG=0 \
-    MOCK_INCUS_NETWORK_RC=0 MOCK_INCUS_NETWORKS='[]' MOCK_NM_CONF_DIR='' MOCK_NM_REQUIRE_ROOT=1 \
+    MOCK_INCUS_NETWORK_RC=0 MOCK_INCUS_NETWORKS='[]' MOCK_INCUS_YARD_RC=0 MOCK_INCUS_YARDS='[]' MOCK_INCUS_PROJECTS='[]' \
+    MOCK_NM_CONF_DIR='' MOCK_NM_REQUIRE_ROOT=1 \
     MOCK_NM_PROPOSED_RC=0 MOCK_NM_DEVICES=$'lo:loopback:connected (externally)\nincusbr0:bridge:unmanaged' \
     MOCK_VETHS='' MOCK_DEFAULT_ROUTES='' MOCK_LINK_FAIL='' \
     MOCK_NMCLI_READ_RC=0 MOCK_PIN_RC=0 MOCK_PIN_NOEFFECT=0
@@ -567,9 +577,12 @@ reboot_host() { boot_n=$((boot_n + 1)); printf 'boot-%s\n' "$boot_n" > "$tmp/boo
 mark_loaded() { nm_guard_write_file "$POWER_NM_GUARD_STATE" "boot-0 $(power_nm_file_id "$guard_conf") $(power_nm_guard_static_hash "$guard_conf") held init"; }
 record_for() { printf 'boot-%s %s %s %s\n' "$boot_n" "$(power_nm_file_id "$guard_conf")" "$(power_nm_guard_static_hash "$guard_conf")" "$1"; }
 incus_networks='[{"name":"incusbr0","type":"bridge","managed":true},{"name":"nestedbr0","type":"bridge","managed":true},{"name":"br0","type":"bridge","managed":false},{"name":"docker0","type":"bridge","managed":false},{"name":"incusnet1","type":"ovn","managed":true}]'
+incus_yards='[{"config":{"user.subyard.managed":"true","user.subyard.bridge":"incusbr0"}}]'
+incus_projects='[{"config":{"user.subyard.installation":"1","user.subyard.bridge":"nestedbr0"}}]'
 guard_case() {
   reset_case
   export MOCK_UID=0 MOCK_NM_CONF_DIR="$conf_dir" MOCK_INCUS_NETWORKS="$incus_networks" MOCK_DOWN=''
+  export MOCK_INCUS_YARDS="$incus_yards" MOCK_INCUS_PROJECTS="$incus_projects"
   export MOCK_NM_DEVICES=$'lo:loopback:connected (externally)\nenp5s0:ethernet:connected\nincusbr0:bridge:unmanaged\nnestedbr0:bridge:unmanaged\nbr0:bridge:connected'
   rm -f "$POWER_NM_GUARD_STATE"
 }
@@ -633,7 +646,7 @@ guard_case
  before_hash="$(hash_of "$guard_conf")"
  cp() { return 1; }
  MOCK_NMCLI_READ_RC=1
- if nm_guard_apply_current "$guard_conf" "$(render incusbr0)" incusbr0 1 1; then
+ if nm_guard_apply_current "$guard_conf" "$(render incusbr0)" incusbr0 1 incusbr0; then
    fail "a failed preflight copy was accepted"
  fi
  [ -z "$NM_GUARD_PROPOSED" ] || fail "a partial proposal was validated"
@@ -661,7 +674,7 @@ fi
 guard_case
 rm -f "$guard_conf"
 umask 077
-if (POWER_NM_GUARD_COMMAND='yard init' nm_unmanaged_guard_early "$guard_conf" >"$tmp/guard.out" 2>&1); then
+if (MOCK_INCUS_YARDS='[]' MOCK_INCUS_PROJECTS='[]' nm_unmanaged_guard_early "$guard_conf" >"$tmp/guard.out" 2>&1); then
   fail "init continued before NetworkManager read the guard"
 fi
 grep -Fq "never reloads or restarts NetworkManager. Reboot the host once, then rerun yard init" "$tmp/guard.out" \
@@ -961,7 +974,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 no_reload 'the read state'
 
-# Bridge ownership: names come only from this run's Incus inventory, and only bridges are pinned.
+# Bridge ownership: replace a broad guard while preserving other checked yard bridges.
 guard_case
 nm_guard_write_file "$guard_conf" "$(render incusbr0)"
 mark_loaded
@@ -969,14 +982,25 @@ if (nm_unmanaged_guard br0 "$guard_conf" >"$tmp/guard.out" 2>&1); then fail "ini
 grep -Fq 'the yard bridge br0 is not an Incus-managed bridge' "$tmp/guard.out" || fail "non-Incus bridge refusal: $(cat "$tmp/guard.out")"
 grep -Eq 'interface-name:br0(,|$)' "$guard_conf" && fail "the guard lists the administrator's br0"
 grep -Fq 'device set' "$MOCK_NMCLI_LOG" && fail "a non-Incus bridge was pinned"
-MOCK_NM_DEVICES=$'lo:loopback:connected (externally)\nincusbr0:bridge:unmanaged\nnestedbr0:bridge:connected (externally)\nbr0:bridge:connected\nnestedbr0x:ethernet:connected'
-MOCK_INCUS_NETWORKS='[{"name":"incusbr0","type":"bridge","managed":true},{"name":"nestedbr0","type":"bridge","managed":true}]'
+MOCK_NM_DEVICES=$'lo:loopback:connected (externally)\nincusbr0:bridge:connected (externally)\nnestedbr0:bridge:unmanaged\nforeignbr0:bridge:connected\nbr0:bridge:connected'
+MOCK_INCUS_NETWORKS='[{"name":"incusbr0","type":"bridge","managed":true},{"name":"nestedbr0","type":"bridge","managed":true},{"name":"foreignbr0","type":"bridge","managed":true}]'
+MOCK_INCUS_YARDS='[{"config":{"user.subyard.managed":"false","user.subyard.bridge":"foreignbr0"}},{"config":{"user.subyard.managed":"true","user.subyard.bridge":""}}]'
+MOCK_INCUS_PROJECTS='[{"config":{"user.subyard.installation":"1","user.subyard.bridge":"nestedbr0"}},{"config":{"user.subyard.installation":"1"}}]'
+nm_guard_write_file "$guard_conf" "$(render $'incusbr0\nnestedbr0\nforeignbr0')"
+mark_loaded
+if nm_guard_file_current "$guard_conf" incusbr0; then fail "planning accepted a guard covering a foreign bridge"; fi
 nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null || fail "init failed with a second Incus bridge: $POWER_ERROR"
-[ "$(cat "$MOCK_NMCLI_PINS")" = nestedbr0 ] || fail "pins: $(cat "$MOCK_NMCLI_PINS" 2>/dev/null)"
-rm -f "$MOCK_NMCLI_PINS"
+[ "$(cat "$MOCK_NMCLI_PINS")" = incusbr0 ] || fail "expected only the yard bridge incusbr0 to be pinned; pins: $(cat "$MOCK_NMCLI_PINS" 2>/dev/null)"
+[ "$(cat "$guard_conf")" = "$expected_guard" ] || fail "persisted guard for the two yards: $(cat "$guard_conf")"
+nm_guard_file_current "$guard_conf" incusbr0 || fail "planning did not converge after narrowing the guard"
+guard_identity="$(power_nm_file_id "$guard_conf")"
+nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null || fail "repeat init failed with a second Incus bridge: $POWER_ERROR"
+[ "$(cat "$MOCK_NMCLI_PINS")" = incusbr0 ] || fail "repeat init added pins: $(cat "$MOCK_NMCLI_PINS")"
+[ "$(power_nm_file_id "$guard_conf")" = "$guard_identity" ] || fail "repeat init rewrote the persisted guard"
+: > "$MOCK_NMCLI_PINS"
 if (MOCK_PIN_RC=1 nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null 2>&1); then fail "a failed pin was accepted"; fi
 if (MOCK_PIN_NOEFFECT=1 nm_unmanaged_guard incusbr0 "$guard_conf" >"$tmp/pin.out" 2>&1); then fail "an ineffective pin was accepted"; fi
-grep -Fq 'still manages the Incus bridge nestedbr0' "$tmp/pin.out" || fail "ineffective pin unreported: $(cat "$tmp/pin.out")"
+grep -Fq 'still manages the Incus bridge incusbr0' "$tmp/pin.out" || fail "ineffective pin unreported: $(cat "$tmp/pin.out")"
 # A failed inventory: planning reports drift, the late call dies, the early call keeps what is listed.
 guard_case
 nm_guard_write_file "$guard_conf" "$(render $'incusbr0\nnestedbr0')"
@@ -987,7 +1011,11 @@ if (MOCK_INCUS_NETWORK_RC=7 nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null
 MOCK_INCUS_NETWORK_RC=7 nm_unmanaged_guard_early "$guard_conf" >/dev/null || fail "the early call failed on a failed inventory: $POWER_ERROR"
 [ "$(hash_of "$guard_conf")" = "$before_hash" ] || fail "a failed inventory changed the guard"
 MOCK_INCUS_NETWORKS='[{"name":"incusbr0","type":"bridge","managed":true},{"name":"nestedbr0","type":"bridge","managed":true},{"name":"thirdbr0","type":"bridge","managed":true}]'
-if nm_guard_file_current "$guard_conf" incusbr0; then fail "planning missed a new Incus bridge"; fi
+nm_guard_file_current "$guard_conf" incusbr0 || fail "an unrelated Incus bridge caused planning drift"
+MOCK_INCUS_YARDS='[{"config":{"user.subyard.managed":"true","user.subyard.bridge":"thirdbr0"}}]'
+if nm_guard_file_current "$guard_conf" incusbr0; then fail "planning missed a new yard bridge"; fi
+if (MOCK_INCUS_YARD_RC=7 nm_unmanaged_guard incusbr0 "$guard_conf" >/dev/null 2>&1); then fail "init accepted a failed yard inventory"; fi
+[ "$(hash_of "$guard_conf")" = "$before_hash" ] || fail "a failed yard inventory changed the guard"
 # Without incus no Incus bridge exists: the early call writes the static section.
 (power_cmd_incus_off() { :; }; PATH="$tmp/noincus:$PATH"; hash -r
  mkdir -p "$tmp/noincus"; for tool in bash awk sed sort cat grep mktemp chmod cp rm mv install stat head tr paste comm cut python3 date getconf systemctl nmcli NetworkManager ip id sha256sum sync; do
@@ -1166,6 +1194,7 @@ for evidence in down managed link-read; do
     managed) MOCK_NM_DEVICES=$'enp6s0:ethernet:unmanaged\nincusbr0:bridge:connected (externally)' ;;
     # Two named up bridges: a failed link read of the second one is no evidence.
     link-read) MOCK_INCUS_NETWORKS='[{"name":"incusbr0","type":"bridge","managed":true},{"name":"vbr0","type":"bridge","managed":true}]'
+      MOCK_INCUS_PROJECTS='[{"config":{"user.subyard.installation":"1","user.subyard.bridge":"vbr0"}}]'
       sed -i 's/interface-name:incusbr0/interface-name:incusbr0,interface-name:vbr0/' "$guard_conf"
       MOCK_LINK_FAIL=vbr0 ;;
   esac
@@ -1203,19 +1232,16 @@ if (nm_unmanaged_guard_early "$guard_conf" >"$tmp/migrate.out" 2>&1); then fail 
 grep -Fq "could not write the NetworkManager guard record $POWER_NM_GUARD_STATE, so no yard starts" "$tmp/migrate.out" \
   && [ "$(grep -c 'no yard starts' "$tmp/migrate.out")" = 1 ] || fail "failed migration record: $(cat "$tmp/migrate.out")"
 POWER_NM_GUARD_STATE="$tmp/state/nm-guard-state"
-# A failed inventory keeps released names NetworkManager reports as unmanaged bridges and drops
-# a bridge it runs (the administrator's br0).
+# Without ownership evidence, keep the released guard until inventory works.
 write_released
-MOCK_NM_DEVICES=$'enp6s0:ethernet:unmanaged\nincusbr0:bridge:unmanaged\nbr0:bridge:connected'
-(MOCK_INCUS_NETWORK_RC=7 nm_unmanaged_guard_early "$guard_conf" >/dev/null 2>&1) || true
-grep -Fq 'interface-name:incusbr0' "$guard_conf" && ! grep -Eq 'interface-name:br0(,|$)' "$guard_conf" \
-  || fail "the early migration with a failed inventory listed: $(cat "$guard_conf")"
-# With NetworkManager inactive nothing tells the bridges apart: every released name stays.
-write_released
-(MOCK_NM_STATE=inactive MOCK_INCUS_NETWORK_RC=7 nm_unmanaged_guard_early "$guard_conf" >/dev/null 2>&1) \
-  || fail "the early migration with NetworkManager inactive failed"
-grep -Fq 'interface-name:incusbr0' "$guard_conf" && grep -Eq 'interface-name:br0(,|$)' "$guard_conf" \
-  || fail "the early migration with NetworkManager inactive dropped released names: $(cat "$guard_conf")"
+before_hash="$(hash_of "$guard_conf")"
+if (MOCK_INCUS_NETWORK_RC=7 nm_unmanaged_guard_early "$guard_conf" >"$tmp/migrate.out" 2>&1); then
+  fail "early migration accepted a failed inventory"
+fi
+grep -Fq 'could not verify yard bridge ownership for migration' "$tmp/migrate.out" \
+  && grep -Fq "sudo systemctl start incus.service" "$tmp/migrate.out" \
+  && [ "$(hash_of "$guard_conf")" = "$before_hash" ] && [ -f "$legacy_conf" ] \
+  || fail "early migration changed a released guard after failed inventory"
 # Teardown of a released guard without a hijack removes both files and the record.
 write_released
 MOCK_INCUS_NETWORKS='[]' nm_unmanaged_guard_reconcile "$guard_conf" >/dev/null || fail "teardown of a released guard failed: $POWER_ERROR"

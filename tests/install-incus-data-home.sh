@@ -96,6 +96,7 @@ case "${1:-}" in
   storage)
     [ "${TEST_REQUIRE_LOCAL:-0}" != 1 ] || [ "$3" = local:default ] || exit 97
     exit "${TEST_POOL_MISSING:-0}" ;;
+  project|list) printf '[]\n' ;;
   admin)
     if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
       cat > "$TEST_BRIDGE_FIXTURE/preseed"
@@ -604,6 +605,7 @@ cat > "$TMP/incus-initial" <<'SH'
 [ -z "${TEST_EFFECT_LOG:-}" ] || printf 'incus %s\n' "$*" >> "$TEST_EFFECT_LOG"
 if [ "${1:-}" = --version ]; then printf '%s\n' "${TEST_INITIAL_INCUS_VERSION:-6.0.5}"; fi
 if [ "${1:-} ${2:-}" = "network list" ]; then printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'; fi
+if [ "${1:-} ${2:-}" = "project list" ] || [ "${1:-} ${2:-}" = "list local:" ]; then printf '[]\n'; fi
 SH
 chmod 0755 "$version_bin/apt-cache" "$version_bin/apt-get" "$version_bin/curl" \
   "$version_bin/dpkg" "$version_bin/install" "$version_bin/NetworkManager" "$version_bin/nmcli" "$TMP/incus-initial"

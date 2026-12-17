@@ -182,8 +182,8 @@ that agents can change Incus device configuration.
 Host NetworkManager must leave managed bridges/veth/tap devices unmanaged. Match type/driver as
 well as interface naming and verify effective configuration; guards must precede instance
 creation/start and rerun during setup. The guard is a self-contained `[device-subyard]` section
-with `managed=0` for Subyard's own devices only: veths, Incus `tap` devices and Incus-managed
-bridges. It never writes the administrator's `unmanaged-devices` or `no-auto-default` lists and
+with `managed=0` for veths, Incus `tap` devices and checked yard bridges. It never writes
+the administrator's `unmanaged-devices` or `no-auto-default` lists and
 reads them only for migration safety. A managed device selected by `unmanaged-devices` refuses
 migration. `no-auto-default` is notice-only: explicit persisted profiles remain safe, and Subyard
 does not inspect whether the active connection is generated. For a selected device relying on an
@@ -194,9 +194,14 @@ inactive across the write) proves the read. On a host where it runs, the first i
 migration without evidence wait for one host reboot. The record binds only the guard file and
 trusts systemd's view of NetworkManager: an administrator who restarts NetworkManager on a
 different configuration and then restores the files on disk (a swapped `conf.d`, a temporary
-higher-priority file) is outside what it can detect, so reboot after such changes. Bridge names come only from the Incus-managed bridges
-of the same run, and the only state-changing NetworkManager call marks such a bridge unmanaged. A
-guard written by a released version is rewritten during update, refusing while NetworkManager
+higher-priority file) is outside what it can detect, so reboot after such changes. Setup checks the
+selected bridge against the Incus-managed bridge inventory. The drop-in also protects bridges from
+owned Incus projects and managed yard instances, including stopped yards, that pass the same
+check. NetworkManager reads those rules at startup. Setup removes foreign bridge names from older
+drop-ins and pins only the selected yard bridge live. Existing per-device unmanaged overrides stay
+in place because previous versions did not record which overrides Subyard set. Foreign bridges
+without an override follow the administrator's configuration when NetworkManager next reads it.
+A guard written by a released version is rewritten during update, refusing while NetworkManager
 provably manages a device the administrator's list marks unmanaged; the host then reboots once.
 Bridge-scoped DHCP/DNS and forwarding rules coexist with UFW/host Docker, without broad host
 input openings or hardcoded subnets. Package installation/upgrade and networking must be

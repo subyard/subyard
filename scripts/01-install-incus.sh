@@ -182,9 +182,13 @@ else
 fi
 require_root "$root_reason"
 # Package installation can restart incusd too. Protect host networking before
-# any package/repository changes with the static section, then list and pin the
-# Incus bridges after init (step 5).
-nm_unmanaged_guard_early
+# any package/repository changes, then check and pin the selected yard bridge
+# after init (step 5).
+if [ "$UPGRADE_ONLY" = 1 ]; then
+  nm_unmanaged_guard_early
+else
+  nm_unmanaged_guard_early "$NM_GUARD_CONF" "$INCUS_BRIDGE"
+fi
 
 # Elevated Incus commands use root's HOME. Older Subyard runs could preserve the
 # operator's HOME across sudo and leave the Incus client directory root-owned,
