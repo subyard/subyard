@@ -14,7 +14,6 @@ from pathlib import Path
 import subprocess
 import sys
 import re
-import shlex
 import tempfile
 import time
 from threading import Event, Thread
@@ -22,21 +21,20 @@ from threading import Event, Thread
 root = Path(sys.argv[1])
 helper = root / "dev/ci/apt-install.sh"
 
-# Inspect shell steps in the parsed workflows. The hosted runner's helper use
-# and propagation of apt failures are exercised by release-acceptance.sh.
+# Inspect the runner and workflow commands without executing CI code.
 workflows = sorted((root / ".github/workflows").glob("*.y*ml"))
 assert workflows, "no workflows found"
 documents = subprocess.check_output(
     ["go", "run", "./tests/helpers/yaml-to-json", *map(str, workflows)], cwd=root, text=True)
+runner = root / "dev/ci/periodic-e2e.sh"
+scripts = {str(runner): runner.read_text()}
 for path, document in zip(workflows, documents.splitlines(), strict=True):
     for job, spec in json.loads(document)["jobs"].items():
-        for step in spec.get("steps", []):
-            shell = "\n".join(line for line in step.get("run", "").splitlines()
-                              if not line.lstrip().startswith("#"))
-            words = shlex.shlex(shell, posix=True, punctuation_chars=True)
-            words.commenters = ""  # A shell parameter expansion can contain '#'.
-            words.whitespace_split = True
-            assert all(Path(word).name != "apt-get" for word in words), f"{path.name}:{job} bypasses apt-install.sh"
+        for index, step in enumerate(spec.get("steps", []), 1):
+            if "run" in step:
+                scripts[f"{path.name}:{job}:step {index}"] = re.sub(r"\$\{\{.*?\}\}", "workflow_expression", step["run"])
+subprocess.run(["go", "run", "./tests/helpers/ci-apt-policy"], cwd=root,
+               input=json.dumps(scripts), text=True, check=True)
 
 with tempfile.TemporaryDirectory(prefix="subyard-ci-apt-", dir="/tmp") as temporary:
     fixture = Path(temporary)

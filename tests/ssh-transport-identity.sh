@@ -343,10 +343,11 @@ import sys
 root = Path(sys.argv[1])
 links = re.findall(r"\[[^\]\n]+\]\(([^()\s]+)\)", (root / "README.md").read_text())
 security = root / "docs/security.md"
-assert security.is_file() and any((root / link.split("#", 1)[0]).resolve() == security for link in links), (
+assert security.is_file() and any((root / path).resolve() == security and section in {"", "ssh-credentials"}
+                                  for path, _, section in (link.partition("#") for link in links)), (
     "README must link to the security guide"
 )
 PY
-# preview.sh checks forwarding and the opt-in notice through the real SSH setup.
+python3 -B "$ROOT/tests/helpers/ssh-forwarding-guidance.py" "$ROOT/docs/security.md"
 
 printf 'ok: host-scoped SSH transport identity lifecycle is fail-closed\n'

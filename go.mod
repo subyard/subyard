@@ -37,6 +37,7 @@ require (
 	golang.org/x/term v0.47.0
 	google.golang.org/grpc v1.85.0
 	modernc.org/sqlite v1.61.0
+	mvdan.cc/sh/v3 v3.12.0
 )
 
 require (

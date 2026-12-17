@@ -5,17 +5,20 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 PROFILE = Path(__file__).resolve().parents[1]
 ROOT = PROFILE.parents[2]
 SKILL = PROFILE / 'skills/subyard-test-vms'
 LINKS = ('.agents/skills', '.claude/skills', '.config/opencode/skills', '.pi/agent/skills', '.hermes/skills')
+sys.path.insert(0, str(ROOT / 'tests/helpers'))
+from skill_guidance import examples, require_guide
+
 spec = importlib.util.spec_from_file_location('deliver', ROOT / 'config/skills/deliver.py')
 deliver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deliver)
@@ -72,9 +75,8 @@ class ClientProfile(unittest.TestCase):
             ['go', 'run', './tests/helpers/yaml-to-json'], cwd=ROOT, input=front, text=True))
         self.assertEqual(metadata['name'], self.canonical.name)
         self.assertTrue(metadata['description'].strip())
-        links = [urlsplit(link) for link in re.findall(r'\]\(([^)\s]+)\)', body)]
-        self.assertTrue(any(link.path.endswith('/docs/test-vms.md') and
-                            link.fragment == 'pool-facts-for-agents' for link in links))
+        require_guide(body, 'test-vms.md', 'pool-facts-for-agents')
+        self.check_guidance(body)
         self.assertEqual(self.provision('--check'), 0)
         receipt = json.loads((self.root / 'var/lib/subyard/agent-skills/profile-test-vms-client.json').read_text())
         self.assertTrue(receipt['extra'])
@@ -108,6 +110,70 @@ class ClientProfile(unittest.TestCase):
         for name in ('SKILL.md', 'client.sh', 'service-route.py'):
             self.assertIn(f'config/profiles/test-vms-client/skills/subyard-test-vms/{name}', files)
         self.assertFalse([path for path in files if '__pycache__' in path or path.endswith('.pyc')])
+
+    def check_guidance(self, body):
+        prose = ' '.join(body.lower().split())
+        self.assertLessEqual(len(prose.split()), 520, 'keep the skill brief enough for discovery')
+        for state in ('available', 'held', 'busy', 'provisioning', 'draining', 'recovering', 'capacity',
+                      'quarantined', 'stopped', 'legacy', 'unavailable'):
+            self.assertRegex(prose, rf'\b{state}\b')
+        for topic in (r'\broot\b', r'(?:reset|renew|extend)\w* .{0,25}idle', r'(?:cannot|can.t) reach',
+                      r'private networks?', r'other slots', r'(?:nothing|no data) .{0,30}surviv',
+                      r'(?:release|expiry).{0,20}(?:release|expiry)', r'e2e_quarantine',
+                      r'capacity.{0,80}wait|wait.{0,80}capacity', r'recovering.{0,60}retry|retry.{0,60}recovering'):
+            self.assertRegex(prose, topic)
+        client = self.canonical / 'client.sh'
+        help_text = subprocess.check_output(['bash', str(client), '--help'], text=True)
+        known = set(re.findall(r'^  (\w+)\b', help_text, re.M))
+        seen = set()
+        handle = self.root / 'handles' / 'aabbccdd'
+        handle.mkdir(parents=True)
+        for name in ('active.lock', 'lease.json'):
+            (handle / name).touch()
+        for span in examples(body):
+            args = shlex.split(span)
+            if args[:2] == ['yard', 'test-vms']:
+                self.assertIn(args[2], {'logs', 'recover'})
+                self.assertEqual(args[3:5], ['--slot', 'N'])
+                self.assertEqual(len(args), 5)
+                continue
+            if args[:1] == ['bash']:
+                self.assertEqual(args[1], '/usr/local/share/subyard/skills/subyard-test-vms/client.sh')
+                args = args[2:]
+            elif args[:1] == ['client.sh']:
+                args = args[1:]
+            elif len(args) > 1 and args[0].startswith('--'):
+                args = ['acquire', '--slot', 'N', *args]
+            elif len(args) < 2:
+                # Inline mentions such as "copy results out with exec" are references.
+                continue
+            elif args[0] not in known and 'HANDLE' not in args and not any(word.startswith('--') for word in args[1:]):
+                continue
+            self.assertIn(args[0], known, span)
+            seen.add(tuple(args[:4]))
+            value_index = args.index('--image') + 1 if '--image' in args else len(args) - 1
+            self.assertLess(value_index, len(args), span)
+            variants = args[value_index].split('|') if '--image' in args else [args[value_index]]
+            for value in variants:
+                invocation = [*args[:value_index], value, *args[value_index + 1:]]
+                invocation = [{'N': '2', 'HANDLE': handle.name, 'COMMAND': 'true'}.get(word, word)
+                              for word in invocation if word != '[ARG...]']
+                result = subprocess.run(['bash', '-ec', '''
+                    source "$1"
+                    HANDLE_BASE="$2"
+                    shift 2
+                    # Stub the service and lease transport after the real CLI parser.
+                    resolve_service_selection() { exit 0; }
+                    load_handle() { VM_COUNT=2; CLIENT_CONFIG=fixture; }
+                    handle_keeper_running() { :; }
+                    release_handle() { :; }
+                    ssh() { :; }
+                    client_main "$@"
+                ''', 'skill-example', str(client), str(handle.parent), *invocation], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, f'{span}: {result.stderr}')
+        self.assertLessEqual({'status', 'acquire', 'exec', 'release', 'leases', 'logs', 'errors'},
+                             {command[0] for command in seen})
+        self.assertIn(('exec', 'HANDLE', '--', 'true'), seen, 'include an idle-renewal example')
 
 
 if __name__ == '__main__':
