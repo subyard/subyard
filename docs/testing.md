@@ -21,7 +21,8 @@ Test selection still follows the skill's risk-based policy.
 
 `make lint` runs golangci-lint with a curated gosec rule set over the Go code in `cmd`, `internal`,
 `config`, and `keyanswer`, actionlint (including ShellCheck on workflow `run:` blocks),
-offline zizmor over `.github/workflows`, and Ruff's `F` rules over every tracked Python file.
+offline zizmor over `.github/workflows`, Ruff's `F` rules over every tracked Python file, and
+`make testing-docs-check` for the generated coverage tables.
 Zizmor runs its regular audit plus medium and high severity auditor findings, including
 references to secrets from jobs without an environment.
 `make verify` and CI's `verify-go` job include this gate. The pinned official Linux amd64/arm64
@@ -236,6 +237,11 @@ Bootstrap checks runtime ownership before interpreting checkout markers. Another
 A native-only checkout gets neutral guidance. The diagnostic environment value
 `SUBYARD_SOURCE_INGRESS_V1_CLASS=legacy` accompanies its descriptor; it grants no authority.
 
+Run `make testing-docs` after changing the [check declarations](reference/release-publication.md#acceptance-collector)
+or the [coverage notes](testing-coverage.json). The generated tables use the declared check IDs,
+including the Periodic aliases for split P0 lanes.
+
+<!-- BEGIN generated coverage-ownership -->
 | Contract | Owning unit checks | Local integration | Physical gate | Trigger |
 | --- | --- | --- | --- | --- |
 | Read-only installation check | `go:application`: `TestConformance*` golden JSON/text and contract errors; owning release, host, credential, config, project-store and journal inspection checks; `go:adapters/hostruntime`: `TestHostCheckPreflightGoldenAndInspection` pins `check --host` output | `go:cli`: `TestInstallationCheck*` with non-writable homes and every independent finding, admission and usage cases | `p0:peer`: `yard check --json` is `ok` on the clean release install | `yard check`, its owners or `check --host` changes |
@@ -248,7 +254,7 @@ A native-only checkout gets neutral guidance. The diagnostic environment value
 | Zabbly signing-key download and repository convergence | — | `tests/zabbly-download.sh`: bounded download, atomic output, and repository caller contracts | Periodic-only `periodic:zabbly-download-smoke`: both callers fetch the real HTTPS key and verify ownership, mode, and repeat convergence | Zabbly repository setup or the shared download helper |
 | Multi-hop update path | `go:releasetransition`: `TestUpdatePathTable*` table validation and hop selection; `go:adapters/releaseruntime`: `TestShippedUpdatePathTableMatchesSourcePolicy` | `go:adapters/releaseruntime`: `TestUpdatePath*` and `TestOfflineUpdatePathRefusesEveryMissingHop` redirect a verified synthetic multi-hop target to its first hop, report the path in `--check` and refuse every missing offline hop; `go:cli`: `TestUpdatePathContinu*` and `TestUpdateCommandWalksThroughTheHop` and `TestUpdateCommandResumesAnInterruptedHop` continue with the hop's launcher only after a ready hop, including after activation repair or after resuming the interrupted hop's exact journal, and report the remaining path otherwise | No published multi-hop path exists yet; the first boundary move with a hop above the walker release adds a published-upgrade chain through that hop | Update path table, walker or continuation changes |
 | Retired source ingress refuses without mutation | `go:cli`: `TestReleaseTransitionIngressFactoryRefusesSourceByClass` | `go:cli`: `TestRetiredSourceHelpersDoNotWritePathsDuringRecovery` preserves filesystem/journal/entrypoints; `shell:engine-release`: pre-Go bootstrap refuses before publication; `go:migration`: `TestBootstrapRediscoversInterruptedSourceIngressFromRecovery` preserves recovery; `TestBootstrapSourceClassificationMatrix` enumerates marker, runtime, journal and path combinations before writes | None; retained source ingress has host-free bootstrap coverage only | Source ingress or bootstrap changes |
-| Ordinary commands ignore retired V1 files | `go:cli`: `TestMutationGateIgnoresV1Files`, repair tests and V2 gate/RPC regressions; `go:migration`: source-history binding ignores V1 state and unsafe paths; `TestSourceHistoryBindsCommittedV1FilesAsAbsent` pins the candidate binding despite committed V1 history; `TestV2CompatibilityIngressSkipsLegacyLeafWithoutJournaledLegacyStep` preserves source-only inspection; `go:adapters/releaseruntime`: source policy ignores V1 files | `go:cli`: `TestFullUninstallDoesNotRequireMigration`; historical creator contracts remain migration-independent; `TestV2CompatibilityIngressRefusesUnfinishedImportWithoutWrites` refuses unfinished imports and replacement without writes, preserves completed V2 provenance; `TestMutationGateRefusesUnfinishedV1ImportBeforeRetainedOwner` prevents sealed-owner execution, including the progress version probe after activation, and replacement publication; V2 evidence/checkpoint tests stay | Required `p0:full-uninstall`, published anchor upgrade/rollback and `p0:newer-release` | V1 gate removal; supported installations are assumed to have no V1 journals, stray files are not read by ordinary admission |
+| Ordinary commands ignore retired V1 files | `go:cli`: `TestMutationGateIgnoresV1Files`, repair tests and V2 gate/RPC regressions; `go:migration`: source-history binding ignores V1 state and unsafe paths; `TestSourceHistoryBindsCommittedV1FilesAsAbsent` pins the candidate binding despite committed V1 history; `TestV2CompatibilityIngressSkipsLegacyLeafWithoutJournaledLegacyStep` preserves source-only inspection; `go:adapters/releaseruntime`: source policy ignores V1 files | `go:cli`: `TestFullUninstallDoesNotRequireMigration`; historical creator contracts remain migration-independent; `TestV2CompatibilityIngressRefusesUnfinishedImportWithoutWrites` refuses unfinished imports and replacement without writes, preserves completed V2 provenance; `TestMutationGateRefusesUnfinishedV1ImportBeforeRetainedOwner` prevents sealed-owner execution, including the progress version probe after activation, and replacement publication; V2 evidence/checkpoint tests stay | Required `vm:p0-full-uninstall`, published anchor upgrade/rollback and `p0:newer-release` | V1 gate removal; supported installations are assumed to have no V1 journals, stray files are not read by ordinary admission |
 | Source authorization, journal binding and recovery | `go:releasetransition`: journal codecs and in-memory source inspection normalization | `go:releasetransition`: source order/drift/recovery over filesystem fixtures; `go:cli`: candidate process/source ingress checks; `shell:engine-release`: installer/update/rollback | Published anchor update (`vm:published-upgrade/anchor`) and `p0:newer-release`: supported caller, retained data and unfinished-journal replacement | Transition/installer changes |
 | Runtime release retention | `go:releasetransition`: `TestRuntimeReleaseRetention*` and `TestReleaseReferencesReadEveryProtectedRecord`: candidate selection, kept newer publications, interrupted removal and retry, changed links, unexpected protected entries | `go:releasetransition`: `TestV2Transition*Release*` over filesystem fixtures: retirement after verified readiness under the update lock, none after a failed update, ready warning and retry | `p0:release-smoke`: the first candidate update retires a planted older unreferenced publication; no update or rollback reports pending retention and none leaves an unfinished retirement | Release retention, release store layout or protected record namespace changes |
 | Config precedence, safe diagnostics and drift | `go:config`: `TestResolveIntegrationSelection` | `go:config`: precedence over persisted layers; `go:cli`: config paths/show/status/apply tests use persisted config fixtures and native materialization; `shell:engine-release`: installed process checks | `p0:init-settings`: config apply/status plus actual guest file hash | Config resolver/materializer changes |
@@ -293,8 +299,9 @@ A native-only checkout gets neutral guidance. The diagnostic environment value
 | Guest temporary storage | `go:adapters/reconcileruntime`: `TestDiskTmpGuestPolicy`, `TestDiskTmpPolicyWaitsForGuestBoot`, `TestDiskTmpPendingDistinguishesReboot`, `TestDiskTmpCheckReportsEveryIndependentFinding`, `TestDiskTmpAgeingKeepsReferencedEntries`, `TestDiskTmpPolicyRollsBackToPublishedRelease`, `TestProvisionDiagnosticNamesEveryUnmetCondition` | `tests/create-subyard-docker-apparmor.sh`: ordinary creation, post-restart boot completion before VM network inspection, remote fixture image inputs in an isolated project, configured cloud-image user provisioning and existing-yard preservation; `tests/release-candidate.sh`: fresh native bootstrap context, failed inspection refusal and container/VM restart identities | `dev/e2e/disk-tmp-acceptance.sh`, Periodic-only nested `periodic:disk-tmp-acceptance`: installed minimal container/VM creation, safe active-tmpfs transition, native reboot, runtime ageing of unreferenced entries and policy rollback | Common guest storage policy/readiness changes |
 | Disk-/tmp migration restarts | `go:migration`: safety before stop, approved session-interrupting stop, stopped-yard no-op, marker completion and identity/cancellation guards; `go:cli`: pre-execution decline, marker-derived readiness and retry; `go:releasetransition`: interrupted per-yard rows | `tests/agent-e2e.sh`: single-history dispatch and owned cleanup; `go:adapters/incusclient`: sealed-engine CPU helper | `dev/e2e/p0-acceptance.sh --slot N --lane yard-maintenance`: published 0.28.0 → 0.28.1 hop, then explicitly synthetic pending-marker/foreign-policy drift on both running VM yards and the frozen candidate's zero-step update and its current-release retry: upfront disclosure and decline, approved live SSH session interruption and the VM start policy grant, isolated guest preflight failure, ready warnings, UUID/data preservation, read-only check and marker-only retry | Disk-/tmp migration, CPU helper, selected guest init admission or maintenance lane changes |
 | Same-host network policy: links, isolation, spoofing and reboot | `go:yardnetwork`: planner, policy, ingress and service contracts including clean bounded stops | `tests/init-network-convergence.sh`, `tests/lib-power-network.sh`: shell network convergence and boot ordering | `dev/e2e/yard-network-policy.sh --slot N`, Periodic-only `periodic:yard-network-policy`: on a fresh VM, which it refuses otherwise: installed frozen candidate, three real yards, isolation enabled by the first init on a new host, saved and isolated links, spoofing refusal, host reboot with resumed policy, isolated and final teardown | Network policy, ACL, NIC binding or network power changes |
-| Host NetworkManager guard and admin uplink | `go:adapters/hostruntime`: the shared `tests/fixtures/nm-guard-vectors` rule, `nm-guard-formats`, `nm-guard-static` and `nm-guard-state` fixtures, the unread refusal, missing, foreign and unreadable records, the file identity binding, a linked guard read as `unbound`, the `unbound` init-then-reboot remedy, bridge state and route errors reported together, reboot reminder; `go:adapters/reconcileruntime`: the separate `network-guard` stage; `go:releasetransition`: the `nm-device-guard-v1` rollback boundary | `tests/lib-power-network.sh`: the same fixtures and `tests/fixtures/nm-list-selects.txt`, a failure on any NetworkManager reload or restart, the unread first write and stop with a missing or foreign record, the reboot that loads it, bridge names refreshing only the identity, hand restores and retargeted links read as `unbound`, a crash between publish and record, the early stop after an unread or truncated-guard migration and a failed record write, `managed=1` and edited-out repairs recorded unread, NetworkManager starting during the write, failed record and boot ID reads, failed link reads that void migration evidence, failed reads reported with independent refusals, persisted yard-owned bridge names and live pins for the selected yard, failed inventories, refusals together without changes, failed nmcli reads, inactive NetworkManager, teardown, provable and undecidable migration lists; `tests/install-incus-data-home.sh`: no reload or restart; `tests/init-network-convergence.sh`: planning drift | `dev/e2e/nm-admin-uplink.sh --slot N --lane upgrade|fresh`: taken uplink, refused then reload-free update with a `docker*` notice, refused rollback, init and start before the reboot, boot restore, last-yard teardown with a surviving foreign bridge; first init stop, `eth9` veth, tap, guest restart, managed foreign bridge and guarded pending yard bridge across reboot, teardown | NetworkManager guard, its validators or route-device checks |
+| Host NetworkManager guard and admin uplink | `go:adapters/hostruntime`: the shared `tests/fixtures/nm-guard-vectors` rule, `nm-guard-formats`, `nm-guard-static` and `nm-guard-state` fixtures, the unread refusal, missing, foreign and unreadable records, the file identity binding, a linked guard read as `unbound`, the `unbound` init-then-reboot remedy, bridge state and route errors reported together, reboot reminder; `go:adapters/reconcileruntime`: the separate `network-guard` stage; `go:releasetransition`: the `nm-device-guard-v1` rollback boundary | `tests/lib-power-network.sh`: the same fixtures and `tests/fixtures/nm-list-selects.txt`, a failure on any NetworkManager reload or restart, the unread first write and stop with a missing or foreign record, the reboot that loads it, bridge names refreshing only the identity, hand restores and retargeted links read as `unbound`, a crash between publish and record, the early stop after an unread or truncated-guard migration and a failed record write, `managed=1` and edited-out repairs recorded unread, NetworkManager starting during the write, failed record and boot ID reads, failed link reads that void migration evidence, failed reads reported with independent refusals, persisted yard-owned bridge names and live pins for the selected yard, failed inventories, refusals together without changes, failed nmcli reads, inactive NetworkManager, teardown, provable and undecidable migration lists; `tests/install-incus-data-home.sh`: no reload or restart; `tests/init-network-convergence.sh`: planning drift | `dev/e2e/nm-admin-uplink.sh --slot N --lane upgrade\|fresh`: taken uplink, refused then reload-free update with a `docker*` notice, refused rollback, init and start before the reboot, boot restore, last-yard teardown with a surviving foreign bridge; first init stop, `eth9` veth, tap, guest restart, managed foreign bridge and guarded pending yard bridge across reboot, teardown | NetworkManager guard, its validators or route-device checks |
 | Evidence reuse and gate completeness | `tests/release-acceptance.sh`: command/source/assets/helper/environment binding, tamper, incomplete and inherited-chain refusal | Existing `import`/`transfer`, validated by `load_bound`; execution prints direct/inherited reuse reason | Required fresh/continuous/full gates remain separate | Evidence/runner/dependency changes; T1; an equal executable alone is insufficient |
+<!-- END generated coverage-ownership -->
 
 Go packages can contain both unit and local integration checks; the fixture boundary
 determines their evidence, rather than the test language or package name.
@@ -879,9 +886,9 @@ is separate from [release acceptance](reference/release-publication.md#acceptanc
 Published upgrades
 use the TSV's `direct`/`refusal` expectation (`anchor` and `hop` rows are direct) and the catalog's
 exact agent selection; uncatalogued direct rows run agent-free and refusal rows run the refusal
-scenario as `published:VERSION`. The catalog's full P0 check runs as its separate lanes,
-except `boundary` and `cleanup`; a lane that the catalog also declares as its own check (the
-`split-covered` line of `--list-lanes`) keeps this `p0:` run instead of a duplicate `vm:` check. The `pool` job first installs the candidate's `test-vms` service on a
+scenario as `published:VERSION`. The Periodic matrix lists separate runs for full P0 lanes in
+catalog order, skips the local-only `boundary` and `cleanup` lanes, and uses `p0:` aliases for split
+release checks. The `pool` job first installs the candidate's `test-vms` service on a
 runner and holds one real lease; each check or batch of checks then runs on its own
 fresh runner through `dev/ci/periodic-e2e.sh`, which refuses to run anywhere but a disposable hosted runner. The runner
 becomes an ordinary owner with the packaged candidate. A dispatch can select
@@ -1009,31 +1016,38 @@ are yard stops and starts, not host reboots.
 
 A manual dispatch can name the check ids to run in `checks`. The planner refuses the dispatch if
 any requested check is unavailable for its image, or if `checks` is not empty but names no check
-id; leave it empty for the default checks. A check the planner marks `manual`, such as
-`p0:dependencies`, runs only when named there. The standalone leased-VM checks below are also
-dispatch-only on all three images. They use the normal candidate bundle and do not add release
-acceptance gates. For `periodic:integration-remote`, the controller rebundles the candidate's
-source so the fixture can build a runtime with a synthetic profile. Controller budgets include
-lease setup and fixture execution, followed by up to 10 minutes for TERM cleanup. Intel retries
-use the same check ID and image.
+id. Leave it empty for the default checks. The declared dispatch-only checks below use the normal
+candidate bundle. For `periodic:integration-remote`, the controller rebundles the candidate's
+source so the fixture can build a runtime with a synthetic profile. Declared controller budgets
+include lease setup and fixture execution, followed by up to 10 minutes for TERM cleanup. When no
+budget is declared, the controller or workflow supplies it. Intel retries use the same check ID
+and image. Rows without fixture notes show the declared entry point and arguments.
 
-| Check ID | Controller budget | Fixture |
-| --- | ---: | --- |
-| `p0:real-incus` | 90 min | Hosted runner on ubuntu-24.04, one VM with Intel retry on the other images; real Incus container and nested VM lifecycle |
-| `p0:reboot-verify` | 90 min | One VM, published anchor upgrade, compatible rollback and roll-forward, two reboots |
-| `periodic:entity-naming-acceptance` | 60 min | Two VMs, real SSH, host registration and identity lifecycle |
-| `periodic:preview-acceptance` | 90 min | Two VMs, local and remote container previews with a synthetic Tailnet route |
-| `periodic:preview-acceptance/canonical` | 90 min | Two VMs, canonical remote project routing |
-| `periodic:preview-acceptance/codex-export` | 90 min | Two VMs, Codex export over real SSH with a synthetic desktop handler |
-| `periodic:status-fast-acceptance` | 45 min | One VM, real Incus container space/cache and bind-mount accounting |
-| `periodic:producer-lifecycle` | 120 min | One VM, real container and synthetic profile producer lifecycle |
-| `periodic:yard-adoption` | 60 min | Hosted runner on ubuntu-24.04, one VM with Intel retry on the other images; container and nested VM adoption |
-| `periodic:integration-remote` | 60 min | One VM, real loopback SSH and exact remote plans |
-| `periodic:operator-extras-upgrade` | 60 min | One VM, KVM device attachment on the published baseline and detach on the candidate |
-| `periodic:broker-storage-contract` | 45 min | Hosted runner on ubuntu-24.04, one VM with Intel retry on the other images; real storage adapter and a firmware-only nested VM |
-| `profile:github/installed-worker` | 120 min | Two VMs, installed worker with synthetic credentials and real SSH/SOPS sync |
-| `profile:github/release-activation` | 120 min | One VM, published predecessor, candidate and synthetic successor |
-| `profile:test-vms/service-container` | 120 min | Hosted runner on ubuntu-24.04, one larger VM with Intel retry on the other images; service registration with a held nested lease |
+<!-- BEGIN generated dispatch-checks -->
+| Check ID | Controller budget | Tier | Lease VMs | Fixture |
+| --- | --- | --- | --- | --- |
+| `p0:dependencies` | Default | system-container | 1 | `bash dev/e2e/p0-acceptance.sh --lane dependencies` |
+| `periodic:incus-group-reexec` | 30 min | system-container | 1 | `bash dev/e2e/incus-group-reexec.sh` |
+| `p0:real-incus` | 90 min | runner (ubuntu-24.04), vm (debian-13), vm (ubuntu-26.04) | 1 | Real Incus container and nested VM lifecycle |
+| `p0:reboot-verify` | 90 min | vm | 1 | Published anchor upgrade, compatible rollback and roll-forward, two reboots |
+| `periodic:entity-naming-acceptance` | 60 min | vm | 2 | Real SSH, host registration and identity lifecycle |
+| `periodic:preview-acceptance` | 90 min | vm | 2 | Local and remote container previews with a synthetic Tailnet route |
+| `periodic:preview-acceptance/canonical` | 90 min | vm | 2 | Canonical remote project routing |
+| `periodic:preview-acceptance/codex-export` | 90 min | vm | 2 | Codex export over real SSH with a synthetic desktop handler |
+| `periodic:status-fast-acceptance` | 45 min | vm | 1 | Real Incus container space/cache and bind-mount accounting |
+| `periodic:producer-lifecycle` | 120 min | vm | 1 | Real container and synthetic profile producer lifecycle |
+| `periodic:yard-adoption` | 60 min | runner (ubuntu-24.04), vm (debian-13), vm (ubuntu-26.04) | 1 | Container and nested VM adoption |
+| `periodic:integration-remote` | 60 min | vm | 1 | Real loopback SSH and exact remote plans |
+| `periodic:operator-extras-upgrade` | 60 min | vm | 1 | KVM device attachment on the published baseline and detach on the candidate |
+| `periodic:broker-storage-contract` | 45 min | runner (ubuntu-24.04), vm (debian-13), vm (ubuntu-26.04) | 1 | Real storage adapter and a firmware-only nested VM |
+| `profile:amnezia/published` | Default | vm | 2 | `bash config/profiles/amnezia/tests/e2e/acceptance.sh --lane published` |
+| `profile:amnezia/published-hop` | Default | vm | 2 | `bash config/profiles/amnezia/tests/e2e/acceptance.sh --lane published-hop` |
+| `profile:android/share-vm` | Default | runner (ubuntu-24.04) | 1 (`android-test`) | `bash config/profiles/android/tests/e2e/acceptance.sh --lane share-vm` |
+| `profile:android/recovery` | Default | runner (ubuntu-24.04) | 1 (`android-test`) | `bash config/profiles/android/tests/e2e/acceptance.sh --lane recovery` |
+| `profile:github/installed-worker` | 120 min | vm | 2 | Installed worker with synthetic credentials and real SSH/SOPS sync |
+| `profile:github/release-activation` | 120 min | vm | 1 | Published predecessor, candidate and synthetic successor |
+| `profile:test-vms/service-container` | 120 min | runner (ubuntu-24.04), vm (debian-13), vm (ubuntu-26.04) | 1 (`android-test`) | Service registration with a held nested lease |
+<!-- END generated dispatch-checks -->
 
 Checks whose contract does not depend on the
 lease image run by default only on some images and are `manual` on the others: the

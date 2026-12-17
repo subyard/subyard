@@ -12,6 +12,7 @@ RUNNER='tests/real-host/adapter-contracts.sh'
 fail() { die "workflow real-adapter gate: $*"; }
 
 python3 -B "$ROOT/tests/test-lane-matrices.py"
+python3 -B "$ROOT/tests/test-p0-declarations.py"
 [ -x "$ROOT/$RUNNER" ] || fail "shared runner is missing or not executable: $RUNNER"
 
 verify_entrypoint="$(awk '/^test verify:/ {inside=1; next} inside && /^[^[:space:]]/ {exit} inside {print}' "$ROOT/Makefile")"
@@ -1951,7 +1952,6 @@ assert regular_checks["continue-on-error"] == "${{ matrix.optional || false }}"
 for lane in ("power-systemd", "legacy-continuation"):
     assert "vm:p0-" + lane in a.CI_HOSTED_CHECKS and "vm:p0-" + lane not in entries
     assert entries["p0:" + lane] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, "--slot", "1"]
-import subprocess
 # An inventory without the owning profiles can still be planned and refuses their explicit IDs.
 owners = {name.split(":", 1)[1].split("/", 1)[0] for name in profile_dispatch}
 without_owners = {name: profile for name, profile in profile_inventory.items() if name not in owners}
@@ -1990,11 +1990,11 @@ for name, manifest, job, default_images in (
                           if item["id"] == profile_id]
                 expected = {"id": profile_id, "tier": "vm", "command": ["--image", image, *release_command, "--slot", "1"]}
                 assert checks == ([(job, expected)] if image in default_images else [])
-# Moving a dispatch-only P0 lane into the full inventory must expose the collision
-# even when the dispatch selects unrelated checks.
-p0_lanes = subprocess.check_output(["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"], cwd=root, text=True)
-with patch.object(p, "subprocess") as inventory_runner:
-    inventory_runner.check_output.return_value = re.sub(r"(?m)^full\t.+$", r"\g<0> reboot-verify real-incus", p0_lanes)
+# A declared Periodic alias must not shadow another check, even for an unrelated selection.
+aliases = {"vm:p0-power-systemd": "p0:reboot-verify", "vm:p0-release": "p0:real-incus"}
+colliding_core = core | {"checks": [entry | {"periodic_id": aliases[entry["id"]]} if entry["id"] in aliases else entry
+                                    for entry in core["checks"]]}
+with patch.object(p.declarations, "load_core", return_value=colliding_core):
     for selected in (None, "", "p0:peer"):
         try:
             p.plan(root, debian, selected)
@@ -2086,18 +2086,5 @@ with patch.object(p.declarations, "load_core", return_value=moved_core):
     assert next(item["cpu"] for item in moved["nested"]["include"] if item["id"] == maintenance) == 5
     runner = [item for item in moved["checks"]["include"] if item["id"] == "p0:legacy-continuation"]
     assert runner[0]["command"][:2] == ["--image", "ubuntu-24.04"]
-lanes_command = ["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"]
-listing = subprocess.check_output(lanes_command, cwd=root, text=True)
-native_output = subprocess.check_output
-for broken in (listing.replace("split-covered\t", "split-covered\tboundary "),
-               "".join(line for line in listing.splitlines(True) if not line.startswith("split-covered\t"))):
-    with patch.object(p.subprocess, "check_output",
-                      side_effect=lambda command, *args, **kwargs: broken if command == lanes_command else native_output(command, *args, **kwargs)):
-        try:
-            p.plan(root)
-        except SystemExit as error:
-            assert "split lane" in str(error)
-        else:
-            raise AssertionError("periodic plan accepted a split lane without exactly one release catalog check")
 PY
 printf 'ok: hosted VM workflow binds exact candidates and periodic upgrades retain catalog coverage\n'

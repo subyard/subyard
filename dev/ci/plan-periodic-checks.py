@@ -3,7 +3,6 @@
 import argparse
 import json
 import pathlib
-import subprocess
 import sys
 from collections import Counter
 
@@ -12,62 +11,16 @@ sys.path.insert(0, str(ROOT / "dev"))
 import test_declarations as declarations
 
 SLOT = 1
-P0_SCRIPT = ["bash", "dev/e2e/p0-acceptance.sh", "--lane"]
-
-
-def p0_lanes(root, catalog):
-    lines = subprocess.check_output([*P0_SCRIPT[:2], "--list-lanes"], cwd=root, text=True).splitlines()
-    full = [line.split("\t", 1)[1].split() for line in lines if line.startswith("full\t")]
-    if len(full) != 1 or not full[0]:
-        raise SystemExit("plan-periodic-checks: P0 full lane inventory is missing")
-    split = [line.split("\t", 1)[1].split() for line in lines if line.startswith("split-covered\t")]
-    split_lanes = split[0] if len(split) == 1 else []
-    split_owners = {entry["id"]: set(entry["requires"]) for entry in catalog["checks"] if "requires" in entry}
-    split_checks = {}
-    for entry in catalog["checks"]:
-        command = entry["command"]
-        if entry["release"] and command[:3] == P0_SCRIPT and len(command) == 4 and command[3] in split_lanes:
-            split_checks.setdefault(command[3], []).append(entry)
-    # The collector counts the split-covered run together with exactly these checks.
-    if (not split_lanes or not set(split_lanes) <= set(full[0])
-            or any(len(split_checks.get(lane, [])) != 1 for lane in split_lanes)
-            or list(split_owners.values()) != [{entries[0]["id"] for entries in split_checks.values()}]):
-        raise SystemExit("plan-periodic-checks: each P0 split lane needs exactly one release catalog check, "
-                         "all required by the split-covered full check")
-
-    placements = {entry["id"]: entry for entry in catalog["checks"] if entry.get("p0_full")}
-    if missing := placements.keys() - {"p0:" + lane for lane in full[0]}:
-        raise SystemExit("plan-periodic-checks: declarations for missing P0 lanes: " + " ".join(sorted(missing)))
-    for lane, (entry,) in split_checks.items():
-        placements["p0:" + lane] = entry
-    lanes = []
-    # The pool job covers its boundary separately. A fresh runner has no earlier lane's leftovers.
-    for lane in full[0]:
-        if lane not in catalog.get("p0_excluded", []):
-            name = "p0:" + lane
-            entry = placements.get(name, {})
-            if entry.get("p0_full"):
-                lanes.append(matrix_check(entry, declarations.launch_command(entry, SLOT)))
-            else:
-                lanes.append((entry, {"id": name, "command": declarations.slot_command([*P0_SCRIPT, lane], SLOT)}))
-    return lanes, split_owners.keys() | set().union(*split_owners.values())
 
 
 def published_lanes(root, core):
     """Keep automatic agent-free runs for TSV baselines outside the release catalog."""
-    declared = {entry["id"] for entry in core["checks"] if entry["release"]}
-    for line in (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines():
-        if not line:
-            continue
-        version, _, _, expectation = line.split("\t")
-        catalog_version = expectation if expectation in ("anchor", "hop") else version
-        if expectation == "pin" or "vm:published-upgrade/" + catalog_version in declared:
-            continue
+    for name, version, expectation in declarations.periodic_baselines(root, core):
         agents = "none" if expectation in ("direct", "anchor", "hop") else "refusal"
         placement = {"images": core.get("published_images", declarations.IMAGES)}
         if tuple(map(int, version.split("."))) < (0, 34, 0):
             placement["tier_reason"] = "legacy-route-guard"
-        yield placement, {"id": "published:" + version,
+        yield placement, {"id": name,
                           "command": [*declarations.slot_command(["dev/agent-e2e.sh"], SLOT), "--purpose", "published-upgrade",
                                       "--vm-count", "1", "--vm", "1", "--", "bash", "dev/e2e/published-upgrade.sh",
                                       version, agents]}
@@ -117,7 +70,7 @@ def pack(include, image, batches, declared):
             if not entry["timeout_seconds"]:
                 command = ["--image", image, *declarations.launch_command(entry | {"timeout_seconds": seconds}, SLOT)]
             elif command[2:3] != ["timeout"]:
-                # A declared bound that the command does not apply, as for a P0 lane outside p0_full.
+                # A declared bound that the command does not apply, as for a split P0 lane.
                 command = [*command[:2], "timeout", "--signal=TERM", "--kill-after=600s", f"{seconds}s", *command[2:]]
             batch.append({"id": check["id"], "command": command, "timeout_seconds": seconds})
         first[checks[0]["id"]] = {"id": f"batch:{batches['tier']}/{number}", "tier": batches["tier"],
@@ -130,15 +83,29 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
     core = declarations.load_core(root)
     profiles = declarations.profile_inventory(root)
     profile_checks = [entry for name, profile in profiles.items() for entry in declarations.profile_checks(name, profile)]
-    p0, split = p0_lanes(root, core)
+    declared = {entry["id"]: entry for entry in core["checks"]}
+    full_order = core.get("p0_full_order", [])
+    ordinary = [entry for name, entry in declared.items()
+                if name not in full_order and entry.get("periodic_id", name) is not None]
     include = [matrix_check(entry, declarations.slot_command(declarations.release_command(entry), SLOT)
                             if entry["id"].startswith("vm:") else declarations.launch_command(entry, SLOT))
-               for entry in core["checks"] if entry["release"] and entry["id"] not in split and not entry.get("p0_full")]
+               for entry in ordinary if entry["release"]]
     include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in profile_checks if entry["schedule"] == "periodic")
+    p0 = []
+    for name in full_order:
+        entry = declared[name]
+        periodic_id = entry.get("periodic_id", name)
+        if periodic_id is None:
+            continue
+        # The split checks keep their separate Periodic IDs and their existing workflow budget.
+        if periodic_id != name:
+            command = declarations.slot_command(entry["command"], SLOT, entry.get("slot_index"))
+        else:
+            command = declarations.launch_command(entry, SLOT)
+        p0.append(matrix_check(entry | {"id": periodic_id}, command))
     include.extend(p0)
     include.extend(published_lanes(root, core))
-    include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in core["checks"]
-                   if not entry["release"] and not entry.get("p0_full"))
+    include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in ordinary if not entry["release"])
     include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in profile_checks if entry["schedule"] == "dispatch")
 
     check_ids = Counter(check["id"] for _, check in include)
@@ -175,7 +142,8 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
     elif checks is not None:
         include = [item for item in include if not item[0].get("manual")]
     if batch:
-        declared = {entry["id"]: entry for entry in [*core["checks"], *profile_checks]}
+        declared.update((entry["id"], entry) for entry in profile_checks)
+        declared.update((entry["id"], entry) for entry, _ in p0)
         if groups := declarations.load_groups(root, declared):
             include = pack(include, image, groups["periodic_batches"], declared)
     return {"checks": {"include": [check for check, nested in include if not nested]},
