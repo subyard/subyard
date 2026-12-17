@@ -320,5 +320,7 @@ cleanup_block="$(sed -n '/^sshdir=/,/^known=/p' "$teardown_script" | sed '$d')"
   || fail 'teardown removes the shared transport identity'
 ! grep -Fq 'OPERATOR_HOME=' "$teardown_script" \
   || fail 'teardown recomputes the typed operator home from passwd'
+! grep -Eq 'rm .*(\$snip|\$\{?YARD_SNIP)' "$teardown_script" \
+  || fail 'teardown root unlinks the operator SSH snippet'
 
 printf 'ok: host-scoped SSH transport identity lifecycle is fail-closed\n'
