@@ -85,6 +85,7 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
     profile_checks = [entry for name, profile in profiles.items() for entry in declarations.profile_checks(name, profile)]
     declared = {entry["id"]: entry for entry in core["checks"]}
     full_order = core.get("p0_full_order", [])
+    # A null Periodic ID keeps a catalog check out of both parts of the matrix.
     ordinary = [entry for name, entry in declared.items()
                 if name not in full_order and entry.get("periodic_id", name) is not None]
     include = [matrix_check(entry, declarations.slot_command(declarations.release_command(entry), SLOT)

@@ -23,6 +23,11 @@ def main():
     expected = Counter(row.split("\t")[0] for row in listed if not row.startswith("split-covered\t"))
     actual = Counter(lanes.values())
     assert actual == expected, f"P0 declarations missing {expected - actual} or unexpected {actual - expected}"
+    for lane in ("cleanup", "peer-cleanup"):
+        assert lane not in actual, f"standalone P0 lane {lane} is still declared"
+        # With no slot, even a mistakenly accepted lane cannot allocate VMs.
+        refused = subprocess.run([*script, "--lane", lane], cwd=ROOT, text=True, capture_output=True)
+        assert refused.returncode == 2 and f"unknown lane '{lane}'" in refused.stderr, refused
     groups = dict(row.split("\t", 1) for row in listed if "\t" in row)
     full, = [entry for entry in entries if lanes[entry["id"]] == "full"]
     assert [lanes[name] for name in catalog["p0_full_order"]] == groups["full"].split(), "full P0 order differs"
