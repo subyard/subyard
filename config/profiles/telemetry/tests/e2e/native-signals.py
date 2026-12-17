@@ -924,6 +924,12 @@ def run_codex_command(app, provider, session, project, command, receipt=None, ti
         time.sleep(.05)
 
 
+def resource_claude_environment(port):
+    return dict(ANTHROPIC_BASE_URL=f'http://127.0.0.1:{port}', ANTHROPIC_API_KEY='local-fixture-only',
+                DISABLE_AUTOUPDATER='1', CLAUDE_CODE_PROPAGATE_TRACEPARENT='1',
+                BASH_MAX_TIMEOUT_MS=str(RESOURCE_TOOL_TIMEOUT_MS))
+
+
 def exercise(args):
     """Invoke the ordinary resource client from two real native agent tools."""
     prepared = Path(os.environ['SUBYARD_TELEMETRY_NATIVE_STATE'])
@@ -984,9 +990,7 @@ def exercise(args):
             settings = native.desired('claude', 'http://127.0.0.1:14318')
             env.update(settings['env'])
             native.publish(state/'claude/settings.json', (json.dumps(settings)+'\n').encode(), None)
-            env.update(ANTHROPIC_BASE_URL=f'http://127.0.0.1:{provider.server_port}', ANTHROPIC_API_KEY='local-fixture-only',
-                       DISABLE_AUTOUPDATER='1', CLAUDE_CODE_PROPAGATE_TRACEPARENT='1',
-                       BASH_MAX_TIMEOUT_MS=str(RESOURCE_TOOL_TIMEOUT_MS))
+            env.update(resource_claude_environment(provider.server_port))
             try:
                 result = claude_command(['subyard-telemetry-run', '--agent', agent, '--scope-mode', 'require', '--project-id', 'telemetry-fixture', '--', str(binaries/agent),
                     '-p', 'Run the fixture command.', '--allowedTools', 'Bash', '--output-format', 'stream-json', '--verbose', '--max-turns', '3'],

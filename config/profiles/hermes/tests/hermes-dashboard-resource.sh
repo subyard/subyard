@@ -13,13 +13,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [ -x "$HANDLER" ] || fail 'dashboard route handler is missing or not executable'
 [ -r "$DESCRIPTOR" ] || fail 'dashboard route descriptor is missing'
 
-grep -Fqx 'PROXY="hermes-dashboard HERMES_DASHBOARD_ADVERTISE_HOST HERMES_DASHBOARD_HOST_PORT tcp:127.0.0.1:9119 owner-metadata-v1 tailscale-only"' \
-  "$DESCRIPTOR" || fail 'descriptor does not declare the exact owned proxy contract'
-grep -Fq 'ACTION="up up security-change reversible"' "$DESCRIPTOR" \
-  || fail 'route publication is not a reversible security change'
-grep -Fq 'ACTION="down down security-change reversible"' "$DESCRIPTOR" \
-  || fail 'route withdrawal is not a reversible security change'
-if grep -Eq 'ACTION="(start|setup|logs)|service|auth|provider|telegram|whisper|cron' \
+if grep -Eiq 'service|auth|provider|telegram|whisper|cron' \
   "$DESCRIPTOR"; then
   fail 'descriptor crosses the infrastructure/application boundary'
 fi

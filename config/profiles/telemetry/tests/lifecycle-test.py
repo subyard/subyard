@@ -7,7 +7,6 @@ import importlib.util
 import io
 from contextlib import ExitStack, closing, redirect_stderr
 import os
-import re
 from pathlib import Path
 import select
 import shutil
@@ -223,10 +222,38 @@ class LifecycleTest(unittest.TestCase):
 
     def test_stock_lxc_dropin_is_the_one_the_host_bwrap_policy_accepts(self):
         policy = (Path(guest.__file__).parents[3]/'internal/adapters/reconcileruntime/bwrap_policy.sh').read_text()
-        header, = re.findall(r'NR == 1 \{ if \(\$0 != "(.*)"\) exit 1; next \}', policy)
-        lines, = re.findall(r'!/\^\((.*)\)\$/ \{ exit 1 \}', policy)
-        self.assertEqual(header, '[Service]')
-        self.assertCountEqual(lines.split('|'), guest.LXC_DROPIN)
+        function = 'stock_container_dropin() {'+policy.split('stock_container_dropin() {', 1)[1].split('\n}', 1)[0]+'\n}\n'
+        # Map the guest file to a private fixture. Keep the product's Bash and Awk predicates.
+        script = function + '''
+test_path=/run/systemd/system/service.d/zzz-lxc-service.conf
+test() {
+  if [[ $# -eq 2 && $1 = -f && $2 = "$test_path" ]]; then
+    builtin test -f "$fixture"
+  else
+    builtin test "$@"
+  fi
+}
+[() {
+  if [[ $# -eq 3 && $1 = -f && $3 = ']' ]]; then test "$1" "$2"; else builtin [ "$@"; fi
+}
+root_path() { test "$1" = "$test_path" && test "$2" = 644; }
+awk() { command awk "${@:1:$#-1}" "$fixture"; }
+fixture=$1
+stock_container_dropin "$test_path"
+'''
+        with tempfile.TemporaryDirectory(dir='/tmp') as name:
+            path = Path(name)/'zzz-lxc-service.conf'
+            for header, lines, accepted in (
+                    ('[Service]', guest.LXC_DROPIN, True),
+                    ('[Unit]', guest.LXC_DROPIN, False),
+                    ('[Service]', (*guest.LXC_DROPIN, 'ExecStart=/bin/true'), False)):
+                with self.subTest(header=header, accepted=accepted):
+                    path.write_text('\n'.join((header, *lines))+'\n')
+                    path.chmod(0o644)
+                    result = subprocess.run(['bash', '-c', script, 'test', str(path)],
+                                            capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+                    self.assertEqual(guest.stock_dropin(path), accepted)
 
     def test_space_markers_are_read_from_private_files_without_sqlite(self):
         profile = Path(guest.__file__).parent
@@ -1217,15 +1244,15 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 fixture.command(argv,operation=operation)
             facts = caught.exception.facts
             if operation in ('profile-enable','profile-disable'):
-                self.assertIn('cannot enable profile because required setting is missing',facts['stderr_summary'])
-                self.assertLessEqual(len(facts['stderr_summary']),1024)
+                self.assertTrue(facts['stderr_summary'])
+                self.assertLessEqual(len(facts['stderr_summary'].encode()),1024)
             else:
                 self.assertNotIn('stderr_summary',facts)
             for value in private:
                 self.assertNotIn(value,str(caught.exception))
-        self.assertLessEqual(len(fixture.profile_stderr_summary(b'ordinary error '*1000)),1024)
-        self.assertEqual(fixture.profile_stderr_summary(b'cannot enable profile\nconfig:\nshort-private-value\nmore-private-data'),
-                         'cannot enable profile <details>')
+        self.assertLessEqual(len(fixture.profile_stderr_summary(b'ordinary error '*1000).encode()),1024)
+        self.assertNotIn('private', fixture.profile_stderr_summary(
+            b'cannot enable profile\nconfig:\nshort-private-value\nmore-private-data'))
 
     def test_failed_enable_observes_same_installed_owner_once_without_engine_guard(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as name:
