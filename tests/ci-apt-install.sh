@@ -376,11 +376,16 @@ test ! -e "$CONF" && test ! -L "$CONF" || exit 97
 
     docker = provision.split("\ndocker_install() (", 1)[1].split("\n# Groups", 1)[0]
     docker = "docker_install() (" + docker.replace("/tmp/subyard-docker-install", str(fixture / "docker-install"))
-    stubs = r"""
+    stubs = f". {root}/scripts/lib/download.sh\n" + r"""
 subyard_download_https_atomic() {
     [ "$1" = https://get.docker.com ]
-    printf '%s\n' 'printf "repo %s\n" "$*" >> "$TRACE"' > "$2"
+    cat > "$2" <<'INSTALLER'
+printf "repo %s\n" "$*" >> "$TRACE"
+[ -s "$TRACE.fail" ] || exit 0
+code="$(head -n 1 "$TRACE.fail")"; sed -i 1d "$TRACE.fail"; exit "$code"
+INSTALLER
 }
+sleep() { printf 'sleep %s\n' "$1" >> "$TRACE"; }
 command() {
     if [ "$*" = "-v docker" ]; then
         declare -F docker >/dev/null
@@ -413,6 +418,21 @@ dpkg-query() {
         expected = ("install -y -qq --no-remove docker-ce docker-ce-cli "
                     "containerd.io docker-compose-plugin docker-buildx-plugin" + exclusions)
         assert trace.read_text().splitlines() == ["repo --setup-repo", expected], trace.read_text()
+    # The installer's single key download is retried on transport failures only.
+    fail = Path(f"{trace}.fail")
+    for failures, status, attempts in (("35 56", 0, 3), ("35 35 35 35", 35, 4), ("100", 100, 1), ("124", 124, 1)):
+        trace.write_text("")
+        fail.write_text(failures.replace(" ", "\n") + "\n")
+        result = subprocess.run(["bash", "-euc", stubs + "rootless_status=installed\nmodel_status=installed\n" + docker],
+                                capture_output=True, text=True,
+                                env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                                         CONF=str(conf), RETRY_CONF=str(retry_conf), TRACE=str(trace)))
+        lines = trace.read_text().splitlines()
+        assert result.returncode == status, (failures, result.returncode, result.stderr)
+        assert lines.count("repo --setup-repo") == attempts, (failures, lines)
+        assert [line for line in lines if line.startswith("sleep ")] == [f"sleep {2 ** n}" for n in range(attempts - 1)]
+        assert any(line.startswith("install ") for line in lines) == (status == 0), (failures, lines)
+    fail.unlink()
     trace.write_text("")
     run_guest(stubs + "docker() { :; }\n" + docker)
     assert trace.read_text().splitlines() == ["existing 0"]

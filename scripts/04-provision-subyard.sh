@@ -136,7 +136,18 @@ docker_install() (
   trap 'rm -f -- "$installer"' EXIT
   chmod 0600 "$installer"
   subyard_download_https_atomic https://get.docker.com "$installer" 0600 root root
-  timeout --signal=TERM --kill-after=5 600 sh "$installer" --setup-repo
+  # The installer fetches Docker's apt key with a single curl. Retry its transport
+  # failures as the download helper does; its other failures and timeouts are final.
+  attempt=1 delay=1
+  until timeout --signal=TERM --kill-after=5 600 sh "$installer" --setup-repo; do
+    status=$?
+    [ "$status" != 124 ] && [ "$attempt" -lt 4 ] && _subyard_download_retryable "$status" \
+      || return "$status"
+    printf 'Subyard: Docker repository setup failed (attempt %s/4); retrying in %ss\n' \
+      "$attempt" "$delay" >&2
+    sleep "$delay"
+    delay=$((delay * 2)) attempt=$((attempt + 1))
+  done
   # Keep Docker CE's other recommendations, including AppArmor and pigz.
   # Exclude absent extras and the CLI's suggested Model plugin for this transaction.
   packages=(docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin)

@@ -170,10 +170,8 @@ proxy_cleanup() {
         sudo -n ip link delete dev "$INTERFACE" || failed=1
       else failed=1; fi
     fi
-    if [ "$(cat "$STATE_ROOT/network-new-host" 2>/dev/null)" = "$MARKER" ]; then
-      operator_yard network isolation off --yes >/dev/null 2>&1 || failed=1
-      network_restore_new_host || failed=1
-    fi
+    # The fixture instances use the yard's default profile; remove them before
+    # restoring the network policy, which changes that profile.
     for cleanup_instance in "$READY" "$WAITING"; do
     if incus info "$cleanup_instance" --project "$PROJECT" >/dev/null 2>&1; then
       if [ "$(incus config get "$cleanup_instance" user.subyard.e2e --project "$PROJECT")" = "$MARKER" ]; then
@@ -182,6 +180,10 @@ proxy_cleanup() {
       else failed=1; fi
     fi
     done
+    if [ "$(cat "$STATE_ROOT/network-new-host" 2>/dev/null)" = "$MARKER" ]; then
+      operator_yard network isolation off --yes >/dev/null 2>&1 || failed=1
+      network_restore_new_host || failed=1
+    fi
   fi
   [ "$failed" = 0 ] || rc=3
   (exit "$rc")
@@ -517,11 +519,17 @@ prepare_proxy() {
   sudo -n ip link set dev "$INTERFACE" alias "$MARKER"
   sudo -n ip link set dev "$INTERFACE" up
   sudo -n ip address add "$ADDRESS/32" dev "$INTERFACE"
+  # The project's default profile NIC keeps the yard's fixed IPv4 when isolation
+  # is off; give each fixture instance its own NIC on the same bridge.
+  local network
+  network="$(incus profile device get default eth0 network --project "$PROJECT")"
+  [ -n "$network" ] || die 'read the yard profile bridge'
   incus init "$image_reference" "$WAITING" --project "$PROJECT" --storage default \
     -c user.subyard.e2e="$MARKER" -c boot.autostart=false \
     -c user.subyard.managed=true -c user.subyard.initialized=true \
     -c user.subyard.desired_power=running -c user.subyard.name="$WAITING" \
     -c user.subyard.bridge=incusbr0 >/dev/null
+  incus config device add "$WAITING" eth0 nic network="$network" --project "$PROJECT" >/dev/null
   incus config device add "$WAITING" delayed-address proxy --project "$PROJECT" \
     listen="tcp:$ADDRESS:38473" connect=tcp:127.0.0.1:22 bind=host nat=false >/dev/null
   incus start "$WAITING" --project "$PROJECT"
@@ -530,6 +538,7 @@ prepare_proxy() {
     -c user.subyard.managed=true -c user.subyard.initialized=true \
     -c user.subyard.desired_power=running -c user.subyard.name="$READY" \
     -c user.subyard.bridge=incusbr0 >/dev/null
+  incus config device add "$READY" eth0 nic network="$network" --project "$PROJECT" >/dev/null
   incus config device add "$READY" address-test proxy --project "$PROJECT" \
     listen=tcp:127.0.0.1:38474 connect=tcp:127.0.0.1:22 bind=host nat=false >/dev/null
   incus start "$READY" --project "$PROJECT"
