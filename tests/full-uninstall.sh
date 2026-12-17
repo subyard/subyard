@@ -153,11 +153,24 @@ if ! bash "$ROOT/dev/bootstrap-runtime.sh" --version "$version" --yes > "$fixtur
 fi
 [ "$(stat -c '%a' "$SUBYARD_HOME")" = 700 ]
 printf 'foreign cache control\n' > "$YARD_RELEASE_CACHE/$version/foreign.control"
-if ! "$YARD_BIN_DIR/yard" teardown --full --yes > "$fixture/bootstrap-full.log" 2>&1; then
+# A user manager whose yard state timers are not loaded: the uninstall stops
+# both slots of this installation and warns of nothing.
+/bin/cat > "$fixture/tools/systemctl" <<'SYSTEMCTL'
+#!/bin/bash
+printf '%s\n' "$*" >> "${0%/tools/systemctl}/systemctl.log"
+[ "$1 $2" = "--user stop" ] && exit 5
+exit 1
+SYSTEMCTL
+/bin/chmod 0700 "$fixture/tools/systemctl"
+if ! XDG_RUNTIME_DIR="$fixture/user-runtime" "$YARD_BIN_DIR/yard" teardown --full --yes > "$fixture/bootstrap-full.log" 2>&1; then
   /bin/cat "$fixture/bootstrap-full.log" >&2; exit 1
 fi
+slot="subyard-yard-state-$(printf '%s' "$SUBYARD_HOME/yard-state" | sha256sum | cut -c1-8)"
+printf -- '--user stop %s-a.timer\n--user stop %s-b.timer\n' "$slot" "$slot" | cmp -s - "$fixture/systemctl.log" \
+  && ! grep -q 'Warning:.*yard state' "$fixture/bootstrap-full.log" \
+  || { /bin/cat "$fixture/systemctl.log" "$fixture/bootstrap-full.log" >&2; exit 1; }
 [ ! -e "$YARD_RUNTIME_ROOT" ] && [ ! -e "$SUBYARD_HOME" ] && [ ! -e "$SUBYARD_CONFIG_HOME" ] && [ ! -e "$YARD_BIN_DIR/yard" ] \
   || { /bin/cat "$fixture/bootstrap-full.log" >&2; exit 1; }
 /bin/grep -Fxq 'foreign cache control' "$YARD_RELEASE_CACHE/$version/foreign.control"
 [ "$(/usr/bin/find "$YARD_RELEASE_CACHE" -type f | /usr/bin/wc -l)" = 1 ] || { /bin/cat "$fixture/bootstrap-full.log" >&2; exit 1; }
-printf 'ok: supported bootstrap cache artifacts removed; foreign file in the same version preserved\n'
+printf 'ok: supported bootstrap cache artifacts removed; foreign file in the same version preserved; yard state timers stopped\n'

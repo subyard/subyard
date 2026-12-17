@@ -2527,7 +2527,10 @@ fixed unit names per installation, replacing the pending one. It arms the instal
 `current/bin/yard` launcher, and only when it runs as an installed release, so a rollback to a
 release without the worker ends the chain and a development build arms nothing. It writes no
 unit file, and without a user manager it arms nothing. A transient timer is lost at reboot and,
-without linger, at logout; commands still refresh the snapshot in those cases.
+without linger, at logout; commands still refresh the snapshot in those cases. A full uninstall
+waits for a running worker and holds its lock while it removes the data home, then stops both
+timer slots of the installation in the user manager of its environment; without one nothing was
+armed from it, and it warns of each slot the manager could not stop. A worker started after that finds no store and no launcher and arms nothing.
 
 Detailed status reuses its security audit's host egress check for the egress drift line, so it
 reads the rules once. Detailed status of a local yard renders each running resource's readiness

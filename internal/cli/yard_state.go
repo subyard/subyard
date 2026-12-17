@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -295,20 +297,11 @@ func (cli *CLI) scheduleYardStateRefresh(ctx context.Context, store yardstate.St
 	if !ok {
 		return
 	}
-	run := cli.yardStateSystemd
-	if run == nil {
-		run = func(ctx context.Context, arguments ...string) error {
-			command := exec.CommandContext(ctx, arguments[0], arguments[1:]...)
-			command.Env, command.Dir = environmentList(cli.baseEnv, nil), "/"
-			return command.Run()
-		}
-	}
+	run := cli.yardStateSystemdRunner()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	digest := sha256.Sum256([]byte(store.Root))
-	base := "subyard-yard-state-" + hex.EncodeToString(digest[:4])
 	own := cli.env[yardStateUnitVariable]
-	slots := []string{base + "-a", base + "-b"}
+	slots := yardStateTimerSlots(store)
 	for index, unit := range slots {
 		if unit == own {
 			continue
@@ -329,6 +322,69 @@ func (cli *CLI) scheduleYardStateRefresh(ctx context.Context, store yardstate.St
 			return
 		}
 	}
+}
+
+// yardStateTimerSlots names the installation's two alternating timer units.
+func yardStateTimerSlots(store yardstate.Store) []string {
+	digest := sha256.Sum256([]byte(store.Root))
+	base := "subyard-yard-state-" + hex.EncodeToString(digest[:4])
+	return []string{base + "-a", base + "-b"}
+}
+
+func (cli *CLI) yardStateSystemdRunner() func(context.Context, ...string) error {
+	if cli.yardStateSystemd != nil {
+		return cli.yardStateSystemd
+	}
+	return func(ctx context.Context, arguments ...string) error {
+		command := exec.CommandContext(ctx, arguments[0], arguments[1:]...)
+		var stderr strings.Builder
+		command.Env, command.Dir, command.Stderr = environmentList(cli.baseEnv, nil), "/", &stderr
+		err := command.Run()
+		if errors.Is(err, exec.ErrNotFound) || err != nil && strings.Contains(stderr.String(), "Failed to connect to") {
+			return errUserManagerUnreachable
+		}
+		return err
+	}
+}
+
+// errUserManagerUnreachable: there is no systemctl, or it could not connect
+// to the user manager.
+var errUserManagerUnreachable = errors.New("user manager unreachable")
+
+// retireYardStateRefresh ends the refresh chain of the installation whose
+// data home a full uninstall removes. It waits for a running refresh worker
+// and holds its lock, so no worker starts a pass or arms a timer until
+// finish. finish, called once the data home is gone, releases the lock and
+// stops both timer slots; a later worker finds no store or launcher and arms
+// nothing. It warns of every slot it could not stop. Without a reachable user
+// manager nothing was armed from this environment, and nothing is stopped.
+func (cli *CLI) retireYardStateRefresh(ctx context.Context, dataHome string) (finish func(io.Writer), err error) {
+	store := yardstate.Store{Root: filepath.Join(dataHome, yardstate.Directory)}
+	release, err := store.AwaitRefresh(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		release = func() {} // a worker cannot hold a lock that does not open
+	}
+	return func(diagnostics io.Writer) {
+		release()
+		run := cli.yardStateSystemdRunner()
+		for _, unit := range yardStateTimerSlots(store) {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			stopErr := run(stopCtx, "systemctl", "--user", "stop", unit+".timer")
+			cancel()
+			var exit *exec.ExitError
+			// Without a reachable user manager nothing was armed from this
+			// environment; systemctl exits 5 for a unit that is not loaded.
+			if errors.Is(stopErr, errUserManagerUnreachable) {
+				return
+			}
+			if stopErr != nil && !(errors.As(stopErr, &exit) && exit.ExitCode() == 5) {
+				fmt.Fprintf(diagnostics, "Warning: could not stop the yard state refresh timer %s.timer: %v; it runs once at most, finds no installation, and is gone after a reboot.\n", unit, stopErr)
+			}
+		}
+	}, nil
 }
 
 // recordDeferredYardStateChange waits out owner mutations as long as the

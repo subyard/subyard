@@ -420,6 +420,20 @@ func (store Store) LockWrites(ctx context.Context) (release func(), err error) {
 // LockRefresh takes the host's single refresh-worker lock without waiting.
 func (store Store) LockRefresh() (release func(), ok bool) { return store.lock(refreshLock) }
 
+// AwaitRefresh waits until no refresh worker holds the lock and takes it, so
+// no worker starts a pass until release. Without a store directory no worker
+// holds it, and it creates nothing.
+func (store Store) AwaitRefresh(ctx context.Context) (release func(), err error) {
+	if _, err := os.Lstat(store.Root); errors.Is(err, os.ErrNotExist) {
+		return func() {}, nil
+	}
+	lock, err := safefs.Lock(ctx, filepath.Join(store.Root, refreshLock), false, 5*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	return lock.Release, nil
+}
+
 // LockChange takes, without waiting, the lock of a worker waiting to record a
 // change of the yard, or of the host for an empty id. The lock is the counter
 // file itself, so it creates nothing outside the owner admission; before the

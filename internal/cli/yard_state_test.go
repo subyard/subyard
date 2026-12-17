@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -357,6 +358,70 @@ func TestYardStateRefreshArmsTheNextRun(t *testing.T) {
 	}
 	if len(armed) != 2 || !strings.HasSuffix(armed[0], "-a") || !strings.HasSuffix(armed[1], "-b") {
 		t.Fatalf("armed %v, want one run per release run in alternating slots", armed)
+	}
+}
+
+// A full uninstall waits for a running refresh worker, keeps any other from
+// starting a pass while the data home goes, then stops both timer slots of
+// the installation and warns of each one it could not stop.
+func TestFullUninstallEndsTheYardStateRefresh(t *testing.T) {
+	fixture, _, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	if err := os.MkdirAll(store.Root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	program := fixture.New(Options{Program: "yard", Incus: incus, Executor: incus})
+	slots := yardStateTimerSlots(store)
+	var stopped []string
+	program.yardStateSystemd = func(_ context.Context, arguments ...string) error {
+		stopped = append(stopped, strings.Join(arguments, " "))
+		if strings.HasSuffix(arguments[len(arguments)-1], "-a.timer") {
+			return exec.Command("sh", "-c", "exit 5").Run() // not loaded
+		}
+		return errors.New("user manager refused")
+	}
+	workerRelease, ok := store.LockRefresh()
+	if !ok {
+		t.Fatal("fixture worker lock")
+	}
+	held, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := program.retireYardStateRefresh(held, fixture.DataHome); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the uninstall did not wait for the running worker: %v", err)
+	}
+	workerRelease()
+	finish, err := program.retireYardStateRefresh(context.Background(), fixture.DataHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, ok := store.LockRefresh(); ok {
+		release()
+		t.Fatal("a worker started a pass while the uninstall removes the data home")
+	}
+	var diagnostics strings.Builder
+	finish(&diagnostics)
+	want := []string{"systemctl --user stop " + slots[0] + ".timer", "systemctl --user stop " + slots[1] + ".timer"}
+	if !slices.Equal(stopped, want) || strings.Count(diagnostics.String(), "Warning:") != 1 ||
+		!strings.Contains(diagnostics.String(), slots[1]+".timer: user manager refused") {
+		t.Fatalf("stopped %v, want %v; diagnostics %q", stopped, want, diagnostics.String())
+	}
+	release, ok := store.LockRefresh()
+	if !ok {
+		t.Fatal("the uninstall kept the refresh lock")
+	}
+	release()
+	// Without a reachable user manager nothing was armed: no warning.
+	stopped, diagnostics = nil, strings.Builder{}
+	program.yardStateSystemd = func(context.Context, ...string) error {
+		stopped = append(stopped, "unreachable")
+		return errUserManagerUnreachable
+	}
+	if finish, err = program.retireYardStateRefresh(context.Background(), fixture.DataHome); err != nil {
+		t.Fatal(err)
+	}
+	finish(&diagnostics)
+	if len(stopped) != 1 || diagnostics.Len() != 0 {
+		t.Fatalf("unreachable user manager: calls %v, diagnostics %q", stopped, diagnostics.String())
 	}
 }
 

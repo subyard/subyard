@@ -10,6 +10,12 @@
   `/dev/kvm` through its profile device. Until then `yard security` lists the device as pending
   removal. In other yards, processes that already opened `/dev/kvm` keep it until they exit.
 
+### Uninstall
+
+- A full uninstall waits for a running background yard check and stops its timers. A
+  `subyard-yard-state-*` user timer left by a 0.39.0 or 0.39.1 full uninstall runs once within six
+  hours and fails; a reboot also removes it.
+
 ## 0.39.1
 
 ### Amnezia
