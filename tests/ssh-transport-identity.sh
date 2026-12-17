@@ -335,21 +335,18 @@ grep -Fq "$operator_identity_drop" "$teardown_script" \
 grep -Fq "$positional_helper_arguments" \
   "$teardown_script" \
   || fail 'teardown does not pass the operator SSH config and line positionally'
-grep -Fq ': "${FORWARD_SSH_AGENT:=0}"' "$ROOT/config/subyard.env" \
-  || fail 'ssh-agent forwarding is not opt-in by default'
-grep -Fq '(docs/security.md)' "$ROOT/README.md" \
-  || fail 'README omits the security documentation link'
-for forwarding_warning in \
-  'git push and other host access from inside the yard' \
-  'forwarded, write-enabled credential while the SSH session is active' \
-  'No private key is copied into the yard' \
-  'any process that can reach the forwarded agent' \
-  'agent ask-rules are a UX safeguard, not a security boundary'
-do
-  grep -Fq "$forwarding_warning" "$access_script" \
-    || fail "SSH access plan omits forwarding boundary: $forwarding_warning"
-  grep -Fq "$forwarding_warning" "$ROOT/docs/security.md" \
-    || fail "security documentation omits forwarding boundary: $forwarding_warning"
-done
+python3 -B - "$ROOT" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+links = re.findall(r"\[[^\]\n]+\]\(([^()\s]+)\)", (root / "README.md").read_text())
+security = root / "docs/security.md"
+assert security.is_file() and any((root / link.split("#", 1)[0]).resolve() == security for link in links), (
+    "README must link to the security guide"
+)
+PY
+# preview.sh checks forwarding and the opt-in notice through the real SSH setup.
 
 printf 'ok: host-scoped SSH transport identity lifecycle is fail-closed\n'

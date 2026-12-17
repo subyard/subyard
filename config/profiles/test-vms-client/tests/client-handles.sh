@@ -218,6 +218,27 @@ wait_for() {
 }
 : > "$TMP/facade.log"
 
+# Run the skill's status example against the same facade as the handle lifecycle.
+SUBYARD_E2E_ROLLOUT_YARD=test-yard python3 -B - "$CLIENT" "$TMP/vm" <<'PYTHON'
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+client = Path(sys.argv[1])
+examples = re.findall(r'^```(?:sh|bash|shell)\n(.*?)^```$', client.with_name('SKILL.md').read_text(), re.M | re.S)
+commands = (shlex.split(example) for example in examples)
+expected = ['bash', '/usr/local/share/subyard/skills/subyard-test-vms/client.sh', 'status']
+example = next((command for command in commands if command[:3] == expected), None)
+assert example, "skill needs an installed-client status example"
+shell, _, *args = example
+result = subprocess.run([shell, str(client), *args], cwd=sys.argv[2], capture_output=True, text=True)
+assert result.returncode == 0, result.stderr
+assert 'slot-002' in result.stdout, result.stdout
+PYTHON
+[ "$(count status)" = 1 ] || fail 'skill status example did not query the pool'
+
 # A refused key names the owner-side fix: init where the profile installed the
 # client, otherwise enabling the profile.
 touch "$TMP/denied"

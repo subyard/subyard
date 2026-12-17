@@ -595,6 +595,8 @@ batch_probes() {
   return 1
 }
 
+# Allow host-free tests to invoke individual runner operations with command fakes.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 require_runner
 install -d -m 0700 "$LOGS" || exit $?
 case "${1:-}" in

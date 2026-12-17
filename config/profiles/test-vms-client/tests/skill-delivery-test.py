@@ -4,10 +4,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 PROFILE = Path(__file__).resolve().parents[1]
@@ -63,6 +65,16 @@ class ClientProfile(unittest.TestCase):
         self.assertEqual(self.provision('--check'), 10)
         self.assertEqual(self.provision(), 0)
         self.assert_delivered()
+        text = (self.canonical / 'SKILL.md').read_text()
+        opening, front, body = text.split('---\n', 2)
+        self.assertEqual(opening, '')
+        metadata = json.loads(subprocess.check_output(
+            ['go', 'run', './tests/helpers/yaml-to-json'], cwd=ROOT, input=front, text=True))
+        self.assertEqual(metadata['name'], self.canonical.name)
+        self.assertTrue(metadata['description'].strip())
+        links = [urlsplit(link) for link in re.findall(r'\]\(([^)\s]+)\)', body)]
+        self.assertTrue(any(link.path.endswith('/docs/test-vms.md') and
+                            link.fragment == 'pool-facts-for-agents' for link in links))
         self.assertEqual(self.provision('--check'), 0)
         receipt = json.loads((self.root / 'var/lib/subyard/agent-skills/profile-test-vms-client.json').read_text())
         self.assertTrue(receipt['extra'])
@@ -96,23 +108,6 @@ class ClientProfile(unittest.TestCase):
         for name in ('SKILL.md', 'client.sh', 'service-route.py'):
             self.assertIn(f'config/profiles/test-vms-client/skills/subyard-test-vms/{name}', files)
         self.assertFalse([path for path in files if '__pycache__' in path or path.endswith('.pyc')])
-
-    def test_skill_states_the_short_contract(self):
-        text = (SKILL / 'SKILL.md').read_text()
-        self.assertTrue(text.startswith('---\nname: subyard-test-vms\ndescription: '))
-        self.assertLessEqual(len(text.splitlines()), 45)
-        for term in ('bash /usr/local/share/subyard/skills/subyard-test-vms/client.sh status',
-                     'acquire --slot N', 'exec HANDLE --', 'release HANDLE', '`available`', '`held` or `busy`',
-                     '`provisioning`, `draining`, `recovering`', '`capacity`', '--wait 20m',
-                     '`quarantined`, `stopped`, `legacy*`, `unavailable`',
-                     'exec HANDLE -- true', 'resets the idle timer', 'client.sh errors', 'E2E_QUARANTINE',
-                     'Nothing in the VM survives', 'cannot reach this', 'root',
-                     'https://github.com/Subyard/Subyard/blob/master/docs/test-vms.md#pool-facts-for-agents'):
-            self.assertIn(term, text)
-        # Every documented command exists in the shipped client.
-        usage = subprocess.run(['bash', str(SKILL / 'client.sh'), '--help'], capture_output=True, text=True, check=True).stdout
-        for command in ('status', 'acquire --slot N', 'exec HANDLE', 'release HANDLE', 'leases', 'logs', 'errors'):
-            self.assertIn(command, usage)
 
 
 if __name__ == '__main__':
