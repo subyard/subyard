@@ -29,6 +29,18 @@ def load_core(root):
     return document
 
 
+def periodic_baselines(root, core):
+    """Published baselines that Periodic runs outside the release catalog."""
+    declared = {entry["id"] for entry in core["checks"] if entry["release"]}
+    for line in (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines():
+        if not line:
+            continue
+        version, _, _, expectation = line.split("\t")
+        catalog_version = expectation if expectation in ("anchor", "hop") else version
+        if expectation != "pin" and "vm:published-upgrade/" + catalog_version not in declared:
+            yield "published:" + version, version, expectation
+
+
 CHECK_GROUPS = "dev/e2e/check-groups.json"
 BATCH_FIELDS = {"tier", "runner_minutes", "setup_minutes", "timeout_minutes", "checks"}
 
@@ -150,7 +162,7 @@ def is_live(name):
 
 
 CHECK_FIELDS = {"id", "command", "tier", "needs", "lease", "timeout_seconds", "images", "release", "schedule"}
-CORE_FIELDS = {"requires", "p0_full", "slot_index", "purpose", "source_only"}
+CORE_FIELDS = {"requires", "p0_full", "periodic_id", "slot_index", "purpose", "source_only"}
 CHECK_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}(?::[a-z0-9][a-z0-9.-]{0,63})?(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,79})?")
 LEASE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 SCRIPT = re.compile(r"(?:dev|config/profiles)/[A-Za-z0-9_./-]+\.sh")
@@ -158,7 +170,7 @@ SCRIPT = re.compile(r"(?:dev|config/profiles)/[A-Za-z0-9_./-]+\.sh")
 
 def validate_checks(root, path, document, profile=None):
     """Validate the common schema and report independent findings in declaration order."""
-    optional = {"preflight"} if profile else {"p0_excluded", "published_images"}
+    optional = {"preflight"} if profile else {"p0_excluded", "p0_full_order", "published_images"}
     checks = document.get("checks")
     if (type(document.get("schema_version")) is not int or set(document) - {"schema_version", "checks"} - optional
             or not isinstance(checks, list) or not checks):
@@ -204,6 +216,14 @@ def validate_checks(root, path, document, profile=None):
         if (not isinstance(excluded, list) or any(not isinstance(lane, str) or not LEASE_NAME.fullmatch(lane) for lane in excluded)
                 or len(excluded) != len(set(excluded))):
             refusals.append("p0_excluded must list distinct lane names")
+        full = document.get("p0_full_order", [])
+        if (not isinstance(full, list) or any(not isinstance(name, str) or name not in ids for name in full)
+                or len(full) != len(set(full))):
+            refusals.append("p0_full_order must list distinct declared check IDs")
+        else:
+            for entry in checks:
+                if isinstance(entry, dict) and isinstance(entry.get("periodic_id"), str) and entry.get("id") not in full:
+                    refusals.append(f"{entry.get('id')}: a Periodic alias must belong to p0_full_order")
         if "published_images" in document and not valid_images(document["published_images"]):
             refusals.append("published_images must list distinct supported default images")
         release_vm_checks = [entry for entry in checks if isinstance(entry, dict) and entry.get("release") is True
@@ -259,6 +279,10 @@ def check_refusals(root, path, entry, profile):
     for field in ("p0_full", "source_only"):
         if field in entry and type(entry[field]) is not bool:
             yield f"{field} must be boolean"
+    if (alias := entry.get("periodic_id")) is not None and (
+            not isinstance(alias, str) or not alias.startswith("p0:") or not CHECK_ID.fullmatch(alias)
+            or entry.get("release") is not True or driver != "controller"):
+        yield "periodic_id must be null or a P0 alias for a release controller check"
     if "purpose" in entry and (driver != "guest" or not isinstance(entry["purpose"], str) or not LEASE_NAME.fullmatch(entry["purpose"])):
         yield "purpose must name a guest lease"
     if "requires" in entry and (entry["requires"] is None or entry.get("release") is not True

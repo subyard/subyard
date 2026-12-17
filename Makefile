@@ -3,7 +3,8 @@ PYTHON ?= python3
 VERSION ?= 0.1.0-dev
 TEST_VERSION ?= 0.29.0-test
 
-.PHONY: build package test test-in-run lint verify verify-in-run clean cli-docs cli-docs-engine cli-docs-check rpc-vocabulary rpc-vocabulary-check
+.PHONY: build package test test-in-run lint verify verify-in-run clean cli-docs cli-docs-engine cli-docs-check \
+	testing-docs testing-docs-check rpc-vocabulary rpc-vocabulary-check
 
 build: rpc-vocabulary-check
 	@PATH="$$(dirname "$$(command -v $(GO))"):$${PATH}" YARD_BUILD_VERSION="$(VERSION)" ./dev/build-engine.sh
@@ -32,6 +33,12 @@ cli-docs: cli-docs-engine
 
 cli-docs-check: cli-docs-engine
 	python3 dev/generate-cli-docs.py --check --binary "$(CLI_DOCS_ENGINE)"
+
+testing-docs:
+	$(PYTHON) -B dev/generate-testing-docs.py
+
+testing-docs-check:
+	$(PYTHON) -B dev/generate-testing-docs.py --check
 
 lint:
 	bash dev/lint.sh
