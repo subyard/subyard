@@ -2621,7 +2621,9 @@ owner_image_setup_source="$(awk '
   capture && /OWNER_BASELINE_CAPTURED=1/ { exit }
 ' "$ROOT/dev/e2e/p0-guest.sh")"
 owner_cleanup_source="$(sed -n '/^owner_cleanup() {/,/^}/p' \
-  "$ROOT/dev/e2e/p0-guest.sh")"
+  "$ROOT/dev/e2e/p0-guest.sh")
+# tests/p0-capacity.sh covers the host network baseline restore.
+restore_recorded_network_baseline() { :; }"
 owner_image_state="$TMP/owner-images"
 owner_image_deletes="$TMP/owner-image-deletes"
 printf '%s\n' base-original > "$owner_image_state"

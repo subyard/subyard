@@ -179,6 +179,8 @@ owner_cleanup() {
   for project in subyard-e2e-yard subyard-test-yard; do
     (reclaim_owner_project_if_present "$project") || cleanup_failed=1
   done
+  # A later phase on this VM starts from the host network baseline, not the owner's policy.
+  restore_recorded_network_baseline || cleanup_failed=1
   if [ "$OWNER_BASELINE_CAPTURED" = 1 ]; then
     while IFS= read -r fingerprint; do
       [ -n "$fingerprint" ] || continue
@@ -1800,10 +1802,19 @@ dependency_bootstrap() (
   printf 'ok: VM%s cold Go dependency bootstrap passed\n' "$SUBYARD_E2E_VM"
 )
 
+# Restore the host network baseline the run's preflight recorded as new. Without that record
+# the run owns no host network policy; a policy kept against it is not a clean host.
+restore_recorded_network_baseline() {
+  [ "$(cat "$P0_CAPACITY_STATE_ROOT/network-baseline" 2>/dev/null || true)" = new ] || return 0
+  command -v incus >/dev/null 2>&1 && incus info >/dev/null 2>&1 || return 0
+  p0_capacity_restore_network_baseline
+}
+
 capacity_verify_cleanup() {
   local path project leftover sidecar
   restore_p0_incus_apparmor_default
-  # The run's last consumer of its network baseline has finished.
+  restore_recorded_network_baseline || die 'the host network policy this run created remains'
+  # The baseline is restored; a later phase starts from it without the record.
   if [ -f "$P0_CAPACITY_STATE_ROOT/network-baseline" ]; then
     p0_capacity_assert_root_marker
     find "$P0_CAPACITY_STATE_ROOT/network-baseline" -maxdepth 0 -type f -delete
