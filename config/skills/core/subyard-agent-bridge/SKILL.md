@@ -106,26 +106,14 @@ Use `tail --dir /tmp/WORKER -n 20` for recent messages, tool summaries, approval
 and errors. Approval events remain visible after the request is answered or canceled.
 New events have a UTC timestamp and include the vendor's stage on tool events when available.
 `start --name NAME` names a worker. `list --root /tmp/PRIVATE-WORKER-ROOT` prints a
-table of workers under that root. Add `--json` for the full records and `--mine` for only
-the workers this session started or resumed.
+table of workers under that root. `--json` shows full records; `--mine` only this
+session's workers.
 
-## Parent session
-
-`start` and `resume` record the calling Claude Code or Codex session as `parent` in `state`
-(vendor, session or thread ID, PID and its start time). When that process exits, crashes or is
-killed, the bridge interrupts the turn and stops the worker within about a second with cause
-`parent_exit`; `resume` continues the session. Ctrl+C or Esc that ends only the parent's turn
-leaves workers running (Ctrl+C in an idle Codex exits it, which stops them); run `stop`, or
-`interrupt` to end only the worker's turn. Workers without a parent PID are never stopped this
-way, including those started from a Codex app or exec server, which serves many threads.
-
-A Claude parent runs `wait` as a background command and is notified when it ends. A Codex
-parent receives `[subyard-bridge] worker NAME (DIR, generation G) STATUS` through
-`codex queue` when the worker ends or an approval waits; an idle parent starts a turn, a busy one
-reads it after its current turn. The run retries a failed notice; `status`, `wait` and `resume`
-retry unsent ones. Each notice is sent at least once per generation and event, and is shown in
-`parent_notified`. After repeated refusals, for example from a Codex sub-agent thread, it is
-`refused` with a reason; then use `wait` or `list --mine`.
+`start` and `resume` record the calling Claude or Codex session as `parent`. When it
+exits, the worker stops (cause `parent_exit`); `resume` continues it. Ctrl+C or Esc ending only
+a turn does not stop workers. Codex servers are not watched. Claude parents use a background
+`wait`; Codex parents get a `[subyard-bridge]` `codex queue` message on end or approval, retried
+by `status`, `wait` and `resume` (`parent_notified`); if refused, use `wait`.
 
 `send` requires an active worker. It steers the current Codex turn and carries
 rejected messages into the next turn. For Claude, `send` queues the message
