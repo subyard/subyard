@@ -5,12 +5,14 @@ import json
 import pathlib
 import sys
 from collections import Counter
+from importlib import import_module
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "dev"))
 import test_declarations as declarations
 
 SLOT = 1
+SCHEDULED_IMAGES = declarations.IMAGES[:2]
 
 
 def published_lanes(root, core):
@@ -26,8 +28,8 @@ def published_lanes(root, core):
                                       version, agents]}
 
 
-def matrix_check(entry, command):
-    check = {"id": entry["id"], "command": command}
+def matrix_check(entry, command, periodic_id=None):
+    check = {"id": periodic_id or entry["id"], "command": command}
     # Keep the existing matrix fields while the declarations also describe nested placement.
     profile_periodic = entry["id"].startswith("profile:") and entry["schedule"] == "periodic"
     if not entry["release"] and not profile_periodic and (needs := [need for need in entry["needs"] if need not in ("nested-vm", "nested-kvm")]):
@@ -79,7 +81,32 @@ def pack(include, image, batches, declared):
             for check, nested in include if check["id"] in first or check["id"] not in order]
 
 
-def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
+def periodic_tier(entry, image):
+    tier = entry.get("tier_by_image", {}).get(image, declarations.declared_tier(entry))
+    return tier if tier != "runner" or image == declarations.RUNNER_IMAGE else None
+
+
+def scheduled(entry, image):
+    return entry.get("schedule") != "dispatch" and image in entry.get("images", declarations.IMAGES)
+
+
+def release_vm_checks(root, include):
+    collector = import_module("release-acceptance")
+    runner = collector.hosted_runner_checks(root)
+    promoted = set()
+    for entry, check in include:
+        if not entry.get("release") or collector.resolve_tier(entry, "full", entry["id"], runner) != "vm":
+            continue
+        tiers = {tier for image in SCHEDULED_IMAGES if scheduled(entry, image)
+                 and (tier := periodic_tier(entry, image))}
+        if tiers and "vm" not in tiers:
+            promoted.add(check["id"])
+    return promoted
+
+
+def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False, release_vm=False):
+    if release_vm and image != SCHEDULED_IMAGES[0]:
+        raise SystemExit(f"Periodic release VM checks run on {SCHEDULED_IMAGES[0]}")
     core = declarations.load_core(root)
     profiles = declarations.profile_inventory(root)
     profile_checks = [entry for name, profile in profiles.items() for entry in declarations.profile_checks(name, profile)]
@@ -103,7 +130,7 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
             command = declarations.slot_command(entry["command"], SLOT, entry.get("slot_index"))
         else:
             command = declarations.launch_command(entry, SLOT)
-        p0.append(matrix_check(entry | {"id": periodic_id}, command))
+        p0.append(matrix_check(entry, command, periodic_id))
     include.extend(p0)
     include.extend(published_lanes(root, core))
     include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in ordinary if not entry["release"])
@@ -114,17 +141,20 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
     if duplicates:
         raise SystemExit("plan-periodic-checks: duplicate check IDs: " + " ".join(duplicates))
 
+    promoted = release_vm_checks(root, include) if release_vm else set()
     available = {}
     for entry, check in include:
-        tier = entry.get("tier_by_image", {}).get(image, declarations.declared_tier(entry))
-        if tier == "runner" and image != declarations.RUNNER_IMAGE:
+        if release_vm and check["id"] not in promoted:
+            continue
+        tier = "vm" if release_vm else periodic_tier(entry, image)
+        if tier is None:
             continue
         check["tier"] = tier
         if (cpu := entry.get("lease", {}).get("cpu")) is not None:
             check["cpu"] = cpu
         if reason := entry.get("tier_reason"):
             check["tier_reason"] = declarations.TIER_REASONS[reason]
-        if entry.get("schedule") == "dispatch" or image not in entry.get("images", declarations.IMAGES):
+        if not release_vm and not scheduled(entry, image):
             check["manual"] = True
         check["command"] = ["--image", image, *check["command"]]
         available[check["id"]] = (check, declarations.needs_nested_hosted_cpu(entry, tier))
@@ -134,8 +164,8 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
         raise SystemExit("Periodic checks: the checks input names no check IDs; "
                          "leave it empty to run the default checks")
     if unavailable := requested - available.keys():
-        reasons = [f"{name} runs on {declarations.RUNNER_IMAGE}" if name in check_ids else f"unknown check {name}"
-                   for name in sorted(unavailable)]
+        reasons = [f"{name} runs on {declarations.RUNNER_IMAGE}" if name in check_ids and not release_vm
+                   else f"unknown check {name}" for name in sorted(unavailable)]
         raise SystemExit(f"Periodic checks unavailable for {image}: " + "; ".join(reasons))
     include = list(available.values())
     if requested:
@@ -144,7 +174,7 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
         include = [item for item in include if not item[0].get("manual")]
     if batch:
         declared.update((entry["id"], entry) for entry in profile_checks)
-        declared.update((entry["id"], entry) for entry, _ in p0)
+        declared.update((check["id"], entry | {"id": check["id"]}) for entry, check in p0)
         if groups := declarations.load_groups(root, declared):
             include = pack(include, image, groups["periodic_batches"], declared)
     return {"checks": {"include": [check for check, nested in include if not nested]},
@@ -156,6 +186,8 @@ if __name__ == "__main__":
     parser.add_argument("--image", choices=declarations.IMAGES, default=declarations.IMAGES[0])
     parser.add_argument("--checks", help="space-separated dispatch check IDs; empty selects default checks")
     parser.add_argument("--batch", action="store_true", help="pack the check group's short checks into shared runners")
+    parser.add_argument("--release-vm", action="store_true", help="plan the daily release VM checks on Debian 13")
     args = parser.parse_args()
-    json.dump(plan(image=args.image, checks=args.checks, batch=args.batch), sys.stdout, separators=(",", ":"))
+    json.dump(plan(image=args.image, checks=args.checks, batch=args.batch, release_vm=args.release_vm),
+              sys.stdout, separators=(",", ":"))
     print()

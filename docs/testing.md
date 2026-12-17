@@ -850,14 +850,19 @@ which run on the hosted runner. Release smoke runs on three VM images, and
 eligible VM checks run through Release VM checks on GitHub-hosted runners. Its nested-VM checks
 run on Intel runners only, in copies with retry runs like the Periodic nested job below; see
 [hosted release checks](reference/release-publication.md#exact-candidate-hosted-release-checks).
+See [Subyard dev-flow](../.agents/skills/subyard-dev-flow/SKILL.md#choose-checks-by-risk) for branch
+and release tier selection.
 
 #### Periodic E2E on hosted runners
 
 The Periodic E2E workflow (`.github/workflows/periodic-e2e.yml`) runs the long VM checks of release
 acceptance on GitHub-hosted runners, so their failures surface between releases. It checks the latest
 `master` commit at 00:23 and 12:23 UTC on `debian-13` and at 06:23 and 18:23 UTC on
-`ubuntu-24.04`. The triggering cron entry determines the image even when GitHub starts the run
-late. Each slot checks coverage for its own commit and image. A completed push or scheduled run
+`ubuntu-24.04`. A separate daily run at 05:00 UTC uses Debian 13 VMs for release lanes whose
+full-release tier is VM and whose regular schedules use only runners or system containers. Dispatch with
+`release_vm=true` to use the daily selection. The triggering cron entry determines the image
+even when GitHub starts the run late. Each regular slot checks coverage for its own commit and
+image. A completed push or regular scheduled run
 counts when its `pool` and `supersede` jobs succeeded and the run finished without cancellation. The workflow reads
 the scheduled run title for its image and treats older unlabelled schedules and `ci-probe/**`
 pushes as Debian runs. A failed check after pool success can be repeated with Re-run or a manual
@@ -868,8 +873,8 @@ test yard, also kept in `incus-builds.log` once the pool is installed.
 
 On every branch, a new full run replaces the unfinished earlier full run for the same image and,
 when it proceeds to testing, stops the Intel retries of full runs for that image. Runs for another
-image or branch keep running. Two runs of selected checks, titled `Periodic E2E, selected checks`,
-on one branch run side by side with each other and with full runs, and so do their retries.
+image or branch keep running. Selected checks and daily release VM checks run independently of
+full runs, as do their retries.
 Main runs and retries show the image in their titles; `ci-probe/**` pushes are Debian runs.
 Known limits:
 

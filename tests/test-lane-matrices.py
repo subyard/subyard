@@ -43,6 +43,10 @@ def periodic_sections():
                 if matrix.keys() != {"include"}:
                     raise SystemExit(f"{title}: expected an include-only matrix")
                 yield title, matrix["include"]
+    daily = json.loads(subprocess.check_output(
+        [sys.executable, "-B", "dev/ci/plan-periodic-checks.py", "--release-vm", "--checks=", "--batch"], cwd=ROOT))
+    for name, matrix in daily.items():
+        yield f"{IMAGES[0]} daily release VM {name}", matrix["include"]
 
 
 def release_sections():
