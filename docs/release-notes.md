@@ -13,8 +13,8 @@
 ### Uninstall
 
 - A full uninstall waits for a running background yard check and stops its timers. A
-  `subyard-yard-state-*` user timer left by a 0.39.1 full uninstall runs once within six hours and
-  fails; a reboot also removes it.
+  `subyard-yard-state-*` user timer left by a 0.39.0 or 0.39.1 full uninstall runs once within six
+  hours and fails; a reboot also removes it.
 
 ## 0.39.1
 

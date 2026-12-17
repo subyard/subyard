@@ -337,18 +337,27 @@ func (cli *CLI) yardStateSystemdRunner() func(context.Context, ...string) error 
 	}
 	return func(ctx context.Context, arguments ...string) error {
 		command := exec.CommandContext(ctx, arguments[0], arguments[1:]...)
-		command.Env, command.Dir = environmentList(cli.baseEnv, nil), "/"
-		return command.Run()
+		var stderr strings.Builder
+		command.Env, command.Dir, command.Stderr = environmentList(cli.baseEnv, nil), "/", &stderr
+		err := command.Run()
+		if errors.Is(err, exec.ErrNotFound) || err != nil && strings.Contains(stderr.String(), "Failed to connect to") {
+			return errUserManagerUnreachable
+		}
+		return err
 	}
 }
+
+// errUserManagerUnreachable: there is no systemctl, or it could not connect
+// to the user manager.
+var errUserManagerUnreachable = errors.New("user manager unreachable")
 
 // retireYardStateRefresh ends the refresh chain of the installation whose
 // data home a full uninstall removes. It waits for a running refresh worker
 // and holds its lock, so no worker starts a pass or arms a timer until
 // finish. finish, called once the data home is gone, releases the lock and
 // stops both timer slots; a later worker finds no store or launcher and arms
-// nothing. It warns of every slot it could not stop. Without a user manager
-// in the environment nothing was armed from it, and nothing is stopped.
+// nothing. It warns of every slot it could not stop. Without a reachable user
+// manager nothing was armed from this environment, and nothing is stopped.
 func (cli *CLI) retireYardStateRefresh(ctx context.Context, dataHome string) (finish func(io.Writer), err error) {
 	store := yardstate.Store{Root: filepath.Join(dataHome, yardstate.Directory)}
 	release, err := store.AwaitRefresh(ctx)
@@ -360,16 +369,17 @@ func (cli *CLI) retireYardStateRefresh(ctx context.Context, dataHome string) (fi
 	}
 	return func(diagnostics io.Writer) {
 		release()
-		if cli.yardStateSystemd == nil && cli.baseEnv["XDG_RUNTIME_DIR"] == "" && cli.baseEnv["DBUS_SESSION_BUS_ADDRESS"] == "" {
-			return
-		}
 		run := cli.yardStateSystemdRunner()
 		for _, unit := range yardStateTimerSlots(store) {
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			stopErr := run(stopCtx, "systemctl", "--user", "stop", unit+".timer")
 			cancel()
 			var exit *exec.ExitError
-			// systemctl exits 5 for a unit that is not loaded: nothing armed.
+			// Without a reachable user manager nothing was armed from this
+			// environment; systemctl exits 5 for a unit that is not loaded.
+			if errors.Is(stopErr, errUserManagerUnreachable) {
+				return
+			}
 			if stopErr != nil && !(errors.As(stopErr, &exit) && exit.ExitCode() == 5) {
 				fmt.Fprintf(diagnostics, "Warning: could not stop the yard state refresh timer %s.timer: %v; it runs once at most, finds no installation, and is gone after a reboot.\n", unit, stopErr)
 			}

@@ -410,6 +410,19 @@ func TestFullUninstallEndsTheYardStateRefresh(t *testing.T) {
 		t.Fatal("the uninstall kept the refresh lock")
 	}
 	release()
+	// Without a reachable user manager nothing was armed: no warning.
+	stopped, diagnostics = nil, strings.Builder{}
+	program.yardStateSystemd = func(context.Context, ...string) error {
+		stopped = append(stopped, "unreachable")
+		return errUserManagerUnreachable
+	}
+	if finish, err = program.retireYardStateRefresh(context.Background(), fixture.DataHome); err != nil {
+		t.Fatal(err)
+	}
+	finish(&diagnostics)
+	if len(stopped) != 1 || diagnostics.Len() != 0 {
+		t.Fatalf("unreachable user manager: calls %v, diagnostics %q", stopped, diagnostics.String())
+	}
 }
 
 // A store write shares the owner barrier with observations: the release gate

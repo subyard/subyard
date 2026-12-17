@@ -1376,7 +1376,6 @@ pairs); after rolling back, run `yard network reconcile`.
 
 The yard state store `~/.subyard/yard-state` has no declared boundary: an older release never reads
 it, and its full uninstall leaves the directory in place. Remove it by hand after such an uninstall.
-A refresh timer pending at rollback runs once and fails on the older launcher; nothing re-arms it.
 
 `TestPublishedRollbackGate` compares the current source to the latest version in
 `dev/e2e/published-upgrade-baselines.tsv`. Its checked-in snapshot keeps this check offline and
@@ -2530,8 +2529,8 @@ release without the worker ends the chain and a development build arms nothing. 
 unit file, and without a user manager it arms nothing. A transient timer is lost at reboot and,
 without linger, at logout; commands still refresh the snapshot in those cases. A full uninstall
 waits for a running worker and holds its lock while it removes the data home, then stops both
-timer slots of the installation in the user manager of its environment; it warns of each slot it
-could not stop. A worker started after that finds no store and no launcher and arms nothing.
+timer slots of the installation in the user manager of its environment; without one nothing was
+armed from it, and it warns of each slot the manager could not stop. A worker started after that finds no store and no launcher and arms nothing.
 
 Detailed status reuses its security audit's host egress check for the egress drift line, so it
 reads the rules once. Detailed status of a local yard renders each running resource's readiness
