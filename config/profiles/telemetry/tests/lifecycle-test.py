@@ -226,7 +226,16 @@ class LifecycleTest(unittest.TestCase):
         # Map the guest file to a private fixture. Keep the product's Bash and Awk predicates.
         script = function + '''
 test_path=/run/systemd/system/service.d/zzz-lxc-service.conf
-[() { if test "$1" = -f && test "$2" = "$test_path"; then test -f "$fixture"; else builtin [ "$@"; fi; }
+test() {
+  if [[ $# -eq 2 && $1 = -f && $2 = "$test_path" ]]; then
+    builtin test -f "$fixture"
+  else
+    builtin test "$@"
+  fi
+}
+[() {
+  if [[ $# -eq 3 && $1 = -f && $3 = ']' ]]; then test "$1" "$2"; else builtin [ "$@"; fi
+}
 root_path() { test "$1" = "$test_path" && test "$2" = 644; }
 awk() { command awk "${@:1:$#-1}" "$fixture"; }
 fixture=$1

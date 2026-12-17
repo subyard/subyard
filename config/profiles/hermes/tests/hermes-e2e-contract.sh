@@ -7,14 +7,14 @@ PROFILE="$ROOT/config/profiles/hermes"
 E2E="$ROOT/config/profiles/hermes/tests/e2e/hermes-profile.sh"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-if grep -Eiq 'hermes[[:space:]]+(doctor|setup|model|gateway|cron|update)|hermes-agent\.git|scripts/install\.sh|release_tag|faster[_-]whisper|telegram|config\.yaml|/srv/hermes|HERMES_DASHBOARD_BASIC|HERMES_PROVIDER' \
+if grep -Eiq 'hermes[^|;&]*(doctor|setup|model|gateway|cron|update)|hermes-agent\.git|scripts/install\.sh|release_tag|faster[_-]whisper|telegram|config\.yaml|/srv/hermes|HERMES_DASHBOARD_BASIC|HERMES_PROVIDER' \
   "$E2E"; then
   fail 'real lane validates or configures Hermes application behavior'
 fi
 if grep -Eq 'write_yard_config|cat >.*yards/.*/config\.env' "$E2E"; then
   fail 'Hermes E2E writes a named-yard definition directly'
 fi
-if grep -Eq '(^|[;[:space:]])(export|env)[[:space:]]+.*(ENVIRONMENT_PROFILES|CODING_TOOL_INTEGRATIONS|DEV_SUDO|FORWARD_SSH_AGENT|NESTED_E2E_VMS)=' \
+if grep -Eq '(^|[;&|[:space:]])((export|env|declare)[[:space:]]+.*)?(ENVIRONMENT_PROFILES|CODING_TOOL_INTEGRATIONS|DEV_SUDO|FORWARD_SSH_AGENT|NESTED_E2E_VMS)=' \
   "$E2E"; then
   fail 'Hermes E2E masks the shipped preset with command environment values'
 fi

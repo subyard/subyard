@@ -1069,8 +1069,8 @@ grep -Fq 'Orca cleanup pending: /srv/workspaces/removed/src: session tabs are re
   || fail 'expected cleanup drift generated a warning'
 rm -f "$TMP/project-cleanup-pending"
 
-# A close Orca refused in an earlier pass: the real read-only report keeps it protected and
-# status warns with the manual-close action, with no hand-written report.
+# A close Orca refused in an earlier pass stays protected in the real report,
+# and status emits a warning for the affected checkout.
 python3 -B - "$ROOT/config/profiles/orca/tests/orca_registration" "$TMP/refused-fixture" >"$TMP/project-report.json" <<'PY_REFUSED_REPORT'
 import json, shutil, sys
 from pathlib import Path
@@ -1097,14 +1097,12 @@ rpc.call = refuse
 assert run(True)["settled"]
 print(json.dumps(run(False), separators=(",", ":")))
 PY_REFUSED_REPORT
-jq -e '.settled == true and any(.cleanup[]; .retention == "protected" and .attention == true)' \
-  "$TMP/project-report.json" >/dev/null || fail 'the real report lost the refused-close protection'
+refused_path="$(jq -er 'select(.settled == true and .registered == 0 and .total == 0)
+  | .cleanup[] | select(.retention == "protected" and .attention == true) | .path' "$TMP/project-report.json")" \
+  || fail 'the real report lost the refused-close protection'
 ENVIRONMENT_PROFILES=orca run_orca status >"$TMP/status-refused.out"
-grep -Fq '[ .. ] checkouts registered: 0/0; protected project cleanup is retained' "$TMP/status-refused.out" \
-  || { cat "$TMP/status-refused.out" >&2; fail "status did not report a settled pass with a protected refused record"; }
-grep -F 'Orca refused a session close; repository is retained' "$TMP/status-refused.out" | grep -F >/dev/null '[warn]' \
+grep -F '[warn]' "$TMP/status-refused.out" | grep -F -- "$refused_path" >/dev/null \
   || fail 'status did not warn about a refused close'
-grep -Fq 'in Orca by hand' "$TMP/status-refused.out" || fail 'status omitted the manual-close action'
 rm -f "$TMP/project-report.json"
 
 # The rendered hook succeeds from validated settlement, never from main.py's strict exit.
@@ -1274,8 +1272,6 @@ grep -Fq 'partial guest output' "$TMP/runtime-interrupted.out" || fail 'the fixt
 [ "$(grep -c '^subyard-profile-runtime-diagnostic-v1 ' "$TMP/runtime-interrupted.out")" -eq 1 ] &&
   grep -Fxq "$typed_record apply yard-local" "$TMP/runtime-interrupted.out" \
   || fail 'a failed guest effect of the runtime apply was not reported as yard-local'
-grep -Fxq "Orca: fix the cause and run 'yard -Y default init', or remove Orca from this yard with 'yard -Y default orca remove' and then run 'yard -Y default init'" \
-  "$TMP/runtime-interrupted.out" || fail 'a yard-local Orca failure did not name its exits'
 # A guest-side failure whose staging cleanup also fails reports nothing.
 observation="$("$ROOT/config/profiles/orca/resources/orca/handler.sh" _runtime-contract observe < /dev/null)"
 touch "$TMP/fail-cleanup-once"

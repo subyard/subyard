@@ -132,6 +132,8 @@ yard() {
                     result = subprocess.run(['bash', '-c', script, 'fixture', str(GUEST.parents[5]), str(root)],
                                             capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, 1 if early_exit else 0, result.stdout+result.stderr)
+                    if early_exit:
+                        self.assertIn('fixture supervisor exited', result.stderr)
                     self.assertFalse((root/'updater.json').exists(), 'owned groups were not drained')
                     self.assertIn('native updater started', (root/'interrupted-update.log').read_text())
                     for name in ('probe-updater', 'probe-child'):
