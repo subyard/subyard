@@ -55,13 +55,18 @@ class LintTools(unittest.TestCase):
 
     def test_all_linters_run_in_order_and_first_failure_is_retained(self):
         names = ["lint-workflows.sh", "lint-python.sh", "lint-go.sh"]
-        for exits in ((0, 0, 0), (7, 9, 11), (0, 9, 11)):
-            with self.subTest(exits=exits):
+        for docs_exit, exits in ((0, (0, 0, 0)), (5, (7, 9, 11)), (0, (7, 9, 11)), (0, (0, 9, 11))):
+            with self.subTest(docs_exit=docs_exit, exits=exits):
+                self.write("dev/generate-testing-docs.py", f'''import sys
+assert sys.argv[1:] == ["--check"]
+print("generate-testing-docs.py")
+sys.exit({docs_exit})
+''')
                 for name, code in zip(names, exits):
                     self.write("dev/" + name, f"#!/bin/sh\necho {name}\nexit {code}\n")
                 result = subprocess.run(["bash", str(self.root / "dev/lint.sh")], capture_output=True, text=True)
-                self.assertEqual(result.stdout.splitlines(), names)
-                self.assertEqual(result.returncode, next((code for code in exits if code), 0))
+                self.assertEqual(result.stdout.splitlines(), ["generate-testing-docs.py", *names])
+                self.assertEqual(result.returncode, docs_exit or next((code for code in exits if code), 0))
                 self.assertEqual(result.stderr.splitlines(), [
                     f"dev/{name}: failed (exit {code})" for name, code in zip(names, exits) if code
                 ])

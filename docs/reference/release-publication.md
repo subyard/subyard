@@ -487,6 +487,9 @@ emulator in a VM yard.
 Release acceptance selects `release: true`. Periodic runs checks with `schedule: "periodic"`
 on their default images. A dispatch can explicitly name checks with `schedule: "dispatch"`
 or select a check on an image outside its defaults, subject to runner-tier image availability.
+For core P0, `p0_full_order` lists the full run's member IDs in order. A split release check's
+`periodic_id` supplies its alias for the standalone Periodic run. A null `periodic_id` excludes
+the entry from Periodic E2E, for example the full release gate and lanes run only by hand.
 The collector still reads the older catalog formats when binding historical candidates.
 A host-free `preflight` array starts with an executable runner, run from the source root. An interpreter
 such as `bash` is followed by its script path.
