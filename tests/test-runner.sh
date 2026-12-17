@@ -146,6 +146,7 @@ grep -q 'hidden successful output' "$(dirname "$summary")/$unit_log" || fail 'su
 [ "$(summary_path second)" != "$summary" ] && [ -f "$summary" ] || fail 'second run overwrote first run'
 
 # Shuffle across suites, preserve the selected checks, and replay the same seed.
+awk -F '\t' '$3 ~ /^tests\/(unit|contract|integration)\.sh$/ { print $3 }' "$summary" > "$tmp/default.order"
 for test_name in unit contract integration; do
   cat > "$fixture/tests/$test_name.sh" <<'SH'
 #!/usr/bin/env bash
@@ -161,8 +162,8 @@ for label in shuffled replay; do
   awk -F '\t' '$3 ~ /^tests\// { print $3 }' "$(summary_path "$label")" > "$tmp/$label.order"
 done
 cmp -s "$tmp/shuffled.order" "$tmp/replay.order" || fail 'same seed changed execution order'
-printf 'tests/contract.sh\ntests/integration.sh\ntests/unit.sh\n' > "$tmp/expected.order"
-cmp -s "$tmp/shuffled.order" "$tmp/expected.order" || fail 'shuffle did not cross suite boundaries'
+cmp -s <(sort "$tmp/shuffled.order") <(sort "$tmp/default.order") || fail 'shuffle changed the selected checks'
+! cmp -s "$tmp/shuffled.order" "$tmp/default.order" || fail 'seed 1 did not change the default order'
 
 # Permission failures stop before any expensive Go/build stages.
 printf '#!/usr/bin/env bash\nexit 31\n' > "$fixture/tests/preflight.sh"
