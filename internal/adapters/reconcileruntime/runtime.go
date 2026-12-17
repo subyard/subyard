@@ -1710,36 +1710,14 @@ func (runtime Runtime) profileRequests() (profileRequests, error) {
 	capabilities := map[string]bool{}
 	devices := map[string]bool{}
 	hostMemory := "0"
-	var refusals []error
 	var diagnostics []string
-	base := runtimeEnvironment(runtime.Environment)
-	for _, name := range []string{"YARD_MOUNTS", "YARD_CAPS", "YARD_DEVICES"} {
-		delete(base, name)
-	}
-	forbidHost := base["ALLOWS_HOST_ACCESS"] == "false"
-	for _, name := range strings.Fields(base["ENVIRONMENT_PROFILES"]) {
-		if !domain.SafeName(name) {
-			refusals = append(refusals, fmt.Errorf("invalid ENVIRONMENT_PROFILES entry %q", name))
-			continue
-		}
-		pkg, err := profile.ResolvePackage(runtime.RepositoryRoot, name)
-		if err != nil {
-			refusals = append(refusals, err)
-			continue
-		}
-		if pkg.Config == nil && len(pkg.Resources) != 0 {
-			continue
-		}
-		if pkg.Config == nil {
-			refusals = append(refusals, fmt.Errorf("profile %q configuration is missing", name))
-			continue
-		}
-		path := pkg.Config.Path
-		values, err := config.ProfileValues(pkg.Config, base)
-		if err != nil {
-			refusals = append(refusals, err)
-			continue
-		}
+	environment := runtimeEnvironment(runtime.Environment)
+	forbidHost := environment["ALLOWS_HOST_ACCESS"] == "false"
+	declarations, refusals := config.SelectedYardDeclarations(environment, func(name string) (profile.Package, error) {
+		return profile.ResolvePackage(runtime.RepositoryRoot, name)
+	})
+	for _, declaration := range declarations {
+		path, values := declaration.Path, declaration.Values
 		if forbidHost {
 			for _, name := range []string{"YARD_MOUNTS", "YARD_CAPS", "YARD_DEVICES"} {
 				if strings.TrimSpace(values[name]) != "" {

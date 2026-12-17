@@ -110,7 +110,10 @@ case "${1:-} ${2:-} ${3:-}" in
   'config device remove')
     case "$5" in
       subyard-e2e-routes) ;;
-      kvm | yx-dev-kvm) rm "$MOCK_STATE_DIR/device-$5" ;;
+      kvm)
+        [ ! -e "$MOCK_STATE_DIR/fail-kvm-remove" ] || { rm "$MOCK_STATE_DIR/fail-kvm-remove"; exit 1; }
+        rm "$MOCK_STATE_DIR/device-$5" ;;
+      yx-dev-kvm) rm "$MOCK_STATE_DIR/device-$5" ;;
       *) exit 90 ;;
     esac ;;
   'config device add')
@@ -226,13 +229,25 @@ for YARD_KIND in container vm; do
     run_create
     [ ! -e "$MOCK_STATE_DIR/device-kvm" ] && [ -e "$MOCK_STATE_DIR/device-yx-dev-kvm" ] \
       || fail 'container kept the undeclared core kvm device or lost the profile device'
-    grep -Fxq 'config device add yard yx-dev-kvm unix-char --project subyard source=/dev/kvm path=/dev/kvm mode=0666' "$MOCK_INCUS_LOG" \
-      || fail 'profile kvm device was not re-attached with its exact settings'
+    # The profile device goes first, so no interruption leaves it on the core device's node.
+    [ "$(grep -E '^config device (add|remove) ' "$MOCK_INCUS_LOG")" = "$(printf '%s\n' \
+      'config device remove yard yx-dev-kvm --project subyard' \
+      'config device remove yard kvm --project subyard' \
+      'config device add yard yx-dev-kvm unix-char --project subyard source=/dev/kvm path=/dev/kvm mode=0666')" ] \
+      || fail 'kvm devices were not detached profile-first and re-attached with exact settings'
     ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to detach kvm'
     : > "$MOCK_INCUS_LOG"
     run_create
     ! grep -Eq '^config device (add|remove) ' "$MOCK_INCUS_LOG" || fail 'converged kvm devices were changed'
-    rm "$MOCK_STATE_DIR/device-yx-dev-kvm"
+    # Interrupted before kvm went: the profile device is missing and kvm remains, so the
+    # instance stage repeats and the extras stage re-attaches the profile device.
+    : > "$MOCK_STATE_DIR/device-kvm"
+    : > "$MOCK_STATE_DIR/fail-kvm-remove"
+    ! run_create || fail 'a failed kvm detach was not reported'
+    [ -e "$MOCK_STATE_DIR/device-kvm" ] && [ ! -e "$MOCK_STATE_DIR/device-yx-dev-kvm" ] \
+      || fail 'interrupted detach did not leave kvm for the repeated stage'
+    run_create
+    [ ! -e "$MOCK_STATE_DIR/device-kvm" ] || fail 'repeated stage kept the core kvm device'
   fi
 
   # Change one limit without rewriting the matching one.

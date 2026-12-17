@@ -122,9 +122,11 @@ materialized. It intentionally does not manage coding-agent OAuth or session sto
 ## Host devices
 
 A container yard gets `/dev/kvm` only when a selected profile declares `YARD_DEVICES=kvm`, as the
-Android profile does, or when the yard runs nested test VMs (`NESTED_E2E_VMS=1`). Other yards have
-no KVM access; `yard init` detaches the device that earlier releases attached to every container
-yard, and `yard security` reports it as pending removal until then.
+Android profile does, through its own `yx-dev-kvm` device, or when the yard runs nested test VMs
+(`NESTED_E2E_VMS=1`), through the core `kvm` device. `yard init` detaches the core device that
+earlier releases attached to every container yard, and `yard security` reports it as pending
+removal until then. A `kvm` device inherited from an Incus profile, a `/dev/kvm` device under any
+other name, or a `yx-dev-kvm` that no selected profile declares fails `yard security`.
 
 ## Nested test VMs
 

@@ -426,7 +426,7 @@ func (runtime Runtime) kvmFinding(name string, local bool) *finding {
 			return nil
 		}
 		if local {
-			return &finding{"info", fmt.Sprintf("device %q (/dev/kvm) is pending removal: no selected profile declares YARD_DEVICES=kvm and NESTED_E2E_VMS is off; yard init detaches it", name)}
+			return &finding{"info", fmt.Sprintf("device %q is pending removal: yard init detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm", name)}
 		}
 		return &finding{"fail", fmt.Sprintf("device %q attaches /dev/kvm from an Incus profile, outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)", name)}
 	case kvmDeviceName:
@@ -444,37 +444,20 @@ func (runtime Runtime) kvmFinding(name string, local bool) *finding {
 }
 
 // kvmDeclared reports whether a selected environment profile declares
-// YARD_DEVICES=kvm. Only a profile's own profile.conf declares it, evaluated
-// as the extras stage evaluates it, without operator YARD_* values.
+// YARD_DEVICES=kvm, evaluated as the extras stage evaluates it.
 func (runtime Runtime) kvmDeclared() (bool, error) {
-	base := maps.Clone(runtime.Environment)
-	for _, name := range []string{"YARD_MOUNTS", "YARD_CAPS", "YARD_DEVICES"} {
-		delete(base, name)
-	}
-	var refusals []error
-	declared := false
-	for _, name := range strings.Fields(runtime.Environment["ENVIRONMENT_PROFILES"]) {
-		var pkg profile.Package
-		var err error
+	declarations, refusals := config.SelectedYardDeclarations(runtime.Environment, func(name string) (profile.Package, error) {
 		if configured := runtime.Environment["SUBYARD_PROFILES_DIR"]; configured != "" {
-			pkg, err = profile.ResolvePackageIn(configured, name)
-		} else {
-			pkg, err = profile.ResolvePackage(runtime.RepositoryRoot, name)
+			return profile.ResolvePackageIn(configured, name)
 		}
-		if err == nil && pkg.Config == nil {
-			continue
-		}
-		var values map[string]string
-		if err == nil {
-			values, err = config.ProfileValues(pkg.Config, base)
-		}
-		if err != nil {
-			refusals = append(refusals, fmt.Errorf("read selected profile %s device declarations: %w", name, err))
-			continue
-		}
-		declared = declared || slices.Contains(strings.Fields(values["YARD_DEVICES"]), "kvm")
+		return profile.ResolvePackage(runtime.RepositoryRoot, name)
+	})
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		return false, fmt.Errorf("read selected profile device declarations: %w", err)
 	}
-	return declared, domain.CollectRefusals(refusals...)
+	return slices.ContainsFunc(declarations, func(declaration config.YardDeclaration) bool {
+		return slices.Contains(strings.Fields(declaration.Values["YARD_DEVICES"]), "kvm")
+	}), nil
 }
 
 func (runtime Runtime) integrationProxy(name string) *profile.IntegrationDefinition {

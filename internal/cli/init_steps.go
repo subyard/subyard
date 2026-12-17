@@ -201,7 +201,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 			consequence += ". " + removal
 		}
 		if native.Stage.ID == ports.ReconcileStageInstance && execution.kvmDetach {
-			consequence += fmt.Sprintf(". yard %s: detaches /dev/kvm device kvm, which no selected profile declares (YARD_DEVICES=kvm) and NESTED_E2E_VMS is off; processes that opened it keep it until they exit", yard.YardName)
+			consequence += fmt.Sprintf(". yard %s: detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm; processes that opened it keep it until they exit", yard.YardName)
 		}
 		appendStep("init.stage."+string(native.Stage.ID), scope, desired,
 			"native VerifyStage "+string(native.Stage.ID)+" returns converged", consequence, native.Converged, native.Conditional)

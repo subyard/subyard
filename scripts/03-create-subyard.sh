@@ -438,24 +438,30 @@ fi
 
 # --- 3. /dev/kvm ownership ----------------------------------------------------
 # Core attaches /dev/kvm only for the nested-VM boundary above. A selected profile requests it
-# with YARD_DEVICES=kvm, which the extras stage attaches as its own yx-dev-kvm device. Detach a
-# core 'kvm' device that neither owner declares, live: processes that opened it keep it.
+# with YARD_DEVICES=kvm, which the extras stage attaches as its own yx-dev-kvm device. Detach
+# the core 'kvm' device otherwise, live: processes that opened it keep it.
 echo "KVM:"
 if [ "$YARD_KIND" = container ] && [ "${NESTED_E2E_VMS:-0}" != 1 ] && device_exists kvm; then
-  # Re-attach every other device that maps /dev/kvm with its exact configuration, so a
-  # declared device keeps a node of its own in the running yard.
+  # Every other device that maps /dev/kvm is re-attached with its exact configuration, so it
+  # keeps a node of its own in the running yard. It is detached before kvm: an interruption
+  # before kvm goes repeats this stage, and one after it leaves a missing profile device that the
+  # extras stage re-attaches.
+  kvm_listed="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" \
+    || die "could not list the yard's devices"
+  kvm_devices_json="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -c .devices)" \
+    || die "could not read the yard's /dev/kvm devices"
   kvm_others=()
   while IFS= read -r name; do
     [ "$name" != kvm ] && [ "$(device_get "$name" type)" = unix-char ] \
       && [ "$(device_get "$name" source)" = /dev/kvm ] && kvm_others+=("$name")
-  done < <(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")
-  kvm_devices_json="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -c .devices)" \
-    || die "could not read the yard's /dev/kvm devices"
+  done <<<"$kvm_listed"
+  for name in ${kvm_others[@]+"${kvm_others[@]}"}; do
+    incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
+  done
   incus config device remove "$YARD_INSTANCE_NAME" kvm "${PROJ[@]}" >/dev/null
-  ok "detached /dev/kvm: no selected profile declares YARD_DEVICES=kvm and NESTED_E2E_VMS is off"
+  ok "detached the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm"
   for name in ${kvm_others[@]+"${kvm_others[@]}"}; do
     mapfile -t kvm_settings < <(jq -r --arg name "$name" '.[$name] | to_entries[] | select(.key != "type") | "\(.key)=\(.value)"' <<<"$kvm_devices_json")
-    incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
     incus config device add "$YARD_INSTANCE_NAME" "$name" unix-char "${PROJ[@]}" "${kvm_settings[@]}" >/dev/null
     ok "re-attached $name → /dev/kvm"
   done

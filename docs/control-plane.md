@@ -2858,9 +2858,10 @@ extras resolver evaluates it without operator values for them and reports every 
 declaration refusal together. A container yard gets `/dev/kvm` only from a selected profile's
 `YARD_DEVICES=kvm`, as the extras device `yx-dev-kvm`, or from `NESTED_E2E_VMS=1`, as the core
 `kvm` device of the nested-VM boundary. The instance stage detaches a core `kvm` device that an
-earlier release attached to every container yard, live, and re-attaches every other `/dev/kvm`
-device with its exact settings so a declared one keeps its own node; the init plan names the
-detach. Until that init, `yard security` reports the device as pending removal; a `/dev/kvm`
+earlier release attached to every container yard, live: it detaches every other `/dev/kvm`
+device first, then `kvm`, and re-attaches the others with their exact settings so a declared one
+keeps its own node. An interruption before `kvm` goes repeats the stage; one after it leaves a
+missing profile device that the extras stage re-attaches. The init plan names the detach. Until that init, `yard security` reports the device as pending removal; a `/dev/kvm`
 device under any other name, an Incus profile's `kvm`, or a `yx-dev-kvm` that no selected profile
 declares is a finding. The catalog allows these settings only at shipped scope. The loader
 discards each operator assignment, at any scope or in the command environment, in one place, as it

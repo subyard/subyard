@@ -530,7 +530,7 @@ func TestSecurityRuntimeChecksKVMDeviceOwners(t *testing.T) {
 		{name: "nested core device", devices: []string{"kvm"}, nested: true},
 		// An earlier release attached kvm to every container yard; init detaches it.
 		{name: "undeclared core device", devices: []string{"kvm"}, selected: "emulator",
-			info: `device "kvm" (/dev/kvm) is pending removal: no selected profile declares YARD_DEVICES=kvm and NESTED_E2E_VMS is off; yard init detaches it`},
+			info: `device "kvm" is pending removal: yard init detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm`},
 		{name: "inherited core device", devices: []string{"kvm"}, inherit: true,
 			want: []string{`device "kvm" attaches /dev/kvm from an Incus profile`}},
 		{name: "declared profile device", devices: []string{"yx-dev-kvm"}, selected: "emulator"},
@@ -540,7 +540,7 @@ func TestSecurityRuntimeChecksKVMDeviceOwners(t *testing.T) {
 			`device "host-kvm" attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)`,
 			`device "zz-kvm" attaches /dev/kvm outside its owners (NESTED_E2E_VMS or a profile's YARD_DEVICES=kvm)`}},
 		{name: "unreadable selection", devices: []string{"yx-dev-kvm"}, selected: "missing",
-			want: []string{"read selected profile missing device declarations: "}},
+			want: []string{"read selected profile device declarations: "}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runtime := testRuntime(t)
