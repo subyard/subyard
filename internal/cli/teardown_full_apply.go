@@ -240,7 +240,15 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		}
 	}
 	if saved.Stage == uninstall.RecoveryYardsRemoved {
-		if err = removeFilesAfterYards(ctx, diagnostics, saved, func(action string) error { return leaf(action, values) }, checkpoint); err != nil {
+		// No yard state refresh runs or arms a timer while the data home goes;
+		// a rerun after an interruption here stops the timers again.
+		finishYardState, retireErr := clone.retireYardStateRefresh(ctx, saved.Installation.DataHome)
+		if retireErr != nil {
+			return result, retireErr
+		}
+		err = removeFilesAfterYards(ctx, diagnostics, saved, func(action string) error { return leaf(action, values) }, checkpoint)
+		finishYardState(diagnostics)
+		if err != nil {
 			return result, err
 		}
 		// The leaf may durably refine conditional private roots. Reload its exact
