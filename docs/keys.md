@@ -93,6 +93,10 @@ remove its current consumer copy. History remains encrypted and append-only. Rem
 new heads without that recipient, but cannot erase data already received; stop consumers and rotate or
 revoke the real upstream credential.
 
+A revision counts once it is committed to the ledger. A write interrupted before its commit leaves
+nothing current: the next write to the same ledger on this host removes what it left, as does a
+peer sync for the shared ledger, so rerun the interrupted command.
+
 ## Automatic synchronization
 
 The user timer runs at least every six hours with boot catch-up and jitter. `yard keys status` is
@@ -109,7 +113,9 @@ credential synchronization.
 Exclusive credentials have an authority host and a `host-id/yard-context` assignment epoch.
 `move <id> @peer` first invokes the old consumer's shipped profile stop hook and verifies it stopped, publishes the new assignment,
 then syncs and refreshes the old assigned host and syncs/materializes the target. Missing handlers, unreachable owners and failed stop verification
-abort before publishing a new assignment. A move reports success only after the old host accepted the
+abort before publishing a new assignment. Other ledger writes on the authority host continue while
+the old yard stops; if one changes the credential meanwhile, the move refuses without publishing,
+the old consumer stays stopped, and a rerun plans the move again. A move reports success only after the old host accepted the
 new assignment and its yard refreshed. When it stops after publishing, it fails with "rerun keys move";
 a rerun repeats the sync and refresh of the previous assignment and the target. The authority host
 names that previous assignment in a private record under `moves/` in its keys root, written before

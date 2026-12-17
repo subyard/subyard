@@ -1650,12 +1650,6 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 					return fmt.Errorf("%w: move target peer changed while awaiting confirmation", domain.ErrPlanStale)
 				}
 			}
-			// Peers receive main: an assignment revision that an interrupted
-			// publish left outside it would never reach the previous holder.
-			record := "main:records/" + plan.credentialID + "/" + head.RevisionID + ".json"
-			if _, err := runtime.gitRun(ctx, runtime.shared, "cat-file", "-e", record); err != nil {
-				return fmt.Errorf("assignment revision %s of %q is not committed to the credential ledger", head.RevisionID, plan.credentialID)
-			}
 			if err := runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true); err != nil {
 				return publishedHandoffError("this host could not update its consumer", err)
 			}
@@ -1674,17 +1668,25 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] exclusive credential %q is assigned and synchronized\n", plan.credentialID)
 		return nil
 	}
+	// The ledger lock is never held across the call to the old yard: a hung
+	// yard would block every write on this host. The head is checked before
+	// the stop and again after it.
+	var head domain.CredentialMetadata
 	if err := runtime.withLock(ctx, func() error {
-		scope, head, err := runtime.singleHead(ctx, plan.credentialID)
+		var err error
+		head, err = runtime.unchangedMoveHead(ctx, plan, "while awaiting confirmation")
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := runtime.stopAssignedConsumer(ctx, plan.current, head.Consumer, plan.zone); err != nil {
+		return errors.New("old assigned yard is unreachable or could not confirm stop; handoff aborted")
+	}
+	if err := runtime.withLock(ctx, func() error {
+		head, err := runtime.unchangedMoveHead(ctx, plan,
+			"while the old consumer stopped; it stays stopped and nothing was published, rerun keys move")
 		if err != nil {
 			return err
-		}
-		if scope != sharedLedger || head.RevisionID != plan.expectedRevision ||
-			head.AssignmentEpoch != plan.expectedEpoch || head.AssignedYard != plan.current {
-			return fmt.Errorf("%w: exclusive assignment changed while awaiting confirmation", domain.ErrPlanStale)
-		}
-		if err := runtime.stopAssignedConsumer(ctx, plan.current, head.Consumer, plan.zone); err != nil {
-			return errors.New("old assigned yard is unreachable or could not confirm stop; handoff aborted")
 		}
 		payload, err := runtime.decrypt(ctx, sharedLedger, head)
 		if err != nil {
@@ -1724,10 +1726,35 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 	return nil
 }
 
+// unchangedMoveHead returns the head of a new move's credential while it and
+// the target peer are as planned, and refuses a change; when says at which
+// step it changed.
+func (runtime *Runtime) unchangedMoveHead(ctx context.Context, plan movePlan, when string) (domain.CredentialMetadata, error) {
+	scope, _, heads, err := runtime.credentialHeads(ctx, plan.credentialID)
+	if err != nil {
+		return domain.CredentialMetadata{}, fmt.Errorf("read the move's credential %s: %w", when, err)
+	}
+	if len(heads) != 1 {
+		return domain.CredentialMetadata{}, fmt.Errorf("%w: credential %q has %d heads %s", domain.ErrPlanStale, plan.credentialID, len(heads), when)
+	}
+	head := heads[0]
+	if scope != sharedLedger || head.RevisionID != plan.expectedRevision ||
+		head.AssignmentEpoch != plan.expectedEpoch || head.AssignedYard != plan.current {
+		return domain.CredentialMetadata{}, fmt.Errorf("%w: exclusive assignment changed %s", domain.ErrPlanStale, when)
+	}
+	if plan.expectedPeer != nil {
+		if current, err := runtime.peer(plan.expectedPeer.Name); err != nil || current != *plan.expectedPeer {
+			return domain.CredentialMetadata{}, fmt.Errorf("%w: move target peer changed %s", domain.ErrPlanStale, when)
+		}
+	}
+	return head, nil
+}
+
 // finishMove delivers a published assignment: the host of the previous
 // assignment and the target host accept the committed ledger and both yards
-// refresh. It runs without the ledger lock and is idempotent, so a rerun of
-// an interrupted move repeats it whole.
+// refresh. It holds the ledger lock only while a sync changes this host's
+// ledger, never across a call to another host, and is idempotent, so a rerun
+// of an interrupted move repeats it whole.
 func (runtime *Runtime) finishMove(ctx context.Context, plan movePlan, previous string) error {
 	previousActor := ""
 	if previous != "" {
@@ -1737,7 +1764,7 @@ func (runtime *Runtime) finishMove(ctx context.Context, plan movePlan, previous 
 		previousActor, _, _ = splitAssignment(previous)
 	}
 	if plan.expectedPeer != nil && previousActor != plan.targetActor {
-		if err := runtime.syncPreparedPeer(ctx, *plan.expectedPeer); err != nil {
+		if err := runtime.syncPreparedPeerLocked(ctx, *plan.expectedPeer, runtime.lockedLedger(ctx)); err != nil {
 			return errors.New("handoff was published, but the target host did not synchronize; rerun keys move to finish")
 		}
 	}
@@ -1759,14 +1786,10 @@ func (runtime *Runtime) finishMove(ctx context.Context, plan movePlan, previous 
 const noPendingMoveHint = "this host has no record of the yard this assignment replaced (a move started by an older release, or one already finished), so only the target is synchronized; if an earlier move was interrupted, run yard keys sync --now so the previous host applies the assignment"
 
 // committedAssignment reports whether a publish that failed late, after its
-// commit, left the move's assignment in main, which peers receive.
+// commit, left the move's assignment in the ledger, which peers receive.
 func (runtime *Runtime) committedAssignment(ctx context.Context, plan movePlan) bool {
 	_, head, err := runtime.singleHead(ctx, plan.credentialID)
-	if err != nil || head.RevisionID == plan.expectedRevision || head.AssignmentEpoch != plan.nextEpoch {
-		return false
-	}
-	_, err = runtime.gitRun(ctx, runtime.shared, "cat-file", "-e", "main:records/"+plan.credentialID+"/"+head.RevisionID+".json")
-	return err == nil
+	return err == nil && head.RevisionID != plan.expectedRevision && head.AssignmentEpoch == plan.nextEpoch
 }
 
 // publishedHandoffError reports a failure after the new assignment was
@@ -2651,7 +2674,7 @@ func (runtime *Runtime) syncAssignmentHost(ctx context.Context, assignment strin
 	if err != nil || !found {
 		return firstError(err, errors.New("assignment host is not enrolled"))
 	}
-	return runtime.syncPeer(ctx, peer.Name)
+	return runtime.syncPreparedPeerLocked(ctx, peer, runtime.lockedLedger(ctx))
 }
 
 func (runtime *Runtime) refreshAssignment(ctx context.Context, assignment string) error {

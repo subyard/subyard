@@ -1002,6 +1002,7 @@ func credentialFixture(t *testing.T) *Runtime {
 	for _, name := range []string{"sops", "age-keygen"} {
 		writeCredentialFile(t, filepath.Join(tools, "bin", name), "#!/bin/sh\nexit 0\n", 0o700)
 	}
+	git := testkit.CredentialLedgerGit(t, filepath.Join(tools, "bin"))
 	writeCredentialFile(t, filepath.Join(root, "checkout", "config", "profiles", "mapping", "stop.sh"), "#!/bin/sh\nexit 0\n", 0o700)
 	writeCredentialFile(t, filepath.Join(root, "checkout", "config", "profiles", "mapping", "profile.json"), `{"schema_version":1,"consumers":[{"id":"fixture-env","zone":"*","path":"mapped/{zone}.env","format":"file","stop_handler":"stop.sh"}]}`, 0o600)
 	runtime, err := New(Config{
@@ -1012,7 +1013,7 @@ func credentialFixture(t *testing.T) *Runtime {
 		HostBase:       filepath.Join(root, "yards"),
 		Context:        "default",
 		Environment: []string{
-			"SUBYARD_GIT_BIN=/bin/true",
+			"SUBYARD_GIT_BIN=" + git,
 			"SUBYARD_SSH_KEYGEN_BIN=/bin/true",
 		},
 	})

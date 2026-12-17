@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -84,6 +85,8 @@ type Runtime struct {
 	sharedBare     string
 	local          string
 	lockFile       string
+	// lockHeld counts the ledger lock sections this runtime is inside.
+	lockHeld atomic.Int32
 
 	sops       string
 	ageKeygen  string
@@ -93,12 +96,16 @@ type Runtime struct {
 
 	retiredMutex sync.Mutex
 	retiredCache map[string]retiredCacheEntry
-	// retiredTrees caches the revision IDs in the tree of a retiredAt commit.
-	retiredTrees map[string]map[string]bool
+	// ledgerTrees caches the revision IDs in the tree of a ledger commit,
+	// keyed by repository and commit.
+	ledgerTrees map[string]map[string]bool
 
 	// fault is a test-only interruption hook before each call to another
 	// yard, named by the target and the exchange action.
 	fault func(string) error
+	// writeFault is a test-only interruption hook at each step of a ledger
+	// write, named by the step.
+	writeFault func(string) error
 }
 
 type Identity struct {
@@ -413,6 +420,8 @@ func (runtime *Runtime) withLock(ctx context.Context, run func() error) error {
 		return err
 	}
 	defer lock.Release()
+	runtime.lockHeld.Add(1)
+	defer runtime.lockHeld.Add(-1)
 	return run()
 }
 
@@ -439,6 +448,8 @@ func (runtime *Runtime) withPeerLock(ctx context.Context, run func() error) erro
 		return err
 	}
 	defer lock.Release()
+	runtime.lockHeld.Add(1)
+	defer runtime.lockHeld.Add(-1)
 	return run()
 }
 

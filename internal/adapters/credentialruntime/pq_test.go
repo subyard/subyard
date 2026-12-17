@@ -386,6 +386,9 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	pqRecord := pqRevision(self.identity.ActorID, 100, actors, root.RevisionID)
 	pqRecord.CredentialID = root.CredentialID
 	path := writePQRecord(t, runtime, pqRecord, pq, self.key)
+	if err := runtime.commitRecord(ctx, sharedLedger, pqRecord, false); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtime.verifyRecord(ctx, runtime.shared, path); err != nil {
 		t.Fatalf("PQ record rejected: %v", err)
 	}
@@ -494,6 +497,10 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	payload, _ := json.Marshal(retiredActor{SchemaVersion: retiredSchema, ActorID: retired.identity.ActorID,
 		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, RetiredAt: ledgerHead(t, runtime)})
 	writeCredentialFile(t, filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json"), string(payload), 0o600)
+	// It arrives after the retirement, outside the retired tree.
+	if err := runtime.commitRecord(ctx, sharedLedger, old, false); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err != nil {
 		t.Fatalf("retired history rejected: %v", err)
 	}
@@ -542,6 +549,9 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	built := pqRevision(builder.identity.ActorID, 1, []string{self.identity.ActorID, builder.identity.ActorID}, pushed.RevisionID)
 	built.CredentialID = pushed.CredentialID
 	writePQRecord(t, runtime, built, compactSorted([]string{self.identity.AgeRecipient, builder.identity.AgeRecipient}), builder.key)
+	if err := runtime.commitRecord(ctx, sharedLedger, built, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, head, err := runtime.singleHead(ctx, pushed.CredentialID); err != nil || head.RevisionID != built.RevisionID {
 		t.Fatalf("revision a trusted actor built on = %v %v", head.RevisionID, err)
 	}

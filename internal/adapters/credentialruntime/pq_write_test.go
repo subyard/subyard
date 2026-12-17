@@ -531,6 +531,9 @@ func TestValuesFromPostQuantumRevisionsStayPostQuantum(t *testing.T) {
 		pqHead := pqRevision(self.identity.ActorID, counter, actors, root.RevisionID)
 		pqHead.CredentialID, pqHead.Label, pqHead.Zone = root.CredentialID, zone, zone
 		writePQRecord(t, runtime, pqHead, pq, self.key)
+		if err := runtime.commitRecord(ctx, sharedLedger, pqHead, false); err != nil {
+			t.Fatal(err)
+		}
 		classicHead, err := runtime.publish(ctx, sharedLedger, revisionSpec{CredentialID: root.CredentialID, Label: zone, Kind: "token", Zone: zone,
 			Consumer: "fixture-env", State: "active", RecipientActors: actors, Syncable: true, Parents: []string{root.RevisionID}}, []byte("value"))
 		if err != nil {

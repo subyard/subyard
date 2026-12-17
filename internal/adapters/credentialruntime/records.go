@@ -89,9 +89,38 @@ func (runtime *Runtime) records(ctx context.Context, scope ledgerScope) ([]domai
 	return runtime.withoutUnmergedRetired(ctx, result)
 }
 
-// storedRecords lists every stored revision of scope.
+// storedRecords lists the stored revisions of scope that count: those
+// committed to the ledger, and the uncommitted ones a counted revision builds
+// on, which an older release could leave and recoverCheckout commits. A
+// revision an interrupted write left outside the ledger does not count.
 func (runtime *Runtime) storedRecords(ctx context.Context, scope ledgerScope) ([]domain.CredentialMetadata, error) {
+	stored, err := runtime.checkoutRecords(ctx, scope)
+	if err != nil || len(stored) == 0 {
+		return stored, err
+	}
+	committed, err := runtime.committedRevisions(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	counted := countedRevisions(stored, committed)
+	result := make([]domain.CredentialMetadata, 0, len(counted))
+	for _, revision := range stored {
+		if counted[revision.RevisionID] {
+			result = append(result, revision)
+		}
+	}
+	if err := credential.ValidateRevisions(result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// checkoutRecords lists every revision in the checkout of scope, sorted. An
+// unreadable file outside the ledger, which an interrupted write can leave,
+// is skipped: it never counts.
+func (runtime *Runtime) checkoutRecords(ctx context.Context, scope ledgerScope) ([]domain.CredentialMetadata, error) {
 	recordsRoot := filepath.Join(runtime.repository(scope), "records")
+	var committed map[string]bool
 	result := make([]domain.CredentialMetadata, 0)
 	err := filepath.WalkDir(recordsRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -111,15 +140,21 @@ func (runtime *Runtime) storedRecords(ctx context.Context, scope ledgerScope) ([
 		}
 		metadata, err := runtime.readRecordMetadata(path)
 		if err != nil {
+			if committed == nil {
+				var commitErr error
+				if committed, commitErr = runtime.committedRevisions(ctx, scope); commitErr != nil {
+					return commitErr
+				}
+			}
+			if !committed[strings.TrimSuffix(entry.Name(), ".json")] {
+				return nil
+			}
 			return err
 		}
 		result = append(result, metadata)
 		return nil
 	})
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	if err := credential.ValidateRevisions(result); err != nil {
 		return nil, err
 	}
 	sort.Slice(result, func(left, right int) bool {
@@ -129,6 +164,38 @@ func (runtime *Runtime) storedRecords(ctx context.Context, scope ledgerScope) ([
 		return result[left].RevisionID < result[right].RevisionID
 	})
 	return result, nil
+}
+
+// committedRevisions lists the revision IDs committed to the ledger of scope.
+func (runtime *Runtime) committedRevisions(ctx context.Context, scope ledgerScope) (map[string]bool, error) {
+	head, err := runtime.gitRun(ctx, runtime.repository(scope), "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return nil, fmt.Errorf("read the %s credential ledger commit: %w", scope, err)
+	}
+	return runtime.ledgerTree(ctx, runtime.repository(scope), strings.TrimSpace(string(head)), false)
+}
+
+// countedRevisions marks the committed revisions of stored and, through
+// their parents, the uncommitted revisions they build on.
+func countedRevisions(stored []domain.CredentialMetadata, committed map[string]bool) map[string]bool {
+	byID := make(map[string]domain.CredentialMetadata, len(stored))
+	var pending []string
+	for _, revision := range stored {
+		byID[revision.RevisionID] = revision
+		if committed[revision.RevisionID] {
+			pending = append(pending, revision.RevisionID)
+		}
+	}
+	counted := map[string]bool{}
+	for len(pending) != 0 {
+		id := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if revision, found := byID[id]; found && !counted[id] {
+			counted[id] = true
+			pending = append(pending, revision.Parents...)
+		}
+	}
+	return counted
 }
 
 func (runtime *Runtime) allRecords(ctx context.Context) (map[ledgerScope][]domain.CredentialMetadata, error) {
@@ -237,6 +304,9 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 		}
 		spec.CredentialID = "cred-" + random
 	}
+	if err := runtime.recoverCheckout(ctx, scope); err != nil {
+		return domain.CredentialMetadata{}, err
+	}
 	counter, err := runtime.nextCounter()
 	if err != nil {
 		return domain.CredentialMetadata{}, err
@@ -315,8 +385,13 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 	if err := pending.Commit(); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-
+	if err := runtime.interruptWrite("record-written"); err != nil {
+		return domain.CredentialMetadata{}, err
+	}
 	if err := runtime.signRecord(ctx, destination); err != nil {
+		return domain.CredentialMetadata{}, err
+	}
+	if err := runtime.interruptWrite("signed"); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
 	if err := runtime.commitRecord(ctx, scope, metadata, push); err != nil {
@@ -344,8 +419,14 @@ func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, met
 	if _, err := runtime.gitRun(ctx, repository, "add", "--", revision, signature); err != nil {
 		return err
 	}
+	if err := runtime.interruptWrite("staged"); err != nil {
+		return err
+	}
 	message := fmt.Sprintf("Record %s revision %s", metadata.CredentialID, metadata.RevisionID)
 	if _, err := runtime.gitSigned(ctx, repository, "commit", "-S", "-m", message, "--only", "--", revision, signature); err != nil {
+		return err
+	}
+	if err := runtime.interruptWrite("committed"); err != nil {
 		return err
 	}
 	if push && scope == sharedLedger {
@@ -353,6 +434,78 @@ func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, met
 		return err
 	}
 	return nil
+}
+
+// interruptWrite calls the test-only interruption hook at step of a write.
+func (runtime *Runtime) interruptWrite(step string) error {
+	if runtime.writeFault == nil {
+		return nil
+	}
+	return runtime.writeFault(step)
+}
+
+// recoverCheckout returns the checkout of scope to the ledger before a write
+// changes it. It aborts an interrupted merge, commits the uncommitted
+// revisions a counted one builds on, and removes every other revision an
+// interrupted write left outside the ledger: the command that wrote it
+// failed, and peers receive only the ledger. Callers hold the ledger lock, so
+// no write of another process is in flight.
+func (runtime *Runtime) recoverCheckout(ctx context.Context, scope ledgerScope) error {
+	repository := runtime.repository(scope)
+	if scope == sharedLedger {
+		if err := runtime.abortFetchedMerge(ctx); err != nil {
+			return fmt.Errorf("abort an interrupted credential ledger merge: %w", err)
+		}
+	}
+	changes, err := runtime.gitRun(ctx, repository, "status", "--porcelain", "--untracked-files=all", "--", "records")
+	if err != nil || len(bytes.TrimSpace(changes)) == 0 {
+		return err
+	}
+	stored, err := runtime.checkoutRecords(ctx, scope)
+	if err != nil {
+		return err
+	}
+	committed, err := runtime.committedRevisions(ctx, scope)
+	if err != nil {
+		return err
+	}
+	counted := countedRevisions(stored, committed)
+	identity, err := runtime.Identity()
+	if err != nil {
+		return err
+	}
+	for _, revision := range stored {
+		if committed[revision.RevisionID] {
+			continue
+		}
+		label := revision.CredentialID + " revision " + revision.RevisionID
+		if !counted[revision.RevisionID] {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] rolled back an interrupted credential write: %s\n", label)
+			continue
+		}
+		// A successor in the ledger builds on it, so it is completed instead.
+		path := runtime.recordPath(scope, revision.CredentialID, revision.RevisionID)
+		if revision.ActorID != identity.ActorID {
+			return fmt.Errorf("credential %s is not committed and was not written by this host; it cannot be completed", label)
+		}
+		if _, err := os.Stat(path + ".sig"); errors.Is(err, os.ErrNotExist) {
+			if err := runtime.signRecord(ctx, path); err != nil {
+				return err
+			}
+		}
+		if err := runtime.verifyRecord(ctx, repository, path); err != nil {
+			return fmt.Errorf("complete the interrupted credential write %s: %w", label, err)
+		}
+		if err := runtime.commitRecord(ctx, scope, revision, false); err != nil {
+			return err
+		}
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] completed an interrupted credential write that later revisions build on: %s\n", label)
+	}
+	if _, err := runtime.gitRun(ctx, repository, "reset", "-q", "--hard", "HEAD"); err != nil {
+		return err
+	}
+	_, err = runtime.gitRun(ctx, repository, "clean", "-q", "-f", "-d", "--", "records")
+	return err
 }
 
 func (runtime *Runtime) signRecord(ctx context.Context, path string) error {

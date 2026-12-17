@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/testkit/interrupt"
@@ -141,14 +143,18 @@ func (fixture moveFixture) signature(t *testing.T) moveSignature {
 }
 
 // TestMoveRetryRevokesOldAssignment cuts a move from beta to gamma at every
-// call to another yard. A cut call fails like an unreachable yard: the
-// authority records the failed sync attempt and returns, which is the error
-// path a lost connection takes too. Every retry must sync and refresh beta
-// with the new assignment before it reports success.
+// call to another yard and every step of the ledger write. A cut call fails
+// like an unreachable yard: the authority records the failed sync attempt and
+// returns, which is the error path a lost connection takes too. A write cut
+// before its commit leaves its record outside the ledger, as a crash does.
+// Every retry must sync and refresh beta with the new assignment before it
+// reports success.
 func TestMoveRetryRevokesOldAssignment(t *testing.T) {
 	interrupt.Sweep(t, interrupt.Case[moveFixture]{
 		Setup: func(t *testing.T) moveFixture { return newMoveFixture(t, "beta") },
 		Run: func(t *testing.T, fixture moveFixture, in *interrupt.Injector) interrupt.Outcome {
+			fixture.runtime.writeFault = in.Hook("ledger")
+			defer func() { fixture.runtime.writeFault = nil }()
 			return interrupt.Outcome{Err: fixture.move(t, in.Hook("peer"))}
 		},
 		Resume: func(t *testing.T, fixture moveFixture) interrupt.Outcome {
@@ -180,7 +186,7 @@ func TestMoveRetryRevokesOldAssignment(t *testing.T) {
 				t.Fatalf("repeated move after %s: %v", point, outcome.Err)
 			}
 		},
-		Require: []string{"beta stop-consumer", "beta bare-path", "beta refresh", "gamma bare-path", "gamma refresh"},
+		Require: []string{"beta stop-consumer", "signed", "staged", "beta bare-path", "beta refresh", "gamma bare-path", "gamma refresh"},
 	})
 }
 
@@ -205,10 +211,10 @@ func TestMoveRetryFailsWhileOldHostIsUnreachable(t *testing.T) {
 	}
 }
 
-// A publish cut between signing the revision and committing it leaves the
-// new assignment only in the checkout. Peers receive main, so the retry must
-// refuse instead of reporting a handoff no holder received.
-func TestMoveRetryRefusesUncommittedAssignment(t *testing.T) {
+// A publish whose commit failed leaves the new assignment only in the
+// checkout. Peers receive the ledger, so the rerun rolls it back and moves
+// again instead of resuming a handoff no holder received.
+func TestMoveRerunAfterUncommittedAssignmentMovesAgain(t *testing.T) {
 	for _, holder := range []string{"beta", "own"} {
 		t.Run(holder, func(t *testing.T) {
 			fixture := newMoveFixture(t, holder)
@@ -220,18 +226,57 @@ case "$*" in
 esac
 exec git "$@"
 `), 0o700)
-			if err := fixture.move(t, nil); err == nil {
-				t.Fatal("move with a failed commit reported success")
+			if err := fixture.move(t, nil); err == nil || strings.Contains(err.Error(), "handoff was published") {
+				t.Fatalf("move with a failed commit = %v, want a failure before the handoff", err)
 			}
 			fixture.runtime.git = git
-			err := fixture.move(t, nil)
-			if err == nil || !strings.Contains(err.Error(), "not committed") {
-				t.Fatalf("retry over an uncommitted assignment = %v, want a refusal", err)
+			if err := fixture.move(t, nil); err != nil {
+				t.Fatalf("rerun after an uncommitted assignment: %v", err)
 			}
-			if got := fixture.signature(t); len(got.Refreshed) != 0 {
-				t.Fatalf("retry over an uncommitted assignment refreshed %v", got.Refreshed)
+			if got := fixture.signature(t); got.Assignment != "host-gamma/gamma" || got.Epoch != 2 {
+				t.Fatalf("rerun after an uncommitted assignment left %+v", got)
+			}
+			if changes := testLedgerGit(t, fixture.runtime, fixture.runtime.shared, "status", "--porcelain", "--untracked-files=all"); changes != "" {
+				t.Fatalf("rerun kept the uncommitted assignment: %s", changes)
 			}
 		})
+	}
+}
+
+// A hung old yard blocks only the move: other writes go on while it stops
+// the consumer, and a change they make refuses the publish.
+func TestMoveDoesNotHoldTheLedgerWhileTheOldConsumerStops(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	started, release := filepath.Join(fixture.root, "stop-started"), filepath.Join(fixture.root, "stop-release")
+	dispatcher := fixture.runtime.config.Dispatcher
+	fixture.runtime.config.Dispatcher = filepath.Join(fixture.root, "hanging-yard")
+	testkit.WriteFile(t, fixture.runtime.config.Dispatcher, []byte(`#!/bin/sh
+case "$*" in
+    *stop-consumer*)
+        : > `+shellquote.Word(started)+`
+        i=0
+        while [ ! -e `+shellquote.Word(release)+` ] && [ "$i" -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done ;;
+esac
+exec `+shellquote.Word(dispatcher)+` "$@"
+`), 0o700)
+	moved := make(chan error, 1)
+	go func() { moved <- fixture.move(t, nil) }()
+	for i := 0; ; i++ {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if i == 1200 {
+			t.Fatal("the move never stopped the old consumer")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	runKeys(t, fixture.runtime, "rotate", fixture.credentialID, "--file", valueFile(t, "TOKEN=rotated\n"))
+	testkit.WriteFile(t, release, nil, 0o600)
+	if err := <-moved; !errors.Is(err, domain.ErrPlanStale) {
+		t.Fatalf("move after a concurrent rotate = %v, want a stale plan", err)
+	}
+	if got := fixture.signature(t); got.Assignment != "host-beta/beta" || got.Epoch != 1 {
+		t.Fatalf("refused move published %+v", got)
 	}
 }
 

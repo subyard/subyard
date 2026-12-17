@@ -61,6 +61,7 @@ type renameSweep struct {
 	services  map[string]string
 	keysRoot  string
 	sops      string
+	git       string
 	sshKeygen string
 	id        string
 	options   Options
@@ -119,11 +120,12 @@ else:
 print(json.dumps(doc))
 `), 0o700)
 	s.sops = tools
+	s.git = testkit.CredentialLedgerGit(t, filepath.Join(filepath.Dir(tools), "git-bin"))
 	// Signing writes a fixed signature that verification accepts.
 	s.sshKeygen = filepath.Join(filepath.Dir(tools), "ssh-keygen")
 	testkit.WriteFile(t, s.sshKeygen, []byte("#!/bin/sh\n[ \"$2\" = sign ] || exit 0\nfor last; do :; done\nprintf 'fixture\\n' > \"$last.sig\"\n"), 0o700)
 	s.options = Options{Incus: incus, Executor: incus, NetworkPolicy: &yardnetwork.Service{Host: network, Lock: testNetworkPolicyLock{}},
-		Environment: append(slices.Clone(fixture.Environment), "SUBYARD_SOPS_BIN="+tools, "SUBYARD_GIT_BIN=/bin/true", "SUBYARD_SSH_KEYGEN_BIN="+s.sshKeygen, "SUBYARD_AGE_KEYGEN_BIN=/bin/true"),
+		Environment: append(slices.Clone(fixture.Environment), "SUBYARD_SOPS_BIN="+tools, "SUBYARD_GIT_BIN="+s.git, "SUBYARD_SSH_KEYGEN_BIN="+s.sshKeygen, "SUBYARD_AGE_KEYGEN_BIN=/bin/true"),
 		ProfileRuntime: func(loaded config.Loaded) ProfileServiceRuntime {
 			return renameServices{yard: loaded.Context.YardName, services: s.services}
 		}}
@@ -169,7 +171,7 @@ func (s *renameSweep) assignment(t *testing.T) string {
 	t.Helper()
 	runtime, err := credentialruntime.New(credentialruntime.Config{RepositoryRoot: s.fixture.Root, Root: s.keysRoot,
 		ConsumerRoot: filepath.Join(s.fixture.ConfigHome, "generated"), ToolsDirectory: filepath.Join(s.fixture.Root, "tools"), HostBase: filepath.Join(s.fixture.Root, "yards"), Context: "work",
-		Environment: []string{"SUBYARD_SOPS_BIN=" + s.sops, "SUBYARD_GIT_BIN=/bin/true", "SUBYARD_SSH_KEYGEN_BIN=" + s.sshKeygen, "SUBYARD_AGE_KEYGEN_BIN=/bin/true"}})
+		Environment: []string{"SUBYARD_SOPS_BIN=" + s.sops, "SUBYARD_GIT_BIN=" + s.git, "SUBYARD_SSH_KEYGEN_BIN=" + s.sshKeygen, "SUBYARD_AGE_KEYGEN_BIN=/bin/true"}})
 	if err != nil {
 		t.Fatal(err)
 	}
