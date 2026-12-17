@@ -892,6 +892,12 @@ contracts; profile-specific acceptance belongs to profile and must remain releas
 [Profile extensions](../control-plane.md#profile-extensions) and
 [provision](../cli-reference.md#provision).
 
+Test VMs are an explicit core exception: the `testvmsruntime` adapter stays in core while the
+`test-vms` and `test-vms-client` profiles own their packages and tests. The broker is the same
+engine binary reached through hidden `_test-vms-*` commands, it relies on host systemd units, and
+release updates recreate it when its engine changes (#193). An architecture test pins the
+adapter's current importers, so no new core code depends on it.
+
 Hermes profile is substrate only: users/permissions/network/persistence/generic OS
 prerequisites. Operator/upstream owns app
 installation/version/layout/update/config/auth/components/gateway/voice/cron/dashboard; profile
