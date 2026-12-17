@@ -264,7 +264,8 @@ if any(item["name"] == pool for item in json.load(sys.stdin)):
   systemctl --user stop "$yard_state_unit-a.timer" "$yard_state_unit-b.timer" >/dev/null 2>&1 || true
   state_processes=''
   for ((attempt = 0; attempt < 300; attempt++)); do
-    state_processes="$(sudo -n find /proc -mindepth 2 -maxdepth 2 -name exe -lname "$state/*" -printf '%h\n' 2>/dev/null)"
+    # Processes exiting during the scan make find fail; its matches still count.
+    state_processes="$(sudo -n find /proc -mindepth 2 -maxdepth 2 -name exe -lname "$state/*" -printf '%h\n' 2>/dev/null)" || :
     [ -n "$state_processes" ] || break
     sleep 0.2
   done
