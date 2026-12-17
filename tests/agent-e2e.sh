@@ -2622,8 +2622,36 @@ owner_image_setup_source="$(awk '
 ' "$ROOT/dev/e2e/p0-guest.sh")"
 owner_cleanup_source="$(sed -n '/^owner_cleanup() {/,/^}/p' \
   "$ROOT/dev/e2e/p0-guest.sh")
-# tests/p0-capacity.sh covers the host network baseline restore.
-restore_recorded_network_baseline() { :; }"
+# tests/p0-capacity.sh covers the host network baseline restore; key units are covered below.
+restore_recorded_network_baseline() { :; }
+remove_p0_key_units() { :; }"
+# Owner cleanup removes credential sync units that name a P0 fixture's yard from the
+# operator's default unit directory; the verifier refuses them and keeps foreign units.
+for key_case in state-root worktree foreign; do
+  key_units="$TMP/key-units-$key_case"
+  install -d -m 0700 "$key_units/timers.target.wants"
+  case "$key_case" in
+    state-root) key_yard="$TMP/p0-state/owner/subyard/runtime/current/bin/yard" ;;
+    worktree) key_yard=/var/tmp/subyard-worktree.abc123/bin/yard ;;
+    foreign) key_yard=/home/dev/.subyard/runtime/current/bin/yard ;;
+  esac
+  jq -n --arg yard "$key_yard" '{schema:1,yard:$yard}' > "$key_units/.subyard-keys-sync.json"
+  printf 'unit\n' > "$key_units/subyard-keys-sync.service"
+  printf 'unit\n' > "$key_units/subyard-keys-sync.timer"
+  ln -s ../subyard-keys-sync.timer "$key_units/timers.target.wants/subyard-keys-sync.timer"
+  key_rc=0
+  (
+    eval "$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_key_units_owned remove_p0_key_units)"
+    # shellcheck disable=SC2034 # Read by the extracted functions.
+    P0_DEFAULT_KEY_UNITS="$key_units" P0_CAPACITY_STATE_ROOT="$TMP/p0-state"
+    if p0_key_units_owned; then owned=1; else owned=0; fi
+    remove_p0_key_units
+    printf '%s %s\n' "$owned" "$(find "$key_units" -mindepth 1 \( -type f -o -type l \) | wc -l)"
+  ) > "$TMP/key-units-$key_case.out" || key_rc=$?
+  case "$key_case" in foreign) expected='0 4' ;; *) expected='1 0' ;; esac
+  [ "$key_rc" = 0 ] && [ "$(cat "$TMP/key-units-$key_case.out")" = "$expected" ] \
+    || fail "P0 key unit cleanup $key_case: status $key_rc, $(cat "$TMP/key-units-$key_case.out")"
+done
 owner_image_state="$TMP/owner-images"
 owner_image_deletes="$TMP/owner-image-deletes"
 printf '%s\n' base-original > "$owner_image_state"

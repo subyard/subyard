@@ -181,6 +181,7 @@ owner_cleanup() {
   done
   # A later phase on this VM starts from the host network baseline, not the owner's policy.
   restore_recorded_network_baseline || cleanup_failed=1
+  remove_p0_key_units || cleanup_failed=1
   if [ "$OWNER_BASELINE_CAPTURED" = 1 ]; then
     while IFS= read -r fingerprint; do
       [ -n "$fingerprint" ] || continue
@@ -1810,10 +1811,36 @@ restore_recorded_network_baseline() {
   p0_capacity_restore_network_baseline
 }
 
+# Credential sync units in the operator's default unit directory whose receipt names a yard
+# binary of a P0 fixture: this run's state root, a run worktree or a peer root. A later
+# phase observes those units as the host key tools and cannot inspect their removed runtime.
+P0_DEFAULT_KEY_UNITS="$HOME/.config/systemd/user"
+p0_key_units_owned() {
+  local receipt="$P0_DEFAULT_KEY_UNITS/.subyard-keys-sync.json" yard
+  [ -f "$receipt" ] && [ ! -L "$receipt" ] || return 1
+  yard="$(jq -er '.yard | strings' "$receipt" 2>/dev/null)" || return 1
+  case "$yard" in
+    "$P0_CAPACITY_STATE_ROOT"/*|/var/tmp/subyard-worktree.*/*|/tmp/subyard-p0-*/*) return 0 ;;
+  esac
+  return 1
+}
+
+remove_p0_key_units() {
+  local name
+  p0_key_units_owned || return 0
+  for name in timers.target.wants/subyard-keys-sync.timer subyard-keys-sync.timer \
+    subyard-keys-sync.service .subyard-keys-sync.json; do
+    [ ! -e "$P0_DEFAULT_KEY_UNITS/$name" ] && [ ! -L "$P0_DEFAULT_KEY_UNITS/$name" ] \
+      || find "$P0_DEFAULT_KEY_UNITS/$name" -maxdepth 0 -delete || return
+  done
+}
+
 capacity_verify_cleanup() {
   local path project leftover sidecar
   restore_p0_incus_apparmor_default
   restore_recorded_network_baseline || die 'the host network policy this run created remains'
+  ! p0_key_units_owned \
+    || die "P0 credential sync units remain in $P0_DEFAULT_KEY_UNITS"
   # The baseline is restored; a later phase starts from it without the record.
   if [ -f "$P0_CAPACITY_STATE_ROOT/network-baseline" ]; then
     p0_capacity_assert_root_marker
