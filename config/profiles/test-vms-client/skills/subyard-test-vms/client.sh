@@ -1910,7 +1910,8 @@ handle_keeper_main() {
   set +e
   # Job control gives each renewal its own process group.
   set -m
-  trap 'exit 0' INT TERM
+  # INT and TERM keep their default action: the keeper has no exit cleanup, and a trapped
+  # signal that lands in a command substitution can be lost or misparsed by Bash.
   exec 9<"$dir/keeper.lock" || exit 1
   flock -n 9 || exit 0
   load_handle "$dir" || exit 0
