@@ -112,18 +112,93 @@ func TestOpenLITGuestCleanupRemovesOnlyOwnedLeftovers(t *testing.T) {
 	}
 }
 
-func TestOpenLITGuestCleanupWithoutLeftoversOrDocker(t *testing.T) {
+// guestTools is a PATH with the tools the script needs and no Docker CLI.
+func guestTools(t *testing.T) string {
+	t.Helper()
 	bin := testkit.TempDir(t)
-	testkit.WriteFile(t, filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0755)
+	for _, name := range []string{"cat", "head", "id", "stat", "rm", "grep", "timeout"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
+}
+
+func runGuestScript(t *testing.T, bin, root, fake, action string) (int, string) {
+	t.Helper()
+	command := exec.Command("/bin/sh", "../../config/retired/openlit-guest-cleanup.sh", action)
+	command.Env = []string{"PATH=" + bin, "FAKE_DOCKER=" + fake, "SUBYARD_GUEST_TEST_ROOT=" + root}
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return command.ProcessState.ExitCode(), string(output)
+}
+
+func TestOpenLITGuestCleanupWithoutLeftoversOrDocker(t *testing.T) {
 	state := testkit.TempDir(t)
 	if err := os.MkdirAll(filepath.Join(state, "var/lib/subyard/openlit"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(state, "var/lib/subyard/openlit/marker"), []byte("someone-else\n"), 0600)
-	command := exec.Command("sh", "../../config/retired/openlit-guest-cleanup.sh", "assess")
-	command.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "SUBYARD_GUEST_TEST_ROOT="+state)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("foreign state is pending: %v %s", err, output)
+	if code, output := runGuestScript(t, guestTools(t), state, "", "assess"); code != 0 {
+		t.Fatalf("foreign state is pending: %d %s", code, output)
+	}
+}
+
+// A Docker CLI whose daemon does not answer cannot prove that nothing is left:
+// cleanup stays pending and changes nothing.
+func TestOpenLITGuestCleanupKeepsEvidenceWhileDockerIsDown(t *testing.T) {
+	bin, root := guestTools(t), testkit.TempDir(t)
+	testkit.WriteFile(t, filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0755)
+	testkit.WriteFile(t, filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+	if code, _ := runGuestScript(t, bin, root, "", "assess"); code == 0 || code == retiredGuestPending {
+		t.Fatalf("down daemon reported as settled: %d", code)
+	}
+	state := filepath.Join(root, "var/lib/subyard/openlit")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(state, "marker"), []byte("subyard-openlit-v1\n"), 0600)
+	unit := filepath.Join(root, "etc/systemd/system/subyard-openlit.service")
+	if err := os.MkdirAll(filepath.Dir(unit), 0755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, unit, []byte("# Managed by Subyard OpenLIT profile.\n"), 0644)
+	if code, _ := runGuestScript(t, bin, root, "", "apply"); code == 0 {
+		t.Fatal("apply succeeded without the Docker daemon")
+	}
+	for _, path := range []string{filepath.Join(state, "marker"), unit} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("apply removed evidence: %v", err)
+		}
+	}
+}
+
+func TestOpenLITGuestCleanupReportsAnImageItCannotRemove(t *testing.T) {
+	bin, root, fake := guestTools(t), testkit.TempDir(t), testkit.TempDir(t)
+	// This daemon refuses to remove the image.
+	broken := strings.Replace(fakeGuestDocker, `"image rm") line=`, `"image rm") exit 1; line=`, 1)
+	testkit.WriteFile(t, filepath.Join(bin, "docker"), []byte(broken), 0755)
+	for _, name := range []string{"cut", "mv", "sort"} {
+		if path, err := exec.LookPath(name); err == nil {
+			_ = os.Symlink(path, filepath.Join(bin, name))
+		}
+	}
+	collector := "otel/opentelemetry-collector-contrib:0.162.0@sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6"
+	for name, content := range map[string]string{"running": "", "containers": "", "volumes": "", "ancestors": "", "log": "", "images": collector + " sha256:otel\n"} {
+		testkit.WriteFile(t, filepath.Join(fake, name), []byte(content), 0644)
+	}
+	if code, output := runGuestScript(t, bin, root, fake, "apply"); code == 0 || !strings.Contains(output, "cannot remove image "+collector) {
+		t.Fatalf("image failure hidden: %d %s", code, output)
+	}
+	if code, _ := runGuestScript(t, bin, root, fake, "assess"); code != retiredGuestPending {
+		t.Fatalf("image left without pending work: %d", code)
 	}
 }
 

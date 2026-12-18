@@ -29,7 +29,24 @@ owned_units() {
   done
 }
 
-has_docker() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+# A guest without the Docker CLI has nothing of the recipe's left in Docker. A
+# CLI whose daemon does not answer cannot prove that, so cleanup stays pending.
+has_docker() {
+  command -v docker >/dev/null 2>&1 || return 1
+  bounded docker info >/dev/null 2>&1 && return 0
+  echo 'openlit-guest-cleanup: the Docker daemon does not answer' >&2
+  exit 3
+}
+
+bounded() {
+  if command -v timeout >/dev/null 2>&1; then timeout 30 "$@"; else "$@"; fi
+}
+
+failed=
+fail() {
+  echo "openlit-guest-cleanup: $*" >&2
+  failed=1
+}
 
 # Containers of the recipe's own project, directory and services only.
 owned_containers() {
@@ -66,20 +83,24 @@ pending() {
 }
 
 apply() {
+  # Check the daemon before touching anything, so a refusal changes nothing.
+  docker=
+  if has_docker; then docker=1; fi
   for name in $(owned_units); do
     systemctl disable --now "$name" >/dev/null 2>&1 || true
   done
-  if has_docker; then
-    for id in $(owned_containers); do docker rm -f "$id" >/dev/null; done
-    for volume in $(owned_volumes); do docker volume rm "$volume" >/dev/null || true; done
+  if [ -n "$docker" ]; then
+    for id in $(owned_containers); do docker rm -f "$id" >/dev/null || fail "cannot remove container $id"; done
+    for volume in $(owned_volumes); do docker volume rm "$volume" >/dev/null || fail "cannot remove volume $volume"; done
     for reference in $(removable_images); do
-      id=$(docker image inspect --format '{{.Id}}' "$reference")
-      docker image rm "$reference" >/dev/null || true
+      id=$(docker image inspect --format '{{.Id}}' "$reference") || continue
       # The recipe's tag goes too, but only while it names the same image.
       tag=${reference%@*}
-      if [ "$(docker image inspect --format '{{.Id}}' "$tag" 2>/dev/null)" = "$id" ]; then
-        docker image rm "$tag" >/dev/null || true
-      fi
+      for name in "$reference" "$tag"; do
+        [ "$(docker image inspect --format '{{.Id}}' "$name" 2>/dev/null)" = "$id" ] || continue
+        docker image rm "$name" >/dev/null 2>&1 || ! docker image inspect "$name" >/dev/null 2>&1 \
+          || fail "cannot remove image $name"
+      done
     done
   fi
   removed=
@@ -89,6 +110,8 @@ apply() {
   done
   [ -z "$removed" ] || systemctl daemon-reload
   if owned_state; then rm -rf -- "$state"; fi
+  # The host keeps its evidence while anything failed, so the next update retries.
+  [ -z "$failed" ]
 }
 
 case "${1-}" in
