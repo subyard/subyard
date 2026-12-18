@@ -629,14 +629,27 @@ def ci_prepared_result(name, candidate_id):
     return ["ci-prepared", candidate_id, ci_prepared_job(name)]
 
 
+def prepared_test_engine(root):
+    """Build the source launcher's engine once, as dev/test-profiles.sh does; None on failure."""
+    version = os.environ.get("SUBYARD_TEST_BUILD_VERSION", "0.29.0-test")
+    build = subprocess.run(["bash", str(root / "dev/build-engine.sh")], cwd=root,
+                           env=dict(os.environ, YARD_BUILD_VERSION=version))
+    return None if build.returncode else str(root / ".build/yard")
+
+
 def run_preflights(root):
     """Run every declared profile preflight from the source root; report each result."""
+    engine = prepared_test_engine(root)
+    if engine is None:
+        print("PREFLIGHT failed: test engine build", file=sys.stderr, flush=True)
+        return 1
+    environment = dict(os.environ, SUBYARD_TEST_BUILD_ENGINE=engine)
     failed = []
     for name, entry in sorted(profile_inventory(root).items()):
         if "preflight" not in entry:
             continue
         print(f"PREFLIGHT {name}: start", flush=True)
-        status = subprocess.run(entry["preflight"], cwd=root).returncode
+        status = subprocess.run(entry["preflight"], cwd=root, env=environment).returncode
         print(f"PREFLIGHT {name}: exit {status}", flush=True)
         if status:
             failed.append(name)
