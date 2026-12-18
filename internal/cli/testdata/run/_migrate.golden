@@ -1,0 +1,15 @@
+=== _migrate paths
+exit: 0
+--- stdout
+{"operatorHome":"$HOME","configHome":"$CONFIG","dataHome":"$DATA","projectDirectories":["$CONFIG/projects"]}
+--- stderr
+--- effects
+--- audit
+
+=== _migrate check
+exit: 0
+--- stdout
+{"status":"ready","reachedGoal":false,"active":"","target":"0.1.0-dev","code":"ready","message":"no unfinished v1 release transition was found"}
+--- stderr
+--- effects
+--- audit

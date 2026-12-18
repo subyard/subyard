@@ -1,0 +1,71 @@
+=== teardown --help
+exit: 0
+--- stdout
+Usage: yard teardown [--keep-data | --reset-config | --full] [--yes]
+  --reset-config  remove selected local settings after cleanup; suppress previous nonlocal yard fallback
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --help
+
+=== teardown
+exit: 1
+--- stdout
+--- stderr
+yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown
+
+=== teardown --keep-data
+exit: 1
+--- stdout
+--- stderr
+yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --keep-data
+
+=== teardown --reset-config
+exit: 1
+--- stdout
+--- stderr
+yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --reset-config
+
+=== teardown --full
+exit: 1
+--- stdout
+--- stderr
+yard: prepare teardown action: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+--- audit
+
+=== teardown --keep-data --full
+exit: 2
+--- stdout
+--- stderr
+yard: --full cannot be combined with --keep-data
+--- effects
+--- audit
+
+=== [incus] teardown --yes
+exit: 1
+--- stdout
+--- stderr
+yard: prepare teardown action: inspect teardown target: get storage pool: The server is missing the required "storage" API extension
+--- effects
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ..." "settings"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --yes

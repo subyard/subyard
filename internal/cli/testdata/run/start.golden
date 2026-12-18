@@ -1,0 +1,54 @@
+=== start --help
+exit: 0
+--- stdout
+Usage: yard start
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start --help
+
+=== start
+exit: 2
+--- stdout
+--- stderr
+yard: prepare start: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start
+
+=== [incus] start --yes
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [skip] power: incus/subyard/instance/yard
+    observed: running
+    desired: running
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance running before desired power commit
+--- stderr
+yard: start: resolve incus-admin group: group: unknown group incus-admin
+--- effects
+incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ..." "host-errors-put"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start --yes
+
+=== [incus-stopped] start --yes
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] power: incus/subyard/instance/yard
+    observed: stopped
+    desired: running
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance running before desired power commit
+--- stderr
+yard: start: resolve incus-admin group: group: unknown group incus-admin
+--- effects
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start --yes

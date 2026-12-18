@@ -1,0 +1,12 @@
+=== _keys-init
+exit: 1
+--- stdout
+--- stderr
+yard: _keys-init: pinned SOPS is missing — run: yard init
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- _keys-init
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished

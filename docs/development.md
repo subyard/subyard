@@ -97,9 +97,13 @@ keep its implementation and tests in the owning profile. See the
 
 PR conventions live in the [development workflow](../.agents/skills/subyard-dev-flow/SKILL.md#pull-requests).
 The PR statistics block comes from the dev-flow skill's `scripts/pr-stats.py`; `dev/pr-areas` maps paths to code areas.
-For a behavior-preserving refactor slice, `python3 dev/litdiff.py --base REF` lists the Go string
-literals of non-test `internal/cli` and `internal/application` code whose count changed; its
-host-free test is `bash tests/litdiff.sh`.
+For a behavior-preserving refactor slice, `make litdiff-check LITDIFF_BASE=REF` (or
+`python3 dev/litdiff.py --base REF`) lists the Go string literals of non-test code whose count
+changed across `internal/cli` and the packages its code moves into, so a moved literal counts as
+unchanged; its host-free test is `bash tests/litdiff.sh`. CI runs it for pull requests labelled
+`refactor`. Such a slice also keeps the `CLI.Run` and RPC goldens in `internal/cli/testdata/`
+unchanged; `go test ./internal/cli -run TestGolden -update` rewrites them for an intended
+behavior change.
 
 Repository settings the workflow expects:
 

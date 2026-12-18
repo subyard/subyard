@@ -1,0 +1,147 @@
+=== init --help
+exit: 0
+--- stdout
+Usage: yard init [--configs | --reset | --profile <name> | --continue-legacy | --adopt] [--yes]
+
+With -Y <new-name>, plain init creates a local yard with no environment profiles or coding tools and chooses an available owner-local SSH port.
+Existing yards retain their saved settings and selections; --profile creates a new yard from a named-yard preset.
+
+--adopt registers an assessed existing local yard, then completes ordinary initialization under the same reviewed plan and confirmation. Compatibility migrations retain persistent data and desired power; any required temporary restart asks for separate later confirmation. Unproven shared infrastructure and host namespaces remain preserved.
+--continue-legacy assesses a protected local legacy yard for normal reconciliation only; it grants no reset or full removal ownership.
+Interactive init offers initial setup declared by selected profiles.
+Leave a setup field empty to skip; --yes and non-interactive runs leave profile settings unchanged.
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --help
+
+=== init
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init
+
+=== init --yes
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --yes
+
+=== init --configs
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: inspect agent configuration: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --configs
+
+=== init --reset
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --reset
+
+=== init --profile ghost
+exit: 2
+--- stdout
+--- stderr
+yard: yard default, config inspection: an input is invalid or unavailable; run config validate for scoped schema diagnostics
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+
+=== init --continue-legacy
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: legacy continuation needs read-only native access: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --continue-legacy
+
+=== init --adopt
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: legacy continuation needs read-only native access: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --adopt
+
+=== init --bogus
+exit: 1
+--- stdout
+--- stderr
+yard: init compatibility migrations: unknown option "--bogus"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+
+=== [incus] init --yes
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: invalid integration ownership observation
+--- effects
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ..." "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ..." "host-errors-put"]
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --yes
+
+=== [incus] init --configs --yes
+exit: 1
+--- stdout
+--- stderr
+yard: prepare init: inspect agent configuration: get storage pool: The server is missing the required "storage" API extension
+--- effects
+incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ..." "host-errors-put"]
+file $DATA/logs created dir
+file $DATA/logs/setup created dir
+file $DATA/logs/setup/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --configs --yes

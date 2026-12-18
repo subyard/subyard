@@ -1,0 +1,133 @@
+=== update --help
+exit: 0
+--- stdout
+Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --help
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+
+=== update --check
+exit: 1
+--- stdout
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --check
+
+=== update --check --json
+exit: 1
+--- stdout
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --check --json
+
+=== update --version 9.9.9 --check
+exit: 1
+--- stdout
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --version 9.9.9 --check
+
+=== update --version --check
+exit: 1
+--- stdout
+Installed version: unknown
+Inspecting the installed release...
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --version --check
+
+=== update --version 9.9.9
+exit: 1
+--- stdout
+Installed version: unknown
+Inspecting the installed release...
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/updates created dir
+file $DATA/logs/updates/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --version 9.9.9
+
+=== update --rollback
+exit: 1
+--- stdout
+Installed version: unknown
+Inspecting the installed release...
+--- stderr
+yard: update: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/updates created dir
+file $DATA/logs/updates/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --rollback
+
+=== update --offline
+exit: 1
+--- stdout
+Installed version: unknown
+Inspecting the installed release...
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/updates created dir
+file $DATA/logs/updates/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --offline
+
+=== update --force
+exit: 1
+--- stdout
+Installed version: unknown
+Inspecting the installed release...
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/updates created dir
+file $DATA/logs/updates/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --force
+
+=== update
+exit: 1
+--- stdout
+Installed version: unknown
+Inspecting the installed release...
+--- stderr
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/logs/updates created dir
+file $DATA/logs/updates/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update

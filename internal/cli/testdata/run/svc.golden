@@ -1,0 +1,10 @@
+=== svc
+exit: 2
+--- stdout
+--- stderr
+yard: 'svc' needs a resource name or command (see 'yard --resources')
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- svc

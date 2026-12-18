@@ -1,0 +1,49 @@
+=== yards
+exit: 0
+--- stdout
+NAME                     ACCESS KIND      INSTANCE         STATE               PROJECTS / ROLE
+yard/default             local  container yard             UNKNOWN             0 
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- yards
+
+=== yards --json
+exit: 0
+--- stdout
+[{"yardRef":{"hostId":"yard","yardName":"default"},"accessKind":"local","yardKind":"container","yardInstanceName":"yard","state":"UNKNOWN","projects":0,"yardImageRef":"images:debian/13"}]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- yards --json
+
+=== yards --verbose
+exit: 0
+--- stdout
+NAME                     ACCESS KIND      INSTANCE         STATE               PROJECTS DESIRED IMAGE            RESOLVED IMAGE           OWNER ENDPOINT / ROLE
+yard/default             local  container yard             UNKNOWN             0        images:debian/13                                  
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- yards --verbose
+
+=== [incus] yards
+exit: 0
+--- stdout
+NAME                     ACCESS KIND      INSTANCE         STATE               PROJECTS / ROLE
+yard/default             local  container yard             RUNNING             0 
+--- stderr
+--- effects
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- yards

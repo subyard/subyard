@@ -1,0 +1,34 @@
+=== usage --help
+exit: 0
+--- stdout
+Usage: yard usage [CCUSAGE ARG...]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- usage --help
+
+=== usage
+exit: 1
+--- stdout
+--- stderr
+yard: usage: yard is not running
+--- effects
+exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- usage
+
+=== [incus] usage
+exit: 1
+--- stdout
+--- stderr
+yard: usage: /usr/local/bin/ccusage is missing or not executable; repair with: yard init
+--- effects
+exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
+exec incus ["exec" "yard" "--project" "subyard" "--" "sh" "-eu" "-c" "[ -f /usr/local/bin/ccusage ] && [ ! -L /usr/local/bin/ccusage ] && [ -x /usr/local/bin/ccusage ]"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- usage

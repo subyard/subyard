@@ -1,0 +1,69 @@
+=== cleanup --help
+exit: 0
+--- stdout
+Usage: yard cleanup [--soft | --hard] [--yes]
+Default --soft clears only explicitly declared disposable profile caches in the selected live yard. Cache roots and permissions remain. An active build may need a retry.
+--hard independently backs up registered projects, deletes and recreates the selected environment, then restores projects and registrations. Other guest data is discarded. An interruption retains the backup and recovery checkpoint.
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --help
+
+=== cleanup
+exit: 1
+--- stdout
+--- stderr
+yard: prepare cleanup: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup
+
+=== cleanup --soft
+exit: 1
+--- stdout
+--- stderr
+yard: prepare cleanup: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft
+
+=== cleanup --hard
+exit: 1
+--- stdout
+--- stderr
+yard: prepare cleanup: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --hard
+
+=== cleanup --soft --hard
+exit: 1
+--- stdout
+--- stderr
+yard: prepare cleanup: choose either --soft or --hard
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft --hard
+
+=== [incus] cleanup --soft --yes
+exit: 1
+--- stdout
+--- stderr
+yard: prepare cleanup: cleanup directory assessment is incomplete
+--- effects
+incus exec subyard/yard ["python3" "-c" "#!/usr/bin/env python3 ..." "assess"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft --yes

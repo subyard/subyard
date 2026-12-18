@@ -1,0 +1,66 @@
+=== provision --help
+exit: 0
+--- stdout
+Usage: yard provision [profile | --list]
+With a profile, reconcile prerequisites and install its toolchain under one confirmation.
+A new profile is added to this yard's local selection, including with a registered Git source.
+Use config set ENVIRONMENT_PROFILES with --scope yard --git to save the selection in Git explicitly.
+Existing profiles are preserved. Profiles without an install hook only reconcile the yard; dedicated-role restrictions still apply.
+Without a profile, install the selected toolchains without changing profile selection. --list lists available install hooks.
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision --help
+
+=== provision -l
+exit: 0
+--- stdout
+Provisionable profiles:
+  amnezia
+  android
+  github
+  hermes
+  openclaw
+  subyard-dev
+  test-vms-client
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision -l
+
+=== provision ghost
+exit: 2
+--- stdout
+--- stderr
+yard: prepare provision: unknown environment profile "ghost"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision ghost
+
+=== provision
+exit: 1
+--- stdout
+--- stderr
+yard: prepare provision action: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision
+
+=== [incus] provision --yes
+exit: 1
+--- stdout
+--- stderr
+yard: prepare provision action: check provision profile "github": golden adapter refuses host changes
+--- effects
+adapter provision profile-check ["--check" "github"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision --yes

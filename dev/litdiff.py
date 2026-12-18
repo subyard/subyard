@@ -4,6 +4,10 @@
 A behavior-preserving refactor slice moves message literals with the code and edits none.
 This counts every string literal as written, skipping comments, rune literals and import
 paths, and lists each literal whose count differs. Exit 1 when any differs.
+
+Without directories it compares the refactor scope: the CLI and the packages that the CLI/core
+target design moves its code into, whether a package exists at the base, the head or both. A
+literal that moves between these packages counts once on each side.
 """
 import argparse
 import collections
@@ -13,7 +17,10 @@ import re
 import subprocess
 import sys
 
-DEFAULT_DIRS = ("internal/cli", "internal/application")
+# The CLI and every destination of the CLI/core refactor slices; absent ones are skipped.
+DEFAULT_DIRS = ("internal/cli", "internal/application", "internal/command", "internal/domain",
+                "internal/migration", "internal/ports", "internal/releasegate", "internal/releasetransition",
+                "internal/rpcserver", "internal/wiring")
 # Go tokens that can contain a quote, plus words and parentheses for import declarations.
 TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|`[^`]*`|\'(?:[^\'\\\n]|\\.)*\'|\w+|[()]', re.S)
 
@@ -62,7 +69,7 @@ def main(argv=None):
     parser.add_argument("--base", default="origin/master", help="base revision (default: origin/master)")
     parser.add_argument("--head", help="head revision (default: the working tree, tracked and untracked files)")
     parser.add_argument("dirs", nargs="*", help="directories relative to the current directory "
-                        f"(default: {' '.join(DEFAULT_DIRS)} at the repository root)")
+                        f"(default: the refactor scope {' '.join(DEFAULT_DIRS)} at the repository root)")
     args = parser.parse_args(argv)
     top = git("rev-parse", "--show-toplevel").decode().strip()
     given = args.dirs or DEFAULT_DIRS
@@ -80,8 +87,9 @@ def main(argv=None):
                         git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *dirs))
         if not args.head:
             head = [path for path in head if os.path.isfile(path)]
+        # A named directory must hold Go code on one side; a default one may not exist yet.
         refusals += [f"no non-test Go files under {name!r}" for name, path in zip(given, dirs)
-                     if not any(path == "." or file.startswith(path + "/") for file in base + head)]
+                     if args.dirs and not any(path == "." or file.startswith(path + "/") for file in base + head)]
     if refusals:
         for reason in refusals:
             print(f"litdiff: refused: {reason}", file=sys.stderr)

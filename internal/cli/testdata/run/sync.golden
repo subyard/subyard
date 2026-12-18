@@ -1,0 +1,54 @@
+=== sync --help
+exit: 0
+--- stdout
+Usage: yard sync [path]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- sync --help
+
+=== sync
+exit: 1
+--- stdout
+--- stderr
+yard: prepare sync action: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $CONFIG/projects created dir
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- sync
+
+=== [incus] sync --yes
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] project.copy: subyard/yard:/srv/workspaces/new copy
+    observed: new independent copy; one fresh safe name using project and its automatic suffix
+    desired: archive sha256 DIGEST bytes 10240
+    guard: unchanged owner identity and project role
+    guard: exclusive fresh workspace admission
+    guard: one fresh safe name using project and its automatic suffix
+    verify: extracted payload compares equal to retained archive before owner finalization
+  [conditional] project.copy.commit: subyard/yard:/srv/workspaces/new copy
+    observed: project admission not finalized
+    desired: verified project metadata registered on owner
+    guard: physical verification succeeded
+    guard: one fresh safe name using project and its automatic suffix
+    verify: owner finalization succeeds and controller inventory is invalidated
+--- stderr
+yard: sync: copy project archive: start instance command: The server is missing the required "container_exec_user_group_cwd" API extension
+--- effects
+incus exec subyard/yard ["sh" "-c" "set -eu; if [ -e /srv/workspaces ] || [ -L /srv/workspaces ]; then find /srv/workspaces -mindepth 1 -maxdepth 1 -printf '%f\\0'; fi"]
+incus exec subyard/yard ["sh" "-c" "set -eu; if [ -e /srv/workspaces ] || [ -L /srv/workspaces ]; then find /srv/workspaces -mindepth 1 -maxdepth 1 -printf '%f\\0'; fi"]
+incus exec subyard/yard ["mkdir" "-m" "0755" "--" "/srv/workspaces/project"]
+incus exec subyard/yard ["install" "-d" "-m" "0755" "-o" "1000" "-g" "1000" "--" "/srv/workspaces/project" "/srv/workspaces/project/src"]
+file $CONFIG/projects created dir
+file $CONFIG/projects/.reservations created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- sync --yes
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished

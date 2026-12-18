@@ -1,0 +1,7 @@
+=== _release-transition
+exit: 2
+--- stdout
+--- stderr
+yard: release transition request is invalid
+--- effects
+--- audit

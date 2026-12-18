@@ -1,0 +1,47 @@
+=== remote --help
+exit: 0
+--- stdout
+Usage: yard remote add <name> <user@host> [--yard <yard>] | repair-key <name> | remove <name> | list
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- remote --help
+
+=== remote list
+exit: 0
+--- stdout
+NAME           DEST                   REMOTE YARD  PORT   LAST PROBE
+  [ .. ] no remote yards registered
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- remote list
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+
+=== remote add rem dev@example.invalid
+exit: 1
+--- stdout
+--- stderr
+yard: prepare remote: probe trusted owner host: resolve SSH target dev@example.invalid: transport failed: execfake: unexpected call to ssh
+--- effects
+exec ssh ["-G" "dev@example.invalid"]
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- remote add rem dev@example.invalid
+
+=== remote remove ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare remote: no such yard "ghost"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- remote remove ghost

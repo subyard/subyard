@@ -1,0 +1,18 @@
+=== code --help
+exit: 0
+--- stdout
+Usage: yard code [project]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- code --help
+
+=== code ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare code: project "ghost" was not found
+--- effects
+--- audit

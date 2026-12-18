@@ -1,0 +1,63 @@
+=== logs --help
+exit: 0
+--- stdout
+Usage: yard logs [-f] [-n LINES] [UNIT]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- logs --help
+
+=== logs --audit
+exit: 0
+--- stdout
+TIME pid=PID cwd=$ROOT/project where=yard -- logs --audit
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard -- logs --audit
+
+=== logs --updates
+exit: 0
+--- stdout
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard -- logs --updates
+
+=== logs --rpc
+exit: 0
+--- stdout
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard -- logs --rpc
+
+=== logs -n 5
+exit: 1
+--- stdout
+--- stderr
+yard: logs: instance "yard" is unavailable: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- logs -n 5
+
+=== [incus] logs -n 5
+exit: 127
+--- stdout
+--- stderr
+execfake: unexpected call to incus
+--- effects
+exec incus ["exec" "yard" "--project" "subyard" "--" "journalctl" "-n" "5" "--no-pager"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- logs -n 5
