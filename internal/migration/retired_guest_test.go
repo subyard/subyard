@@ -126,7 +126,7 @@ func TestOpenLITGuestCleanupRemovesItsNamespaceOnly(t *testing.T) {
 		"images":  map[string]string{openLITImage: "sha256:openlit", collectorImage: "sha256:collector", clickhouseTag: "sha256:clickhouse", "ghcr.io/openlit/openlit-other:1": "sha256:other"},
 	})
 	fixture.write(t, "var/lib/subyard/openlit/marker", "subyard-openlit-v1\n")
-	fixture.write(t, "var/lib/subyard/openlit/native.json", `{"schema":1,"agents":{"codex":{"exporter":{"present":true,"value":{"otlp-http":{"endpoint":"https://collector.example/v1/logs","protocol":"json"}},"managed":{}}},"claude":{"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":{"present":false,"value":null,"managed":"http://127.0.0.1:4318/v1/logs"}}}}`)
+	fixture.write(t, "var/lib/subyard/openlit/native.json", `{"schema":1,"agents":{"codex":{"exporter":{"present":true,"value":{"otlp-http":{"endpoint":"https://collector.example/v1/logs","protocol":"json"}},"managed":{"otlp-http":{"endpoint":"http://127.0.0.1:4318/v1/logs","protocol":"binary"}}}},"claude":{"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":{"present":false,"value":null,"managed":"http://127.0.0.1:4318/v1/logs"}}}}`)
 	fixture.write(t, "var/lib/subyard/openlit-traces-workaround/compose.yaml", "services: {}\n")
 	fixture.write(t, "var/lib/subyard/openlit-other/keep", "")
 	for _, name := range []string{"subyard-openlit.service", "subyard-openlit-trace-cutover.service", "subyard-openlit-trace-cutover.timer", "my-openlit.service"} {
@@ -254,16 +254,22 @@ func TestRetiredGuestCleanupMapsAssessExitStatus(t *testing.T) {
 		code   int
 		stdout string
 		groups []string
+		kept   []string
 		failed bool
-	}{{0, "", nil, false}, {retiredGuestPending, "units\nunits\nimages\n", []string{"units", "images"}, false}, {retiredGuestPending, "other\n", nil, true}, {1, "", nil, true}} {
+	}{
+		{0, "kept claude OTEL_LOGS_EXPORTER\nkept other x\nkept codex bad key\n", nil, []string{"claude OTEL_LOGS_EXPORTER"}, false},
+		{retiredGuestPending, "units\nunits\nimages\n", []string{"units", "images"}, nil, false},
+		{retiredGuestPending, "other\n", nil, nil, true},
+		{1, "", nil, nil, true},
+	} {
 		incus := &testkit.Incus{ExecSteps: []testkit.IncusExecStep{{Result: ports.InstanceExecResult{ExitCode: test.code, Stdout: []byte(test.stdout)}}}}
 		if test.code != 0 {
 			incus.ExecSteps[0].Err = &ports.GuestExitError{Code: test.code}
 		}
 		executor := execOnly{incus}
-		groups, err := runRetiredGuestCleanup(context.Background(), executor, "../..", "retired/openlit-guest-cleanup.py", "p", "yard", "assess")
-		if !slices.Equal(groups, test.groups) || (err != nil) != test.failed {
-			t.Fatalf("exit %d: groups=%v err=%v", test.code, groups, err)
+		report, err := runRetiredGuestCleanup(context.Background(), executor, "../..", "retired/openlit-guest-cleanup.py", "p", "yard", "assess")
+		if !slices.Equal(report.Groups, test.groups) || !slices.Equal(report.Kept, test.kept) || (err != nil) != test.failed {
+			t.Fatalf("exit %d: report=%+v err=%v", test.code, report, err)
 		}
 	}
 }
@@ -274,4 +280,31 @@ type execOnly struct{ incus *testkit.Incus }
 func (executor execOnly) Exec(ctx context.Context, project, name string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
 	request.Command = append([]string{"env"}, request.Command...)
 	return executor.incus.Exec(ctx, project, name, request)
+}
+
+// Settings the profile recorded as its own go back to their original while they
+// still hold its value; a recorded setting someone changed stays and is reported.
+func TestOpenLITGuestCleanupRestoresRecordedSettings(t *testing.T) {
+	fixture := newGuestFixture(t, nil)
+	fixture.write(t, "var/lib/subyard/openlit/native.json", `{"schema":1,"agents":{"claude":{
+		"CLAUDE_CODE_ENABLE_TELEMETRY":{"present":false,"value":null,"managed":"1"},
+		"OTEL_METRICS_EXPORTER":{"present":true,"value":"console","managed":"otlp"},
+		"OTEL_LOGS_EXPORTER":{"present":false,"value":null,"managed":"otlp"},
+		"OTEL_LOG_USER_PROMPTS":{"present":false,"value":null,"managed":"0","previous":["1"]}},
+		"codex":{"log_user_prompt":{"present":false,"value":null,"managed":false}}}}`)
+	fixture.write(t, "home/dev/.claude/settings.json", `{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1","OTEL_METRICS_EXPORTER":"otlp","OTEL_LOGS_EXPORTER":"none","OTEL_LOG_USER_PROMPTS":"1","OTHER":"x"}}`)
+	fixture.write(t, "home/dev/.codex/config.toml", "[otel]\nlog_user_prompt = false\n")
+	code, output := fixture.run(t, "assess")
+	if code != retiredGuestPending || !slices.Equal(strings.Fields(output), []string{"directories", "agent-settings", "kept", "claude", "OTEL_LOGS_EXPORTER"}) {
+		t.Fatalf("assess: %d %q", code, output)
+	}
+	if code, output := fixture.run(t, "apply"); code != 0 {
+		t.Fatalf("apply: %d %s", code, output)
+	}
+	if got := fixture.read(t, "home/dev/.claude/settings.json"); got != "{\n  \"env\": {\n    \"OTEL_METRICS_EXPORTER\": \"console\",\n    \"OTEL_LOGS_EXPORTER\": \"none\",\n    \"OTHER\": \"x\"\n  }\n}\n" {
+		t.Fatalf("claude: %s", got)
+	}
+	if got := fixture.read(t, "home/dev/.codex/config.toml"); got != "" {
+		t.Fatalf("codex: %q", got)
+	}
 }

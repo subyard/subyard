@@ -71,8 +71,9 @@ removed component, so the `retired-leftovers` update owner removes everything in
 the local route entries of a removable route (device, receipt, deferred receipt) under the instance
 ETag, never an inherited entry, and through the declared `guest_cleanup` program everything of the
 component inside a running guest. Shared images go only while no other container uses them, and
-agent settings change only where an exporter points to the removed collector, restoring a recorded
-original. Each removal group is a plan line. A guest found clean is recorded by instance UUID and
+agent settings change only where the component recorded a setting that still holds its value or an
+exporter points to the removed collector, restoring a recorded original; a changed recorded setting
+stays with a warning. Each removal group is a plan line. A guest found clean is recorded by instance UUID and
 not assessed again; a stopped yard is never booted and is cleaned by an update while it runs.
 Guest failures warn and never block an update; the next update retries. Legacy continuation and
 adoption accept the local route entries as found. Only historical keys already accepted by the

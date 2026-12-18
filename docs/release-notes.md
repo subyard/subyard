@@ -16,9 +16,10 @@
   listener and its receipts, and in a running yard the `subyard-openlit` and
   `subyard-openlit-traces-workaround` containers, their volumes and state directories, the
   `subyard-openlit*` units and the OpenLIT, ClickHouse and collector images no other container
-  uses. Codex and Claude telemetry exporters that point to `127.0.0.1:4318` or `127.0.0.1:4319` are
-  removed, or restored to the value they had before OpenLIT; the TOML file is rewritten without its
-  comments. A stopped yard is cleaned by a later update while it runs. `OPENLIT_HOST_PORT` and an
+  uses. Codex and Claude telemetry settings that OpenLIT set and that still hold its value, and
+  exporters that point to `127.0.0.1:4318` or `127.0.0.1:4319`, are removed or restored to the value
+  they had before OpenLIT; a changed setting is kept with a warning. The TOML file is rewritten
+  without its comments. A stopped yard is cleaned by a later update while it runs. `OPENLIT_HOST_PORT` and an
   `openlit` profile selection are ignored as unknown input.
 
 ### Uninstall

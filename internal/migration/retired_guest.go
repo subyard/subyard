@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -49,15 +50,25 @@ func retiredGuestProgram(repositoryRoot, script string) ([]byte, error) {
 	return append([]byte(bootstrap), program...), nil
 }
 
+// retiredKeptSetting is a "kept AGENT KEY" report of a recorded setting someone changed.
+var retiredKeptSetting = regexp.MustCompile(`^kept (claude|codex) ([A-Za-z0-9_.-]{1,64})$`)
+
+// retiredGuestReport is what a guest cleanup found.
+type retiredGuestReport struct {
+	Groups []string // pending plan groups
+	Kept   []string // "agent key" of recorded settings someone changed
+}
+
 // runRetiredGuestCleanup runs one removed component's declared guest cleanup
-// ("assess" or "apply") as guest root and returns the groups still pending.
-func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, action string) ([]string, error) {
+// ("assess" or "apply") as guest root and reports what it found.
+func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, action string) (retiredGuestReport, error) {
+	var report retiredGuestReport
 	if executor == nil {
-		return nil, errors.New("Incus executor is required")
+		return report, errors.New("Incus executor is required")
 	}
 	program, err := retiredGuestProgram(repositoryRoot, script)
 	if err != nil {
-		return nil, err
+		return report, err
 	}
 	limit := retiredGuestAssessLimit
 	if action == "apply" {
@@ -68,24 +79,24 @@ func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor
 	result, err := executor.Exec(ctx, project, instance, ports.InstanceExecRequest{Command: []string{"python3", "-", action}, Stdin: program})
 	var exit *ports.GuestExitError
 	guestExit := err == nil || errors.As(err, &exit) && exit.Code == result.ExitCode && ctx.Err() == nil
-	switch {
-	case guestExit && result.ExitCode == 0:
-		return nil, nil
-	case guestExit && action == "assess" && result.ExitCode == retiredGuestPending:
-		var groups []string
+	pending := action == "assess" && result.ExitCode == retiredGuestPending
+	if guestExit && (result.ExitCode == 0 || pending) {
 		for _, line := range strings.Split(string(result.Stdout), "\n") {
-			if _, known := retiredGuestGroups[line]; known && !slices.Contains(groups, line) {
-				groups = append(groups, line)
+			if _, known := retiredGuestGroups[line]; known && pending && !slices.Contains(report.Groups, line) {
+				report.Groups = append(report.Groups, line)
+			}
+			if match := retiredKeptSetting.FindStringSubmatch(line); match != nil && !slices.Contains(report.Kept, match[1]+" "+match[2]) {
+				report.Kept = append(report.Kept, match[1]+" "+match[2])
 			}
 		}
-		if len(groups) == 0 {
-			return nil, errors.New("guest cleanup reported pending work without a known group")
+		if pending && len(report.Groups) == 0 {
+			return retiredGuestReport{}, errors.New("guest cleanup reported pending work without a known group")
 		}
-		return groups, nil
+		return report, nil
 	}
 	detail := strings.TrimSpace(string(bytes.ToValidUTF8(result.Stderr, nil)))
 	if len(detail) > 300 {
 		detail = strings.ToValidUTF8(detail[:300], "") + "..."
 	}
-	return nil, errors.Join(fmt.Errorf("%s %s: exit %d: %s", filepath.Base(script), action, result.ExitCode, detail), err)
+	return retiredGuestReport{}, errors.Join(fmt.Errorf("%s %s: exit %d: %s", filepath.Base(script), action, result.ExitCode, detail), err)
 }

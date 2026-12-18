@@ -156,9 +156,14 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 						warnings = append(warnings, fmt.Sprintf("yard %s: what %s left in the guest is removed by an update while the yard runs", plan.Yard, component.ID))
 					}
 				default:
-					item.Guest, err = runRetiredGuestCleanup(ctx, target.Runtime.Executor, m.RepositoryRoot, component.GuestCleanup, plan.Project, plan.Instance, "assess")
+					var report retiredGuestReport
+					report, err = runRetiredGuestCleanup(ctx, target.Runtime.Executor, m.RepositoryRoot, component.GuestCleanup, plan.Project, plan.Instance, "assess")
 					if err != nil {
 						warnings = append(warnings, fmt.Sprintf("yard %s: could not check what %s left in the guest; the next update checks again", plan.Yard, component.ID))
+					}
+					item.Guest = report.Groups
+					for _, setting := range report.Kept {
+						warnings = append(warnings, fmt.Sprintf("yard %s: kept the %s telemetry setting %s that changed since %s set it", plan.Yard, strings.Fields(setting)[0], strings.Fields(setting)[1], component.ID))
 					}
 					item.Record = err == nil && len(item.Guest) == 0 && plan.UUID != ""
 				}

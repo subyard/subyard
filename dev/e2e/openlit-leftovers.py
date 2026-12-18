@@ -38,7 +38,8 @@ def seed():
     (STATE/'marker').write_text('subyard-openlit-v1\n')
     (STATE/'native.json').write_text(json.dumps({'schema': 1, 'agents': {
         'codex': {'exporter': {'present': True, 'value': ORIGINAL, 'managed': {'otlp-http': {'endpoint': 'http://127.0.0.1:4318/v1/logs', 'protocol': 'binary'}}}},
-        'claude': {'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT': {'present': False, 'value': None, 'managed': 'http://127.0.0.1:4318/v1/logs'}}}}))
+        'claude': {'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT': {'present': False, 'value': None, 'managed': 'http://127.0.0.1:4318/v1/logs'},
+                   'CLAUDE_CODE_ENABLE_TELEMETRY': {'present': False, 'value': None, 'managed': '1'}}}}))
     WORKAROUND.mkdir(mode=0o700, parents=True)
     (WORKAROUND/'compose.yaml').write_text('services: {}\n')
     for unit in UNITS:
@@ -58,7 +59,7 @@ def seed():
     owned(CODEX, codex + '\n[otel.exporter.otlp-http]\nendpoint = "http://127.0.0.1:4318/v1/logs"\nprotocol = "binary"\n'
           '\n[otel.trace_exporter.otlp-http]\nendpoint = "http://127.0.0.1:4319/v1/traces"\nprotocol = "binary"\n')
     claude = json.loads(CLAUDE.read_text()) if CLAUDE.exists() else {}
-    claude.setdefault('env', {}).update({'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT': 'http://127.0.0.1:4318/v1/logs', 'SUBYARD_LANE_KEEP': '1'})
+    claude.setdefault('env', {}).update({'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT': 'http://127.0.0.1:4318/v1/logs', 'CLAUDE_CODE_ENABLE_TELEMETRY': '1', 'SUBYARD_LANE_KEEP': '1'})
     owned(CLAUDE, json.dumps(claude, indent=2) + '\n')
     EXPECTED.write_text(json.dumps(expected['otel']))
 
@@ -73,7 +74,7 @@ def verify():
         'volumes' if docker['volumes'] != ['lane-openlit_data'] else '',
         'images' if list(docker['images']) != [CLICKHOUSE] else '',
         'codex' if otel != json.loads(EXPECTED.read_text()) else '',
-        'claude' if 'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT' in env or env.get('SUBYARD_LANE_KEEP') != '1' else '']
+        'claude' if {'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT', 'CLAUDE_CODE_ENABLE_TELEMETRY'} & set(env) or env.get('SUBYARD_LANE_KEEP') != '1' else '']
     if any(problems):
         raise SystemExit('OpenLIT leftovers remain: ' + ' '.join(item for item in problems if item))
 

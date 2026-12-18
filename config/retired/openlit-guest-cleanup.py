@@ -6,7 +6,8 @@ Shared images go only while no container uses them, and agent settings change
 only where an exporter points to the removed local collector. Every step is
 idempotent; an interrupted cleanup resumes by running it again as guest root.
 
-assess prints one pending group per line and exits 10 while work remains.
+assess prints one pending group per line, and "kept AGENT KEY" for a recorded
+setting someone changed, and exits 10 while work remains.
 apply exits 1 when any removal failed; the next update retries.
 """
 import json
@@ -31,6 +32,7 @@ COLLECTOR = {('127.0.0.1', 4318), ('127.0.0.1', 4319), ('localhost', 4318), ('lo
 AGENTS = {'claude': ('.claude/settings.json', 'env'), 'codex': ('.codex/config.toml', 'otel')}
 PENDING = 10
 failures = []
+kept = set()
 
 
 class DockerDown(Exception):
@@ -118,8 +120,17 @@ def ledger():
     return agents if isinstance(agents, dict) else {}
 
 
+def restore(group, key, record):
+    if record.get('present') and not collector_endpoint(record.get('value')):
+        group[key] = record['value']
+    else:
+        del group[key]
+
+
 def settings(apply, recorded):
-    """Edit only exporter entries that point to the removed collector."""
+    """Restore settings the profile recorded as its own while they still hold
+    its value, and drop other exporters that point to the removed collector.
+    A recorded setting someone changed since stays and is reported as kept."""
     changed = False
     for home in homes():
         for agent, (relative, section) in AGENTS.items():
@@ -138,14 +149,16 @@ def settings(apply, recorded):
             owned = recorded.get(agent) if isinstance(recorded.get(agent), dict) else {}
             edited = False
             for key in list(group):
-                if not collector_endpoint(group[key]):
-                    continue
-                edited = True
-                record = owned.get(key) if isinstance(owned.get(key), dict) else {}
-                if record.get('present') and not collector_endpoint(record.get('value')):
-                    group[key] = record['value']
-                else:
-                    del group[key]
+                record = owned.get(key) if isinstance(owned.get(key), dict) else None
+                if record is None:
+                    if collector_endpoint(group[key]):
+                        restore(group, key, {})
+                        edited = True
+                elif group[key] in [record.get('managed'), *(record.get('previous') or [])]:
+                    restore(group, key, record)
+                    edited = True
+                elif not record.get('present') or group[key] != record.get('value'):
+                    kept.add(agent + ' ' + key)
             if not edited:
                 continue
             changed = True
@@ -193,7 +206,7 @@ def assess():
     for group, found in (('directories', directories()), ('units', units()), ('agent-settings', settings(False, ledger()))):
         if found:
             pending.append(group)
-    print('\n'.join(pending))
+    print('\n'.join(pending + ['kept ' + item for item in sorted(kept)]))
     return PENDING if pending else 0
 
 
