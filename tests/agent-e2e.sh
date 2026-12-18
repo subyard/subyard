@@ -2335,7 +2335,7 @@ done
   done
 )
 # End fresh owner init contract.
-release_update_source="$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_apply_release_update)"
+release_update_source="$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_yard_update p0_apply_release_update)"
 release_update_mock="$TMP/release-update-yard"
 release_update_log="$TMP/release-update.log"
 {
@@ -2379,6 +2379,10 @@ set -e
   "file://$ROOT/.build/p0-current-base-release" \
   "update --runtime-root $TMP/release-update-home/runtime --version 0.11.1-p0.current-base --yes")" ] \
   || fail 'P0 release-impact update does not use its exact local synthetic release'
+# Every P0 update and rollback, including install and rollback steps, goes through p0_yard_update.
+p0_direct_updates="$(grep -nE '(yard|"\$yard")"? update( |$)' "$ROOT/dev/e2e/p0-guest.sh" \
+  | grep -v 'p0_yard_update\|^[0-9]*: *#\|"\$yard" update "\$@"' || true)"
+[ -z "$p0_direct_updates" ] || fail "P0 update bypasses the command-only settings trim: $p0_direct_updates"
 
 
 # Begin canonical reader prerequisite ordering contract.
@@ -2386,7 +2390,7 @@ set -e
   # Execute the actual orchestration/helper and stop at its first public stop.
   # Effects are mocked here; native protected-reader/transition tests own epochs.
   canonical_source="$(sed -n '/^canonical_broker_release_migration_contract() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
-  canonical_update_source="$(sed -n '/^p0_apply_release_update() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
+  canonical_update_source="$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_yard_update p0_apply_release_update)"
   runtime="$TMP/canonical-reader/runtime"
   install -d -m 0700 "$runtime/current/bin"
   cat > "$runtime/current/bin/yard" <<'P0ORDER'
@@ -2395,6 +2399,7 @@ set -eu
 case "$*" in
   --version|version) printf 'yard %s\n' "$P0_ORDER_VERSION";;
   update\ *)
+    [ -z "${SUBYARD_KEYS_SYSTEMD_DIR+x}${SUBYARD_KEYS_TOOLS_DIR+x}${SUBYARD_POWER_LIBEXEC_DIR+x}" ] || exit 43
     [ "$YARD_RELEASE_BASE_URL" = "$P0_ORDER_RELEASE_URL" ] || exit 42
     case " $* " in
       *' --check '*)
@@ -2424,6 +2429,7 @@ P0ORDER
       # shellcheck disable=SC2034
       P0_CURRENT_BASE_VERSION="$P0_ORDER_VERSION" P0_OWNER_VERSION=0.11.1-p0.owner
       export SUBYARD_HOME="$TMP/canonical-reader"
+      export SUBYARD_KEYS_SYSTEMD_DIR=/units SUBYARD_KEYS_TOOLS_DIR=/tools SUBYARD_POWER_LIBEXEC_DIR=/libexec
       eval "$canonical_update_source"
       eval "$canonical_source"
       write_owner_registration() { printf 'registration\n' >> "$P0_ORDER_LOG"; }

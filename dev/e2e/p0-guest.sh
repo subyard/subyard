@@ -292,7 +292,7 @@ install_owner_runtime() {
   done
   active_installer="$runtime_root/current/scripts/install-runtime-release.sh"
   if grep -Fq -- '--publish-only' "$active_installer"; then
-    "$runtime_root/current/bin/yard" update --yes \
+    p0_yard_update "$runtime_root/current/bin/yard" --yes \
       --runtime-root "$runtime_root" --version "$P0_OWNER_VERSION" --offline >/dev/null
     return
   fi
@@ -307,6 +307,17 @@ install_owner_runtime() {
       --version "$P0_OWNER_VERSION" --offline >/dev/null
 }
 
+# Every P0 `yard update`, including rollback, goes through this helper. The release transition
+# reloads settings and does not carry command-only overrides, so the update gets none: it
+# reconciles credential sync units at the default location, and owner cleanup removes the
+# units this run owns. Other owner commands keep the isolated unit directory.
+p0_yard_update() { # yard [update arguments...]
+  local yard="$1"
+  shift
+  env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR \
+    "$yard" update "$@"
+}
+
 p0_apply_release_update() {
   local yard="$1" version="$2" release
   local runtime_root="${SUBYARD_HOME:-$HOME/.subyard}/runtime"
@@ -315,13 +326,10 @@ p0_apply_release_update() {
     "$P0_OWNER_VERSION") release="$ROOT/.build/p0-owner-release" ;;
     *) die "unsupported P0 release $version" ;;
   esac
-  # The transition reloads settings and does not carry command-only overrides, so the update
-  # gets none: it reconciles credential sync units at the default location, and owner cleanup
-  # removes the units this run owns. Other owner commands keep the isolated unit directory.
-  local -a update_env=(env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR
-    -u SUBYARD_POWER_LIBEXEC_DIR YARD_RELEASE_BASE_URL="file://$release")
-  "${update_env[@]}" "$yard" update --runtime-root "$runtime_root" --version "$version" --check >/dev/null
-  "${update_env[@]}" "$yard" update --runtime-root "$runtime_root" --version "$version" --yes >/dev/null
+  YARD_RELEASE_BASE_URL="file://$release" \
+    p0_yard_update "$yard" --runtime-root "$runtime_root" --version "$version" --check >/dev/null
+  YARD_RELEASE_BASE_URL="file://$release" \
+    p0_yard_update "$yard" --runtime-root "$runtime_root" --version "$version" --yes >/dev/null
 }
 
 prepare_broker_update_artifact() {
@@ -366,7 +374,7 @@ canonical_broker_release_migration_contract() {
     --project subyard-test-yard)" = "$inactive_marker" ] \
     || die 'release migration rewrote an inactive broker'
 
-  "$runtime_root/current/bin/yard" update \
+  p0_yard_update "$runtime_root/current/bin/yard" \
     --runtime-root "$runtime_root" --rollback --yes >/dev/null
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
     || die 'active broker fixture did not restore the previous runtime'
@@ -398,7 +406,7 @@ canonical_broker_release_migration_contract() {
 
   # Rollback is the previous release's own activation: it updates the
   # registered broker in place.
-  "$runtime_root/current/bin/yard" update \
+  p0_yard_update "$runtime_root/current/bin/yard" \
     --runtime-root "$runtime_root" --rollback --yes >/dev/null
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
     || die 'canonical fixture did not restore its synthetic base runtime'
@@ -434,7 +442,7 @@ canonical_broker_release_migration_contract() {
   "$runtime_root/current/bin/yard" -Y test-yard test-vms status >/dev/null \
     || die 'recreated broker facade status failed'
 
-  "$runtime_root/current/bin/yard" update \
+  p0_yard_update "$runtime_root/current/bin/yard" \
     --runtime-root "$runtime_root" --rollback --yes >/dev/null
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
     || die 'recreated fixture did not restore its synthetic base runtime'
