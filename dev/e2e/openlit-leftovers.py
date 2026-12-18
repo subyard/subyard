@@ -1,7 +1,7 @@
 """Seed and check the OpenLIT leftovers of an old yard, as guest root.
 
-The lane guest has no Docker, so the OpenLIT cleanup's fake Docker stands in
-for its containers, volumes and images. Usage: python3 - seed|verify
+The OpenLIT cleanup's fake Docker stands in for these containers, volumes and
+images and passes every other call to the guest's Docker. Usage: python3 - seed|verify
 """
 import json
 import os

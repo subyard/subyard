@@ -6,8 +6,9 @@ Shared images go only while no container uses them, and agent settings change
 only where an exporter points to the removed local collector. Every step is
 idempotent; an interrupted cleanup resumes by running it again as guest root.
 
-assess prints one pending group per line, and "kept AGENT KEY" for a recorded
-setting someone changed, and exits 10 while work remains.
+Usage: python3 - assess|apply YARD_USER. assess prints one pending group per
+line, "kept AGENT KEY" for a recorded setting someone changed and "refused AGENT"
+for a linked agent directory, and exits 10 while work remains.
 apply exits 1 when any removal failed; the next update retries.
 """
 import json
@@ -33,6 +34,8 @@ AGENTS = {'claude': ('.claude/settings.json', 'env'), 'codex': ('.codex/config.t
 PENDING = 10
 failures = []
 kept = set()
+refused = set()
+ledger_home = None
 
 
 class DockerDown(Exception):
@@ -91,6 +94,16 @@ def units():
     return sorted(name for name in os.listdir(UNITS) if name.startswith('subyard-openlit') and name.endswith(('.service', '.timer')))
 
 
+def user_home(user):
+    """The yard user's home, the one the ledger describes."""
+    if ROOT:
+        return ROOT + '/home/' + user
+    try:
+        return pwd.getpwnam(user).pw_dir
+    except KeyError:
+        return None
+
+
 def homes():
     if ROOT:
         return [ROOT + home for home in os.environ.get('SUBYARD_GUEST_TEST_HOMES', '').split(':') if home]
@@ -135,7 +148,11 @@ def settings(apply, recorded):
     for home in homes():
         for agent, (relative, section) in AGENTS.items():
             path = os.path.join(home, relative)
-            if os.path.islink(path) or not os.path.isfile(path):
+            if any(os.path.islink(os.path.join(home, *relative.split('/')[:depth])) for depth in range(3)):
+                # Like the profile itself, never follow a linked home or agent directory.
+                refused.add(agent)
+                continue
+            if not os.path.isfile(path):
                 continue
             with open(path, 'rb') as source:
                 original = source.read()
@@ -146,7 +163,8 @@ def settings(apply, recorded):
             group = document.get(section) if isinstance(document, dict) else None
             if not isinstance(group, dict):
                 continue
-            owned = recorded.get(agent) if isinstance(recorded.get(agent), dict) else {}
+            # The ledger described the yard user's home only.
+            owned = recorded.get(agent) if home == ledger_home and isinstance(recorded.get(agent), dict) else {}
             edited = False
             for key in list(group):
                 record = owned.get(key) if isinstance(owned.get(key), dict) else None
@@ -206,7 +224,7 @@ def assess():
     for group, found in (('directories', directories()), ('units', units()), ('agent-settings', settings(False, ledger()))):
         if found:
             pending.append(group)
-    print('\n'.join(pending + ['kept ' + item for item in sorted(kept)]))
+    print('\n'.join(pending + ['kept ' + item for item in sorted(kept)] + ['refused ' + item for item in sorted(refused)]))
     return PENDING if pending else 0
 
 
@@ -244,10 +262,12 @@ def remove(path):
 
 
 def main():
-    action = sys.argv[1] if len(sys.argv) == 2 else ''
-    if action not in ('assess', 'apply'):
-        print('openlit-guest-cleanup: expected assess or apply', file=sys.stderr)
+    global ledger_home
+    action, user = (sys.argv[1:] + ['', ''])[:2]
+    if action not in ('assess', 'apply') or len(sys.argv) != 3:
+        print('openlit-guest-cleanup: expected assess or apply and the yard user', file=sys.stderr)
         return 2
+    ledger_home = user_home(user)
     try:
         return assess() if action == 'assess' else apply()
     except DockerDown:

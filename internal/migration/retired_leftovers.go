@@ -43,6 +43,7 @@ type retiredYardPlan struct {
 	Project    string
 	Instance   string
 	UUID       string
+	User       string
 	Components []retiredComponentPlan
 	records    string
 	runtime    RegisteredYardTarget
@@ -134,7 +135,7 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 			refusals = append(refusals, fmt.Errorf("yard %s: %w", yard.YardName, err))
 			continue
 		}
-		plan := retiredYardPlan{Yard: yard.YardName, Project: yard.IncusProject, Instance: yard.YardInstanceName, UUID: instance.Config["volatile.uuid"], runtime: target}
+		plan := retiredYardPlan{Yard: yard.YardName, Project: yard.IncusProject, Instance: yard.YardInstanceName, UUID: instance.Config["volatile.uuid"], User: yard.DevUser, runtime: target}
 		if yard.Paths.DataHome != "" {
 			plan.records = filepath.Join(yard.Paths.DataHome, retiredRecordsName)
 		}
@@ -157,11 +158,14 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 					}
 				default:
 					var report retiredGuestReport
-					report, err = runRetiredGuestCleanup(ctx, target.Runtime.Executor, m.RepositoryRoot, component.GuestCleanup, plan.Project, plan.Instance, "assess")
+					report, err = runRetiredGuestCleanup(ctx, target.Runtime.Executor, m.RepositoryRoot, component.GuestCleanup, plan.Project, plan.Instance, plan.User, "assess")
 					if err != nil {
 						warnings = append(warnings, fmt.Sprintf("yard %s: could not check what %s left in the guest; the next update checks again", plan.Yard, component.ID))
 					}
 					item.Guest = report.Groups
+					for _, agent := range report.Refused {
+						warnings = append(warnings, fmt.Sprintf("yard %s: left the %s settings untouched: a home or agent directory is a symbolic link", plan.Yard, agent))
+					}
 					for _, setting := range report.Kept {
 						warnings = append(warnings, fmt.Sprintf("yard %s: kept the %s telemetry setting %s that changed since %s set it", plan.Yard, strings.Fields(setting)[0], strings.Fields(setting)[1], component.ID))
 					}
@@ -191,7 +195,7 @@ func (m *RetiredLeftovers) Reconcile(ctx context.Context, _ releasetransition.Re
 		var clean []string
 		for _, component := range plan.Components {
 			if len(component.Guest) != 0 {
-				if _, err := runRetiredGuestCleanup(ctx, plan.runtime.Runtime.Executor, m.RepositoryRoot, component.Script, plan.Project, plan.Instance, "apply"); err != nil {
+				if _, err := runRetiredGuestCleanup(ctx, plan.runtime.Runtime.Executor, m.RepositoryRoot, component.Script, plan.Project, plan.Instance, plan.User, "apply"); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}

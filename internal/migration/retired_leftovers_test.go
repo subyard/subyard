@@ -32,7 +32,7 @@ func openLITInstance(status string, config map[string]string, devices map[string
 
 func retiredOwner(incus *testkit.Incus, stderr *bytes.Buffer, data string) *RetiredLeftovers {
 	target := RegisteredYardTarget{
-		Loaded:  config.Loaded{Context: domain.Context{YardName: "default", IncusProject: "fixture", YardInstanceName: "yard", Paths: domain.RuntimePaths{DataHome: data}}},
+		Loaded:  config.Loaded{Context: domain.Context{YardName: "default", IncusProject: "fixture", YardInstanceName: "yard", DevUser: "dev", Paths: domain.RuntimePaths{DataHome: data}}},
 		Runtime: reconcileruntime.Runtime{Incus: incus, Executor: incus},
 	}
 	return &RetiredLeftovers{RepositoryRoot: "../..", Stderr: stderr, LoadTargets: func(context.Context) ([]RegisteredYardTarget, error) {
@@ -98,7 +98,7 @@ func TestRetiredLeftoversCleanEachRunningGuestOnce(t *testing.T) {
 	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
 		t.Fatal(err)
 	}
-	if calls := incus.RetiredGuestCalls; len(calls) != 2 || strings.Join(calls[1].Request.Command, " ") != "python3 - apply" || !bytes.Contains(calls[1].Request.Stdin, []byte("sys.modules['tomli_w']")) {
+	if calls := incus.RetiredGuestCalls; len(calls) != 2 || strings.Join(calls[1].Request.Command, " ") != "python3 - apply dev" || !bytes.Contains(calls[1].Request.Stdin, []byte("sys.modules['tomli_w']")) {
 		t.Fatalf("guest calls: %+v", calls)
 	}
 	// The clean guest is recorded: later updates never check it again.
@@ -196,7 +196,7 @@ func (executor *deadlineExecutor) Exec(ctx context.Context, _, _ string, _ ports
 func TestRetiredGuestCleanupIsTimeBounded(t *testing.T) {
 	executor := &deadlineExecutor{}
 	for _, action := range []string{"assess", "apply"} {
-		if _, err := runRetiredGuestCleanup(context.Background(), executor, "../..", "retired/openlit-guest-cleanup.py", "p", "yard", action); err != nil {
+		if _, err := runRetiredGuestCleanup(context.Background(), executor, "../..", "retired/openlit-guest-cleanup.py", "p", "yard", "dev", action); err != nil {
 			t.Fatal(err)
 		}
 	}

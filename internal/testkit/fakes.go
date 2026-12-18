@@ -215,7 +215,7 @@ type Incus struct {
 	ExecCalls         []IncusExecCall
 	ProbeErr          error
 	// RetiredGuestSteps answer retired-component guest cleanups ("python3 -
-	// assess|apply") without consuming ExecSteps; none left means a clean guest.
+	// assess|apply USER") without consuming ExecSteps; none left means a clean guest.
 	RetiredGuestSteps []IncusExecStep
 	RetiredGuestCalls []IncusExecCall
 	// GuestTokens, when set, answer guest config token observations (absent
@@ -480,7 +480,7 @@ func (fake *Incus) Exec(
 		fake.TokenObservations = append(fake.TokenObservations, IncusExecCall{Project: project, Name: name, Request: request})
 		return ports.InstanceExecResult{Stdout: payload}, nil
 	}
-	if len(request.Command) == 3 && request.Command[0] == "python3" && request.Command[1] == "-" {
+	if len(request.Command) >= 3 && request.Command[0] == "python3" && request.Command[1] == "-" {
 		fake.RetiredGuestCalls = append(fake.RetiredGuestCalls, IncusExecCall{Project: project, Name: name, Request: request})
 		if len(fake.RetiredGuestSteps) == 0 {
 			return ports.InstanceExecResult{}, nil

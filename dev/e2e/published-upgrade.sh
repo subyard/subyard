@@ -510,7 +510,8 @@ seed_historical_named_yard() {
 # Leftovers of the OpenLIT profile of 0.19.0-0.29.0 as an old yard has them: the
 # dashboard listener on the host; in the guest both compose projects, their
 # volumes and images, state directories, units and agent exporters to the removed
-# collector. The lane guest has no Docker, so the cleanup's fake Docker stands in.
+# collector. A fake Docker in front of the guest's own answers only the cleanup's
+# calls about these seeded objects and passes every other call to the real one.
 OPENLIT_PORT="$((25000 + TOKEN % 1000))"
 openlit_leftovers() { incus exec "$INSTANCE" --project "$PROJECT" -- python3 - "$1" < "$ROOT/dev/e2e/openlit-leftovers.py"; }
 seed_openlit_leftovers() {

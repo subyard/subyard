@@ -32,12 +32,12 @@ const (
 )
 
 type guestFixture struct {
-	root, bin, state, home string
+	root, bin, state string
 }
 
 func newGuestFixture(t *testing.T, docker map[string]any) guestFixture {
 	t.Helper()
-	fixture := guestFixture{root: testkit.TempDir(t), bin: testkit.TempDir(t), state: filepath.Join(testkit.TempDir(t), "docker.json"), home: "/home/dev"}
+	fixture := guestFixture{root: testkit.TempDir(t), bin: testkit.TempDir(t), state: filepath.Join(testkit.TempDir(t), "docker.json")}
 	testkit.WriteFile(t, filepath.Join(fixture.bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0755)
 	// The PATH holds only these tools, so a host Docker never answers.
 	for _, name := range []string{"python3", "sh"} {
@@ -90,9 +90,9 @@ func (fixture guestFixture) run(t *testing.T, action string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(python, "-", action)
+	command := exec.Command(python, "-", action, "dev")
 	command.Stdin = strings.NewReader(string(program))
-	command.Env = []string{"PATH=" + fixture.bin, "FAKE_DOCKER=" + fixture.state, "SUBYARD_GUEST_TEST_ROOT=" + fixture.root, "SUBYARD_GUEST_TEST_HOMES=" + fixture.home}
+	command.Env = []string{"PATH=" + fixture.bin, "FAKE_DOCKER=" + fixture.state, "SUBYARD_GUEST_TEST_ROOT=" + fixture.root, "SUBYARD_GUEST_TEST_HOMES=/home/dev:/home/other"}
 	output, err := command.CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
@@ -267,7 +267,7 @@ func TestRetiredGuestCleanupMapsAssessExitStatus(t *testing.T) {
 			incus.ExecSteps[0].Err = &ports.GuestExitError{Code: test.code}
 		}
 		executor := execOnly{incus}
-		report, err := runRetiredGuestCleanup(context.Background(), executor, "../..", "retired/openlit-guest-cleanup.py", "p", "yard", "assess")
+		report, err := runRetiredGuestCleanup(context.Background(), executor, "../..", "retired/openlit-guest-cleanup.py", "p", "yard", "dev", "assess")
 		if !slices.Equal(report.Groups, test.groups) || !slices.Equal(report.Kept, test.kept) || (err != nil) != test.failed {
 			t.Fatalf("exit %d: report=%+v err=%v", test.code, report, err)
 		}
@@ -294,8 +294,16 @@ func TestOpenLITGuestCleanupRestoresRecordedSettings(t *testing.T) {
 		"codex":{"log_user_prompt":{"present":false,"value":null,"managed":false}}}}`)
 	fixture.write(t, "home/dev/.claude/settings.json", `{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1","OTEL_METRICS_EXPORTER":"otlp","OTEL_LOGS_EXPORTER":"none","OTEL_LOG_USER_PROMPTS":"1","OTHER":"x"}}`)
 	fixture.write(t, "home/dev/.codex/config.toml", "[otel]\nlog_user_prompt = false\n")
+	// The ledger describes the yard user's home only; another user's matching value stays.
+	other := `{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1"}}`
+	fixture.write(t, "home/other/.claude/settings.json", other)
+	// A linked agent directory is never followed.
+	fixture.write(t, "elsewhere/config.toml", "[otel.exporter.otlp-http]\nendpoint = \"http://127.0.0.1:4318/v1/logs\"\n")
+	if err := os.Symlink(filepath.Join(fixture.root, "elsewhere"), filepath.Join(fixture.root, "home/other/.codex")); err != nil {
+		t.Fatal(err)
+	}
 	code, output := fixture.run(t, "assess")
-	if code != retiredGuestPending || !slices.Equal(strings.Fields(output), []string{"directories", "agent-settings", "kept", "claude", "OTEL_LOGS_EXPORTER"}) {
+	if code != retiredGuestPending || !slices.Equal(strings.Fields(output), []string{"directories", "agent-settings", "kept", "claude", "OTEL_LOGS_EXPORTER", "refused", "codex"}) {
 		t.Fatalf("assess: %d %q", code, output)
 	}
 	if code, output := fixture.run(t, "apply"); code != 0 {
@@ -306,5 +314,23 @@ func TestOpenLITGuestCleanupRestoresRecordedSettings(t *testing.T) {
 	}
 	if got := fixture.read(t, "home/dev/.codex/config.toml"); got != "" {
 		t.Fatalf("codex: %q", got)
+	}
+	if fixture.read(t, "home/other/.claude/settings.json") != other || !strings.Contains(fixture.read(t, "elsewhere/config.toml"), "4318") {
+		t.Fatal("cleanup changed settings outside the ledger's home")
+	}
+}
+
+// The lane puts the fake in front of the guest's Docker: every call that is not
+// the cleanup's own reaches the real one.
+func TestOpenLITFakeDockerPassesOtherCallsThrough(t *testing.T) {
+	fixture := newGuestFixture(t, map[string]any{"running": true, "containers": []any{}, "volumes": []any{}, "images": map[string]any{}})
+	real := testkit.TempDir(t)
+	testkit.WriteFile(t, filepath.Join(real, "docker"), []byte("#!/bin/sh\necho \"real $*\"\n"), 0755)
+	for args, want := range map[string]string{"container ls -a": "real container ls -a\n", "info --format {{.ID}}": "real info --format {{.ID}}\n", "volume ls -q": "\n"} {
+		command := exec.Command(filepath.Join(fixture.bin, "docker"), strings.Fields(args)...)
+		command.Env = []string{"PATH=" + fixture.bin + ":" + real, "FAKE_DOCKER=" + fixture.state}
+		if output, err := command.CombinedOutput(); err != nil || string(output) != want {
+			t.Fatalf("%s: %q %v", args, output, err)
+		}
 	}
 }

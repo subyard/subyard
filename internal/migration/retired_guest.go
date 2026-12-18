@@ -50,21 +50,30 @@ func retiredGuestProgram(repositoryRoot, script string) ([]byte, error) {
 	return append([]byte(bootstrap), program...), nil
 }
 
-// retiredKeptSetting is a "kept AGENT KEY" report of a recorded setting someone changed.
-var retiredKeptSetting = regexp.MustCompile(`^kept (claude|codex) ([A-Za-z0-9_.-]{1,64})$`)
+// The guest reports a recorded setting someone changed as "kept AGENT KEY" and
+// an agent directory it would not follow as "refused AGENT".
+var (
+	retiredKeptSetting = regexp.MustCompile(`^kept (claude|codex) ([A-Za-z0-9_.-]{1,64})$`)
+	retiredRefusedHome = regexp.MustCompile(`^refused (claude|codex)$`)
+	retiredUser        = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+)
 
 // retiredGuestReport is what a guest cleanup found.
 type retiredGuestReport struct {
 	Groups []string // pending plan groups
-	Kept   []string // "agent key" of recorded settings someone changed
+	Kept    []string // "agent key" of recorded settings someone changed
+	Refused []string // agents whose settings sit behind a symbolic link
 }
 
 // runRetiredGuestCleanup runs one removed component's declared guest cleanup
 // ("assess" or "apply") as guest root and reports what it found.
-func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, action string) (retiredGuestReport, error) {
+func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, user, action string) (retiredGuestReport, error) {
 	var report retiredGuestReport
 	if executor == nil {
 		return report, errors.New("Incus executor is required")
+	}
+	if !retiredUser.MatchString(user) {
+		return report, fmt.Errorf("invalid yard user %q", user)
 	}
 	program, err := retiredGuestProgram(repositoryRoot, script)
 	if err != nil {
@@ -76,7 +85,7 @@ func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	result, err := executor.Exec(ctx, project, instance, ports.InstanceExecRequest{Command: []string{"python3", "-", action}, Stdin: program})
+	result, err := executor.Exec(ctx, project, instance, ports.InstanceExecRequest{Command: []string{"python3", "-", action, user}, Stdin: program})
 	var exit *ports.GuestExitError
 	guestExit := err == nil || errors.As(err, &exit) && exit.Code == result.ExitCode && ctx.Err() == nil
 	pending := action == "assess" && result.ExitCode == retiredGuestPending
@@ -87,6 +96,9 @@ func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor
 			}
 			if match := retiredKeptSetting.FindStringSubmatch(line); match != nil && !slices.Contains(report.Kept, match[1]+" "+match[2]) {
 				report.Kept = append(report.Kept, match[1]+" "+match[2])
+			}
+			if match := retiredRefusedHome.FindStringSubmatch(line); match != nil && !slices.Contains(report.Refused, match[1]) {
+				report.Refused = append(report.Refused, match[1])
 			}
 		}
 		if pending && len(report.Groups) == 0 {
