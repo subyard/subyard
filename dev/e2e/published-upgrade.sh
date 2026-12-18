@@ -507,19 +507,20 @@ seed_historical_named_yard() {
     || die 'the published release does not list its named yard'
 }
 
-# Leftovers of the OpenLIT profile that 0.21.0-0.29.0 created: its owned dashboard
-# listener on the host and its marked state and unit in the guest.
+# Leftovers of the OpenLIT profile of 0.19.0-0.29.0 as an old yard has them: the
+# dashboard listener on the host; in the guest both compose projects, their
+# volumes and images, state directories, units and agent exporters to the removed
+# collector. The lane guest has no Docker, so the cleanup's fake Docker stands in.
 OPENLIT_PORT="$((25000 + TOKEN % 1000))"
-OPENLIT_STATE=/var/lib/subyard/openlit
-OPENLIT_UNIT=/etc/systemd/system/subyard-openlit.service
+openlit_leftovers() { incus exec "$INSTANCE" --project "$PROJECT" -- python3 - "$1" < "$ROOT/dev/e2e/openlit-leftovers.py"; }
 seed_openlit_leftovers() {
   incus config set "$INSTANCE" user.subyard.openlit_dashboard="v1:$OPENLIT_PORT" --project "$PROJECT"
   incus config device add "$INSTANCE" openlit-dashboard proxy bind=host \
     listen="tcp:127.0.0.1:$OPENLIT_PORT" connect=tcp:127.0.0.1:3000 --project "$PROJECT" >/dev/null
-  # shellcheck disable=SC2016 # the guest shell expands its arguments.
-  guest sh -c 'install -d -m 0700 "$1" && printf "subyard-openlit-v1\n" > "$1/marker" &&
-    printf "# Managed by Subyard OpenLIT profile.\n[Unit]\nDescription=OpenLIT\n" > "$2"' _ "$OPENLIT_STATE" "$OPENLIT_UNIT"
-  ok 'seeded the OpenLIT dashboard listener and guest state'
+  incus file push --mode 0755 "$ROOT/internal/migration/testdata/openlit-fake-docker.py" \
+    "$INSTANCE/usr/local/bin/docker" --project "$PROJECT"
+  openlit_leftovers seed || die 'cannot seed the OpenLIT guest leftovers'
+  ok 'seeded the OpenLIT dashboard listener and guest leftovers'
 }
 
 verify_openlit_leftovers_removed() {
@@ -528,8 +529,9 @@ verify_openlit_leftovers_removed() {
     || die 'the update kept the OpenLIT dashboard marker'
   devices="$(incus config device list "$INSTANCE" --project "$PROJECT")" || die 'cannot list the yard devices'
   ! grep -Fxq openlit-dashboard <<<"$devices" || die 'the update kept the OpenLIT dashboard listener'
-  guest test ! -e "$OPENLIT_STATE" -a ! -e "$OPENLIT_UNIT" || die 'the update kept the OpenLIT guest state'
-  ok 'the update removed the OpenLIT leftovers'
+  openlit_leftovers verify || die 'the update kept OpenLIT guest leftovers'
+  guest rm -f /usr/local/bin/docker
+  ok 'the update removed the OpenLIT leftovers and kept everything else'
 }
 
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
