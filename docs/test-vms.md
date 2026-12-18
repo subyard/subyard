@@ -1435,7 +1435,9 @@ phase. The parallel owner and auxiliary chain both finish, auxiliary stages cont
 and newer-release, release smoke, peer, cleanup and final verification still run. After each failure
 the controller removes every owned fixture on that phase's VMs and verifies capacity cleanup; a VM
 that is not verified clean blocks later phases on it. Each phase that needs a platform prepares its own
-Incus platform and container image; no phase reads another phase's results. Evidence records every phase as passed, failed or blocked. The run ends
+Incus platform and container image; no phase reads another phase's results. Cleanup between phases
+restores the host network baseline and removes the run's credential sync units, and the cleanup
+verifier refuses a VM that keeps either. Evidence records every phase as passed, failed or blocked. The run ends
 with one `full P0 failed=... blocked=...` line in phase order and exits with the first failure status,
 or 3 when cleanup failed.
 

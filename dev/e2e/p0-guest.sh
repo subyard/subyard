@@ -1812,27 +1812,40 @@ restore_recorded_network_baseline() {
 }
 
 # Credential sync units in the operator's default unit directory whose receipt names a yard
-# binary of a P0 fixture: this run's state root, a run worktree or a peer root. A later
-# phase observes those units as the host key tools and cannot inspect their removed runtime.
+# binary of this run: its state root, its peer root, the current run worktree, or a run
+# worktree an earlier phase of this run already removed (worktrees never outlive their phase).
+# A later phase observes those units as the host key tools and cannot inspect their runtime.
 P0_DEFAULT_KEY_UNITS="$HOME/.config/systemd/user"
 p0_key_units_owned() {
   local receipt="$P0_DEFAULT_KEY_UNITS/.subyard-keys-sync.json" yard
   [ -f "$receipt" ] && [ ! -L "$receipt" ] || return 1
   yard="$(jq -er '.yard | strings' "$receipt" 2>/dev/null)" || return 1
+  case "/$yard/" in */../*|*/./*) return 1 ;; esac
   case "$yard" in
-    "$P0_CAPACITY_STATE_ROOT"/*|/var/tmp/subyard-worktree.*/*|/tmp/subyard-p0-*/*) return 0 ;;
+    "$P0_CAPACITY_STATE_ROOT"/*|"$PEER_ROOT"/*|"$ROOT"/*) return 0 ;;
+    /var/tmp/subyard-worktree.*/*)
+      local worktree="${yard#/var/tmp/}"
+      worktree="/var/tmp/${worktree%%/*}"
+      [ ! -e "$worktree" ] && [ ! -L "$worktree" ] && return 0 ;;
   esac
   return 1
+}
+
+p0_user_systemctl() {
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@" >/dev/null 2>&1
 }
 
 remove_p0_key_units() {
   local name
   p0_key_units_owned || return 0
+  # A loaded or enabled unit is stopped first; a missing user manager leaves nothing loaded.
+  p0_user_systemctl disable --now subyard-keys-sync.timer subyard-keys-sync.service || true
   for name in timers.target.wants/subyard-keys-sync.timer subyard-keys-sync.timer \
     subyard-keys-sync.service .subyard-keys-sync.json; do
     [ ! -e "$P0_DEFAULT_KEY_UNITS/$name" ] && [ ! -L "$P0_DEFAULT_KEY_UNITS/$name" ] \
       || find "$P0_DEFAULT_KEY_UNITS/$name" -maxdepth 0 -delete || return
   done
+  p0_user_systemctl daemon-reload || true
 }
 
 capacity_verify_cleanup() {

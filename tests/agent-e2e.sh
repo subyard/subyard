@@ -2627,13 +2627,14 @@ restore_recorded_network_baseline() { :; }
 remove_p0_key_units() { :; }"
 # Owner cleanup removes credential sync units that name a P0 fixture's yard from the
 # operator's default unit directory; the verifier refuses them and keeps foreign units.
-for key_case in state-root worktree foreign; do
+for key_case in state-root worktree foreign dotdot; do
   key_units="$TMP/key-units-$key_case"
   install -d -m 0700 "$key_units/timers.target.wants"
   case "$key_case" in
     state-root) key_yard="$TMP/p0-state/owner/subyard/runtime/current/bin/yard" ;;
     worktree) key_yard=/var/tmp/subyard-worktree.abc123/bin/yard ;;
     foreign) key_yard=/home/dev/.subyard/runtime/current/bin/yard ;;
+    dotdot) key_yard="$TMP/p0-state/../outside/bin/yard" ;;
   esac
   jq -n --arg yard "$key_yard" '{schema:1,yard:$yard}' > "$key_units/.subyard-keys-sync.json"
   printf 'unit\n' > "$key_units/subyard-keys-sync.service"
@@ -2641,14 +2642,19 @@ for key_case in state-root worktree foreign; do
   ln -s ../subyard-keys-sync.timer "$key_units/timers.target.wants/subyard-keys-sync.timer"
   key_rc=0
   (
-    eval "$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_key_units_owned remove_p0_key_units)"
+    eval "$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_key_units_owned p0_user_systemctl remove_p0_key_units)"
     # shellcheck disable=SC2034 # Read by the extracted functions.
-    P0_DEFAULT_KEY_UNITS="$key_units" P0_CAPACITY_STATE_ROOT="$TMP/p0-state"
+    P0_DEFAULT_KEY_UNITS="$key_units" P0_CAPACITY_STATE_ROOT="$TMP/p0-state" PEER_ROOT="$TMP/peer" ROOT="$TMP/run"
+    systemctl() { printf '%s\n' "$*" >> "$key_units.systemctl"; }
     if p0_key_units_owned; then owned=1; else owned=0; fi
     remove_p0_key_units
-    printf '%s %s\n' "$owned" "$(find "$key_units" -mindepth 1 \( -type f -o -type l \) | wc -l)"
+    printf '%s %s %s\n' "$owned" "$(find "$key_units" -mindepth 1 \( -type f -o -type l \) | wc -l)" \
+      "$(paste -sd, "$key_units.systemctl" 2>/dev/null)"
   ) > "$TMP/key-units-$key_case.out" || key_rc=$?
-  case "$key_case" in foreign) expected='0 4' ;; *) expected='1 0' ;; esac
+  case "$key_case" in
+    foreign|dotdot) expected='0 4 ' ;;
+    *) expected='1 0 --user disable --now subyard-keys-sync.timer subyard-keys-sync.service,--user daemon-reload' ;;
+  esac
   [ "$key_rc" = 0 ] && [ "$(cat "$TMP/key-units-$key_case.out")" = "$expected" ] \
     || fail "P0 key unit cleanup $key_case: status $key_rc, $(cat "$TMP/key-units-$key_case.out")"
 done
