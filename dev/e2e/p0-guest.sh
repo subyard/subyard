@@ -315,10 +315,13 @@ p0_apply_release_update() {
     "$P0_OWNER_VERSION") release="$ROOT/.build/p0-owner-release" ;;
     *) die "unsupported P0 release $version" ;;
   esac
-  YARD_RELEASE_BASE_URL="file://$release" \
-    "$yard" update --runtime-root "$runtime_root" --version "$version" --check >/dev/null
-  YARD_RELEASE_BASE_URL="file://$release" \
-    "$yard" update --runtime-root "$runtime_root" --version "$version" --yes >/dev/null
+  # The transition reloads settings and does not carry command-only overrides, so the update
+  # gets none: it reconciles credential sync units at the default location, and owner cleanup
+  # removes the units this run owns. Other owner commands keep the isolated unit directory.
+  local -a update_env=(env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR
+    -u SUBYARD_POWER_LIBEXEC_DIR YARD_RELEASE_BASE_URL="file://$release")
+  "${update_env[@]}" "$yard" update --runtime-root "$runtime_root" --version "$version" --check >/dev/null
+  "${update_env[@]}" "$yard" update --runtime-root "$runtime_root" --version "$version" --yes >/dev/null
 }
 
 prepare_broker_update_artifact() {

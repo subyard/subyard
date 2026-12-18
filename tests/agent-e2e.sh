@@ -2340,6 +2340,7 @@ release_update_mock="$TMP/release-update-yard"
 release_update_log="$TMP/release-update.log"
 {
   printf '%s\n' '#!/bin/sh' \
+    '[ -z "${SUBYARD_KEYS_SYSTEMD_DIR+x}${SUBYARD_KEYS_TOOLS_DIR+x}${SUBYARD_POWER_LIBEXEC_DIR+x}" ] || exit 9' \
     'printf "%s\t%s\n" "${YARD_RELEASE_BASE_URL:-}" "$*" >> "$P0_RELEASE_UPDATE_LOG"'
 } > "$release_update_mock"
 chmod +x "$release_update_mock"
@@ -2349,6 +2350,8 @@ chmod +x "$release_update_mock"
   P0_OWNER_VERSION=0.11.1-p0.owner
   export ROOT SUBYARD_HOME="$TMP/release-update-home"
   export P0_RELEASE_UPDATE_LOG="$release_update_log"
+  # Command-only settings of the owner fixture must not reach the release transition.
+  export SUBYARD_KEYS_SYSTEMD_DIR=/units SUBYARD_KEYS_TOOLS_DIR=/tools SUBYARD_POWER_LIBEXEC_DIR=/libexec
   p0_apply_release_update "$release_update_mock" "$P0_OWNER_VERSION"
   p0_apply_release_update "$release_update_mock" "$P0_CURRENT_BASE_VERSION"
 )
