@@ -31,6 +31,9 @@ type RetiredLeftovers struct {
 	approved       []retiredYardPlan
 	captured       bool
 	converged      bool
+	// guestFailed names the yard components whose guest cleanup failed in
+	// this run; their guest work stays pending until the next update.
+	guestFailed map[string]bool
 }
 
 type retiredYardPlan struct {
@@ -79,7 +82,9 @@ func (m *RetiredLeftovers) Observe(ctx context.Context, _ releasetransition.Rele
 	if !m.converged {
 		actual = retiredFingerprint(m.ID(), consequences)
 	}
-	return releasetransition.V2ActivationObservation{Actual: actual, Desired: desired, Converged: m.converged, Consequences: consequences, Warnings: warnings}, nil
+	// The binding names exactly what a recovery would remove.
+	binding := retiredFingerprint(m.ID(), "plan", retiredPlanFacts(plans))
+	return releasetransition.V2ActivationObservation{Actual: actual, Desired: desired, Binding: binding, Converged: m.converged, Consequences: consequences, Warnings: warnings}, nil
 }
 
 func (m *RetiredLeftovers) PrepareActivationRecovery(ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks) (releasetransition.Fingerprint, error) {
@@ -127,6 +132,9 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 			if component.GuestCleanup != "" {
 				pending := false
 				switch {
+				case m.guestFailed[plan.Yard+"/"+component.ID]:
+					warnings = append(warnings, fmt.Sprintf("yard %s: removing what %s left in the guest is pending; the next update retries", plan.Yard, component.ID))
+					pending = true
 				case !running:
 					warnings = append(warnings, fmt.Sprintf("yard %s: what %s left in the guest is removed by an update while the yard runs", plan.Yard, component.ID))
 					pending = true
@@ -186,6 +194,10 @@ func (m *RetiredLeftovers) Reconcile(ctx context.Context, _ releasetransition.Re
 					}
 					// Guest leftovers never block an update; the receipt lets the next one retry.
 					keep = true
+					if m.guestFailed == nil {
+						m.guestFailed = map[string]bool{}
+					}
+					m.guestFailed[plan.Yard+"/"+component.Component] = true
 					if m.Stderr != nil {
 						fmt.Fprintf(m.Stderr, "warning: yard %s: removing what %s left in the guest is pending: %v; the next update retries\n", plan.Yard, component.Component, err)
 					}
@@ -227,6 +239,18 @@ func retiredRouteGone(instance ports.InstanceInfo, keys, devices []string) bool 
 		}
 	}
 	return true
+}
+
+// retiredPlanFacts lists each planned removal without runtime handles.
+func retiredPlanFacts(plans []retiredYardPlan) []string {
+	var facts []string
+	for _, plan := range plans {
+		for _, component := range plan.Components {
+			keys, devices := component.entries(false)
+			facts = append(facts, fmt.Sprintf("%s/%s/%s/%s keys=%q devices=%q listen=%s guest=%s", plan.Yard, plan.Project, plan.Instance, component.Component, keys, devices, component.Removal.Listen, component.Guest))
+		}
+	}
+	return facts
 }
 
 func retiredFingerprint(values ...any) releasetransition.Fingerprint {

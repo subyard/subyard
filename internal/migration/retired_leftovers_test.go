@@ -153,6 +153,13 @@ func TestRetiredLeftoversCleanRunningGuestsWithoutBlockingTheUpdate(t *testing.T
 		after.LocalDevices["openlit-dashboard"] != nil || after.LocalConfig["user.subyard.openlit_dashboard"] != "v1:22222" {
 		t.Fatalf("failed guest cleanup: exec=%d %s %+v", len(incus.ExecCalls), stderr.String(), after)
 	}
+	// The fixed-point observation of the same update reports the pending guest
+	// work as a warning, so the update converges.
+	incus.ExecSteps = []testkit.IncusExecStep{pending}
+	observed, err = owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || !observed.Converged || len(observed.Consequences) != 0 || len(observed.Warnings) != 1 || !strings.Contains(observed.Warnings[0], "the next update retries") {
+		t.Fatalf("failed guest cleanup did not converge: %+v %v", observed, err)
+	}
 	// A guest that cannot be checked warns, keeps the receipt and lets the update converge.
 	incus.ExecSteps = []testkit.IncusExecStep{failed}
 	again := retiredOwner(incus, &stderr)
@@ -168,5 +175,43 @@ func TestRetiredLeftoversNeverCheckGuestsWithoutTheirRoute(t *testing.T) {
 	observed, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
 	if err != nil || !observed.Converged || len(incus.ExecCalls) != 0 {
 		t.Fatalf("guest checked without evidence: %+v %v exec=%d", observed, err, len(incus.ExecCalls))
+	}
+}
+
+func TestRetiredLeftoversBindAFreshRecoveryPlan(t *testing.T) {
+	evidence := map[string]string{"user.subyard.openlit_dashboard": "v1:22222"}
+	loopback := map[string]map[string]string{"openlit-dashboard": {"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:22222", "connect": "tcp:127.0.0.1:3000"}}
+	for name, instance := range map[string]ports.InstanceInfo{
+		"clean":     openLITInstance("Stopped", map[string]string{}, map[string]map[string]string{}),
+		"leftovers": openLITInstance("Stopped", evidence, loopback),
+	} {
+		incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": instance}}
+		owner := retiredOwner(incus, &bytes.Buffer{})
+		binding, err := owner.PrepareActivationRecovery(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+		observed, observeErr := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+		if err != nil || observeErr != nil || len(binding) != 64 || strings.Trim(string(binding), "0123456789abcdef") != "" || observed.Binding != binding {
+			t.Fatalf("%s: recovery binding %q %v %+v", name, binding, err, observed)
+		}
+	}
+}
+
+// deadlineExecutor records whether each guest call is bounded.
+type deadlineExecutor struct{ bounded []bool }
+
+func (executor *deadlineExecutor) Exec(ctx context.Context, _, _ string, _ ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+	_, ok := ctx.Deadline()
+	executor.bounded = append(executor.bounded, ok)
+	return ports.InstanceExecResult{}, nil
+}
+
+func TestRetiredGuestCleanupIsTimeBounded(t *testing.T) {
+	executor := &deadlineExecutor{}
+	for _, action := range []string{"assess", "apply"} {
+		if _, err := runRetiredGuestCleanup(context.Background(), executor, "../..", "retired/openlit-guest-cleanup.sh", "p", "yard", action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(executor.bounded) != 2 || !executor.bounded[0] || !executor.bounded[1] {
+		t.Fatalf("unbounded guest calls: %v", executor.bounded)
 	}
 }
