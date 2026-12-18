@@ -4,12 +4,12 @@ exit: 1
 config: ok
 release: blocked
   [blocker] release.read: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
-  next: yard migrate --check
+    next: yard migrate --check
 host: drift
   [notice] host.preflight.tools.docker: docker present on host — Subyard runs Docker inside the yard
-  next: yard check --host
+    next: yard check --host
   [drift] host.credentials.initialization: credential store initialization is incomplete: $CONFIG/keys/identity.json, $CONFIG/keys/identity/age.txt, $CONFIG/keys/identity/signing_ed25519, $CONFIG/keys/shared/.git, $CONFIG/keys/shared.git, $CONFIG/keys/local/.git absent or not of the expected type
-  next: yard init
+    next: yard init
 state: ok
 BLOCKED; 1 drift, 1 blockers, 0 pending, 0 not inspected, 1 notices
 Yard substrate is not inspected; run yard -Y NAME status and yard -Y NAME security for each yard.

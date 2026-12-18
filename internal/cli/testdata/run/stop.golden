@@ -43,7 +43,7 @@ Operation plan: op-ID
 --- stderr
 yard: operation declined
 --- effects
-prompt "Stop yard" @ audit#1 exec#0 incus-exec#2 incus-power#0 incus-config#0
+prompt "Stop yard" @ call#1 audit#1 exec#0 incus-exec#2 incus-power#0 incus-config#0
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 file $DATA/logs created dir
@@ -62,7 +62,7 @@ Operation plan: op-ID
 --- stderr
 yard: stop: golden adapter refuses host changes
 --- effects
-adapter lifecycle stop ["stop"] @ audit#2 exec#0 incus-exec#4 incus-power#0 incus-config#1
+adapter lifecycle stop ["stop"] @ call#1 audit#2 exec#0 incus-exec#4 incus-power#0 incus-config#1
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
@@ -86,7 +86,7 @@ Operation plan: op-ID
 --- stderr
 yard: stop: golden adapter refuses host changes
 --- effects
-adapter lifecycle stop ["stop" "--force"] @ audit#2 exec#0 incus-exec#4 incus-power#0 incus-config#1
+adapter lifecycle stop ["stop" "--force"] @ call#1 audit#2 exec#0 incus-exec#4 incus-power#0 incus-config#1
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
@@ -133,7 +133,7 @@ Operation plan: op-ID
 --- stderr
 yard: stop: golden adapter refuses host changes
 --- effects
-adapter lifecycle stop ["stop"] @ audit#2 exec#0 incus-exec#0 incus-power#0 incus-config#1 nested#0
+adapter lifecycle stop ["stop"] @ call#1 audit#2 exec#0 incus-exec#0 incus-power#0 incus-config#1 nested#0
 incus config subyard/yard map[boot.autostart:false user.subyard.bridge:incusbr0 user.subyard.desired_power:running user.subyard.ever_initialized:true user.subyard.initialized:true user.subyard.managed:true user.subyard.name:default]
 file $ROOT/data created dir
 file $ROOT/data/logs created dir

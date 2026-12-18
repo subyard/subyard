@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +48,10 @@ type goldenWorld struct {
 	server   *testkit.IncusServer
 	incus    *testkit.Incus
 	nested   *[]nestedCall
+	// collapse marks a world whose temporary paths vary in length.
+	collapse bool
+	// calls counts prompt and adapter calls, so a mark orders them.
+	calls atomic.Int32
 }
 
 // goldenToken names a temporary path in the goldens.
@@ -53,12 +59,16 @@ type goldenToken struct{ path, token string }
 
 func newGoldenWorld(t *testing.T, world string) *goldenWorld {
 	t.Helper()
-	// A Unix socket path must stay short whatever TMPDIR is.
-	sockets := testkit.SocketDir(t)
 	if world == "yard-pending" {
-		return newPendingGoldenWorld(t, sockets)
+		// A Unix socket path must stay short whatever TMPDIR is.
+		return newPendingGoldenWorld(t, testkit.SocketDir(t))
 	}
-	fixture := newFixture(t, withCheckoutConfig(), withAudit(), withCommands(goldenTools...))
+	base := goldenBase(t)
+	sockets := filepath.Join(base, "s")
+	if err := os.Mkdir(sockets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newFixture(t, withBase(base), withCheckoutConfig(), withAudit(), withCommands(goldenTools...))
 	host := filepath.Join(fixture.Root, "host")
 	environment := append(slices.Clone(fixture.Environment), "HOST_BASE="+host, "RESTRICTED_DISK_PATHS="+host,
 		"SUBYARD_POWER_LIBEXEC_DIR="+filepath.Join(host, "libexec"),
@@ -71,9 +81,7 @@ func newGoldenWorld(t *testing.T, world string) *goldenWorld {
 		tokens: []goldenToken{{fixture.Bin, "$BIN"}, {fixture.DataHome, "$DATA"}, {fixture.ConfigHome, "$CONFIG"},
 			{fixture.Home, "$HOME"}, {fixture.Root, "$ROOT"}, {sockets, "$SOCKETS"}},
 	}
-	for _, owned := range fixture.owned {
-		result.tokens = append(result.tokens, goldenToken{owned, "$TMP"})
-	}
+	result.tokens = append(result.tokens, goldenToken{base, "$BASE"})
 	shimGoldenTools(result.exec)
 	switch world {
 	case "":
@@ -114,7 +122,11 @@ func shimGoldenTools(exec *testkit.ExecFake) {
 
 // newPendingGoldenWorld builds the "yard-pending" world on the yard failure
 // scenario: both yards converge, then the named yard's runtime observation
-// fails and the recorded readiness closes that yard only.
+// fails and the recorded readiness closes that yard only. Its CLI runs from
+// the scenario checkout, not from a published release runtime with a source
+// proof, so a repair stops at the gate's tooling-dir refusal and update at the
+// checkout's missing release installer: the world pins the gate verdict and
+// its audit order, not the repair steps behind it.
 func newPendingGoldenWorld(t *testing.T, sockets string) *goldenWorld {
 	t.Helper()
 	scenario := newYardFailureScenario(t, true, true, "default", "named")
@@ -145,20 +157,22 @@ func newPendingGoldenWorld(t *testing.T, sockets string) *goldenWorld {
 	options.IntegrationRuntime = func(config.Loaded) IntegrationRuntime { return integrations }
 	incus, _ := options.Incus.(*testkit.Incus)
 	return &goldenWorld{
-		options: options, exec: exec, incus: incus, nested: &[]nestedCall{}, roots: []string{root},
+		options: options, exec: exec, incus: incus, nested: &[]nestedCall{}, roots: []string{root}, collapse: true,
 		auditLog: filepath.Join(environmentValue(options.Environment, "SUBYARD_HOME"), "logs", "yard.log"),
 		tokens:   []goldenToken{{bin, "$BIN"}, {root, "$ROOT"}, {sockets, "$SOCKETS"}},
 	}
 }
 
 // mark renders how many effects each recorder of the world holds, so an
-// in-process prompt or adapter call pins its place among them.
+// in-process prompt or adapter call pins its place among them; call#N is its
+// place among the prompt and adapter calls. The order between effects of
+// different recorders that no prompt or adapter call separates is not pinned.
 func (world *goldenWorld) mark() string {
 	lines := 0
 	if log, err := os.ReadFile(world.auditLog); err == nil {
 		lines = strings.Count(string(log), "\n")
 	}
-	marks := []string{fmt.Sprintf("audit#%d", lines), fmt.Sprintf("exec#%d", len(world.exec.Calls()))}
+	marks := []string{fmt.Sprintf("call#%d", world.calls.Add(1)), fmt.Sprintf("audit#%d", lines), fmt.Sprintf("exec#%d", len(world.exec.Calls()))}
 	if world.server != nil {
 		marks = append(marks, fmt.Sprintf("incus-exec#%d", len(world.server.ExecCalls())),
 			fmt.Sprintf("incus-power#%d", len(world.server.PowerCalls())), fmt.Sprintf("incus-config#%d", len(world.server.ConfigUpdates())))
@@ -295,29 +309,14 @@ func goldenArguments(arguments []string) []string {
 	return shown
 }
 
-// stream keeps output bytes, except that table columns widen with the
-// world's temporary paths and may cut them. An output that names one has
-// its runs of two or more spaces collapsed to two; one that also holds a cut
-// prefix of one has every world path replaced by "$TMP/...". Such an output
-// does not pin its column alignment, spacing or the paths it shows.
+// stream keeps output bytes. The checkout worlds live below a base of fixed
+// length, so table columns that widen with their paths, or cut them, are the
+// same on every host, and normalize replaces the base's random part. The
+// yard-pending world keeps the scenario's own temporary root, whose length
+// varies: its outputs that name it have runs of two or more spaces collapsed
+// to two and do not pin column alignment.
 func (world *goldenWorld) stream(text string) string {
-	cut := false
-	text = goldenCutPath.ReplaceAllStringFunc(text, func(match string) string {
-		path := strings.TrimSuffix(match, "...")
-		for _, token := range world.tokens {
-			if strings.HasPrefix(token.path, path) || strings.HasPrefix(path, token.path) {
-				cut = true
-				return "$TMP/..."
-			}
-		}
-		return match
-	})
-	if cut {
-		// A longer TMPDIR cuts more cells: every world path in the table goes.
-		for _, token := range world.tokens {
-			text = regexp.MustCompile(regexp.QuoteMeta(token.path)+`\S*`).ReplaceAllString(text, "$$TMP/...")
-		}
-	} else if !slices.ContainsFunc(world.tokens, func(token goldenToken) bool { return strings.Contains(text, token.path) }) {
+	if !world.collapse || !slices.ContainsFunc(world.tokens, func(token goldenToken) bool { return strings.Contains(text, token.path) }) {
 		return text
 	}
 	return goldenSpaces.ReplaceAllString(world.normalize(text), "  ")
@@ -327,9 +326,37 @@ var (
 	// goldenRandomName matches the random part of a created file name.
 	goldenRandomName = regexp.MustCompile(`[0-9a-f]{12,}`)
 	goldenSpaces     = regexp.MustCompile(`  +`)
-	// goldenCutPath is an absolute path that a column cut to its width.
-	goldenCutPath = regexp.MustCompile(`/[^\s/]\S*\.\.\.`)
 )
+
+// goldenBase creates the base of a checkout world: /tmp/syg- and 12 random
+// hex digits, a path of the same length whatever TMPDIR is, short enough for
+// Unix sockets below it.
+func goldenBase(t *testing.T) string {
+	t.Helper()
+	for range 8 {
+		random := make([]byte, 6)
+		if _, err := rand.Read(random); err != nil {
+			t.Fatal(err)
+		}
+		path := fmt.Sprintf("/tmp/syg-%x", random)
+		if err := os.Mkdir(path, 0o700); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(path); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	t.Fatal("could not create a golden base directory")
+	return ""
+}
 
 // snapshotGoldenFiles maps each path below the world's roots, except the
 // audit log and lock files, to its type, mode, size and mtime.

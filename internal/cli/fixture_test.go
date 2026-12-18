@@ -43,7 +43,30 @@ type cliFixture struct {
 // after the flavour's base setup.
 type fixtureOption struct {
 	checkout bool
-	apply    func(*cliFixture)
+	// base, when set, holds the checkout flavour's directories, so their
+	// paths have a length the caller chooses.
+	base  string
+	apply func(*cliFixture)
+}
+
+// withBase places the checkout flavour's root, private homes and tool
+// directory in base/r, base/p and base/b, which base's owner removes.
+func withBase(base string) fixtureOption { return fixtureOption{base: base} }
+
+// fixtureDir is a private directory below base, or a new temporary one.
+func fixtureDir(t *testing.T, base, name string) string {
+	t.Helper()
+	if base == "" {
+		return testkit.TempDir(t)
+	}
+	path := filepath.Join(base, name)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // checkoutTrees are the checkout's tracked trees that withCheckoutConfig copies.
@@ -163,15 +186,21 @@ func withYards(names ...string) fixtureOption {
 func newFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 	t.Helper()
 	fixture := &cliFixture{t: t}
+	base := ""
+	for _, option := range options {
+		if option.base != "" {
+			base = option.base
+		}
+	}
 	if slices.ContainsFunc(options, func(option fixtureOption) bool { return option.checkout }) {
-		private := testkit.TempDir(t)
+		private := fixtureDir(t, base, "p")
 		home := filepath.Join(private, "home")
 		configHome := filepath.Join(home, ".config", "subyard")
 		if err := os.MkdirAll(configHome, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		testkit.WriteFile(t, filepath.Join(configHome, "config.env"), nil, 0o600)
-		fixture.Root = testkit.TempDir(t)
+		fixture.Root = fixtureDir(t, base, "r")
 		copyCheckoutTrees(t, fixture.Root)
 		fixture.Environment = []string{
 			"HOME=" + home,
@@ -183,6 +212,9 @@ func newFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 		}
 		fixture.owned = []string{fixture.Root, private}
 	} else {
+		if base != "" {
+			t.Fatal("withBase applies to the checkout flavour")
+		}
 		fixture.Root, fixture.Environment = syntheticFixtureRoot(t)
 		fixture.owned = []string{fixture.Root}
 	}
@@ -198,7 +230,7 @@ func newFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 		}
 	}
 	fixture.WorkingDir = fixture.Root
-	fixture.Bin = testkit.TempDir(t)
+	fixture.Bin = fixtureDir(t, base, "b")
 	fixture.owned = append(fixture.owned, fixture.Bin)
 	for _, option := range options {
 		if option.apply != nil {

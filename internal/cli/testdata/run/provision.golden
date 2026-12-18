@@ -60,7 +60,7 @@ exit: 1
 --- stderr
 yard: prepare provision action: check provision profile "github": golden adapter refuses host changes
 --- effects
-adapter provision profile-check ["--check" "github"] @ audit#1 exec#0 incus-exec#0 incus-power#0 incus-config#0
+adapter provision profile-check ["--check" "github"] @ call#1 audit#1 exec#0 incus-exec#0 incus-power#0 incus-config#0
 file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision --yes
