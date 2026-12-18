@@ -1,7 +1,8 @@
 """Remove what the removed OpenLIT profile (v0.19.0-v0.29.0) left in a guest.
 
 Subyard no longer manages OpenLIT, so everything in its namespace goes: the
-subyard-openlit compose projects, their volumes, state directories and units.
+subyard-openlit compose projects with their networks and volumes, state
+directories and units.
 Shared images go only while no container uses them, and agent settings change
 only where an exporter points to the removed local collector. Every step is
 idempotent; an interrupted cleanup resumes by running it again as guest root.
@@ -65,11 +66,16 @@ def containers():
     return [item for project in PROJECTS for item in docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project)]
 
 
+def networks():
+    return [item for project in PROJECTS for item in docker('network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=' + project)]
+
+
 def images():
     """Image references of the recipes' repositories that only our containers use."""
     ours = set(containers())
     unused = []
-    rows = docker('image', 'ls', '--no-trunc', '--format', '{{.Repository}}|{{.Tag}}|{{.Digest}}|{{.ID}}')
+    # Docker fills in the digest of an untagged image only with --digests.
+    rows = docker('image', 'ls', '--digests', '--no-trunc', '--format', '{{.Repository}}|{{.Tag}}|{{.Digest}}|{{.ID}}')
     for row in rows:
         repository, tag, digest, identity = row.split('|')
         if repository not in IMAGES or set(docker('ps', '-aq', '--filter', 'ancestor=' + identity)) - ours:
@@ -220,7 +226,7 @@ def found():
     """The groups with something left, in plan order."""
     groups = []
     if has_docker():
-        for group, items in (('containers', containers()), ('volumes', volumes()), ('images', images())):
+        for group, items in (('containers', containers()), ('networks', networks()), ('volumes', volumes()), ('images', images())):
             if items:
                 groups.append(group)
     for group, items in (('directories', directories()), ('units', units()), ('agent-settings', settings(False, ledger()))):
@@ -248,6 +254,9 @@ def apply(approved):
         if 'containers' in approved:
             for identity in containers():
                 attempt('container ' + identity, docker, 'rm', '-f', identity)
+        if 'networks' in approved:
+            for identity in networks():
+                attempt('network ' + identity, docker, 'network', 'rm', identity)
         if 'volumes' in approved:
             for name in volumes():
                 attempt('volume ' + name, docker, 'volume', 'rm', name)

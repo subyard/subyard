@@ -29,21 +29,28 @@ elif shape == ['ps', '-aq'] and len(args) == 4 and args[2] == '--filter' and arg
     for item in state['containers']:
         if (kind == 'ancestor' and item['image'] == wanted) or (kind == 'label' and item['project'] == wanted.split('=', 1)[1]):
             print(item['id'])
+elif args[:4] == ['network', 'ls', '-q', '--filter'] and len(args) == 5 and args[4].startswith('label=com.docker.compose.project='):
+    for item in state.get('networks', []):
+        if item['project'] == args[4].split('=', 2)[2]:
+            print(item['id'])
 elif args == ['volume', 'ls', '-q']:
     print('\n'.join(state['volumes']))
-elif shape == ['image', 'ls'] and args[2:4] == ['--no-trunc', '--format']:
+elif shape == ['image', 'ls'] and args[2:5] == ['--digests', '--no-trunc', '--format']:
+    # Like Docker, the digest column is filled only with --digests.
     for ref, identity in state['images'].items():
         repository, _, digest = ref.partition('@')
         repository, _, tag = repository.partition(':')
         print('|'.join([repository, tag or '<none>', digest or '<none>', identity]))
 elif shape == ['rm', '-f'] and any(item['id'] == args[2] for item in state['containers']):
     state['containers'] = [item for item in state['containers'] if item['id'] != args[2]]
+elif shape == ['network', 'rm'] and any(item['id'] == args[2] for item in state.get('networks', [])):
+    state['networks'] = [item for item in state['networks'] if item['id'] != args[2]]
 elif shape == ['volume', 'rm'] and args[2] in state['volumes']:
     state['volumes'].remove(args[2])
 elif shape == ['image', 'rm'] and args[2] in state['images']:
     del state['images'][args[2]]
 else:
     passthrough()
-if shape in (['rm', '-f'], ['volume', 'rm'], ['image', 'rm']):
+if shape in (['rm', '-f'], ['network', 'rm'], ['volume', 'rm'], ['image', 'rm']):
     state['log'].append(' '.join(args))
     json.dump(state, open(path, 'w'))

@@ -28,6 +28,7 @@ const (
 // retiredGuestGroups are the closed plan lines a cleanup may report pending.
 var retiredGuestGroups = map[string]string{
 	"containers":     "remove the %s containers",
+	"networks":       "remove the %s networks",
 	"volumes":        "remove the %s volumes",
 	"images":         "remove the %s images no container uses",
 	"directories":    "remove the %s state directories",
