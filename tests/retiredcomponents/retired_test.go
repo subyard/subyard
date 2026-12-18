@@ -34,7 +34,7 @@ func TestRetiredComponentDataPreservesSupportedInputs(t *testing.T) {
 	if !reflect.DeepEqual(components[0].AdoptionKeys, []string{"user.subyard.ai_observer_provision", "user.subyard.ai_observer_proxy", "user.subyard.deferred_publication.ai-observer"}) || len(components[1].AdoptionKeys) != 0 || len(components[2].AdoptionKeys) != 0 {
 		t.Fatal("adoption authority differs from the accepted baseline")
 	}
-	if components[0].Route == nil || !components[0].Route.Guard || components[0].Route.Remove || components[2].Kind != "route" || components[2].Route == nil || !components[2].Route.Remove || components[2].Route.Guard {
+	if components[0].Route == nil || !components[0].Route.Guard || components[0].Route.Remove || components[2].Kind != "profile" || components[2].Route == nil || !components[2].Route.Remove || components[2].Route.Guard {
 		t.Fatal("historical route policy changed")
 	}
 	if !slices.Equal(components[0].Settings, []string{"AI_OBSERVER_HOST_PORT"}) || len(components[2].Settings) != 0 {

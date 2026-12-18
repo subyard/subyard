@@ -19,8 +19,8 @@
   uses. Codex and Claude telemetry settings that OpenLIT set and that still hold its value, and
   exporters that point to `127.0.0.1:4318` or `127.0.0.1:4319`, are removed or restored to the value
   they had before OpenLIT; a changed setting is kept with a warning. The TOML file is rewritten
-  without its comments. A stopped yard is cleaned by a later update while it runs. `OPENLIT_HOST_PORT` and an
-  `openlit` profile selection are ignored as unknown input.
+  without its comments. A stopped yard is cleaned by a later update while it runs.
+  `OPENLIT_HOST_PORT` is ignored as unknown input.
 
 ### Uninstall
 

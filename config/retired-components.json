@@ -39,7 +39,7 @@
     },
     {
       "id": "openlit",
-      "kind": "route",
+      "kind": "profile",
       "route": {
         "marker_key": "user.subyard.openlit_dashboard",
         "device_name": "openlit-dashboard",

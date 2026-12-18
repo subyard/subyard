@@ -151,7 +151,7 @@ func TestRetiredRouteIsInertInLoadedAndInstalledContracts(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	testkit.WriteFile(t, filepath.Join(root, "config/retired-components.json"), []byte(`{"schema_version":1,"components":[{"kind":"route","id":"removed-profile","route":{"marker_key":"user.subyard.old_dashboard","device_name":"old-dashboard","guest_port":3000,"remove":true}},{"kind":"integration","id":"old-tool","route":{"marker_key":"user.subyard.old_proxy","device_name":"old-inert","guest_port":8080,"guard":true}}]}`), 0644)
+	testkit.WriteFile(t, filepath.Join(root, "config/retired-components.json"), []byte(`{"schema_version":1,"components":[{"kind":"profile","id":"removed-profile","route":{"marker_key":"user.subyard.old_dashboard","device_name":"old-dashboard","guest_port":3000,"remove":true}},{"kind":"integration","id":"old-tool","route":{"marker_key":"user.subyard.old_proxy","device_name":"old-inert","guest_port":8080,"guard":true}}]}`), 0644)
 	contracts, err := Load(root)
 	if err != nil {
 		t.Fatal(err)

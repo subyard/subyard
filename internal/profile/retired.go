@@ -69,9 +69,7 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 	seen := map[string]bool{}
 	for _, component := range manifest.Components {
 		identity := component.Kind + ":" + component.ID
-		// A route component keeps only stored listener state of a removed owner.
-		if !domain.SafeName(component.ID) || seen[identity] || (component.Kind != "integration" && component.Kind != "profile" && component.Kind != "route") ||
-			component.Kind == "route" && (component.Route == nil || len(component.Settings) != 0 || len(component.AdoptionKeys) != 0) {
+		if !domain.SafeName(component.ID) || seen[identity] || (component.Kind != "integration" && component.Kind != "profile") {
 			return nil, errors.New("invalid retired component identity")
 		}
 		seen[identity] = true
