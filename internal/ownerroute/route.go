@@ -46,27 +46,35 @@ func Device(host, port string, guestPort int) map[string]string {
 		"listen": "tcp:" + host + ":" + port, "connect": "tcp:127.0.0.1:" + strconv.Itoa(guestPort)}
 }
 
-// Owned accepts pending receipts for recovery, but never divergent or foreign devices.
-func Owned(marker string, device map[string]string, guestPort int) (host, port string, ready bool) {
+// Parse reads an owned route receipt without its device.
+func Parse(marker string) (host, port string, pending, ok bool) {
 	version, value, ok := strings.Cut(marker, ":")
 	if !ok {
-		return "", "", false
+		return "", "", false, false
 	}
-	value, pending := strings.CutPrefix(value, "pending:")
+	value, pending = strings.CutPrefix(value, "pending:")
 	switch version {
 	case "v1":
 		host, port = "127.0.0.1", value
 	case "v2":
 		host, port, ok = strings.Cut(value, ":")
 		if !ok || !TailscaleAddress(host) {
-			return "", "", false
+			return "", "", false, false
 		}
 	default:
-		return "", "", false
+		return "", "", false, false
 	}
 	number, err := strconv.Atoi(port)
-	if err != nil || number < 1024 || number > 65535 || strconv.Itoa(number) != port ||
-		!maps.Equal(device, Device(host, port, guestPort)) {
+	if err != nil || number < 1024 || number > 65535 || strconv.Itoa(number) != port {
+		return "", "", false, false
+	}
+	return host, port, pending, true
+}
+
+// Owned accepts pending receipts for recovery, but never divergent or foreign devices.
+func Owned(marker string, device map[string]string, guestPort int) (host, port string, ready bool) {
+	host, port, pending, ok := Parse(marker)
+	if !ok || !maps.Equal(device, Device(host, port, guestPort)) {
 		return "", "", false
 	}
 	return host, port, !pending

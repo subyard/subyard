@@ -21,6 +21,10 @@ func TestRetiredDeclarationHasNoExecutableAuthority(t *testing.T) {
 		`{"schema_version":1,"components":[{"kind":"integration","id":"old","adoption_keys":["security.nesting"]}]}`,
 		`{"schema_version":1,"components":[{"kind":"integration","id":"old","settings":["AGENT_foreign_COMMAND"]}]}`,
 		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"foreign","device_name":"old-dashboard","guest_port":3000}}]}`,
+		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000}}]}`,
+		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000,"guard":true,"remove":true}}]}`,
+		`{"schema_version":1,"components":[{"kind":"profile","id":"old","guest_cleanup":"../scripts/cleanup.sh"}]}`,
+		`{"schema_version":1,"components":[{"kind":"route","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000,"remove":true}}]}`,
 	} {
 		testkit.WriteFile(t, path, []byte(content), 0644)
 		if _, err := LoadRetired(root); err == nil {

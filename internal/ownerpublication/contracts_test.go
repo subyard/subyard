@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,12 +145,13 @@ func TestResourceOwnershipMatchesLoadedAndInstalledContracts(t *testing.T) {
 	}
 }
 
-func TestRetiredRouteDefersAndRestoresWithItsInstalledContract(t *testing.T) {
+// A removed owner's route never publishes again, and its leftovers never fail start.
+func TestRetiredRouteIsInertInLoadedAndInstalledContracts(t *testing.T) {
 	root := testkit.TempDir(t)
 	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	testkit.WriteFile(t, filepath.Join(root, "config/retired-components.json"), []byte(`{"schema_version":1,"components":[{"kind":"profile","id":"removed-profile","route":{"marker_key":"user.subyard.old_dashboard","device_name":"old-dashboard","guest_port":3000,"defer":true}},{"kind":"integration","id":"old-tool","route":{"marker_key":"user.subyard.old_proxy","device_name":"old-inert","guest_port":8080}}]}`), 0644)
+	testkit.WriteFile(t, filepath.Join(root, "config/retired-components.json"), []byte(`{"schema_version":1,"components":[{"kind":"profile","id":"removed-profile","route":{"marker_key":"user.subyard.old_dashboard","device_name":"old-dashboard","guest_port":3000,"remove":true}},{"kind":"integration","id":"old-tool","route":{"marker_key":"user.subyard.old_proxy","device_name":"old-inert","guest_port":8080,"guard":true}}]}`), 0644)
 	contracts, err := Load(root)
 	if err != nil {
 		t.Fatal(err)
@@ -166,26 +166,11 @@ func TestRetiredRouteDefersAndRestoresWithItsInstalledContract(t *testing.T) {
 	}
 	for _, contracts := range [][]Contract{contracts, installed} {
 		device := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:100.101.102.103:22222", "connect": "tcp:127.0.0.1:3000"}
-		instance := ports.InstanceInfo{LocalConfig: map[string]string{"user.subyard.old_dashboard": "v2:100.101.102.103:22222", Prefix + "old-inert": "historical inert receipt"}, LocalDevices: map[string]map[string]string{"old-dashboard": device}, Devices: map[string]map[string]string{"old-dashboard": device}}
+		receipt := `{"version":1,"ownership":"v2:100.101.102.103:22222","device":{"bind":"host","connect":"tcp:127.0.0.1:3000","listen":"tcp:100.101.102.103:22222","type":"proxy"}}`
+		instance := ports.InstanceInfo{LocalConfig: map[string]string{"user.subyard.old_dashboard": "v2:100.101.102.103:22222", Prefix + "old-dashboard": receipt, Prefix + "old-inert": "historical inert receipt"}, LocalDevices: map[string]map[string]string{"old-dashboard": device}, Devices: map[string]map[string]string{"old-dashboard": device}}
 		config, devices, waiting, err := Plan(instance, contracts, nil)
-		if err != nil || len(devices) != 0 || len(waiting) != 1 || waiting[0] != device["listen"] || config[Prefix+"old-dashboard"] == "" || config[Prefix+"old-inert"] != "historical inert receipt" {
-			t.Fatalf("missing owner address blocked safe deferral: %v %v %v %v", config, devices, waiting, err)
-		}
-		instance.LocalConfig = config
-		instance.LocalDevices = devices
-		instance.Devices = devices
-		config, devices, waiting, err = Plan(instance, contracts, []netip.Addr{netip.MustParseAddr("100.101.102.103")})
-		if err != nil || config[Prefix+"old-dashboard"] != "" || !maps.Equal(devices["old-dashboard"], device) || len(waiting) != 0 {
-			t.Fatalf("retained route did not restore: %v %v %v %v", config, devices, waiting, err)
-		}
-		foreign := maps.Clone(device)
-		foreign["connect"] = "tcp:127.0.0.1:4000"
-		instance.LocalConfig = map[string]string{"user.subyard.old_dashboard": "v2:100.101.102.103:22222"}
-		instance.Devices = map[string]map[string]string{"old-dashboard": foreign}
-		instance.LocalDevices = instance.Devices
-		_, devices, waiting, err = Plan(instance, contracts, nil)
-		if err != nil || !maps.Equal(devices["old-dashboard"], foreign) || len(waiting) != 0 {
-			t.Fatal("foreign route was deferred")
+		if err != nil || !maps.Equal(config, instance.LocalConfig) || !maps.Equal(devices["old-dashboard"], device) || len(waiting) != 0 {
+			t.Fatalf("removed route changed publication: %v %v %v %v", config, devices, waiting, err)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/ownerpublication"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 func TestOptionalPublicationNoOpDoesNotRequireWriterEpoch(t *testing.T) {
@@ -90,5 +91,36 @@ func TestOptionalPublicationAtomicUpdatePreservesForeignStateAndFailedRestore(t 
 	}
 	if fake.instances["p/yard"].Data["description"] != "keep description" {
 		t.Fatal("instance description lost")
+	}
+}
+
+func TestRemoveInstanceEntriesWritesOnlyChosenEntriesUnderTheReadETag(t *testing.T) {
+	fake := newNetworkIncusServer(t)
+	device := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:22222", "connect": "tcp:127.0.0.1:3000"}
+	devices := map[string]map[string]string{"old-dashboard": device, "root": {"type": "disk", "path": "/"}}
+	config := map[string]string{"user.subyard.old_dashboard": "v1:22222", "foreign": "keep"}
+	fake.instances["p/yard"] = fakeInstance{ETag: "instance-v1", Data: map[string]any{"name": "yard", "status": "Running", "type": "container", "profiles": []string{"default"}, "config": config, "expanded_config": config, "devices": devices, "expanded_devices": devices}}
+	client := New(fake.socket, "projects")
+	nothing := func(ports.InstanceInfo) ([]string, []string, error) { return nil, nil, nil }
+	if err := client.RemoveInstanceEntries(context.Background(), "p", "yard", nothing); err != nil || fake.instanceIfMatch != "" {
+		t.Fatalf("empty removal wrote: %v etag=%s", err, fake.instanceIfMatch)
+	}
+	stale := errors.New("stale")
+	refused := func(ports.InstanceInfo) ([]string, []string, error) { return []string{"foreign"}, nil, stale }
+	if err := client.RemoveInstanceEntries(context.Background(), "p", "yard", refused); !errors.Is(err, stale) || fake.instanceIfMatch != "" {
+		t.Fatalf("refused removal wrote: %v etag=%s", err, fake.instanceIfMatch)
+	}
+	chosen := func(instance ports.InstanceInfo) ([]string, []string, error) {
+		if !maps.Equal(instance.LocalDevices["old-dashboard"], device) {
+			return nil, nil, stale
+		}
+		return []string{"user.subyard.old_dashboard"}, []string{"old-dashboard"}, nil
+	}
+	if err := client.RemoveInstanceEntries(context.Background(), "p", "yard", chosen); err != nil || fake.instanceIfMatch != "instance-v1" {
+		t.Fatalf("removal: %v etag=%s", err, fake.instanceIfMatch)
+	}
+	observed, err := client.Instance(context.Background(), "p", "yard")
+	if err != nil || observed.LocalDevices["old-dashboard"] != nil || observed.LocalConfig["user.subyard.old_dashboard"] != "" || observed.LocalConfig["foreign"] != "keep" || observed.LocalDevices["root"]["path"] != "/" || observed.Status != "Running" {
+		t.Fatalf("removal changed other state: %+v %v", observed, err)
 	}
 }

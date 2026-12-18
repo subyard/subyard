@@ -64,12 +64,24 @@ embed concrete package identities. The configuration catalog retains inert retir
 rewriting authored files. New selections still refuse retired IDs. Historical disabled
 profile selections remain authored but never become effective.
 
-Removed packages have no executable cleanup lifecycle, guest probes, retirement proof
-publication, temporary boot requirement or reminder. Guests not initialized since retirement
-may retain old files, services and data. Only historical keys already accepted by the baseline
-remain eligible for yard adoption; removed profile dashboard keys remain foreign. Receipt-owned
-host listeners retain the baseline address deferral and restoration required for safe yard start.
-Other recognized historical receipts are inert and grant no publication authority. Confirmations,
+Removed packages have no executable lifecycle, retirement proof publication, temporary boot
+requirement or reminder. A retired route either guards an owned listener or marks it for removal;
+every retired receipt is inert and grants no publication authority. Subyard no longer manages a
+removed component, so the `retired-leftovers` update owner removes everything in its namespace:
+the local route entries of a removable route (device, receipt, deferred receipt) under the instance
+ETag, never an inherited entry, and through the declared `guest_cleanup` program everything of the
+component inside a running guest. Shared images go only while no other container uses them, and
+agent settings change only where the component recorded a setting that still holds its value or an
+exporter points to the removed collector, restoring a recorded original; a changed recorded setting
+stays with a warning. Each removal group is a plan line. Only the host route entries decide
+convergence; guest groups are planned steps from one assessment per yard, taken before the plan is
+captured and only when the release changes, so inspections never exec into guests. Apply removes only
+the approved groups, recorded for a resumed update; anything found later waits for the next release
+update. A guest found clean is recorded by instance UUID and not assessed again; one that failed,
+could not be checked or was stopped is recorded against the release, warns, and is retried by the
+next release update while the yard runs. A stopped yard is never booted. Legacy continuation and
+adoption accept the local route entries as found. Only historical keys already accepted by the
+baseline otherwise remain eligible for yard adoption. Confirmations,
 foreign-device guards and the release migration epoch floor are unchanged. Existing retirement
 proof keys remain accepted as inert historical metadata. Removed profile status reports unavailable
 runtime without probing or claiming cleanup; disable can remove its authored selection, including

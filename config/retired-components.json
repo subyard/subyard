@@ -40,15 +40,13 @@
     {
       "id": "openlit",
       "kind": "profile",
-      "settings": [
-        "OPENLIT_HOST_PORT"
-      ],
       "route": {
         "marker_key": "user.subyard.openlit_dashboard",
         "device_name": "openlit-dashboard",
         "guest_port": 3000,
-        "defer": true
-      }
+        "remove": true
+      },
+      "guest_cleanup": "retired/openlit-guest-cleanup.py"
     }
   ]
 }

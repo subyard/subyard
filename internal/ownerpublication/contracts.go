@@ -32,10 +32,9 @@ func Load(root string) ([]Contract, error) {
 		if route == nil {
 			continue
 		}
+		// A removed owner never publishes again; its receipt key stays recognized.
 		contract := dashboardContract(&profile.IntegrationDashboard{GuestPort: route.GuestPort, ContainerRoute: &profile.IntegrationRoute{MarkerKey: route.MarkerKey, DeviceName: route.DeviceName}})
-		if !route.Defer {
-			contract.Codec = "inert"
-		}
+		contract.Codec = "inert"
 		contracts = append(contracts, contract)
 	}
 	integrations, err := profile.LoadIntegrations(root)

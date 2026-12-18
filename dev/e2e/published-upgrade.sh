@@ -507,6 +507,34 @@ seed_historical_named_yard() {
     || die 'the published release does not list its named yard'
 }
 
+# Leftovers of the OpenLIT profile of 0.19.0-0.29.0 as an old yard has them: the
+# dashboard listener on the host; in the guest both compose projects, their
+# volumes and images, state directories, units and agent exporters to the removed
+# collector. A fake Docker in front of the guest's own answers only the cleanup's
+# calls about these seeded objects and passes every other call to the real one.
+OPENLIT_PORT="$((25000 + TOKEN % 1000))"
+openlit_leftovers() { incus exec "$INSTANCE" --project "$PROJECT" -- python3 - "$1" < "$ROOT/dev/e2e/openlit-leftovers.py"; }
+seed_openlit_leftovers() {
+  incus config set "$INSTANCE" user.subyard.openlit_dashboard="v1:$OPENLIT_PORT" --project "$PROJECT"
+  incus config device add "$INSTANCE" openlit-dashboard proxy bind=host \
+    listen="tcp:127.0.0.1:$OPENLIT_PORT" connect=tcp:127.0.0.1:3000 --project "$PROJECT" >/dev/null
+  incus file push --mode 0755 "$ROOT/internal/migration/testdata/openlit-fake-docker.py" \
+    "$INSTANCE/usr/local/bin/docker" --project "$PROJECT"
+  openlit_leftovers seed || die 'cannot seed the OpenLIT guest leftovers'
+  ok 'seeded the OpenLIT dashboard listener and guest leftovers'
+}
+
+verify_openlit_leftovers_removed() {
+  local devices
+  [ -z "$(incus config get "$INSTANCE" user.subyard.openlit_dashboard --project "$PROJECT")" ] \
+    || die 'the update kept the OpenLIT dashboard marker'
+  devices="$(incus config device list "$INSTANCE" --project "$PROJECT")" || die 'cannot list the yard devices'
+  ! grep -Fxq openlit-dashboard <<<"$devices" || die 'the update kept the OpenLIT dashboard listener'
+  openlit_leftovers verify || die 'the update kept OpenLIT guest leftovers'
+  guest rm -f /usr/local/bin/docker
+  ok 'the update removed the OpenLIT leftovers and kept everything else'
+}
+
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
 
 # The update leaves a registered yard without an instance to its init for an ID, so the
@@ -880,6 +908,7 @@ if [ "$PUBLISHED_MODE" != direct ]; then
 fi
 
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || verify_update_plan_names_pool_access
+[ "$EXPECTATION" != anchor ] || seed_openlit_leftovers
 if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
   PUBLISHED_PQ_DIGEST="$(operator_env sha256sum "$PQ_IDENTITY")" \
     || die 'the post-quantum identity of the published ledger is unreadable'
@@ -898,6 +927,7 @@ ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
+[ "$EXPECTATION" != anchor ] || verify_openlit_leftovers_removed
 # Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'

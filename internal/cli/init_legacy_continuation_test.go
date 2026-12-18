@@ -1414,3 +1414,50 @@ func TestFullInstallationExplicitRootDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+// Yards continued from the first releases may still carry the removed OpenLIT
+// listener: its local entries continue as found, another name stays refused.
+func TestLegacyContinuationAcceptsTheRetiredRouteOnly(t *testing.T) {
+	tailscale := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:100.101.102.103:22222", "connect": "tcp:127.0.0.1:3000"}
+	divergent := maps.Clone(tailscale)
+	divergent["connect"] = "tcp:127.0.0.1:8080"
+	receipt := `{"version":1,"ownership":"v2:100.101.102.103:22222","device":{"bind":"host","connect":"tcp:127.0.0.1:3000","listen":"tcp:100.101.102.103:22222","type":"proxy"}}`
+	for _, test := range []struct {
+		name     string
+		config   map[string]string
+		device   map[string]string
+		admitted bool
+		other    bool
+	}{
+		{"published route", map[string]string{"user.subyard.openlit_dashboard": "v2:100.101.102.103:22222"}, tailscale, true, false},
+		{"deferred publication", map[string]string{"user.subyard.openlit_dashboard": "v2:100.101.102.103:22222", "user.subyard.deferred_publication.openlit-dashboard": receipt}, nil, true, false},
+		{"divergent device", map[string]string{"user.subyard.openlit_dashboard": "v2:100.101.102.103:22222"}, divergent, true, false},
+		{"device without receipt", map[string]string{}, tailscale, true, false},
+		{"another name", map[string]string{}, nil, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime, incus := legacyContinuationFixture(t)
+			runtime.RepositoryRoot = runtime.Yard.Paths.OperatorHome
+			declaration, err := os.ReadFile("../../config/retired-components.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(runtime.RepositoryRoot, "config/retired-components.json"), declaration, 0644)
+			instance := incus.Reconcile.Instance
+			maps.Copy(instance.Config, test.config)
+			instance.LocalConfig = maps.Clone(instance.Config)
+			if test.device != nil {
+				instance.LocalDevices["openlit-dashboard"], instance.Devices["openlit-dashboard"] = test.device, maps.Clone(test.device)
+			}
+			if test.other {
+				instance.LocalDevices["openlit-other"], instance.Devices["openlit-other"] = tailscale, maps.Clone(tailscale)
+			}
+			incus.Reconcile.Instance = instance
+			incus.Instances["subyard/yard"] = instance
+			_, err = assessLegacyContinuation(context.Background(), runtime, "host", "/runtime", "sealed", config.PersistentFileSnapshot{})
+			if (err == nil) != test.admitted {
+				t.Fatalf("admitted=%v: %v", err == nil, err)
+			}
+		})
+	}
+}

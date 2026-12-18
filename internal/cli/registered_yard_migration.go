@@ -54,6 +54,40 @@ func (cli *CLI) registeredYardMigration(request releasetransition.ProcessRequest
 		}}
 }
 
+// retiredLeftoversActivation removes removed components' leftovers from every
+// installed local yard. A yard whose own configuration cannot load is reported
+// by the yard-scoped owners and is left out here.
+func (cli *CLI) retiredLeftoversActivation(request releasetransition.ProcessRequest) releasetransition.V2ActivationReconciler {
+	return retiredLeftoversActivation{cli: cli, RetiredLeftovers: &migration.RetiredLeftovers{RepositoryRoot: cli.options.RepositoryRoot, Stderr: cli.options.Stderr,
+		LoadTargets: func(ctx context.Context) ([]migration.RegisteredYardTarget, error) {
+			operation := cli.releaseActivationOperation()
+			_, targets, _, err := operation.tolerantActivationTargets(ctx, "default", request.ConfigHome, true, nil, false)
+			if err != nil {
+				return nil, err
+			}
+			incus, executor := operation.statusPorts()
+			if ports.LocalInstallationAbsent(incus) {
+				return nil, nil
+			}
+			result := []migration.RegisteredYardTarget{}
+			for _, target := range targets {
+				if target.Loaded.Context.AccessKind == domain.AccessRemote || target.Name == legacyTestYardName {
+					continue
+				}
+				runtime := reconcileruntime.Runtime{Incus: incus, Executor: executor, Yard: target.Loaded.Context}
+				result = append(result, migration.RegisteredYardTarget{Loaded: target.Loaded, Runtime: runtime})
+			}
+			return result, nil
+		}}}
+}
+
+type retiredLeftoversActivation struct {
+	*migration.RetiredLeftovers
+	cli *CLI
+}
+
+func (owner retiredLeftoversActivation) activationConfiguration() *CLI { return owner.cli }
+
 // Run the current transition before the strict release/ordinary-init gates.
 // A missing yard or installation remains the normal fresh-init path.
 func (cli *CLI) finishRegisteredInitMigrations(ctx context.Context, yard string, arguments []string, yes bool) (int, error) {

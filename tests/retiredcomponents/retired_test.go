@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"maps"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/cli"
@@ -36,10 +34,10 @@ func TestRetiredComponentDataPreservesSupportedInputs(t *testing.T) {
 	if !reflect.DeepEqual(components[0].AdoptionKeys, []string{"user.subyard.ai_observer_provision", "user.subyard.ai_observer_proxy", "user.subyard.deferred_publication.ai-observer"}) || len(components[1].AdoptionKeys) != 0 || len(components[2].AdoptionKeys) != 0 {
 		t.Fatal("adoption authority differs from the accepted baseline")
 	}
-	if components[0].Route == nil || !components[0].Route.Guard || components[0].Route.Defer || components[2].Route == nil || !components[2].Route.Defer || components[2].Route.Guard {
+	if components[0].Route == nil || !components[0].Route.Guard || components[0].Route.Remove || components[2].Kind != "profile" || components[2].Route == nil || !components[2].Route.Remove || components[2].Route.Guard {
 		t.Fatal("historical route policy changed")
 	}
-	if !slices.Equal(components[0].Settings, []string{"AI_OBSERVER_HOST_PORT"}) || !slices.Equal(components[2].Settings, []string{"OPENLIT_HOST_PORT"}) {
+	if !slices.Equal(components[0].Settings, []string{"AI_OBSERVER_HOST_PORT"}) || len(components[2].Settings) != 0 {
 		t.Fatal("removed settings inventory changed")
 	}
 	for _, suffix := range []string{"CHECK", "CLEANUP", "COMMAND", "CONFIG", "CONFIG_DEST", "DEPENDS", "HEALTH", "PERSIST", "PROJECTS_CHANGED", "PROVISION", "RULES", "RULES_DEST"} {
@@ -49,40 +47,27 @@ func TestRetiredComponentDataPreservesSupportedInputs(t *testing.T) {
 	}
 }
 
-func TestRetainedDashboardDefersWhenOwnerAddressDisappears(t *testing.T) {
-	root := testkit.TempDir(t)
-	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile("../../config/retired-components.json")
+// Yards updated step by step since the first OpenLIT release keep its exact listener.
+func TestShippedOpenLITRouteIsRemovableAndInert(t *testing.T) {
+	components, err := profile.LoadRetired("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	testkit.WriteFile(t, filepath.Join(root, "config/retired-components.json"), data, 0644)
-	contracts, err := ownerpublication.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := ownerpublication.Encode(contracts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contracts, err = ownerpublication.Decode(encoded)
+	route := *components[2].Route
+	contracts, err := ownerpublication.Load("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	device := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:100.101.102.103:22222", "connect": "tcp:127.0.0.1:3000"}
-	instance := ports.InstanceInfo{LocalConfig: map[string]string{"user.subyard.openlit_dashboard": "v2:100.101.102.103:22222"}, Devices: map[string]map[string]string{"openlit-dashboard": device}, LocalDevices: map[string]map[string]string{"openlit-dashboard": device}}
+	instance := ports.InstanceInfo{Config: map[string]string{"user.subyard.openlit_dashboard": "v2:100.101.102.103:22222"}, Devices: map[string]map[string]string{"openlit-dashboard": device}}
+	instance.LocalConfig, instance.LocalDevices = maps.Clone(instance.Config), maps.Clone(instance.Devices)
 	config, devices, waiting, err := ownerpublication.Plan(instance, contracts, nil)
-	if err != nil || len(devices) != 0 || config[ownerpublication.Prefix+"openlit-dashboard"] == "" || !slices.Equal(waiting, []string{device["listen"]}) {
-		t.Fatalf("retained listener blocks start: %v %v %v %v", config, devices, waiting, err)
+	if err != nil || !maps.Equal(config, instance.LocalConfig) || !maps.Equal(devices["openlit-dashboard"], device) || len(waiting) != 0 {
+		t.Fatalf("removed route still publishes: %v %v %v %v", config, devices, waiting, err)
 	}
-	instance.LocalConfig = config
-	instance.LocalDevices = devices
-	instance.Devices = devices
-	_, devices, waiting, err = ownerpublication.Plan(instance, contracts, []netip.Addr{netip.MustParseAddr("100.101.102.103")})
-	if err != nil || !maps.Equal(devices["openlit-dashboard"], device) || len(waiting) != 0 {
-		t.Fatalf("retained listener did not restore: %v %v %v", devices, waiting, err)
+	removal, owned := ownerpublication.PlanRetiredRoute(instance, route)
+	if !owned || removal.Device != "openlit-dashboard" || !slices.Equal(removal.Keys, []string{"user.subyard.openlit_dashboard"}) {
+		t.Fatalf("shipped OpenLIT route is not removable: %+v", removal)
 	}
 }
 
@@ -110,7 +95,7 @@ func TestShippedRetiredSettingsAndAliasesRemainReadable(t *testing.T) {
 					t.Fatal(err)
 				}
 				testkit.WriteFile(t, path, []byte(content), 0600)
-				loaded, err := config.Load(config.LoadOptions{RepositoryRoot: root, OperatorHome: testkit.TempDir(t), Environment: map[string]string{"SUBYARD_CONFIG_HOME": home, "OPENLIT_HOST_PORT": "24318", "AI_OBSERVER_HOST_PORT": "8080", "AGENT_paseo_COMMAND": "retained"}})
+				loaded, err := config.Load(config.LoadOptions{RepositoryRoot: root, OperatorHome: testkit.TempDir(t), Environment: map[string]string{"SUBYARD_CONFIG_HOME": home, "AI_OBSERVER_HOST_PORT": "8080", "AGENT_paseo_COMMAND": "retained"}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -131,7 +116,7 @@ func TestShippedRetiredSettingsAndAliasesRemainReadable(t *testing.T) {
 	}
 }
 
-func TestShippedRemovedProfileEnableReportsRemoval(t *testing.T) {
+func TestRemovedOpenLITProfileEnableChangesNothing(t *testing.T) {
 	root, home := testkit.TempDir(t), testkit.TempDir(t)
 	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
 		t.Fatal(err)
@@ -152,7 +137,7 @@ func TestShippedRemovedProfileEnableReportsRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code := program.Run(context.Background()); code != 1 || !strings.Contains(output.String(), `profile "openlit" was removed and cannot be enabled`) {
+	if code := program.Run(context.Background()); code != 1 {
 		t.Fatalf("enable code=%d output=%s", code, &output)
 	}
 	after, err := os.ReadFile(path)

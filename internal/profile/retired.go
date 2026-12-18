@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -21,15 +22,22 @@ type RetiredComponent struct {
 	Settings     []string               `json:"settings,omitempty"`
 	AdoptionKeys []string               `json:"adoption_keys,omitempty"`
 	Route        *RetiredComponentRoute `json:"route,omitempty"`
+	// GuestCleanup names a guest Python program under config/ that removes what
+	// the removed component left in its namespace: "assess" exits 10 while work remains.
+	GuestCleanup string `json:"guest_cleanup,omitempty"`
 }
 
 type RetiredComponentRoute struct {
 	MarkerKey  string `json:"marker_key"`
 	DeviceName string `json:"device_name"`
 	GuestPort  int    `json:"guest_port"`
-	Guard      bool   `json:"guard,omitempty"`
-	Defer      bool   `json:"defer,omitempty"`
+	// Guard keeps an owned listener of a removed component acceptable;
+	// Remove deletes the owned listener and its receipts on update.
+	Guard  bool `json:"guard,omitempty"`
+	Remove bool `json:"remove,omitempty"`
 }
+
+var retiredGuestCleanup = regexp.MustCompile(`^retired/[a-z0-9][a-z0-9-]*\.py$`)
 
 // LoadRetired reads the owning data declaration. Fixture roots may omit it.
 func LoadRetired(root string) ([]RetiredComponent, error) {
@@ -76,13 +84,16 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 				}
 			}
 		}
+		if component.GuestCleanup != "" && !retiredGuestCleanup.MatchString(component.GuestCleanup) {
+			return nil, errors.New("invalid retired guest cleanup")
+		}
 		for _, key := range component.AdoptionKeys {
 			if !strings.HasPrefix(key, "user.subyard.") || !textSafe(key) || strings.ContainsAny(key, " \t\r\n") {
 				return nil, errors.New("invalid retired adoption key")
 			}
 		}
 		if route := component.Route; route != nil {
-			if !domain.SafeName(route.DeviceName) || !strings.HasPrefix(route.MarkerKey, "user.subyard.") || !textSafe(route.MarkerKey) || strings.ContainsAny(route.MarkerKey, " \t\r\n") || route.GuestPort < 1 || route.GuestPort > 65535 {
+			if !domain.SafeName(route.DeviceName) || !strings.HasPrefix(route.MarkerKey, "user.subyard.") || !textSafe(route.MarkerKey) || strings.ContainsAny(route.MarkerKey, " \t\r\n") || route.GuestPort < 1 || route.GuestPort > 65535 || route.Guard == route.Remove {
 				return nil, errors.New("invalid retired route")
 			}
 		}

@@ -10,6 +10,18 @@
   `/dev/kvm` through its profile device. Until then `yard security` lists the device as pending
   removal. In other yards, processes that already opened `/dev/kvm` keep it until they exit.
 
+### Removed OpenLIT leftovers
+
+- `yard update` removes what the OpenLIT profile of 0.19.0–0.29.0 left: the `openlit-dashboard`
+  listener and its receipts, and in a running yard the `subyard-openlit` and
+  `subyard-openlit-traces-workaround` containers, their volumes and state directories, the
+  `subyard-openlit*` units and the OpenLIT, ClickHouse and collector images no other container
+  uses. Codex and Claude telemetry settings that OpenLIT set and that still hold its value, and
+  exporters that point to `127.0.0.1:4318` or `127.0.0.1:4319`, are removed or restored to the value
+  they had before OpenLIT; a changed setting is kept with a warning. The TOML file is rewritten
+  without its comments. A stopped yard is cleaned by a later update while it runs.
+  `OPENLIT_HOST_PORT` is ignored as unknown input.
+
 ### Uninstall
 
 - A full uninstall waits for a running background yard check and stops its timers. A
