@@ -67,7 +67,8 @@ profile selections remain authored but never become effective.
 Removed packages have no executable lifecycle, retirement proof publication, temporary boot
 requirement or reminder. A retired route either guards an owned listener or marks it for removal.
 The `defer` route of 0.30.0–0.39.1 declarations is read only so that a retained older release root
-still loads; it grants nothing, and the shipped declaration never uses it. Every retired receipt is inert and grants no publication authority. Subyard no longer manages a
+still loads; it grants nothing, and the shipped declaration never uses it. Every retired receipt
+is inert and grants no publication authority. Subyard no longer manages a
 removed component, so the `retired-leftovers` update owner removes everything in its namespace:
 the local route entries of a removable route (device, receipt, deferred receipt) under the instance
 ETag, never an inherited entry, and through the declared `guest_cleanup` program everything of the
