@@ -507,6 +507,31 @@ seed_historical_named_yard() {
     || die 'the published release does not list its named yard'
 }
 
+# Leftovers of the OpenLIT profile that 0.21.0-0.29.0 created: its owned dashboard
+# listener on the host and its marked state and unit in the guest.
+OPENLIT_PORT="$((25000 + TOKEN % 1000))"
+OPENLIT_STATE=/var/lib/subyard/openlit
+OPENLIT_UNIT=/etc/systemd/system/subyard-openlit.service
+seed_openlit_leftovers() {
+  incus config set "$INSTANCE" user.subyard.openlit_dashboard="v1:$OPENLIT_PORT" --project "$PROJECT"
+  incus config device add "$INSTANCE" openlit-dashboard proxy bind=host \
+    listen="tcp:127.0.0.1:$OPENLIT_PORT" connect=tcp:127.0.0.1:3000 --project "$PROJECT" >/dev/null
+  # shellcheck disable=SC2016 # the guest shell expands its arguments.
+  guest sh -c 'install -d -m 0700 "$1" && printf "subyard-openlit-v1\n" > "$1/marker" &&
+    printf "# Managed by Subyard OpenLIT profile.\n[Unit]\nDescription=OpenLIT\n" > "$2"' _ "$OPENLIT_STATE" "$OPENLIT_UNIT"
+  ok 'seeded the OpenLIT dashboard listener and guest state'
+}
+
+verify_openlit_leftovers_removed() {
+  local devices
+  [ -z "$(incus config get "$INSTANCE" user.subyard.openlit_dashboard --project "$PROJECT")" ] \
+    || die 'the update kept the OpenLIT dashboard marker'
+  devices="$(incus config device list "$INSTANCE" --project "$PROJECT")" || die 'cannot list the yard devices'
+  ! grep -Fxq openlit-dashboard <<<"$devices" || die 'the update kept the OpenLIT dashboard listener'
+  guest test ! -e "$OPENLIT_STATE" -a ! -e "$OPENLIT_UNIT" || die 'the update kept the OpenLIT guest state'
+  ok 'the update removed the OpenLIT leftovers'
+}
+
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
 
 # The update leaves a registered yard without an instance to its init for an ID, so the
@@ -880,6 +905,7 @@ if [ "$PUBLISHED_MODE" != direct ]; then
 fi
 
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || verify_update_plan_names_pool_access
+[ "$EXPECTATION" != anchor ] || seed_openlit_leftovers
 if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
   PUBLISHED_PQ_DIGEST="$(operator_env sha256sum "$PQ_IDENTITY")" \
     || die 'the post-quantum identity of the published ledger is unreadable'
@@ -898,6 +924,7 @@ ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
+[ "$EXPECTATION" != anchor ] || verify_openlit_leftovers_removed
 # Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
