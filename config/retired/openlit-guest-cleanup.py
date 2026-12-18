@@ -1,0 +1,248 @@
+"""Remove what the removed OpenLIT profile (v0.19.0-v0.29.0) left in a guest.
+
+Subyard no longer manages OpenLIT, so everything in its namespace goes: the
+subyard-openlit compose projects, their volumes, state directories and units.
+Shared images go only while no container uses them, and agent settings change
+only where an exporter points to the removed local collector. Every step is
+idempotent; an interrupted cleanup resumes by running it again as guest root.
+
+assess prints one pending group per line and exits 10 while work remains.
+apply exits 1 when any removal failed; the next update retries.
+"""
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tomllib
+from urllib.parse import urlsplit
+
+import tomli_w
+
+ROOT = os.environ.get('SUBYARD_GUEST_TEST_ROOT', '')
+DIRECTORIES = ['/var/lib/subyard/openlit', '/var/lib/subyard/openlit-traces-workaround']
+LEDGER = ROOT + '/var/lib/subyard/openlit/native.json'
+UNITS = ROOT + '/etc/systemd/system'
+PROJECTS = ('subyard-openlit', 'subyard-openlit-traces-workaround')
+VOLUMES = tuple(project + '_' for project in PROJECTS)
+IMAGES = ('ghcr.io/openlit/openlit', 'clickhouse/clickhouse-server', 'otel/opentelemetry-collector-contrib')
+COLLECTOR = {('127.0.0.1', 4318), ('127.0.0.1', 4319), ('localhost', 4318), ('localhost', 4319)}
+AGENTS = {'claude': ('.claude/settings.json', 'env'), 'codex': ('.codex/config.toml', 'otel')}
+PENDING = 10
+failures = []
+
+
+class DockerDown(Exception):
+    pass
+
+
+def docker(*arguments):
+    result = subprocess.run(['docker', *arguments], capture_output=True, text=True, timeout=60, check=False)
+    if result.returncode:
+        raise RuntimeError('docker ' + ' '.join(arguments[:2]) + ' failed')
+    return result.stdout.split()
+
+
+def has_docker():
+    if shutil.which('docker') is None:
+        return False
+    try:
+        docker('info', '--format', '{{.ID}}')
+    except (RuntimeError, subprocess.TimeoutExpired):
+        # A CLI whose daemon does not answer cannot prove that nothing is left.
+        raise DockerDown from None
+    return True
+
+
+def containers():
+    return [item for project in PROJECTS for item in docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project)]
+
+
+def images():
+    """Image references of the recipes' repositories that only our containers use."""
+    ours = set(containers())
+    unused = []
+    rows = docker('image', 'ls', '--no-trunc', '--format', '{{.Repository}}|{{.Tag}}|{{.Digest}}|{{.ID}}')
+    for row in rows:
+        repository, tag, digest, identity = row.split('|')
+        if repository not in IMAGES or set(docker('ps', '-aq', '--filter', 'ancestor=' + identity)) - ours:
+            continue
+        if tag != '<none>':
+            unused.append(repository + ':' + tag)
+        else:
+            unused.append(repository + '@' + digest if digest != '<none>' else identity)
+    return unused
+
+
+def volumes():
+    return [name for name in docker('volume', 'ls', '-q') if name.startswith(VOLUMES)]
+
+
+def directories():
+    return [path for path in DIRECTORIES if os.path.lexists(ROOT + path)]
+
+
+def units():
+    if not os.path.isdir(UNITS):
+        return []
+    return sorted(name for name in os.listdir(UNITS) if name.startswith('subyard-openlit') and name.endswith(('.service', '.timer')))
+
+
+def homes():
+    if ROOT:
+        return [ROOT + home for home in os.environ.get('SUBYARD_GUEST_TEST_HOMES', '').split(':') if home]
+    return sorted({entry.pw_dir for entry in pwd.getpwall() if 1000 <= entry.pw_uid < 60000 and os.path.isdir(entry.pw_dir)})
+
+
+def collector_endpoint(value):
+    """Whether a setting sends telemetry to the removed local collector."""
+    if isinstance(value, dict):
+        return any(collector_endpoint(item) for item in value.values())
+    if not isinstance(value, str) or '://' not in value:
+        return False
+    try:
+        address = urlsplit(value)
+        return (address.hostname, address.port) in COLLECTOR
+    except ValueError:
+        return False
+
+
+def ledger():
+    try:
+        with open(LEDGER, encoding='utf-8') as source:
+            value = json.load(source)
+    except (OSError, ValueError):
+        return {}
+    agents = value.get('agents') if isinstance(value, dict) else None
+    return agents if isinstance(agents, dict) else {}
+
+
+def settings(apply, recorded):
+    """Edit only exporter entries that point to the removed collector."""
+    changed = False
+    for home in homes():
+        for agent, (relative, section) in AGENTS.items():
+            path = os.path.join(home, relative)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            with open(path, 'rb') as source:
+                original = source.read()
+            try:
+                document = tomllib.loads(original.decode()) if agent == 'codex' else json.loads(original)
+            except ValueError:
+                continue
+            group = document.get(section) if isinstance(document, dict) else None
+            if not isinstance(group, dict):
+                continue
+            owned = recorded.get(agent) if isinstance(recorded.get(agent), dict) else {}
+            edited = False
+            for key in list(group):
+                if not collector_endpoint(group[key]):
+                    continue
+                edited = True
+                record = owned.get(key) if isinstance(owned.get(key), dict) else {}
+                if record.get('present') and not collector_endpoint(record.get('value')):
+                    group[key] = record['value']
+                else:
+                    del group[key]
+            if not edited:
+                continue
+            changed = True
+            if not apply:
+                continue
+            if not group:
+                del document[section]
+            content = tomli_w.dumps(document).encode() if agent == 'codex' else (json.dumps(document, indent=2) + '\n').encode()
+            replace(path, original, content)
+    return changed
+
+
+def replace(path, original, content):
+    info = os.lstat(path)
+    staging = path + '.subyard-openlit-cleanup'
+    try:
+        with open(staging, 'xb') as target:
+            target.write(content)
+            os.fchown(target.fileno(), info.st_uid, info.st_gid)
+            os.fchmod(target.fileno(), info.st_mode & 0o7777)
+        with open(path, 'rb') as current:
+            if current.read() != original:
+                raise RuntimeError('changed while cleaning')
+        os.replace(staging, path)
+    except (OSError, RuntimeError) as error:
+        failures.append('agent settings in ' + path + ': ' + str(error))
+    finally:
+        if os.path.lexists(staging):
+            os.unlink(staging)
+
+
+def attempt(description, action, *arguments):
+    try:
+        action(*arguments)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        failures.append(description + ': ' + str(error))
+
+
+def assess():
+    pending = []
+    if has_docker():
+        for group, found in (('containers', containers()), ('volumes', volumes()), ('images', images())):
+            if found:
+                pending.append(group)
+    for group, found in (('directories', directories()), ('units', units()), ('agent-settings', settings(False, ledger()))):
+        if found:
+            pending.append(group)
+    print('\n'.join(pending))
+    return PENDING if pending else 0
+
+
+def apply():
+    present = has_docker()
+    # Settings restore from the ledger before its directory goes.
+    settings(True, ledger())
+    for name in units():
+        subprocess.run(['systemctl', 'disable', '--now', name], capture_output=True, timeout=60, check=False)
+    if present:
+        for identity in containers():
+            attempt('container ' + identity, docker, 'rm', '-f', identity)
+        for name in volumes():
+            attempt('volume ' + name, docker, 'volume', 'rm', name)
+        for reference in images():
+            attempt('image ' + reference, docker, 'image', 'rm', reference)
+    removed = units()
+    for name in removed:
+        attempt('unit ' + name, os.unlink, os.path.join(UNITS, name))
+    if removed:
+        subprocess.run(['systemctl', 'daemon-reload'], capture_output=True, timeout=60, check=False)
+    if not failures:
+        for path in directories():
+            attempt('directory ' + path, remove, ROOT + path)
+    for failure in failures:
+        print('openlit-guest-cleanup: cannot remove ' + failure, file=sys.stderr)
+    return 1 if failures else 0
+
+
+def remove(path):
+    if os.path.islink(path) or not os.path.isdir(path):
+        os.unlink(path)
+    else:
+        shutil.rmtree(path)
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) == 2 else ''
+    if action not in ('assess', 'apply'):
+        print('openlit-guest-cleanup: expected assess or apply', file=sys.stderr)
+        return 2
+    try:
+        return assess() if action == 'assess' else apply()
+    except DockerDown:
+        print('openlit-guest-cleanup: the Docker daemon does not answer', file=sys.stderr)
+        return 3
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        print('openlit-guest-cleanup: ' + str(error), file=sys.stderr)
+        return 1
+
+
+sys.exit(main())

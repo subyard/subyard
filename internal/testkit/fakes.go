@@ -214,6 +214,10 @@ type Incus struct {
 	ExecSteps         []IncusExecStep
 	ExecCalls         []IncusExecCall
 	ProbeErr          error
+	// RetiredGuestSteps answer retired-component guest cleanups ("python3 -
+	// assess|apply") without consuming ExecSteps; none left means a clean guest.
+	RetiredGuestSteps []IncusExecStep
+	RetiredGuestCalls []IncusExecCall
 	// GuestTokens, when set, answer guest config token observations (absent
 	// by default) without consuming steps; TokenObservations records them.
 	GuestTokens       map[string]string
@@ -475,6 +479,15 @@ func (fake *Incus) Exec(
 	if payload, ok := GuestTokenObservation(request.Command, func(destination string) string { return fake.GuestTokens[destination] }); ok && fake.GuestTokens != nil {
 		fake.TokenObservations = append(fake.TokenObservations, IncusExecCall{Project: project, Name: name, Request: request})
 		return ports.InstanceExecResult{Stdout: payload}, nil
+	}
+	if len(request.Command) == 3 && request.Command[0] == "python3" && request.Command[1] == "-" {
+		fake.RetiredGuestCalls = append(fake.RetiredGuestCalls, IncusExecCall{Project: project, Name: name, Request: request})
+		if len(fake.RetiredGuestSteps) == 0 {
+			return ports.InstanceExecResult{}, nil
+		}
+		step := fake.RetiredGuestSteps[0]
+		fake.RetiredGuestSteps = fake.RetiredGuestSteps[1:]
+		return step.Result, step.Err
 	}
 	fake.ExecCalls = append(fake.ExecCalls, IncusExecCall{Project: project, Name: name, Request: request})
 	if len(fake.ExecSteps) == 0 {

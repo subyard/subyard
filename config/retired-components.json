@@ -46,7 +46,7 @@
         "guest_port": 3000,
         "remove": true
       },
-      "guest_cleanup": "retired/openlit-guest-cleanup.sh"
+      "guest_cleanup": "retired/openlit-guest-cleanup.py"
     }
   ]
 }

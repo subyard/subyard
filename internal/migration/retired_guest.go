@@ -1,11 +1,15 @@
 package migration
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/ports"
@@ -16,19 +20,44 @@ const retiredGuestPending = 10
 
 // Guest calls are bounded so an unresponsive guest cannot hold an update.
 const (
-	retiredGuestAssessLimit = time.Minute
+	retiredGuestAssessLimit = 2 * time.Minute
 	retiredGuestApplyLimit  = 10 * time.Minute
 )
 
-// runRetiredGuestCleanup runs one removed component's declared guest script
-// ("assess" or "apply") as guest root and reports whether work remains.
-func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, action string) (bool, error) {
-	if executor == nil {
-		return false, errors.New("Incus executor is required")
-	}
-	content, err := os.ReadFile(filepath.Join(repositoryRoot, "config", script))
+// retiredGuestGroups are the closed plan lines a cleanup may report pending.
+var retiredGuestGroups = map[string]string{
+	"containers":     "remove the %s containers",
+	"volumes":        "remove the %s volumes",
+	"images":         "remove the %s images no container uses",
+	"directories":    "remove the %s state directories",
+	"units":          "remove the %s systemd units",
+	"agent-settings": "remove agent telemetry exporters that point to the removed %s collector",
+}
+
+// retiredGuestProgram is the cleanup with the bundled TOML writer loaded as
+// tomli_w, so it runs from stdin with the guest's own python3.
+func retiredGuestProgram(repositoryRoot, script string) ([]byte, error) {
+	program, err := os.ReadFile(filepath.Join(repositoryRoot, "config", script))
 	if err != nil {
-		return false, err
+		return nil, err
+	}
+	writer, err := os.ReadFile(filepath.Join(repositoryRoot, "internal/adapters/configmaterial/tomli_w.py"))
+	if err != nil {
+		return nil, err
+	}
+	bootstrap := fmt.Sprintf("import base64, sys, types\n_writer = types.ModuleType('tomli_w')\nexec(compile(base64.b64decode('%s'), 'tomli_w.py', 'exec'), _writer.__dict__)\nsys.modules['tomli_w'] = _writer\ndel _writer\n", base64.StdEncoding.EncodeToString(writer))
+	return append([]byte(bootstrap), program...), nil
+}
+
+// runRetiredGuestCleanup runs one removed component's declared guest cleanup
+// ("assess" or "apply") as guest root and returns the groups still pending.
+func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, action string) ([]string, error) {
+	if executor == nil {
+		return nil, errors.New("Incus executor is required")
+	}
+	program, err := retiredGuestProgram(repositoryRoot, script)
+	if err != nil {
+		return nil, err
 	}
 	limit := retiredGuestAssessLimit
 	if action == "apply" {
@@ -36,14 +65,27 @@ func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	result, err := executor.Exec(ctx, project, instance, ports.InstanceExecRequest{Command: []string{"sh", "-s", "--", action}, Stdin: content})
+	result, err := executor.Exec(ctx, project, instance, ports.InstanceExecRequest{Command: []string{"python3", "-", action}, Stdin: program})
 	var exit *ports.GuestExitError
 	guestExit := err == nil || errors.As(err, &exit) && exit.Code == result.ExitCode && ctx.Err() == nil
 	switch {
 	case guestExit && result.ExitCode == 0:
-		return false, nil
+		return nil, nil
 	case guestExit && action == "assess" && result.ExitCode == retiredGuestPending:
-		return true, nil
+		var groups []string
+		for _, line := range strings.Split(string(result.Stdout), "\n") {
+			if _, known := retiredGuestGroups[line]; known && !slices.Contains(groups, line) {
+				groups = append(groups, line)
+			}
+		}
+		if len(groups) == 0 {
+			return nil, errors.New("guest cleanup reported pending work without a known group")
+		}
+		return groups, nil
 	}
-	return false, errors.Join(fmt.Errorf("%s %s: exit %d", filepath.Base(script), action, result.ExitCode), err)
+	detail := strings.TrimSpace(string(bytes.ToValidUTF8(result.Stderr, nil)))
+	if len(detail) > 300 {
+		detail = strings.ToValidUTF8(detail[:300], "") + "..."
+	}
+	return nil, errors.Join(fmt.Errorf("%s %s: exit %d: %s", filepath.Base(script), action, result.ExitCode, detail), err)
 }

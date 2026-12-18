@@ -66,14 +66,17 @@ profile selections remain authored but never become effective.
 
 Removed packages have no executable lifecycle, retirement proof publication, temporary boot
 requirement or reminder. A retired route either guards an owned listener or marks it for removal;
-every retired receipt is inert and grants no publication authority. The `retired-leftovers` update
-owner removes the exact owned shapes of a removable route (published, interrupted, deferred) from
-local yards under the instance ETag, and leaves divergent, inherited or unreceipted state untouched.
-A declared `guest_cleanup` script runs only where that route is evidence of the component: in a
-running yard it removes what the component marked as its own; a stopped yard is never booted and
-keeps the route receipt until an update while it runs. Guest cleanup failures warn and never block
-an update. Legacy continuation and adoption accept those owned shapes as found. Only historical
-keys already accepted by the baseline otherwise remain eligible for yard adoption. Confirmations,
+every retired receipt is inert and grants no publication authority. Subyard no longer manages a
+removed component, so the `retired-leftovers` update owner removes everything in its namespace:
+the local route entries of a removable route (device, receipt, deferred receipt) under the instance
+ETag, never an inherited entry, and through the declared `guest_cleanup` program everything of the
+component inside a running guest. Shared images go only while no other container uses them, and
+agent settings change only where an exporter points to the removed collector, restoring a recorded
+original. Each removal group is a plan line. A guest found clean is recorded by instance UUID and
+not assessed again; a stopped yard is never booted and is cleaned by an update while it runs.
+Guest failures warn and never block an update; the next update retries. Legacy continuation and
+adoption accept the local route entries as found. Only historical keys already accepted by the
+baseline otherwise remain eligible for yard adoption. Confirmations,
 foreign-device guards and the release migration epoch floor are unchanged. Existing retirement
 proof keys remain accepted as inert historical metadata. Removed profile status reports unavailable
 runtime without probing or claiming cleanup; disable can remove its authored selection, including

@@ -3,9 +3,12 @@ package migration
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,15 +18,15 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasetransition"
+	"github.com/Subyard/Subyard/internal/safefs"
 )
 
 // RetiredLeftovers removes what removed components left in local yards: the
-// exact owned listener of a removable retired route and, where that route is
-// evidence of the component, the guest state its declared cleanup script
-// recognizes. It runs on every update and changes no runtime format, so it
-// needs no rollback boundary. A stopped yard is never booted: its listener
-// goes now, and the route receipt stays as evidence until an update while the
-// yard runs has cleaned the guest.
+// local entries of a removable retired route and, through the component's
+// declared guest cleanup, everything in its namespace inside a running guest.
+// A guest found clean is recorded by instance UUID and not assessed again; a
+// stopped yard is never booted and is assessed by an update while it runs.
+// Guest failures warn and never block the update; the next update retries.
 type RetiredLeftovers struct {
 	RepositoryRoot string
 	LoadTargets    func(context.Context) ([]RegisteredYardTarget, error)
@@ -31,8 +34,7 @@ type RetiredLeftovers struct {
 	approved       []retiredYardPlan
 	captured       bool
 	converged      bool
-	// guestFailed names the yard components whose guest cleanup failed in
-	// this run; their guest work stays pending until the next update.
+	// guestFailed names the yard components whose guest cleanup failed in this run.
 	guestFailed map[string]bool
 }
 
@@ -40,7 +42,9 @@ type retiredYardPlan struct {
 	Yard       string
 	Project    string
 	Instance   string
+	UUID       string
 	Components []retiredComponentPlan
+	records    string
 	runtime    RegisteredYardTarget
 }
 
@@ -48,11 +52,20 @@ type retiredComponentPlan struct {
 	Component string
 	Route     profile.RetiredComponentRoute
 	Removal   ownerpublication.RetiredRoute
-	// KeepReceipt leaves the route receipt as evidence for pending guest work.
-	KeepReceipt bool
-	// Guest names the declared script while the running guest has leftovers.
-	Guest string
+	Owned     bool
+	Script    string
+	// Guest lists the pending guest groups; Record marks a guest found clean.
+	Guest  []string
+	Record bool
 }
+
+// retiredRecords is the host record of guests already found clean.
+type retiredRecords struct {
+	Schema int                 `json:"schema"`
+	Clean  map[string][]string `json:"clean"`
+}
+
+const retiredRecordsName = "retired-cleanup.json"
 
 func (*RetiredLeftovers) ID() string { return "retired-leftovers" }
 
@@ -68,11 +81,15 @@ func (m *RetiredLeftovers) Observe(ctx context.Context, _ releasetransition.Rele
 	var consequences []string
 	for _, plan := range plans {
 		for _, component := range plan.Components {
-			if keys, devices := component.entries(false); len(keys)+len(devices) != 0 {
-				consequences = append(consequences, fmt.Sprintf("yard %s: remove the retired %s listener %s and its receipts", plan.Yard, component.Component, strings.TrimPrefix(component.Removal.Listen, "tcp:")))
+			if component.Owned {
+				listener := "route receipts"
+				if component.Removal.Listen != "" {
+					listener = "listener " + strings.TrimPrefix(component.Removal.Listen, "tcp:") + " and its receipts"
+				}
+				consequences = append(consequences, fmt.Sprintf("yard %s: remove the retired %s %s", plan.Yard, component.Component, listener))
 			}
-			if component.Guest != "" {
-				consequences = append(consequences, fmt.Sprintf("yard %s: remove what %s left in the guest", plan.Yard, component.Component))
+			for _, group := range component.Guest {
+				consequences = append(consequences, fmt.Sprintf("yard %s: "+retiredGuestGroups[group], plan.Yard, component.Component))
 			}
 		}
 	}
@@ -117,39 +134,38 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 			refusals = append(refusals, fmt.Errorf("yard %s: %w", yard.YardName, err))
 			continue
 		}
-		plan := retiredYardPlan{Yard: yard.YardName, Project: yard.IncusProject, Instance: yard.YardInstanceName, runtime: target}
+		plan := retiredYardPlan{Yard: yard.YardName, Project: yard.IncusProject, Instance: yard.YardInstanceName, UUID: instance.Config["volatile.uuid"], runtime: target}
+		if yard.Paths.DataHome != "" {
+			plan.records = filepath.Join(yard.Paths.DataHome, retiredRecordsName)
+		}
+		clean := readRetiredRecords(plan.records).Clean[plan.UUID]
 		running := strings.EqualFold(instance.Status, "running")
 		for _, component := range components {
 			route := component.Route
 			if route == nil || !route.Remove {
 				continue
 			}
-			removal, owned := ownerpublication.PlanRetiredRoute(instance, *route)
-			if !owned {
-				continue
-			}
-			item := retiredComponentPlan{Component: component.ID, Route: *route, Removal: removal}
-			if component.GuestCleanup != "" {
-				pending := false
+			item := retiredComponentPlan{Component: component.ID, Route: *route, Script: component.GuestCleanup}
+			item.Removal, item.Owned = ownerpublication.PlanRetiredRoute(instance, *route)
+			if component.GuestCleanup != "" && (plan.UUID == "" || !slices.Contains(clean, component.ID)) {
 				switch {
 				case m.guestFailed[plan.Yard+"/"+component.ID]:
 					warnings = append(warnings, fmt.Sprintf("yard %s: removing what %s left in the guest is pending; the next update retries", plan.Yard, component.ID))
-					pending = true
 				case !running:
-					warnings = append(warnings, fmt.Sprintf("yard %s: what %s left in the guest is removed by an update while the yard runs", plan.Yard, component.ID))
-					pending = true
+					if item.Owned {
+						warnings = append(warnings, fmt.Sprintf("yard %s: what %s left in the guest is removed by an update while the yard runs", plan.Yard, component.ID))
+					}
 				default:
-					pending, err = runRetiredGuestCleanup(ctx, target.Runtime.Executor, m.RepositoryRoot, component.GuestCleanup, plan.Project, plan.Instance, "assess")
+					item.Guest, err = runRetiredGuestCleanup(ctx, target.Runtime.Executor, m.RepositoryRoot, component.GuestCleanup, plan.Project, plan.Instance, "assess")
 					if err != nil {
 						warnings = append(warnings, fmt.Sprintf("yard %s: could not check what %s left in the guest; the next update checks again", plan.Yard, component.ID))
-						pending = true
-					} else if pending {
-						item.Guest = component.GuestCleanup
 					}
+					item.Record = err == nil && len(item.Guest) == 0 && plan.UUID != ""
 				}
-				item.KeepReceipt = pending && item.Guest == ""
 			}
-			plan.Components = append(plan.Components, item)
+			if item.Owned || len(item.Guest) != 0 || item.Record {
+				plan.Components = append(plan.Components, item)
+			}
 		}
 		if len(plan.Components) != 0 {
 			plans = append(plans, plan)
@@ -159,86 +175,107 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 	return plans, warnings, domain.CollectRefusals(refusals...)
 }
 
-// entries is what this plan removes from the instance; keep retains the route
-// receipt as evidence of guest work that is still pending.
-func (component retiredComponentPlan) entries(keep bool) ([]string, []string) {
-	keys := component.Removal.Keys
-	if keep || component.KeepReceipt {
-		keys = slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == component.Route.MarkerKey })
-	}
-	var devices []string
-	if component.Removal.Device != "" {
-		devices = []string{component.Removal.Device}
-	}
-	return keys, devices
-}
-
 func (m *RetiredLeftovers) Reconcile(ctx context.Context, _ releasetransition.ReleaseLinks) error {
-	if m.converged {
-		return nil
-	}
 	if !m.captured {
+		if m.converged {
+			return nil
+		}
 		return domain.ErrPlanStale
 	}
 	for _, plan := range m.approved {
-		remover, ok := plan.runtime.Runtime.Incus.(ports.InstanceEntryRemover)
-		if !ok {
-			return errors.New("instance entry removal is unavailable")
-		}
+		var clean []string
 		for _, component := range plan.Components {
-			keep := false
-			if component.Guest != "" {
-				if _, err := runRetiredGuestCleanup(ctx, plan.runtime.Runtime.Executor, m.RepositoryRoot, component.Guest, plan.Project, plan.Instance, "apply"); err != nil {
+			if len(component.Guest) != 0 {
+				if _, err := runRetiredGuestCleanup(ctx, plan.runtime.Runtime.Executor, m.RepositoryRoot, component.Script, plan.Project, plan.Instance, "apply"); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					// Guest leftovers never block an update; the receipt lets the next one retry.
-					keep = true
+					// Guest leftovers never block an update; the next one retries.
 					if m.guestFailed == nil {
 						m.guestFailed = map[string]bool{}
 					}
 					m.guestFailed[plan.Yard+"/"+component.Component] = true
-					if m.Stderr != nil {
-						fmt.Fprintf(m.Stderr, "warning: yard %s: removing what %s left in the guest is pending: %v; the next update retries\n", plan.Yard, component.Component, err)
-					}
+					m.warn("yard %s: removing what %s left in the guest is pending: %v; the next update retries", plan.Yard, component.Component, err)
+				} else if plan.UUID != "" {
+					clean = append(clean, component.Component)
+				}
+			} else if component.Record {
+				clean = append(clean, component.Component)
+			}
+			if component.Owned {
+				if err := m.removeRoute(ctx, plan, component); err != nil {
+					return fmt.Errorf("yard %s: %w", plan.Yard, err)
 				}
 			}
-			keys, devices := component.entries(keep)
-			if len(keys)+len(devices) == 0 {
-				continue
-			}
-			err := remover.RemoveInstanceEntries(ctx, plan.Project, plan.Instance, func(fresh ports.InstanceInfo) ([]string, []string, error) {
-				removal, owned := ownerpublication.PlanRetiredRoute(fresh, component.Route)
-				switch {
-				case owned && reflect.DeepEqual(removal, component.Removal):
-					return keys, devices, nil
-				case retiredRouteGone(fresh, keys, devices):
-					return nil, nil, nil // A resumed update finds its own removal done.
-				}
-				return nil, nil, domain.ErrPlanStale
-			})
-			if err != nil {
-				return fmt.Errorf("yard %s: %w", plan.Yard, err)
-			}
+		}
+		if err := recordRetiredClean(plan.records, plan.UUID, clean); err != nil {
+			m.warn("yard %s: could not record its clean guest; the next update checks it again: %v", plan.Yard, err)
 		}
 	}
 	m.converged = true
 	return nil
 }
 
-// retiredRouteGone reports that none of the planned entries remains.
-func retiredRouteGone(instance ports.InstanceInfo, keys, devices []string) bool {
-	for _, key := range keys {
-		if instance.Config[key] != "" || instance.LocalConfig[key] != "" {
-			return false
+// removeRoute removes the approved local route entries under the instance ETag.
+func (m *RetiredLeftovers) removeRoute(ctx context.Context, plan retiredYardPlan, component retiredComponentPlan) error {
+	remover, ok := plan.runtime.Runtime.Incus.(ports.InstanceEntryRemover)
+	if !ok {
+		return errors.New("instance entry removal is unavailable")
+	}
+	var devices []string
+	if component.Removal.Device != "" {
+		devices = []string{component.Removal.Device}
+	}
+	return remover.RemoveInstanceEntries(ctx, plan.Project, plan.Instance, func(fresh ports.InstanceInfo) ([]string, []string, error) {
+		removal, owned := ownerpublication.PlanRetiredRoute(fresh, component.Route)
+		switch {
+		case owned && reflect.DeepEqual(removal, component.Removal):
+			return component.Removal.Keys, devices, nil
+		case !owned:
+			return nil, nil, nil // A resumed update finds its own removal done.
+		}
+		return nil, nil, domain.ErrPlanStale
+	})
+}
+
+func (m *RetiredLeftovers) warn(format string, values ...any) {
+	if m.Stderr != nil {
+		fmt.Fprintf(m.Stderr, "warning: "+format+"\n", values...)
+	}
+}
+
+// readRetiredRecords treats a missing or unreadable record as empty: the
+// guests are then assessed again, which is always safe.
+func readRetiredRecords(path string) retiredRecords {
+	var records retiredRecords
+	if path == "" {
+		return records
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(content, &records) != nil || records.Schema != 1 {
+		return retiredRecords{}
+	}
+	return records
+}
+
+func recordRetiredClean(path, uuid string, components []string) error {
+	if path == "" || uuid == "" || len(components) == 0 {
+		return nil
+	}
+	records := readRetiredRecords(path)
+	if records.Clean == nil {
+		records = retiredRecords{Schema: 1, Clean: map[string][]string{}}
+	}
+	for _, component := range components {
+		if !slices.Contains(records.Clean[uuid], component) {
+			records.Clean[uuid] = append(records.Clean[uuid], component)
 		}
 	}
-	for _, device := range devices {
-		if len(instance.Devices[device]) != 0 || len(instance.LocalDevices[device]) != 0 {
-			return false
-		}
+	content, err := json.Marshal(records)
+	if err != nil {
+		return err
 	}
-	return true
+	return safefs.WriteFile(path, append(content, '\n'), safefs.Options{Mode: 0o600})
 }
 
 // retiredPlanFacts lists each planned removal without runtime handles.
@@ -246,8 +283,7 @@ func retiredPlanFacts(plans []retiredYardPlan) []string {
 	var facts []string
 	for _, plan := range plans {
 		for _, component := range plan.Components {
-			keys, devices := component.entries(false)
-			facts = append(facts, fmt.Sprintf("%s/%s/%s/%s keys=%q devices=%q listen=%s guest=%s", plan.Yard, plan.Project, plan.Instance, component.Component, keys, devices, component.Removal.Listen, component.Guest))
+			facts = append(facts, fmt.Sprintf("%s/%s/%s/%s/%s owned=%v removal=%+v guest=%q record=%v", plan.Yard, plan.Project, plan.Instance, plan.UUID, component.Component, component.Owned, component.Removal, component.Guest, component.Record))
 		}
 	}
 	return facts

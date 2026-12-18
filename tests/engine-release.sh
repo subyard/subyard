@@ -238,7 +238,7 @@ grep -Fxq './bin/yard' "$bundle_list" \
   && grep -Fxq './config/commands.registry' "$bundle_list" \
   && grep -Fxq './config/migrations.json' "$bundle_list" \
   && grep -Fxq './config/retired-components.json' "$bundle_list" \
-  && grep -Fxq './config/retired/openlit-guest-cleanup.sh' "$bundle_list" \
+  && grep -Fxq './config/retired/openlit-guest-cleanup.py' "$bundle_list" \
   && grep -Fxq './config/release-transition.json' "$bundle_list" \
   && grep -Fxq './config/release-rollback.json' "$bundle_list" \
   && grep -Fxq './config/release-update-path.json' "$bundle_list" \

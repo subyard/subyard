@@ -185,7 +185,7 @@ install -m 0644 "$RELEASE_TRANSITION_REGISTRY" "$bundle_stage/config/release-tra
 install -m 0644 "$RELEASE_ROLLBACK_DECLARATION" "$bundle_stage/config/release-rollback.json"
 for required in config/installation-capabilities.json \
   config/retired-components.json \
-  config/retired/openlit-guest-cleanup.sh \
+  config/retired/openlit-guest-cleanup.py \
   internal/adapters/configmaterial/tomli_w.py \
   internal/adapters/configmaterial/TOMLI_W_LICENSE \
   internal/safefs/safefs.py \

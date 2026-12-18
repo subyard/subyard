@@ -22,8 +22,8 @@ type RetiredComponent struct {
 	Settings     []string               `json:"settings,omitempty"`
 	AdoptionKeys []string               `json:"adoption_keys,omitempty"`
 	Route        *RetiredComponentRoute `json:"route,omitempty"`
-	// GuestCleanup names a guest script under config/ that removes only what
-	// the removed owner left in a guest: "assess" exits 10 while work remains.
+	// GuestCleanup names a guest Python program under config/ that removes what
+	// the removed component left in its namespace: "assess" exits 10 while work remains.
 	GuestCleanup string `json:"guest_cleanup,omitempty"`
 }
 
@@ -37,7 +37,7 @@ type RetiredComponentRoute struct {
 	Remove bool `json:"remove,omitempty"`
 }
 
-var retiredGuestCleanup = regexp.MustCompile(`^retired/[a-z0-9][a-z0-9-]*\.sh$`)
+var retiredGuestCleanup = regexp.MustCompile(`^retired/[a-z0-9][a-z0-9-]*\.py$`)
 
 // LoadRetired reads the owning data declaration. Fixture roots may omit it.
 func LoadRetired(root string) ([]RetiredComponent, error) {
