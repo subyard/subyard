@@ -10,8 +10,9 @@ export PYTHONDONTWRITEBYTECODE=1 TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 unset SUBYARD_E2E_TIER
 preflight=0
 case "$#:${1:-}" in 0:) ;; 1:--preflight) preflight=1 ;; *) printf 'Usage: tests/run.sh [--preflight]\n' >&2; exit 2 ;; esac
-log="$(mktemp "${TMPDIR:-/tmp}/subyard-test-vms-checks.XXXXXX")"
-trap 'rm -f -- "$log"' EXIT
+scratch="$(mktemp -d "$TMPDIR/subyard-test-vms-checks.XXXXXX")"
+trap 'find "$scratch" -depth -delete' EXIT
+log="$scratch/go-test.json"
 selection=()
 [ "$preflight" = 0 ] || selection=(-run '^(TestBaseRecipeInstallerContract|TestServicePoolFenceIsAtomicWithAdmissionAndDoesNotRevokeBeforeStop|TestServiceProfileAndNativePoolBindingAgree|TestServiceContextRereadsShippedPresetAndPreservesCustomPort|TestServiceRemovedRuntimeIsAbsentForReleaseAdmission)$')
 if go -C "$ROOT" test -json -count=1 ./config/profiles/test-vms "${selection[@]}" >"$log"; then :; else
@@ -30,6 +31,15 @@ if not passed or required-passed or skipped:
 print(f'test-vms Go tests: passed={len(passed)} required_recipe_cases={len(required)} skips=0')
 PYCOUNT
 python3 -B "$PROFILE/tests/test_service_route.py"
-python3 -B "$PROFILE/tests/test_full_cleanup.py"
+# Cleanup contracts run the source launcher: reuse the runner's prepared engine, else build one.
+engine="${YARD_ENGINE_PATH:-}"
+if [ -z "$engine" ] && [ "${SUBYARD_TEST_BUILD_ENGINE:-}" = "$ROOT/.build/yard" ]; then
+  engine="$SUBYARD_TEST_BUILD_ENGINE"
+fi
+if [ -z "$engine" ]; then
+  engine="$scratch/yard-engine"
+  bash "$ROOT/dev/build-engine.sh" --output "$engine"
+fi
+YARD_ENGINE_PATH="$engine" python3 -B "$PROFILE/tests/test_full_cleanup.py"
 python3 -B "$ROOT/dev/e2e/staging-reliability-test.py"
 python3 -B "$ROOT/dev/e2e/pregrant-creation-observer-test.py"

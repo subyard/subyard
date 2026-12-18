@@ -63,7 +63,12 @@ class SinkOwnershipTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="subyard-sink-cleanup-", dir="/tmp")
         self.addCleanup(self.temporary.cleanup)
-        self.root = pathlib.Path(self.temporary.name)
+        self.use_root(pathlib.Path(self.temporary.name))
+
+    def use_root(self, root):
+        # Subtests take fresh roots so a failed case leaves nothing for the next one.
+        root.mkdir(exist_ok=True)
+        self.root = root
         self.service = self.root / "subyard-test-vms-host-sink.service"
         self.timer = self.root / "subyard-test-vms-host-sink.timer"
         self.helper = self.root / "sink"
@@ -137,15 +142,15 @@ class SinkOwnershipTests(unittest.TestCase):
         self.assertEqual(len(plan["artifacts"]), 4)
 
     def test_edited_service_is_not_owned(self):
-        rendered = self.render_service(self.environment["SUBYARD_HOME"])
-        for edited in (rendered + b"# foreign edit\n", rendered.replace(b"SUBYARD_CONFIG_HOME=/", b"SUBYARD_CONFIG_HOME=")):
-            with self.subTest(edited=edited):
-                self.install(service=edited)
+        base = self.root
+        edits = {"appended": lambda service: service + b"# foreign edit\n",
+                 "relative": lambda service: service.replace(b"SUBYARD_CONFIG_HOME=/", b"SUBYARD_CONFIG_HOME=")}
+        for name, edit in edits.items():
+            with self.subTest(edit=name):
+                self.use_root(base / name)
+                self.install(service=edit(self.render_service(self.environment["SUBYARD_HOME"])))
                 with self.assertRaisesRegex(ValueError, "differs from its exact owned template"):
                     owner.assess(self.environment, system_uid=os.getuid(), inventory=[])
-                for path in (self.root / "timers.target.wants").iterdir():
-                    path.unlink()
-                (self.root / "timers.target.wants").rmdir()
 
     def test_foreign_data_home_preserves_another_producer(self):
         self.install(str(self.root / "foreign-data"))
@@ -253,7 +258,8 @@ class RecipePreflightTests(unittest.TestCase):
                 go.chmod(0o700)
                 order = root / "order"
                 environment = dict(os.environ, PATH=str(tools)+":"+os.environ["PATH"], CHECK_ORDER=str(order),
-                                   SUBYARD_E2E_LOCAL_EVIDENCE=str(root / "unrelated-evidence"))
+                                   SUBYARD_E2E_LOCAL_EVIDENCE=str(root / "unrelated-evidence"),
+                                   YARD_ENGINE_PATH=str(root / "engine"))
                 arguments = [] if kind == "full" else ["--preflight"]
                 result = subprocess.run(["bash", str(runner), *arguments], env=environment,
                                         capture_output=True, text=True, timeout=5)

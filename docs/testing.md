@@ -151,6 +151,10 @@ Core permission checks run before builds and Go suites through
 permission checks. Telemetry runs its permission matrix before its remaining producer checks
 and uses the same collector build for both.
 
+`./tests/run.sh` and `dev/test-profiles.sh` build the engine `.build/yard` once and export it as
+`SUBYARD_TEST_BUILD_ENGINE`. A check that runs the source launcher reuses that engine and builds
+its own in scratch when run standalone.
+
 [`permission-umasks.sh`](../tests/helpers/permission-umasks.sh) runs only the supplied short
 Shell/Python checks under `0022`, `0002` and `0077` in separate processes. It prints each
 actual mask and selection. It rejects empty/missing selections; Python unittest modules
