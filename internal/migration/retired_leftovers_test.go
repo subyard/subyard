@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -92,7 +93,7 @@ func TestRetiredLeftoversCleanEachRunningGuestOnce(t *testing.T) {
 	owner := retiredOwner(incus, &bytes.Buffer{}, data)
 	observed, err := observe(owner)
 	want := []string{"yard default: remove the openlit containers", "yard default: remove agent telemetry exporters that point to the removed openlit collector"}
-	if err != nil || observed.Converged || !slices.Equal(observed.Consequences, want) {
+	if err != nil || !observed.Converged || len(observed.Consequences) != 0 || !slices.Equal(observed.Planned, want) {
 		t.Fatalf("observation: %+v %v", observed, err)
 	}
 	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
@@ -100,6 +101,9 @@ func TestRetiredLeftoversCleanEachRunningGuestOnce(t *testing.T) {
 	}
 	if calls := incus.RetiredGuestCalls; len(calls) != 2 || strings.Join(calls[1].Request.Command, " ") != "python3 - apply dev" || !bytes.Contains(calls[1].Request.Stdin, []byte("sys.modules['tomli_w']")) {
 		t.Fatalf("guest calls: %+v", calls)
+	}
+	if observed, err = observe(owner); err != nil || len(observed.Planned) != 0 {
+		t.Fatalf("applied work still planned: %+v %v", observed, err)
 	}
 	// The clean guest is recorded: later updates never check it again.
 	for range 2 {
@@ -118,33 +122,67 @@ func TestRetiredLeftoversCleanEachRunningGuestOnce(t *testing.T) {
 	}
 }
 
-func TestRetiredLeftoversCleanRunningGuestsWithoutBlockingTheUpdate(t *testing.T) {
+// Only the host route decides convergence: whatever the guest answers and
+// whatever the power state, an update converges, each guest is assessed and
+// cleaned at most once, and an inspection of the completed release execs into
+// no guest.
+func TestRetiredLeftoversGuestsNeverDecideConvergence(t *testing.T) {
 	failed := testkit.IncusExecStep{Result: ports.InstanceExecResult{ExitCode: 1}, Err: &ports.GuestExitError{Code: 1}}
-	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": openLITInstance("Running", map[string]string{}, map[string]map[string]string{})}}
-	incus.RetiredGuestSteps = []testkit.IncusExecStep{pendingGuest("volumes"), failed}
-	var stderr bytes.Buffer
-	data := t.TempDir()
-	owner := retiredOwner(incus, &stderr, data)
-	if observed, err := observe(owner); err != nil || observed.Converged {
-		t.Fatalf("observation: %+v %v", observed, err)
-	}
-	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
-		t.Fatalf("guest failure blocked the update: %v", err)
-	}
-	if !strings.Contains(stderr.String(), "warning: yard default: removing what openlit left in the guest is pending") {
-		t.Fatalf("no warning: %s", stderr.String())
-	}
-	// The fixed-point observation of the same update converges with a warning.
-	incus.RetiredGuestSteps = []testkit.IncusExecStep{pendingGuest("volumes")}
-	observed, err := observe(owner)
-	if err != nil || !observed.Converged || len(observed.Warnings) != 1 || !strings.Contains(observed.Warnings[0], "the next update retries") {
-		t.Fatalf("failed guest cleanup did not converge: %+v %v", observed, err)
-	}
-	// Nothing was recorded, so the next update checks again; an unreadable guest only warns.
-	incus.RetiredGuestSteps = []testkit.IncusExecStep{failed}
-	observed, err = observe(retiredOwner(incus, &stderr, data))
-	if err != nil || !observed.Converged || len(observed.Warnings) != 1 || !strings.Contains(observed.Warnings[0], "could not check what openlit left") {
-		t.Fatalf("unreadable guest: %+v %v", observed, err)
+	clean := testkit.IncusExecStep{}
+	route := map[string]map[string]string{"openlit-dashboard": {"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:22222", "connect": "tcp:127.0.0.1:3000"}}
+	for _, status := range []string{"Running", "Stopped"} {
+		for _, owned := range []bool{false, true} {
+			for name, steps := range map[string][]testkit.IncusExecStep{
+				"clean":            {clean},
+				"cleaned":          {pendingGuest("volumes"), clean},
+				"apply fails":      {pendingGuest("volumes"), failed},
+				"assess fails":     {failed},
+				"flaky afterwards": {pendingGuest("units"), failed, failed, failed},
+			} {
+				t.Run(fmt.Sprintf("%s/owned=%v/%s", status, owned, name), func(t *testing.T) {
+					devices := map[string]map[string]string{}
+					if owned {
+						devices = maps.Clone(route)
+					}
+					incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": openLITInstance(status, map[string]string{}, devices)}}
+					// Extra answers would expose any second guest call.
+					incus.RetiredGuestSteps = append(slices.Clone(steps), pendingGuest("images"), pendingGuest("images"))
+					data := t.TempDir()
+					releases := releasetransition.ReleasePair{Target: "release-b"}
+					owner := retiredOwner(incus, &bytes.Buffer{}, data)
+					observed, err := owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{})
+					if err != nil || observed.Converged == owned {
+						t.Fatalf("convergence follows the guest: %+v %v", observed, err)
+					}
+					if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+						t.Fatalf("guest blocked the update: %v", err)
+					}
+					for range 3 {
+						if observed, err = owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{}); err != nil || !observed.Converged || len(observed.Planned) != 0 {
+							t.Fatalf("no fixed point: %+v %v", observed, err)
+						}
+					}
+					var assess, apply int
+					for _, call := range incus.RetiredGuestCalls {
+						switch call.Request.Command[2] {
+						case "assess":
+							assess++
+						case "apply":
+							apply++
+						}
+					}
+					if assess > 1 || apply > 1 || status == "Stopped" && assess+apply != 0 {
+						t.Fatalf("guest calls: assess=%d apply=%d", assess, apply)
+					}
+					// Status and gate inspections of the completed release exec into no guest.
+					calls := len(incus.RetiredGuestCalls)
+					inspection, err := retiredOwner(incus, &bytes.Buffer{}, data).Observe(context.Background(), releases, releasetransition.ReleaseLinks{})
+					if err != nil || !inspection.Converged || len(incus.RetiredGuestCalls) != calls {
+						t.Fatalf("inspection: %+v %v calls=%d", inspection, err, len(incus.RetiredGuestCalls)-calls)
+					}
+				})
+			}
+		}
 	}
 }
 

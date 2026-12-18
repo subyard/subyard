@@ -15,7 +15,6 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-
 func fakeGuestDocker(t *testing.T) []byte {
 	t.Helper()
 	content, err := os.ReadFile("testdata/openlit-fake-docker.py")

@@ -73,9 +73,11 @@ ETag, never an inherited entry, and through the declared `guest_cleanup` program
 component inside a running guest. Shared images go only while no other container uses them, and
 agent settings change only where the component recorded a setting that still holds its value or an
 exporter points to the removed collector, restoring a recorded original; a changed recorded setting
-stays with a warning. Each removal group is a plan line. A guest found clean is recorded by instance UUID and
-not assessed again; a stopped yard is never booted and is cleaned by an update while it runs.
-Guest failures warn and never block an update; the next update retries. Legacy continuation and
+stays with a warning. Each removal group is a plan line. Only the host route entries decide
+convergence; guest groups are planned steps from one assessment per yard, taken before the plan is
+captured. A guest found clean is recorded by instance UUID and not assessed again; one that failed,
+could not be checked or was stopped is recorded against the release, warns, and is retried by the
+next release update while the yard runs. A stopped yard is never booted. Legacy continuation and
 adoption accept the local route entries as found. Only historical keys already accepted by the
 baseline otherwise remain eligible for yard adoption. Confirmations,
 foreign-device guards and the release migration epoch floor are unchanged. Existing retirement

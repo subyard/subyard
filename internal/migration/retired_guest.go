@@ -60,7 +60,7 @@ var (
 
 // retiredGuestReport is what a guest cleanup found.
 type retiredGuestReport struct {
-	Groups []string // pending plan groups
+	Groups  []string // pending plan groups
 	Kept    []string // "agent key" of recorded settings someone changed
 	Refused []string // agents whose settings sit behind a symbolic link
 }
