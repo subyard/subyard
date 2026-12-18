@@ -101,9 +101,11 @@ For a behavior-preserving refactor slice, `make litdiff-check LITDIFF_BASE=REF` 
 `python3 dev/litdiff.py --base REF`) lists the Go string literals of non-test code whose count
 changed across `internal/cli` and the packages its code moves into, so a moved literal counts as
 unchanged; its host-free test is `bash tests/litdiff.sh`. CI runs it for pull requests labelled
-`refactor`. Such a slice also keeps the `CLI.Run` and RPC goldens in `internal/cli/testdata/`
-unchanged; `go test ./internal/cli -run TestGolden -update` rewrites them for an intended
-behavior change.
+`refactor`; the label counts from the next push after it is added. Such a slice also keeps the
+`CLI.Run` and RPC goldens in `internal/cli/testdata/` unchanged;
+`go test ./internal/cli -run TestGolden -update` rewrites them for an intended behavior change.
+These golden tests skip on a host with the `incus-admin` group, whose host lock they would read;
+CI runs them.
 
 Repository settings the workflow expects:
 

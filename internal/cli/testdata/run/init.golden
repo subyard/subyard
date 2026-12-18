@@ -21,7 +21,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --help
 exit: 1
 --- stdout
 --- stderr
-yard: prepare init: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare init: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -34,7 +34,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init
 exit: 1
 --- stdout
 --- stderr
-yard: prepare init: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare init: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -47,7 +47,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --yes
 exit: 1
 --- stdout
 --- stderr
-yard: prepare init: inspect agent configuration: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare init: inspect agent configuration: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -60,7 +60,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --configs
 exit: 1
 --- stdout
 --- stderr
-yard: prepare init: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare init: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -85,7 +85,7 @@ file $DATA/logs/setup/attempt-RANDOM.json created file
 exit: 1
 --- stdout
 --- stderr
-yard: prepare init: legacy continuation needs read-only native access: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare init: legacy continuation needs read-only native access: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -98,7 +98,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --continue-legacy
 exit: 1
 --- stdout
 --- stderr
-yard: prepare init: legacy continuation needs read-only native access: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare init: legacy continuation needs read-only native access: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -125,8 +125,8 @@ exit: 1
 --- stderr
 yard: prepare init: invalid integration ownership observation
 --- effects
-incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ..." "settings"]
-incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ..." "host-errors-put"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ... [sha256:14c61f265029]" "host-errors-put"]
 file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
@@ -139,9 +139,33 @@ exit: 1
 --- stderr
 yard: prepare init: inspect agent configuration: get storage pool: The server is missing the required "storage" API extension
 --- effects
-incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ..." "host-errors-put"]
+incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ... [sha256:14c61f265029]" "host-errors-put"]
 file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
 TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --configs --yes
+
+=== [yard-pending] -Y named init --yes
+exit: 1
+--- stdout
+--- stderr
+yard: inspect release transition: operation plan is stale: a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command; failed: tooling-dir (the running tooling is not a published release runtime; want $ROOT/runtime-v2-config-apply/releases/1.2.3-aaaaaaaaaaaa/config)
+--- effects
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+file $ROOT/data/logs/setup created dir
+file $ROOT/data/logs/setup/attempt-RANDOM.json created file
+--- audit
+
+=== [yard-pending] -Y named init --reset --yes
+exit: 1
+--- stdout
+--- stderr
+yard: inspect release transition: operation plan is stale: a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command; failed: tooling-dir (the running tooling is not a published release runtime; want $ROOT/runtime-v2-config-apply/releases/1.2.3-aaaaaaaaaaaa/config)
+--- effects
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+file $ROOT/data/logs/setup created dir
+file $ROOT/data/logs/setup/attempt-RANDOM.json created file
+--- audit

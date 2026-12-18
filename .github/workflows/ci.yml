@@ -232,7 +232,9 @@ jobs:
           if-no-files-found: ignore
 
   # Opt-in for now: a pull request labelled refactor keeps the Go string literals of the
-  # CLI/core refactor scope. It is not part of the required verify check.
+  # CLI/core refactor scope. It is not part of the required verify check. The label is read
+  # from the triggering event, so it counts from the next push after it is added; labelling
+  # alone does not rerun CI.
   refactor-literals:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'refactor')
     runs-on: ubuntu-24.04

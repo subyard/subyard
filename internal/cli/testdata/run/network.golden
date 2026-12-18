@@ -26,7 +26,7 @@ or special-use addresses; applying these host rules needs sudo.
 exit: 1
 --- stdout
 --- stderr
-yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -37,7 +37,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- network status
 exit: 1
 --- stdout
 --- stderr
-yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -48,7 +48,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- network status --json
 exit: 1
 --- stdout
 --- stderr
-yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir

@@ -44,3 +44,27 @@ exec incus ["exec" "yard" "--project" "subyard" "--user" "0" "--group" "0" "--en
 file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- shell
+
+=== [yard-pending] -Y named shell
+exit: 1
+--- stdout
+--- stderr
+yard: shell: yard is not running - start it: yard -Y named start
+--- effects
+exec incus ["list" "yard-named" "--project" "subyard-named" "-f" "csv" "-c" "ns"]
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- shell
+
+=== [yard-pending] -Y default shell
+exit: 1
+--- stdout
+--- stderr
+yard: shell: yard is not running - start it: yard start
+--- effects
+exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT where=yard op=op-ID -- shell

@@ -14,7 +14,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --help
 exit: 1
 --- stdout
 --- stderr
-yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -25,7 +25,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown
 exit: 1
 --- stdout
 --- stderr
-yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -36,7 +36,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --keep-data
 exit: 1
 --- stdout
 --- stderr
-yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare teardown action: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -47,7 +47,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --reset-config
 exit: 1
 --- stdout
 --- stderr
-yard: prepare teardown action: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare teardown action: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 --- audit
 
@@ -65,7 +65,15 @@ exit: 1
 --- stderr
 yard: prepare teardown action: inspect teardown target: get storage pool: The server is missing the required "storage" API extension
 --- effects
-incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ..." "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --yes
+
+=== [yard-pending] -Y named teardown --yes
+exit: 1
+--- stdout
+--- stderr
+yard: inspect release transition: operation plan is stale: a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command; failed: tooling-dir (the running tooling is not a published release runtime; want $ROOT/runtime-v2-config-apply/releases/1.2.3-aaaaaaaaaaaa/config)
+--- effects
+--- audit

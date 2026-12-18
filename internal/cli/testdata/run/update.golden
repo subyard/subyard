@@ -131,3 +131,29 @@ file $DATA/logs/updates created dir
 file $DATA/logs/updates/attempt-RANDOM.json created file
 --- audit
 TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update
+
+=== [yard-pending] -Y named update --check
+exit: 1
+--- stdout
+--- stderr
+yard: update: lstat $ROOT/scripts/install-runtime-release.sh: no such file or directory
+--- effects
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- update --check
+
+=== [yard-pending] -Y named update --yes
+exit: 1
+--- stdout
+Installed version: 1.2.3
+Inspecting the installed release...
+--- stderr
+yard: update: lstat $ROOT/scripts/install-runtime-release.sh: no such file or directory
+--- effects
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+file $ROOT/data/logs/updates created dir
+file $ROOT/data/logs/updates/attempt-RANDOM.json created file
+--- audit
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- update --yes

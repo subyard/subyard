@@ -60,3 +60,27 @@ file $DATA created dir
 file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- ssh-agent unlock
+
+=== [yard-pending] -Y named ssh-agent status
+exit: 0
+--- stdout
+SSH key access: locked
+--- stderr
+--- effects
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- ssh-agent status
+
+=== [yard-pending] -Y named ssh-agent lock
+exit: 0
+--- stdout
+SSH key access: locked. Existing authenticated SSH connections are unchanged.
+--- stderr
+--- effects
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- ssh-agent lock
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- operation.finished

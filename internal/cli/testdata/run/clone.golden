@@ -21,7 +21,7 @@ yard: prepare clone: clone needs a git URL
 exit: 2
 --- stdout
 --- stderr
-yard: prepare clone: inspect clone source revision: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare clone: inspect clone source revision: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 git source probe failed
 --- effects
 file $CONFIG/projects created dir

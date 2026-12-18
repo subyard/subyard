@@ -15,7 +15,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --help
 exit: 1
 --- stdout
 --- stderr
-yard: prepare cleanup: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare cleanup: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 --- effects
 file $DATA created dir
@@ -27,7 +27,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup
 exit: 1
 --- stdout
 --- stderr
-yard: prepare cleanup: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare cleanup: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 --- effects
 file $DATA created dir
@@ -39,7 +39,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft
 exit: 1
 --- stdout
 --- stderr
-yard: prepare cleanup: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare cleanup: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -63,7 +63,28 @@ exit: 1
 --- stderr
 yard: prepare cleanup: cleanup directory assessment is incomplete
 --- effects
-incus exec subyard/yard ["python3" "-c" "#!/usr/bin/env python3 ..." "assess"]
+incus exec subyard/yard ["python3" "-c" "#!/usr/bin/env python3 ... [sha256:b6e43edbcb38]" "assess"]
 file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft --yes
+
+=== [yard-pending] -Y named cleanup --soft --yes
+exit: 1
+--- stdout
+--- stderr
+yard: release gate: yard named needs repair: yard named: profile sample-runtime observation failed (native-exit-2)
+yard: next: a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command; failed: tooling-dir (the running tooling is not a published release runtime; want $ROOT/runtime-v2-config-apply/releases/1.2.3-aaaaaaaaaaaa/config)
+yard: until then only its repair commands run: init, init --reset, teardown, start, stop, shell, config (local authoring, apply, sync), profile disable, integration disable, resource shutdown
+--- effects
+--- audit
+
+=== [yard-pending] -Y named cleanup --hard --yes
+exit: 1
+--- stdout
+--- stderr
+yard: prepare cleanup: native independent yard backup is unavailable
+--- effects
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- cleanup --hard --yes

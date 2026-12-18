@@ -44,7 +44,7 @@ TIME pid=PID cwd=$ROOT/project where=yard -- logs --rpc
 exit: 1
 --- stdout
 --- stderr
-yard: logs: instance "yard" is unavailable: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: logs: instance "yard" is unavailable: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $DATA created dir
 file $DATA/logs created dir

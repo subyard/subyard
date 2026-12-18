@@ -13,7 +13,7 @@ TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- sync --help
 exit: 1
 --- stdout
 --- stderr
-yard: prepare sync action: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+yard: prepare sync action: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
 file $CONFIG/projects created dir
 file $DATA created dir

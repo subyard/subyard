@@ -100,12 +100,12 @@ func TestGoldenRPCPlanRefusals(t *testing.T) {
 
 // goldenRPCPlan sends one operation.plan request to a fresh session of the
 // world's default yard and renders its result code and message.
-func goldenRPCPlan(t *testing.T, world goldenWorld, params map[string]any) string {
+func goldenRPCPlan(t *testing.T, world *goldenWorld, params map[string]any) string {
 	t.Helper()
-	program := world.fixture.New(Options{
-		Environment: world.environment, Program: "yard", Prompt: &testkit.Prompt{},
-		Clock: testkit.NewManualClock(goldenClock), AdapterRunner: &goldenAdapter{},
-	})
+	options := world.options
+	options.Program, options.Prompt = "yard", &testkit.Prompt{}
+	options.Clock, options.AdapterRunner = testkit.NewManualClock(goldenClock), &goldenAdapter{}
+	program := mustNew(t, options)
 	loaded, err := program.loadContext("default")
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +127,5 @@ func goldenRPCPlan(t *testing.T, world goldenWorld, params map[string]any) strin
 	default:
 		result = "error: " + err.Error()
 	}
-	return normalizeGolden(result, world.fixture)
+	return world.normalize(result)
 }

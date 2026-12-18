@@ -14,7 +14,7 @@ command_not_mutating: security
 invalid_params: invalid network arguments: network requires status, link, unlink, isolation, or reconcile
 
 === network status
-plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === network link
 invalid_params: invalid network arguments: usage: network link|unlink <yard> <yard>
@@ -26,13 +26,13 @@ invalid_params: invalid network arguments: usage: network link|unlink <yard> <ya
 invalid_params: invalid network arguments: usage: network isolation <on|off>
 
 === network reconcile
-plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} network
 invalid_params: invalid network arguments: network requires status, link, unlink, isolation, or reconcile
 
 === {"exact":true} network status
-plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} network link
 invalid_params: invalid network arguments: usage: network link|unlink <yard> <yard>
@@ -44,19 +44,19 @@ invalid_params: invalid network arguments: usage: network link|unlink <yard> <ya
 invalid_params: invalid network arguments: usage: network isolation <on|off>
 
 === {"exact":true} network reconcile
-plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === init
-plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} init
-plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === start
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} start
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === status
 command_not_mutating: status
@@ -71,11 +71,11 @@ command_not_mutating: space
 command_not_mutating: space
 
 === cleanup
-plan_failed: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 
 === {"exact":true} cleanup
-plan_failed: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 
 === logs
@@ -223,10 +223,10 @@ interactive_or_payload_command: shell
 interactive_or_payload_command: shell
 
 === provision
-plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} provision
-plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === service
 plan_failed: service requires register|install|start|stop|update|remove and a service ID
@@ -313,28 +313,28 @@ plan_failed: service_absent: owner=yard service=test-vms pool=; install or regis
 plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
 
 === stop
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} stop
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === teardown
-plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} teardown
-plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === sync
-plan_failed: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} sync
-plan_failed: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === bind
-plan_failed: inspect bind device: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect bind device: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} bind
-plan_failed: inspect bind device: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect bind device: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === clone
 invalid_params: clone needs a git URL
@@ -748,22 +748,22 @@ plan_failed: release-transition-uninitialized: current runtime is missing; use t
 plan_failed: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback
 
 === teardown --full
-plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === teardown --keep-data
-plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === cleanup --hard
-plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === init --configs
-plan_failed: inspect agent configuration: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect agent configuration: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === init --profile ghost
-plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === stop --force
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $ROOT/absent-incus.socket: connect: no such file or directory
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === config set --scope yard --local SSH_PORT 2224
 planned
