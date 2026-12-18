@@ -37,6 +37,11 @@ func TestRetiredComponentDataPreservesSupportedInputs(t *testing.T) {
 	if components[0].Route == nil || !components[0].Route.Guard || components[0].Route.Remove || components[2].Kind != "profile" || components[2].Route == nil || !components[2].Route.Remove || components[2].Route.Guard {
 		t.Fatal("historical route policy changed")
 	}
+	for _, component := range components {
+		if component.Route != nil && component.Route.Defer {
+			t.Fatalf("%s uses the legacy route policy defer, which this release only reads from older roots", component.ID)
+		}
+	}
 	if !slices.Equal(components[0].Settings, []string{"AI_OBSERVER_HOST_PORT"}) || len(components[2].Settings) != 0 {
 		t.Fatal("removed settings inventory changed")
 	}
