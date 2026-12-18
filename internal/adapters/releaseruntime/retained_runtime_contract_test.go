@@ -431,3 +431,23 @@ func TestRetainedReleaseIgnoresInertIntroducedRuntime(t *testing.T) {
 		t.Fatalf("undeclared introduced runtime accepted: %v", err)
 	}
 }
+
+// The installed release reads the retained 0.39.1 root's declarations with its own loaders.
+func TestRetainedBindingReadsPublishedRetiredDeclaration(t *testing.T) {
+	runtime, active, target, home, _ := retainedRuntimeFixture(t)
+	defer runtime.Close()
+	for _, root := range []string{active, target} {
+		if err := os.MkdirAll(filepath.Join(root, "config/preview"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(root, "config/preview/subyard-preview"), []byte("same public helper"), 0755)
+	}
+	legacy, err := os.ReadFile("../../profile/testdata/retired-components-v0.39.1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(target, "config/retired-components.json"), legacy, 0644)
+	if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, map[string]bool{"sample-runtime": true}); err != nil {
+		t.Fatalf("retained 0.39.1 declaration refused: %v", err)
+	}
+}
