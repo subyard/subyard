@@ -633,6 +633,11 @@ authorization binding, protected evidence, per-domain epoch advancement, stable 
 forward recovery and post-activation reconciliation. A completed one-time migration is durable
 history and is never reopened to repair later drift.
 
+Transition children load every yard from shipped and persisted settings. A command-only setting
+(one without a shared, host or yard scope) has no persisted value, so before any change every
+`yard update`, including `--check` and `--rollback`, refuses each one the caller set to a value
+other than the shipped value the transition uses.
+
 After a successful `yard update` or `yard migrate`, the activated runtime reads `profile list`
 for every local yard. A selected profile whose read-only owning provision check reports changes,
 for example a profile provisioned before its capability registration existed, is not a migration
@@ -1823,11 +1828,10 @@ performs an ordinary transition to the hop, including any activation repair foll
 that release is ready, starts the hop's own launcher with `yard update --version T`. That launcher
 recomputes the rest of the path from the same target table. The continuing launcher reloads
 persisted settings, like the activation repair follow-up: one-off setting overrides in the
-environment apply to the first hop only. Transition children always load persisted settings, so a
-command-only setting (one without a shared, host or yard scope) that the caller set to a value
-other than the one the transition uses refuses the update before any change, with one refusal per
-setting. `--check` reports the first hop's inspection with an `updatePath` field and keeps
-standard output one JSON document; without `--json`, an `Update path:` line goes to standard error. `--offline` requires the cached assets of every hop
+environment apply only to the first launcher's own planning, and the
+[transition children](#release-migrations) of every hop load persisted settings. `--check` reports the first
+hop's inspection with an `updatePath` field and keeps standard output one JSON document; without
+`--json`, an `Update path:` line goes to standard error. `--offline` requires the cached assets of every hop
 and reports all missing ones before any change; an invalid sealed table refuses the update.
 
 The walk keeps no state. A hop that is not ready ends the command with a failure and
