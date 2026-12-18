@@ -10,6 +10,14 @@
   `/dev/kvm` through its profile device. Until then `yard security` lists the device as pending
   removal. In other yards, processes that already opened `/dev/kvm` keep it until they exit.
 
+### Removed OpenLIT leftovers
+
+- `yard update` removes the OpenLIT dashboard listener (`openlit-dashboard`) and its receipts
+  left by 0.21.0–0.29.0, and in a running yard the OpenLIT containers, volumes, pinned images,
+  `/var/lib/subyard/openlit` and its units; its plan names each yard. A stopped yard is cleaned
+  in the guest by a later update while it runs. `OPENLIT_HOST_PORT` and an `openlit` profile
+  selection are now reported as unknown input and ignored.
+
 ### Uninstall
 
 - A full uninstall waits for a running background yard check and stops its timers. A

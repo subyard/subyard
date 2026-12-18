@@ -351,13 +351,20 @@ func (runtime Runtime) legacyInstancePolicy(ctx context.Context, state ports.Rec
 	publication, publicationErr := runtime.legacyPublicationPolicy(instance)
 	refusals = append(refusals, publicationErr)
 	var retiredKeys []string
-	var retiredErr error
-	if adopt {
-		var retired []profile.RetiredComponent
-		retired, retiredErr = profile.LoadRetired(runtime.RepositoryRoot)
-		refusals = append(refusals, retiredErr)
-		for _, component := range retired {
+	retired, retiredErr := profile.LoadRetired(runtime.RepositoryRoot)
+	refusals = append(refusals, retiredErr)
+	// Owned leftovers of a removable retired route continue as found; the
+	// release update removes them.
+	removable := map[string]bool{}
+	for _, component := range retired {
+		if adopt {
 			retiredKeys = append(retiredKeys, component.AdoptionKeys...)
+		}
+		if route := component.Route; route != nil && route.Remove {
+			if removal, owned := ownerpublication.PlanRetiredRoute(instance, *route); owned {
+				retiredKeys = append(retiredKeys, removal.Keys...)
+				removable[removal.Device] = removal.Device != ""
+			}
 		}
 	}
 	configurations := []map[string]string{instance.Config, instance.LocalConfig}
@@ -386,7 +393,7 @@ func (runtime Runtime) legacyInstancePolicy(ctx context.Context, state ports.Rec
 			if key == "user.subyard.host_memory" && (adopt || hostMemory) {
 				continue
 			}
-			if adopt && slices.Contains(retiredKeys, key) {
+			if slices.Contains(retiredKeys, key) {
 				continue
 			}
 			switch key {
@@ -527,6 +534,9 @@ func (runtime Runtime) legacyInstancePolicy(ctx context.Context, state ports.Rec
 			desired[parts[0]] = device
 		}
 		for name, device := range instance.LocalDevices {
+			if removable[name] {
+				continue
+			}
 			switch name {
 			case "subyard-host-memory":
 				// The owning host-memory validator checked marker, shape and effective identity.

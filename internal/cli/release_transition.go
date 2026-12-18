@@ -187,6 +187,7 @@ func (cli *CLI) nonConfigActivationReconcilers(request releasetransition.Process
 		cli.brokerActivationReconciler(request),
 		cli.networkGuardActivationReconciler(request),
 		cli.powerActivationReconciler(request),
+		cli.retiredLeftoversActivation(request),
 		&deadSettingsActivation{cli: cli, home: request.ConfigHome},
 		&renamedSettingsActivation{cli: cli, home: request.ConfigHome},
 	}...)

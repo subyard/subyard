@@ -64,12 +64,16 @@ embed concrete package identities. The configuration catalog retains inert retir
 rewriting authored files. New selections still refuse retired IDs. Historical disabled
 profile selections remain authored but never become effective.
 
-Removed packages have no executable cleanup lifecycle, guest probes, retirement proof
-publication, temporary boot requirement or reminder. Guests not initialized since retirement
-may retain old files, services and data. Only historical keys already accepted by the baseline
-remain eligible for yard adoption; removed profile dashboard keys remain foreign. Receipt-owned
-host listeners retain the baseline address deferral and restoration required for safe yard start.
-Other recognized historical receipts are inert and grant no publication authority. Confirmations,
+Removed packages have no executable lifecycle, retirement proof publication, temporary boot
+requirement or reminder. A retired route either guards an owned listener or marks it for removal;
+every retired receipt is inert and grants no publication authority. The `retired-leftovers` update
+owner removes the exact owned shapes of a removable route (published, interrupted, deferred) from
+local yards under the instance ETag, and leaves divergent, inherited or unreceipted state untouched.
+A declared `guest_cleanup` script runs only where that route is evidence of the component: in a
+running yard it removes what the component marked as its own; a stopped yard is never booted and
+keeps the route receipt until an update while it runs. Guest cleanup failures warn and never block
+an update. Legacy continuation and adoption accept those owned shapes as found. Only historical
+keys already accepted by the baseline otherwise remain eligible for yard adoption. Confirmations,
 foreign-device guards and the release migration epoch floor are unchanged. Existing retirement
 proof keys remain accepted as inert historical metadata. Removed profile status reports unavailable
 runtime without probing or claiming cleanup; disable can remove its authored selection, including
