@@ -80,7 +80,7 @@ func (fixture guestFixture) read(t *testing.T, path string) string {
 
 // run executes the cleanup exactly as the guest receives it: on python3 stdin.
 // allGuestGroups approves every group the cleanup knows.
-var allGuestGroups = []string{"containers", "volumes", "images", "directories", "units", "agent-settings"}
+var allGuestGroups = []string{"containers", "networks", "volumes", "images", "directories", "units", "agent-settings"}
 
 func (fixture guestFixture) run(t *testing.T, action string, approved ...string) (int, string) {
 	t.Helper()
@@ -128,8 +128,9 @@ func TestOpenLITGuestCleanupRemovesItsNamespaceOnly(t *testing.T) {
 			container("c2", "subyard-openlit-traces-workaround", "sha256:collector"),
 			container("c3", "my-openlit", "sha256:clickhouse"), // another namespace keeps its image in use
 		},
-		"volumes": []string{"subyard-openlit_clickhouse-data", "subyard-openlit_openlit-data", "my-openlit_data", "subyard-openlit-extra"},
-		"images":  map[string]string{openLITImage: "sha256:openlit", collectorImage: "sha256:collector", clickhouseTag: "sha256:clickhouse", "ghcr.io/openlit/openlit-other:1": "sha256:other"},
+		"networks": []map[string]string{{"id": "n1", "project": "subyard-openlit"}, {"id": "n2", "project": "my-openlit"}},
+		"volumes":  []string{"subyard-openlit_clickhouse-data", "subyard-openlit_openlit-data", "my-openlit_data", "subyard-openlit-extra"},
+		"images":   map[string]string{openLITImage: "sha256:openlit", collectorImage: "sha256:collector", clickhouseTag: "sha256:clickhouse", "ghcr.io/openlit/openlit-other:1": "sha256:other"},
 	})
 	fixture.write(t, "var/lib/subyard/openlit/marker", "subyard-openlit-v1\n")
 	fixture.write(t, "var/lib/subyard/openlit/native.json", `{"schema":1,"agents":{"codex":{"exporter":{"present":true,"value":{"otlp-http":{"endpoint":"https://collector.example/v1/logs","protocol":"json"}},"managed":{"otlp-http":{"endpoint":"http://127.0.0.1:4318/v1/logs","protocol":"binary"}}}},"claude":{"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":{"present":false,"value":null,"managed":"http://127.0.0.1:4318/v1/logs"}}}}`)
@@ -157,7 +158,7 @@ protocol = "binary"
 `)
 	fixture.write(t, "home/dev/.claude/settings.json", `{"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://127.0.0.1:4318/v1/logs", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://127.0.0.1:14318/v1/metrics"}, "model": "opus"}`)
 	code, output := fixture.run(t, "assess")
-	if code != retiredGuestPending || strings.Fields(output) == nil || !slices.Equal(strings.Fields(output), []string{"containers", "volumes", "images", "directories", "units", "agent-settings"}) {
+	if code != retiredGuestPending || strings.Fields(output) == nil || !slices.Equal(strings.Fields(output), []string{"containers", "networks", "volumes", "images", "directories", "units", "agent-settings"}) {
 		t.Fatalf("assess: %d %q", code, output)
 	}
 	for range 2 {
@@ -171,6 +172,9 @@ protocol = "binary"
 	docker := fixture.docker(t)
 	if containers, _ := json.Marshal(docker["containers"]); string(containers) != `[{"id":"c3","image":"sha256:clickhouse","project":"my-openlit"}]` {
 		t.Fatalf("containers: %s", containers)
+	}
+	if networks, _ := json.Marshal(docker["networks"]); string(networks) != `[{"id":"n2","project":"my-openlit"}]` {
+		t.Fatalf("networks: %s", networks)
 	}
 	if volumes, _ := json.Marshal(docker["volumes"]); string(volumes) != `["my-openlit_data","subyard-openlit-extra"]` {
 		t.Fatalf("volumes: %s", volumes)

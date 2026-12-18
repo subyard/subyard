@@ -47,6 +47,7 @@ def seed():
     DOCKER.write_text(json.dumps({'running': True, 'log': [], 'containers': [
         {'id': 'c1', 'project': 'subyard-openlit', 'image': 'sha256:openlit'},
         {'id': 'c2', 'project': 'subyard-openlit-traces-workaround', 'image': 'sha256:collector'}, FOREIGN],
+        'networks': [{'id': 'n1', 'project': 'subyard-openlit'}],
         'volumes': ['subyard-openlit_clickhouse-data', 'subyard-openlit_openlit-data', 'lane-openlit_data'],
         'images': {'ghcr.io/openlit/openlit@sha256:94552ccd09379b5e2fec3c51c4fec1b41d88d6b56b0a5ccc895c116673884fa8': 'sha256:openlit',
                    'otel/opentelemetry-collector-contrib@sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6': 'sha256:collector',
@@ -71,6 +72,7 @@ def verify():
     env = json.loads(CLAUDE.read_text()).get('env', {})
     problems = left + [
         'containers' if docker['containers'] != [FOREIGN] else '',
+        'networks' if docker['networks'] else '',
         'volumes' if docker['volumes'] != ['lane-openlit_data'] else '',
         'images' if list(docker['images']) != [CLICKHOUSE] else '',
         'codex' if otel != json.loads(EXPECTED.read_text()) else '',

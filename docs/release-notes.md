@@ -14,7 +14,7 @@
 
 - `yard update` removes what the OpenLIT profile of 0.19.0–0.29.0 left: the `openlit-dashboard`
   listener and its receipts, and in a running yard the `subyard-openlit` and
-  `subyard-openlit-traces-workaround` containers, their volumes and state directories, the
+  `subyard-openlit-traces-workaround` containers, their networks, volumes and state directories, the
   `subyard-openlit*` units and the OpenLIT, ClickHouse and collector images no other container
   uses. Codex and Claude telemetry settings that OpenLIT set and that still hold its value, and
   exporters that point to `127.0.0.1:4318` or `127.0.0.1:4319`, are removed or restored to the value
