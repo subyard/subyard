@@ -2684,6 +2684,7 @@ class PreparationCounting(unittest.TestCase):
         inventory = {"a": {"kind": "runner", "preflight": ["false"]}, "b": {"kind": "runner", "preflight": ["true"]},
                      "c": {"kind": "runner", "preflight": ["false"]}, "d": {"kind": "runner"}}
         with patch.object(m, "profile_inventory", return_value=inventory), \
+             patch.object(m, "prepared_test_engine", return_value="/fixture/.build/yard"), \
              redirect_stdout(io.StringIO()) as printed, redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(m.run_preflights(root), 1)
         self.assertEqual([line for line in printed.getvalue().splitlines() if "exit" in line],

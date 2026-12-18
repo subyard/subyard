@@ -18,6 +18,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 . "$root/config/profiles/android/tests/e2e/android-candidate.sh"
 # shellcheck source=config/profiles/android/tests/e2e/android-failure-capture.sh
 . "$root/config/profiles/android/tests/e2e/android-failure-capture.sh"
+# shellcheck source=dev/e2e/lib-yard-state-quiesce.sh
+. "$root/dev/e2e/lib-yard-state-quiesce.sh"
 YARD_BIN="$root/.build/yard"
 unset YARD_ENGINE_PATH
 for command in go incus sudo timeout; do command -v "$command" >/dev/null || exit 1; done
@@ -256,23 +258,7 @@ if any(item["name"] == pool for item in json.load(sys.stdin)):
     cleanup_status=3
     [ "$status" -ne 0 ] || status=3
   fi
-  # A yard command leaves a detached yard-state worker of the installed release in
-  # $state, which writes its data home after the command returns. Remove the state
-  # only after every process running from it has exited.
-  # Its next run is a transient user timer named after the store root; stop it too.
-  yard_state_unit="subyard-yard-state-$(printf '%s' "$state/data/yard-state" | sha256sum | cut -c1-8)"
-  systemctl --user stop "$yard_state_unit-a.timer" "$yard_state_unit-b.timer" >/dev/null 2>&1 || true
-  state_processes=''
-  for ((attempt = 0; attempt < 300; attempt++)); do
-    # Processes exiting during the scan make find fail; its matches still count.
-    state_processes="$(sudo -n find /proc -mindepth 2 -maxdepth 2 -name exe -lname "$state/*" -printf '%h\n' 2>/dev/null)" || :
-    [ -n "$state_processes" ] || break
-    sleep 0.2
-  done
-  if [ -n "$state_processes" ]; then
-    printf 'android cleanup=state-processes-remain\n' >&2
-    ps -o pid=,user=,args= -p "$(sed 's|^/proc/||' <<<"$state_processes" | paste -sd, -)" >&2 || true
-  fi
+  yard_state_quiesce android "$state" "$state/data" || :
   if [ "$(cat "$state/.marker" 2>/dev/null)" = subyard-android-pool-runtime-v1 ]; then
     sudo -n find "$state" -depth -delete >/dev/null
   else

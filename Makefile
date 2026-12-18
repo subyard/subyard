@@ -18,7 +18,7 @@ test-in-run:
 	SUBYARD_TEST_BUILD_VERSION="$(TEST_VERSION)" ./tests/run.sh --shell agent-skills.sh install-incus-data-home.sh
 	umask 0022 && $(GO) test -count=1 -timeout=20m ./cmd/... ./internal/...
 	umask 0022 && $(GO) -C keyanswer test -count=1 -timeout=20m ./...
-	bash dev/test-profiles.sh
+	SUBYARD_TEST_BUILD_VERSION="$(TEST_VERSION)" bash dev/test-profiles.sh
 
 # Help generation uses its own engine so it never republishes the runtime under test.
 CLI_DOCS_ENGINE := .build/cli-docs/yard

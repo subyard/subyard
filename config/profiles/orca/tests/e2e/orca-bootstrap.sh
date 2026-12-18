@@ -7,6 +7,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 . "$ROOT/dev/e2e/lib-incus-file.sh"
 # shellcheck source=dev/e2e/lib-power-upgrade-contracts.sh
 . "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
+# shellcheck source=dev/e2e/lib-yard-state-quiesce.sh
+. "$ROOT/dev/e2e/lib-yard-state-quiesce.sh"
 # shellcheck source=config/profiles/orca/release.env
 . "$ROOT/config/profiles/orca/release.env"
 
@@ -778,6 +780,7 @@ cleanup() {
   if [ "$cleanup_failed" = 0 ] && [ -n "$STATE" ] && [[ "$STATE" = /var/tmp/subyard-orca-bootstrap.* ]] \
     && [ -f "$STATE/.marker" ] \
     && [ "$(<"$STATE/.marker")" = subyard-orca-bootstrap-e2e-v1 ]; then
+    yard_state_quiesce orca "$STATE" "$STATE/data" || :
     sudo -n find "$STATE" -depth -delete || rc=3
   fi
   exit "$rc"

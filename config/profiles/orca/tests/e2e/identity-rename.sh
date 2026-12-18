@@ -45,6 +45,7 @@ cleanup() {
   fi
   e2e_seed_close || cleanup_exit=3
   if [ "$cleanup_exit" = 0 ] && [ ! -L "$STATE" ] && [ "$(cat "$STATE/.fixture-run")" = "$RUN_ID" ]; then
+    yard_state_quiesce orca-identity "$STATE" "$STATE/data" || :
     sudo -n find "$STATE" -depth -delete || cleanup_exit=3
   fi
   printf 'orca-identity: original_exit=%s cleanup_exit=%s\n' "$original" "$cleanup_exit"
@@ -53,6 +54,8 @@ cleanup() {
 }
 # shellcheck source=tests/helpers/incus-seed-remote.bash
 . "$ROOT/tests/helpers/incus-seed-remote.bash"
+# shellcheck source=dev/e2e/lib-yard-state-quiesce.sh
+. "$ROOT/dev/e2e/lib-yard-state-quiesce.sh"
 # shellcheck source=config/profiles/orca/tests/e2e/identity-image.bash
 . "$ROOT/config/profiles/orca/tests/e2e/identity-image.bash"
 trap cleanup EXIT

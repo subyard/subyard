@@ -5,6 +5,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 # shellcheck source=dev/e2e/lib-incus-file.sh
 . "$ROOT/dev/e2e/lib-incus-file.sh"
+# shellcheck source=dev/e2e/lib-yard-state-quiesce.sh
+. "$ROOT/dev/e2e/lib-yard-state-quiesce.sh"
 YARD_BIN="$ROOT/.build/yard"
 RUNTIME_ROOT="$ROOT"
 STATE=''
@@ -106,6 +108,7 @@ cleanup() {
   if [ -n "$STATE" ] && [[ "$STATE" = /var/tmp/subyard-orca-projects.* ]] \
     && [ -f "$STATE/.marker" ] \
     && [ "$(<"$STATE/.marker")" = subyard-orca-projects-e2e-v1 ]; then
+    yard_state_quiesce orca-projects "$STATE" "$STATE/data" || :
     sudo -n find "$STATE" -depth -delete || rc=3
   fi
   exit "$rc"

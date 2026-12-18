@@ -489,6 +489,7 @@ helper = root / "dev/test-run-temp.py"
 helper.write_text((wrapper.parent / helper.name).read_text().replace('PREFIX = "syr."', f'PREFIX = {prefix!r}'))
 for name in ("test-profiles.sh", "run-profile-tests.py", "with-test-temp.sh"):
     (root / "dev" / name).write_bytes(wrapper.with_name(name).read_bytes())
+(root / "dev/build-engine.sh").write_text("exit 0\n")
 worker = root / "worker.py"
 worker.write_text('''import os
 from pathlib import Path
