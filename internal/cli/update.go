@@ -261,6 +261,7 @@ func (cli *CLI) releaseCommandOnlySettingRefusals(loaded config.Loaded) error {
 			}
 			transition = &fresh
 		}
+		// This is the running (source) release's shipped value; the target's is not loaded here.
 		used := transition.Environment[definition.Name]
 		value, _ = cli.catalog.CanonicalSettingValue(definition.Name, value)
 		// Without a shipped value the adapter's own fallback applies; it is not known here.
