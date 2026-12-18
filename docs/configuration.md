@@ -125,7 +125,9 @@ The default yard accepts scalar overrides in `yards/default/config.env`, after h
 settings. Its optional override file does not register another yard or apply to named yards.
 `yard config set NAME VALUE --scope yard` selects this layer when `-Y` is omitted.
 A command environment value is temporary and has the
-highest precedence. It is never persisted by config sync. `yard [-Y <yard>] config show <SETTING>`
+highest precedence. It is never persisted by config sync. A release transition loads persisted
+settings, so `yard update` refuses a command-only setting, such as `SUBYARD_KEYS_SYSTEMD_DIR`, whose
+value differs from the shipped value the update uses. `yard [-Y <yard>] config show <SETTING>`
 is the authoritative explanation of the actual chain, including derived values. Start from
 [`config/settings.env.example`](../config/settings.env.example).
 
