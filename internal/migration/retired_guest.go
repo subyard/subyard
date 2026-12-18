@@ -60,20 +60,30 @@ var (
 
 // retiredGuestReport is what a guest cleanup found.
 type retiredGuestReport struct {
-	Groups  []string // pending plan groups
+	Groups  []string // pending groups; after apply, the groups left outside the approved ones
 	Kept    []string // "agent key" of recorded settings someone changed
 	Refused []string // agents whose settings sit behind a symbolic link
 }
 
-// runRetiredGuestCleanup runs one removed component's declared guest cleanup
-// ("assess" or "apply") as guest root and reports what it found.
-func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, user, action string) (retiredGuestReport, error) {
+// runRetiredGuestCleanup runs one removed component's declared guest cleanup as
+// guest root: "assess" reports the pending groups; "apply" removes only the
+// approved groups and reports the groups left outside them.
+func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor, repositoryRoot, script, project, instance, user, action string, approved ...string) (retiredGuestReport, error) {
 	var report retiredGuestReport
 	if executor == nil {
 		return report, errors.New("Incus executor is required")
 	}
 	if !retiredUser.MatchString(user) {
 		return report, fmt.Errorf("invalid yard user %q", user)
+	}
+	command := []string{"python3", "-", action, user}
+	if action == "apply" {
+		for _, group := range approved {
+			if _, known := retiredGuestGroups[group]; !known {
+				return report, fmt.Errorf("unknown guest cleanup group %q", group)
+			}
+		}
+		command = append(command, strings.Join(approved, ","))
 	}
 	program, err := retiredGuestProgram(repositoryRoot, script)
 	if err != nil {
@@ -85,13 +95,13 @@ func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	result, err := executor.Exec(ctx, project, instance, ports.InstanceExecRequest{Command: []string{"python3", "-", action, user}, Stdin: program})
+	result, err := executor.Exec(ctx, project, instance, ports.InstanceExecRequest{Command: command, Stdin: program})
 	var exit *ports.GuestExitError
 	guestExit := err == nil || errors.As(err, &exit) && exit.Code == result.ExitCode && ctx.Err() == nil
 	pending := action == "assess" && result.ExitCode == retiredGuestPending
 	if guestExit && (result.ExitCode == 0 || pending) {
 		for _, line := range strings.Split(string(result.Stdout), "\n") {
-			if _, known := retiredGuestGroups[line]; known && pending && !slices.Contains(report.Groups, line) {
+			if _, known := retiredGuestGroups[line]; known && (pending || action == "apply") && !slices.Contains(report.Groups, line) {
 				report.Groups = append(report.Groups, line)
 			}
 			if match := retiredKeptSetting.FindStringSubmatch(line); match != nil && !slices.Contains(report.Kept, match[1]+" "+match[2]) {

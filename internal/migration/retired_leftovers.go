@@ -39,17 +39,20 @@ type RetiredLeftovers struct {
 	captured       bool
 	converged      bool
 	release        string
+	change         bool // the observed transition changes the release
 	samples        map[string]*retiredGuestSample
 }
 
 // retiredGuestSample is what this owner learned about one yard's guest.
 type retiredGuestSample struct {
 	report   retiredGuestReport
-	checked  bool  // assess ran and answered
-	stopped  bool  // the yard was not running
-	deferred bool  // an earlier update of this release left it pending
-	assess   error // assess could not answer
-	applied  bool
+	checked  bool     // assess ran and answered, or an approval of this release was resumed
+	stopped  bool     // the yard was not running
+	deferred bool     // an earlier update of this release left it pending
+	skipped  bool     // no release change: guests are left for the next release update
+	assess   error    // assess could not answer
+	applied  bool     // apply removed every approved group
+	left     []string // groups found after the approval, left for the next release update
 	failed   error
 }
 
@@ -58,7 +61,7 @@ func (sample *retiredGuestSample) pending() bool {
 }
 
 func (sample *retiredGuestSample) clean() bool {
-	return sample.applied || sample.checked && len(sample.report.Groups) == 0
+	return sample.applied && len(sample.left) == 0 || sample.checked && len(sample.report.Groups) == 0
 }
 
 type retiredYardPlan struct {
@@ -81,12 +84,19 @@ type retiredComponentPlan struct {
 	sample    *retiredGuestSample
 }
 
-// retiredRecords is the host record of guest cleanups: guests found clean, and
-// guests an update of a release left pending.
+// retiredRecords is the host record of guest cleanups: guests found clean,
+// guests an update of a release left pending, and the groups an update approved
+// while it applies them, so a resumed update removes nothing else.
 type retiredRecords struct {
-	Schema  int                          `json:"schema"`
-	Clean   map[string][]string          `json:"clean"`
-	Pending map[string]map[string]string `json:"pending,omitempty"` // UUID → component → release
+	Schema   int                                      `json:"schema"`
+	Clean    map[string][]string                      `json:"clean"`
+	Pending  map[string]map[string]string             `json:"pending,omitempty"`  // UUID → component → release
+	Approved map[string]map[string]retiredApprovedRun `json:"approved,omitempty"` // UUID → component → run
+}
+
+type retiredApprovedRun struct {
+	Release string   `json:"release"`
+	Groups  []string `json:"groups"`
 }
 
 const retiredRecordsName = "retired-cleanup.json"
@@ -95,7 +105,7 @@ func (*RetiredLeftovers) ID() string { return "retired-leftovers" }
 
 func (m *RetiredLeftovers) Observe(ctx context.Context, releases releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
 	if !m.captured {
-		m.release = string(releases.Target)
+		m.release, m.change = string(releases.Target), releases.From != releases.Target
 	}
 	plans, warnings, err := m.plan(ctx)
 	if err != nil {
@@ -200,7 +210,13 @@ func (m *RetiredLeftovers) sample(ctx context.Context, plan retiredYardPlan, ite
 		return sample
 	}
 	sample := &retiredGuestSample{}
+	approved, resumed := records.Approved[plan.UUID][item.Component]
 	switch {
+	case !m.change:
+		sample.skipped = true // Inspections and repairs never exec into guests.
+	case plan.UUID != "" && resumed && approved.Release == m.release:
+		// A resumed update removes only what its plan approved.
+		sample.report.Groups, sample.checked = approved.Groups, true
 	case m.captured:
 		sample.deferred = true // A guest seen only after the plan waits for the next update.
 	case !strings.EqualFold(instance.Status, "running"):
@@ -238,6 +254,8 @@ func (sample *retiredGuestSample) warnings(yard, component string, owned bool) [
 		warnings = append(warnings, fmt.Sprintf("yard %s: removing what %s left in the guest failed; the next release update retries", yard, component))
 	case sample.assess != nil:
 		warnings = append(warnings, fmt.Sprintf("yard %s: could not check what %s left in the guest; the next release update retries", yard, component))
+	case len(sample.left) != 0:
+		warnings = append(warnings, fmt.Sprintf("yard %s: %s left more in the guest than the plan named; the next release update removes it", yard, component))
 	case sample.deferred, sample.stopped && owned:
 		warnings = append(warnings, fmt.Sprintf("yard %s: what %s left in the guest is removed by the next release update while the yard runs", yard, component))
 	}
@@ -256,7 +274,11 @@ func (m *RetiredLeftovers) Reconcile(ctx context.Context, _ releasetransition.Re
 		for _, component := range plan.Components {
 			if sample := component.sample; sample != nil {
 				if sample.pending() {
-					if _, err := runRetiredGuestCleanup(ctx, plan.runtime.Runtime.Executor, m.RepositoryRoot, component.Script, plan.Project, plan.Instance, plan.User, "apply"); err != nil {
+					if err := approveRetired(plan.records, plan.UUID, component.Component, retiredApprovedRun{Release: m.release, Groups: sample.report.Groups}); err != nil {
+						m.warn("yard %s: could not record the approved guest cleanup: %v", plan.Yard, err)
+					}
+					report, err := runRetiredGuestCleanup(ctx, plan.runtime.Runtime.Executor, m.RepositoryRoot, component.Script, plan.Project, plan.Instance, plan.User, "apply", sample.report.Groups...)
+					if err != nil {
 						if ctx.Err() != nil {
 							return ctx.Err()
 						}
@@ -264,12 +286,17 @@ func (m *RetiredLeftovers) Reconcile(ctx context.Context, _ releasetransition.Re
 						sample.failed = err
 						m.warn("yard %s: removing what %s left in the guest failed: %v; the next release update retries", plan.Yard, component.Component, err)
 					} else {
-						sample.applied = true
+						sample.applied, sample.left = true, report.Groups
+						if len(sample.left) != 0 {
+							m.warn("yard %s: %s left more in the guest than the plan named; the next release update removes it", plan.Yard, component.Component)
+						}
 					}
 				}
-				if sample.clean() {
+				switch {
+				case sample.skipped:
+				case sample.clean():
 					clean = append(clean, component.Component)
-				} else {
+				default:
 					pending = append(pending, component.Component)
 				}
 			}
@@ -347,6 +374,12 @@ func recordRetired(path, uuid, release string, clean, pending []string) error {
 		}
 		delete(records.Pending[uuid], component)
 	}
+	for _, component := range append(slices.Clone(clean), pending...) {
+		delete(records.Approved[uuid], component)
+	}
+	if len(records.Approved[uuid]) == 0 {
+		delete(records.Approved, uuid)
+	}
 	for _, component := range pending {
 		if records.Pending[uuid] == nil {
 			records.Pending[uuid] = map[string]string{}
@@ -356,6 +389,27 @@ func recordRetired(path, uuid, release string, clean, pending []string) error {
 	if len(records.Pending[uuid]) == 0 {
 		delete(records.Pending, uuid)
 	}
+	return writeRetiredRecords(path, records)
+}
+
+// approveRetired records the groups an update is about to apply.
+func approveRetired(path, uuid, component string, run retiredApprovedRun) error {
+	if path == "" || uuid == "" {
+		return nil
+	}
+	records := readRetiredRecords(path)
+	records.Schema = 1
+	if records.Approved == nil {
+		records.Approved = map[string]map[string]retiredApprovedRun{}
+	}
+	if records.Approved[uuid] == nil {
+		records.Approved[uuid] = map[string]retiredApprovedRun{}
+	}
+	records.Approved[uuid][component] = run
+	return writeRetiredRecords(path, records)
+}
+
+func writeRetiredRecords(path string, records retiredRecords) error {
 	content, err := json.Marshal(records)
 	if err != nil {
 		return err

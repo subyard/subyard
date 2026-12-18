@@ -79,7 +79,10 @@ func (fixture guestFixture) read(t *testing.T, path string) string {
 }
 
 // run executes the cleanup exactly as the guest receives it: on python3 stdin.
-func (fixture guestFixture) run(t *testing.T, action string) (int, string) {
+// allGuestGroups approves every group the cleanup knows.
+var allGuestGroups = []string{"containers", "volumes", "images", "directories", "units", "agent-settings"}
+
+func (fixture guestFixture) run(t *testing.T, action string, approved ...string) (int, string) {
 	t.Helper()
 	program, err := retiredGuestProgram("../..", "retired/openlit-guest-cleanup.py")
 	if err != nil {
@@ -89,7 +92,11 @@ func (fixture guestFixture) run(t *testing.T, action string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(python, "-", action, "dev")
+	arguments := []string{"-", action, "dev"}
+	if action == "apply" {
+		arguments = append(arguments, strings.Join(approved, ","))
+	}
+	command := exec.Command(python, arguments...)
 	command.Stdin = strings.NewReader(string(program))
 	command.Env = []string{"PATH=" + fixture.bin, "FAKE_DOCKER=" + fixture.state, "SUBYARD_GUEST_TEST_ROOT=" + fixture.root, "SUBYARD_GUEST_TEST_HOMES=/home/dev:/home/other"}
 	output, err := command.CombinedOutput()
@@ -154,7 +161,7 @@ protocol = "binary"
 		t.Fatalf("assess: %d %q", code, output)
 	}
 	for range 2 {
-		if code, output := fixture.run(t, "apply"); code != 0 {
+		if code, output := fixture.run(t, "apply", allGuestGroups...); code != 0 {
 			t.Fatalf("apply: %d %s", code, output)
 		}
 	}
@@ -215,7 +222,7 @@ func TestOpenLITGuestCleanupWithoutDocker(t *testing.T) {
 	if code, _ := fixture.run(t, "assess"); code != retiredGuestPending {
 		t.Fatalf("state directory not pending: %d", code)
 	}
-	if code, output := fixture.run(t, "apply"); code != 0 {
+	if code, output := fixture.run(t, "apply", allGuestGroups...); code != 0 {
 		t.Fatalf("apply: %d %s", code, output)
 	}
 }
@@ -227,7 +234,7 @@ func TestOpenLITGuestCleanupChangesNothingWhileDockerIsDown(t *testing.T) {
 	fixture.write(t, "var/lib/subyard/openlit/marker", "")
 	fixture.write(t, "etc/systemd/system/subyard-openlit.service", "")
 	for _, action := range []string{"assess", "apply"} {
-		if code, _ := fixture.run(t, action); code != 3 {
+		if code, _ := fixture.run(t, action, allGuestGroups...); code != 3 {
 			t.Fatalf("%s with the daemon down: %d", action, code)
 		}
 	}
@@ -241,7 +248,7 @@ func TestOpenLITGuestCleanupReportsARemovalThatFails(t *testing.T) {
 	broken := strings.Replace(string(fakeGuestDocker(t)), "    state['volumes'].remove(args[2])", "    sys.exit(1)", 1)
 	testkit.WriteFile(t, filepath.Join(fixture.bin, "docker"), []byte(broken), 0755)
 	fixture.write(t, "var/lib/subyard/openlit/marker", "")
-	if code, output := fixture.run(t, "apply"); code != 1 || !strings.Contains(output, "cannot remove volume subyard-openlit_openlit-data") {
+	if code, output := fixture.run(t, "apply", allGuestGroups...); code != 1 || !strings.Contains(output, "cannot remove volume subyard-openlit_openlit-data") {
 		t.Fatalf("hidden failure: %d %s", code, output)
 	}
 	// The state stays for the retry.
@@ -305,7 +312,7 @@ func TestOpenLITGuestCleanupRestoresRecordedSettings(t *testing.T) {
 	if code != retiredGuestPending || !slices.Equal(strings.Fields(output), []string{"directories", "agent-settings", "kept", "claude", "OTEL_LOGS_EXPORTER", "refused", "codex"}) {
 		t.Fatalf("assess: %d %q", code, output)
 	}
-	if code, output := fixture.run(t, "apply"); code != 0 {
+	if code, output := fixture.run(t, "apply", allGuestGroups...); code != 0 {
 		t.Fatalf("apply: %d %s", code, output)
 	}
 	if got := fixture.read(t, "home/dev/.claude/settings.json"); got != "{\n  \"env\": {\n    \"OTEL_METRICS_EXPORTER\": \"console\",\n    \"OTEL_LOGS_EXPORTER\": \"none\",\n    \"OTHER\": \"x\"\n  }\n}\n" {
@@ -331,5 +338,36 @@ func TestOpenLITFakeDockerPassesOtherCallsThrough(t *testing.T) {
 		if output, err := command.CombinedOutput(); err != nil || string(output) != want {
 			t.Fatalf("%s: %q %v", args, output, err)
 		}
+	}
+}
+
+// apply removes only what the plan approved and names what it left outside it;
+// the state directory stays while settings it records are left for later.
+func TestOpenLITGuestCleanupAppliesOnlyApprovedGroups(t *testing.T) {
+	fixture := newGuestFixture(t, map[string]any{
+		"running":    true,
+		"containers": []map[string]string{{"id": "c1", "project": "subyard-openlit", "image": "sha256:openlit"}},
+		"volumes":    []string{"subyard-openlit_openlit-data"},
+		"images":     map[string]string{},
+	})
+	fixture.write(t, "var/lib/subyard/openlit/native.json", `{"schema":1,"agents":{"claude":{"OTEL_LOGS_EXPORTER":{"present":false,"value":null,"managed":"otlp"}}}}`)
+	fixture.write(t, "home/dev/.claude/settings.json", `{"env":{"OTEL_LOGS_EXPORTER":"otlp"}}`)
+	code, output := fixture.run(t, "apply", "volumes", "directories")
+	if code != 0 || !slices.Equal(strings.Fields(output), []string{"containers", "agent-settings", "directories"}) {
+		t.Fatalf("apply: %d %q", code, output)
+	}
+	docker := fixture.docker(t)
+	if volumes, _ := json.Marshal(docker["volumes"]); string(volumes) != "[]" {
+		t.Fatalf("approved volume kept: %s", volumes)
+	}
+	if containers, _ := json.Marshal(docker["containers"]); !strings.Contains(string(containers), "c1") {
+		t.Fatalf("unapproved container removed: %s", containers)
+	}
+	fixture.read(t, "var/lib/subyard/openlit/native.json")
+	if got := fixture.read(t, "home/dev/.claude/settings.json"); !strings.Contains(got, "OTEL_LOGS_EXPORTER") {
+		t.Fatalf("unapproved settings changed: %s", got)
+	}
+	if code, _ := fixture.run(t, "apply", "unknown"); code != 0 {
+		t.Fatalf("unknown approval changed exit: %d", code)
 	}
 }

@@ -6,9 +6,10 @@ Shared images go only while no container uses them, and agent settings change
 only where an exporter points to the removed local collector. Every step is
 idempotent; an interrupted cleanup resumes by running it again as guest root.
 
-Usage: python3 - assess|apply YARD_USER. assess prints one pending group per
-line, "kept AGENT KEY" for a recorded setting someone changed and "refused AGENT"
-for a linked agent directory, and exits 10 while work remains.
+Usage: python3 - assess YARD_USER | apply YARD_USER GROUP,GROUP. assess prints one
+pending group per line, "kept AGENT KEY" for a recorded setting someone changed and
+"refused AGENT" for a linked agent directory, and exits 10 while work remains.
+apply removes only the approved groups and prints the groups left outside them.
 apply exits 1 when any removal failed; the next update retries.
 """
 import json
@@ -215,42 +216,62 @@ def attempt(description, action, *arguments):
         failures.append(description + ': ' + str(error))
 
 
-def assess():
-    pending = []
+def found():
+    """The groups with something left, in plan order."""
+    groups = []
     if has_docker():
-        for group, found in (('containers', containers()), ('volumes', volumes()), ('images', images())):
-            if found:
-                pending.append(group)
-    for group, found in (('directories', directories()), ('units', units()), ('agent-settings', settings(False, ledger()))):
-        if found:
-            pending.append(group)
+        for group, items in (('containers', containers()), ('volumes', volumes()), ('images', images())):
+            if items:
+                groups.append(group)
+    for group, items in (('directories', directories()), ('units', units()), ('agent-settings', settings(False, ledger()))):
+        if items:
+            groups.append(group)
+    return groups
+
+
+def assess():
+    pending = found()
     print('\n'.join(pending + ['kept ' + item for item in sorted(kept)] + ['refused ' + item for item in sorted(refused)]))
     return PENDING if pending else 0
 
 
-def apply():
+def apply(approved):
+    """Remove only the approved groups and report what is left outside them."""
     present = has_docker()
-    # Settings restore from the ledger before its directory goes.
-    settings(True, ledger())
-    for name in units():
-        subprocess.run(['systemctl', 'disable', '--now', name], capture_output=True, timeout=60, check=False)
+    if 'agent-settings' in approved:
+        # Settings restore from the ledger before its directory goes.
+        settings(True, ledger())
+    if 'units' in approved:
+        for name in units():
+            subprocess.run(['systemctl', 'disable', '--now', name], capture_output=True, timeout=60, check=False)
     if present:
-        for identity in containers():
-            attempt('container ' + identity, docker, 'rm', '-f', identity)
-        for name in volumes():
-            attempt('volume ' + name, docker, 'volume', 'rm', name)
-        for reference in images():
-            attempt('image ' + reference, docker, 'image', 'rm', reference)
-    removed = units()
-    for name in removed:
-        attempt('unit ' + name, os.unlink, os.path.join(UNITS, name))
-    if removed:
-        subprocess.run(['systemctl', 'daemon-reload'], capture_output=True, timeout=60, check=False)
-    if not failures:
+        if 'containers' in approved:
+            for identity in containers():
+                attempt('container ' + identity, docker, 'rm', '-f', identity)
+        if 'volumes' in approved:
+            for name in volumes():
+                attempt('volume ' + name, docker, 'volume', 'rm', name)
+        if 'images' in approved:
+            for reference in images():
+                attempt('image ' + reference, docker, 'image', 'rm', reference)
+    if 'units' in approved:
+        removed = units()
+        for name in removed:
+            attempt('unit ' + name, os.unlink, os.path.join(UNITS, name))
+        if removed:
+            subprocess.run(['systemctl', 'daemon-reload'], capture_output=True, timeout=60, check=False)
+    kept.clear()
+    refused.clear()
+    left = [group for group in found() if group not in approved]
+    # The state directory holds the ledger that settings left for later still need.
+    if 'directories' in approved and not failures and 'agent-settings' not in left:
         for path in directories():
             attempt('directory ' + path, remove, ROOT + path)
+    if 'directories' in approved and directories() and not failures:
+        left.append('directories')  # Kept for the settings left for later.
     for failure in failures:
         print('openlit-guest-cleanup: cannot remove ' + failure, file=sys.stderr)
+    print('\n'.join(left))
     return 1 if failures else 0
 
 
@@ -263,13 +284,13 @@ def remove(path):
 
 def main():
     global ledger_home
-    action, user = (sys.argv[1:] + ['', ''])[:2]
-    if action not in ('assess', 'apply') or len(sys.argv) != 3:
-        print('openlit-guest-cleanup: expected assess or apply and the yard user', file=sys.stderr)
+    action, user, approved = (sys.argv[1:] + ['', '', ''])[:3]
+    if not (action == 'assess' and len(sys.argv) == 3 or action == 'apply' and len(sys.argv) == 4):
+        print('openlit-guest-cleanup: expected assess USER or apply USER GROUPS', file=sys.stderr)
         return 2
     ledger_home = user_home(user)
     try:
-        return assess() if action == 'assess' else apply()
+        return assess() if action == 'assess' else apply(set(approved.split(',')) - {''})
     except DockerDown:
         print('openlit-guest-cleanup: the Docker daemon does not answer', file=sys.stderr)
         return 3

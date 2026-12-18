@@ -75,7 +75,9 @@ agent settings change only where the component recorded a setting that still hol
 exporter points to the removed collector, restoring a recorded original; a changed recorded setting
 stays with a warning. Each removal group is a plan line. Only the host route entries decide
 convergence; guest groups are planned steps from one assessment per yard, taken before the plan is
-captured. A guest found clean is recorded by instance UUID and not assessed again; one that failed,
+captured and only when the release changes, so inspections never exec into guests. Apply removes only
+the approved groups, recorded for a resumed update; anything found later waits for the next release
+update. A guest found clean is recorded by instance UUID and not assessed again; one that failed,
 could not be checked or was stopped is recorded against the release, warns, and is retried by the
 next release update while the yard runs. A stopped yard is never booted. Legacy continuation and
 adoption accept the local route entries as found. Only historical keys already accepted by the

@@ -41,8 +41,11 @@ func retiredOwner(incus *testkit.Incus, stderr *bytes.Buffer, data string) *Reti
 	}}
 }
 
+// update is the release change the owner observes during an update.
+var update = releasetransition.ReleasePair{From: "release-a", Target: "release-b"}
+
 var observe = func(owner *RetiredLeftovers) (releasetransition.V2ActivationObservation, error) {
-	return owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	return owner.Observe(context.Background(), update, releasetransition.ReleaseLinks{})
 }
 
 func pendingGuest(groups ...string) testkit.IncusExecStep {
@@ -99,7 +102,7 @@ func TestRetiredLeftoversCleanEachRunningGuestOnce(t *testing.T) {
 	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
 		t.Fatal(err)
 	}
-	if calls := incus.RetiredGuestCalls; len(calls) != 2 || strings.Join(calls[1].Request.Command, " ") != "python3 - apply dev" || !bytes.Contains(calls[1].Request.Stdin, []byte("sys.modules['tomli_w']")) {
+	if calls := incus.RetiredGuestCalls; len(calls) != 2 || strings.Join(calls[1].Request.Command, " ") != "python3 - apply dev containers,agent-settings" || !bytes.Contains(calls[1].Request.Stdin, []byte("sys.modules['tomli_w']")) {
 		t.Fatalf("guest calls: %+v", calls)
 	}
 	if observed, err = observe(owner); err != nil || len(observed.Planned) != 0 {
@@ -148,7 +151,7 @@ func TestRetiredLeftoversGuestsNeverDecideConvergence(t *testing.T) {
 					// Extra answers would expose any second guest call.
 					incus.RetiredGuestSteps = append(slices.Clone(steps), pendingGuest("images"), pendingGuest("images"))
 					data := t.TempDir()
-					releases := releasetransition.ReleasePair{Target: "release-b"}
+					releases := update
 					owner := retiredOwner(incus, &bytes.Buffer{}, data)
 					observed, err := owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{})
 					if err != nil || observed.Converged == owned {
@@ -174,11 +177,15 @@ func TestRetiredLeftoversGuestsNeverDecideConvergence(t *testing.T) {
 					if assess > 1 || apply > 1 || status == "Stopped" && assess+apply != 0 {
 						t.Fatalf("guest calls: assess=%d apply=%d", assess, apply)
 					}
-					// Status and gate inspections of the completed release exec into no guest.
+					// Status and gate inspections of the completed release exec into no
+					// guest, not even a running yard without any record.
 					calls := len(incus.RetiredGuestCalls)
-					inspection, err := retiredOwner(incus, &bytes.Buffer{}, data).Observe(context.Background(), releases, releasetransition.ReleaseLinks{})
-					if err != nil || !inspection.Converged || len(incus.RetiredGuestCalls) != calls {
-						t.Fatalf("inspection: %+v %v calls=%d", inspection, err, len(incus.RetiredGuestCalls)-calls)
+					completed := releasetransition.ReleasePair{From: "release-b", Target: "release-b"}
+					for _, records := range []string{data, t.TempDir()} {
+						inspection, err := retiredOwner(incus, &bytes.Buffer{}, records).Observe(context.Background(), completed, releasetransition.ReleaseLinks{})
+						if err != nil || !inspection.Converged || len(inspection.Planned) != 0 || len(incus.RetiredGuestCalls) != calls {
+							t.Fatalf("inspection: %+v %v calls=%d", inspection, err, len(incus.RetiredGuestCalls)-calls)
+						}
 					}
 				})
 			}
@@ -194,7 +201,7 @@ func TestRetiredLeftoversBindAFreshRecoveryPlan(t *testing.T) {
 	} {
 		incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": instance}}
 		owner := retiredOwner(incus, &bytes.Buffer{}, t.TempDir())
-		binding, err := owner.PrepareActivationRecovery(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+		binding, err := owner.PrepareActivationRecovery(context.Background(), update, releasetransition.ReleaseLinks{})
 		observed, observeErr := observe(owner)
 		if err != nil || observeErr != nil || len(binding) != 64 || strings.Trim(string(binding), "0123456789abcdef") != "" || observed.Binding != binding {
 			t.Fatalf("%s: recovery binding %q %v %+v", name, binding, err, observed)
@@ -240,5 +247,54 @@ func TestRetiredGuestCleanupIsTimeBounded(t *testing.T) {
 	}
 	if len(executor.bounded) != 2 || !executor.bounded[0] || !executor.bounded[1] {
 		t.Fatalf("unbounded guest calls: %v", executor.bounded)
+	}
+}
+
+// An update applies only the groups its plan named: what appears later is left
+// for the next release update, and a resumed update applies the recorded
+// approval instead of a fresh assessment.
+func TestRetiredLeftoversApplyOnlyTheApprovedGroups(t *testing.T) {
+	left := testkit.IncusExecStep{Result: ports.InstanceExecResult{Stdout: []byte("images\n")}}
+	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": openLITInstance("Running", map[string]string{}, map[string]map[string]string{})}}
+	incus.RetiredGuestSteps = []testkit.IncusExecStep{pendingGuest("volumes"), left}
+	var stderr bytes.Buffer
+	data := t.TempDir()
+	owner := retiredOwner(incus, &stderr, data)
+	if _, err := observe(owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	if command := strings.Join(incus.RetiredGuestCalls[1].Request.Command, " "); command != "python3 - apply dev volumes" {
+		t.Fatalf("apply: %s", command)
+	}
+	observed, err := observe(owner)
+	if err != nil || len(observed.Warnings) != 1 || !strings.Contains(observed.Warnings[0], "more in the guest than the plan named") || !strings.Contains(stderr.String(), "more in the guest") {
+		t.Fatalf("later group not reported: %+v %v", observed, err)
+	}
+	if records := readRetiredRecords(filepath.Join(data, retiredRecordsName)); records.Pending["fixture-uuid"]["openlit"] != "release-b" || len(records.Clean) != 0 || len(records.Approved) != 0 {
+		t.Fatalf("records: %+v", records)
+	}
+
+	// An update interrupted after its approval resumes with that approval only.
+	resumed := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": openLITInstance("Running", map[string]string{}, map[string]map[string]string{})}}
+	data = t.TempDir()
+	if err := approveRetired(filepath.Join(data, retiredRecordsName), "fixture-uuid", "openlit", retiredApprovedRun{Release: "release-b", Groups: []string{"units"}}); err != nil {
+		t.Fatal(err)
+	}
+	owner = retiredOwner(resumed, &bytes.Buffer{}, data)
+	observed, err = observe(owner)
+	if err != nil || !slices.Equal(observed.Planned, []string{"yard default: remove the openlit systemd units"}) {
+		t.Fatalf("resumed plan: %+v %v", observed, err)
+	}
+	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := resumed.RetiredGuestCalls; len(calls) != 1 || strings.Join(calls[0].Request.Command, " ") != "python3 - apply dev units" {
+		t.Fatalf("resumed guest calls: %+v", calls)
+	}
+	if records := readRetiredRecords(filepath.Join(data, retiredRecordsName)); !slices.Equal(records.Clean["fixture-uuid"], []string{"openlit"}) || len(records.Approved) != 0 {
+		t.Fatalf("resumed records: %+v", records)
 	}
 }
