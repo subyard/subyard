@@ -1269,7 +1269,8 @@ func (prepared *preparedCommand) prepareUpdate(ctx context.Context, _ *initBoots
 	if err != nil {
 		return domain.CollectRefusals(settings, err)
 	}
-	if settings != nil {
+	// Help runs no transition.
+	if settings != nil && execution.prepared.Action != "update.help" {
 		_ = execution.Close()
 		return settings
 	}

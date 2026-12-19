@@ -15,7 +15,7 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 exit: 1
 --- stdout
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -26,7 +26,7 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --check
 exit: 1
 --- stdout
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -37,7 +37,7 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --check --json
 exit: 1
 --- stdout
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -50,7 +50,7 @@ exit: 1
 Installed version: unknown
 Inspecting the installed release...
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -63,7 +63,7 @@ exit: 1
 Installed version: unknown
 Inspecting the installed release...
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -78,7 +78,7 @@ exit: 1
 Installed version: unknown
 Inspecting the installed release...
 --- stderr
-yard: update: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback
+yard: update: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -93,7 +93,7 @@ exit: 1
 Installed version: unknown
 Inspecting the installed release...
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -108,7 +108,7 @@ exit: 1
 Installed version: unknown
 Inspecting the installed release...
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
@@ -123,7 +123,7 @@ exit: 1
 Installed version: unknown
 Inspecting the installed release...
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
