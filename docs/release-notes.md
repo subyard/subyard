@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.40.0
 
 ### Yard devices
 
@@ -21,6 +21,32 @@
   they had before OpenLIT; a changed setting is kept with a warning. The TOML file is rewritten
   without its comments. A stopped yard is cleaned by a later update while it runs.
   `OPENLIT_HOST_PORT` is ignored as unknown input.
+
+### Android
+
+- The browser viewer of `android-broker share --control` zooms: Ctrl+drag adds a second finger
+  mirrored through the screen centre, Ctrl+wheel or a touchpad pinch pinches around the pointer, and
+  on a touch screen each touch is its own finger. The wheel scrolls by the browser's full step.
+
+### Amnezia
+
+- An update sets `RESOURCE_XRAY_PORT` to 443 in a yard that does not assign it, so `xray up` in a
+  yard created before 0.39.0 no longer needs `config set` first. A set value is kept.
+
+### Shared credentials
+
+- `keys move`, `sync`, `trust` and `untrust` hold the credential ledger lock only for local steps,
+  so a slow or unreachable peer or old yard no longer blocks other `keys` commands on the host.
+- A ledger write interrupted before its commit no longer counts; the next write removes it with a
+  warning, and rerunning the interrupted command writes the value again.
+- The plaintext credential input reaches SOPS in memory. Plaintext temporary files that earlier
+  releases left behind are removed.
+
+### Host network
+
+- The NetworkManager guard pins only yard bridges, and setup narrows a guard written by an earlier
+  release, so a foreign Incus bridge keeps its NetworkManager configuration. A rollback broadens
+  the guard again.
 
 ### Uninstall
 

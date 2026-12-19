@@ -23,6 +23,7 @@ func TestRetiredDeclarationHasNoExecutableAuthority(t *testing.T) {
 		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"foreign","device_name":"old-dashboard","guest_port":3000}}]}`,
 		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000}}]}`,
 		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000,"guard":true,"remove":true}}]}`,
+		`{"schema_version":1,"components":[{"kind":"profile","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000,"remove":true,"defer":true}}]}`,
 		`{"schema_version":1,"components":[{"kind":"profile","id":"old","guest_cleanup":"../scripts/cleanup.sh"}]}`,
 		`{"schema_version":1,"components":[{"kind":"route","id":"old","route":{"marker_key":"user.subyard.old","device_name":"old-dashboard","guest_port":3000,"remove":true}}]}`,
 	} {
@@ -30,5 +31,25 @@ func TestRetiredDeclarationHasNoExecutableAuthority(t *testing.T) {
 		if _, err := LoadRetired(root); err == nil {
 			t.Fatalf("invalid declaration accepted: %s", content)
 		}
+	}
+}
+
+// A retained 0.30.0-0.39.1 release root declares its route with "defer".
+func TestRetiredLoadsPublishedLegacyDeclaration(t *testing.T) {
+	root := testkit.TempDir(t)
+	content, err := os.ReadFile("testdata/retired-components-v0.39.1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(root, "config/retired-components.json"), content, 0644)
+	components, err := LoadRetired(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(components) != 3 || components[2].ID != "openlit" || !components[2].Route.Defer || components[2].Route.Guard || components[2].Route.Remove {
+		t.Fatalf("legacy declaration read differently: %+v", components)
 	}
 }

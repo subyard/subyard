@@ -35,6 +35,9 @@ type RetiredComponentRoute struct {
 	// Remove deletes the owned listener and its receipts on update.
 	Guard  bool `json:"guard,omitempty"`
 	Remove bool `json:"remove,omitempty"`
+	// Defer is the route policy of the 0.30.0-0.39.1 declarations. It is read
+	// only so that a retained older release root still loads; it grants nothing.
+	Defer bool `json:"defer,omitempty"`
 }
 
 var retiredGuestCleanup = regexp.MustCompile(`^retired/[a-z0-9][a-z0-9-]*\.py$`)
@@ -93,10 +96,20 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 			}
 		}
 		if route := component.Route; route != nil {
-			if !domain.SafeName(route.DeviceName) || !strings.HasPrefix(route.MarkerKey, "user.subyard.") || !textSafe(route.MarkerKey) || strings.ContainsAny(route.MarkerKey, " \t\r\n") || route.GuestPort < 1 || route.GuestPort > 65535 || route.Guard == route.Remove {
+			if !domain.SafeName(route.DeviceName) || !strings.HasPrefix(route.MarkerKey, "user.subyard.") || !textSafe(route.MarkerKey) || strings.ContainsAny(route.MarkerKey, " \t\r\n") || route.GuestPort < 1 || route.GuestPort > 65535 || countTrue(route.Guard, route.Remove, route.Defer) != 1 {
 				return nil, errors.New("invalid retired route")
 			}
 		}
 	}
 	return manifest.Components, nil
+}
+
+func countTrue(flags ...bool) int {
+	count := 0
+	for _, flag := range flags {
+		if flag {
+			count++
+		}
+	}
+	return count
 }
