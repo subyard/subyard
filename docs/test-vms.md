@@ -1574,6 +1574,11 @@ independent of the five-minute renewal cadence: cleanup begins on its next ordin
 expiry, without another five-minute delay. Shared bases and caches survive disposable allocation
 cleanup; cleanup failures keep the slot unavailable through quarantine and recovery.
 
+Some Incus builds serve a guest reboot by stopping the VM and then fail to start it again. The
+reaper starts a held lease's VM whose QMP log ends in that guest reset and host quit, at least 30
+seconds after the stop, and records `guest.reset-restart`. It leaves a guest poweroff, a host stop
+or an unreadable log alone, and stops after three restarts of guests that ran under ten minutes.
+
 A rebooting guest does not prevent fencing at the data route. No subsequent lease receives a prior
 lease's disk or key. Generation, epoch, lease ID and server-side capability verification fence old
 credentials after release and reuse.
