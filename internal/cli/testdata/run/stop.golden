@@ -1,0 +1,143 @@
+=== stop --help
+exit: 0
+--- stdout
+Usage: yard stop [--force]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop --help
+
+=== stop
+exit: 2
+--- stdout
+--- stderr
+yard: prepare stop: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop
+
+=== stop --force
+exit: 2
+--- stdout
+--- stderr
+yard: prepare stop: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop --force
+
+=== [incus] stop
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] power: incus/subyard/instance/yard
+    observed: running
+    desired: stopped
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance stopped before desired power commit
+--- stderr
+yard: operation declined
+--- effects
+prompt "Stop yard" @ call#1 audit#1 exec#0 incus-exec#2 incus-power#0 incus-config#0
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop
+
+=== [incus] stop --yes
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] power: incus/subyard/instance/yard
+    observed: running
+    desired: stopped
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance stopped before desired power commit
+--- stderr
+yard: stop: golden adapter refuses host changes
+--- effects
+adapter lifecycle stop ["stop"] @ call#1 audit#2 exec#0 incus-exec#4 incus-power#0 incus-config#1
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus config subyard/yard map[boot.autostart:false user.subyard.bridge:incusbr0 user.subyard.desired_power:running user.subyard.initialized:true user.subyard.managed:true user.subyard.name:default]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
+
+=== [incus] stop --force --yes
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] power: incus/subyard/instance/yard
+    observed: running
+    desired: stopped
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance stopped before desired power commit
+--- stderr
+yard: stop: golden adapter refuses host changes
+--- effects
+adapter lifecycle stop ["stop" "--force"] @ call#1 audit#2 exec#0 incus-exec#4 incus-power#0 incus-config#1
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
+incus config subyard/yard map[boot.autostart:false user.subyard.bridge:incusbr0 user.subyard.desired_power:running user.subyard.initialized:true user.subyard.managed:true user.subyard.name:default]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop --force --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
+
+=== [incus-stopped] stop --yes
+exit: 0
+--- stdout
+Operation plan: op-ID
+  [skip] power: incus/subyard/instance/yard
+    observed: stopped
+    desired: stopped
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance stopped before desired power commit
+--- stderr
+--- effects
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop --yes
+
+=== [yard-pending] -Y named stop
+exit: 1
+--- stdout
+--- stderr
+yard: inspect release transition: operation plan is stale: a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command; failed: tooling-dir (the running tooling is not a published release runtime; want $ROOT/runtime-v2-config-apply/releases/1.2.3-aaaaaaaaaaaa/config)
+--- effects
+--- audit
+
+=== [yard-pending] -Y default stop --yes
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] power: incus/subyard/instance/yard
+    observed: running
+    desired: stopped
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance stopped before desired power commit
+--- stderr
+yard: stop: golden adapter refuses host changes
+--- effects
+adapter lifecycle stop ["stop"] @ call#1 audit#2 exec#0 incus-exec#0 incus-power#0 incus-config#1 nested#0
+incus config subyard/yard map[boot.autostart:false user.subyard.bridge:incusbr0 user.subyard.desired_power:running user.subyard.ever_initialized:true user.subyard.initialized:true user.subyard.managed:true user.subyard.name:default]
+file $ROOT/data created dir
+file $ROOT/data/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT where=host op=op-ID -- stop --yes
+TIME pid=PID cwd=$ROOT where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT where=host op=op-ID -- operation.finished

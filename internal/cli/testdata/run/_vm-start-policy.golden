@@ -1,0 +1,7 @@
+=== _vm-start-policy
+exit: 2
+--- stdout
+--- stderr
+yard: _vm-start-policy must be invoked directly without global options
+--- effects
+--- audit

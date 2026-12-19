@@ -1,0 +1,796 @@
+=== check
+command_not_mutating: check
+
+=== {"exact":true} check
+command_not_mutating: check
+
+=== security
+command_not_mutating: security
+
+=== {"exact":true} security
+command_not_mutating: security
+
+=== network
+invalid_params: invalid network arguments: network requires status, link, unlink, isolation, or reconcile
+
+=== network status
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== network link
+invalid_params: invalid network arguments: usage: network link|unlink <yard> <yard>
+
+=== network unlink
+invalid_params: invalid network arguments: usage: network link|unlink <yard> <yard>
+
+=== network isolation
+invalid_params: invalid network arguments: usage: network isolation <on|off>
+
+=== network reconcile
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} network
+invalid_params: invalid network arguments: network requires status, link, unlink, isolation, or reconcile
+
+=== {"exact":true} network status
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} network link
+invalid_params: invalid network arguments: usage: network link|unlink <yard> <yard>
+
+=== {"exact":true} network unlink
+invalid_params: invalid network arguments: usage: network link|unlink <yard> <yard>
+
+=== {"exact":true} network isolation
+invalid_params: invalid network arguments: usage: network isolation <on|off>
+
+=== {"exact":true} network reconcile
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== init
+plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} init
+plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== start
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} start
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== status
+command_not_mutating: status
+
+=== {"exact":true} status
+command_not_mutating: status
+
+=== space
+command_not_mutating: space
+
+=== {"exact":true} space
+command_not_mutating: space
+
+=== cleanup
+plan_failed: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+
+=== {"exact":true} cleanup
+plan_failed: assess cleanup directories: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+
+=== logs
+command_not_mutating: logs
+
+=== {"exact":true} logs
+command_not_mutating: logs
+
+=== usage
+command_not_mutating: usage
+
+=== {"exact":true} usage
+command_not_mutating: usage
+
+=== keys
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys trust
+plan_failed: keys trust needs @peer
+
+=== keys untrust
+plan_failed: keys untrust needs @peer
+
+=== keys add
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys import
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys list
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys status
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys history
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys sync
+plan_failed: host credential ledger is not initialized — run: yard init
+
+=== keys auto-sync
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys materialize
+plan_failed: host credential ledger is not initialized — run: yard init
+
+=== keys rotate
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys rollback
+plan_failed: keys rollback needs a credential ID and revision ID
+
+=== keys revoke
+plan_failed: revoke needs a valid credential ID
+
+=== keys delete
+plan_failed: delete needs a valid credential ID
+
+=== keys resolve
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== keys move
+plan_failed: keys move needs a credential ID and @peer
+
+=== {"exact":true} keys
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys trust
+plan_failed: keys trust needs @peer
+
+=== {"exact":true} keys untrust
+plan_failed: keys untrust needs @peer
+
+=== {"exact":true} keys add
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys import
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys list
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys status
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys history
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys sync
+plan_failed: host credential ledger is not initialized — run: yard init
+
+=== {"exact":true} keys auto-sync
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys materialize
+plan_failed: host credential ledger is not initialized — run: yard init
+
+=== {"exact":true} keys rotate
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys rollback
+plan_failed: keys rollback needs a credential ID and revision ID
+
+=== {"exact":true} keys revoke
+plan_failed: revoke needs a valid credential ID
+
+=== {"exact":true} keys delete
+plan_failed: delete needs a valid credential ID
+
+=== {"exact":true} keys resolve
+interactive_or_payload_command: credentials require dedicated owner-local transport
+
+=== {"exact":true} keys move
+plan_failed: keys move needs a credential ID and @peer
+
+=== ssh-agent
+interactive_or_payload_command: ssh-agent
+
+=== ssh-agent unlock
+interactive_or_payload_command: ssh-agent
+
+=== ssh-agent status
+interactive_or_payload_command: ssh-agent
+
+=== ssh-agent lock
+interactive_or_payload_command: ssh-agent
+
+=== {"exact":true} ssh-agent
+interactive_or_payload_command: ssh-agent
+
+=== {"exact":true} ssh-agent unlock
+interactive_or_payload_command: ssh-agent
+
+=== {"exact":true} ssh-agent status
+interactive_or_payload_command: ssh-agent
+
+=== {"exact":true} ssh-agent lock
+interactive_or_payload_command: ssh-agent
+
+=== shell
+interactive_or_payload_command: shell
+
+=== {"exact":true} shell
+interactive_or_payload_command: shell
+
+=== provision
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} provision
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== service
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== service register
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== service install
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== service start
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== service stop
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== service update
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== service remove
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== {"exact":true} service
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== {"exact":true} service register
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== {"exact":true} service install
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== {"exact":true} service start
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== {"exact":true} service stop
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== {"exact":true} service update
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== {"exact":true} service remove
+plan_failed: service requires register|install|start|stop|update|remove and a service ID
+
+=== test-vms
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== test-vms logs
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== test-vms status
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== test-vms refresh
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== test-vms revoke
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== test-vms recover
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== test-vms retire-legacy
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== {"exact":true} test-vms
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== {"exact":true} test-vms logs
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== {"exact":true} test-vms status
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== {"exact":true} test-vms refresh
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== {"exact":true} test-vms revoke
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== {"exact":true} test-vms recover
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== {"exact":true} test-vms retire-legacy
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+
+=== stop
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} stop
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== teardown
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} teardown
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== sync
+plan_failed: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} sync
+plan_failed: inspect project workspace names: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== bind
+plan_failed: inspect bind device: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} bind
+plan_failed: inspect bind device: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== clone
+invalid_params: clone needs a git URL
+
+=== {"exact":true} clone
+invalid_params: clone needs a git URL
+
+=== list
+command_not_mutating: list
+
+=== {"exact":true} list
+command_not_mutating: list
+
+=== code
+invalid_params: project path "." is not in yard default
+
+=== {"exact":true} code
+invalid_params: project path "." is not in yard default
+
+=== codex
+interactive_or_payload_command: codex
+
+=== codex export
+interactive_or_payload_command: codex
+
+=== codex open
+interactive_or_payload_command: codex
+
+=== {"exact":true} codex
+interactive_or_payload_command: codex
+
+=== {"exact":true} codex export
+interactive_or_payload_command: codex
+
+=== {"exact":true} codex open
+interactive_or_payload_command: codex
+
+=== export
+invalid_params: project path "." is not in yard default
+
+=== {"exact":true} export
+invalid_params: project path "." is not in yard default
+
+=== remove
+invalid_params: project path "." is not in yard default
+
+=== {"exact":true} remove
+invalid_params: project path "." is not in yard default
+
+=== up
+invalid_params: project path "." is not in yard default
+
+=== {"exact":true} up
+invalid_params: project path "." is not in yard default
+
+=== down
+invalid_params: project path "." is not in yard default
+
+=== {"exact":true} down
+invalid_params: project path "." is not in yard default
+
+=== info
+command_not_mutating: info
+
+=== {"exact":true} info
+command_not_mutating: info
+
+=== yards
+command_not_mutating: yards
+
+=== {"exact":true} yards
+command_not_mutating: yards
+
+=== rename
+interactive_or_payload_command: rename
+
+=== {"exact":true} rename
+interactive_or_payload_command: rename
+
+=== host
+command_not_mutating: read-only commands do not require an operation plan
+
+=== host add
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== host list
+command_not_mutating: read-only commands do not require an operation plan
+
+=== host rename
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== host remove
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== host repair
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== {"exact":true} host
+command_not_mutating: read-only commands do not require an operation plan
+
+=== {"exact":true} host add
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== {"exact":true} host list
+command_not_mutating: read-only commands do not require an operation plan
+
+=== {"exact":true} host rename
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== {"exact":true} host remove
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== {"exact":true} host repair
+invalid_params: invalid host invocation: host expects add <owner-endpoint>, list, rename, remove or repair
+
+=== remote
+command_not_found: remote
+
+=== remote add
+command_not_found: remote
+
+=== remote repair-key
+command_not_found: remote
+
+=== remote remove
+command_not_found: remote
+
+=== remote list
+command_not_found: remote
+
+=== {"exact":true} remote
+command_not_found: remote
+
+=== {"exact":true} remote add
+command_not_found: remote
+
+=== {"exact":true} remote repair-key
+command_not_found: remote
+
+=== {"exact":true} remote remove
+command_not_found: remote
+
+=== {"exact":true} remote list
+command_not_found: remote
+
+=== update
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+
+=== {"exact":true} update
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+
+=== migrate
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+
+=== {"exact":true} migrate
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+
+=== version
+command_not_mutating: version
+
+=== {"exact":true} version
+command_not_mutating: version
+
+=== integration
+exact_plan_required: integration requires operation-exact-plan-v1
+
+=== integration enable
+exact_plan_required: integration requires operation-exact-plan-v1
+
+=== integration disable
+exact_plan_required: integration requires operation-exact-plan-v1
+
+=== integration status
+exact_plan_required: integration requires operation-exact-plan-v1
+
+=== {"exact":true} integration
+plan_failed: usage: integration enable|disable <id> | status [id] [--json]
+
+=== {"exact":true} integration enable
+plan_failed: usage: integration enable|disable <id> | status [id] [--json]
+
+=== {"exact":true} integration disable
+plan_failed: usage: integration enable|disable <id> | status [id] [--json]
+
+=== {"exact":true} integration status
+command_not_mutating: read-only commands do not require an operation plan
+
+=== profile
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== profile list
+command_not_mutating: read-only commands do not require an operation plan
+
+=== profile enable
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== profile disable
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== profile setup
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== profile status
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== {"exact":true} profile
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== {"exact":true} profile list
+command_not_mutating: read-only commands do not require an operation plan
+
+=== {"exact":true} profile enable
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== {"exact":true} profile disable
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== {"exact":true} profile setup
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== {"exact":true} profile status
+plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+
+=== config
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config fields
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config show
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config paths
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config validate
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config repair-alias
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config reduce-selection
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config set
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config unset
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config import
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config edit
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config repair-registration
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config status
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== config apply
+planned
+
+=== config sync
+invalid_params: invalid config invocation: no configuration source is registered
+
+=== {"exact":true} config
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config fields
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config show
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config paths
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config validate
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config repair-alias
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config reduce-selection
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config set
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config unset
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config import
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config edit
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config repair-registration
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config status
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== {"exact":true} config apply
+planned
+
+=== {"exact":true} config sync
+invalid_params: invalid config invocation: no configuration source is registered
+
+=== help
+command_not_found: help
+
+=== {"exact":true} help
+command_not_found: help
+
+=== rpc
+command_not_found: rpc
+
+=== {"exact":true} rpc
+command_not_found: rpc
+
+=== svc
+command_not_found: svc
+
+=== {"exact":true} svc
+command_not_found: svc
+
+=== _info
+command_not_found: _info
+
+=== {"exact":true} _info
+command_not_found: _info
+
+=== _authorize
+command_not_found: _authorize
+
+=== {"exact":true} _authorize
+command_not_found: _authorize
+
+=== _state
+command_not_found: _state
+
+=== {"exact":true} _state
+command_not_found: _state
+
+=== _project-state
+command_not_found: _project-state
+
+=== {"exact":true} _project-state
+command_not_found: _project-state
+
+=== _migrate
+command_not_found: _migrate
+
+=== _migrate paths
+command_not_found: _migrate
+
+=== _migrate check
+command_not_found: _migrate
+
+=== {"exact":true} _migrate
+command_not_found: _migrate
+
+=== {"exact":true} _migrate paths
+command_not_found: _migrate
+
+=== {"exact":true} _migrate check
+command_not_found: _migrate
+
+=== _release-transition
+command_not_found: _release-transition
+
+=== {"exact":true} _release-transition
+command_not_found: _release-transition
+
+=== _vm-start-policy
+command_not_found: _vm-start-policy
+
+=== {"exact":true} _vm-start-policy
+command_not_found: _vm-start-policy
+
+=== _keys-exchange
+command_not_found: _keys-exchange
+
+=== {"exact":true} _keys-exchange
+command_not_found: _keys-exchange
+
+=== _keys-auto-sync
+command_not_found: _keys-auto-sync
+
+=== {"exact":true} _keys-auto-sync
+command_not_found: _keys-auto-sync
+
+=== _keys-init
+command_not_found: _keys-init
+
+=== {"exact":true} _keys-init
+command_not_found: _keys-init
+
+=== update --check
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+
+=== update --version --check
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+
+=== update --rollback
+plan_failed: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback
+
+=== teardown --full
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== teardown --keep-data
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== cleanup --hard
+plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== init --configs
+plan_failed: inspect agent configuration: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== init --profile ghost
+plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== stop --force
+invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== config set --scope yard --local SSH_PORT 2224
+planned
+
+=== config apply --check
+interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
+
+=== remove --soft ghost
+invalid_params: project "ghost" was not found
+
+=== frobnicate
+command_not_found: frobnicate
+
+=== {"stepSchema":1} start
+invalid_params: operation step schema requires exact planning
+
+=== {"exact":true,"stepSchema":2} start
+invalid_params: operation step schema requires exact planning
+
+=== {"source":{}} start
+invalid_params: retained source requires exact sync without arguments
+
+=== {"export":{}} sync
+invalid_params: retained export requires exact export without arguments or copy source
+
+=== {"targetYard":"next"} start
+invalid_params: targetYard requires exact init with a profile and a safe non-default yard name
+
+=== {"exact":true,"targetYard":"default"} init --profile sample
+invalid_params: targetYard requires exact init with a profile and a safe non-default yard name

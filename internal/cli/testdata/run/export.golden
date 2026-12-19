@@ -1,0 +1,18 @@
+=== export --help
+exit: 0
+--- stdout
+Usage: yard export [path]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- export --help
+
+=== export ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare export: project "ghost" was not found
+--- effects
+--- audit

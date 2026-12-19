@@ -1,0 +1,82 @@
+=== keys --help
+exit: 0
+--- stdout
+Usage: yard keys <command> [args]
+
+Host-side encrypted credential ledger:
+  trust @peer [--manual-only]
+  untrust @peer
+  add <label> [--kind K] [--zone Z] [--consumer C] [--file PATH] [--local-only] [--exclusive]
+  import <file> [--label L] [--kind K] [--zone Z] [--consumer C] [--dry-run]
+  list | status | history [credential-id]
+  sync [@peer|--all] [--now]
+  auto-sync status|pause|resume [@peer|--all]
+  materialize [zone|--all]
+  rotate <credential-id> [--file PATH]
+  rollback <credential-id> <revision-id>
+  revoke <credential-id> | delete <credential-id>
+  resolve <credential-id> --choose <revision>|--rotate [--file PATH]
+  move <credential-id> @peer
+
+Consumer none keeps credentials encrypted without materializing a file.
+Secret values are read only after confirmation from a protected file, stdin or a silent TTY.
+Profile consumer: github-app-key (global zone).
+Profile consumer: staging-env (* zone).
+Profile consumer: qa-secrets (* zone).
+Profile consumer: qa-pool (* zone).
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
+
+=== keys list
+exit: 1
+--- stdout
+--- stderr
+yard: keys list: host credential ledger is not initialized — run: yard init
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys list
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
+
+=== keys status
+exit: 0
+--- stdout
+credential ledger is not initialized (run: yard init)
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys status
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
+
+=== keys bogus
+exit: 1
+--- stdout
+--- stderr
+yard: keys: unknown keys command "bogus" (run: yard keys --help)
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys bogus
+
+=== keys add
+exit: 1
+--- stdout
+--- stderr
+yard: keys: keys add needs a label
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys add

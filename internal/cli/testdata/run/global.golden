@@ -1,0 +1,279 @@
+=== 
+exit: 0
+--- stdout
+yard 0.1.0-dev — a local yard for isolated project environments.
+
+Usage: yard [option] <command> [args]
+
+Yard lifecycle:
+  check [--json] [--host] inspect the installation read-only; --host runs the host preflight
+  security             validate static and live Incus host-boundary invariants
+  network <command>    manage explicit network links and port pairs between local yards
+  init                 install or reconcile Incus, the yard and its core configuration
+  start                start the yard
+  status               summarize all yards or show one selected yard in detail
+  space                show disk usage for local yards
+  cleanup [--soft] [--hard] [--yes] clear declared disposable caches or recreate the yard from an independent project backup
+  logs                 tail yard runtime logs or show host update/audit/RPC error history
+  usage [args]         show coding-agent token usage
+  keys [command]       manage the host-only encrypted and versioned credential ledger
+  ssh-agent <command>  grant temporary host SSH-key access to the yard and Orca
+  shell [project]      open a dev shell, optionally in a project directory
+  provision [profile]  enable a profile, reconcile the yard and install its toolchain
+  service <command> ID manage owner infrastructure service runtimes
+  test-vms <command>   manage the selected owner test VM service and read its broker log
+  stop [--force]       stop the yard and protect active Remote-SSH sessions
+  teardown [--keep-data] [--reset-config] [--full] [--yes] delete this yard or explicitly remove this local installation
+  yards                list registered local and remote yards
+  rename <new-name>    rename the selected owner-local yard; keep its ID and native addresses
+  update               check, install or roll back the release runtime
+  migrate              inspect or finish migrations for the installed release
+  version              show the installed Subyard version
+  integration <command> select and reconcile coding tools for this yard
+  profile <command> [id] list profiles or manage one profile without yard init
+  config <command>     inspect, author, sync and reconcile Subyard settings
+
+Project workflow (default path '.'):
+  sync [path]          create a new independent snapshot copy in the yard
+  bind [path]          explicitly mount a host project path into the yard
+  clone <url> [name]   clone a repository directly into the yard
+  list                 list projects currently registered in yards
+  code [project]       open a project with VS Code Remote-SSH
+  codex <command>      export all projects of the selected yard to Codex Desktop on this Linux controller
+  export [path]        copy changes from a synced yard project back to the host
+  remove [project]     remove a project from the yard
+
+Project-env (L2 box; for a project added with --target <profile>):
+  up [project]         build or start the optional project environment
+  down [project]       stop the optional project environment
+  info [project]       show the optional project environment contract
+
+Remote-yard registry:
+  host <command>       manage owner-host identity and controller registration
+
+Profile resources (long-lived in-yard services; run 'yard <cmd> -h' for each):
+  awg       AmneziaWG VPN network
+            verbs: up down status is-up
+  vpn-admin AmneziaVPN administrative access
+            verbs: up down status is-up
+  xray      AmneziaVPN XRay network
+            verbs: up down status is-up
+  emu       Exclusive Android emulator leases (default pool: 2; phone/API 36)
+            verbs: catalog status run acquire renew release cache view revoke down
+  herdr     Herdr remote core
+            verbs: up is-up status pair sync update restart logs down
+  dashboard Hermes browser route
+            verbs: up is-up status down
+  qa-pool   QA bot pool (in-yard credential broker)
+            verbs: up seed expose status logs smoke down destroy
+  staging   Live staging gateway zone (isolated from prod)
+            verbs: up start stop status logs shell down destroy list
+  orca      Orca remote server
+            verbs: up is-up status pair restart sync logs down remove
+
+Named yards:
+  Run several independent yards on one host, each with its own instance, /srv, ssh port,
+  personal-data mount root and projects. Pick one for a command with -Y/--yard (or the
+  sugar '@<name>' as the first token). Most commands still use the default yard without a
+  selector; 'yard status' instead summarizes all known yards, while '-Y default status'
+  shows its details. Define a local yard in ~/.config/subyard/yards/<name>/config.env.
+  An existing flat yards/<name>.env also works. Use one file per yard.
+  'yard yards' lists them all.
+
+Remote yards:
+  Drive a yard on ANOTHER host as if it were local. 'yard remote add <name> <user@host>'
+  probes it, registers a context, wires a collision-free ProxyJump ssh identity, authorizes
+  your key and verifies the complete data plane before reporting it ready.
+  Then 'yard -Y <name> <cmd>': lifecycle commands (start/stop/status/provision/logs/shell/...)
+  forward over ssh to the owner host with their native prompts; data-plane commands
+  (code/sync/export/clone/remove) go straight into the yard. 'bind' is host-local and
+  disabled for remote yards. 'remote add' never copies secrets; only a separate confirmed
+  'keys trust' permits authorized encrypted ledger records to sync between owner hosts.
+  If an SSH server key is unknown, review its target and fingerprint to trust it and continue
+  the command. Non-terminal input requires --yes or ASSUME_YES=1; key verification still applies.
+  A real in-yard host-key change stays blocked. Verify its fingerprint on the trusted owner
+  host, then use 'remote repair-key <name>' for an explicit, context-scoped rotation.
+  Subcommands:  remote add <name> <user@host> [--yard <remote-yard>] | remote repair-key <name> | remote remove <name> | remote list
+
+Options:
+  -Y, --yard <name>  run the command against a named yard ('@<name>' first-token sugar)
+  -h, --help         show this help and exit
+  -l, --list         list command names (one per line) and exit
+      --resources    list profile-resource commands + verbs and exit
+  -y, --yes          skip a command's confirmation prompt (pass-through)
+
+Run 'yard <command> -h' for a command's own help.
+--- stderr
+--- effects
+--- audit
+
+=== --help
+exit: 0
+--- stdout
+yard 0.1.0-dev — a local yard for isolated project environments.
+
+Usage: yard [option] <command> [args]
+
+Yard lifecycle:
+  check [--json] [--host] inspect the installation read-only; --host runs the host preflight
+  security             validate static and live Incus host-boundary invariants
+  network <command>    manage explicit network links and port pairs between local yards
+  init                 install or reconcile Incus, the yard and its core configuration
+  start                start the yard
+  status               summarize all yards or show one selected yard in detail
+  space                show disk usage for local yards
+  cleanup [--soft] [--hard] [--yes] clear declared disposable caches or recreate the yard from an independent project backup
+  logs                 tail yard runtime logs or show host update/audit/RPC error history
+  usage [args]         show coding-agent token usage
+  keys [command]       manage the host-only encrypted and versioned credential ledger
+  ssh-agent <command>  grant temporary host SSH-key access to the yard and Orca
+  shell [project]      open a dev shell, optionally in a project directory
+  provision [profile]  enable a profile, reconcile the yard and install its toolchain
+  service <command> ID manage owner infrastructure service runtimes
+  test-vms <command>   manage the selected owner test VM service and read its broker log
+  stop [--force]       stop the yard and protect active Remote-SSH sessions
+  teardown [--keep-data] [--reset-config] [--full] [--yes] delete this yard or explicitly remove this local installation
+  yards                list registered local and remote yards
+  rename <new-name>    rename the selected owner-local yard; keep its ID and native addresses
+  update               check, install or roll back the release runtime
+  migrate              inspect or finish migrations for the installed release
+  version              show the installed Subyard version
+  integration <command> select and reconcile coding tools for this yard
+  profile <command> [id] list profiles or manage one profile without yard init
+  config <command>     inspect, author, sync and reconcile Subyard settings
+
+Project workflow (default path '.'):
+  sync [path]          create a new independent snapshot copy in the yard
+  bind [path]          explicitly mount a host project path into the yard
+  clone <url> [name]   clone a repository directly into the yard
+  list                 list projects currently registered in yards
+  code [project]       open a project with VS Code Remote-SSH
+  codex <command>      export all projects of the selected yard to Codex Desktop on this Linux controller
+  export [path]        copy changes from a synced yard project back to the host
+  remove [project]     remove a project from the yard
+
+Project-env (L2 box; for a project added with --target <profile>):
+  up [project]         build or start the optional project environment
+  down [project]       stop the optional project environment
+  info [project]       show the optional project environment contract
+
+Remote-yard registry:
+  host <command>       manage owner-host identity and controller registration
+
+Profile resources (long-lived in-yard services; run 'yard <cmd> -h' for each):
+  awg       AmneziaWG VPN network
+            verbs: up down status is-up
+  vpn-admin AmneziaVPN administrative access
+            verbs: up down status is-up
+  xray      AmneziaVPN XRay network
+            verbs: up down status is-up
+  emu       Exclusive Android emulator leases (default pool: 2; phone/API 36)
+            verbs: catalog status run acquire renew release cache view revoke down
+  herdr     Herdr remote core
+            verbs: up is-up status pair sync update restart logs down
+  dashboard Hermes browser route
+            verbs: up is-up status down
+  qa-pool   QA bot pool (in-yard credential broker)
+            verbs: up seed expose status logs smoke down destroy
+  staging   Live staging gateway zone (isolated from prod)
+            verbs: up start stop status logs shell down destroy list
+  orca      Orca remote server
+            verbs: up is-up status pair restart sync logs down remove
+
+Named yards:
+  Run several independent yards on one host, each with its own instance, /srv, ssh port,
+  personal-data mount root and projects. Pick one for a command with -Y/--yard (or the
+  sugar '@<name>' as the first token). Most commands still use the default yard without a
+  selector; 'yard status' instead summarizes all known yards, while '-Y default status'
+  shows its details. Define a local yard in ~/.config/subyard/yards/<name>/config.env.
+  An existing flat yards/<name>.env also works. Use one file per yard.
+  'yard yards' lists them all.
+
+Remote yards:
+  Drive a yard on ANOTHER host as if it were local. 'yard remote add <name> <user@host>'
+  probes it, registers a context, wires a collision-free ProxyJump ssh identity, authorizes
+  your key and verifies the complete data plane before reporting it ready.
+  Then 'yard -Y <name> <cmd>': lifecycle commands (start/stop/status/provision/logs/shell/...)
+  forward over ssh to the owner host with their native prompts; data-plane commands
+  (code/sync/export/clone/remove) go straight into the yard. 'bind' is host-local and
+  disabled for remote yards. 'remote add' never copies secrets; only a separate confirmed
+  'keys trust' permits authorized encrypted ledger records to sync between owner hosts.
+  If an SSH server key is unknown, review its target and fingerprint to trust it and continue
+  the command. Non-terminal input requires --yes or ASSUME_YES=1; key verification still applies.
+  A real in-yard host-key change stays blocked. Verify its fingerprint on the trusted owner
+  host, then use 'remote repair-key <name>' for an explicit, context-scoped rotation.
+  Subcommands:  remote add <name> <user@host> [--yard <remote-yard>] | remote repair-key <name> | remote remove <name> | remote list
+
+Options:
+  -Y, --yard <name>  run the command against a named yard ('@<name>' first-token sugar)
+  -h, --help         show this help and exit
+  -l, --list         list command names (one per line) and exit
+      --resources    list profile-resource commands + verbs and exit
+  -y, --yes          skip a command's confirmation prompt (pass-through)
+
+Run 'yard <command> -h' for a command's own help.
+--- stderr
+--- effects
+--- audit
+
+=== -l
+exit: 0
+--- stdout
+check
+security
+network
+init
+start
+status
+space
+cleanup
+logs
+usage
+keys
+ssh-agent
+shell
+provision
+service
+test-vms
+stop
+teardown
+sync
+bind
+clone
+list
+code
+codex
+export
+remove
+up
+down
+info
+yards
+rename
+host
+update
+migrate
+version
+integration
+profile
+config
+awg
+vpn-admin
+xray
+emu
+herdr
+dashboard
+qa-pool
+staging
+orca
+--- stderr
+--- effects
+--- audit
+
+=== -Y
+exit: 2
+--- stdout
+--- stderr
+yard: unknown option "-Y"
+--- effects
+--- audit

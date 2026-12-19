@@ -1,0 +1,7 @@
+=== _info
+exit: 0
+--- stdout
+{"yardName":"default","accessKind":"local","version":"0.1.0-dev","yardInstanceName":"yard","incusProject":"subyard","state":"UNKNOWN","sshHost":"yard","sshPort":2222,"devUser":"dev","projects":null}
+--- stderr
+--- effects
+--- audit

@@ -1,0 +1,7 @@
+=== info ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare info: project "ghost" was not found
+--- effects
+--- audit

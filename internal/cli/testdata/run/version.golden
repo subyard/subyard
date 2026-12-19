@@ -1,0 +1,33 @@
+=== -Y default version
+exit: 0
+--- stdout
+yard 0.1.0-dev
+--- stderr
+--- effects
+--- audit
+
+=== --yes version
+exit: 0
+--- stdout
+yard 0.1.0-dev
+--- stderr
+--- effects
+--- audit
+
+=== version
+exit: 0
+--- stdout
+yard 0.1.0-dev
+--- stderr
+--- effects
+--- audit
+
+=== version --help
+exit: 0
+--- stdout
+Usage: yard version
+
+Show the installed Subyard version.
+--- stderr
+--- effects
+--- audit

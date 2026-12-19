@@ -1,0 +1,36 @@
+=== check
+exit: 1
+--- stdout
+config: ok
+release: blocked
+  [blocker] release.read: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+    next: yard migrate --check
+host: drift
+  [notice] host.preflight.tools.docker: docker present on host — Subyard runs Docker inside the yard
+    next: yard check --host
+  [drift] host.credentials.initialization: credential store initialization is incomplete: $CONFIG/keys/identity.json, $CONFIG/keys/identity/age.txt, $CONFIG/keys/identity/signing_ed25519, $CONFIG/keys/shared/.git, $CONFIG/keys/shared.git, $CONFIG/keys/local/.git absent or not of the expected type
+    next: yard init
+state: ok
+BLOCKED; 1 drift, 1 blockers, 0 pending, 0 not inspected, 1 notices
+Yard substrate is not inspected; run yard -Y NAME status and yard -Y NAME security for each yard.
+--- stderr
+--- effects
+exec incus ["--version"]
+--- audit
+
+=== check --json
+exit: 1
+--- stdout
+{"schemaVersion":1,"status":"blocked","summary":{"drift":1,"pending":0,"blocker":1,"not-inspected":0,"notice":1},"sections":[{"id":"config","status":"ok","findings":[]},{"id":"release","status":"blocked","findings":[{"id":"release.read","class":"blocker","resource":"release","installed":"","desired":"","message":"release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer","next":"yard migrate --check"}]},{"id":"host","status":"drift","findings":[{"id":"host.preflight.tools.docker","class":"notice","resource":"Existing tools","installed":"","desired":"","message":"docker present on host — Subyard runs Docker inside the yard","next":"yard check --host"},{"id":"host.credentials.initialization","class":"drift","resource":"credentials","installed":"incomplete","desired":"initialized","message":"credential store initialization is incomplete: $CONFIG/keys/identity.json, $CONFIG/keys/identity/age.txt, $CONFIG/keys/identity/signing_ed25519, $CONFIG/keys/shared/.git, $CONFIG/keys/shared.git, $CONFIG/keys/local/.git absent or not of the expected type","next":"yard init"}]},{"id":"state","status":"ok","findings":[]}]}
+--- stderr
+--- effects
+exec incus ["--version"]
+--- audit
+
+=== check --bogus
+exit: 2
+--- stdout
+--- stderr
+yard: unknown check option "--bogus"
+--- effects
+--- audit

@@ -1,0 +1,524 @@
+=== config --help
+exit: 0
+--- stdout
+Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git] | status [--all-local] | apply [--all-local] [--yes] | sync <command>
+  fields  list the typed public settings contract (read-only)
+  show    explain effective Subyard settings and their sources (read-only)
+  paths   list configuration sources and storage roles (read-only)
+  validate  check selected or all local configuration schemas without a successful base load (read-only)
+  reduce-selection  during unfinished activation, store only a reduced persistent optional selection; sealed-owner recovery requires separate consent
+  repair-alias  canonicalize one to four explicit non-sensitive alias choices in one local scalar file; release readiness requires a separate assessment
+  set     save SETTING VALUE pairs in one atomic local write (default/--local) or one commit and push (--git)
+  unset   remove a local scalar override or a Git assignment (--git)
+  import  save a typed file locally or commit/push it (--git)
+  edit    edit a typed file with VISUAL/EDITOR; --git commits and pushes
+  repair-registration <yard> [--check] [--yes]  preserve a shadowed flat registration in recovery
+  status  check materialized file settings in running local yards (read-only)
+  apply   refresh materialized file settings in running local yards
+  sync    connect, inspect, pull, push committed changes or cache Git settings
+  CODING_TOOL_GIT_APPROVAL defaults to off; set prompt to enable managed commit and push prompts after yard init
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config --help
+
+=== config fields
+exit: 0
+--- stdout
+SETTING                          KIND    TYPE             DEFAULT                                                                   SCOPES                            SYNCABLE  MERGE    APPLIES       OWNER
+ACCESS_KIND                      scalar  string           local                                                                     host,yard,command                 no        replace  next command  remote-connection
+ADB_CONSOLE_EMULATOR_PORT        scalar  port             5554                                                                      shipped,host,yard,command         yes       replace  next command  profile:android
+ADB_CONSOLE_PROXY_PORT           scalar  port             <unset>                                                                   shipped,host,yard,command         yes       replace  next command  profile:android
+ADB_EMULATOR_PORT                scalar  port             5555                                                                      shipped,host,yard,command         yes       replace  next command  profile:android
+ADB_PROXY_PORT                   scalar  port             15555                                                                     shipped,host,yard,command         yes       replace  next command  profile:android
+ALLOWS_CODING_TOOLS              scalar  boolean          <none>                                                                    shipped                           no        replace  yard init     yard-security
+ALLOWS_HOST_ACCESS               scalar  boolean          <none>                                                                    shipped                           no        replace  yard init     yard-security
+ALLOWS_PROJECTS                  scalar  boolean          <none>                                                                    shipped                           no        replace  yard init     yard-security
+ANDROID_WEB_HOST_PORT            scalar  port             <none>                                                                    shipped,host,yard,command         yes       replace  yard init     profile:android
+BWRAP_APPARMOR                   scalar  string           <none>                                                                    yard,command                      yes       replace  yard init     coding-tool-integration
+CCUSAGE_PROVISION                scalar  regular-file     $ROOT/config/agents/ccusage/provision.sh                shipped,host,yard,command         no        replace  yard init     agent-integration
+CCUSAGE_SHA256_AMD64             scalar  sha256           4af9e0c9e7a09d85477a8293757c3246fd6f0432f411e37e5f18a5494ca97777          shipped,host,yard,command         yes       replace  yard init     agent-integration
+CCUSAGE_SHA256_ARM64             scalar  sha256           3bcb09e9c07ec466b289b50a2878e94d1dc81fd966a537baad4c90c1ee549916          shipped,host,yard,command         yes       replace  yard init     agent-integration
+CCUSAGE_VERSION                  scalar  version          20.0.30                                                                   shipped,host,yard,command         yes       replace  yard init     agent-integration
+CODING_TOOL_GIT_APPROVAL         scalar  string           off                                                                       shipped,shared,host,yard,command  yes       replace  yard init     coding-tool-integration
+CODING_TOOL_INTEGRATIONS         scalar  name-list        claude codex pi                                                           shipped,shared,host,yard,command  yes       replace  yard init     coding-tool-integration
+DEV_SUDO                         scalar  string           prompt                                                                    shipped,shared,host,yard,command  yes       replace  yard init     yard-security
+DEV_UID                          scalar  integer          1000                                                                      shipped,host,yard,command         yes       replace  yard init     yard-runtime
+DEV_USER                         scalar  name             dev                                                                       shipped,shared,host,yard,command  yes       replace  yard init     yard-runtime
+E2E_CACHE_BUDGET                 scalar  size             24GiB                                                                     shipped,shared,host,yard,command  yes       replace  yard init     test-vms
+E2E_DISK_BUDGET                  scalar  size             0GiB                                                                      shipped,shared,host,yard,command  yes       replace  yard init     test-vms
+E2E_DISK_RESERVE                 scalar  size             5GiB                                                                      shipped,shared,host,yard,command  yes       replace  yard init     test-vms
+E2E_MEMORY_RESERVE               scalar  size             4GiB                                                                      shipped,shared,host,yard,command  yes       replace  yard init     test-vms
+E2E_VM_BOOT_TIMEOUT              scalar  integer          300                                                                       shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_CPU                       scalar  integer          auto                                                                      shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_DISK                      scalar  size             20GiB                                                                     shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_IMAGE                     scalar  image-reference  images:debian/13/cloud                                                    shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_MAX_CPU                   scalar  integer          auto                                                                      shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_MAX_DISK                  scalar  size             100GiB                                                                    shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_MAX_MEMORY                scalar  size             12GiB                                                                     shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_MEMORY                    scalar  size             4GiB                                                                      shipped,shared,host,yard,command  yes       replace  next command  test-vms
+E2E_VM_OVERHEAD                  scalar  size             512MiB                                                                    shipped,shared,host,yard,command  yes       replace  yard init     test-vms
+E2E_VM_SLOT_COUNT                scalar  integer          2                                                                         shipped,shared,host,yard,command  yes       replace  yard init     test-vms
+EMULATOR_GPU                     scalar  string           software-gles                                                             shipped,host,yard,command         no        replace  yard init     profile:android
+ENVIRONMENT_PROFILES             scalar  name-list        <none>                                                                    shipped,host,yard,command         yes       replace  yard init     environment-profile
+EXCLUSIVE_ENVIRONMENT_PROFILE    scalar  name             <none>                                                                    shipped                           no        replace  yard init     yard-security
+FORWARD_SSH_AGENT                scalar  boolean          0                                                                         shipped,host,yard,command         yes       replace  yard init     yard-security
+GITHUB_GIT_MODE                  scalar  string           off                                                                       shipped,yard,command              yes       replace  yard init     profile:github
+GIT_USER_EMAIL                   scalar  string           <none>                                                                    shipped,shared,host,yard,command  yes       replace  yard init     yard-runtime
+GIT_USER_NAME                    scalar  string           <none>                                                                    shipped,shared,host,yard,command  yes       replace  yard init     yard-runtime
+HERDR_ADVERTISE_HOST             scalar  string           <none>                                                                    shipped,host,yard,command         yes       replace  next command  profile:herdr
+HERDR_HOST_PORT                  scalar  port             <none>                                                                    shipped,host,yard,command         yes       replace  next command  profile:herdr
+HERMES_DASHBOARD_ADVERTISE_HOST  scalar  string           <none>                                                                    shipped,host,yard,command         yes       replace  next command  profile:hermes
+HERMES_DASHBOARD_HOST_PORT       scalar  port             <none>                                                                    shipped,host,yard,command         yes       replace  next command  profile:hermes
+HOST_BASE                        scalar  absolute-path    <none>                                                                    shipped,host,yard,command         no        replace  next command  host-storage
+HOST_LINKS                       scalar  link-list        \n.claude/projects:/mnt/host/agent-sessions/claude/projects\n.claude-...  shipped,host,yard,command         yes       replace  yard init     yard-storage
+HOST_MOUNTS                      scalar  mount-list       \nhost-secrets:/mnt/host/secrets:ro:0700\nhost-memory:/mnt/host/memor...  shipped,host,yard,command         yes       replace  yard init     host-storage
+INCUS_BRIDGE                     scalar  name             incusbr0                                                                  shipped,host,yard,command         no        replace  yard init     host-network
+INCUS_PROJECT                    scalar  name             subyard                                                                   shipped,host,yard,command         no        replace  next command  yard-identity
+LIMITS_CPU                       scalar  integer          <none>                                                                    shipped,host,yard,command         yes       replace  yard init     yard-resources
+LIMITS_MEMORY                    scalar  size             <none>                                                                    shipped,host,yard,command         yes       replace  yard init     yard-resources
+NESTED_E2E_VMS                   scalar  boolean          0                                                                         shipped,host,yard,command         yes       replace  yard init     yard-security
+ORCA_ADVERTISE_HOST              scalar  string           <none>                                                                    shipped,host,yard,command         yes       replace  next command  profile:orca
+ORCA_HOST_PORT                   scalar  port             <none>                                                                    shipped,host,yard,command         yes       replace  next command  profile:orca
+OWNER_ENDPOINT                   scalar  string           <none>                                                                    host,yard,command                 no        replace  next command  remote-connection
+OWNER_YARD_NAME                  scalar  name             <none>                                                                    host,yard,command                 no        replace  next command  remote-connection
+REMOTE_DEV_USER                  scalar  name             <none>                                                                    host,yard,command                 no        replace  next command  remote-connection
+REMOTE_SSH_PORT                  scalar  port             <none>                                                                    host,yard,command                 no        replace  next command  remote-connection
+REQUIRED_YARD_KIND               scalar  string           <none>                                                                    shipped                           no        replace  yard init     yard-runtime
+RESTRICTED_DISK_PATHS            scalar  absolute-path    <none>                                                                    shipped,host,yard,command         no        replace  yard init     host-security
+ROOT_DISK_SIZE                   scalar  size             <none>                                                                    shipped,yard,command              yes       replace  yard init     yard-storage
+SHIFT_MODE                       scalar  string           shift                                                                     shipped,host,yard,command         yes       replace  yard init     host-storage
+SRV_POOL                         scalar  name             default                                                                   shipped,host,yard,command         yes       replace  yard init     host-storage
+SRV_VOLUME                       scalar  name             yard-srv                                                                  shipped,host,yard,command         no        replace  yard init     yard-storage
+SRV_VOLUME_SIZE                  scalar  size             <none>                                                                    shipped,yard,command              yes       replace  yard init     yard-storage
+SRV_VOLUME_TYPE                  scalar  string           <none>                                                                    shipped,yard,command              yes       replace  yard init     yard-storage
+SSH_HOST                         scalar  name             yard                                                                      shipped,host,yard,command         no        replace  next command  yard-identity
+SSH_PORT                         scalar  port             2222                                                                      shipped,host,yard,command         no        replace  next command  host-network
+STORAGE_PATH                     scalar  absolute-path    $DATA/incus/storage                       shipped,host,command              no        replace  yard init     host-storage
+SUBYARD_AGE_SHA256_AMD64         scalar  sha256           bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377          shipped,host,command              yes       replace  yard init     credential-tools
+SUBYARD_AGE_SHA256_ARM64         scalar  sha256           c6878a324421b69e3e20b00ba17c04bc5c6dab0030cfe55bf8f68fa8d9e9093a          shipped,host,command              yes       replace  yard init     credential-tools
+SUBYARD_AGE_VERSION              scalar  version          1.3.1                                                                     shipped,host,command              yes       replace  yard init     credential-tools
+SUBYARD_KEYS_CONSUMER_ROOT       scalar  absolute-path    <none>                                                                    host,yard,command                 no        replace  next command  credential-materialization
+SUBYARD_KEYS_ROOT                scalar  absolute-path    $CONFIG/keys                         shipped,host,yard,command         no        replace  next command  credential-ledger
+SUBYARD_KEYS_SYSTEMD_DIR         scalar  absolute-path    $HOME/.config/systemd/user                         shipped,command                   no        replace  yard init     credential-ledger
+SUBYARD_KEYS_TOOLS_DIR           scalar  absolute-path    $CONFIG/tools                        shipped,command                   no        replace  yard init     credential-tools
+SUBYARD_POWER_LIBEXEC_DIR        scalar  absolute-path    <none>                                                                    shipped,command                   no        replace  yard init     boot-power
+SUBYARD_POWER_RECONCILER_PATH    scalar  absolute-path    <none>                                                                    shipped,host,command              no        replace  yard init     boot-power
+SUBYARD_POWER_UNIT_PATH          scalar  absolute-path    <none>                                                                    shipped,host,command              no        replace  yard init     boot-power
+SUBYARD_SOPS_SHA256_AMD64        scalar  sha256           154dfe4cd70554bdd82b98e4cd4acf191d43d01ead6f00a73477aa44c4ac42ef          shipped,host,command              yes       replace  yard init     credential-tools
+SUBYARD_SOPS_SHA256_ARM64        scalar  sha256           78abf2e15c86250a1553ae6f53aba96be6b2a8126f160b1534959add3467ad76          shipped,host,command              yes       replace  yard init     credential-tools
+SUBYARD_SOPS_VERSION             scalar  version          3.13.2                                                                    shipped,host,command              yes       replace  yard init     credential-tools
+TELEMETRY_DISK_BUDGET            scalar  size             30GiB                                                                     shipped,host,yard,command         yes       replace  next command  profile:telemetry
+USER_DOTFILES_INSTALL_COMMAND    scalar  string           <unset>                                                                   shipped,shared,host,yard,command  yes       replace  yard init     profile:user-dotfiles
+USER_DOTFILES_SOURCE             scalar  string           https://github.com/subyard/yard-dotfiles                                  shipped,shared,host,yard,command  yes       replace  yard init     profile:user-dotfiles
+USER_SKILL_SOURCES               scalar  string           https://github.com/Dmitry-Borodin/dev-flow                                shipped,shared,host,yard,command  yes       replace  yard init     profile:user-skills
+VM_CPU_WEIGHT                    scalar  integer          <none>                                                                    shipped,yard,command              yes       replace  yard init     yard-resources
+VM_FREE_PAGE_REPORTING           scalar  boolean          <none>                                                                    shipped,yard,command              yes       replace  yard init     yard-runtime
+VM_PIN_IPV4                      scalar  boolean          <none>                                                                    shipped,yard,command              yes       replace  yard init     yard-runtime
+WEB_PREVIEW_HOST_PORT            scalar  port             32222                                                                     shipped,host,yard,command         yes       replace  yard init     web-preview
+YARD_CAPABILITIES                scalar  name-list        <none>                                                                    shipped,host,yard,command         yes       replace  yard init     environment-profile
+YARD_CAPS                        scalar  name-list        <none>                                                                    shipped                           yes       replace  yard init     environment-profile
+YARD_DEVICES                     scalar  name-list        <none>                                                                    shipped                           yes       replace  yard init     environment-profile
+YARD_IMAGE                       scalar  image-reference  images:debian/13                                                          shipped,shared,host,yard,command  yes       replace  yard init     yard-runtime
+YARD_IMAGE_FALLBACK              scalar  image-reference  images:ubuntu/24.04                                                       shipped,shared,host,yard,command  yes       replace  yard init     yard-runtime
+YARD_INSTANCE_NAME               scalar  name             yard                                                                      shipped,host,yard,command         yes       replace  yard init     yard-runtime
+YARD_KIND                        scalar  string           container                                                                 shipped,host,yard,command         yes       replace  yard init     yard-runtime
+YARD_MOUNTS                      scalar  mount-list       <none>                                                                    shipped                           yes       replace  yard init     environment-profile
+YARD_TEMPLATE                    scalar  name             <none>                                                                    yard,command                      yes       replace  yard init     environment-profile
+AGENT_<name>_{CONFIG,RULES,CONFIG_DEST,RULES_DEST,PROVISION,COMMAND,CHECK,DEPENDS,PERSIST} are typed catalog patterns.
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config fields
+
+=== config show
+exit: 0
+--- stdout
+SETTING                        EFFECTIVE                                                                 SCOPE    SOURCE                                                           APPLIES
+ACCESS_KIND                    local                                                                     default  built-in resolver default                                        next command
+ADB_CONSOLE_EMULATOR_PORT      5554                                                                      default  $ROOT/config                                   next command
+ADB_CONSOLE_PROXY_PORT         <unset>                                                                   default  $ROOT/config                                   next command
+ADB_EMULATOR_PORT              5555                                                                      default  $ROOT/config                                   next command
+ADB_PROXY_PORT                 15555                                                                     default  $ROOT/config                                   next command
+AGENT_claude_CHECK             claude-policy-check                                                       default  $ROOT/config/agents/claude/integration.json    yard init
+AGENT_claude_CONFIG            $ROOT/config/agents/claude/settings.json                default  $ROOT/config/agents/claude/integration.json    config apply
+AGENT_claude_CONFIG_DEST       .claude/settings.json                                                     default  $ROOT/config/agents/claude/integration.json    config apply
+AGENT_claude_PERSIST           \n.claude/projects:/mnt/host/agent-sessions/claude/projects\n.claude-...  default  $ROOT/config/agents/claude/integration.json    yard init
+AGENT_claude_PROVISION         $ROOT/config/agents/claude/provision.sh                 default  $ROOT/config/agents/claude/integration.json    yard init
+AGENT_codex_CHECK              codex-policy-check                                                        default  $ROOT/config/agents/codex/integration.json     yard init
+AGENT_codex_CONFIG             $ROOT/config/agents/codex/config.toml                   default  $ROOT/config/agents/codex/integration.json     config apply
+AGENT_codex_CONFIG_DEST        .codex/config.toml                                                        default  $ROOT/config/agents/codex/integration.json     config apply
+AGENT_codex_PERSIST            \n.codex/sessions:/mnt/host/agent-sessions/codex/sessions\n               default  $ROOT/config/agents/codex/integration.json     yard init
+AGENT_codex_PROVISION          $ROOT/config/agents/codex/provision.sh                  default  $ROOT/config/agents/codex/integration.json     yard init
+AGENT_codex_RULES              $ROOT/config/agents/codex/rules/repo.rules              default  $ROOT/config/agents/codex/integration.json     config apply
+AGENT_codex_RULES_DEST         .codex/rules/repo.rules                                                   default  $ROOT/config/agents/codex/integration.json     config apply
+AGENT_opencode_COMMAND         opencode                                                                  default  $ROOT/config/agents/opencode/integration.json  yard init
+AGENT_opencode_CONFIG          $ROOT/config/agents/opencode/opencode.jsonc             default  $ROOT/config/agents/opencode/integration.json  config apply
+AGENT_opencode_CONFIG_DEST     .config/opencode/opencode.jsonc                                           default  $ROOT/config/agents/opencode/integration.json  config apply
+AGENT_opencode_PERSIST         \n.local/share/opencode/opencode.db:/mnt/host/agent-sessions/opencode...  default  $ROOT/config/agents/opencode/integration.json  yard init
+AGENT_opencode_PROVISION       $ROOT/config/agents/opencode/provision.sh               default  $ROOT/config/agents/opencode/integration.json  yard init
+AGENT_pi_CONFIG                $ROOT/config/agents/pi/settings.json                    default  $ROOT/config/agents/pi/integration.json        config apply
+AGENT_pi_CONFIG_DEST           .pi/agent/settings.json                                                   default  $ROOT/config/agents/pi/integration.json        config apply
+AGENT_pi_PERSIST               \n.pi/agent/sessions:/mnt/host/agent-sessions/pi/sessions\n               default  $ROOT/config/agents/pi/integration.json        yard init
+ANDROID_WEB_HOST_PORT          33222                                                                     -        -                                                                yard init
+CCUSAGE_PROVISION              $ROOT/config/agents/ccusage/provision.sh                default  $ROOT/config/agents.env:40                     yard init
+CCUSAGE_SHA256_AMD64           4af9e0c9e7a09d85477a8293757c3246fd6f0432f411e37e5f18a5494ca97777          default  $ROOT/config/agents.env:42                     yard init
+CCUSAGE_SHA256_ARM64           3bcb09e9c07ec466b289b50a2878e94d1dc81fd966a537baad4c90c1ee549916          default  $ROOT/config/agents.env:43                     yard init
+CCUSAGE_VERSION                20.0.30                                                                   default  $ROOT/config/agents.env:41                     yard init
+CODING_TOOL_GIT_APPROVAL       off                                                                       default  $ROOT/config/agents.env:36                     yard init
+CODING_TOOL_INTEGRATIONS       claude codex pi                                                           default  $ROOT/config/agents.env:34                     yard init
+DEV_SUDO                       prompt                                                                    default  built-in resolver default                                        yard init
+DEV_UID                        1000                                                                      default  $ROOT/config/subyard.env:59                    yard init
+DEV_USER                       dev                                                                       default  $ROOT/config/subyard.env:55                    yard init
+E2E_CACHE_BUDGET               24GiB                                                                     default  built-in resolver default                                        yard init
+E2E_DISK_BUDGET                0GiB                                                                      default  built-in resolver default                                        yard init
+E2E_DISK_RESERVE               5GiB                                                                      default  built-in resolver default                                        yard init
+E2E_MEMORY_RESERVE             4GiB                                                                      default  built-in resolver default                                        yard init
+E2E_VM_BOOT_TIMEOUT            300                                                                       default  $ROOT/config/subyard.env:26                    next command
+E2E_VM_CPU                     N                                                                         derived  resolver normalization                                           next command
+E2E_VM_DISK                    20GiB                                                                     default  $ROOT/config/subyard.env:24                    next command
+E2E_VM_IMAGE                   images:debian/13/cloud                                                    default  $ROOT/config/subyard.env:21                    next command
+E2E_VM_MAX_CPU                 auto                                                                      default  built-in resolver default                                        next command
+E2E_VM_MAX_DISK                100GiB                                                                    default  built-in resolver default                                        next command
+E2E_VM_MAX_MEMORY              12GiB                                                                     default  built-in resolver default                                        next command
+E2E_VM_MEMORY                  4GiB                                                                      default  $ROOT/config/subyard.env:23                    next command
+E2E_VM_OVERHEAD                512MiB                                                                    default  built-in resolver default                                        yard init
+E2E_VM_SLOT_COUNT              2                                                                         default  $ROOT/config/subyard.env:25                    yard init
+EMULATOR_GPU                   software-gles                                                             default  $ROOT/config                                   yard init
+ENVIRONMENT_PROFILES           github test-vms-client user-dotfiles user-skills                          -        -                                                                yard init
+FORWARD_SSH_AGENT              0                                                                         default  $ROOT/config/subyard.env:52                    yard init
+GITHUB_GIT_MODE                off                                                                       default  $ROOT/config                                   yard init
+HOST_BASE                      $ROOT/host                                              command  environment                                                      next command
+HOST_LINKS                     \n.claude/projects:/mnt/host/agent-sessions/claude/projects\n.claude-...  default  $ROOT/config/agents.env:49                     yard init
+HOST_MOUNTS                    \nhost-secrets:/mnt/host/secrets:ro:0700\nhost-memory:/mnt/host/memor...  default  $ROOT/config/host.env:58                       yard init
+INCUS_BRIDGE                   incusbr0                                                                  default  $ROOT/config/incus.project.env:19              yard init
+INCUS_PROJECT                  subyard                                                                   default  $ROOT/config/incus.project.env:9               next command
+NESTED_E2E_VMS                 0                                                                         default  $ROOT/config/subyard.env:19                    yard init
+RESTRICTED_DISK_PATHS          $ROOT/host                                              command  environment                                                      yard init
+SHIFT_MODE                     shift                                                                     default  $ROOT/config/subyard.env:47                    yard init
+SRV_POOL                       default                                                                   default  $ROOT/config/subyard.env:40                    yard init
+SRV_VOLUME                     yard-srv                                                                  default  $ROOT/config/subyard.env:41                    yard init
+SSH_HOST                       yard                                                                      default  $ROOT/config/subyard.env:70                    next command
+SSH_PORT                       2222                                                                      default  $ROOT/config/subyard.env:71                    next command
+STORAGE_PATH                   $DATA/incus/storage                       default  $ROOT/config/host.env:19                       yard init
+SUBYARD_AGE_SHA256_AMD64       bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377          default  $ROOT/config/host.env:33                       yard init
+SUBYARD_AGE_SHA256_ARM64       c6878a324421b69e3e20b00ba17c04bc5c6dab0030cfe55bf8f68fa8d9e9093a          default  $ROOT/config/host.env:34                       yard init
+SUBYARD_AGE_VERSION            1.3.1                                                                     default  $ROOT/config/host.env:32                       yard init
+SUBYARD_KEYS_CONSUMER_ROOT     $CONFIG/generated                    -        -                                                                next command
+SUBYARD_KEYS_ROOT              $CONFIG/keys                         default  $ROOT/config/host.env:26                       next command
+SUBYARD_KEYS_SYSTEMD_DIR       $HOME/.config/systemd/user                         default  $ROOT/config/host.env:28                       yard init
+SUBYARD_KEYS_TOOLS_DIR         $CONFIG/tools                        default  $ROOT/config/host.env:27                       yard init
+SUBYARD_POWER_LIBEXEC_DIR      $ROOT/host/libexec                                      command  environment                                                      yard init
+SUBYARD_POWER_RECONCILER_PATH  $ROOT/host/libexec/yard-boot-reconcile                  command  environment                                                      yard init
+SUBYARD_POWER_UNIT_PATH        $ROOT/host/subyard-power-reconcile.service              command  environment                                                      yard init
+SUBYARD_SOPS_SHA256_AMD64      154dfe4cd70554bdd82b98e4cd4acf191d43d01ead6f00a73477aa44c4ac42ef          default  $ROOT/config/host.env:36                       yard init
+SUBYARD_SOPS_SHA256_ARM64      78abf2e15c86250a1553ae6f53aba96be6b2a8126f160b1534959add3467ad76          default  $ROOT/config/host.env:37                       yard init
+SUBYARD_SOPS_VERSION           3.13.2                                                                    default  $ROOT/config/host.env:35                       yard init
+TELEMETRY_DISK_BUDGET          30GiB                                                                     default  $ROOT/config                                   next command
+USER_DOTFILES_INSTALL_COMMAND  <unset>                                                                   default  $ROOT/config                                   yard init
+USER_DOTFILES_SOURCE           https://github.com/subyard/yard-dotfiles                                  default  $ROOT/config                                   yard init
+USER_SKILL_SOURCES             https://github.com/Dmitry-Borodin/dev-flow                                default  $ROOT/config                                   yard init
+WEB_PREVIEW_HOST_PORT          32222                                                                     default  $ROOT/config/subyard.env:73                    yard init
+YARD_IMAGE                     images:debian/13                                                          default  $ROOT/config/subyard.env:30                    yard init
+YARD_IMAGE_FALLBACK            images:ubuntu/24.04                                                       default  $ROOT/config/subyard.env:31                    yard init
+YARD_INSTANCE_NAME             yard                                                                      default  $ROOT/config/subyard.env:9                     yard init
+YARD_KIND                      container                                                                 default  $ROOT/config/subyard.env:13                    yard init
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config show
+
+=== config paths
+exit: 0
+--- stdout
+shipped-defaults: $ROOT/config
+configuration-root: $CONFIG
+source default-shipped-defaults: $ROOT/config (present)
+source shared-Git-scalar-settings: $CONFIG/.sync/settings/overrides/shared/config.env (missing)
+source shared-Git-file-settings: $CONFIG/.sync/settings/overrides/shared/agents (missing)
+source host-Git-scalar-settings: $CONFIG/.sync/settings/config.env (missing)
+source host-Git-file-settings: $CONFIG/.sync/settings/overrides/host/agents (missing)
+source yard-Git-scalar-settings: $CONFIG/.sync/settings/yards/default/config.env (missing)
+source yard-Git-file-settings: $CONFIG/.sync/settings/yards/default/overrides/agents (missing)
+source shared-scalar-settings: $CONFIG/overrides/shared/config.env (missing)
+source shared-file-settings: $CONFIG/overrides/shared/agents (missing)
+source host-scalar-settings: $CONFIG/config.env (present)
+source host-file-settings: $CONFIG/overrides/host/agents (missing)
+source yard-scalar-settings: $CONFIG/yards/default/config.env (missing)
+source yard-file-settings: $CONFIG/yards/default/overrides/agents (missing)
+shared-file-settings: $CONFIG/overrides/shared
+host-file-settings: $CONFIG/overrides/host
+yard-configuration: $CONFIG/yards/default
+secret-inputs: $CONFIG/secrets
+generated-consumers: $CONFIG/generated
+credential-ledger: $CONFIG/keys
+project-state: $CONFIG/projects
+support-tools: $CONFIG/tools
+owner-host-id: golden-host (proposed; saved by first config sync)
+versioned-config-manifest: $CONFIG/.sync/manifest.json
+versioned-config-checkout: <not registered>
+file-setting claude.config: $ROOT/config/agents/claude/settings.json (scope=default, role=shipped defaults, consumer=/home/dev/.claude/settings.json)
+file-setting codex.config: $ROOT/config/agents/codex/config.toml (scope=default, role=shipped defaults, consumer=/home/dev/.codex/config.toml)
+file-setting codex.rules: $ROOT/config/agents/codex/rules/repo.rules (scope=default, role=shipped defaults, consumer=/home/dev/.codex/rules/repo.rules)
+file-setting pi.config: $ROOT/config/agents/pi/settings.json (scope=default, role=shipped defaults, consumer=/home/dev/.pi/agent/settings.json)
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config paths
+
+=== config validate
+exit: 0
+--- stdout
+yard default: configuration schema valid
+--- stderr
+--- effects
+--- audit
+
+=== config status
+exit: 0
+--- stdout
+yard default materialized-config: absent
+yard default: installed configuration unknown (not inspected)
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config status
+
+=== config set GIT_USER_NAME Fixture
+exit: 2
+--- stdout
+--- stderr
+yard: config set: --scope shared, --scope host or --scope yard is required
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set GIT_USER_NAME Fixture
+
+=== config set --scope host GIT_USER_NAME Fixture
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] config.set: host setting GIT_USER_NAME
+    observed: fingerprint:DIGEST
+    desired: fingerprint:DIGEST
+    guard: persistent setting scope, permissions and ownership are valid
+    guard: the authored target matches the captured baseline or desired content
+    verify: read the persistent target and compare the approved content fingerprint
+--- stderr
+yard: operation declined
+--- effects
+prompt "Set persistent configuration" @ call#1 audit#1 exec#0
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope host GIT_USER_NAME Fixture
+
+=== config set --scope yard --local SSH_PORT 2224
+exit: 1
+--- stdout
+Operation plan: op-ID
+  [apply] config.set: yard setting SSH_PORT
+    observed: fingerprint:DIGEST
+    desired: fingerprint:DIGEST
+    guard: persistent setting scope, permissions and ownership are valid
+    guard: the authored target matches the captured baseline or desired content
+    verify: read the persistent target and compare the approved content fingerprint
+--- stderr
+yard: operation declined
+--- effects
+prompt "Set persistent configuration" @ call#1 audit#1 exec#0
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope yard --local SSH_PORT 2224
+
+=== config set --scope yard --local SSH_PORT 2224 --yes
+exit: 0
+--- stdout
+Operation plan: op-ID
+  [apply] config.set: yard setting SSH_PORT
+    observed: fingerprint:DIGEST
+    desired: fingerprint:DIGEST
+    guard: persistent setting scope, permissions and ownership are valid
+    guard: the authored target matches the captured baseline or desired content
+    verify: read the persistent target and compare the approved content fingerprint
+config set: updated $CONFIG/yards/default/config.env
+--- stderr
+--- effects
+file $CONFIG/generated created dir
+file $CONFIG/generated/integration-locks created dir
+file $CONFIG/yards created dir
+file $CONFIG/yards/default created dir
+file $CONFIG/yards/default/config.env created file
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope yard --local SSH_PORT 2224 --yes
+
+=== config set --scope yard --git SSH_PORT 2224
+exit: 2
+--- stdout
+--- stderr
+yard: prepare config: configuration: SSH_PORT (scalar settings): setting is local-only and cannot be imported from versioned configuration
+yard: Next: use a supported value for the named setting
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope yard --git SSH_PORT 2224
+
+=== config unset GIT_USER_NAME
+exit: 2
+--- stdout
+--- stderr
+yard: config unset: --scope shared, --scope host or --scope yard is required
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config unset GIT_USER_NAME
+
+=== config unset --scope host GIT_USER_NAME
+exit: 0
+--- stdout
+Operation plan: op-ID
+  [skip] config.unset: host setting GIT_USER_NAME
+    observed: fingerprint:DIGEST
+    desired: fingerprint:DIGEST
+    guard: persistent setting scope, permissions and ownership are valid
+    guard: the authored target matches the captured baseline or desired content
+    verify: read the persistent target and compare the approved content fingerprint
+config unset: already current
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config unset --scope host GIT_USER_NAME
+
+=== config import
+exit: 2
+--- stdout
+--- stderr
+yard: config import: --scope shared, --scope host or --scope yard is required
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config import
+
+=== config edit
+exit: 2
+--- stdout
+--- stderr
+yard: config edit: --scope shared, --scope host or --scope yard is required
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config edit
+
+=== config apply --check
+exit: 2
+--- stdout
+--- stderr
+yard: config apply: unknown argument "--check"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config apply --check
+
+=== config apply
+exit: 0
+--- stdout
+Operation plan: op-ID
+  [skip] config.apply.default: local yard default
+    observed: absent; fingerprint:DIGEST
+    desired: fingerprint:DIGEST
+    guard: the selected local target set, desired configuration and yard instance are unchanged
+    guard: each guest config file still holds the bytes observed here, or has converged
+    verify: check native materialized file settings against the approved desired fingerprint
+config apply: no running local yards to refresh
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config apply
+
+=== config sync --check
+exit: 2
+--- stdout
+--- stderr
+yard: config sync: no checkout was provided or registered; run yard config sync connect <git-url>
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config sync --check
+
+=== config repair-alias
+exit: 2
+--- stdout
+--- stderr
+yard: config repair-alias: repair-alias requires --local and one explicit --scope host, shared or yard
+--- effects
+--- audit
+
+=== config reduce-selection
+exit: 2
+--- stdout
+--- stderr
+yard: config reduce-selection requires one optional selection, explicit --scope and --local [--check]
+--- effects
+--- audit
+
+=== config repair-registration
+exit: 1
+--- stdout
+--- stderr
+yard: config repair-registration: yard registration repair requires a safe non-default yard name
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config repair-registration
+
+=== config bogus
+exit: 2
+--- stdout
+--- stderr
+yard: config expects fields, show, paths, set, unset, import, edit, status, apply or sync
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config bogus
+
+=== [yard-pending] -Y named config set --scope yard --local SSH_PORT 2230 --yes
+exit: 1
+--- stdout
+--- stderr
+yard: inspect release transition: operation plan is stale: a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command; failed: tooling-dir (the running tooling is not a published release runtime; want $ROOT/runtime-v2-config-apply/releases/1.2.3-aaaaaaaaaaaa/config)
+--- effects
+--- audit
+
+=== [yard-pending] -Y named config set --scope yard SSH_PORT 2230 --yes
+exit: 1
+--- stdout
+--- stderr
+yard: inspect release transition: operation plan is stale: a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command; failed: tooling-dir (the running tooling is not a published release runtime; want $ROOT/runtime-v2-config-apply/releases/1.2.3-aaaaaaaaaaaa/config)
+--- effects
+--- audit

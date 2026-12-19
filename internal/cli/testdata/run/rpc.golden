@@ -1,0 +1,10 @@
+=== rpc
+exit: 2
+--- stdout
+--- stderr
+yard: rpc requires exactly --stdio
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host -- rpc

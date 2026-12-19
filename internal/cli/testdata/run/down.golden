@@ -1,0 +1,7 @@
+=== down ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare down: project "ghost" was not found
+--- effects
+--- audit

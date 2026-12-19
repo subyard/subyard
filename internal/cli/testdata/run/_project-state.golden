@@ -1,0 +1,11 @@
+=== _project-state
+exit: 2
+--- stdout
+--- stderr
+yard: internal: _project-state expects preview, reserve, finalize, abort, upsert, remove or unregister
+--- effects
+file $CONFIG/projects created dir
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- _project-state

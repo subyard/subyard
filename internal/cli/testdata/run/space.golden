@@ -1,0 +1,37 @@
+=== space
+exit: 0
+--- stdout
+YARD             STATE            USED MEASURED
+default          UNKNOWN             — never
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- space
+
+=== space --refresh
+exit: 1
+--- stdout
+YARD             STATE            USED MEASURED
+default          UNKNOWN             — never
+--- stderr
+yard: space: default: state: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- space --refresh
+
+=== [incus] space --refresh
+exit: 1
+--- stdout
+YARD             STATE            USED MEASURED
+default          RUNNING          1.0G 0s ago
+--- stderr
+yard: space: default: refresh: measure in-yard space: invalid result
+--- effects
+incus exec subyard/yard ["sh" "-c" "set -- / ... [sha256:3b2ea7d12ed4]"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- space --refresh

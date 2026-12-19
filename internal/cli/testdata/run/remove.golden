@@ -1,0 +1,26 @@
+=== remove --help
+exit: 0
+--- stdout
+Usage: yard remove [project]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- remove --help
+
+=== remove ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare remove: project "ghost" was not found
+--- effects
+--- audit
+
+=== remove --soft ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare remove: project "ghost" was not found
+--- effects
+--- audit

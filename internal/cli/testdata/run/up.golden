@@ -1,0 +1,18 @@
+=== up --help
+exit: 0
+--- stdout
+Usage: yard up [project]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- up --help
+
+=== up ghost
+exit: 1
+--- stdout
+--- stderr
+yard: prepare up: project "ghost" was not found
+--- effects
+--- audit

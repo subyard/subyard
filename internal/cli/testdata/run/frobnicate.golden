@@ -1,0 +1,8 @@
+=== frobnicate
+exit: 2
+--- stdout
+--- stderr
+yard: unknown command "frobnicate"
+Try "yard --help".
+--- effects
+--- audit

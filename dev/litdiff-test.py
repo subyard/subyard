@@ -81,6 +81,21 @@ class LitdiffTest(unittest.TestCase):
         self.assertEqual(self.invoke("--base", base, "--head", head),
                          (0, ["literals: 2 before, 2 after; 0 removed, 0 added"], []))
 
+    def test_default_scope_follows_code_into_new_packages(self):
+        base = self.commit({"internal/cli/a.go": 'var a, b, c = "gate", "wire", "kept"\n',
+                            "internal/other/c.go": 'var c = "outside"\n'})
+        head = self.commit({"internal/cli/a.go": 'var c = "kept"\n',
+                            "internal/releasegate/gate.go": 'var a = "gate"\n',
+                            "internal/wiring/wire.go": 'var b = "wire"\n',
+                            "internal/other/c.go": 'var c = "changed outside"\n'})
+        self.assertEqual(self.invoke("--base", base, "--head", head),
+                         (0, ["literals: 3 before, 3 after; 0 removed, 0 added"], []))
+        # Moving out of the scope still counts as a removal.
+        moved = self.commit({"internal/releasegate/gate.go": "package releasegate\n",
+                             "internal/other/gate.go": 'var a = "gate"\n'})
+        self.assertEqual(self.invoke("--base", head, "--head", moved),
+                         (1, ["literals: 3 before, 2 after; 1 removed, 0 added", '  -1 "gate"'], []))
+
     def test_worktree_lists_every_changed_literal(self):
         base = self.commit({"internal/cli/a.go": 'var a, b = "old message", "kept"\n',
                             "internal/cli/a_test.go": 'var t = "test"\n',

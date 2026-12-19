@@ -1,0 +1,18 @@
+=== bind --help
+exit: 0
+--- stdout
+Usage: yard bind [path]
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- bind --help
+
+=== bind /nonexistent
+exit: 1
+--- stdout
+--- stderr
+yard: prepare bind: resolve project path: lstat /nonexistent: no such file or directory
+--- effects
+--- audit

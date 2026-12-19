@@ -1,0 +1,77 @@
+=== network --help
+exit: 0
+--- stdout
+Usage: yard network status [--json]
+       yard network link <yard> <yard> [--port tcp/PORT|udp/PORT] [--yes]
+       yard network unlink <yard> <yard> [--port tcp/PORT|udp/PORT] [--yes]
+       yard network isolation <on|off> [--yes]
+       yard network reconcile [--yes]
+
+Links are bidirectional and apply only to yards on this host.
+With --port, the first yard may connect to that port of the second yard only;
+environment profiles may declare such pairs, which reconcile saves.
+Isolation requires all yards to share one managed Incus bridge.
+The first yard init on a new host, one without a saved network policy or any Incus
+instance, enables isolation; elsewhere it stays as set. Saved links survive either mode.
+Applying isolation or links while isolation is enabled briefly restarts affected running yards
+and closes their active connections.
+While isolation is enabled, yards on the bridge reach the internet, the gateway's DNS/DHCP
+and the host and LAN services their environment profiles declare, but no other host, LAN
+or special-use addresses; applying these host rules needs sudo.
+--- stderr
+--- effects
+--- audit
+
+=== network status
+exit: 1
+--- stdout
+--- stderr
+yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status
+
+=== network status --json
+exit: 1
+--- stdout
+--- stderr
+yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status --json
+
+=== network link a b
+exit: 1
+--- stdout
+--- stderr
+yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network link a b
+
+=== network bogus
+exit: 2
+--- stdout
+--- stderr
+yard: prepare network: invalid network arguments: unknown network command "bogus"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network bogus
+
+=== [incus] network status
+exit: 1
+--- stdout
+--- stderr
+yard: prepare network: get default project network policy: project not found
+--- effects
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status

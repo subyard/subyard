@@ -1,0 +1,137 @@
+=== @ghost status
+exit: 2
+--- stdout
+--- stderr
+yard: yard ghost, config inspection: unknown yard
+--- effects
+--- audit
+
+=== status
+exit: 0
+--- stdout
+golden-host/default  UNKNOWN
+  instance yard (container)
+  ssh      dev:2222
+  projects 0
+  sudo     prompt  (passwordless; coding agents ask before sudo)
+  release  unknown
+    installed release readiness could not be verified
+    next: yard migrate --check
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- status
+
+=== status --all
+exit: 0
+--- stdout
+golden-host/default  UNKNOWN
+  instance yard (container)
+  ssh      dev:2222
+  projects 0
+  sudo     prompt  (passwordless; coding agents ask before sudo)
+  release  unknown
+    installed release readiness could not be verified
+    next: yard migrate --check
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- status --all
+
+=== status --refresh
+exit: 0
+--- stdout
+golden-host/default  UNKNOWN
+  instance yard (container)
+  ssh      dev:2222
+  projects 0
+  sudo     prompt  (passwordless; coding agents ask before sudo)
+  release  unknown
+    installed release readiness could not be verified
+    next: yard migrate --check
+--- stderr
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- status --refresh
+
+=== status --bogus
+exit: 2
+--- stdout
+--- stderr
+yard: unknown option "--bogus"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- status --bogus
+
+=== -Y default status
+exit: 1
+--- stdout
+--- stderr
+yard: status: get server: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- status
+
+=== [incus] status
+exit: 0
+--- stdout
+golden-host/default  RUNNING
+  instance yard (container)
+  ssh      dev:2222
+  projects 0
+  sudo     prompt  (passwordless; coding agents ask before sudo)
+  release  unknown
+    installed release readiness could not be verified
+    next: yard migrate --check
+--- stderr
+--- effects
+file $DATA/logs created dir
+file $DATA/owner-inventory created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- status
+
+=== [incus] -Y default status
+exit: 0
+--- stdout
+yard  RUNNING
+  desired  running  (initialized=true, incus-autostart=)
+  image    desired=images:debian/13 resolved=unknown
+  ip       —
+  ssh      not set up  (run: yard init)
+  ssh-id   drift
+  mounts   none
+  services ssh/docker = ?
+  vscode   ? agent-fwd=off  (yard code <project>)
+  sudo     prompt  (passwordless; coding agents ask before sudo)
+  projects 0  (yard list)
+  profiles github test-vms-client user-dotfiles user-skills
+  agents:
+    claude           unverified (runtime approvals have no supported offline check)
+    codex            ?       (home rule check unavailable; check installation or update Subyard)
+    pi               unverified (runtime approvals have no supported offline check)
+  shared   none
+  security FAIL  (inspect: yard security)
+  space    1.0G  (in-yard rootfs, 0s ago)
+  release  unknown
+    installed release readiness could not be verified
+    next: yard migrate --check
+--- stderr
+--- effects
+incus exec subyard/yard ["sh" "-c" "ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1"]
+incus exec subyard/yard ["sh" "-c" "d=\"/home/$DU\" ... [sha256:ad4d99449dcd]"]
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- status
