@@ -99,7 +99,11 @@ else:
 
 
 secret = re.compile(r"\bsecrets\s*(?:\.|\[)", re.I)
-privileged = re.compile(r"self-hosted|pull_request_target|/dev/kvm|dev/agent-e2e|dev/e2e/")
+# Host-free CI reads this TSV as data for its published config check.
+privileged = re.compile(
+    r"self-hosted|pull_request_target|/dev/kvm|dev/agent-e2e|"
+    r"dev/e2e/(?!published-upgrade-baselines\.tsv(?=[\s\"')]|$))"
+)
 for document in (ci_workflow, deep):
     assert document["permissions"]["contents"] == "read"
     for name, job in document["jobs"].items():
@@ -235,6 +239,16 @@ CANDIDATE_REF = "${{ steps.candidate.outputs.commit }}"
 HEAD_REF = "${{ github.sha }}"
 cpu_condition = "steps.cpu.outputs.run == 'true'"
 
+PUBLISHED_TAG_INPUTS = r"""refs="$(awk -F '\t' 'NF {
+  if ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+  print "refs/tags/v" $1 ":refs/tags/v" $1
+}' dev/e2e/published-upgrade-baselines.tsv)"
+test -n "$refs"
+mapfile -t refspecs <<< "$refs"
+readonly -a refspecs
+"""
+PUBLISHED_TAG_FETCH = 'if git fetch --depth=1 --no-tags --no-write-fetch-head origin "${refspecs[@]}"; then'
+
 
 def dispatch_contract(name, document):
     for job, body in document["jobs"].items():
@@ -243,9 +257,14 @@ def dispatch_contract(name, document):
             uses = action(step)
             context = f"{name}/{job}: {uses or 'run'}"
             arguments = step.get("with", {})
+            script = step.get("run", "").replace("\\\n", " ")
+            # The baseline fetch writes only validated version tags and leaves HEAD alone.
+            if (name, job, step.get("name")) == ("ci.yml", "verify-go", "Fetch published upgrade window tags"):
+                assert script.startswith(PUBLISHED_TAG_INPUTS), context + " must derive refspecs from baseline versions"
+                script = "\n".join(line for line in script.splitlines() if line.strip() != PUBLISHED_TAG_FETCH)
             # All revision changes use reviewed checkout actions, even refs hidden in variables.
             assert not re.search(r"\bgit\b[^\n;&|]*\b(?:fetch|checkout|switch|reset|pull|clone|worktree)\b",
-                step.get("run", "").replace("\\\n", " ")), context + " must not change revisions through shell Git"
+                script), context + " must not change revisions through shell Git"
             if uses == "actions/checkout":
                 publication = name == "release-publish.yml" and job == "publish" and arguments.get("ref") == CANDIDATE_REF
                 assert "ref" not in arguments or arguments["ref"] == HEAD_REF or publication, (
@@ -289,6 +308,18 @@ def require_refusal(filename, document):
         pass
     else:
         raise AssertionError(f"dispatch contract accepted an unsafe {filename} checkout")
+
+
+for original, replacement in (
+    ("refs/tags/v", "refs/heads/"),
+    ('"${refspecs[@]}"', '"${{ inputs.commit }}"'),
+    ("exit 0", "git checkout FETCH_HEAD"),
+):
+    unsafe = deepcopy(ci_workflow)
+    fetch = select_step(unsafe["jobs"]["verify-go"], name="Fetch published upgrade window tags")
+    assert original in fetch["run"]
+    fetch["run"] = fetch["run"].replace(original, replacement)
+    require_refusal("ci.yml", unsafe)
 
 
 # A disabled Go cache must never excuse an input checkout or a missing/late guard.

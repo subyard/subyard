@@ -115,11 +115,15 @@ jobs:
       # The ordinary Go suite also runs from source trees without Git metadata.
       - name: Fetch published upgrade window tags
         run: |
-          refs="$(awk -F '\t' 'NF { print "refs/tags/v" $1 ":refs/tags/v" $1 }' dev/e2e/published-upgrade-baselines.tsv)"
+          refs="$(awk -F '\t' 'NF {
+            if ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+            print "refs/tags/v" $1 ":refs/tags/v" $1
+          }' dev/e2e/published-upgrade-baselines.tsv)"
           test -n "$refs"
           mapfile -t refspecs <<< "$refs"
+          readonly -a refspecs
           for attempt in 1 2 3; do
-            if git fetch --depth=1 --no-tags origin "${refspecs[@]}"; then
+            if git fetch --depth=1 --no-tags --no-write-fetch-head origin "${refspecs[@]}"; then
               exit 0
             fi
             if (( attempt < 3 )); then
