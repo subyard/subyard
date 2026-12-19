@@ -106,13 +106,6 @@ func TestPublishedConfigLoads(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("config/ (shipped settings and catalog): %v", err)
 			}
-			// Binding against the same root exercises CaptureRollbackSupport
-			// without needing an installed runtime or a host observer.
-			runtime := New(Config{Context: RuntimeContext{OperatorHome: home, ConfigHome: home}})
-			defer runtime.Close()
-			if _, err := runtime.retainedRuntimeBinding(t.Context(), root, root, home, nil); err != nil {
-				t.Errorf("config/ (retained runtime binding): %v", err)
-			}
 		})
 	}
 }

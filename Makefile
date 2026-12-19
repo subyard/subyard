@@ -40,6 +40,7 @@ testing-docs-check:
 
 lint:
 	bash dev/lint.sh
+	$(GO) vet -tags publishedconfig ./internal/adapters/releaseruntime/
 
 # A behavior-preserving refactor keeps the Go string literals of the refactor scope.
 LITDIFF_BASE ?= origin/master

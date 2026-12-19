@@ -118,7 +118,15 @@ jobs:
           refs="$(awk -F '\t' 'NF { print "refs/tags/v" $1 ":refs/tags/v" $1 }' dev/e2e/published-upgrade-baselines.tsv)"
           test -n "$refs"
           mapfile -t refspecs <<< "$refs"
-          git fetch --depth=1 --no-tags origin "${refspecs[@]}"
+          for attempt in 1 2 3; do
+            if git fetch --depth=1 --no-tags origin "${refspecs[@]}"; then
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              sleep "$((2 * attempt))"
+            fi
+          done
+          exit 1
       - name: Check published config readability
         run: TMPDIR=/tmp go test -tags publishedconfig -count=1 ./internal/adapters/releaseruntime -run '^TestPublishedConfigLoads$'
       - name: Go verification
