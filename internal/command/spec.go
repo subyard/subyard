@@ -8,6 +8,8 @@ import (
 
 // Spec is the typed declaration of one registry row: how admission classifies
 // each of its verbs and options. The family's Traits hold the rest of its policy.
+// Until the grammar consumes it, Spec is the test oracle that
+// pins the registry and the golden command table; production does not read it.
 type Spec struct {
 	// Verbs maps each registry verb, or "" for a command without verbs, to
 	// VerbRead, VerbWrite, VerbEarly or the repair member its parser declares.

@@ -250,8 +250,8 @@ func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 		"gateRecord":   {"yard_gate_verdict.go:gateAdmission", "yard_gate_verdict.go:gateSkipped", "cli.go:Handle"},
 		"gateDeclared": {"yard_gate_verdict.go:setGateSubject", "yard_gate_verdict.go:gateSubject"},
 		"gatePlanned":  {"yard_gate_verdict.go:bindGate", "cli.go:Handle"},
+		"gateAdmitted": {"admission.go:admitReleaseGate", "admission.go:admitTeardownGate", "admission.go:admitTeardownInvocation", "admission.go:admitRPCOperation", "invocation.go:run", "invocation.go:internalEntry", "invocation.go:earlyStage", "invocation.go:gateStage", "invocation.go:scopeStage", "cli.go:Handle", "cli.go:runReleaseTransitionYardCommandIO", "registered_yard_migration.go:finishRegisteredInitMigrations", "yard_gate_verdict.go:gateAdmission", "yard_scoped_gate.go:guardEffects", "resource_commands.go:runResourceCommand"},
 	}
-	admissionFiles := []string{"admission.go", "invocation.go", "cli.go", "registered_yard_migration.go", "yard_gate_verdict.go", "yard_scoped_gate.go", "resource_commands.go"}
 	files, err := filepath.Glob(filepath.Join(repositoryRoot(t), "internal/cli/*.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -277,9 +277,6 @@ func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 				}
 				if sites, watched := allowed[selector.Sel.Name]; watched && !slices.Contains(sites, site) {
 					t.Errorf("%s reads %s outside the gate", site, selector.Sel.Name)
-				}
-				if selector.Sel.Name == "gateAdmitted" && !slices.Contains(admissionFiles, filepath.Base(path)) {
-					t.Errorf("%s reads gateAdmitted outside the admission owners", site)
 				}
 				return true
 			})

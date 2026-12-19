@@ -94,12 +94,12 @@ func Parse(reader io.Reader) (Manifest, error) {
 			Options:      strings.Fields(fields[12]),
 			Verbs:        strings.Fields(fields[13]),
 		}
+		if err := definition.Validate(); err != nil {
+			return Manifest{}, fmt.Errorf("command manifest line %d: %w", lineNumber, err)
+		}
 		// Script handlers are not part of the grammar: every row names a family.
 		if definition.Family == FamilyNone {
 			return Manifest{}, fmt.Errorf("command manifest line %d: %w", lineNumber, fmt.Errorf("invalid handler %q", fields[2]))
-		}
-		if err := definition.Validate(); err != nil {
-			return Manifest{}, fmt.Errorf("command manifest line %d: %w", lineNumber, err)
 		}
 		index := len(manifest.commands)
 		for _, name := range append([]string{definition.Name}, definition.Aliases...) {
