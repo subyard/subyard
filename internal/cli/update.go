@@ -241,6 +241,59 @@ func (cli *CLI) profileRuntimeRollbackHooks(ctx context.Context, root string, lo
 	return hooks, nil
 }
 
+// A release transition loads every yard from shipped and persisted settings.
+// A command-only setting has no persisted scope, so the transition always uses
+// its shipped default. The update refuses a differing caller value instead of
+// dropping it; one equal to the value the transition uses passes.
+func (cli *CLI) releaseCommandOnlySettingRefusals(loaded config.Loaded) error {
+	var transition *config.Loaded
+	var refusals []error
+	for _, definition := range cli.catalog.SettingCatalog() {
+		value, set := cli.baseEnv[definition.Name]
+		if !set || !commandOnlySetting(definition) {
+			continue
+		}
+		if transition == nil {
+			fresh, err := cli.loadReleaseTransitionContext(loaded.Context.YardName, loaded.Context.Paths.ConfigHome, nil)
+			if err != nil {
+				// The update's own preparation reports an unloadable configuration.
+				return nil
+			}
+			transition = &fresh
+		}
+		// This is the running (source) release's shipped value; the target's is not loaded here.
+		used := transition.Environment[definition.Name]
+		value, _ = cli.catalog.CanonicalSettingValue(definition.Name, value)
+		// Without a shipped value the adapter's own fallback applies; it is not known here.
+		if used == "" || sameSettingValue(definition, value, used) {
+			continue
+		}
+		if definition.Sensitive {
+			refusals = append(refusals, fmt.Errorf(
+				"temporary %s differs from the value used by the release update; remove the command override before updating",
+				definition.Name))
+			continue
+		}
+		refusals = append(refusals, fmt.Errorf(
+			"temporary %s=%s differs from %s used by the release update; remove the command override before updating",
+			definition.Name, value, used))
+	}
+	return domain.CollectRefusals(refusals...)
+}
+
+func commandOnlySetting(definition config.SettingDefinition) bool {
+	return slices.Contains(definition.Scopes, config.ScopeCommand) && !slices.ContainsFunc(definition.Scopes, func(scope config.SettingScope) bool {
+		return scope == config.ScopeShared || scope == config.ScopeHost || scope == config.ScopeYard
+	})
+}
+
+func sameSettingValue(definition config.SettingDefinition, left, right string) bool {
+	if definition.Type == config.SettingAbsolutePath && left != "" && right != "" {
+		return filepath.Clean(left) == filepath.Clean(right)
+	}
+	return left == right
+}
+
 func (cli *CLI) releaseTransitionInheritedSettingIDs() []string {
 	return cli.commandInputs.InheritedSettingIDs()
 }

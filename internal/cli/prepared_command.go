@@ -1268,9 +1268,15 @@ func (prepared *preparedCommand) prepareRemote(ctx context.Context, _ *initBoots
 }
 
 func (prepared *preparedCommand) prepareUpdate(ctx context.Context, _ *initBootstrap) error {
+	settings := prepared.CLI.releaseCommandOnlySettingRefusals(prepared.Loaded)
 	execution, err := prepared.CLI.prepareRelease(ctx, prepared.Loaded, prepared.Arguments)
 	if err != nil {
-		return err
+		return domain.CollectRefusals(settings, err)
+	}
+	// Help runs no transition.
+	if settings != nil && execution.prepared.Action != "update.help" {
+		_ = execution.Close()
+		return settings
 	}
 	if expected := prepared.CLI.releaseRepairTarget; expected != "" {
 		if execution.prepared.Action != "update.activate" || !execution.prepared.RepairCurrent ||
