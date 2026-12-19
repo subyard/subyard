@@ -481,10 +481,10 @@ command_not_found: remote
 command_not_found: remote
 
 === update
-plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 
 === {"exact":true} update
-plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 
 === migrate
 plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
@@ -739,13 +739,13 @@ command_not_found: _keys-init
 command_not_found: _keys-init
 
 === update --check
-plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 
 === update --version --check
-plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
+plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 
 === update --rollback
-plan_failed: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback
+plan_failed: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 
 === teardown --full
 plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
