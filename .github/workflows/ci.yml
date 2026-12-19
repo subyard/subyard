@@ -112,6 +112,15 @@ jobs:
           set -o pipefail
           mkdir -p .build/ci-logs
           make lint 2>&1 | tee .build/ci-logs/lint.log
+      # The ordinary Go suite also runs from source trees without Git metadata.
+      - name: Fetch published upgrade window tags
+        run: |
+          refs="$(awk -F '\t' 'NF { print "refs/tags/v" $1 ":refs/tags/v" $1 }' dev/e2e/published-upgrade-baselines.tsv)"
+          test -n "$refs"
+          mapfile -t refspecs <<< "$refs"
+          git fetch --depth=1 --no-tags origin "${refspecs[@]}"
+      - name: Check published config readability
+        run: TMPDIR=/tmp go test -tags publishedconfig -count=1 ./internal/adapters/releaseruntime -run '^TestPublishedConfigLoads$'
       - name: Go verification
         run: |
           set -o pipefail
