@@ -39,6 +39,7 @@ type fakeIncusVM struct {
 	config         map[string]string
 	ip             string
 	qmpLog         string
+	failStart      bool
 	agentKeyWrites []guestKeyWrite
 }
 
@@ -229,6 +230,9 @@ func (fake *fakeIncus) instance(project *fakeIncusProject, args []string) (strin
 			return "", nil
 		}
 	case "start":
+		if vm.failStart {
+			return "", fmt.Errorf("instance %s is busy", name)
+		}
 		vm.status = "RUNNING"
 		return "", nil
 	case "stop":

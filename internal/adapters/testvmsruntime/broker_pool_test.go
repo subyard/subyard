@@ -222,9 +222,10 @@ func (f *brokerPoolFixture) failRelease(victim LeaseGrant) LeaseSlot {
 func (f *brokerPoolFixture) assertNoCallsToSlot(index int) {
 	f.t.Helper()
 	cfg := f.rt.slotRuntime(index, "").Config
+	held := f.slot(index).State == SlotHeld
 	for _, call := range f.incus.calls {
 		// The reaper reads held VMs' states to restart one a guest reset left stopped.
-		if len(call) > 1 && call[1] == "list" {
+		if held && len(call) > 1 && call[1] == "list" {
 			continue
 		}
 		if call[0] == cfg.Incus && (incusCallProject(call[1:]) == cfg.Project || slices.Contains(call, cfg.Network)) {

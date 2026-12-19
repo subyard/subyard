@@ -107,6 +107,28 @@ func TestReaperBoundsGuestResetRestarts(t *testing.T) {
 	}
 }
 
+// A start that keeps failing leaves the same log of a long run; it does not reset the count.
+func TestReaperBoundsFailingGuestResetStarts(t *testing.T) {
+	f := newBrokerPoolFixture(t, 1)
+	f.acquire(1, "failing-start")
+	cfg := f.rt.slotRuntime(1, "").Config
+	vm := f.incus.projects[cfg.Project].instances[cfg.vm(1)]
+	vm.status, vm.failStart = "STOPPED", true
+	vm.qmpLog = qmpRun(f.now.Add(-time.Hour), f.now.Add(-time.Minute), qmpGuestReset, qmpHostQuit)
+	for range guestResetRestartLimit + 2 {
+		brokerMust(t, f.rt.ReapExpired(f.ctx, f.store))
+		f.now = f.now.Add(time.Minute)
+	}
+	var want []string
+	for range guestResetRestartLimit {
+		want = append(want, "guest.reset-restart-failed")
+	}
+	want = append(want, "guest.reset-restart-refused")
+	if kinds := guestResetEventKinds(t, f); fmt.Sprint(kinds) != fmt.Sprint(want) {
+		t.Errorf("guest reset events = %v, want %v", kinds, want)
+	}
+}
+
 func guestResetEventKinds(t *testing.T, f *brokerPoolFixture) []string {
 	t.Helper()
 	batch, err := f.rt.Events.Export()

@@ -1577,7 +1577,10 @@ cleanup; cleanup failures keep the slot unavailable through quarantine and recov
 Some Incus builds serve a guest reboot by stopping the VM and then fail to start it again. The
 reaper starts a held lease's VM whose QMP log ends in that guest reset and host quit, at least 30
 seconds after the stop, and records `guest.reset-restart`. It leaves a guest poweroff, a host stop
-or an unreadable log alone, and stops after three restarts of guests that ran under ten minutes.
+or an unreadable log alone. A failed start records `guest.reset-restart-failed` and is retried on
+the next pass. After three restarts in a row, where a new stop after a guest run of ten minutes or
+more starts the count again, it records `guest.reset-restart-refused` and leaves the VM stopped.
+Both failure kinds appear in the pool error journal.
 
 A rebooting guest does not prevent fencing at the data route. No subsequent lease receives a prior
 lease's disk or key. Generation, epoch, lease ID and server-side capability verification fence old

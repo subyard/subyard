@@ -36,6 +36,9 @@ type guestResetRestarts struct {
 
 type guestResetVMRecord struct {
 	Restarts int `json:"restarts"`
+	// LastStop is the stop of the last restart. A failed start leaves the same log, so only a
+	// new stop after a long run resets the count.
+	LastStop time.Time `json:"last_stop,omitzero"`
 	// RefusedStop is the stop the limit already refused, so the refusal is recorded once.
 	RefusedStop time.Time `json:"refused_stop,omitzero"`
 }
@@ -130,7 +133,8 @@ func (runtime *Runtime) restartGuestResetStop(
 		return 0, err
 	}
 	record := restarts.VMs[vm]
-	if !run.StartedAt.IsZero() && run.StoppedAt.Sub(run.StartedAt) >= guestResetStableRun {
+	if !record.LastStop.Equal(run.StoppedAt) && !run.StartedAt.IsZero() &&
+		run.StoppedAt.Sub(run.StartedAt) >= guestResetStableRun {
 		record.Restarts = 0
 	}
 	event := BrokerEvent{
@@ -152,6 +156,7 @@ func (runtime *Runtime) restartGuestResetStop(
 		return 0, errors.Join(writeGuestResetRestarts(path, restarts), recordErr)
 	}
 	record.Restarts++
+	record.LastStop = run.StoppedAt
 	restarts.VMs[vm] = record
 	// The count is durable before the start, so an interrupted tick cannot restart without bound.
 	if err := writeGuestResetRestarts(path, restarts); err != nil {
