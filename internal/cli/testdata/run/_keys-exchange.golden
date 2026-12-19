@@ -7,4 +7,4 @@ yard: keys: _keys-exchange needs an action
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- _keys-exchange
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- _keys-exchange

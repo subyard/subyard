@@ -7,7 +7,7 @@ Usage: yard shell [--root] [PROJECT] [-- COMMAND...]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- shell --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- shell --help
 
 === shell
 exit: 1
@@ -19,7 +19,7 @@ exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- shell
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- shell
 
 === shell --root
 exit: 1
@@ -31,7 +31,7 @@ exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- shell --root
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- shell --root
 
 === [incus] shell
 exit: 127
@@ -43,7 +43,7 @@ exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
 exec incus ["exec" "yard" "--project" "subyard" "--user" "0" "--group" "0" "--env" "HOME=/home/dev" "--env" "SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock" "--cwd" "/home/dev" "-t" "--" "/usr/sbin/runuser" "-u" "dev" "--" "bash" "-l"]
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- shell
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- shell
 
 === [yard-pending] -Y named shell
 exit: 1
@@ -55,7 +55,7 @@ exec incus ["list" "yard-named" "--project" "subyard-named" "-f" "csv" "-c" "ns"
 file $ROOT/data created dir
 file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- shell
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- shell
 
 === [yard-pending] -Y default shell
 exit: 1
@@ -67,4 +67,4 @@ exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
 file $ROOT/data created dir
 file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=yard op=op-ID -- shell
+TIME pid=PID cwd=$ROOT where=host op=op-ID -- shell

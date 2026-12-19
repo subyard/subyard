@@ -7,9 +7,9 @@ Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollbac
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --help
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === update --check
 exit: 1
@@ -20,7 +20,7 @@ yard: update: release-transition-uninitialized: current runtime is missing; use 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --check
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --check
 
 === update --check --json
 exit: 1
@@ -31,7 +31,7 @@ yard: update: release-transition-uninitialized: current runtime is missing; use 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --check --json
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --check --json
 
 === update --version 9.9.9 --check
 exit: 1
@@ -42,7 +42,7 @@ yard: update: release-transition-uninitialized: current runtime is missing; use 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --version 9.9.9 --check
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --version 9.9.9 --check
 
 === update --version --check
 exit: 1
@@ -55,7 +55,7 @@ yard: update: release-transition-uninitialized: current runtime is missing; use 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --version --check
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --version --check
 
 === update --version 9.9.9
 exit: 1
@@ -70,7 +70,7 @@ file $DATA/logs created dir
 file $DATA/logs/updates created dir
 file $DATA/logs/updates/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --version 9.9.9
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --version 9.9.9
 
 === update --rollback
 exit: 1
@@ -85,7 +85,7 @@ file $DATA/logs created dir
 file $DATA/logs/updates created dir
 file $DATA/logs/updates/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --rollback
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --rollback
 
 === update --offline
 exit: 1
@@ -100,7 +100,7 @@ file $DATA/logs created dir
 file $DATA/logs/updates created dir
 file $DATA/logs/updates/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --offline
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --offline
 
 === update --force
 exit: 1
@@ -115,7 +115,7 @@ file $DATA/logs created dir
 file $DATA/logs/updates created dir
 file $DATA/logs/updates/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update --force
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --force
 
 === update
 exit: 1
@@ -130,7 +130,7 @@ file $DATA/logs created dir
 file $DATA/logs/updates created dir
 file $DATA/logs/updates/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- update
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update
 
 === [yard-pending] -Y named update --check
 exit: 1
@@ -141,7 +141,7 @@ yard: update: lstat $ROOT/scripts/install-runtime-release.sh: no such file or di
 file $ROOT/data created dir
 file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- update --check
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- update --check
 
 === [yard-pending] -Y named update --yes
 exit: 1
@@ -156,4 +156,4 @@ file $ROOT/data/logs created dir
 file $ROOT/data/logs/updates created dir
 file $ROOT/data/logs/updates/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- update --yes
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- update --yes

@@ -7,7 +7,7 @@ Usage: yard start
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- start --help
 
 === start
 exit: 2
@@ -18,7 +18,7 @@ yard: prepare start: get server extensions: Get "http://unix.socket/1.0": dial u
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- start
 
 === [incus] start --yes
 exit: 1
@@ -35,7 +35,7 @@ yard: start: resolve incus-admin group: group: unknown group incus-admin
 incus exec subyard/yard ["python3" "-B" "-c" "#!/usr/bin/env python3 ... [sha256:14c61f265029]" "host-errors-put"]
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- start --yes
 
 === [incus-stopped] start --yes
 exit: 1
@@ -51,4 +51,4 @@ yard: start: resolve incus-admin group: group: unknown group incus-admin
 --- effects
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- start --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- start --yes

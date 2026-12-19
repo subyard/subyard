@@ -7,7 +7,7 @@ Usage: yard clone <url> [name]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- clone --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- clone --help
 
 === clone
 exit: 1
@@ -28,4 +28,4 @@ file $CONFIG/projects created dir
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- clone https://example.invalid/repo.git
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- clone https://example.invalid/repo.git

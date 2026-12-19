@@ -12,7 +12,7 @@ Without a profile, install the selected toolchains without changing profile sele
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision --help
 
 === provision -l
 exit: 0
@@ -30,7 +30,7 @@ Provisionable profiles:
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision -l
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision -l
 
 === provision ghost
 exit: 2
@@ -41,7 +41,7 @@ yard: prepare provision: unknown environment profile "ghost"
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision ghost
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision ghost
 
 === provision
 exit: 1
@@ -52,7 +52,7 @@ yard: prepare provision action: get server extensions: Get "http://unix.socket/1
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision
 
 === [incus] provision --yes
 exit: 1
@@ -63,7 +63,7 @@ yard: prepare provision action: check provision profile "github": golden adapter
 adapter provision profile-check ["--check" "github"] @ call#1 audit#1 exec#0 incus-exec#0 incus-power#0 incus-config#0
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- provision --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision --yes
 
 === [yard-pending] -Y default provision --yes
 exit: 0
@@ -79,7 +79,7 @@ Operation plan: op-ID
 file $ROOT/data created dir
 file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=yard op=op-ID -- provision --yes
+TIME pid=PID cwd=$ROOT where=host op=op-ID -- provision --yes
 
 === [yard-pending] -Y named provision --yes
 exit: 1

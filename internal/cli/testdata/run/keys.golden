@@ -29,9 +29,9 @@ Profile consumer: qa-pool (* zone).
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- keys --help
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === keys list
 exit: 1
@@ -42,9 +42,9 @@ yard: keys list: host credential ledger is not initialized — run: yard init
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- keys list
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys list
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === keys status
 exit: 0
@@ -55,9 +55,9 @@ credential ledger is not initialized (run: yard init)
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- keys status
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys status
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === keys bogus
 exit: 1
@@ -68,7 +68,7 @@ yard: keys: unknown keys command "bogus" (run: yard keys --help)
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- keys bogus
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys bogus
 
 === keys add
 exit: 1
@@ -79,4 +79,4 @@ yard: keys: keys add needs a label
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- keys add
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys add

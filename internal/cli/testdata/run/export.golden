@@ -7,7 +7,7 @@ Usage: yard export [path]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- export --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- export --help
 
 === export ghost
 exit: 1

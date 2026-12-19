@@ -31,7 +31,7 @@ yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- network status
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status
 
 === network status --json
 exit: 1
@@ -42,7 +42,7 @@ yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- network status --json
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status --json
 
 === network link a b
 exit: 1
@@ -53,7 +53,7 @@ yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- network link a b
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network link a b
 
 === network bogus
 exit: 2
@@ -64,7 +64,7 @@ yard: prepare network: invalid network arguments: unknown network command "bogus
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- network bogus
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network bogus
 
 === [incus] network status
 exit: 1
@@ -74,4 +74,4 @@ yard: prepare network: get default project network policy: project not found
 --- effects
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- network status
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status

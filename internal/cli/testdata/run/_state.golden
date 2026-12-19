@@ -8,4 +8,4 @@ file $CONFIG/projects created dir
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- _state
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- _state

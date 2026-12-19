@@ -9,9 +9,9 @@ After success, offer provisioning for selected profiles that need it.
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- migrate --help
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === migrate --check
 exit: 1
@@ -22,7 +22,7 @@ yard: prepare migrate: release-transition-uninitialized: current runtime is miss
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- migrate --check
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --check
 
 === migrate --check --json
 exit: 1
@@ -33,7 +33,7 @@ yard: prepare migrate: release-transition-uninitialized: current runtime is miss
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- migrate --check --json
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --check --json
 
 === migrate
 exit: 1
@@ -44,4 +44,4 @@ yard: prepare migrate: release-transition-uninitialized: current runtime is miss
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- migrate
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate

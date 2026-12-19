@@ -12,7 +12,7 @@ Disable preserves shared credentials. Status reports selection, connection and o
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- profile --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile --help
 
 === profile list
 exit: 0
@@ -47,7 +47,7 @@ Environment profiles (shipped defaults,  scope, :0):
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- profile list
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile list
 
 === profile list --json
 exit: 0
@@ -58,7 +58,7 @@ exit: 0
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- profile list --json
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile list --json
 
 === profile status ghost
 exit: 1
@@ -69,7 +69,7 @@ yard: prepare profile: profile "ghost" does not declare a scoped owner service
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- profile status ghost
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile status ghost
 
 === profile enable ghost
 exit: 1
@@ -80,7 +80,7 @@ yard: prepare profile: profile "ghost" does not declare a scoped owner service
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- profile enable ghost
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile enable ghost
 
 === profile disable ghost
 exit: 1
@@ -91,7 +91,7 @@ yard: prepare profile: profile "ghost" does not declare a scoped owner service
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- profile disable ghost
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile disable ghost
 
 === profile setup ghost
 exit: 1
@@ -102,4 +102,4 @@ yard: prepare profile: profile "ghost" does not declare a scoped owner service
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- profile setup ghost
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile setup ghost

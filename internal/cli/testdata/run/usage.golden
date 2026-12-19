@@ -7,7 +7,7 @@ Usage: yard usage [CCUSAGE ARG...]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- usage --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- usage --help
 
 === usage
 exit: 1
@@ -19,7 +19,7 @@ exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- usage
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- usage
 
 === [incus] usage
 exit: 1
@@ -31,4 +31,4 @@ exec incus ["list" "yard" "--project" "subyard" "-f" "csv" "-c" "ns"]
 exec incus ["exec" "yard" "--project" "subyard" "--" "sh" "-eu" "-c" "[ -f /usr/local/bin/ccusage ] && [ ! -L /usr/local/bin/ccusage ] && [ -x /usr/local/bin/ccusage ]"]
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- usage
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- usage

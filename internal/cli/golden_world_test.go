@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +55,16 @@ type goldenWorld struct {
 	calls atomic.Int32
 }
 
+// goldenHost pins the host facts that the CLI reads from the process rather
+// than from its fixture: the audit side, which the process environment or
+// /run/systemd/container sets, and the owner host ID, which defaults to the
+// host name. It returns the environment assignment of the host ID.
+func goldenHost(t *testing.T) string {
+	t.Helper()
+	t.Setenv("SUBYARD_SIDE", "host")
+	return "SUBYARD_HOST_ID=golden-host"
+}
+
 // goldenToken names a temporary path in the goldens.
 type goldenToken struct{ path, token string }
 
@@ -70,7 +81,7 @@ func newGoldenWorld(t *testing.T, world string) *goldenWorld {
 	}
 	fixture := newFixture(t, withBase(base), withCheckoutConfig(), withAudit(), withCommands(goldenTools...))
 	host := filepath.Join(fixture.Root, "host")
-	environment := append(slices.Clone(fixture.Environment), "HOST_BASE="+host, "RESTRICTED_DISK_PATHS="+host,
+	environment := append(slices.Clone(fixture.Environment), goldenHost(t), "HOST_BASE="+host, "RESTRICTED_DISK_PATHS="+host,
 		"SUBYARD_POWER_LIBEXEC_DIR="+filepath.Join(host, "libexec"),
 		"SUBYARD_POWER_RECONCILER_PATH="+filepath.Join(host, "libexec", "yard-boot-reconcile"),
 		"SUBYARD_POWER_UNIT_PATH="+filepath.Join(host, "subyard-power-reconcile.service"))
@@ -151,7 +162,7 @@ func newPendingGoldenWorld(t *testing.T, sockets string) *goldenWorld {
 	environment := slices.DeleteFunc(slices.Clone(options.Environment), func(assignment string) bool {
 		return strings.HasPrefix(assignment, "SUBYARD_NO_AUDIT=") || strings.HasPrefix(assignment, "PATH=")
 	})
-	options.Environment = append(environment, "PATH="+os.Getenv("PATH"),
+	options.Environment = append(environment, goldenHost(t), "PATH="+os.Getenv("PATH"),
 		"SUBYARD_INCUS_SOCKET="+filepath.Join(sockets, "absent-incus.socket"))
 	integrations := &integrationRuntimeFixture{plan: reconcileruntime.IntegrationPlan{Fingerprint: strings.Repeat("c", 64), Scope: strings.Repeat("c", 64)}}
 	options.IntegrationRuntime = func(config.Loaded) IntegrationRuntime { return integrations }
@@ -316,11 +327,44 @@ func goldenArguments(arguments []string) []string {
 // varies: its outputs that name it have runs of two or more spaces collapsed
 // to two and do not pin column alignment.
 func (world *goldenWorld) stream(text string) string {
+	text = dropGoldenHostFacts(text)
 	if !world.collapse || !slices.ContainsFunc(world.tokens, func(token goldenToken) bool { return strings.Contains(text, token.path) }) {
 		return text
 	}
 	return goldenSpaces.ReplaceAllString(world.normalize(text), "  ")
 }
+
+// dropGoldenHostFacts removes the host preflight notices of the machine the
+// test runs on, its CPU, devices, memory, storage, OS and NetworkManager,
+// from text and JSON installation checks, and lowers their notice counts.
+// The notices of the shimmed tools stay.
+func dropGoldenHostFacts(text string) string {
+	dropped := 0
+	for _, pattern := range goldenHostFacts {
+		text = pattern.ReplaceAllStringFunc(text, func(string) string {
+			dropped++
+			return ""
+		})
+	}
+	if dropped == 0 {
+		return text
+	}
+	text = strings.ReplaceAll(text, ",]", "]")
+	return goldenNoticeCount.ReplaceAllStringFunc(text, func(match string) string {
+		parts := goldenNoticeCount.FindStringSubmatch(match)
+		count, _ := strconv.Atoi(parts[2])
+		return parts[1] + strconv.Itoa(count-dropped) + parts[3]
+	})
+}
+
+var (
+	goldenHostFact  = `host\.preflight\.(?:os|cpu\.[^:"]+|kvm|nested\.[^:"]+|resources\.[^:"]+|storage|network-manager\.[^:"]+)`
+	goldenHostFacts = []*regexp.Regexp{
+		regexp.MustCompile(`(?m)^ *\[notice\] ` + goldenHostFact + `: .*\n *next: yard check --host\n`),
+		regexp.MustCompile(`\{"id":"` + goldenHostFact + `","class":"notice"[^{}]*\},?`),
+	}
+	goldenNoticeCount = regexp.MustCompile(`(, |"notice":)(\d+)( notices|[,}])`)
+)
 
 var (
 	// goldenRandomName matches the random part of a created file name.
@@ -426,6 +470,8 @@ var goldenVolatile = []struct {
 	// inode numbers, owner and modification times.
 	{regexp.MustCompile(`fingerprint:[0-9a-f]{64}`), "fingerprint:DIGEST"},
 	{regexp.MustCompile(`archive sha256 [0-9a-f]{64}`), "archive sha256 DIGEST"},
+	// "auto" resolves to two thirds of the host's CPUs, at most four.
+	{regexp.MustCompile(`(E2E_VM_CPU +)[1-4]( +derived )`), "${1}N${2}"},
 }
 
 // normalize replaces the world's temporary paths, in the order of its

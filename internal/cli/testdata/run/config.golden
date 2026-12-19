@@ -22,7 +22,7 @@ Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-l
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config --help
 
 === config fields
 exit: 0
@@ -133,7 +133,7 @@ AGENT_<name>_{CONFIG,RULES,CONFIG_DEST,RULES_DEST,PROVISION,COMMAND,CHECK,DEPEND
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config fields
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config fields
 
 === config show
 exit: 0
@@ -179,7 +179,7 @@ E2E_DISK_BUDGET                0GiB                                             
 E2E_DISK_RESERVE               5GiB                                                                      default  built-in resolver default                                        yard init
 E2E_MEMORY_RESERVE             4GiB                                                                      default  built-in resolver default                                        yard init
 E2E_VM_BOOT_TIMEOUT            300                                                                       default  $ROOT/config/subyard.env:26                    next command
-E2E_VM_CPU                     4                                                                         derived  resolver normalization                                           next command
+E2E_VM_CPU                     N                                                                         derived  resolver normalization                                           next command
 E2E_VM_DISK                    20GiB                                                                     default  $ROOT/config/subyard.env:24                    next command
 E2E_VM_IMAGE                   images:debian/13/cloud                                                    default  $ROOT/config/subyard.env:21                    next command
 E2E_VM_MAX_CPU                 auto                                                                      default  built-in resolver default                                        next command
@@ -232,7 +232,7 @@ YARD_KIND                      container                                        
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config show
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config show
 
 === config paths
 exit: 0
@@ -260,7 +260,7 @@ generated-consumers: $CONFIG/generated
 credential-ledger: $CONFIG/keys
 project-state: $CONFIG/projects
 support-tools: $CONFIG/tools
-owner-host-id: yard (proposed; saved by first config sync)
+owner-host-id: golden-host (proposed; saved by first config sync)
 versioned-config-manifest: $CONFIG/.sync/manifest.json
 versioned-config-checkout: <not registered>
 file-setting claude.config: $ROOT/config/agents/claude/settings.json (scope=default, role=shipped defaults, consumer=/home/dev/.claude/settings.json)
@@ -272,7 +272,7 @@ file-setting pi.config: $ROOT/config/agents/pi/settings.json (scope=default, rol
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config paths
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config paths
 
 === config validate
 exit: 0
@@ -292,7 +292,7 @@ yard default: installed configuration unknown (not inspected)
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config status
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config status
 
 === config set GIT_USER_NAME Fixture
 exit: 2
@@ -303,7 +303,7 @@ yard: config set: --scope shared, --scope host or --scope yard is required
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config set GIT_USER_NAME Fixture
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set GIT_USER_NAME Fixture
 
 === config set --scope host GIT_USER_NAME Fixture
 exit: 1
@@ -322,7 +322,7 @@ prompt "Set persistent configuration" @ call#1 audit#1 exec#0
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config set --scope host GIT_USER_NAME Fixture
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope host GIT_USER_NAME Fixture
 
 === config set --scope yard --local SSH_PORT 2224
 exit: 1
@@ -341,7 +341,7 @@ prompt "Set persistent configuration" @ call#1 audit#1 exec#0
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config set --scope yard --local SSH_PORT 2224
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope yard --local SSH_PORT 2224
 
 === config set --scope yard --local SSH_PORT 2224 --yes
 exit: 0
@@ -364,7 +364,7 @@ file $CONFIG/yards/default/config.env created file
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config set --scope yard --local SSH_PORT 2224 --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope yard --local SSH_PORT 2224 --yes
 
 === config set --scope yard --git SSH_PORT 2224
 exit: 2
@@ -376,7 +376,7 @@ yard: Next: use a supported value for the named setting
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config set --scope yard --git SSH_PORT 2224
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope yard --git SSH_PORT 2224
 
 === config unset GIT_USER_NAME
 exit: 2
@@ -387,7 +387,7 @@ yard: config unset: --scope shared, --scope host or --scope yard is required
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config unset GIT_USER_NAME
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config unset GIT_USER_NAME
 
 === config unset --scope host GIT_USER_NAME
 exit: 0
@@ -405,7 +405,7 @@ config unset: already current
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config unset --scope host GIT_USER_NAME
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config unset --scope host GIT_USER_NAME
 
 === config import
 exit: 2
@@ -416,7 +416,7 @@ yard: config import: --scope shared, --scope host or --scope yard is required
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config import
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config import
 
 === config edit
 exit: 2
@@ -427,7 +427,7 @@ yard: config edit: --scope shared, --scope host or --scope yard is required
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config edit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config edit
 
 === config apply --check
 exit: 2
@@ -438,7 +438,7 @@ yard: config apply: unknown argument "--check"
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config apply --check
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config apply --check
 
 === config apply
 exit: 0
@@ -456,7 +456,7 @@ config apply: no running local yards to refresh
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config apply
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config apply
 
 === config sync --check
 exit: 2
@@ -467,7 +467,7 @@ yard: config sync: no checkout was provided or registered; run yard config sync 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config sync --check
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config sync --check
 
 === config repair-alias
 exit: 2
@@ -494,7 +494,7 @@ yard: config repair-registration: yard registration repair requires a safe non-d
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config repair-registration
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config repair-registration
 
 === config bogus
 exit: 2
@@ -505,7 +505,7 @@ yard: config expects fields, show, paths, set, unset, import, edit, status, appl
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- config bogus
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config bogus
 
 === [yard-pending] -Y named config set --scope yard --local SSH_PORT 2230 --yes
 exit: 1

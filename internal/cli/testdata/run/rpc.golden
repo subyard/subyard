@@ -7,4 +7,4 @@ yard: rpc requires exactly --stdio
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard -- rpc
+TIME pid=PID cwd=$ROOT/project where=host -- rpc

@@ -8,7 +8,7 @@ Usage: yard teardown [--keep-data | --reset-config | --full] [--yes]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --help
 
 === teardown
 exit: 1
@@ -19,7 +19,7 @@ yard: prepare teardown action: inspect teardown target: get server extensions: G
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown
 
 === teardown --keep-data
 exit: 1
@@ -30,7 +30,7 @@ yard: prepare teardown action: inspect teardown target: get server extensions: G
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --keep-data
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --keep-data
 
 === teardown --reset-config
 exit: 1
@@ -41,7 +41,7 @@ yard: prepare teardown action: inspect teardown target: get server extensions: G
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --reset-config
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --reset-config
 
 === teardown --full
 exit: 1
@@ -68,7 +68,7 @@ yard: prepare teardown action: inspect teardown target: get storage pool: The se
 incus exec subyard/yard ["python3" "-B" "-c" "# Version 1 records observed ownership only. Desired selection remains in yard config. ... [sha256:c59036f250f2]" "settings"]
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- teardown --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --yes
 
 === [yard-pending] -Y named teardown --yes
 exit: 1

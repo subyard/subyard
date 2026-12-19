@@ -7,6 +7,6 @@ yard: _keys-init: pinned SOPS is missing — run: yard init
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- _keys-init
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- _keys-init
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished

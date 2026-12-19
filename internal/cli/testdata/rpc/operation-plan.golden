@@ -271,46 +271,46 @@ plan_failed: service requires register|install|start|stop|update|remove and a se
 plan_failed: service requires register|install|start|stop|update|remove and a service ID
 
 === test-vms
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === test-vms logs
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === test-vms status
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === test-vms refresh
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === test-vms revoke
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === test-vms recover
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === test-vms retire-legacy
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms logs
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms status
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms refresh
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms revoke
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms recover
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms retire-legacy
-plan_failed: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === stop
 invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
@@ -770,9 +770,6 @@ planned
 
 === config apply --check
 interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
-
-=== keys list
-interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === remove --soft ghost
 invalid_params: project "ghost" was not found

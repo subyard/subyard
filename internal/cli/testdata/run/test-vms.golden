@@ -7,20 +7,20 @@ Usage: yard test-vms [--owner ID] [--pool ID] <logs [-n N] [-f] [--slot N] | sta
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- test-vms --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- test-vms --help
 
 === test-vms status
 exit: 1
 --- stdout
 --- stderr
-yard: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+yard: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 --- effects
 --- audit
 
 === test-vms status --json
 exit: 1
 --- stdout
-{"schema_version":1,"status":"error","code":"service_absent","owner":"yard","service":"test-vms"}
+{"schema_version":1,"status":"error","code":"service_absent","owner":"golden-host","service":"test-vms"}
 --- stderr
 --- effects
 --- audit
@@ -33,12 +33,12 @@ exit: 0
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- test-vms logs
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- test-vms logs
 
 === test-vms refresh
 exit: 1
 --- stdout
 --- stderr
-yard: service_absent: owner=yard service=test-vms pool=; install or register the service on this owner
+yard: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 --- effects
 --- audit

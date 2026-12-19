@@ -13,7 +13,7 @@ Expiry and lock prevent new authentication; existing SSH connections are not dis
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- ssh-agent --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent --help
 
 === ssh-agent status
 exit: 0
@@ -24,7 +24,7 @@ SSH key access: locked
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- ssh-agent status
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent status
 
 === ssh-agent status --json
 exit: 0
@@ -35,7 +35,7 @@ exit: 0
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- ssh-agent status --json
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent status --json
 
 === ssh-agent lock
 exit: 0
@@ -46,9 +46,9 @@ SSH key access: locked. Existing authenticated SSH connections are unchanged.
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- ssh-agent lock
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent lock
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === ssh-agent unlock
 exit: 2
@@ -59,7 +59,7 @@ yard: ssh-agent: unlock requires --key PATH --ttl DURATION
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- ssh-agent unlock
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent unlock
 
 === [yard-pending] -Y named ssh-agent status
 exit: 0
@@ -70,7 +70,7 @@ SSH key access: locked
 file $ROOT/data created dir
 file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- ssh-agent status
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- ssh-agent status
 
 === [yard-pending] -Y named ssh-agent lock
 exit: 0
@@ -81,6 +81,6 @@ SSH key access: locked. Existing authenticated SSH connections are unchanged.
 file $ROOT/data created dir
 file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- ssh-agent lock
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- ssh-agent lock
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- operation.finished

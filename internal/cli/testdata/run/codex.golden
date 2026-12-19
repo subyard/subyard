@@ -11,13 +11,13 @@ Prepare SSH and host trust separately; this command never registers, repairs or 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- codex --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex --help
 
 === codex export --check
 exit: 1
 --- stdout
 --- stderr
-yard: prepare codex: yard yard/default is UNKNOWN; start it separately before exporting
+yard: prepare codex: yard golden-host/default is UNKNOWN; start it separately before exporting
 --- effects
 --- audit
 
@@ -25,12 +25,12 @@ yard: prepare codex: yard yard/default is UNKNOWN; start it separately before ex
 exit: 1
 --- stdout
 --- stderr
-yard: prepare codex: yard yard/default is UNKNOWN; start it separately before exporting
+yard: prepare codex: yard golden-host/default is UNKNOWN; start it separately before exporting
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- codex open
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex open
 
 === codex export --config --check
 exit: 1

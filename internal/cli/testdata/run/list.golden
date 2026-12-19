@@ -8,7 +8,7 @@ file $DATA created dir
 file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- list
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- list
 
 === list --live
 exit: 0
@@ -20,4 +20,4 @@ file $DATA created dir
 file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- list --live
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- list --live

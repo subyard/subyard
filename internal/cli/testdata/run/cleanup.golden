@@ -9,7 +9,7 @@ Default --soft clears only explicitly declared disposable profile caches in the 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --help
 
 === cleanup
 exit: 1
@@ -21,7 +21,7 @@ yard: prepare cleanup: assess cleanup directories: get server extensions: Get "h
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup
 
 === cleanup --soft
 exit: 1
@@ -33,7 +33,7 @@ yard: prepare cleanup: assess cleanup directories: get server extensions: Get "h
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --soft
 
 === cleanup --hard
 exit: 1
@@ -44,7 +44,7 @@ yard: prepare cleanup: inspect teardown target: get server extensions: Get "http
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --hard
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --hard
 
 === cleanup --soft --hard
 exit: 1
@@ -55,7 +55,7 @@ yard: prepare cleanup: choose either --soft or --hard
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft --hard
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --soft --hard
 
 === [incus] cleanup --soft --yes
 exit: 1
@@ -66,7 +66,7 @@ yard: prepare cleanup: cleanup directory assessment is incomplete
 incus exec subyard/yard ["python3" "-c" "#!/usr/bin/env python3 ... [sha256:b6e43edbcb38]" "assess"]
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- cleanup --soft --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --soft --yes
 
 === [yard-pending] -Y named cleanup --soft --yes
 exit: 1
@@ -87,4 +87,4 @@ yard: prepare cleanup: native independent yard backup is unavailable
 file $ROOT/data created dir
 file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=yard yard=named op=op-ID -- cleanup --hard --yes
+TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- cleanup --hard --yes

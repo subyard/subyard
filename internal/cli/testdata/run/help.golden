@@ -108,4 +108,4 @@ Run 'yard <command> -h' for a command's own help.
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard -- help
+TIME pid=PID cwd=$ROOT/project where=host -- help

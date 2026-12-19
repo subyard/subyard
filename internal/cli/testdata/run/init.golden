@@ -15,7 +15,7 @@ Leave a setup field empty to skip; --yes and non-interactive runs leave profile 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --help
 
 === init
 exit: 1
@@ -28,7 +28,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init
 
 === init --yes
 exit: 1
@@ -41,7 +41,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --yes
 
 === init --configs
 exit: 1
@@ -54,7 +54,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --configs
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --configs
 
 === init --reset
 exit: 1
@@ -67,7 +67,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --reset
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --reset
 
 === init --profile ghost
 exit: 2
@@ -92,7 +92,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --continue-legacy
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --continue-legacy
 
 === init --adopt
 exit: 1
@@ -105,7 +105,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --adopt
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --adopt
 
 === init --bogus
 exit: 1
@@ -131,7 +131,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --yes
 
 === [incus] init --configs --yes
 exit: 1
@@ -144,7 +144,7 @@ file $DATA/logs created dir
 file $DATA/logs/setup created dir
 file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- init --configs --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --configs --yes
 
 === [yard-pending] -Y named init --yes
 exit: 1

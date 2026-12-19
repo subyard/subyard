@@ -7,7 +7,7 @@ Usage: yard security [--quiet] [--require-live]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- security --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- security --help
 
 === security
 exit: 0
@@ -19,7 +19,7 @@ Subyard security contract passed (1 warning(s))
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- security
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- security
 
 === [incus] security
 exit: 1
@@ -31,4 +31,4 @@ yard: security: inspect live Incus policy: get storage pool: The server is missi
 --- effects
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- security
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- security

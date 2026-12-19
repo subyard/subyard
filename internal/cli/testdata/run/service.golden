@@ -7,7 +7,7 @@ Usage: yard service <register|install|start|stop|update|remove> ID [--owner ID] 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- service --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- service --help
 
 === service register svc
 exit: 1

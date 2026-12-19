@@ -7,4 +7,4 @@ yard: 'svc' needs a resource name or command (see 'yard --resources')
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- svc
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- svc

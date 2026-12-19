@@ -7,7 +7,7 @@ Usage: yard integration enable|disable <id> | status [id] [--json]
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- integration --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- integration --help
 
 === integration status
 exit: 0
@@ -36,7 +36,7 @@ get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-i
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- integration status
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- integration status
 
 === integration status --json
 exit: 0
@@ -47,7 +47,7 @@ exit: 0
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- integration status --json
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- integration status --json
 
 === integration enable codex
 exit: 1
@@ -58,7 +58,7 @@ yard: prepare integration: integration requires an existing running yard: get se
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- integration enable codex
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- integration enable codex
 
 === integration disable codex
 exit: 1
@@ -69,7 +69,7 @@ yard: prepare integration: integration requires an existing running yard: get se
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- integration disable codex
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- integration disable codex
 
 === [incus] integration enable codex --yes
 exit: 1
@@ -79,4 +79,4 @@ yard: prepare integration: get storage pool: The server is missing the required 
 --- effects
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- integration enable codex --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- integration enable codex --yes

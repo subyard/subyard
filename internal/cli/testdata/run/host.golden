@@ -7,7 +7,7 @@ Usage: yard host add <owner-endpoint> | list | rename <new-host-id> [--source-ho
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- host --help
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- host --help
 
 === host list
 exit: 0
@@ -19,7 +19,7 @@ file $DATA created dir
 file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- host list
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- host list
 
 === host add
 exit: 2
@@ -30,7 +30,7 @@ yard: prepare host: invalid host invocation: host expects add <owner-endpoint>, 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- host add
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- host add
 
 === host bogus
 exit: 2
@@ -41,4 +41,4 @@ yard: prepare host: invalid host invocation: host expects add <owner-endpoint>, 
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=yard op=op-ID -- host bogus
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- host bogus

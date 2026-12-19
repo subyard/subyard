@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,7 +28,6 @@ init --profile ghost
 stop --force
 config set --scope yard --local SSH_PORT 2224
 config apply --check
-keys list
 remove --soft ghost
 frobnicate
 {"stepSchema":1} start
@@ -60,6 +60,9 @@ func TestGoldenRPCPlanRefusals(t *testing.T) {
 		}
 		for key, value := range extra {
 			params[key] = value
+		}
+		if slices.ContainsFunc(requests, func(previous request) bool { return previous.label == label }) {
+			t.Fatalf("duplicate request %q", label)
 		}
 		requests = append(requests, request{label: label, params: params})
 	}
