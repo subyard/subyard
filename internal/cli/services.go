@@ -112,7 +112,7 @@ func (cli *CLI) ownerServiceContext() (config.Loaded, error) {
 }
 
 func (cli *CLI) declaredServiceCommand(definition command.Definition) bool {
-	if definition.Handler == "@service" {
+	if definition.Family == command.FamilyService {
 		return true
 	}
 	_, err := cli.serviceDefinition(definition.Name)
@@ -326,7 +326,7 @@ func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.
 	if options.expectedOwner != "" && options.expectedOwner != owner {
 		return "", nil, fmt.Errorf("%w: selected service owner changed", domain.ErrPlanStale)
 	}
-	if definition.Handler == "@service" {
+	if definition.Family == command.FamilyService {
 		request, err := parseServiceArguments(forwarded)
 		if err != nil {
 			return "", nil, err
@@ -731,11 +731,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 		innerArguments = []string{"--reset-config"}
 	}
 	child := &preparedCommand{CLI: cli, serviceChild: true, Definition: innerDefinition, Arguments: innerArguments, Loaded: prepared.Loaded, policy: commandPolicy(innerDefinition, prepared.Loaded.Context, innerArguments, nil), interactiveSetup: prepared.interactiveSetup}
-	behavior, err := resolveCoreCommand(innerDefinition)
-	if err != nil {
-		return err
-	}
-	if err := behavior.prepare(child, ctx, bootstrap); err != nil {
+	if err := coreBehavior(innerDefinition.Family).prepare(child, ctx, bootstrap); err != nil {
 		return err
 	}
 	if child.assess == nil {

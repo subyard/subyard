@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/command"
 	"os"
 	"path/filepath"
 	"slices"
@@ -318,7 +320,7 @@ func (cli *CLI) yardRenamePersistRefusals(ctx context.Context, loaded config.Loa
 // runYardRename runs before the selected yard's configuration is loaded: an
 // interrupted rename may have moved the yard between its two names.
 func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []string, yes bool) int {
-	if commandHelpRequested(arguments) {
+	if grammar.HelpRequested(arguments) {
 		cli.yardRenameUsage()
 		return 0
 	}
@@ -530,8 +532,8 @@ func (cli *CLI) observeYardRenameOwners(ctx context.Context, loaded config.Loade
 
 // refusePendingYardRename gates every other mutating command while a rename
 // journal exists; the rename command itself finishes or rolls it back.
-func (cli *CLI) refusePendingYardRename(handler string, readOnly bool) (int, bool) {
-	if readOnly || slices.Contains([]string{"@yard-rename", "@help"}, handler) {
+func (cli *CLI) refusePendingYardRename(family command.Family, readOnly bool) (int, bool) {
+	if readOnly || family == command.FamilyYardRename || family == command.FamilyHelp {
 		return 0, false
 	}
 	home, _, _, err := cli.yardRenameRoots()

@@ -272,7 +272,7 @@ func TestShutdownVerbIsARepairCommandForCLIAndRPC(t *testing.T) {
 	if !admits("down") || admits("up") {
 		t.Fatal("the declared shutdown is not the candidate repair, or another verb is")
 	}
-	request := program.rpcGateRequest("named", command.Definition{Name: "stop", Handler: "@lifecycle"}, nil)
+	request := program.rpcGateRequest("named", command.Definition{Name: "stop", Family: command.FamilyLifecycle}, nil)
 	if !program.boundedStopRequest(request) || request.profileResource {
 		t.Fatalf("RPC stop request: %#v", request)
 	}

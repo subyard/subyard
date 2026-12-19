@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"maps"
 	"os"
 	"os/exec"
@@ -401,7 +402,7 @@ func parseConfigAuthoringRequests(
 // other yards affected by a shared or host edit. Argument refusals are returned
 // separately from configuration refusals so each keeps its own diagnostic.
 func (cli *CLI) collectConfigAuthoringRefusals(home, yard string, arguments []string, loadErr error) (string, error, error) {
-	args := configArguments(arguments)
+	args := grammar.ConfigVerbs(arguments)
 	if len(args) == 0 || !slices.Contains([]string{"set", "unset", "import", "edit"}, args[0]) {
 		return "", nil, loadErr
 	}

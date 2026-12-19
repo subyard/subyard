@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -126,147 +127,72 @@ func TestVerdictTable(t *testing.T) {
 	}
 }
 
-// goldenCommand is the contract of one command: per verb, read, early (it is
-// dispatched before the gate), or a write that is either outside the repair
-// set or a member of it.
-type goldenCommand struct {
-	prepared bool
-	// verbs maps each registry verb, or "" for a command without verbs, to its
-	// class: read, write or a repair member's name.
-	verbs map[string]string
-	// options maps each registry option to read (makes the invocation a
-	// reader), value (takes a value) or flag.
-	options map[string]string
+// goldenPrepared fixes, per mutating command, whether it runs as a prepared command.
+var goldenPrepared = map[string]bool{
+	"network": true, "init": true, "start": true, "stop": true, "cleanup": true, "keys": true, "rename": false,
+	"ssh-agent": false, "shell": false, "provision": true, "service": true, "test-vms": true, "teardown": true,
+	"sync": true, "bind": true, "clone": true, "code": true, "codex": true, "export": true, "remove": true,
+	"up": true, "down": true, "host": true, "remote": true, "update": true, "migrate": true, "integration": true,
+	"profile": true, "config": true, "rpc": false, "svc": false, "_authorize": false, "_state": false,
+	"_project-state": false, "_migrate": false, "_release-transition": false, "_vm-start-policy": false,
+	"_keys-exchange": true, "_keys-auto-sync": true, "_keys-init": true,
 }
 
-func flags(names ...string) map[string]string {
-	result := map[string]string{"--yes": "flag", "--help": "read"}
-	for _, name := range names {
-		class := "flag"
-		if kind, option, found := strings.Cut(name, ":"); found {
-			class, name = kind, option
-		}
-		result[name] = class
-	}
-	return result
-}
-
-var goldenCommands = map[string]goldenCommand{
-	"network":     {prepared: true, verbs: map[string]string{"status": "read", "link": "write", "unlink": "write", "isolation": "write", "reconcile": "write"}, options: flags("--json", "value:--port")},
-	"init":        {prepared: true, verbs: map[string]string{"": "init"}, options: flags("--configs", "--reset", "value:--profile", "--continue-legacy", "--adopt")},
-	"start":       {prepared: true, verbs: map[string]string{"": "start"}, options: flags()},
-	"stop":        {prepared: true, verbs: map[string]string{"": "stop"}, options: flags("--force")},
-	"cleanup":     {prepared: true, verbs: map[string]string{"": "write"}, options: flags("--soft", "--hard")},
-	"keys":        {prepared: true, verbs: map[string]string{"trust": "write", "untrust": "write", "add": "write", "import": "write", "list": "write", "status": "write", "history": "write", "sync": "write", "auto-sync": "write", "materialize": "write", "rotate": "write", "rollback": "write", "revoke": "write", "delete": "write", "resolve": "write", "move": "write"}, options: flags("value:--kind", "value:--zone", "value:--consumer", "value:--file", "--local-only", "--exclusive", "--dry-run", "--manual-only", "--all", "--now")},
-	"rename":      {prepared: false, verbs: map[string]string{"": "early"}, options: flags("read:--check")},
-	"ssh-agent":   {prepared: false, verbs: map[string]string{"unlock": "write", "status": "read", "lock": "read"}, options: flags("value:--key", "value:--ttl", "--json")},
-	"shell":       {prepared: false, verbs: map[string]string{"": "shell"}, options: flags("--root")},
-	"provision":   {prepared: true, verbs: map[string]string{"": "write"}, options: flags("-l", "--list")},
-	"service":     {prepared: true, verbs: map[string]string{"register": "write", "install": "write", "start": "write", "stop": "write", "update": "write", "remove": "write"}, options: flags("value:--owner", "value:--pool", "value:--yard")},
-	"test-vms":    {prepared: true, verbs: map[string]string{"logs": "read", "status": "read", "refresh": "write", "revoke": "write", "recover": "write", "retire-legacy": "write"}, options: flags("value:--owner", "value:--pool", "value:--slot", "value:-n", "-f", "--json")},
-	"teardown":    {prepared: true, verbs: map[string]string{"": "teardown"}, options: flags("--keep-data", "--reset-config", "--full")},
-	"sync":        {prepared: true, verbs: map[string]string{"": "write"}, options: flags("value:--name", "value:--target")},
-	"bind":        {prepared: true, verbs: map[string]string{"": "write"}, options: flags("value:--name", "value:--target")},
-	"clone":       {prepared: true, verbs: map[string]string{"": "write"}, options: flags("value:--name", "value:--target")},
-	"code":        {prepared: true, verbs: map[string]string{"": "write"}, options: flags()},
-	"codex":       {prepared: true, verbs: map[string]string{"export": "read", "open": "read"}, options: flags("--check", "value:--config")},
-	"export":      {prepared: true, verbs: map[string]string{"": "write"}, options: flags()},
-	"remove":      {prepared: true, verbs: map[string]string{"": "write"}, options: flags("--soft")},
-	"up":          {prepared: true, verbs: map[string]string{"": "write"}, options: flags("--rebuild")},
-	"down":        {prepared: true, verbs: map[string]string{"": "write"}, options: flags()},
-	"host":        {prepared: true, verbs: map[string]string{"add": "write", "list": "read", "rename": "write", "remove": "write", "repair": "write"}, options: flags("value:--source-host-id")},
-	"remote":      {prepared: true, verbs: map[string]string{"add": "write", "repair-key": "write", "remove": "write", "list": "write"}, options: flags("value:--yard")},
-	"update":      {prepared: true, verbs: map[string]string{"": "write"}, options: flags("read:--check", "--json", "value:--version", "--offline", "--rollback", "--force")},
-	"migrate":     {prepared: true, verbs: map[string]string{"": "write"}, options: flags("--check", "--json")},
-	"integration": {prepared: true, verbs: map[string]string{"enable": "write", "disable": "integration disable", "status": "read"}, options: flags("--json")},
-	"profile":     {prepared: true, verbs: map[string]string{"list": "read", "enable": "write", "disable": "profile disable", "setup": "write", "status": "read"}, options: flags("--json")},
-	"config": {prepared: true, verbs: map[string]string{"fields": "read", "show": "read", "paths": "read", "validate": "early", "repair-alias": "early", "reduce-selection": "early",
-		"set": "config", "unset": "config", "import": "config", "edit": "config", "repair-registration": "write", "status": "read", "apply": "config", "sync": "config"},
-		options: flags("--all-local", "--json", "--check", "--adopt", "value:--host-id", "value:--checkout", "--offline", "--apply", "--init", "value:--scope", "--local", "--git", "value:-m", "value:--message")},
-	"rpc":                 {prepared: false, verbs: map[string]string{"": "write"}, options: map[string]string{"--stdio": "flag"}},
-	"svc":                 {prepared: false, verbs: map[string]string{"": "write"}, options: flags()},
-	"_authorize":          {prepared: false, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-	"_state":              {prepared: false, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-	"_project-state":      {prepared: false, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-	"_migrate":            {prepared: false, verbs: map[string]string{"paths": "write", "check": "write"}, options: map[string]string{}},
-	"_release-transition": {prepared: false, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-	"_vm-start-policy":    {prepared: false, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-	"_keys-exchange":      {prepared: true, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-	"_keys-auto-sync":     {prepared: true, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-	"_keys-init":          {prepared: true, verbs: map[string]string{"": "write"}, options: map[string]string{}},
-}
-
-// Every mutating registry command, verb and option has a golden row. The row
-// fixes whether the command is prepared, how admission classifies each verb
-// and option shape, and the repair member its handler's own parser declares.
+// Every mutating registry command, verb and option has a Spec. The test fixes
+// whether the command is prepared, and checks that admission classifies each
+// verb and option shape, and the repair member its handler's own parser
+// declares, as the Spec does.
 func TestGoldenCommandTable(t *testing.T) {
 	manifest := shippedManifest(t)
+	if err := manifest.Specs(true); err != nil {
+		t.Fatal(err)
+	}
 	program := &CLI{}
 	for _, definition := range manifest.Commands() {
 		if definition.Effect != command.EffectMutate {
 			continue
 		}
-		golden, ok := goldenCommands[definition.Name]
+		golden, ok := command.SpecOf(definition.Name)
 		if !ok {
-			t.Errorf("mutating command %q has no golden row", definition.Name)
+			t.Errorf("mutating command %q has no spec", definition.Name)
 			continue
 		}
-		behavior, err := resolveCoreCommand(definition)
-		if err != nil {
-			t.Fatal(err)
+		prepared := coreBehavior(definition.Family).prepare != nil
+		if want, known := goldenPrepared[definition.Name]; !known || prepared != want {
+			t.Errorf("%s prepared=%t, golden %t", definition.Name, prepared, want)
 		}
-		if prepared := behavior.prepare != nil; prepared != golden.prepared {
-			t.Errorf("%s prepared=%t, golden %t", definition.Name, prepared, golden.prepared)
-		}
-		verbs := slices.Clone(definition.Verbs)
-		if len(verbs) == 0 {
-			verbs = []string{""}
-		}
-		for _, verb := range verbs {
-			if _, ok := golden.verbs[verb]; !ok {
-				t.Errorf("%s verb %q is unclassified", definition.Name, verb)
-			}
-		}
-		for _, option := range definition.Options {
-			if _, ok := golden.options[option]; !ok {
-				t.Errorf("%s option %q is unclassified", definition.Name, option)
-			}
-		}
-		for verb, class := range golden.verbs {
-			if verb != "" && !slices.Contains(definition.Verbs, verb) {
-				t.Errorf("%s golden verb %q is not in the registry", definition.Name, verb)
-			}
+		for verb, class := range golden.Verbs {
 			base := []string{}
 			if verb != "" {
 				base = append(base, verb)
 			}
 			base = append(base, completeArguments(definition.Name, verb)...)
-			admission := program.admission(definition, true, resource.Definition{}, false, base, false)
-			if class == "early" {
-				if admission.early == earlyNone {
+			admission := program.admitArguments(definition, true, resource.Definition{}, false, base, false)
+			if class == command.VerbEarly {
+				if admission.early == grammar.EarlyNone {
 					t.Errorf("%s %s is not dispatched before the gate", definition.Name, verb)
 				}
 				continue
 			}
-			if admission.readOnly != (class == "read") {
+			if admission.readOnly != (class == command.VerbRead) {
 				t.Errorf("%s %s read-only=%t, golden %s", definition.Name, verb, admission.readOnly, class)
 			}
-			if class != "read" && class != "write" {
-				subject := program.provisionalSubject(gateRequest{handler: definition.Handler, name: definition.Name, arguments: base})
+			if class != command.VerbRead && class != command.VerbWrite {
+				subject := program.provisionalSubject(gateRequest{family: definition.Family, name: definition.Name, arguments: base})
 				if subject.member.String() != class && !strings.HasPrefix(subject.member.String(), class+" ") {
 					t.Errorf("%s %s member %q, golden %q", definition.Name, verb, subject.member, class)
 				}
 			}
 			// A value is never an option: each value-taking option followed by a
 			// flag-like value classifies as the option with a plain value.
-			for option, optionClass := range golden.options {
-				if optionClass != "value" {
+			for option, optionClass := range golden.Options {
+				if optionClass != command.OptionValue {
 					continue
 				}
-				plain := program.admission(definition, true, resource.Definition{}, false, append(slices.Clone(base), option, "value"), false).readOnly
+				plain := program.admitArguments(definition, true, resource.Definition{}, false, append(slices.Clone(base), option, "value"), false).readOnly
 				for _, value := range []string{"--check", "--yes", "--git", "--json"} {
 					shape := append(slices.Clone(base), option, value)
-					if got := program.admission(definition, true, resource.Definition{}, false, shape, false).readOnly; got != plain {
+					if got := program.admitArguments(definition, true, resource.Definition{}, false, shape, false).readOnly; got != plain {
 						t.Errorf("%s %v read-only=%t, with a plain value %t", definition.Name, shape, got, plain)
 					}
 				}
@@ -357,35 +283,18 @@ func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 	}
 }
 
-// The closed list of non-prepared mutators, with the handlers this gate does
-// not decide, is exactly the mutating handlers that have no prepared command.
+// Every mutating family without a prepared command declares its gate subject
+// by identity or names who decides its gate; a prepared family never does.
 func TestNonPreparedMutatorsAreTheHandlersWithoutPrepare(t *testing.T) {
-	manifest := shippedManifest(t)
-	var handlers []string
-	for _, definition := range manifest.Commands() {
-		behavior, err := resolveCoreCommand(definition)
-		if err != nil {
-			t.Fatal(err)
+	for _, definition := range shippedManifest(t).Commands() {
+		traits := definition.Family.Traits()
+		_, declared := familySubject(definition.Family)
+		elsewhere := traits.Subject == command.SubjectElsewhere
+		if definition.Effect == command.EffectMutate && !traits.Prepared && !declared && !elsewhere {
+			t.Errorf("non-prepared mutator %s declares no gate subject", definition.Name)
 		}
-		if definition.Effect == command.EffectMutate && behavior.prepare == nil && !slices.Contains(handlers, definition.Handler) {
-			handlers = append(handlers, definition.Handler)
-		}
-	}
-	var listed []string
-	for handler := range nonPreparedMutators {
-		listed = append(listed, handler)
-	}
-	for handler := range gateDispatchedElsewhere {
-		listed = append(listed, handler)
-	}
-	sort.Strings(handlers)
-	sort.Strings(listed)
-	if !slices.Equal(handlers, listed) {
-		t.Fatalf("non-prepared mutators %v, listed %v", handlers, listed)
-	}
-	for handler := range handlerSubjects {
-		if _, overlap := nonPreparedMutators[handler]; overlap {
-			t.Errorf("%s is both prepared and not", handler)
+		if traits.Prepared && elsewhere {
+			t.Errorf("%s is both prepared and admitted elsewhere", definition.Name)
 		}
 	}
 }
@@ -426,7 +335,7 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 	var bound []*preparedCommand
 	gateBindObserver = func(prepared *preparedCommand) {
 		if prepared.gateAdmission() == nil {
-			t.Errorf("Run reached binding for %s without an admission", prepared.Definition.Handler)
+			t.Errorf("Run reached binding for %s without an admission", prepared.Definition.Family)
 		}
 		bound = append(bound, prepared)
 	}
@@ -445,7 +354,7 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 	}
 	shapes, effective := 0, 0
 	for _, definition := range shippedManifest(t).Commands() {
-		golden, known := goldenCommands[definition.Name]
+		golden, known := command.SpecOf(definition.Name)
 		if definition.Effect != command.EffectMutate || !known || slices.Contains(oracleExcluded, definition.Name) {
 			continue
 		}
@@ -460,9 +369,9 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 			}
 			base = append(base, completeArguments(definition.Name, verb)...)
 			generated := [][]string{base, append([]string{"--yes"}, base...), append(slices.Clone(base), "--yes")}
-			for option, class := range golden.options {
+			for option, class := range golden.Options {
 				switch class {
-				case "value":
+				case command.OptionValue:
 					generated = append(generated, append(slices.Clone(base), option, "x"), append(slices.Clone(base), option+"=x"))
 					for _, value := range []string{"--check", "--help", "--yes", "--git"} {
 						generated = append(generated, append(slices.Clone(base), option, value))
@@ -497,12 +406,12 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 				}
 				effective++
 				t.Logf("effect: %s %s", definition.Name, strings.Join(shape, " "))
-				if admission := program.admission(definition, true, resource.Definition{}, false, shape, false); admission.readOnly {
+				if admission := program.admitArguments(definition, true, resource.Definition{}, false, shape, false); admission.readOnly {
 					t.Errorf("yard %s reached an effect but was admitted as read-only", strings.Join(arguments, " "))
 				}
 				for _, prepared := range bound {
 					if !prepared.gateSubject().declared {
-						t.Errorf("yard %s ran prepared %s without a declared gate subject", strings.Join(arguments, " "), prepared.Definition.Handler)
+						t.Errorf("yard %s ran prepared %s without a declared gate subject", strings.Join(arguments, " "), prepared.Definition.Family)
 					}
 				}
 			}
@@ -540,7 +449,7 @@ func TestCheckOptionIsReadByTheHandlersParser(t *testing.T) {
 		if !ok {
 			t.Fatal(test.name)
 		}
-		if got := program.admission(definition, true, resource.Definition{}, false, test.arguments, false).readOnly; got != test.read {
+		if got := program.admitArguments(definition, true, resource.Definition{}, false, test.arguments, false).readOnly; got != test.read {
 			t.Errorf("%s %v read-only=%t, want %t", test.name, test.arguments, got, test.read)
 		}
 	}

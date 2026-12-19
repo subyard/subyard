@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/command"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -120,11 +121,11 @@ func TestPlainInitFinishesCurrentMigrationsBeforeNormalPlan(t *testing.T) {
 				migrated, initialized := false, false
 				gateBindObserver = func(prepared *preparedCommand) {
 					admission := prepared.gateAdmission()
-					switch prepared.Definition.Handler {
-					case "@current-migration":
+					switch prepared.Definition.Family {
+					case command.FamilyCurrentMigration:
 						migrated = admission != nil && admission.kind == admissionExempt
-					case "@init":
-						initialized = migrated && admission != nil && admission.kind == admissionReady && admission.request.handler == "@init"
+					case command.FamilyInit:
+						initialized = migrated && admission != nil && admission.kind == admissionReady && admission.request.family == command.FamilyInit
 					}
 				}
 				t.Cleanup(func() { gateBindObserver = nil })

@@ -144,7 +144,7 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 		}
 		return nil
 	}
-	return cli.observeProvisionExecution(ctx, execution.loaded, command.Definition{Handler: "@provision"}, p)
+	return cli.observeProvisionExecution(ctx, execution.loaded, command.Definition{Family: command.FamilyProvision}, p)
 }
 
 func (cli *CLI) executeInitProfileProvision(ctx context.Context, execution *initExecution, orchestrator *application.Orchestrator, plan domain.OperationPlan, output io.Writer) (domain.AdapterResult, error) {
@@ -200,7 +200,7 @@ func (cli *CLI) executeInitProfileProvision(ctx context.Context, execution *init
 		}
 		execution.loaded = fresh
 	}
-	definition := command.Definition{Handler: "@provision"}
+	definition := command.Definition{Family: command.FamilyProvision}
 	orchestrator.Runner = cli.operationOrchestrator(plan.OperationID, execution.loaded, nil, &definition).Runner
 	return cli.executeProvision(ctx, orchestrator, execution.loaded, plan, p, output)
 }

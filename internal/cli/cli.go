@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"net"
@@ -430,10 +431,8 @@ func New(options Options) (*CLI, error) {
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	for _, definition := range manifest.Commands() {
-		if _, err := resolveCoreCommand(definition); err != nil {
-			return nil, err
-		}
+	if err := validateFamilyBindings(); err != nil {
+		return nil, err
 	}
 	settings, err := config.LoadCatalog(root)
 	if err != nil {
@@ -508,7 +507,8 @@ func (cli *CLI) run(ctx context.Context) int {
 	cli.gateAdmitted = nil
 	cli.updateProgress = cli.options.Stdout
 	arguments := append([]string(nil), cli.options.Arguments...)
-	yard, explicit, yes, remaining, err := parseGlobals(arguments, cli.env["SUBYARD_YARD"])
+	globals, err := grammar.ParseGlobals(arguments, cli.env["SUBYARD_YARD"])
+	yard, explicit, yes, remaining := globals.Yard, globals.Explicit, globals.Yes, globals.Rest
 	if err != nil {
 		cli.errorf("%v", err)
 		return 2
@@ -567,36 +567,37 @@ func (cli *CLI) run(ctx context.Context) int {
 		return 2
 	}
 	// A migration child addresses its exact yard; registration may not exist yet.
-	if core && !cli.releaseTransitionChild && (definition.Handler == "@service" || definition.Handler == "@test-vms" && !testVMLogsInvocation(commandArguments)) && !commandHelpRequested(commandArguments) {
+	if core && !cli.releaseTransitionChild && (definition.Family == command.FamilyService || definition.Family == command.FamilyTestVMs && !grammar.TestVMLogs(commandArguments)) && !grammar.HelpRequested(commandArguments) {
 		selected, arguments, selectionErr := cli.selectServiceInvocation(ctx, definition, commandArguments)
 		if selectionErr != nil {
 			return cli.reportServiceError(commandArguments, selectionErr)
 		}
 		yard, explicit, commandArguments = selected, true, arguments
 	}
-	admission := cli.admission(definition, core, resourceDefinition, profileResource, commandArguments, explicit)
+	request := classify(definition, core, commandArguments, explicit)
+	admission := cli.admission(definition, core, resourceDefinition, profileResource, request)
 	readOnlyInvocation := admission.readOnly
-	sharedChange := sharedOwnerChange(definition, commandArguments)
+	sharedChange := request.Shared
 	// A full uninstall binds the data home: it starts no refresh that could
 	// write there.
-	fullUninstall := definition.Handler == "@teardown" && slices.Contains(commandArguments, "--full")
-	if !commandHelpRequested(commandArguments) && admission.early != earlyRPC && !fullUninstall {
+	fullUninstall := definition.Family == command.FamilyTeardown && slices.Contains(commandArguments, "--full")
+	if !grammar.HelpRequested(commandArguments) && admission.early != grammar.EarlyRPC && !fullUninstall {
 		cli.yardStateDispatch = &yardStateDispatch{readOnly: readOnlyInvocation, host: sharedChange}
 	}
 	identityRecovery := false
 	// Schema validation only reads configuration and reports its own root refusals.
-	if !readOnlyInvocation && definition.Handler != "@release-transition" && admission.early != earlyConfigValidate {
+	if !readOnlyInvocation && definition.Family != command.FamilyReleaseTransition && admission.early != grammar.EarlyConfigValidate {
 		var err error
-		identityRecovery, err = cli.admitDeveloperIdentity(ctx, yard, definition.Handler, commandArguments)
+		identityRecovery, err = cli.admitDeveloperIdentity(ctx, yard, definition.Family, commandArguments)
 		if err != nil {
 			cli.errorf("developer identity: %v", err)
-			if definition.Handler == "@config" {
+			if definition.Family == command.FamilyConfig {
 				cli.reportConfigNext(err)
 			}
 			return 1
 		}
 	}
-	if !readOnlyInvocation && !commandHelpRequested(commandArguments) && sharedChange {
+	if !readOnlyInvocation && !grammar.HelpRequested(commandArguments) && sharedChange {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
 		pending, err := hardCleanupJournalPaths(home)
 		if err != nil || len(pending) > 0 {
@@ -604,18 +605,18 @@ func (cli *CLI) run(ctx context.Context) int {
 			return 1
 		}
 	}
-	if code, refused := cli.refusePendingYardRename(definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
+	if code, refused := cli.refusePendingYardRename(definition.Family, readOnlyInvocation || grammar.HelpRequested(commandArguments)); refused {
 		return code
 	}
-	if admission.early != earlyNone {
+	if admission.early != grammar.EarlyNone {
 		// Early dispatch owns its release admission.
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 	}
 	switch admission.early {
-	case earlyNetworkHelp:
+	case grammar.EarlyNetworkHelp:
 		cli.networkUsage()
 		return 0
-	case earlyProfileCompletion:
+	case grammar.EarlyProfileCompletion:
 		packages, err := profile.Packages(cli.options.RepositoryRoot)
 		if err != nil {
 			cli.errorf("profile catalog: %v", err)
@@ -630,50 +631,50 @@ func (cli *CLI) run(ctx context.Context) int {
 		cli.env["SUBYARD_YARD_EXPLICIT"] = "1"
 	}
 	cli.env["SUBYARD_YARD"] = yard
-	if admission.early != earlyNone {
+	if admission.early != grammar.EarlyNone {
 		// Early dispatch owns its release admission.
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 	}
 	switch admission.early {
-	case earlyCurrentMigration:
+	case grammar.EarlyCurrentMigration:
 		return cli.runCurrentMigration(ctx, definition, commandArguments, explicit, yes)
-	case earlyHostRename:
+	case grammar.EarlyHostRename:
 		if code, handled := cli.runRegisteredHostRename(ctx, yard, commandArguments, yes); handled {
 			return code
 		}
-	case earlyYardRename:
+	case grammar.EarlyYardRename:
 		return cli.runYardRename(ctx, yard, commandArguments, yes)
-	case earlyConfigRepairAlias:
+	case grammar.EarlyConfigRepairAlias:
 		return cli.runConfigAliasRepair(ctx, yard, admission.earlyArguments, yes)
-	case earlyConfigReduceSelection:
+	case grammar.EarlyConfigReduceSelection:
 		return cli.runSelectionSourceRepair(ctx, yard, admission.earlyArguments, yes)
-	case earlyConfigValidate:
+	case grammar.EarlyConfigValidate:
 		return cli.runConfigValidate(yard, admission.earlyArguments)
-	case earlyInstallationCheck:
+	case grammar.EarlyInstallationCheck:
 		return cli.runInstallationCheck(ctx, explicit, commandArguments)
-	case earlyHelp:
+	case grammar.EarlyHelp:
 		if cli.env["SUBYARD_NO_AUDIT"] == "" {
 			cli.audit(name, commandArguments, yard, "")
 		}
 		cli.usage()
 		return 0
-	case earlyRPC:
+	case grammar.EarlyRPC:
 		cli.localMetadataDiagnostics = false
 		if cli.env["SUBYARD_NO_AUDIT"] == "" {
 			cli.audit(name, commandArguments, yard, "")
 		}
 		return cli.serveRPC(ctx, yard, commandArguments)
-	case earlyMigrate:
+	case grammar.EarlyMigrate:
 		return cli.runMigration(ctx, yard, commandArguments)
-	case earlyReleaseTransition:
+	case grammar.EarlyReleaseTransition:
 		return cli.runReleaseTransition(ctx, commandArguments)
-	case earlyHostLogs:
+	case grammar.EarlyHostLogs:
 		if cli.env["SUBYARD_NO_AUDIT"] == "" {
 			cli.audit(name, commandArguments, "", "")
 		}
 		return cli.runHostLogs(commandArguments)
 	}
-	if !identityRecovery && !readOnlyInvocation && !cli.releaseTransitionChild && core && definition.Handler == "@init" {
+	if !identityRecovery && !readOnlyInvocation && !cli.releaseTransitionChild && core && definition.Family == command.FamilyInit {
 		code, err := cli.finishRegisteredInitMigrations(ctx, yard, commandArguments, yes)
 		if err != nil {
 			cli.errorf("init compatibility migrations: %v", err)
@@ -697,7 +698,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			}
 			return code
 		}
-	case admission.gate == gateSkipRead && admission.handler == "@client-projects":
+	case admission.gate == gateSkipRead && admission.family == command.FamilyClientProjects:
 		// Desktop client integration writes only host-local client files and
 		// never yard or release state; the gate exempts it as on master.
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
@@ -743,12 +744,12 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 	}
 	configSyncHome := ""
-	trust := cli.sshTrust(ownerDataHome, yes || cli.env["ASSUME_YES"] == "1" || commandAssumeYes(commandArguments))
-	trust.ReadOnly = core && definition.Handler == "@client-projects"
+	trust := cli.sshTrust(ownerDataHome, yes || cli.env["ASSUME_YES"] == "1" || grammar.AssumeYes(commandArguments))
+	trust.ReadOnly = core && definition.Family == command.FamilyClientProjects
 	defer trust.Close()
 	ctx = transport.WithSSHTrust(ctx, trust.Options)
 	configSyncPending := false
-	if core && definition.Handler == "@config" {
+	if core && definition.Family == command.FamilyConfig {
 		if admission.configSync {
 			operatorHome := cli.env["SUBYARD_OPERATOR_HOME"]
 			if operatorHome == "" {
@@ -770,28 +771,28 @@ func (cli *CLI) run(ctx context.Context) int {
 	if core {
 		remotePlane = definition.Remote
 	} else if profileResource {
-		invocation, _ := parseResourceInvocation(commandArguments)
-		remotePlane = command.RemotePlane(resourceDefinition.RemotePolicy(invocation.verb))
+		invocation, _ := grammar.ParseResource(commandArguments)
+		remotePlane = command.RemotePlane(resourceDefinition.RemotePolicy(invocation.Verb))
 	}
 	var loaded config.Loaded
 	var bootstrap *initBootstrap
 	if cli.serviceRemote != nil {
 		loaded = *cli.serviceRemote
-	} else if core && definition.Handler == "@service" && !commandHelpRequested(commandArguments) {
+	} else if core && definition.Family == command.FamilyService && !grammar.HelpRequested(commandArguments) {
 		loaded, bootstrap, err = cli.loadServiceContext(yard, commandArguments)
-	} else if core && definition.Handler == "@test-vms" && !testVMLogsInvocation(commandArguments) && !commandHelpRequested(commandArguments) {
+	} else if core && definition.Family == command.FamilyTestVMs && !grammar.TestVMLogs(commandArguments) && !grammar.HelpRequested(commandArguments) {
 		loaded, err = cli.loadServiceYard(yard)
-	} else if core && definition.Handler == "@client-projects" {
+	} else if core && definition.Family == command.FamilyClientProjects {
 		loaded, err = cli.loadContext("default")
-	} else if core && definition.Handler == "@init" && !commandHelpRequested(commandArguments) {
+	} else if core && definition.Family == command.FamilyInit && !grammar.HelpRequested(commandArguments) {
 		loaded, bootstrap, err = cli.loadInitContext(yard, explicit, commandArguments)
 	} else if configSyncPending {
 		loaded, err = cli.resolveContextAllowPending(yard)
 	} else {
 		loaded, err = cli.loadContext(yard)
 		var refusal *domain.ConfigRefusal
-		configArgs := configArguments(commandArguments)
-		if core && definition.Handler == "@config" && cli.activation == nil &&
+		configArgs := grammar.ConfigVerbs(commandArguments)
+		if core && definition.Family == command.FamilyConfig && cli.activation == nil &&
 			errors.As(err, &refusal) && refusal.Code() == domain.ConfigTransactionInterrupted &&
 			len(configArgs) > 0 && configArgs[0] == "set" {
 			requests, parseErr := parseConfigAuthoringRequests("set", configArgs[1:], false)
@@ -804,21 +805,21 @@ func (cli *CLI) run(ctx context.Context) int {
 			}
 		}
 	}
-	if err == nil && loaded.Context.AccessKind == domain.AccessLocal && !readOnlyInvocation && definition.Handler != "@cleanup" && !commandHelpRequested(commandArguments) {
+	if err == nil && loaded.Context.AccessKind == domain.AccessLocal && !readOnlyInvocation && definition.Family != command.FamilyCleanup && !grammar.HelpRequested(commandArguments) {
 		if err := pendingHardCleanup(loaded.Context); err != nil {
 			cli.errorf("%v", err)
 			return 1
 		}
 	}
-	if core && (definition.Handler == "@list" || definition.Handler == "@status" ||
-		definition.Handler == "@yards") && strings.Contains(yard, "/") {
+	if core && (definition.Family == command.FamilyList || definition.Family == command.FamilyStatus ||
+		definition.Family == command.FamilyYards) && strings.Contains(yard, "/") {
 		cli.env["SUBYARD_INVENTORY_SELECTOR"] = yard
 		yard = "default"
 		cli.env["SUBYARD_YARD"] = yard
 		loaded, err = cli.loadContext(yard)
 	}
-	if cli.serviceRemote == nil && strings.Contains(yard, "/") && !(core && (definition.Handler == "@list" ||
-		definition.Handler == "@status" || definition.Handler == "@yards" || definition.Handler == "@client-projects")) {
+	if cli.serviceRemote == nil && strings.Contains(yard, "/") && !(core && (definition.Family == command.FamilyList ||
+		definition.Family == command.FamilyStatus || definition.Family == command.FamilyYards || definition.Family == command.FamilyClientProjects)) {
 		canonical := yard
 		base, baseErr := cli.loadContext("default")
 		if baseErr != nil {
@@ -834,7 +835,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			}
 			readOnlyRoute := admission.readOnlyRoute
 			var results []ownerInventoryResult
-			if readOnlyInvocation && !commandHelpRequested(commandArguments) && !(core && definition.Handler == "@test-vms" && testVMLogsInvocation(commandArguments)) {
+			if readOnlyInvocation && !grammar.HelpRequested(commandArguments) && !(core && definition.Family == command.FamilyTestVMs && grammar.TestVMLogs(commandArguments)) {
 				results = cli.allOwnerInventoriesForQueries(ctx, base, false)
 			} else if readOnlyRoute {
 				results = cli.allOwnerInventoriesReadOnly(ctx, base, false)
@@ -844,7 +845,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			selected, _, selectErr := selectOwnerYards(results, canonical)
 			if selectErr != nil {
 				err = selectErr
-			} else if core && definition.Handler == "@project" && errors.Is(selected[0].err, ownerinventory.ErrIntegrity) {
+			} else if core && definition.Family == command.FamilyProject && errors.Is(selected[0].err, ownerinventory.ErrIntegrity) {
 				err = fmt.Errorf("resolve canonical project owner: %w", selected[0].err)
 			} else {
 				hostID := selected[0].inventory.HostID
@@ -867,7 +868,7 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 	}
 	if err != nil && core && !explicit &&
-		(definition.Handler == "@list" || definition.Handler == "@yards") &&
+		(definition.Family == command.FamilyList || definition.Family == command.FamilyYards) &&
 		config.IsRetiredYardTemplate(err) {
 		yard = "default"
 		cli.env["SUBYARD_YARD"] = yard
@@ -879,7 +880,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			operatorHome = cli.env["HOME"]
 		}
 		configHome, _ := config.ResolveConfigHome(operatorHome, cli.env)
-		if core && definition.Handler == "@config" && cli.activation == nil {
+		if core && definition.Family == command.FamilyConfig && cli.activation == nil {
 			action, argumentErr, loadErr := cli.collectConfigAuthoringRefusals(configHome, yard, commandArguments, err)
 			if argumentErr != nil {
 				cli.reportConfigRefusal("config "+action, configHome, argumentErr)
@@ -903,7 +904,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			// Config next steps belong to config commands; the alias repair retry
 			// applies to every command that loads the conflicting source.
 			next := diagnostic.Next
-			if definition.Handler != "@config" {
+			if definition.Family != command.FamilyConfig {
 				next = nil
 			}
 			if retry := config.SourceAliasRepairRetry(configHome, yard, err); retry != "" {
@@ -944,7 +945,7 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 	}
 	cli.ensureOperationID()
-	if core && definition.Handler == "@test-vms" && testVMLogsInvocation(commandArguments) {
+	if core && definition.Family == command.FamilyTestVMs && grammar.TestVMLogs(commandArguments) {
 		orchestrator := cli.operationOrchestrator(
 			cli.env["SUBYARD_OPERATION_ID"], loaded, nil, &definition,
 		)
@@ -974,7 +975,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			cli.errorf("config sync --check: interrupted transaction requires recovery by a normal config sync")
 			return 1
 		case admission.syncStatus:
-			return cli.runPendingConfigSyncStatus(ctx, configSyncHome, configSyncStatusArguments(commandArguments))
+			return cli.runPendingConfigSyncStatus(ctx, configSyncHome, grammar.ConfigSyncStatus(commandArguments))
 		default:
 			if recoveryErr := resumeInterruptedConfigSync(configSyncHome); recoveryErr != nil {
 				cli.errorf("config sync recovery: %v", recoveryErr)
@@ -988,11 +989,11 @@ func (cli *CLI) run(ctx context.Context) int {
 			loadedContext = loaded.Context
 		}
 	}
-	if core && !commandHelpRequested(commandArguments) {
-		if definition.Handler == "@update" && loaded.Context.AccessKind == domain.AccessRemote {
+	if core && !grammar.HelpRequested(commandArguments) {
+		if definition.Family == command.FamilyUpdate && loaded.Context.AccessKind == domain.AccessRemote {
 			// The owner must assess and confirm each update phase. A controller
 			// prompt cannot become general --yes consent for a later owner plan.
-			if (yes || cli.env["ASSUME_YES"] == "1") && !commandAssumeYes(commandArguments) {
+			if (yes || cli.env["ASSUME_YES"] == "1") && !grammar.AssumeYes(commandArguments) {
 				commandArguments = append(slices.Clone(commandArguments), "--yes")
 			}
 			if cli.env["SUBYARD_NO_AUDIT"] == "" {
@@ -1000,12 +1001,8 @@ func (cli *CLI) run(ctx context.Context) int {
 			}
 			return cli.forwardRemote(ctx, loaded.Context, definition.Name, commandArguments)
 		}
-		behavior, resolveErr := resolveCoreCommand(definition)
-		if resolveErr != nil {
-			cli.errorf("%v", resolveErr)
-			return 2
-		}
-		if behavior.prepare != nil && definition.Handler != "@resource" && (definition.Handler != "@keys" || credentialExactInvocation(definition, commandArguments)) && (definition.Handler != "@config" || configExactInvocation(loaded, commandArguments)) {
+		behavior := coreBehavior(definition.Family)
+		if behavior.prepare != nil && definition.Family != command.FamilyResource && (definition.Family != command.FamilyKeys || credentialExactInvocation(definition, commandArguments)) && (definition.Family != command.FamilyConfig || configExactInvocation(loaded, commandArguments)) {
 			prepared, prepareErr := cli.prepareCommand(ctx, prepareCommandRequest{
 				Loaded: loaded, Definition: definition, Arguments: commandArguments,
 				ExplicitYard: explicit, ReadOnly: readOnlyInvocation, Bootstrap: bootstrap, InteractiveSetup: true,
@@ -1015,15 +1012,15 @@ func (cli *CLI) run(ctx context.Context) int {
 						remote = resolved.Context.OwnerEndpoint
 					}
 					if cli.env["SUBYARD_NO_AUDIT"] == "" &&
-						!(definition.Handler == "@client-projects" && slices.Contains(arguments, "--check")) {
+						!(definition.Family == command.FamilyClientProjects && slices.Contains(arguments, "--check")) {
 						cli.audit(name, arguments, yard, remote)
 					}
 				},
 			})
 			if prepareErr != nil {
-				if definition.Handler == "@update" &&
+				if definition.Family == command.FamilyUpdate &&
 					!slices.Contains(commandArguments, "--check") &&
-					!commandHelpRequested(commandArguments) {
+					!grammar.HelpRequested(commandArguments) {
 					operationID := cli.ensureOperationID()
 					status, code := "failure", "preparation_failed"
 					if errors.Is(prepareErr, context.Canceled) || errors.Is(prepareErr, context.DeadlineExceeded) {
@@ -1055,7 +1052,7 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 	}
 	var projectRun *projectExecution
-	if !commandHelpRequested(commandArguments) {
+	if !grammar.HelpRequested(commandArguments) {
 		projectRun, err = cli.prepareProjectExecution(
 			ctx, loaded, definition, commandArguments, explicit, readOnlyInvocation,
 		)
@@ -1119,7 +1116,7 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 		return cli.forwardRemote(ctx, loadedContext, name, commandArguments)
 	}
-	if core && definition.Handler == "@logs" && hostLogInvocation(commandArguments) {
+	if core && definition.Family == command.FamilyLogs && grammar.HostLogs(commandArguments) {
 		return cli.runHostLogs(commandArguments)
 	}
 	if admission.configSync {
@@ -1134,24 +1131,24 @@ func (cli *CLI) run(ctx context.Context) int {
 			return cli.forwardRemote(ctx, loadedContext, name, commandArguments)
 		}
 	}
-	switch definition.Handler {
-	case "@client-projects":
+	switch definition.Family {
+	case command.FamilyClientProjects:
 		cli.clientProjectsUsage(definition)
 		return 0
-	case "@check":
+	case command.FamilyCheck:
 		return cli.runHostCheck(ctx, loaded, commandArguments)
-	case "@security":
+	case command.FamilySecurity:
 		return cli.runSecurity(ctx, loaded, commandArguments)
-	case "@keys":
+	case command.FamilyKeys:
 		return cli.runKeys(ctx, loaded, definition, commandArguments)
-	case "@ssh-agent":
+	case command.FamilySSHAgent:
 		return cli.runSSHAgent(ctx, loaded, definition, commandArguments)
-	case "@update":
+	case command.FamilyUpdate:
 		return cli.runUpdate(ctx, loaded, definition, commandArguments)
-	case "@integration":
+	case command.FamilyIntegration:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s integration enable|disable <id> | status [id] [--json]\n", cli.options.Program)
 		return 0
-	case "@profile":
+	case command.FamilyProfile:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s profile list [--json] | enable|disable|setup|status <id> [--yes] [--json]\n", cli.options.Program)
 		fmt.Fprintln(cli.options.Stdout, "Manage a profile that declares an owner service, without general yard initialization.")
 		fmt.Fprintln(cli.options.Stdout, "Enable and disable require an existing running yard; only that profile's owner/guest hook runs.")
@@ -1159,47 +1156,47 @@ func (cli *CLI) run(ctx context.Context) int {
 		fmt.Fprintln(cli.options.Stdout, "Run setup on the owner host. --yes and non-interactive commands require an existing protected connection.")
 		fmt.Fprintln(cli.options.Stdout, "Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to status.")
 		return 0
-	case "@config":
+	case command.FamilyConfig:
 		return cli.runConfig(ctx, loaded, commandArguments)
-	case "@status":
+	case command.FamilyStatus:
 		return cli.runStatus(ctx, loaded, explicit, commandArguments)
-	case "@space":
+	case command.FamilySpace:
 		return cli.runSpace(ctx, loaded, explicit, commandArguments)
-	case "@info":
+	case command.FamilyInfo:
 		return cli.runOwnerInfo(ctx, loaded)
-	case "@yards":
+	case command.FamilyYards:
 		return cli.runYards(ctx, loaded, commandArguments)
-	case "@host":
+	case command.FamilyHost:
 		return cli.runHost(ctx, loaded, commandArguments)
-	case "@authorize":
+	case command.FamilyAuthorize:
 		return cli.runAuthorize(ctx, loaded, commandArguments)
-	case "@logs":
+	case command.FamilyLogs:
 		return cli.runLogs(ctx, loaded, commandArguments)
-	case "@usage":
+	case command.FamilyUsage:
 		return cli.runUsage(ctx, loaded, commandArguments)
-	case "@shell":
+	case command.FamilyShell:
 		return cli.runShell(ctx, loaded, commandArguments, projectRun)
-	case "@list":
+	case command.FamilyList:
 		return cli.runProjectList(ctx, loaded, explicit, commandArguments)
-	case "@state":
+	case command.FamilyState:
 		return cli.runProjectState(ctx, loaded, commandArguments, false)
-	case "@project-state":
+	case command.FamilyProjectState:
 		return cli.runProjectState(ctx, loaded, commandArguments, true)
-	case "@remote":
+	case command.FamilyRemote:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s remote add <name> <user@host> [--yard <yard>] | repair-key <name> | remove <name> | list\n", cli.options.Program)
 		return 0
-	case "@project", "@project-env":
+	case command.FamilyProject, command.FamilyProjectEnv:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s %s\n", cli.options.Program, definition.Display)
 		return 0
-	case "@init":
+	case command.FamilyInit:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s init [--configs | --reset | --profile <name> | --continue-legacy | --adopt] [--yes]\n", cli.options.Program)
 		fmt.Fprintln(cli.options.Stdout, "\nWith -Y <new-name>, plain init creates a local yard with no environment profiles or coding tools and chooses an available owner-local SSH port.\nExisting yards retain their saved settings and selections; --profile creates a new yard from a named-yard preset.")
 		fmt.Fprintln(cli.options.Stdout, "\n--adopt registers an assessed existing local yard, then completes ordinary initialization under the same reviewed plan and confirmation. Compatibility migrations retain persistent data and desired power; any required temporary restart asks for separate later confirmation. Unproven shared infrastructure and host namespaces remain preserved.\n--continue-legacy assesses a protected local legacy yard for normal reconciliation only; it grants no reset or full removal ownership.\nInteractive init offers initial setup declared by selected profiles.\nLeave a setup field empty to skip; --yes and non-interactive runs leave profile settings unchanged.")
 		return 0
-	case "@lifecycle":
+	case command.FamilyLifecycle:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s %s\n", cli.options.Program, definition.Display)
 		return 0
-	case "@provision":
+	case command.FamilyProvision:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s provision [profile | --list]\n", cli.options.Program)
 		fmt.Fprintln(cli.options.Stdout, "With a profile, reconcile prerequisites and install its toolchain under one confirmation.")
 		fmt.Fprintln(cli.options.Stdout, "A new profile is added to this yard's local selection, including with a registered Git source.")
@@ -1207,19 +1204,19 @@ func (cli *CLI) run(ctx context.Context) int {
 		fmt.Fprintln(cli.options.Stdout, "Existing profiles are preserved. Profiles without an install hook only reconcile the yard; dedicated-role restrictions still apply.")
 		fmt.Fprintln(cli.options.Stdout, "Without a profile, install the selected toolchains without changing profile selection. --list lists available install hooks.")
 		return 0
-	case "@service":
+	case command.FamilyService:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s service <register|install|start|stop|update|remove> ID [--owner ID] [--pool ID] [--yard NAME] [--yes]\n", cli.options.Program)
 		return 0
-	case "@test-vms":
+	case command.FamilyTestVMs:
 		fmt.Fprintf(cli.options.Stdout,
 			"Usage: %s test-vms [--owner ID] [--pool ID] <logs [-n N] [-f] [--slot N] | status [--json] | refresh subyard-pair|android-test [--image debian-13|ubuntu-24.04|ubuntu-26.04] | revoke --slot N | recover --slot N | retire-legacy --slot N>\n",
 			cli.options.Program)
 		return 0
-	case "@teardown":
+	case command.FamilyTeardown:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s teardown [--keep-data | --reset-config | --full] [--yes]\n", cli.options.Program)
 		fmt.Fprintln(cli.options.Stdout, "  --reset-config  remove selected local settings after cleanup; suppress previous nonlocal yard fallback")
 		return 0
-	case "@cleanup":
+	case command.FamilyCleanup:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s cleanup [--soft | --hard] [--yes]\n", cli.options.Program)
 		fmt.Fprintln(cli.options.Stdout, "Default --soft clears only explicitly declared disposable profile caches in the selected live yard. Cache roots and permissions remain. An active build may need a retry.")
 		fmt.Fprintln(cli.options.Stdout, "--hard independently backs up registered projects, deletes and recreates the selected environment, then restores projects and registrations. Other guest data is discarded. An interruption retains the backup and recovery checkpoint.")
@@ -1231,7 +1228,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			yes || cli.env["ASSUME_YES"] == "1",
 		)
 	}
-	if definition.Handler == "@resource" {
+	if definition.Family == command.FamilyResource {
 		resourceArguments := commandArguments
 		if yes && len(resourceArguments) != 0 && resourceArguments[0] == "--yes" {
 			resourceArguments = resourceArguments[1:]
@@ -1250,19 +1247,8 @@ func (cli *CLI) run(ctx context.Context) int {
 			yes || cli.env["ASSUME_YES"] == "1",
 		)
 	}
-	path := filepath.Join(cli.options.RepositoryRoot, "scripts", definition.Handler)
-	handlerArguments := commandArguments
-	if definition.Arg0 != "" {
-		handlerArguments = append([]string{definition.Arg0}, handlerArguments...)
-	}
-	code := cli.runCommand(ctx, path, handlerArguments, cli.handlerEnvironment(definition.Name, definition.Arg0))
-	if code == 0 && projectRun != nil {
-		if err := cli.commitProjectExecution(ctx, projectRun); err != nil {
-			cli.errorf("commit %s: %v", name, err)
-			return 1
-		}
-	}
-	return code
+	cli.errorf("%v", unsupportedFamily(definition.Family))
+	return 2
 }
 
 // resumeInterruptedConfigSync is continuation of a prior apply, not mutation in
@@ -1273,57 +1259,6 @@ func (cli *CLI) run(ctx context.Context) int {
 // owner-side action plan.
 func resumeInterruptedConfigSync(configHome string) error {
 	return configsync.Recover(configHome)
-}
-
-func configSyncInvocation(arguments []string) (bool, bool, bool) {
-	if len(arguments) != 0 && (arguments[0] == "-y" || arguments[0] == "--yes") {
-		arguments = arguments[1:]
-	}
-	if len(arguments) == 0 {
-		return false, false, false
-	}
-	switch arguments[0] {
-	case "sync":
-		if len(arguments) >= 2 {
-			switch arguments[1] {
-			case "status":
-				return true, false, true
-			case "help", "--help", "-h", "path":
-				return false, false, false
-			case "pull", "push", "connect":
-				// Only the bare sync parser has --check; these verbs read it, if
-				// at all, as an option value, such as push -m --check.
-				return true, false, false
-			}
-		}
-		// The bare sync parser takes no option values: a --check token is the
-		// flag. A shape it would refuse is no reader.
-		check := false
-		for _, argument := range arguments[1:] {
-			switch argument {
-			case "--check":
-				check = true
-			case "--adopt", "--apply", "-y", "--yes":
-			default:
-				if strings.HasPrefix(argument, "-") {
-					return true, false, false
-				}
-			}
-		}
-		return true, check, false
-	default:
-		return false, false, false
-	}
-}
-
-func configSyncStatusArguments(arguments []string) []string {
-	if len(arguments) != 0 && (arguments[0] == "-y" || arguments[0] == "--yes") {
-		arguments = arguments[1:]
-	}
-	if len(arguments) >= 2 && arguments[0] == "sync" && arguments[1] == "status" {
-		return arguments[2:]
-	}
-	return nil
 }
 
 func (cli *CLI) projectObserver() ports.ProjectObserver {
@@ -3564,9 +3499,8 @@ func (cli *CLI) operationOrchestrator(
 		}
 		actions := map[string]map[string]shelladapter.Action{}
 		if definition != nil {
-			behavior, err := resolveCoreCommand(*definition)
-			if err == nil && behavior.shellActions != nil {
-				actions = behavior.shellActions(cli.options.RepositoryRoot)
+			if shellActions := coreBehavior(definition.Family).shellActions; shellActions != nil {
+				actions = shellActions(cli.options.RepositoryRoot)
 			}
 		}
 
@@ -3718,9 +3652,6 @@ func commandPolicy(
 		fmt.Sprintf("%s in yard %s", definition.Summary, yard.YardName),
 		"publish typed operation events and an audit result",
 	}
-	if !strings.HasPrefix(definition.Handler, "@") {
-		consequences = append(consequences, fmt.Sprintf("execute the allowlisted physical adapter for %s", definition.Name))
-	}
 	if len(arguments) != 0 {
 		consequences = append(consequences, "use validated command arguments")
 	}
@@ -3740,15 +3671,6 @@ func commandPolicy(
 		Name: definition.Name, Effect: domain.CommandEffect(definition.Effect),
 		RemotePolicy: domain.RemotePolicy(definition.Remote), Consequences: consequences,
 	}
-}
-
-func commandHelpRequested(arguments []string) bool {
-	for _, argument := range arguments {
-		if argument == "-h" || argument == "--help" {
-			return true
-		}
-	}
-	return false
 }
 
 func writeAdapterDiagnostics(output io.Writer, value string) {
@@ -3889,7 +3811,7 @@ func (cli *CLI) globalQuery(arguments []string) (int, bool) {
 		}
 		return 0, true
 	case "version", "-V", "--version": // the flags stay for release tooling and published runtimes
-		if query == "version" && commandHelpRequested(arguments[1:]) {
+		if query == "version" && grammar.HelpRequested(arguments[1:]) {
 			fmt.Fprintf(cli.options.Stdout, "Usage: %s version\n\nShow the installed Subyard version.\n", cli.options.Program)
 			return 0, true
 		}
@@ -4060,29 +3982,6 @@ func (cli *CLI) adoptContext(loaded config.Loaded) {
 	cli.env["SUBYARD_ENGINE_CONTEXT_SCHEMA"] = "1"
 }
 
-func (cli *CLI) runCommand(ctx context.Context, path string, arguments []string, extra map[string]string) int {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		cli.errorf("command handler is unavailable: %s", path)
-		return 2
-	}
-	command := exec.CommandContext(ctx, path, arguments...)
-	command.Dir = cli.options.WorkingDir
-	command.Env = environmentList(cli.env, extra)
-	command.Stdin = cli.options.Stdin
-	command.Stdout = cli.options.Stdout
-	command.Stderr = cli.options.Stderr
-	if err := command.Run(); err != nil {
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) {
-			return exitError.ExitCode()
-		}
-		cli.errorf("run command: %v", err)
-		return 1
-	}
-	return 0
-}
-
 func (cli *CLI) forwardRemote(ctx context.Context, yardContext domain.Context, name string, arguments []string) int {
 	remote := []string{"yard"}
 	if yardContext.OwnerYardName != "" {
@@ -4186,34 +4085,6 @@ func (cli *CLI) errorf(format string, arguments ...any) {
 	for _, line := range refusals {
 		fmt.Fprintf(cli.options.Stderr, "%s: %s\n", cli.options.Program, line)
 	}
-}
-
-func parseGlobals(arguments []string, inheritedYard string) (yard string, explicit, yes bool, remaining []string, err error) {
-	yard = inheritedYard
-	for len(arguments) != 0 {
-		switch {
-		case arguments[0] == "-Y" || arguments[0] == "--yard":
-			if len(arguments) < 2 {
-				return "", false, false, nil, fmt.Errorf("unknown option %q", arguments[0])
-			}
-			yard, explicit, arguments = arguments[1], true, arguments[2:]
-		case strings.HasPrefix(arguments[0], "--yard="):
-			yard, explicit, arguments = strings.TrimPrefix(arguments[0], "--yard="), true, arguments[1:]
-		case strings.HasPrefix(arguments[0], "@") && len(arguments[0]) > 1:
-			yard, explicit, arguments = strings.TrimPrefix(arguments[0], "@"), true, arguments[1:]
-		case arguments[0] == "-y" || arguments[0] == "--yes":
-			yes, arguments = true, arguments[1:]
-		default:
-			if yard == "" {
-				yard = "default"
-			}
-			return yard, explicit, yes, arguments, nil
-		}
-	}
-	if yard == "" {
-		yard = "default"
-	}
-	return yard, explicit, yes, arguments, nil
 }
 
 func environmentMap(environment []string) map[string]string {
@@ -4561,7 +4432,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, operationRPCError(rpc.CodePlanFailed, err)
 		}
 		prepared, err := credentialRuntime.Prepare(
-			ctx, definition.Arg0, keysWithoutConsent(params.Arguments),
+			ctx, definition.Arg0, grammar.WithoutConsent(params.Arguments),
 		)
 		if err != nil {
 			return nil, operationRPCError(rpc.CodePlanFailed, err)
@@ -4622,31 +4493,28 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if definition.Effect != command.EffectMutate {
 			return nil, &rpc.Error{Code: rpc.CodeCommandNotMutating, Message: params.Command}
 		}
-		if definition.Handler == "@keys" && !credentialExactInvocation(definition, params.Arguments) {
+		if definition.Family == command.FamilyKeys && !credentialExactInvocation(definition, params.Arguments) {
 			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "credentials require dedicated owner-local transport"}
 		}
-		if definition.Handler == "@config" && !configExactInvocation(handler.loaded, params.Arguments) {
+		if definition.Family == command.FamilyConfig && !configExactInvocation(handler.loaded, params.Arguments) {
 			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "configuration authoring requires dedicated owner-local transport"}
 		}
-		if definition.Handler == "@resource" {
+		if definition.Family == command.FamilyResourceVerb {
 			resource, found := handler.cli.resources.Lookup(params.Command)
 			if !found || !handler.cli.resourceExactInvocation(resource, params.Arguments) {
 				return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "resource requires dedicated transport"}
 			}
 		}
-		if definition.Handler == "@integration" && !params.Exact {
+		if definition.Family == command.FamilyIntegration && !params.Exact {
 			return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "integration requires operation-exact-plan-v1"}
 		}
 		if params.Exact && handler.loaded.Context.AccessKind == domain.AccessRemote {
 			return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "request the exact plan on the owner host"}
 		}
-		behavior, err := resolveCoreCommand(definition)
-		if err != nil {
-			return nil, operationRPCError(rpc.CodeInvalidParams, err)
-		}
-		if behavior.prepare == nil || behavior.nonRPCReason != "" {
+		if behavior := coreBehavior(definition.Family); behavior.prepare == nil || behavior.nonRPCReason != "" {
 			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: params.Command}
 		}
+		var err error
 		operationCLI := handler.cli.rpcOperation(call.OperationID)
 		operationLoaded := handler.loaded
 		var bootstrap *initBootstrap
@@ -4659,7 +4527,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			if domain.SafeName(yard) {
 				noteRPCYard(ctx, domain.Context{YardName: yard})
 			}
-			if definition.Handler == "@service" {
+			if definition.Family == command.FamilyService {
 				operationLoaded, bootstrap, err = operationCLI.loadServiceContext(yard, params.Arguments)
 			} else {
 				operationLoaded, err = operationCLI.loadServiceYard(yard)
@@ -4790,7 +4658,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			if err := validateExactOperationPlan(exact, planned, params.Digest, handler.now()); err != nil {
 				return nil, operationRPCError(rpc.CodePlanBindingInvalid, err)
 			}
-		} else if params.Digest != "" || planned.Definition.Handler == "@integration" {
+		} else if params.Digest != "" || planned.Definition.Family == command.FamilyIntegration {
 			return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "no exact plan is bound to this operation"}
 		}
 		planAdmission := planned.gateAdmission()

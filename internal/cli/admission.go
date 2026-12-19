@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,8 +21,9 @@ import (
 
 // Command admission is the single owner of per-invocation command policy: whether an
 // invocation only reads, how it passes the release mutation gate, which early dispatch
-// precedes the gate and which bounded recovery may replace a blocked gate. The manifest
-// supplies the command-level effect; handlerAdmissions refines mixed commands by verb.
+// precedes the gate and which bounded recovery may replace a blocked gate. It is a pure
+// function of the family's Traits and the grammar's Request; the manifest supplies the
+// command-level effect.
 
 // gatePolicy is how an invocation passes the release mutation gate before dispatch.
 type gatePolicy int
@@ -40,39 +42,16 @@ const (
 	gateAfterScope
 )
 
-// earlyPath is a dispatch that completes before the release gate.
-type earlyPath int
-
-const (
-	earlyNone earlyPath = iota
-	// Before the selected yard is published to the environment.
-	earlyNetworkHelp
-	earlyProfileCompletion
-	// After the selected yard is published to the environment.
-	earlyCurrentMigration
-	earlyHostRename // handled only when the host command owns the rename
-	earlyYardRename
-	earlyConfigRepairAlias
-	earlyConfigReduceSelection
-	earlyConfigValidate
-	earlyInstallationCheck
-	earlyHelp
-	earlyRPC
-	earlyMigrate
-	earlyReleaseTransition
-	earlyHostLogs
-)
-
 // invocationAdmission is the classified policy of one parsed invocation.
 type invocationAdmission struct {
-	handler            string // core handler; empty for profile resources
+	family             command.Family // core family; none for profile resources
 	readOnly           bool
 	registrationRepair bool
 	gate               gatePolicy
 	// Fallback repairs tried, in order, when the gate remains blocked.
 	completedScalarAuthoring  bool
 	activationSelectionRepair bool
-	early                     earlyPath
+	early                     grammar.Early
 	earlyArguments            []string
 	// teardownScope selects the teardown scope after context loading.
 	teardownScope bool
@@ -87,71 +66,20 @@ type invocationAdmission struct {
 	name string
 }
 
-// handlerAdmission refines manifest policy for one core handler.
-type handlerAdmission struct {
-	// readOnly reports verb-level readers of a command whose manifest effect is mutate.
-	readOnly func(command.Definition, []string) bool
-	// readOnlyOnly makes readOnly the whole classification, ignoring help and manifest effect.
-	readOnlyOnly bool
-	// ownsRecovery skips generic owner recovery; the handler performs its own.
-	ownsRecovery bool
-	// readOnlyRoute resolves remote canonical selectors without owner writes.
-	readOnlyRoute bool
-}
+// grammarLeaves are the reader classifications whose parsers stay with their handlers.
+var grammarLeaves = grammar.Leaves{SSHAgentReader: func(arguments []string) bool {
+	invocation, err := parseSSHAgentArguments(arguments)
+	return err != nil || invocation.verb != "unlock" || invocation.help
+}}
 
-var handlerAdmissions = map[string]handlerAdmission{
-	"@client-projects": {readOnly: func(command.Definition, []string) bool { return true }},
-	"@host":            {readOnly: argumentsOnly(hostReadOnlyInvocation)},
-	"@yard-rename":     {readOnly: argumentsOnly(func(arguments []string) bool { return slices.Contains(arguments, "--check") })},
-	"@keys":            {readOnly: keysReadOnlyInvocation},
-	"@config": {
-		readOnly: func(_ command.Definition, arguments []string) bool {
-			_, check, status := configSyncInvocation(arguments)
-			return configReadOnlyInvocation(arguments) || check || status
-		},
-	},
-	"@test-vms": {readOnly: argumentsOnly(func(arguments []string) bool {
-		return testVMStatusInvocation(arguments) || testVMLogsInvocation(arguments)
-	})},
-	"@integration": {
-		readOnly:     argumentsOnly(integrationReadOnlyInvocation),
-		ownsRecovery: true, readOnlyRoute: true,
-	},
-	"@profile": {
-		readOnly:     argumentsOnly(profileReadOnlyInvocation),
-		ownsRecovery: true, readOnlyRoute: true,
-	},
-	"@project-state": {readOnly: argumentsOnly(func(arguments []string) bool {
-		return len(arguments) > 0 && (arguments[0] == "check-role" || arguments[0] == "preview")
-	})},
-	"@network": {readOnly: argumentsOnly(func(arguments []string) bool {
-		return len(arguments) > 0 && arguments[0] == "status"
-	})},
-	"@update": {readOnly: argumentsOnly(updateCheckInvocation)},
-	// Revocation must remain available during release recovery. Treat it like a
-	// reader only for preflight; its own typed action still audits the bounded
-	// mutation and never grants access.
-	"@ssh-agent": {readOnlyOnly: true, readOnly: argumentsOnly(func(arguments []string) bool {
-		invocation, err := parseSSHAgentArguments(arguments)
-		return err != nil || invocation.verb != "unlock" || invocation.help
-	})},
-	"@teardown": {ownsRecovery: true, readOnlyRoute: true},
-	"@cleanup":  {ownsRecovery: true, readOnlyRoute: true},
-	"@project":  {readOnlyRoute: true},
-}
-
-func argumentsOnly(predicate func([]string) bool) func(command.Definition, []string) bool {
-	return func(_ command.Definition, arguments []string) bool { return predicate(arguments) }
-}
-
-// Only the primary keys command has the exclusive-zone reader; internal @keys
-// entrypoints select a different native action through Arg0.
-func keysReadOnlyInvocation(definition command.Definition, arguments []string) bool {
-	if definition.Name != "keys" || definition.Arg0 != "" {
-		return false
+// classify reads one invocation with the command grammar; a profile
+// resource has no core family.
+func classify(definition command.Definition, core bool, arguments []string, explicit bool) grammar.Request {
+	if !core {
+		return grammar.Request{Args: arguments, Help: grammar.HelpRequested(arguments), AssumeYes: grammar.AssumeYes(arguments),
+			CheckToken: grammar.CheckToken(arguments), HostLogs: grammar.HostLogs(arguments), TestVMLogs: grammar.TestVMLogs(arguments)}
 	}
-	arguments = keysWithoutConsent(arguments)
-	return len(arguments) == 2 && arguments[0] == "check-exclusive"
+	return grammar.Classify(definition, arguments, explicit, grammarLeaves)
 }
 
 // admission classifies one invocation after its command lookup and owner service selection.
@@ -161,30 +89,27 @@ func (cli *CLI) admission(
 	core bool,
 	resourceDefinition resource.Definition,
 	profileResource bool,
-	arguments []string,
-	explicit bool,
+	request grammar.Request,
 ) invocationAdmission {
 	var result invocationAdmission
-	policy := handlerAdmission{}
+	traits := command.Traits{}
 	if core {
-		result.handler = definition.Handler
-		policy = handlerAdmissions[definition.Handler]
+		result.family = definition.Family
+		traits = definition.Family.Traits()
 	}
-	help := commandHelpRequested(arguments)
 	switch {
-	case core && policy.readOnlyOnly:
-		result.readOnly = policy.readOnly(definition, arguments)
+	case core && traits.ReadOnlyOnly:
+		result.readOnly = request.ReadOnlyVerb
 	case core:
-		result.readOnly = help || definition.Effect == command.EffectRead ||
-			(policy.readOnly != nil && policy.readOnly(definition, arguments))
+		result.readOnly = request.Help || definition.Effect == command.EffectRead || request.ReadOnlyVerb
 	case profileResource:
-		invocation, err := parseResourceInvocation(arguments)
-		result.readOnly = err == nil && (invocation.help ||
-			cli.resources.VerbReadOnly(resourceDefinition.Command, invocation.verb))
+		invocation, err := grammar.ParseResource(request.Args)
+		result.readOnly = err == nil && (invocation.Help ||
+			cli.resources.VerbReadOnly(resourceDefinition.Command, invocation.Verb))
 	}
-	if core && definition.Handler == "@config" {
-		result.registrationRepair = configRegistrationRepairInvocation(arguments)
-		result.configSync, result.syncCheck, result.syncStatus = configSyncInvocation(arguments)
+	if core && definition.Family == command.FamilyConfig {
+		result.registrationRepair = request.RegistrationRepair
+		result.configSync, result.syncCheck, result.syncStatus = request.ConfigSync, request.SyncCheck, request.SyncStatus
 	}
 
 	switch {
@@ -192,80 +117,32 @@ func (cli *CLI) admission(
 		result.gate = gateSkipRead
 	case result.registrationRepair:
 		result.gate = gateSkipRegistrationRepair
-	case core && definition.Name == "update":
+	case core && traits.Gate == command.GateHandlerOwned:
 		result.gate = gateHandlerOwned
-	case core && definition.Handler == "@cleanup" && slices.Contains(arguments, "--hard"):
+	case core && request.CleanupHard:
 		// The handler owns independent preservation/ownership admission for both
 		// first recovery of a broken old migration and its durable journal resume.
 		result.gate = gateHandlerOwned
-	case core && definition.Handler == "@teardown":
+	case core && traits.Gate == command.GateAfterScope:
 		result.gate = gateAfterScope
 	default:
 		result.gate = gateRequired
 	}
 	if result.gate == gateRequired && core {
-		result.completedScalarAuthoring = definition.Handler == "@config"
+		result.completedScalarAuthoring = definition.Family == command.FamilyConfig
 		result.activationSelectionRepair = true
 	}
 
 	if core {
 		result.name = definition.Name
 	}
-	result.teardownScope = core && definition.Handler == "@teardown" && !help
-	result.ownerRecovery = !result.readOnly && !result.registrationRepair && !(core && policy.ownsRecovery)
-	result.readOnlyRoute = result.readOnly || result.registrationRepair || (core && policy.readOnlyRoute)
+	result.teardownScope = core && traits.Gate == command.GateAfterScope && !request.Help
+	result.ownerRecovery = !result.readOnly && !result.registrationRepair && !(core && traits.OwnsRecovery)
+	result.readOnlyRoute = result.readOnly || result.registrationRepair || (core && traits.ReadOnlyRoute)
 	if core {
-		result.early, result.earlyArguments = earlyDispatch(definition, arguments, explicit, help)
+		result.early, result.earlyArguments = request.Early, request.EarlyArgs
 	}
 	return result
-}
-
-func earlyDispatch(definition command.Definition, arguments []string, explicit, help bool) (earlyPath, []string) {
-	switch definition.Handler {
-	case "@check":
-		// Only check --host is the forwarded host preflight of a selected yard.
-		if !slices.Contains(arguments, "--host") {
-			return earlyInstallationCheck, nil
-		}
-	case "@network":
-		if help {
-			return earlyNetworkHelp, nil
-		}
-	case "@list":
-		// Profile completion needs only shipped native inventory, before owner,
-		// network, power or selected-yard observations.
-		if len(arguments) == 1 && arguments[0] == "--complete-profiles" {
-			return earlyProfileCompletion, nil
-		}
-	case "@current-migration":
-		return earlyCurrentMigration, nil
-	case "@host":
-		return earlyHostRename, nil
-	case "@yard-rename":
-		return earlyYardRename, nil
-	case "@config":
-		switch action, rest := configEarlyInvocation(arguments); action {
-		case "repair-alias":
-			return earlyConfigRepairAlias, rest
-		case "reduce-selection":
-			return earlyConfigReduceSelection, rest
-		case "validate":
-			return earlyConfigValidate, rest
-		}
-	case "@help":
-		return earlyHelp, nil
-	case "@rpc":
-		return earlyRPC, nil
-	case "@migrate":
-		return earlyMigrate, nil
-	case "@release-transition":
-		return earlyReleaseTransition, nil
-	case "@logs":
-		if !explicit && hostLogInvocation(arguments) {
-			return earlyHostLogs, nil
-		}
-	}
-	return earlyNone, nil
 }
 
 // admitReleaseGate consults the release mutation gate for an invocation that requires it.
@@ -279,10 +156,10 @@ func (cli *CLI) admitReleaseGate(
 	arguments []string,
 	yes bool,
 ) (code int, done bool) {
-	request := gateRequest{yard: yard, handler: admission.handler, name: admission.name, arguments: arguments,
-		definition: resourceDefinition, profileResource: admission.handler == ""}
+	request := gateRequest{yard: yard, family: admission.family, name: admission.name, arguments: arguments,
+		definition: resourceDefinition, profileResource: admission.family == command.FamilyNone}
 	admitted, outcome, gateInspection, refusal, scoped, gateErr := cli.admitGate(ctx, request, func() (*releasetransition.Outcome, *releasetransition.Inspection, error) {
-		return cli.inspectCommandMutationGate(ctx, yard, admission.handler, arguments)
+		return cli.inspectCommandMutationGate(ctx, yard, admission.family, arguments)
 	})
 	if gateErr != nil {
 		cli.errorf("inspect release transition: %v", gateErr)
@@ -309,7 +186,7 @@ func (cli *CLI) admitReleaseGate(
 		}
 	}
 	if admission.activationSelectionRepair {
-		if handled, code := cli.runActivationSelectionRepair(ctx, yard, admission.handler, arguments, yes, *outcome, gateInspection); handled {
+		if handled, code := cli.runActivationSelectionRepair(ctx, yard, admission.family, arguments, yes, *outcome, gateInspection); handled {
 			return code, true
 		}
 	}
@@ -370,7 +247,7 @@ const mutationGateRefusalPrefix = "yard: release gate:"
 
 // admitTeardownGate consults the deferred teardown gate after scope selection.
 func (cli *CLI) admitTeardownGate(ctx context.Context, yard string, arguments []string) (int, bool) {
-	request := gateRequest{yard: yard, handler: "@teardown", name: "teardown", arguments: arguments}
+	request := gateRequest{yard: yard, family: command.FamilyTeardown, name: "teardown", arguments: arguments}
 	admitted, outcome, gateInspection, refusal, scoped, gateErr := cli.admitGate(ctx, request, func() (*releasetransition.Outcome, *releasetransition.Inspection, error) {
 		return cli.inspectMutationGateInspection(ctx, yard)
 	})
@@ -393,7 +270,7 @@ func (cli *CLI) admitTeardownGate(ctx context.Context, yard string, arguments []
 // validation, local-only full uninstall, resume of a pending full uninstall store and the
 // reset-config registration fallback. When done is true, Run returns code without dispatch.
 func (cli *CLI) admitTeardownInvocation(ctx context.Context, definition command.Definition, core bool, yard string, arguments []string) (code int, done bool) {
-	if !core || definition.Handler != "@teardown" || commandHelpRequested(arguments) {
+	if !core || definition.Family != command.FamilyTeardown || grammar.HelpRequested(arguments) {
 		return 0, false
 	}
 	execution, err := prepareTeardownExecution(arguments)
@@ -442,25 +319,25 @@ func (cli *CLI) admitTeardownInvocation(ctx context.Context, definition command.
 func (cli *CLI) admitRPCOperation(ctx context.Context, loaded config.Loaded, definition command.Definition, arguments []string, execute bool) *rpc.Error {
 	yard := loaded.Context.YardName
 	cleanupRecovery := false
-	if definition.Handler == "@cleanup" {
+	if definition.Family == command.FamilyCleanup {
 		_, err := cli.boundHardCleanupRecovery(ctx, loaded, arguments)
 		cleanupRecovery, _ = cleanupMode(arguments)
 		if err != nil {
 			return operationRPCError(rpc.CodeCleanupRecoveryFailed, err)
 		}
 	}
-	identityRecovery, err := cli.admitDeveloperIdentity(ctx, yard, definition.Handler, arguments)
+	identityRecovery, err := cli.admitDeveloperIdentity(ctx, yard, definition.Family, arguments)
 	if err != nil {
 		return operationRPCError(rpc.CodeIdentityRecoveryFailed, err)
 	}
-	if definition.Handler == "@update" || definition.Handler == "@current-migration" || cleanupRecovery || identityRecovery {
+	if definition.Family == command.FamilyUpdate || definition.Family == command.FamilyCurrentMigration || cleanupRecovery || identityRecovery {
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 		return nil
 	}
 	planned := cli.gateAdmitted
 	cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 	admitted, outcome, gateInspection, _, _, err := cli.admitGate(ctx, cli.rpcGateRequest(yard, definition, arguments), func() (*releasetransition.Outcome, *releasetransition.Inspection, error) {
-		return cli.inspectCommandMutationGate(ctx, yard, definition.Handler, arguments)
+		return cli.inspectCommandMutationGate(ctx, yard, definition.Family, arguments)
 	})
 	if err != nil {
 		return operationRPCError(rpcMutationGateFailedCode, err)
@@ -488,20 +365,4 @@ func (cli *CLI) plannedRepairCurrent(ctx context.Context, planned *gateAdmission
 		return operationRPCError(rpcMutationGateFailedCode, err)
 	}
 	return nil
-}
-
-// updateCheckInvocation reports update --check as the update option parser
-// reads it: the value of --channel, --version or --runtime-root is never an
-// option, so update --version --check is not a check.
-func updateCheckInvocation(arguments []string) bool {
-	check := false
-	for index := 0; index < len(arguments); index++ {
-		switch arguments[index] {
-		case "--channel", "--version", "--runtime-root":
-			index++
-		case "--check":
-			check = true
-		}
-	}
-	return check
 }

@@ -18,22 +18,6 @@ import (
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
 
-func configEarlyInvocation(arguments []string) (string, []string) {
-	yes := false
-	if len(arguments) != 0 && (arguments[0] == "--yes" || arguments[0] == "-y") {
-		yes = true
-		arguments = arguments[1:]
-	}
-	if len(arguments) == 0 {
-		return "", nil
-	}
-	rest := arguments[1:]
-	if yes && (arguments[0] == "repair-alias" || arguments[0] == "reduce-selection") {
-		rest = append(slices.Clone(rest), "--yes")
-	}
-	return arguments[0], rest
-}
-
 func (cli *CLI) configSourceEnvironment() map[string]string {
 	values := map[string]string{}
 	for name, value := range cli.baseEnv {

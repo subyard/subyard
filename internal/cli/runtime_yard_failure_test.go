@@ -847,8 +847,8 @@ func TestProfileResourceVerbPassesPendingOnlyGate(t *testing.T) {
 			fixture := pendingInitGateFixture(t, false, test.resource, "")
 			declareYardScopedRuntimes(t, &fixture)
 			definition := resource.Definition{Command: "fixture-resource"}
-			admission := fixture.cli.admission(command.Definition{}, false, definition, true, []string{"remove"}, true)
-			if admission.handler != "" || admission.readOnly || admission.gate != gateRequired {
+			admission := fixture.cli.admitArguments(command.Definition{}, false, definition, true, []string{"remove"}, true)
+			if admission.family != command.FamilyNone || admission.readOnly || admission.gate != gateRequired {
 				t.Fatalf("synthetic resource verb is not a gated profile resource mutation: %#v", admission)
 			}
 			var stderr bytes.Buffer

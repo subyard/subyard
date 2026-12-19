@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"os"
@@ -68,26 +69,6 @@ type configAsset struct {
 	ApprovalSources []string
 }
 
-// Classify by the subcommand that owns execution. Invalid arguments to these
-// readers can only produce usage errors; later tokens never select a writer.
-func configReadOnlyInvocation(arguments []string) bool {
-	if len(arguments) > 0 && (arguments[0] == "--yes" || arguments[0] == "-y") {
-		arguments = arguments[1:]
-	}
-	if len(arguments) == 0 {
-		return true
-	}
-	switch arguments[0] {
-	case "fields", "show", "paths", "status":
-		return true
-	case "sync":
-		if len(arguments) > 1 {
-			return arguments[1] == "path" || arguments[1] == "help"
-		}
-	}
-	return false
-}
-
 // Only the exact bounded apply form can request a completed-release repair.
 func configApplyInvocation(arguments []string) (bool, bool) {
 	if len(arguments) > 0 && (arguments[0] == "--yes" || arguments[0] == "-y") {
@@ -115,7 +96,7 @@ func (cli *CLI) runConfig(ctx context.Context, loaded config.Loaded, arguments [
 		assumeYes = true
 		arguments = arguments[1:]
 	}
-	if len(arguments) == 0 || commandHelpRequested(arguments) {
+	if len(arguments) == 0 || grammar.HelpRequested(arguments) {
 		fmt.Fprintf(cli.options.Stdout,
 			"Usage: %s config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git] | status [--all-local] | apply [--all-local] [--yes] | sync <command>\n"+
 				"  fields  list the typed public settings contract (read-only)\n"+
@@ -276,7 +257,7 @@ func (cli *CLI) runConfigSync(
 			return cli.runConfigSyncPush(ctx, loaded, arguments[1:], assumeYes)
 		}
 	}
-	if commandHelpRequested(arguments) {
+	if grammar.HelpRequested(arguments) {
 		cli.writeConfigSyncHelp()
 		return 0
 	}

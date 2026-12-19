@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/command"
 	"os"
 	"slices"
 	"strings"
@@ -100,10 +102,10 @@ func (cli *CLI) loadNativeTargetContext(yard, home string, files *config.Prospec
 
 // Address repair can bypass the bounded native-target blockers in the V2 gate.
 func (cli *CLI) inspectCommandMutationGate(
-	ctx context.Context, yard, handler string, arguments []string,
+	ctx context.Context, yard string, family command.Family, arguments []string,
 ) (*releasetransition.Outcome, *releasetransition.Inspection, error) {
 	outcome, inspection, err := cli.inspectMutationGateInspection(ctx, yard)
-	if err != nil || outcome == nil || !nativeTargetAddressRepair(handler, arguments, inspection) {
+	if err != nil || outcome == nil || !nativeTargetAddressRepair(family, arguments, inspection) {
 		return outcome, inspection, err
 	}
 	return nil, nil, nil
@@ -111,9 +113,9 @@ func (cli *CLI) inspectCommandMutationGate(
 
 // Address repair changes only explicit local scalar configuration. Every gate
 // blocker must carry the native-target class emitted by the sealed inspector.
-func nativeTargetAddressRepair(handler string, arguments []string, inspection *releasetransition.Inspection) bool {
-	arguments = configArguments(arguments)
-	if handler != "@config" || len(arguments) == 0 || !slices.Contains([]string{"set", "unset"}, arguments[0]) || inspection == nil || len(inspection.Blockers) == 0 {
+func nativeTargetAddressRepair(family command.Family, arguments []string, inspection *releasetransition.Inspection) bool {
+	arguments = grammar.ConfigVerbs(arguments)
+	if family != command.FamilyConfig || len(arguments) == 0 || !slices.Contains([]string{"set", "unset"}, arguments[0]) || inspection == nil || len(inspection.Blockers) == 0 {
 		return false
 	}
 	request, err := parseConfigAuthoringRequest(arguments[0], arguments[1:], false)

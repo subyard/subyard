@@ -45,29 +45,17 @@ func TestProductionShellIsReachableAndLeafOnly(t *testing.T) {
 		t.Fatal(closeErr)
 	}
 	definitions := manifest.Commands()
-	allowedHandlers := map[string]bool{}
-	handlers := make(map[string]bool)
+	// Script handlers are outside the registry grammar: every command names a
+	// native family, and no replaced shell path of it returns.
 	for _, definition := range definitions {
-		if strings.HasPrefix(definition.Handler, "@") {
-			for _, candidate := range []string{
-				definition.Name + ".sh", "yard-" + definition.Name + ".sh",
-				strings.TrimPrefix(definition.Handler, "@") + ".sh",
-				"yard-" + strings.TrimPrefix(definition.Handler, "@") + ".sh",
-			} {
-				if _, err := os.Lstat(filepath.Join(root, "scripts", candidate)); err == nil {
-					t.Errorf("native command keeps a replaced shell path: scripts/%s", candidate)
-				}
+		family := strings.TrimPrefix(definition.Family.String(), "@")
+		for _, candidate := range []string{
+			definition.Name + ".sh", "yard-" + definition.Name + ".sh",
+			family + ".sh", "yard-" + family + ".sh",
+		} {
+			if _, err := os.Lstat(filepath.Join(root, "scripts", candidate)); err == nil {
+				t.Errorf("native command keeps a replaced shell path: scripts/%s", candidate)
 			}
-			continue
-		}
-		handlers[definition.Handler] = true
-		path := filepath.Join(root, "scripts", definition.Handler)
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-			t.Errorf("manifest handler is unavailable: scripts/%s", definition.Handler)
-		}
-		if !allowedHandlers[definition.Handler] {
-			t.Errorf("core registry uses a non-leaf shell handler: scripts/%s", definition.Handler)
 		}
 	}
 

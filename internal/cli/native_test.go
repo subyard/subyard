@@ -3736,15 +3736,27 @@ func TestReleaseTransitionChildUsesSanitizedCandidateContext(t *testing.T) {
 		"HOST_BASE=" + filepath.Join(root, "host"),
 		"RESTRICTED_DISK_PATHS=" + filepath.Join(root, "host"),
 	}, "\n")+"\n", 0o600)
-	registryPath := filepath.Join(root, "config", "commands.registry")
-	registry, err := os.ReadFile(registryPath)
-	if err != nil {
+	resourceRoot := filepath.Join(root, "config", "profiles", "fixture", "resources")
+	if err := os.MkdirAll(filepath.Join(resourceRoot, "probe"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeCLIFile(t, registryPath, string(registry)+
-		"probe-dispatch||probe-dispatch.sh||local|read|never|public|lifecycle|simple|probe-dispatch|probe dispatcher|--help|\n", 0o600)
-	writeCLIFile(t, filepath.Join(root, "scripts", "probe-dispatch.sh"),
-		"#!/bin/sh\nprintf '%s|%s\\n' \"$SUBYARD_DISPATCH_PATH\" \"$AGENT_codex_CONFIG\"\n", 0o700)
+	writeCLIFile(t, filepath.Join(resourceRoot, "probe.res"), strings.Join([]string{
+		"COMMAND=probe-dispatch",
+		"HANDLER=resources/probe/handler.sh",
+		"TITLE=Probe dispatcher",
+		`ACTION="run run host-change reversible"`,
+		`ACTION="purge purge persistent-data-destruction irreversible"`,
+		`ACTION="status status read-only not-needed"`,
+		"BRINGUP=run",
+		"SHUTDOWN=purge",
+	}, "\n")+"\n", 0o600)
+	writeCLIFile(t, filepath.Join(resourceRoot, "probe", "handler.sh"), `#!/bin/sh
+if [ "${SUBYARD_RESOURCE_MODE:-}" = prepare ]; then
+  printf '{"schema":"yard.resource-action-assessment.v1","action":"status","changed":false,"consequences":[]}\n'
+  exit 0
+fi
+printf '%s|%s\n' "$SUBYARD_DISPATCH_PATH" "$AGENT_codex_CONFIG"
+`, 0o700)
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -3756,7 +3768,7 @@ func TestReleaseTransitionChildUsesSanitizedCandidateContext(t *testing.T) {
 	})
 	var output bytes.Buffer
 	if err := program.runReleaseTransitionYardCommand(
-		context.Background(), "default", &output, "probe-dispatch",
+		context.Background(), "default", &output, "probe-dispatch", "status",
 	); err != nil {
 		t.Fatal(err)
 	}

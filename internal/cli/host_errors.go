@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,8 +76,8 @@ func (cli *CLI) finishSetupHistory(ctx context.Context, recorder *audit.SetupRec
 // confirmation, best effort; a cancelled one is interrupted. Checks, help and
 // release-transition children are not attempts.
 func (cli *CLI) recordSetupRefusal(definition command.Definition, arguments []string, readOnly bool, yard, code string, cause error) {
-	if definition.Handler != "@init" || readOnly || cli.releaseTransitionChild ||
-		slices.Contains(arguments, "--check") || commandHelpRequested(arguments) || !domain.SafeName(yard) {
+	if definition.Family != command.FamilyInit || readOnly || cli.releaseTransitionChild ||
+		slices.Contains(arguments, "--check") || grammar.HelpRequested(arguments) || !domain.SafeName(yard) {
 		return
 	}
 	status := "failure"
@@ -181,13 +182,13 @@ func visitErrors(err error, visit func(error)) {
 // migrate for every local yard.
 func (cli *CLI) publishAfterCommand(ctx context.Context, definition command.Definition, loaded config.Loaded, arguments []string) {
 	// An interrupted command does not wait for publication.
-	if cli.releaseTransitionChild || commandHelpRequested(arguments) || ctx.Err() != nil {
+	if cli.releaseTransitionChild || grammar.HelpRequested(arguments) || ctx.Err() != nil {
 		return
 	}
 	switch {
-	case definition.Handler == "@init" || definition.Handler == "@lifecycle" && definition.Name == "start":
+	case definition.Family == command.FamilyInit || definition.Family == command.FamilyLifecycle && definition.Name == "start":
 		cli.publishHostErrors(ctx, loaded.Context)
-	case definition.Handler == "@update" || definition.Handler == "@current-migration":
+	case definition.Family == command.FamilyUpdate || definition.Family == command.FamilyCurrentMigration:
 		// The migrate context carries only its roots; yards load with the
 		// operator home that ordinary commands derive.
 		if loaded.Context.Paths.OperatorHome == "" {

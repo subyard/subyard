@@ -35,7 +35,7 @@ func prepareLifecycleExecution(
 	definition command.Definition,
 	arguments []string,
 ) (*lifecycleExecution, error) {
-	if definition.Handler != "@lifecycle" ||
+	if definition.Family != command.FamilyLifecycle ||
 		(definition.Name != "start" && definition.Name != "stop") {
 		return nil, errors.New("invalid lifecycle command")
 	}

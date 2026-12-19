@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"os/exec"
@@ -27,30 +28,30 @@ const operationStepsCapability = rpc.CapabilityOperationStepsV1
 const ownerServicesCapability = rpc.CapabilityOwnerServicesV1
 
 func ownerPreparedInvocation(definition command.Definition, arguments []string) bool {
-	if definition.Handler == "@config" {
-		arguments = configArguments(arguments)
+	if definition.Family == command.FamilyConfig {
+		arguments = grammar.ConfigVerbs(arguments)
 		return len(arguments) > 0 && (arguments[0] == "sync" || arguments[0] == "set" || arguments[0] == "unset" || arguments[0] == "apply")
 	}
 	// These commands retain controller-facing registry metadata, but their
 	// project mutations and authoritative record belong to the selected owner.
-	if definition.Remote == command.RemoteLocal && definition.Handler == "@project" && (definition.Name == "clone" || definition.Name == "remove") {
+	if definition.Remote == command.RemoteLocal && definition.Family == command.FamilyProject && (definition.Name == "clone" || definition.Name == "remove") {
 		return true
 	}
 	if definition.Remote != command.RemoteForward {
 		return false
 	}
-	switch definition.Handler {
-	case "@integration", "@init", "@lifecycle", "@teardown", "@service":
+	switch definition.Family {
+	case command.FamilyIntegration, command.FamilyInit, command.FamilyLifecycle, command.FamilyTeardown, command.FamilyService:
 		return true
-	case "@provision":
+	case command.FamilyProvision:
 		return !slices.Contains(arguments, "--list") && !slices.Contains(arguments, "-l")
-	case "@test-vms":
-		return !testVMStatusInvocation(arguments)
-	case "@keys":
+	case command.FamilyTestVMs:
+		return !grammar.TestVMStatus(arguments)
+	case command.FamilyKeys:
 		return credentialExactInvocation(definition, arguments)
-	case "@resource":
-		return definition.Name != "svc"
-	case "@project", "@project-env":
+	case command.FamilyResourceVerb:
+		return true
+	case command.FamilyProject, command.FamilyProjectEnv:
 		return definition.Name == "clone" || definition.Name == "remove" || definition.Name == "up" || definition.Name == "down"
 	default:
 		return false
@@ -249,10 +250,10 @@ func (session *ownerRPCSession) integrationStatus(ctx context.Context, yard doma
 
 func (prepared *preparedCommand) prepareRemoteOperation(ctx context.Context) error {
 	cli := prepared.CLI
-	var request integrationRequest
-	if prepared.Definition.Handler == "@integration" {
+	var request grammar.Integration
+	if prepared.Definition.Family == command.FamilyIntegration {
 		var err error
-		request, err = parseIntegrationArguments(prepared.Arguments)
+		request, err = grammar.ParseIntegration(prepared.Arguments)
 		if err != nil {
 			return err
 		}
@@ -271,7 +272,7 @@ func (prepared *preparedCommand) prepareRemoteOperation(ctx context.Context) err
 	if err = session.negotiate(ctx); err != nil {
 		return err
 	}
-	if (prepared.Definition.Handler == "@service" || prepared.Definition.Handler == "@test-vms") && !slices.Contains(session.capabilities, ownerServicesCapability) {
+	if (prepared.Definition.Family == command.FamilyService || prepared.Definition.Family == command.FamilyTestVMs) && !slices.Contains(session.capabilities, ownerServicesCapability) {
 		return errors.New("owner service routing unavailable; update Subyard on the owner host")
 	}
 	if err = session.requireOperationSteps(); err != nil {
@@ -279,15 +280,15 @@ func (prepared *preparedCommand) prepareRemoteOperation(ctx context.Context) err
 	}
 	planContext, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if request.verb == "status" {
-		status, err := session.integrationStatus(planContext, prepared.Loaded.Context, cli.ensureOperationID(), request.id)
+	if request.Verb == "status" {
+		status, err := session.integrationStatus(planContext, prepared.Loaded.Context, cli.ensureOperationID(), request.ID)
 		if err != nil {
 			return err
 		}
-		prepared.displayOnly = func() { cli.printIntegrationStatus(status, request.json) }
+		prepared.displayOnly = func() { cli.printIntegrationStatus(status, request.JSON) }
 		return nil
 	}
-	if prepared.Definition.Handler == "@service" || prepared.Definition.Handler == "@test-vms" {
+	if prepared.Definition.Family == command.FamilyService || prepared.Definition.Family == command.FamilyTestVMs {
 		if cli.serviceExpectedOwner == "" {
 			return errors.New("selected service owner identity is unavailable")
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/application"
@@ -15,11 +16,11 @@ import (
 )
 
 func (cli *CLI) reportPreparationError(definition command.Definition, err error) int {
-	if definition.Handler == "@test-vms" && cli.serviceSelection != nil && slices.Contains(cli.options.Arguments, "--json") {
+	if definition.Family == command.FamilyTestVMs && cli.serviceSelection != nil && slices.Contains(cli.options.Arguments, "--json") {
 		record := cli.serviceSelection.record
 		return cli.reportServiceError(cli.options.Arguments, &ownerservice.ResolutionError{Code: "service_unavailable", Owner: record.Owner, Service: record.Service, Pool: record.Pool, Candidates: []ownerservice.Public{record.Public}})
 	}
-	behavior, _ := resolveCoreCommand(definition)
+	behavior := coreBehavior(definition.Family)
 	code := 1
 	prefix := "prepare " + definition.Name
 	var failure *commandPreparationError
@@ -27,7 +28,7 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 		switch failure.phase {
 		case "prepare":
 			code = behavior.prepareExit
-			if definition.Handler == "@update" {
+			if definition.Family == command.FamilyUpdate {
 				prefix = "update"
 			}
 		case "assessment":
@@ -58,7 +59,7 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 		}
 	}
 	cli.errorf("%s: %v", prefix, err)
-	if definition.Handler == "@config" {
+	if definition.Family == command.FamilyConfig {
 		cli.reportConfigNext(err)
 	}
 	return code
@@ -75,8 +76,7 @@ func preparationRPCError(definition command.Definition, err error) error {
 		case "project":
 			code = rpc.CodeInvalidParams
 		case "prepare":
-			behavior, _ := resolveCoreCommand(definition)
-			code = behavior.prepareRPCCode
+			code = coreBehavior(definition.Family).prepareRPCCode
 		}
 	}
 	return operationRPCError(code, err)
@@ -103,7 +103,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 	if prepared.pendingInit != nil {
 		cli.printPendingInit(*prepared.pendingInit)
 	}
-	assumeYes = assumeYes || commandAssumeYes(prepared.Arguments) || cli.env["ASSUME_YES"] == "1"
+	assumeYes = assumeYes || grammar.AssumeYes(prepared.Arguments) || cli.env["ASSUME_YES"] == "1"
 	cli.operationAssumeYes = assumeYes
 	if prepared.release != nil && (assumeYes || prepared.Plan.Confirmation == domain.ConfirmationNever || prepared.Plan.Confirmed) {
 		cli.printUpdateAgentCleanup(prepared.release)
@@ -114,7 +114,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		orchestrator.Prompt = prompt
 	}
 	plan, err := prepared.Confirm(ctx, orchestrator, assumeYes)
-	if err != nil && prepared.Definition.Handler == "@init" && !cli.releaseTransitionChild {
+	if err != nil && prepared.Definition.Family == command.FamilyInit && !cli.releaseTransitionChild {
 		status, code := confirmationSetupOutcome(err)
 		// Only a failed confirmation has causes; a declined or interrupted one is complete.
 		var cause error
@@ -126,7 +126,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 	if err != nil {
 		switch {
 		case errors.Is(err, application.ErrDeclined):
-			if prepared.Definition.Handler == "@update" {
+			if prepared.Definition.Family == command.FamilyUpdate {
 				if historyErr := cli.recordUpdateTerminal(
 					prepared.Arguments, prepared.Plan.OperationID,
 					"confirmation", "declined", "operator_declined", prepared.release,
@@ -135,11 +135,11 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 				}
 			}
 			cli.errorf("operation declined")
-		case prepared.Definition.Handler == "@update" &&
+		case prepared.Definition.Family == command.FamilyUpdate &&
 			(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
 			cli.recordInterruptedUpdateConfirmation(prepared)
 			cli.errorf("plan %s: %v", prepared.Definition.Name, err)
-		case prepared.Definition.Handler == "@update" && cli.releaseRepairTarget != "" && errors.Is(err, domain.ErrConfirmationRequired):
+		case prepared.Definition.Family == command.FamilyUpdate && cli.releaseRepairTarget != "" && errors.Is(err, domain.ErrConfirmationRequired):
 			if historyErr := cli.recordUpdateTerminal(
 				prepared.Arguments, prepared.Plan.OperationID,
 				"confirmation", "declined", "confirmation_required", prepared.release,
@@ -173,7 +173,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 				return 1
 			}
 		}
-		if !commandAssumeYes(arguments) {
+		if !grammar.AssumeYes(arguments) {
 			arguments = append([]string{"--yes"}, arguments...)
 		}
 		return cli.forwardRemote(ctx, prepared.Loaded.Context, prepared.Definition.Name, arguments)
@@ -205,7 +205,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		var hookFailure *application.ProjectHookFailure
 		if errors.As(err, &commitErr) {
 			cli.errorf("commit %s: %v", prepared.Definition.Name, err)
-		} else if prepared.Definition.Handler == "@init" && errors.As(err, &hookFailure) {
+		} else if prepared.Definition.Family == command.FamilyInit && errors.As(err, &hookFailure) {
 			message, _ := hookFailure.ActivationDiagnostic()
 			cli.errorf("%s: %v; %s", prepared.Definition.Name, err, message)
 		} else {

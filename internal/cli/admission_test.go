@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/command"
+	"github.com/Subyard/Subyard/internal/resource"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,7 +285,7 @@ func TestAdmissionPolicy(t *testing.T) {
 	type want struct {
 		readOnly      bool
 		gate          gatePolicy
-		early         earlyPath
+		early         grammar.Early
 		ownerRecovery bool
 		readOnlyRoute bool
 	}
@@ -310,7 +313,7 @@ func TestAdmissionPolicy(t *testing.T) {
 		{[]string{"config", "set", "SSH_PORT", "2223"}, false, writer},
 		{[]string{"config", "sync", "--check"}, false, reader},
 		{[]string{"config", "repair-registration", "default"}, false, want{gate: gateSkipRegistrationRepair, readOnlyRoute: true}},
-		{[]string{"config", "validate"}, false, with(writer, func(w *want) { w.early = earlyConfigValidate })},
+		{[]string{"config", "validate"}, false, with(writer, func(w *want) { w.early = grammar.EarlyConfigValidate })},
 		{[]string{"integration", "enable", "tool"}, false, want{gate: gateRequired, readOnlyRoute: true}},
 		{[]string{"integration", "status"}, false, reader},
 		{[]string{"profile", "enable", "fixture"}, false, want{gate: gateRequired, readOnlyRoute: true}},
@@ -318,24 +321,29 @@ func TestAdmissionPolicy(t *testing.T) {
 		{[]string{"update", "--check"}, false, reader},
 		{[]string{"teardown"}, false, want{gate: gateAfterScope, readOnlyRoute: true}},
 		{[]string{"teardown", "--help"}, false, reader},
-		{[]string{"network", "--help"}, false, with(reader, func(w *want) { w.early = earlyNetworkHelp })},
-		{[]string{"list", "--complete-profiles"}, false, with(reader, func(w *want) { w.early = earlyProfileCompletion })},
-		{[]string{"migrate"}, false, with(writer, func(w *want) { w.early = earlyCurrentMigration })},
-		{[]string{"host", "rename", "next"}, false, with(writer, func(w *want) { w.early = earlyHostRename })},
-		{[]string{"help"}, false, with(reader, func(w *want) { w.early = earlyHelp })},
-		{[]string{"rpc", "--stdio"}, false, with(writer, func(w *want) { w.early = earlyRPC })},
-		{[]string{"logs", "--audit"}, false, with(reader, func(w *want) { w.early = earlyHostLogs })},
+		{[]string{"network", "--help"}, false, with(reader, func(w *want) { w.early = grammar.EarlyNetworkHelp })},
+		{[]string{"list", "--complete-profiles"}, false, with(reader, func(w *want) { w.early = grammar.EarlyProfileCompletion })},
+		{[]string{"migrate"}, false, with(writer, func(w *want) { w.early = grammar.EarlyCurrentMigration })},
+		{[]string{"host", "rename", "next"}, false, with(writer, func(w *want) { w.early = grammar.EarlyHostRename })},
+		{[]string{"help"}, false, with(reader, func(w *want) { w.early = grammar.EarlyHelp })},
+		{[]string{"rpc", "--stdio"}, false, with(writer, func(w *want) { w.early = grammar.EarlyRPC })},
+		{[]string{"logs", "--audit"}, false, with(reader, func(w *want) { w.early = grammar.EarlyHostLogs })},
 		{[]string{"logs", "--audit"}, true, reader},
 	}
 	for _, test := range cases {
 		t.Run(strings.Join(test.arguments, "_"), func(t *testing.T) {
 			definition, core := program.manifest.Lookup(test.arguments[0])
 			resourceDefinition, profileResource := program.resources.Lookup(test.arguments[0])
-			admission := program.admission(definition, core, resourceDefinition, profileResource, test.arguments[1:], test.explicit)
+			admission := program.admitArguments(definition, core, resourceDefinition, profileResource, test.arguments[1:], test.explicit)
 			got := want{admission.readOnly, admission.gate, admission.early, admission.ownerRecovery, admission.readOnlyRoute}
 			if got != test.want {
 				t.Fatalf("admission=%+v want %+v", got, test.want)
 			}
 		})
 	}
+}
+
+// admitArguments classifies arguments with the grammar, then admits them.
+func (cli *CLI) admitArguments(definition command.Definition, core bool, resourceDefinition resource.Definition, profileResource bool, arguments []string, explicit bool) invocationAdmission {
+	return cli.admission(definition, core, resourceDefinition, profileResource, classify(definition, core, arguments, explicit))
 }

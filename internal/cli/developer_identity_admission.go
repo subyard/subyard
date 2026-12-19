@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/command"
 	"path/filepath"
 	"strings"
 
@@ -20,10 +21,10 @@ func identityReleaseBinding(root string) (string, error) {
 
 // admitDeveloperIdentity precedes every mutating dispatch, including commands
 // which ordinarily own their release gate. Only exact plain init may recover; independently assessed full removal remains available.
-func (cli *CLI) admitDeveloperIdentity(ctx context.Context, yard, handler string, arguments []string) (bool, error) {
+func (cli *CLI) admitDeveloperIdentity(ctx context.Context, yard string, family command.Family, arguments []string) (bool, error) {
 	// Full removal owns a separately assessed destructive scope and producer
 	// fencing. It does not resume identity work or replace its live source.
-	if handler == "@teardown" && !strings.Contains(yard, "/") {
+	if family == command.FamilyTeardown && !strings.Contains(yard, "/") {
 		if execution, err := prepareTeardownExecution(arguments); err == nil && execution.full {
 			return false, nil
 		}
@@ -40,7 +41,7 @@ func (cli *CLI) admitDeveloperIdentity(ctx context.Context, yard, handler string
 		return false, nil
 	}
 	request, parseErr := parseInitArguments(arguments)
-	if len(markers) != 1 || handler != "@init" || parseErr != nil || request.mode != initReconcile || request.profile != "" || request.adopt || request.continueLegacy || markers[0].Yard != yard {
+	if len(markers) != 1 || family != command.FamilyInit || parseErr != nil || request.mode != initReconcile || request.profile != "" || request.adopt || request.continueLegacy || markers[0].Yard != yard {
 		return false, fmt.Errorf("developer identity transition is pending; finish plain init for yard %s before another mutation", markers[0].Yard)
 	}
 	loaded, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: firstNonempty(cli.baseEnv["SUBYARD_OPERATOR_HOME"], cli.baseEnv["HOME"]), YardName: yard, Environment: cli.baseEnv})

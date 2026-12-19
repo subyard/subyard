@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -179,30 +180,30 @@ func TestDeveloperIdentityAdmissionBindsSourceAndDesiredConfiguration(t *testing
 				}
 				writeCLIFile(t, filepath.Join(loaded.Context.Paths.ConfigHome, "release-transition", "v2", "journal.json"), "{}\n", 0o600)
 			}
-			allowed, err := program.admitDeveloperIdentity(context.Background(), "default", "@init", nil)
+			allowed, err := program.admitDeveloperIdentity(context.Background(), "default", command.FamilyInit, nil)
 			if change == "none" && (err != nil || !allowed) {
 				t.Fatalf("exact recovery refused: %v", err)
 			}
 			if change != "none" && err == nil {
 				t.Fatal("changed pending identity admitted")
 			}
-			if recovery, err := program.admitDeveloperIdentity(context.Background(), "default", "@teardown", []string{"--full"}); err != nil || recovery {
+			if recovery, err := program.admitDeveloperIdentity(context.Background(), "default", command.FamilyTeardown, []string{"--full"}); err != nil || recovery {
 				t.Fatalf("independent full removal refused or treated as identity recovery: %v", err)
 			}
 			for _, arguments := range [][]string{{"--reset-config"}, {"--keep-data"}, {"--full", "--keep-data"}} {
-				if _, err := program.admitDeveloperIdentity(context.Background(), "default", "@teardown", arguments); err == nil {
+				if _, err := program.admitDeveloperIdentity(context.Background(), "default", command.FamilyTeardown, arguments); err == nil {
 					t.Fatal("ordinary or invalid teardown bypassed pending identity")
 				}
 			}
-			if _, err := program.admitDeveloperIdentity(context.Background(), "remote/default", "@teardown", []string{"--full"}); err == nil {
+			if _, err := program.admitDeveloperIdentity(context.Background(), "remote/default", command.FamilyTeardown, []string{"--full"}); err == nil {
 				t.Fatal("remote full removal bypassed local owner admission")
 			}
-			for _, handler := range []string{"@update", "@migrate", "@config", "@lifecycle", "@teardown"} {
+			for _, handler := range []command.Family{command.FamilyUpdate, command.FamilyMigrate, command.FamilyConfig, command.FamilyLifecycle, command.FamilyTeardown} {
 				if _, err := program.admitDeveloperIdentity(context.Background(), "default", handler, nil); err == nil {
 					t.Fatalf("%s admitted pending identity", handler)
 				}
 			}
-			if _, err := program.admitDeveloperIdentity(context.Background(), "default", "@init", []string{"--reset"}); err == nil {
+			if _, err := program.admitDeveloperIdentity(context.Background(), "default", command.FamilyInit, []string{"--reset"}); err == nil {
 				t.Fatal("reset admitted pending identity")
 			}
 		})

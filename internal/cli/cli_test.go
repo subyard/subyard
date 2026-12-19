@@ -294,45 +294,6 @@ func TestOperationPromptAcceptsInteractiveInputWithRedirectedOutput(t *testing.T
 	}
 }
 
-func TestValidatedContextIsHandedToShellAdapterWithoutReload(t *testing.T) {
-	root := testkit.TempDir(t)
-	for _, directory := range []string{"config", "scripts"} {
-		if err := os.MkdirAll(filepath.Join(root, directory), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	manifest := "show||show.sh||local|read|never|public|lifecycle|simple|show|show context||\n"
-	writeCLIFile(t, filepath.Join(root, "config", "commands.registry"), manifest, 0o600)
-	for _, name := range []string{"incus.project.env", "subyard.env", "host.env", "agents.env", "ports.env"} {
-		writeCLIFile(t, filepath.Join(root, "config", name), "", 0o600)
-	}
-	writeCLIFile(t, filepath.Join(root, "scripts", "show.sh"), `#!/bin/sh
-printf '%s|%s|%s\n' "$SUBYARD_CONFIG_LOADED" "$SSH_HOST" "$HOST_BASE"
-`, 0o700)
-	home := filepath.Join(root, "home")
-	hostBase := filepath.Join(root, "host")
-	environment := []string{
-		"HOME=" + home, "SUBYARD_OPERATOR_HOME=" + home,
-		"SUBYARD_CONFIG_HOME=" + filepath.Join(root, "state"),
-		"SUBYARD_HOME=" + filepath.Join(root, "data"),
-		"STORAGE_PATH=" + filepath.Join(root, "data", "storage"),
-		"HOST_BASE=" + hostBase, "RESTRICTED_DISK_PATHS=" + hostBase,
-		"SHIFT_MODE=shift", "FORWARD_SSH_AGENT=0", "DEV_SUDO=no", "DEV_UID=1000", "SSH_PORT=2222",
-		"SUBYARD_NO_AUDIT=1",
-	}
-	var stdout, stderr bytes.Buffer
-	program := mustNew(t, Options{
-		RepositoryRoot: root, Program: "yard", Arguments: []string{"show"}, Environment: environment,
-		WorkingDir: root, Stdout: &stdout, Stderr: &stderr,
-	})
-	if code := program.Run(context.Background()); code != 0 {
-		t.Fatalf("adapter failed: code=%d stderr=%q", code, stderr.String())
-	}
-	if stdout.String() != "1|yard|"+hostBase+"\n" {
-		t.Fatalf("validated context was not handed off: %q", stdout.String())
-	}
-}
-
 func TestUnknownCommandIsDiagnosticOnly(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 	var stderr bytes.Buffer

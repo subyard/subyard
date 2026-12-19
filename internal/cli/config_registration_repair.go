@@ -11,13 +11,6 @@ import (
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
 
-func configRegistrationRepairInvocation(arguments []string) bool {
-	if len(arguments) > 0 && (arguments[0] == "--yes" || arguments[0] == "-y") {
-		arguments = arguments[1:]
-	}
-	return len(arguments) > 0 && arguments[0] == "repair-registration"
-}
-
 func (cli *CLI) runConfigRegistrationRepair(
 	ctx context.Context, loaded config.Loaded, arguments []string, assumeYes bool,
 ) int {

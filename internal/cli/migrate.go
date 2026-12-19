@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"path/filepath"
@@ -40,7 +41,7 @@ func (cli *CLI) currentMigrationContext() (config.Loaded, error) {
 }
 
 func (cli *CLI) runCurrentMigration(ctx context.Context, definition command.Definition, arguments []string, explicit bool, yes bool) int {
-	if explicit && !commandHelpRequested(arguments) {
+	if explicit && !grammar.HelpRequested(arguments) {
 		cli.errorf("migrate operates on this host's installed release; run it without a yard selector")
 		return 2
 	}

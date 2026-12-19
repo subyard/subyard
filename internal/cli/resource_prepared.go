@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"slices"
@@ -16,7 +17,7 @@ import (
 )
 
 func resourceCommandDefinition(definition resource.Definition) command.Definition {
-	return command.Definition{Name: definition.Command, Handler: "@resource", Remote: command.RemoteForward,
+	return command.Definition{Name: definition.Command, Family: command.FamilyResourceVerb, Remote: command.RemoteForward,
 		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic,
 		Summary: definition.Title, Verbs: slices.Clone(definition.Verbs)}
 }
@@ -24,8 +25,8 @@ func resourceCommandDefinition(definition resource.Definition) command.Definitio
 // Exact resource execution accepts ordinary mutations. Session, credential lease
 // and external pairing workflows retain their dedicated transports.
 func (cli *CLI) resourceExactInvocation(definition resource.Definition, arguments []string) bool {
-	invocation, err := parseResourceInvocation(arguments)
-	if err != nil || invocation.help {
+	invocation, err := grammar.ParseResource(arguments)
+	if err != nil || invocation.Help {
 		return false
 	}
 	found := false
@@ -34,7 +35,7 @@ func (cli *CLI) resourceExactInvocation(definition resource.Definition, argument
 		if !ok {
 			continue
 		}
-		if action, ok := cli.resources.LookupAction(definition.Command, invocation.verb, local); !ok || action != metadata.Action {
+		if action, ok := cli.resources.LookupAction(definition.Command, invocation.Verb, local); !ok || action != metadata.Action {
 			continue
 		}
 		found = true
@@ -76,24 +77,24 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 	if !ok || !cli.resourceExactInvocation(definition, prepared.Arguments) {
 		return fmt.Errorf("%w: resource invocation requires a dedicated transport", resource.ErrResourceActionUnknown)
 	}
-	invocation, err := parseResourceInvocation(prepared.Arguments)
+	invocation, err := grammar.ParseResource(prepared.Arguments)
 	if err != nil {
 		return err
 	}
 	baseline, loaded := prepared.Loaded, prepared.Loaded
-	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.arguments)
+	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		return err
 	}
 	if bootstrap != nil {
 		loaded = bootstrap.loaded
 	}
-	loaded = cli.resourceShutdownContext(ctx, loaded, definition, invocation.verb)
-	output, err := cli.prepareResource(ctx, loaded, definition, invocation.arguments)
+	loaded = cli.resourceShutdownContext(ctx, loaded, definition, invocation.Verb)
+	output, err := cli.prepareResource(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		return err
 	}
-	native, err := cli.resources.PrepareResult(cli.coreActions, definition.Command, invocation.verb, output)
+	native, err := cli.resources.PrepareResult(cli.coreActions, definition.Command, invocation.Verb, output)
 	if err != nil {
 		return err
 	}
@@ -104,16 +105,16 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 	if !ok {
 		return resource.ErrResourceActionUnknown
 	}
-	ingress, err := cli.prepareResourceIngress(ctx, loaded, definition, invocation.verb)
+	ingress, err := cli.prepareResourceIngress(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		return err
 	}
-	intent, err := cli.prepareResourceStartupIntent(ctx, loaded, definition, invocation.verb)
+	intent, err := cli.prepareResourceStartupIntent(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		return err
 	}
-	runner := &resourceApplyRunner{cli: cli, loaded: loaded, definition: definition, verb: invocation.verb,
-		localAction: localAction, effect: native.Assessment.Effect, arguments: slices.Clone(invocation.arguments),
+	runner := &resourceApplyRunner{cli: cli, loaded: loaded, definition: definition, verb: invocation.Verb,
+		localAction: localAction, effect: native.Assessment.Effect, arguments: slices.Clone(invocation.Arguments),
 		bootstrap: bootstrap, ingress: ingress, startupIntent: intent, consequences: slices.Clone(native.Assessment.Consequences)}
 	prepared.Loaded = loaded
 	return prepared.attachResourceExecution(runner, baseline, native)
