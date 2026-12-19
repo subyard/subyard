@@ -344,6 +344,9 @@ runtime() {
       # including the one after a DEV_USER rename stopped them.
       schedule_discovery >&2
       running || yexec systemctl start --no-block "$unit" >&2 || true
+      # A published drop-in follows the SSH policy revision; a refusal leaves
+      # the route drift that herdr up reports and repairs.
+      if guest_ssh owned && ! guest_ssh check; then guest_ssh ensure >&2 || true; fi
     fi
     printf '%s\n' "$desired" | guest_file "$helper.sha256" 0644 >&2
     actual="$desired"
