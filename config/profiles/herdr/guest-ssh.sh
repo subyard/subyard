@@ -49,6 +49,15 @@ effective() {
         printf 'Herdr: Remove the overriding KbdInteractiveAuthentication directive from the guest SSH configuration before publishing Herdr.\n' >&2
         valid=1
     fi
+    # sshd keeps the first exempt list, so an earlier one must cover the proxy source too.
+    if printf '%s\n' "$current" | grep '^persourcepenalties ' >/dev/null; then
+        exempt=$(printf '%s\n' "$current" | sed -n 's/^persourcepenaltyexemptlist //p' | tr ',' '\n')
+        if ! printf '%s\n' "$exempt" | grep -Fx 127.0.0.1 >/dev/null ||
+            ! printf '%s\n' "$exempt" | grep -Fx ::1 >/dev/null; then
+            printf 'Herdr: Remove the overriding PerSourcePenaltyExemptList directive from the guest SSH configuration or add 127.0.0.1 and ::1 to it before publishing Herdr.\n' >&2
+            valid=1
+        fi
+    fi
     return "$valid"
 }
 

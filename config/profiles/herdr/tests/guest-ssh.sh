@@ -4,6 +4,7 @@ test_root=$(mktemp -d "${TMPDIR:-/tmp}/subyard-herdr-policy.XXXXXX")
 trap 'rm -rf -- "$test_root"' EXIT
 mkdir "$test_root/bin"
 export PATH="$test_root/bin:$PATH" DEV_USER=dev HERDR_TEST_CALLS="$test_root/calls"
+export HERDR_TEST_POLICY="$test_root/00-subyard-herdr.conf"
 cat > "$test_root/bin/sshd" <<'SSHD'
 #!/bin/sh
 case "$*" in
@@ -14,7 +15,10 @@ case "$*" in
     printf 'passwordauthentication %s\nkbdinteractiveauthentication %s\n' \
       "${HERDR_TEST_MATCH_PASSWORD:-${HERDR_TEST_PASSWORD:-no}}" "${HERDR_TEST_INTERACTIVE:-no}"
     # OpenSSH 9.8 and later always print their per-source penalties.
-    [ "${HERDR_TEST_PENALTIES:-yes}" = no ] || printf 'persourcepenalties crash:90 authfail:5\n' ;;
+    if [ "${HERDR_TEST_PENALTIES:-yes}" != no ]; then
+      printf 'persourcepenalties crash:90 authfail:5\npersourcepenaltyexemptlist %s\n' \
+        "${HERDR_TEST_EXEMPT:-$(sed -n 's/^PerSourcePenaltyExemptList //p' "$HERDR_TEST_POLICY" 2>/dev/null)}"
+    fi ;;
   -T)
     printf 'passwordauthentication %s\nkbdinteractiveauthentication %s\n' \
       "${HERDR_TEST_PASSWORD:-no}" "${HERDR_TEST_INTERACTIVE:-no}" ;;
@@ -92,5 +96,9 @@ rm -f -- "$policy" "$test_root/00-operator.conf"
 # A Match block that enables passwords for the development user is a refusal.
 if HERDR_TEST_MATCH_PASSWORD=yes sh "$test_root/guest-ssh.sh" ensure dev 2> "$test_root/error"; then exit 1; fi
 grep -Fq 'Remove the overriding PasswordAuthentication directive' "$test_root/error"
+sh "$test_root/guest-ssh.sh" absent
+# An earlier exempt list without the proxy source makes ours inert.
+if HERDR_TEST_EXEMPT=10.0.0.1 sh "$test_root/guest-ssh.sh" ensure dev 2> "$test_root/error"; then exit 1; fi
+grep -Fq 'Remove the overriding PerSourcePenaltyExemptList directive' "$test_root/error"
 sh "$test_root/guest-ssh.sh" absent
 if sh "$test_root/guest-ssh.sh" ensure 2>/dev/null; then exit 1; fi

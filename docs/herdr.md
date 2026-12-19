@@ -12,8 +12,8 @@ and verifies that password and keyboard-interactive authentication are disabled
 before publishing the owner proxy. Every proxied client reaches the guest from
 loopback, so on OpenSSH 9.8 and later the drop-in exempts `127.0.0.1` and `::1`
 from per-source penalties; one client's failed logins do not lock out the
-others. Remove any overriding directives from the
-guest SSH configuration. Herdr is unavailable on
+others. An earlier `PerSourcePenaltyExemptList` must include both addresses.
+Remove any overriding directives from the guest SSH configuration. Herdr is unavailable on
 VM and nested E2E yards. Alternate OpenSSH configs set through `SSHD_OPTS` are
 outside the supported setup.
 
