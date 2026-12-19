@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -43,9 +42,10 @@ const (
 )
 
 type Definition struct {
-	Name         string
-	Aliases      []string
-	Handler      string
+	Name    string
+	Aliases []string
+	// Family is the typed handler family the registry's handler column names.
+	Family       Family
 	Arg0         string
 	Remote       RemotePlane
 	Effect       Effect
@@ -81,7 +81,7 @@ func Parse(reader io.Reader) (Manifest, error) {
 		definition := Definition{
 			Name:         fields[0],
 			Aliases:      splitNonEmpty(fields[1], ","),
-			Handler:      fields[2],
+			Family:       familyTokens[fields[2]],
 			Arg0:         fields[3],
 			Remote:       RemotePlane(fields[4]),
 			Effect:       Effect(fields[5]),
@@ -96,6 +96,10 @@ func Parse(reader io.Reader) (Manifest, error) {
 		}
 		if err := definition.Validate(); err != nil {
 			return Manifest{}, fmt.Errorf("command manifest line %d: %w", lineNumber, err)
+		}
+		// Script handlers are not part of the grammar: every row names a family.
+		if definition.Family == FamilyNone {
+			return Manifest{}, fmt.Errorf("command manifest line %d: %w", lineNumber, fmt.Errorf("invalid handler %q", fields[2]))
 		}
 		index := len(manifest.commands)
 		for _, name := range append([]string{definition.Name}, definition.Aliases...) {
@@ -123,9 +127,6 @@ func (definition Definition) Validate() error {
 		if !safeToken(alias) {
 			return fmt.Errorf("invalid alias %q", alias)
 		}
-	}
-	if !validHandler(definition.Handler) {
-		return fmt.Errorf("invalid handler %q", definition.Handler)
 	}
 	if definition.Arg0 != "" && !safeToken(definition.Arg0) {
 		return fmt.Errorf("invalid handler argument %q", definition.Arg0)
@@ -210,25 +211,11 @@ func safeToken(value string) bool {
 	return true
 }
 
-func validHandler(handler string) bool {
-	if slices.Contains([]string{
-		"@client-projects", "@cleanup",
-		"@authorize", "@help", "@info", "@init", "@keys", "@lifecycle", "@list", "@logs", "@migrate", "@network", "@provision", "@teardown", "@test-vms", "@update", "@version",
-		"@project", "@project-state", "@remote", "@resource", "@rpc", "@shell", "@space", "@state", "@status", "@usage", "@yards",
-	}, handler) {
-		return true
-	}
-	if handler == "" || filepath.IsAbs(handler) || strings.HasPrefix(handler, "-") || strings.Contains(handler, "..") {
-		return false
-	}
-	return filepath.Clean(handler) == handler && !strings.ContainsAny(handler, " \\|;&`$(){}[]<>")
-}
-
 func (definition Definition) Row() string {
 	return strings.Join([]string{
 		definition.Name,
 		strings.Join(definition.Aliases, ","),
-		definition.Handler,
+		definition.Family.String(),
 		definition.Arg0,
 		string(definition.Remote),
 		string(definition.Effect),

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/Subyard/Subyard/internal/command"
 	"io"
 	"maps"
 	"os"
@@ -182,7 +183,7 @@ func TestNativeTargetGateAdmitsAddressRepair(t *testing.T) {
 		options.Arguments = []string{"-Y", "named", "config", "set", "INCUS_PROJECT", "another-project", "--scope", "yard", "--yes"}
 		program := cliFixture.New(options)
 		outcome, inspection, err := program.inspectMutationGateInspection(context.Background(), "named")
-		if err != nil || outcome == nil || !nativeTargetAddressRepair("@config", options.Arguments[3:], inspection) {
+		if err != nil || outcome == nil || !nativeTargetAddressRepair(command.FamilyConfig, options.Arguments[3:], inspection) {
 			t.Fatalf("expected native-target-only V2 gate: outcome=%+v err=%v", outcome, err)
 		}
 		if code := program.Run(context.Background()); code != 0 {
@@ -207,12 +208,12 @@ func TestNativeTargetAddressRepairIsBounded(t *testing.T) {
 		{[]string{"set", "INCUS_PROJECT", "separate", "--scope", "yard", "--git"}, false},
 		{[]string{"set", "SSH_PORT", "2224", "--scope", "yard"}, false},
 	} {
-		if got := nativeTargetAddressRepair("@config", test.arguments, inspection); got != test.allowed {
+		if got := nativeTargetAddressRepair(command.FamilyConfig, test.arguments, inspection); got != test.allowed {
 			t.Fatalf("address admission %v = %v", test.arguments, got)
 		}
 	}
 	inspection.Blockers = append(inspection.Blockers, releasetransition.Blocker{Code: releasetransition.CodeDependencyUnavailable, Resource: "activation.other"})
-	if nativeTargetAddressRepair("@config", []string{"set", "INCUS_PROJECT", "separate", "--scope", "yard"}, inspection) {
+	if nativeTargetAddressRepair(command.FamilyConfig, []string{"set", "INCUS_PROJECT", "separate", "--scope", "yard"}, inspection) {
 		t.Fatal("unrelated blocker admitted")
 	}
 

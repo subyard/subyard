@@ -27,7 +27,7 @@ func TestStopCapturedNoOpRejectsNewWork(t *testing.T) {
 	program, loaded, _, _ := credentialCLIFixture(t, strings.NewReader(""), &testkit.Prompt{}, false)
 	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName: {Name: loaded.Context.YardInstanceName, Project: loaded.Context.IncusProject, Status: "Stopped"}}}
 	program.options.Incus = incus
-	execution, err := prepareLifecycleExecution(command.Definition{Name: "stop", Handler: "@lifecycle"}, nil)
+	execution, err := prepareLifecycleExecution(command.Definition{Name: "stop", Family: command.FamilyLifecycle}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

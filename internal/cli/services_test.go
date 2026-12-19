@@ -122,7 +122,7 @@ func TestInfrastructureServiceRegistrationHasNoLifecycleEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	definition := command.Definition{Name: "service", Handler: "@service", Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+	definition := command.Definition{Name: "service", Family: command.FamilyService, Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 	prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(), prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{"register", "fixture-service", "--yard", "default"}, ExplicitYard: true})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestInfrastructureServiceOwnerRenameRequiresExplicitVerifiedRepair(t *testi
 	if err := program.checkServiceSelection(context.Background(), loaded, selection); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("old owner plan remained valid: %v", err)
 	}
-	definition := command.Definition{Name: "service", Handler: "@service", Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+	definition := command.Definition{Name: "service", Family: command.FamilyService, Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 	prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(), prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{"register", "fixture-service", "--yard", "default"}})
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +223,7 @@ func TestInfrastructureServiceLifecycleExecutesOnlyParentApproval(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				definition := command.Definition{Name: "service", Handler: "@service", Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+				definition := command.Definition{Name: "service", Family: command.FamilyService, Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 				prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(), prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{action, "fixture-service"}})
 				if err != nil {
 					t.Fatal(err)
@@ -369,7 +369,7 @@ func TestInfrastructureServiceSelectionIgnoresWorkspaceAndRefusesAmbiguity(t *te
 	program := fixture.New(Options{Incus: incus})
 	selection := infrastructureFixture(t, program, incus, "fixture-service")
 	program.env["SUBYARD_YARD"] = "missing-workspace"
-	definition := command.Definition{Name: "fixture-service", Handler: "@test-vms"}
+	definition := command.Definition{Name: "fixture-service", Family: command.FamilyTestVMs}
 	yard, _, err := program.selectServiceInvocation(context.Background(), definition, []string{"status"})
 	if err != nil || yard != selection.record.Yard {
 		t.Fatalf("workspace changed service: %q %v", yard, err)
@@ -399,7 +399,7 @@ func TestInfrastructureServiceErrorsAreStructured(t *testing.T) {
 	var output bytes.Buffer
 	program := fixture.New(Options{Stdout: &output})
 	failure := &ownerservice.ResolutionError{Code: "service_absent", Owner: "fixture-owner", Service: "fixture-service"}
-	if code := program.reportServiceError([]string{"status", "--json"}, failure); code != 1 {
+	if code := program.reportServiceError(true, failure); code != 1 {
 		t.Fatal(code)
 	}
 	var response map[string]any

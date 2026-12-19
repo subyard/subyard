@@ -91,7 +91,7 @@ func TestNetworkRestartRequiresTypedConsentBeforeMutation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+			definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 			prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(), prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: args})
 			if err != nil {
 				t.Fatal(err)
@@ -161,7 +161,7 @@ func TestNetworkCPUAuthorizationPrecedesMutation(t *testing.T) {
 			if tc.isolation {
 				args = []string{"isolation", "on"}
 			}
-			definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+			definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal,
 				Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 			prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
 				prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: args})
@@ -213,7 +213,7 @@ func TestNetworkPreparationIsReadOnlyAndRejectsForeignHost(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+			definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 			prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(), prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: args})
 			invalid := args[0] == "isolation" || strings.Contains(args[1], "/")
 			if invalid {

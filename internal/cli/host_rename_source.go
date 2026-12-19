@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,8 +21,8 @@ import (
 // settings. Only the preserved explicit subtree contributes prospective settings.
 func (cli *CLI) runRegisteredHostRename(ctx context.Context, yard string, args []string, yes bool) (int, bool) {
 	yes = yes || slices.Contains(args, "--yes") || slices.Contains(args, "-y")
-	arguments := hostArguments(args)
-	if len(arguments) == 0 || arguments[0] != "rename" || commandHelpRequested(arguments) {
+	arguments := grammar.WithoutConsent(args)
+	if len(arguments) == 0 || arguments[0] != "rename" || grammar.HelpRequested(arguments) {
 		return 0, false
 	}
 	values := cli.configSourceEnvironment()

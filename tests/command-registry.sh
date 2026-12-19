@@ -21,7 +21,7 @@ help="$($ROOT/bin/yard --help)"
 seen=' '
 while IFS='|' read -r name aliases handler arg0 remote effect confirmation visibility section completion display summary options verbs; do
   : "$arg0" "$remote" "$section" "$summary"
-  case "$handler" in @*) ;; *) [ -x "$ROOT/scripts/$handler" ] || fail "$name handler is missing: $handler" ;; esac
+  case "$handler" in @*) ;; *) fail "$name names a script handler: $handler" ;; esac
   [ "$($ROOT/bin/yard --command-completion "$name")" = "$completion" ] \
     || fail "$name completion provider drifted"
   [ "$($ROOT/bin/yard --command-options "$name")" = "$options" ] \

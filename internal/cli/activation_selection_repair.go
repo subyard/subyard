@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/command"
 	"io"
 	"slices"
 	"strings"
@@ -41,12 +43,12 @@ func (cli *CLI) checkPersistentSelectionInputs() error {
 
 // A failed optional hook must not lock its selection in forever. This edits only
 // desired selection; the original sealed owner separately authorizes recovery.
-func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard, handler string, arguments []string, yes bool, outcome releasetransition.Outcome, inspection *releasetransition.Inspection) (bool, int) {
+func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, family command.Family, arguments []string, yes bool, outcome releasetransition.Outcome, inspection *releasetransition.Inspection) (bool, int) {
 	request := configAliasRepairRequest{scope: config.ScopeYard, local: true, selection: true,
 		yes: yes || slices.Contains(arguments, "--yes") || slices.Contains(arguments, "-y")}
-	switch handler {
-	case "@config":
-		arguments = configArguments(arguments)
+	switch family {
+	case command.FamilyConfig:
+		arguments = grammar.ConfigVerbs(arguments)
 		if len(arguments) == 0 || arguments[0] != "set" {
 			return false, 0
 		}
@@ -56,20 +58,20 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard, handler 
 		}
 		request.scope, request.yes = write.scope, write.assumeYes
 		request.choices = []configAliasChoice{{write.name, write.value}}
-	case "@integration", "@profile":
+	case command.FamilyIntegration, command.FamilyProfile:
 		verb, id := "", ""
-		if handler == "@integration" {
-			parsed, err := parseIntegrationArguments(arguments)
+		if family == command.FamilyIntegration {
+			parsed, err := grammar.ParseIntegration(arguments)
 			if err != nil {
 				return false, 0
 			}
-			verb, id = parsed.verb, parsed.id
+			verb, id = parsed.Verb, parsed.ID
 		} else {
-			parsed, err := parseProfileArguments(arguments)
+			parsed, err := grammar.ParseProfile(arguments)
 			if err != nil {
 				return false, 0
 			}
-			verb, id = parsed.verb, parsed.id
+			verb, id = parsed.Verb, parsed.ID
 		}
 		if verb != "disable" {
 			return false, 0
@@ -80,7 +82,7 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard, handler 
 			return true, 1
 		}
 		name, selected := "CODING_TOOL_INTEGRATIONS", loaded.Integrations.Requested
-		if handler == "@profile" {
+		if family == command.FamilyProfile {
 			name = "ENVIRONMENT_PROFILES"
 			definitions, loadErr := profile.Load(cli.options.RepositoryRoot)
 			if loadErr == nil {
@@ -100,7 +102,7 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard, handler 
 			}
 		}
 		selected = slices.DeleteFunc(slices.Clone(selected), func(value string) bool { return value == id })
-		if handler == "@integration" {
+		if family == command.FamilyIntegration {
 			selection, err := config.ResolveIntegrationSelection(loaded.Environment, selected)
 			if err != nil || len(selection.DependencyReasons[id]) != 0 {
 				cli.errorf("cannot disable %s: disable its dependents explicitly first", id)
@@ -125,7 +127,7 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard, handler 
 // A completed transition may leave desired source drift. Admit only explicit
 // local scalar authoring; this never grants activation or historical recovery.
 func (cli *CLI) runCompletedConfigScalarAuthoring(ctx context.Context, yard string, arguments []string, yes bool, outcome releasetransition.Outcome, inspection *releasetransition.Inspection) (bool, int) {
-	arguments = configArguments(arguments)
+	arguments = grammar.ConfigVerbs(arguments)
 	if len(arguments) == 0 || !slices.Contains([]string{"set", "unset"}, arguments[0]) {
 		return false, 0
 	}

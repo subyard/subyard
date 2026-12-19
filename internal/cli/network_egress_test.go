@@ -136,7 +136,7 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 				host.Snapshot.Yards = nil
 			}
 			service.Egress = markerEgress{marker: marker, bridge: bridge}
-			definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+			definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal,
 				Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 			prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
 				prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{"isolation", "on"}})
@@ -224,7 +224,7 @@ func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 			IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(networkYard(loaded.Context))},
 			InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}}
 	service.Egress = markerEgress{marker: marker, bridge: bridge}
-	definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+	definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal,
 		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 	run := func(arguments ...string) error {
 		prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
@@ -381,7 +381,7 @@ func TestYardStatusReportsHostEgressDrift(t *testing.T) {
 			IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(networkYard(loaded.Context))},
 			InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}}
 	service.Egress = markerEgress{marker: marker, bridge: bridge}
-	definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+	definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal,
 		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 	network := func(arguments ...string) {
 		t.Helper()
@@ -491,7 +491,7 @@ func TestNetworkCommandsAcceptAMissingUnboundBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+	definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal,
 		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 	prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
 		prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{"isolation", "on"}})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,7 +27,7 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-// coreCommandBehavior binds a handler family to its preparation and physical
+// coreCommandBehavior binds a family's Traits to its preparation and physical
 // leaves. User-facing metadata continues to come from the command manifest.
 type coreCommandBehavior struct {
 	prepare        func(*preparedCommand, context.Context, *initBootstrap) error
@@ -36,31 +37,71 @@ type coreCommandBehavior struct {
 	prepareRPCCode rpc.ErrorCode
 }
 
-func resolveCoreCommand(definition command.Definition) (coreCommandBehavior, error) {
-	behavior := coreCommandBehavior{prepareExit: 2, prepareRPCCode: rpc.CodeInvalidParams}
-	switch definition.Handler {
-	case "@client-projects":
-		behavior.prepare = (*preparedCommand).prepareClientProjects
-		behavior.nonRPCReason = "desktop integration requires the native controller"
+func coreBehavior(family command.Family) coreCommandBehavior {
+	traits := family.Traits()
+	behavior := coreCommandBehavior{prepare: familyPreparation(family), shellActions: familyShellActions(family),
+		nonRPCReason: traits.NonRPC, prepareExit: 2, prepareRPCCode: rpc.CodeInvalidParams}
+	switch traits.PrepareFailure {
+	case command.PrepareRefused:
+		behavior.prepareExit = 1
+	case command.PreparePlanFailed:
 		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@profile":
-		behavior.prepare = (*preparedCommand).prepareProfile
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@integration":
-		behavior.prepare = (*preparedCommand).prepareIntegration
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@init":
-		behavior.prepare = (*preparedCommand).prepareInit
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@lifecycle":
-		behavior.prepare = (*preparedCommand).prepareLifecycle
-		behavior.shellActions = lifecycleShellActions
-	case "@cleanup":
-		behavior.prepare = (*preparedCommand).prepareCleanup
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@provision":
-		behavior.prepare = (*preparedCommand).prepareProvision
-		behavior.shellActions = func(root string) map[string]map[string]shelladapter.Action {
+	}
+	return behavior
+}
+
+// familyPreparation is the prepare of each family whose Traits are prepared.
+func familyPreparation(family command.Family) func(*preparedCommand, context.Context, *initBootstrap) error {
+	switch family {
+	case command.FamilyClientProjects:
+		return (*preparedCommand).prepareClientProjects
+	case command.FamilyProfile:
+		return (*preparedCommand).prepareProfile
+	case command.FamilyIntegration:
+		return (*preparedCommand).prepareIntegration
+	case command.FamilyInit:
+		return (*preparedCommand).prepareInit
+	case command.FamilyLifecycle:
+		return (*preparedCommand).prepareLifecycle
+	case command.FamilyCleanup:
+		return (*preparedCommand).prepareCleanup
+	case command.FamilyProvision:
+		return (*preparedCommand).prepareProvision
+	case command.FamilyService:
+		return (*preparedCommand).prepareService
+	case command.FamilyTestVMs:
+		return (*preparedCommand).prepareTestVMs
+	case command.FamilyTeardown:
+		return (*preparedCommand).prepareTeardown
+	case command.FamilyProject, command.FamilyProjectEnv:
+		return (*preparedCommand).prepareProject
+	case command.FamilyRemote:
+		return (*preparedCommand).prepareRemote
+	case command.FamilyUpdate:
+		return (*preparedCommand).prepareUpdate
+	case command.FamilyCurrentMigration:
+		return (*preparedCommand).prepareCurrentMigration
+	case command.FamilyKeys:
+		return (*preparedCommand).prepareKeys
+	case command.FamilyConfig:
+		return (*preparedCommand).prepareConfig
+	case command.FamilyHost:
+		return (*preparedCommand).prepareHost
+	case command.FamilyNetwork:
+		return (*preparedCommand).prepareNetwork
+	case command.FamilyResourceVerb:
+		return (*preparedCommand).prepareResourceInvocation
+	}
+	return nil
+}
+
+// familyShellActions are the physical leaves a prepared family may run.
+func familyShellActions(family command.Family) func(string) map[string]map[string]shelladapter.Action {
+	switch family {
+	case command.FamilyLifecycle, command.FamilyService:
+		return lifecycleShellActions
+	case command.FamilyProvision:
+		return func(root string) map[string]map[string]shelladapter.Action {
 			actions := lifecycleShellActions(root)
 			actions["provision"] = map[string]shelladapter.Action{
 				"profile":       {Path: filepath.Join(root, "scripts/provision-profile.sh"), Direct: true, Refusals: true, Timeout: 45 * time.Minute},
@@ -68,12 +109,8 @@ func resolveCoreCommand(definition command.Definition) (coreCommandBehavior, err
 			}
 			return actions
 		}
-	case "@service":
-		behavior.prepare = (*preparedCommand).prepareService
-		behavior.shellActions = lifecycleShellActions
-	case "@test-vms":
-		behavior.prepare = (*preparedCommand).prepareTestVMs
-		behavior.shellActions = func(root string) map[string]map[string]shelladapter.Action {
+	case command.FamilyTestVMs:
+		return func(root string) map[string]map[string]shelladapter.Action {
 			path := filepath.Join(root, "scripts/e2e-lab/invoke.sh")
 			return map[string]map[string]shelladapter.Action{"test-vms": {
 				"up": {Path: path, Direct: true}, "status": {Path: path, Direct: true, Capture: true},
@@ -82,63 +119,30 @@ func resolveCoreCommand(definition command.Definition) (coreCommandBehavior, err
 				"refresh": {Path: path, Direct: true, Timeout: 75 * time.Minute}, "retire-legacy": {Path: path, Direct: true},
 			}}
 		}
-	case "@teardown":
-		behavior.prepare = (*preparedCommand).prepareTeardown
-		behavior.shellActions = func(root string) map[string]map[string]shelladapter.Action {
+	case command.FamilyTeardown:
+		return func(root string) map[string]map[string]shelladapter.Action {
 			actions := map[string]shelladapter.Action{}
 			for _, phase := range []string{"apply", "prepare-lock", "check-sessions", "check-profiles", "remove-shared", "converge-egress", "remove-files", "stop-services"} {
 				actions[phase] = shelladapter.Action{Path: filepath.Join(root, "scripts/teardown-physical.sh"), Direct: true}
 			}
 			return map[string]map[string]shelladapter.Action{"teardown": actions}
 		}
-	case "@project", "@project-env":
-		behavior.prepare = (*preparedCommand).prepareProject
-	case "@remote":
-		behavior.prepare = (*preparedCommand).prepareRemote
-		behavior.prepareExit = 1
-	case "@update":
-		behavior.prepare = (*preparedCommand).prepareUpdate
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@current-migration":
-		behavior.prepare = (*preparedCommand).prepareCurrentMigration
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@keys":
-		behavior.prepare = (*preparedCommand).prepareKeys
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@ssh-agent":
-		behavior.nonRPCReason = "protected owner-host credential transport"
-	case "@yard-rename":
-		behavior.nonRPCReason = "owner-local rename runs before the yard configuration loads"
-	case "@shell":
-		behavior.nonRPCReason = "interactive terminal session"
-	case "@config":
-		behavior.prepare = (*preparedCommand).prepareConfig
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@host":
-		behavior.prepare = (*preparedCommand).prepareHost
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@network":
-		behavior.prepare = (*preparedCommand).prepareNetwork
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@resource":
-		if definition.Name == "svc" {
-			behavior.nonRPCReason = "resource selector resolves its dedicated invocation"
-			break
-		}
-		behavior.prepare = (*preparedCommand).prepareResourceInvocation
-		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
-	case "@check", "@security", "@status", "@space", "@info", "@yards", "@logs", "@usage", "@list", "@help", "@version":
-		behavior.nonRPCReason = "read-only query"
-	case "@rpc", "@authorize", "@state", "@project-state", "@migrate", "@release-transition", "@vm-start-policy":
-		behavior.nonRPCReason = "dedicated internal protocol"
-	default:
-		if !strings.HasPrefix(definition.Handler, "@") && definition.Handler != "" {
-			behavior.nonRPCReason = "legacy physical script dispatch"
-			break
-		}
-		return coreCommandBehavior{}, fmt.Errorf("unsupported core handler %q", definition.Handler)
 	}
-	return behavior, nil
+	return nil
+}
+
+func unsupportedFamily(family command.Family) error {
+	return fmt.Errorf("unsupported core handler %q", family)
+}
+
+// validateFamilyBindings refuses a family whose Traits and preparation disagree.
+func validateFamilyBindings() error {
+	for _, family := range command.Families() {
+		if prepared := familyPreparation(family) != nil; prepared != family.Traits().Prepared {
+			return unsupportedFamily(family)
+		}
+	}
+	return nil
 }
 
 func lifecycleShellActions(root string) map[string]map[string]shelladapter.Action {
@@ -333,12 +337,12 @@ func (failure *commandCommitError) Error() string { return failure.err.Error() }
 func (failure *commandCommitError) Unwrap() error { return failure.err }
 
 func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandRequest) (_ *preparedCommand, err error) {
-	if request.Definition.Handler != "@cleanup" && !request.ReadOnly {
+	if request.Definition.Family != command.FamilyCleanup && !request.ReadOnly {
 		if err := pendingHardCleanup(request.Loaded.Context); err != nil {
 			return nil, err
 		}
 	}
-	if request.Definition.Handler == "@teardown" {
+	if request.Definition.Family == command.FamilyTeardown {
 		execution, parseErr := prepareTeardownExecution(request.Arguments)
 		if parseErr != nil {
 			return nil, parseErr
@@ -347,14 +351,14 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 			return nil, errors.New("--full must run locally on the owner host; remote operation plans cannot authorize full uninstall")
 		}
 	}
-	behavior, err := resolveCoreCommand(request.Definition)
-	if err != nil {
-		return nil, err
+	if request.Definition.Family == command.FamilyNone {
+		return nil, unsupportedFamily(request.Definition.Family)
 	}
+	behavior := coreBehavior(request.Definition.Family)
 	if behavior.prepare == nil {
 		return nil, fmt.Errorf("command has no prepared execution: %s", behavior.nonRPCReason)
 	}
-	if request.Definition.Handler == "@service" && request.Loaded.Context.AccessKind == domain.AccessLocal {
+	if request.Definition.Family == command.FamilyService && request.Loaded.Context.AccessKind == domain.AccessLocal {
 		yard, _, resolveErr := cli.selectServiceInvocation(ctx, request.Definition, request.Arguments)
 		if resolveErr != nil {
 			return nil, resolveErr
@@ -364,7 +368,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 			return nil, err
 		}
 	}
-	if request.Definition.Handler == "@test-vms" && request.Loaded.Context.AccessKind == domain.AccessLocal && !cli.releaseTransitionChild {
+	if request.Definition.Family == command.FamilyTestVMs && request.Loaded.Context.AccessKind == domain.AccessLocal && !cli.releaseTransitionChild {
 		selection, resolveErr := cli.resolveServiceCommand(request.Definition.Name, request.Arguments)
 		if resolveErr != nil {
 			return nil, resolveErr
@@ -633,7 +637,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 	// it never changes the installation a plan bound; a refusal before the
 	// barrier is recorded as a terminal execute failure, with a bounded wait.
 	var setup *audit.SetupRecorder
-	recordSetup := prepared.Definition.Handler == "@init" && prepared.Loaded.Context.AccessKind == domain.AccessLocal &&
+	recordSetup := prepared.Definition.Family == command.FamilyInit && prepared.Loaded.Context.AccessKind == domain.AccessLocal &&
 		!prepared.remotePhased && !prepared.CLI.releaseTransitionChild
 	if recordSetup {
 		defer func() {
@@ -655,14 +659,14 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 		// Runs before unlock: the change is recorded under the barrier it made.
 		// A full uninstall and its recovery bind the data home and write none.
 		if !recovery {
-			defer prepared.CLI.bumpYardStateHeld(yardStateChangeTarget(prepared.Loaded.Context, sharedOwnerChange(prepared.Definition, prepared.Arguments)))
+			defer prepared.CLI.bumpYardStateHeld(yardStateChangeTarget(prepared.Loaded.Context, grammar.SharedChange(prepared.Definition.Family, prepared.Arguments)))
 		}
 		// The binding gate decision: under the barrier every journal writer
 		// holds, before any effect.
 		if err := prepared.bindGate(ctx); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if _, err := prepared.CLI.admitDeveloperIdentity(ctx, prepared.Loaded.Context.YardName, prepared.Definition.Handler, prepared.Arguments); err != nil {
+		if _, err := prepared.CLI.admitDeveloperIdentity(ctx, prepared.Loaded.Context.YardName, prepared.Definition.Family, prepared.Arguments); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		if recordSetup {
@@ -1121,7 +1125,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 
 func (prepared *preparedCommand) prepareTestVMs(ctx context.Context, _ *initBootstrap) error {
 	prepared.stepsComplete = true
-	if prepared.Loaded.Context.AccessKind == domain.AccessRemote && testVMStatusInvocation(prepared.Arguments) {
+	if prepared.Loaded.Context.AccessKind == domain.AccessRemote && grammar.TestVMStatus(prepared.Arguments) {
 		session, err := prepared.CLI.openOwnerRPC(ctx, prepared.Loaded.Context)
 		if err != nil {
 			return err
@@ -1371,7 +1375,7 @@ func (prepared *preparedCommand) prepareProject(ctx context.Context, _ *initBoot
 		}
 		return prepared.assess(ctx)
 	}
-	if definition.Handler == "@project" {
+	if definition.Family == command.FamilyProject {
 		prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 			incusPort, _ := cli.statusPorts()
 			orchestrator.Runner = application.ProjectActionRunner{

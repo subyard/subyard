@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"path/filepath"
 	"reflect"
@@ -43,39 +44,6 @@ type profileServicePostApplyChecker interface {
 
 type profileServiceObserver interface {
 	ProfileServiceObservation(context.Context, string) (ports.ReconcileStageObservation, error)
-}
-
-type profileRequest struct {
-	verb, id string
-	json     bool
-}
-
-func parseProfileArguments(arguments []string) (profileRequest, error) {
-	var request profileRequest
-	var positional []string
-	for _, argument := range arguments {
-		switch argument {
-		case "--yes", "-y":
-		case "--json":
-			request.json = true
-		default:
-			positional = append(positional, argument)
-		}
-	}
-	if len(positional) == 1 && positional[0] == "list" {
-		request.verb = "list"
-		return request, nil
-	}
-	if len(positional) != 2 || !slices.Contains([]string{"enable", "disable", "setup", "status"}, positional[0]) || !domain.SafeName(positional[1]) || request.json && positional[0] != "status" {
-		return request, errors.New("usage: profile enable|disable|setup|status <id> [--yes] [--json]")
-	}
-	request.verb, request.id = positional[0], positional[1]
-	return request, nil
-}
-
-func profileReadOnlyInvocation(arguments []string) bool {
-	request, err := parseProfileArguments(arguments)
-	return err == nil && (request.verb == "status" || request.verb == "list")
 }
 
 func (cli *CLI) profileRuntime(loaded config.Loaded) ProfileServiceRuntime {
@@ -196,22 +164,22 @@ type profileStatus struct {
 
 func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBootstrap) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
-	request, err := parseProfileArguments(prepared.Arguments)
+	request, err := grammar.ParseProfile(prepared.Arguments)
 	if err != nil {
 		return err
 	}
-	prepared.setGateSubject(verbSubject(request.verb, memberProfileDisable))
+	prepared.setGateSubject(verbSubject(request.Verb, memberProfileDisable))
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return errors.New("profile commands require the owner host; setup uses a protected owner-local credential file")
 	}
-	if request.verb == "list" {
+	if request.Verb == "list" {
 		list, err := (&rpcHandler{cli: cli, loaded: loaded}).ownerQueries().ProfileList(ctx)
 		if err != nil {
 			return err
 		}
 		source, overridden, group := config.ComponentSelectionSource(loaded.Settings["ENVIRONMENT_PROFILES"])
 		prepared.displayOnly = func() {
-			if request.json {
+			if request.JSON {
 				_ = json.NewEncoder(cli.options.Stdout).Encode(struct {
 					ownerapi.ProfileList
 					Source     config.SettingResolution   `json:"source"`
@@ -232,19 +200,19 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		}
 		return nil
 	}
-	if request.verb == "enable" && loaded.Catalog.RetiredProfile(request.id) {
-		return fmt.Errorf("profile %q was removed and cannot be enabled", request.id)
+	if request.Verb == "enable" && loaded.Catalog.RetiredProfile(request.ID) {
+		return fmt.Errorf("profile %q was removed and cannot be enabled", request.ID)
 	}
 	definitions, err := profile.Load(cli.options.RepositoryRoot)
 	if err != nil {
 		return err
 	}
-	index := slices.IndexFunc(definitions, func(d profile.Definition) bool { return d.Name == request.id })
-	removed := index < 0 && loaded.Catalog.RetiredProfile(request.id)
-	if (!removed && (index < 0 || definitions[index].OwnerService == "")) || (removed && request.verb != "status" && request.verb != "disable") {
-		return fmt.Errorf("profile %q does not declare a scoped owner service", request.id)
+	index := slices.IndexFunc(definitions, func(d profile.Definition) bool { return d.Name == request.ID })
+	removed := index < 0 && loaded.Catalog.RetiredProfile(request.ID)
+	if (!removed && (index < 0 || definitions[index].OwnerService == "")) || (removed && request.Verb != "status" && request.Verb != "disable") {
+		return fmt.Errorf("profile %q does not declare a scoped owner service", request.ID)
 	}
-	definition := profile.Definition{Name: request.id, Disabled: true}
+	definition := profile.Definition{Name: request.ID, Disabled: true}
 	if !removed {
 		definition = definitions[index]
 	}
@@ -252,8 +220,8 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if removed {
 		connectionErr = errors.New("profile has been removed")
 	}
-	if request.verb == "status" {
-		status := profileStatus{Yard: loaded.Context.YardName, ID: request.id, Enabled: definition.Selected(loaded.Context.YardName, loaded.Environment), Configured: connectionErr == nil, Runtime: "unavailable"}
+	if request.Verb == "status" {
+		status := profileStatus{Yard: loaded.Context.YardName, ID: request.ID, Enabled: definition.Selected(loaded.Context.YardName, loaded.Environment), Configured: connectionErr == nil, Runtime: "unavailable"}
 		diagnostic := ""
 		if !removed && cli.requireRunningProfileYard(ctx, loaded) == nil {
 			runtime := cli.profileRuntime(loaded)
@@ -261,18 +229,18 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			var err error
 			if observer, ok := runtime.(profileServiceObserver); ok {
 				var observation ports.ReconcileStageObservation
-				observation, err = observer.ProfileServiceObservation(ctx, request.id)
+				observation, err = observer.ProfileServiceObservation(ctx, request.ID)
 				converged = observation.Converged
 				if !converged && profile.ValidServiceReadinessReason(observation.Reason) {
 					diagnostic = observation.Reason
 				}
 				for _, advisory := range observation.Advisories {
-					if hint, declared := definition.Advisories[advisory.Code]; converged && declared && advisory.Owner == request.id {
+					if hint, declared := definition.Advisories[advisory.Code]; converged && declared && advisory.Owner == request.ID {
 						status.Warnings = append(status.Warnings, advisory.Code+": "+hint)
 					}
 				}
 			} else {
-				converged, err = runtime.ProfileServiceConverged(ctx, request.id)
+				converged, err = runtime.ProfileServiceConverged(ctx, request.ID)
 			}
 			if err != nil {
 				return err
@@ -287,7 +255,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			status.Ready = status.Enabled && status.Configured && converged
 		}
 		prepared.displayOnly = func() {
-			if request.json {
+			if request.JSON {
 				_ = json.NewEncoder(cli.options.Stdout).Encode(status)
 				return
 			}
@@ -307,7 +275,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		}
 	}
 	yardBinding := ""
-	if request.verb != "setup" && !removed {
+	if request.Verb != "setup" && !removed {
 		instance, err := cli.observeProfileYard(ctx, loaded)
 		if err != nil {
 			return err
@@ -322,7 +290,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		return err
 	}
 	var artifacts []ports.TeardownArtifact
-	if request.verb == "disable" {
+	if request.Verb == "disable" {
 		artifacts = []ports.TeardownArtifact{}
 		for _, managed := range definition.ManagedPaths {
 			root := loaded.Context.Paths.DataHome
@@ -342,13 +310,13 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		return err
 	}
 	requested := slices.Clone(selection)
-	if request.verb == "enable" && !slices.Contains(requested, request.id) {
-		requested = append(requested, request.id)
+	if request.Verb == "enable" && !slices.Contains(requested, request.ID) {
+		requested = append(requested, request.ID)
 	}
-	if request.verb == "disable" {
-		requested = slices.DeleteFunc(requested, func(id string) bool { return id == request.id })
+	if request.Verb == "disable" {
+		requested = slices.DeleteFunc(requested, func(id string) bool { return id == request.ID })
 	}
-	selectionChanged := request.verb != "setup" && !slices.Equal(selection, requested)
+	selectionChanged := request.Verb != "setup" && !slices.Equal(selection, requested)
 	candidate := loaded
 	if selectionChanged {
 		candidate, err = config.WithEnvironmentProfiles(loaded, requested)
@@ -356,7 +324,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			return err
 		}
 	}
-	if request.verb == "enable" && !definition.Selected(candidate.Context.YardName, candidate.Environment) {
+	if request.Verb == "enable" && !definition.Selected(candidate.Context.YardName, candidate.Environment) {
 		return errors.New("profile is disabled by the yard's capability constraints")
 	}
 	path, err := configScalarAuthoringPath(loaded, config.ScopeYard)
@@ -374,7 +342,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		}
 	}
 	var setups *initProfileSet
-	if request.verb != "disable" && definition.Setup != nil && prepared.interactiveSetup {
+	if request.Verb != "disable" && definition.Setup != nil && prepared.interactiveSetup {
 		item, err := cli.prepareInitProfile(ctx, &initExecution{loaded: candidate}, prepared.Arguments, definition)
 		if err != nil {
 			return err
@@ -383,8 +351,8 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			setups = &initProfileSet{root: cli.options.RepositoryRoot, definitions: definitions, items: []*initProfileSetup{item}}
 		}
 	}
-	if request.verb != "disable" && connectionErr != nil && setups == nil {
-		return fmt.Errorf("profile connection is unavailable; run yard -Y %s profile setup %s interactively on the owner host", loaded.Context.YardName, request.id)
+	if request.Verb != "disable" && connectionErr != nil && setups == nil {
+		return fmt.Errorf("profile connection is unavailable; run yard -Y %s profile setup %s interactively on the owner host", loaded.Context.YardName, request.ID)
 	}
 	stage := application.ReconcileStage{ID: ports.ReconcileStageKeys, Label: "Initialize the encrypted credential ledger and sync timer"}
 	reconciler := application.Reconciler{Stages: []application.ReconcileStage{stage}, Runner: cli.initPlatform(candidate, nil), Reporter: initReporter{output: cli.options.Stderr}}
@@ -397,16 +365,16 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	}
 	var runtime ProfileServiceRuntime
 	converged := true
-	if request.verb != "setup" && !removed {
+	if request.Verb != "setup" && !removed {
 		runtime = cli.profileRuntime(candidate)
-		converged, err = runtime.ProfileServiceConverged(ctx, request.id)
+		converged, err = runtime.ProfileServiceConverged(ctx, request.ID)
 		if err != nil {
 			return err
 		}
 	}
 	runtimeBinding := ""
 	if binder, ok := runtime.(profileServiceBinder); ok {
-		runtimeBinding, err = binder.ProfileServiceBinding(ctx, request.id)
+		runtimeBinding, err = binder.ProfileServiceBinding(ctx, request.ID)
 		if err != nil {
 			return err
 		}
@@ -419,11 +387,11 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		consequences = append(consequences, "save profiles for yard "+loaded.Context.YardName+": "+value)
 	}
 	if !converged {
-		consequences = append(consequences, request.verb+" profile "+request.id+" in yard "+loaded.Context.YardName)
+		consequences = append(consequences, request.Verb+" profile "+request.ID+" in yard "+loaded.Context.YardName)
 	}
 	changed := selectionChanged || !converged || setups != nil
 	action := domain.ActionID("profile.reconcile")
-	if request.verb == "setup" {
+	if request.Verb == "setup" {
 		action = "profile.setup"
 	}
 	prepared.exactState = operationStateDigest(struct {
@@ -450,15 +418,15 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			add("profile.keys", loaded.Context.Paths.ConfigHome, stage.Label, "verify credential owner initialization", keysPlan.Pending() != 0)
 		}
 		if setups != nil {
-			add("profile.setup", loaded.Context.Paths.ConfigHome, "protected connection for "+request.id, "validate protected consumer connection", true)
+			add("profile.setup", loaded.Context.Paths.ConfigHome, "protected connection for "+request.ID, "validate protected consumer connection", true)
 		}
-		if request.verb != "setup" {
+		if request.Verb != "setup" {
 			add("profile.selection", path, "profiles ["+value+"]", "read effective yard profile selection", selectionChanged)
 			if !removed {
-				add("profile.runtime", loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName+":"+request.id, "profile "+request.verb+" converged", "selected profile owner hook --check", !converged)
+				add("profile.runtime", loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName+":"+request.ID, "profile "+request.Verb+" converged", "selected profile owner hook --check", !converged)
 			}
 		} else if setups == nil {
-			add("profile.setup", loaded.Context.Paths.ConfigHome, "protected connection for "+request.id, "validate protected consumer connection", false)
+			add("profile.setup", loaded.Context.Paths.ConfigHome, "protected connection for "+request.ID, "validate protected consumer connection", false)
 		}
 		return steps
 	}
@@ -481,7 +449,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 				return fmt.Errorf("%w: profile artifact changed", domain.ErrPlanStale)
 			}
 		}
-		if request.verb != "setup" && !removed {
+		if request.Verb != "setup" && !removed {
 			instance, err := cli.observeProfileYard(ctx, loaded)
 			if err != nil {
 				return err
@@ -502,7 +470,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			}
 		}
 		if binder, ok := runtime.(profileServiceBinder); ok {
-			fresh, err := binder.ProfileServiceBinding(ctx, request.id)
+			fresh, err := binder.ProfileServiceBinding(ctx, request.ID)
 			if err != nil {
 				return err
 			}
@@ -511,7 +479,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			}
 		}
 		if runtime != nil && converged {
-			ready, err := runtime.ProfileServiceConverged(ctx, request.id)
+			ready, err := runtime.ProfileServiceConverged(ctx, request.ID)
 			if err != nil {
 				return err
 			}
@@ -534,7 +502,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		if err := setups.applyWith(ctx, output, func(ctx context.Context) error { return reconciler.Apply(ctx, keysPlan) }); err != nil {
 			return result, err
 		}
-		if request.verb != "disable" {
+		if request.Verb != "disable" {
 			if _, err := cli.profileConnection(candidate, definition); err != nil {
 				return result, fmt.Errorf("verify profile connection: %w", err)
 			}
@@ -545,8 +513,8 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			}
 		}
 		if runtime != nil && !converged {
-			if err := runtime.ApplyProfileService(ctx, request.id, artifacts); err != nil {
-				return result, fmt.Errorf("profile selection saved; runtime remains pending, retry profile %s %s: %w", request.verb, request.id, err)
+			if err := runtime.ApplyProfileService(ctx, request.ID, artifacts); err != nil {
+				return result, fmt.Errorf("profile selection saved; runtime remains pending, retry profile %s %s: %w", request.Verb, request.ID, err)
 			}
 		}
 		if runtime != nil {
@@ -554,7 +522,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			if checker, ok := runtime.(profileServicePostApplyChecker); ok {
 				verify = checker.ProfileServicePostApplyConverged
 			}
-			ready, err := verify(ctx, request.id)
+			ready, err := verify(ctx, request.ID)
 			if err != nil {
 				return result, err
 			}
@@ -562,8 +530,8 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 				return result, errors.New("profile runtime did not converge; desired selection retained for retry")
 			}
 			if recorder, ok := runtime.(profileSelectionRecorder); ok {
-				if err := recorder.RecordAppliedProfile(ctx, request.id, request.verb == "enable"); err != nil {
-					return result, fmt.Errorf("profile runtime converged; record applied selection, retry profile %s %s: %w", request.verb, request.id, err)
+				if err := recorder.RecordAppliedProfile(ctx, request.ID, request.Verb == "enable"); err != nil {
+					return result, fmt.Errorf("profile runtime converged; record applied selection, retry profile %s %s: %w", request.Verb, request.ID, err)
 				}
 			}
 		}

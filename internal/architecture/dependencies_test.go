@@ -79,6 +79,7 @@ var cliAdapterImports = map[string][]string{
 	"installation_check.go":             {"hostruntime", "releaseruntime", "transport"},
 	"installation.go":                   {"releaseruntime"},
 	"integrations.go":                   {"reconcileruntime", "statusruntime"},
+	"invocation.go":                     {"releaseruntime", "transport"},
 	"keys.go":                           {"credentialruntime", "shelladapter"},
 	"keys_prepared.go":                  {"shelladapter"},
 	"lifecycle.go":                      {"shelladapter"},

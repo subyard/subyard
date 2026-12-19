@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"slices"
 	"strings"
@@ -46,22 +47,15 @@ func (err configAuthoringFailure) Unwrap() error { return err.cause }
 // Internal activation and protected authoring already own their native capture;
 // they do not discover a new public command in the active child registry.
 func nativeConfigCommandDefinition() command.Definition {
-	return command.Definition{Name: "config", Handler: "@config", Remote: command.RemoteLocal,
+	return command.Definition{Name: "config", Family: command.FamilyConfig, Remote: command.RemoteLocal,
 		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Summary: "Manage configuration"}
-}
-
-func configArguments(arguments []string) []string {
-	if len(arguments) > 0 && (arguments[0] == "--yes" || arguments[0] == "-y") {
-		return arguments[1:]
-	}
-	return arguments
 }
 
 // Protected drafts and sensitive scalar values stay on the dedicated local
 // authoring path. Exact planning never ingests their payloads through RPC.
 func configExactInvocation(loaded config.Loaded, arguments []string) bool {
-	arguments = configArguments(arguments)
-	if len(arguments) == 0 || commandHelpRequested(arguments) {
+	arguments = grammar.ConfigVerbs(arguments)
+	if len(arguments) == 0 || grammar.HelpRequested(arguments) {
 		return false
 	}
 	switch arguments[0] {
@@ -81,7 +75,7 @@ func configExactInvocation(loaded config.Loaded, arguments []string) bool {
 		}
 		return true
 	case "sync":
-		_, check, _ := configSyncInvocation(arguments)
+		_, check, _ := grammar.ConfigSync(arguments)
 		if check || (len(arguments) > 1 && (arguments[1] == "status" || arguments[1] == "path" || arguments[1] == "help")) {
 			return false
 		}
@@ -92,7 +86,7 @@ func configExactInvocation(loaded config.Loaded, arguments []string) bool {
 }
 
 func (prepared *preparedCommand) prepareConfig(ctx context.Context, _ *initBootstrap) error {
-	arguments := configArguments(prepared.Arguments)
+	arguments := grammar.ConfigVerbs(prepared.Arguments)
 	if len(arguments) != 0 && arguments[0] == "reduce-selection" {
 		return fmt.Errorf("%w: activation source reduction is owner-local CLI only; preview config reduce-selection with --check, then inspect a fresh sealed-owner migrate plan", errConfigUsage)
 	}

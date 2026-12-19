@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,10 +15,6 @@ type hostLogOptions struct {
 	mode  string
 	lines int
 	help  bool
-}
-
-func hostLogInvocation(arguments []string) bool {
-	return slices.Contains(arguments, "--updates") || slices.Contains(arguments, "--audit") || slices.Contains(arguments, "--rpc")
 }
 
 func (cli *CLI) runHostLogs(arguments []string) int {

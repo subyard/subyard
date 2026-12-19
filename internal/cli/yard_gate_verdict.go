@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/command"
 	"slices"
 	"strings"
 
@@ -323,45 +324,22 @@ func configSyncSubject(paths []string, consumers []string) gateSubject {
 	return subject
 }
 
-// handlerSubjects are the declared subjects of prepared handlers whose
-// subject handler identity decides. Handlers that set their own subject in
-// prepare are not listed; any other handler is undeclared.
-var handlerSubjects = map[string]gateSubject{
-	"@host":              hostSubject(),
-	"@keys":              hostSubject(),
-	"@test-vms":          hostSubject(),
-	"@network":           hostSubject(),
-	"@client-projects":   hostSubject(),
-	"@cleanup":           {declared: true, pending: true},
-	"@provision":         {declared: true},
-	"@service":           {declared: true, pending: true},
-	"@project":           {declared: true, pending: true},
-	"@project-env":       {declared: true, pending: true},
-	"@remote":            {declared: true, pending: true},
-	"@update":            {declared: true},
-	"@current-migration": {declared: true},
-}
-
-// nonPreparedMutators are the mutating handlers that run without a prepared
-// command. Handler identity decides them before dispatch, which is their only
-// gate check.
-var nonPreparedMutators = map[string]gateSubject{
-	"@shell":           {declared: true, member: memberShell, pending: true},
-	"@ssh-agent":       {declared: true, pending: true},
-	"@authorize":       {declared: true, pending: true},
-	"@state":           {declared: true, pending: true},
-	"@project-state":   hostSubject(),
-	"@vm-start-policy": hostSubject(),
-}
-
-// gateDispatchedElsewhere are mutating handlers without a prepared command
-// that this gate does not decide; each names who does.
-var gateDispatchedElsewhere = map[string]string{
-	"@rpc":                "every operation passes its own operation admission",
-	"@yard-rename":        "the rename runs before configuration load and refuses a pending release transition itself",
-	"@migrate":            "the release migration owns its release admission",
-	"@release-transition": "the release transition engine owns its release admission",
-	"@resource":           "svc resolves to its resource invocation, which is admitted as that resource",
+// familySubject is the subject a family declares by identity: a prepared
+// family whose prepare set none, or a mutator without a prepared command, which
+// identity decides before dispatch as its only gate check. A variant family is
+// decided by its invocation; an elsewhere family by the owner its Traits name.
+func familySubject(family command.Family) (gateSubject, bool) {
+	switch family.Traits().Subject {
+	case command.SubjectHost:
+		return hostSubject(), true
+	case command.SubjectDeclared:
+		return gateSubject{declared: true}, true
+	case command.SubjectPending:
+		return gateSubject{declared: true, pending: true}, true
+	case command.SubjectShell:
+		return gateSubject{declared: true, member: memberShell, pending: true}, true
+	}
+	return gateSubject{}, false
 }
 
 // planHasEffect reports a plan that may change state: a step it applies, a
@@ -404,7 +382,7 @@ func (prepared *preparedCommand) gateSubject() gateSubject {
 	if prepared.gateDeclared != nil {
 		return *prepared.gateDeclared
 	}
-	if subject, ok := handlerSubjects[prepared.Definition.Handler]; ok {
+	if subject, ok := familySubject(prepared.Definition.Family); ok && prepared.Definition.Family.Traits().Prepared {
 		return subject
 	}
 	return gateSubject{}

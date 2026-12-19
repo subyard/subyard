@@ -137,7 +137,7 @@ func TestOwnerServiceControllerSelectionDoesNotReadDefaultWorkspace(t *testing.T
 	if _, err := program.prepareTestVMExecution(context.Background(), loaded, []string{"status", "--json"}); err != nil {
 		t.Fatalf("controller applied owner admission locally: %v", err)
 	}
-	_, _, err = program.selectServiceInvocation(context.Background(), command.Definition{Name: "test-vms", Handler: "@test-vms"}, []string{"status", "--owner", "absent-owner"})
+	_, _, err = program.selectServiceInvocation(context.Background(), command.Definition{Name: "test-vms", Family: command.FamilyTestVMs}, []string{"status", "--owner", "absent-owner"})
 	if err == nil || !strings.Contains(err.Error(), "service_owner_absent") {
 		t.Fatalf("absent owner fell back: %v", err)
 	}

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
-	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -650,13 +648,6 @@ func yardStateTime(observed, now time.Time) string {
 		return observed.Local().Format("2006-01-02 15:04")
 	}
 	return observed.Local().Format("15:04")
-}
-
-// sharedOwnerChange reports a command that changes shared owner configuration
-// or runtime, which outdates every yard's snapshot.
-func sharedOwnerChange(definition command.Definition, arguments []string) bool {
-	return slices.Contains([]string{"@update", "@current-migration", "@host", "@config"}, definition.Handler) ||
-		definition.Handler == "@teardown" && slices.Contains(arguments, "--full")
 }
 
 // yardStateChanged records an RPC request's change of its yard. The session

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"maps"
 	"os"
 	"os/exec"
@@ -397,11 +398,23 @@ func parseConfigAuthoringRequests(
 	return []configAuthoringRequest{request}, nil
 }
 
+// configBatchSet is a config set of several local assignments, which loads
+// the selected yard despite an interrupted transaction so it can report the
+// storage refusal alongside its assignment refusals.
+func configBatchSet(arguments []string) bool {
+	verbs := grammar.ConfigVerbs(arguments)
+	if len(verbs) == 0 || verbs[0] != "set" {
+		return false
+	}
+	requests, err := parseConfigAuthoringRequests("set", verbs[1:], false)
+	return err == nil && len(requests) > 1 && !requests[0].git
+}
+
 // A failed selected-yard load still permits checking arguments and inspecting
 // other yards affected by a shared or host edit. Argument refusals are returned
 // separately from configuration refusals so each keeps its own diagnostic.
 func (cli *CLI) collectConfigAuthoringRefusals(home, yard string, arguments []string, loadErr error) (string, error, error) {
-	args := configArguments(arguments)
+	args := grammar.ConfigVerbs(arguments)
 	if len(args) == 0 || !slices.Contains([]string{"set", "unset", "import", "edit"}, args[0]) {
 		return "", nil, loadErr
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"os/exec"
@@ -368,12 +369,12 @@ func TestTestVMStatusIsReadOnly(t *testing.T) {
 
 func TestTestVMStatusInvocationBypassesMutationGate(t *testing.T) {
 	for _, arguments := range [][]string{{"status"}, {"--yes", "status"}, {"-y", "status"}} {
-		if !testVMStatusInvocation(arguments) {
+		if !grammar.TestVMStatus(arguments) {
 			t.Errorf("test-vms %v was not classified as read-only", arguments)
 		}
 	}
 	for _, arguments := range [][]string{nil, {"recover"}, {"--yes", "revoke"}} {
-		if testVMStatusInvocation(arguments) {
+		if grammar.TestVMStatus(arguments) {
 			t.Errorf("test-vms %v was classified as read-only", arguments)
 		}
 	}

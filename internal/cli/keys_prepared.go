@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"slices"
 	"strings"
@@ -20,7 +21,7 @@ func credentialExactInvocation(definition command.Definition, arguments []string
 	if definition.Name != "keys" || definition.Arg0 != "" {
 		return false
 	}
-	arguments = keysWithoutConsent(arguments)
+	arguments = grammar.WithoutConsent(arguments)
 	if len(arguments) == 0 {
 		return false
 	}
@@ -37,7 +38,7 @@ func credentialExactInvocation(definition command.Definition, arguments []string
 }
 
 func credentialProtectedInvocation(arguments []string) bool {
-	arguments = keysWithoutConsent(arguments)
+	arguments = grammar.WithoutConsent(arguments)
 	if len(arguments) == 0 {
 		return false
 	}
@@ -66,7 +67,7 @@ func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstr
 	if err != nil {
 		return err
 	}
-	native, err := runtime.Prepare(ctx, prepared.Definition.Arg0, keysWithoutConsent(prepared.Arguments))
+	native, err := runtime.Prepare(ctx, prepared.Definition.Arg0, grammar.WithoutConsent(prepared.Arguments))
 	if err != nil {
 		return err
 	}

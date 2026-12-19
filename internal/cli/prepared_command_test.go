@@ -94,10 +94,7 @@ func TestPreparedCommandResolverContract(t *testing.T) {
 			if !ok {
 				t.Fatalf("command %q is missing from the manifest", test.name)
 			}
-			behavior, err := resolveCoreCommand(definition)
-			if err != nil {
-				t.Fatal(err)
-			}
+			behavior := coreBehavior(definition.Family)
 			if test.name == "test-vms" {
 				for name, action := range behavior.shellActions(root)["test-vms"] {
 					want := time.Duration(0) // Other actions retain the runner's default.
@@ -368,15 +365,9 @@ func secureTempDirectory(t *testing.T) string {
 }
 
 func TestPreparedCommandManifestCompletenessRejectsUnownedMutation(t *testing.T) {
-	manifest, err := command.Parse(strings.NewReader(
+	if _, err := command.Parse(strings.NewReader(
 		"future||@future||local|mutate|dynamic|public|lifecycle|simple|future|future command||\n",
-	))
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition := manifest.Commands()[0]
-	if _, err := resolveCoreCommand(definition); err == nil ||
-		!strings.Contains(err.Error(), "@future") {
+	)); err == nil || !strings.Contains(err.Error(), "@future") {
 		t.Fatalf("unowned mutating handler passed validation: %v", err)
 	}
 }
@@ -384,10 +375,11 @@ func TestPreparedCommandManifestCompletenessRejectsUnownedMutation(t *testing.T)
 func TestRepositoryPreparedCommandManifestIsComplete(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 	program := fixture.New(Options{})
-	for _, definition := range program.manifest.Commands() {
-		if _, err := resolveCoreCommand(definition); err != nil {
-			t.Fatalf("command %q: %v", definition.Name, err)
-		}
+	if err := validateFamilyBindings(); err != nil {
+		t.Fatal(err)
+	}
+	if err := program.manifest.Specs(true); err != nil {
+		t.Fatal(err)
 	}
 }
 

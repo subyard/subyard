@@ -1,0 +1,569 @@
+// Package grammar reads the yard command line. It parses the global options,
+// and classifies each command invocation into a typed Request: every fact the
+// invocation stages decide by. Stages read the Request, never argv; handler
+// leaves still parse their own payload, Request.Args, until their feature
+// moves behind a typed request.
+package grammar
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/Subyard/Subyard/internal/command"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/resource"
+)
+
+// Globals are the options before the command name.
+type Globals struct {
+	Yard     string
+	Explicit bool
+	Yes      bool
+	// Rest is the command name and its arguments.
+	Rest []string
+	// JSON is a bare --json token anywhere on the command line, global
+	// options included. C2-QUIRK: owner service refusals follow it.
+	JSON bool
+}
+
+// ParseGlobals reads the global options; the inherited yard applies when none
+// is selected.
+func ParseGlobals(arguments []string, inheritedYard string) (Globals, error) {
+	globals := Globals{Yard: inheritedYard, JSON: JSONToken(arguments)}
+	for len(arguments) != 0 {
+		switch {
+		case arguments[0] == "-Y" || arguments[0] == "--yard":
+			if len(arguments) < 2 {
+				return Globals{}, fmt.Errorf("unknown option %q", arguments[0])
+			}
+			globals.Yard, globals.Explicit, arguments = arguments[1], true, arguments[2:]
+		case strings.HasPrefix(arguments[0], "--yard="):
+			globals.Yard, globals.Explicit, arguments = strings.TrimPrefix(arguments[0], "--yard="), true, arguments[1:]
+		case strings.HasPrefix(arguments[0], "@") && len(arguments[0]) > 1:
+			globals.Yard, globals.Explicit, arguments = strings.TrimPrefix(arguments[0], "@"), true, arguments[1:]
+		case arguments[0] == "-y" || arguments[0] == "--yes":
+			globals.Yes, arguments = true, arguments[1:]
+		default:
+			if globals.Yard == "" {
+				globals.Yard = "default"
+			}
+			globals.Rest = arguments
+			return globals, nil
+		}
+	}
+	if globals.Yard == "" {
+		globals.Yard = "default"
+	}
+	return globals, nil
+}
+
+// Early is a dispatch that completes before the release gate.
+type Early int
+
+const (
+	EarlyNone Early = iota
+	// Before the selected yard is published to the environment.
+	EarlyNetworkHelp
+	EarlyProfileCompletion
+	// After the selected yard is published to the environment.
+	EarlyCurrentMigration
+	EarlyHostRename // handled only when the host command owns the rename
+	EarlyYardRename
+	EarlyConfigRepairAlias
+	EarlyConfigReduceSelection
+	EarlyConfigValidate
+	EarlyInstallationCheck
+	EarlyHelp
+	EarlyRPC
+	EarlyMigrate
+	EarlyReleaseTransition
+	EarlyHostLogs
+)
+
+// Request is one classified command invocation.
+type Request struct {
+	Family command.Family
+	Name   string
+	// Args are the command arguments: the handler's payload.
+	Args []string
+	Help bool
+	// AssumeYes is consent before the first separator.
+	AssumeYes bool
+	// ReadOnlyVerb is the family's verb-level reader classification.
+	ReadOnlyVerb       bool
+	RegistrationRepair bool
+	// ConfigSync is a config sync; SyncCheck and SyncStatus are its readers.
+	ConfigSync, SyncCheck, SyncStatus bool
+	// CleanupHard is cleanup --hard, which owns its release admission.
+	CleanupHard bool
+	// Full is teardown --full. C2-QUIRK: the bare token decides, as before.
+	Full bool
+	// CheckToken is a bare --check token anywhere in the arguments. C2-QUIRK:
+	// for update it differs from the reader classification, which skips
+	// option values (update --version --check is no reader but suppresses
+	// publication and terminal history).
+	CheckToken bool
+	// HostLogs reads host update, audit or RPC history.
+	HostLogs bool
+	// TestVMLogs reads the broker log.
+	TestVMLogs bool
+	// Shared changes shared owner configuration or runtime.
+	Shared    bool
+	Early     Early
+	EarlyArgs []string
+	// Attempt is the recovery verb an admitted invocation performs.
+	Attempt domain.Verb
+}
+
+// Leaves are the reader classifications that handler-owned parsers still
+// decide; their parsers live with the handlers until their feature moves.
+type Leaves struct {
+	SSHAgentReader func([]string) bool
+}
+
+// Classify reads one core invocation.
+func Classify(definition command.Definition, arguments []string, explicit bool, leaves Leaves) Request {
+	request := Request{
+		Family: definition.Family, Name: definition.Name, Args: arguments,
+		Help: HelpRequested(arguments), AssumeYes: AssumeYes(arguments),
+		CheckToken: CheckToken(arguments),
+		HostLogs:   HostLogs(arguments), TestVMLogs: TestVMLogs(arguments),
+	}
+	switch definition.Family {
+	case command.FamilyClientProjects:
+		request.ReadOnlyVerb = true
+	case command.FamilyHost:
+		request.ReadOnlyVerb = HostReadOnly(arguments)
+	case command.FamilyYardRename:
+		request.ReadOnlyVerb = request.CheckToken
+	case command.FamilyKeys:
+		request.ReadOnlyVerb = keysReadOnly(definition, arguments)
+	case command.FamilyConfig:
+		request.ConfigSync, request.SyncCheck, request.SyncStatus = ConfigSync(arguments)
+		request.ReadOnlyVerb = ConfigReadOnly(arguments) || request.SyncCheck || request.SyncStatus
+		request.RegistrationRepair = ConfigRegistrationRepair(arguments)
+	case command.FamilyTestVMs:
+		request.ReadOnlyVerb = TestVMStatus(arguments) || request.TestVMLogs
+	case command.FamilyIntegration:
+		parsed, err := ParseIntegration(arguments)
+		request.ReadOnlyVerb = err == nil && parsed.Verb == "status"
+	case command.FamilyProfile:
+		parsed, err := ParseProfile(arguments)
+		request.ReadOnlyVerb = err == nil && (parsed.Verb == "status" || parsed.Verb == "list")
+	case command.FamilyProjectState:
+		request.ReadOnlyVerb = len(arguments) > 0 && (arguments[0] == "check-role" || arguments[0] == "preview")
+	case command.FamilyNetwork:
+		request.ReadOnlyVerb = len(arguments) > 0 && arguments[0] == "status"
+	case command.FamilyUpdate:
+		request.ReadOnlyVerb = UpdateCheck(arguments)
+	case command.FamilySSHAgent:
+		// Revocation must remain available during release recovery. Treat it like a
+		// reader only for preflight; its own typed action still audits the bounded
+		// mutation and never grants access.
+		request.ReadOnlyVerb = leaves.SSHAgentReader != nil && leaves.SSHAgentReader(arguments)
+	case command.FamilyCleanup:
+		request.CleanupHard = slices.Contains(arguments, "--hard")
+	case command.FamilyTeardown:
+		request.Full = slices.Contains(arguments, "--full")
+	}
+	request.Shared = SharedChange(definition.Family, arguments)
+	request.Early, request.EarlyArgs = early(definition, arguments, explicit, request.Help)
+	request.Attempt = Attempt(definition.Family, definition.Name, arguments)
+	return request
+}
+
+// SharedChange reports a command that changes shared owner configuration or
+// runtime, which outdates every yard's snapshot.
+func SharedChange(family command.Family, arguments []string) bool {
+	switch family {
+	case command.FamilyUpdate, command.FamilyCurrentMigration, command.FamilyHost, command.FamilyConfig:
+		return true
+	case command.FamilyTeardown:
+		return slices.Contains(arguments, "--full")
+	}
+	return false
+}
+
+// Only the primary keys command has the exclusive-zone reader; internal keys
+// entrypoints select a different native action through Arg0.
+func keysReadOnly(definition command.Definition, arguments []string) bool {
+	if definition.Name != "keys" || definition.Arg0 != "" {
+		return false
+	}
+	arguments = WithoutConsent(arguments)
+	return len(arguments) == 2 && arguments[0] == "check-exclusive"
+}
+
+func early(definition command.Definition, arguments []string, explicit, help bool) (Early, []string) {
+	switch definition.Family {
+	case command.FamilyCheck:
+		// Only check --host is the forwarded host preflight of a selected yard.
+		if !slices.Contains(arguments, "--host") {
+			return EarlyInstallationCheck, nil
+		}
+	case command.FamilyNetwork:
+		if help {
+			return EarlyNetworkHelp, nil
+		}
+	case command.FamilyList:
+		// Profile completion needs only shipped native inventory, before owner,
+		// network, power or selected-yard observations.
+		if len(arguments) == 1 && arguments[0] == "--complete-profiles" {
+			return EarlyProfileCompletion, nil
+		}
+	case command.FamilyCurrentMigration:
+		return EarlyCurrentMigration, nil
+	case command.FamilyHost:
+		return EarlyHostRename, nil
+	case command.FamilyYardRename:
+		return EarlyYardRename, nil
+	case command.FamilyConfig:
+		switch action, rest := ConfigEarly(arguments); action {
+		case "repair-alias":
+			return EarlyConfigRepairAlias, rest
+		case "reduce-selection":
+			return EarlyConfigReduceSelection, rest
+		case "validate":
+			return EarlyConfigValidate, rest
+		}
+	case command.FamilyHelp:
+		return EarlyHelp, nil
+	case command.FamilyRPC:
+		return EarlyRPC, nil
+	case command.FamilyMigrate:
+		return EarlyMigrate, nil
+	case command.FamilyReleaseTransition:
+		return EarlyReleaseTransition, nil
+	case command.FamilyLogs:
+		if !explicit && HostLogs(arguments) {
+			return EarlyHostLogs, nil
+		}
+	}
+	return EarlyNone, nil
+}
+
+// Attempt is the recovery verb of an invocation a non-ready gate admitted.
+func Attempt(family command.Family, name string, arguments []string) domain.Verb {
+	switch family {
+	case command.FamilyInit:
+		return domain.VerbInit
+	case command.FamilyConfig:
+		if verbs := ConfigVerbs(arguments); len(verbs) != 0 && verbs[0] == "apply" {
+			return domain.VerbConfigApply
+		}
+	case command.FamilyCurrentMigration:
+		if !slices.Contains(arguments, "--check") {
+			return domain.VerbMigrate
+		}
+		return domain.VerbMigrateCheck
+	case command.FamilyLifecycle:
+		if name == "start" {
+			return domain.VerbStart
+		}
+		if name == "stop" && slices.Contains(arguments, "--force") {
+			return domain.VerbStopForce
+		}
+	}
+	return domain.VerbNone
+}
+
+// CheckToken reports a bare --check token anywhere in the arguments.
+func CheckToken(arguments []string) bool {
+	return slices.Contains(arguments, "--check")
+}
+
+// JSONToken reports a bare --json token anywhere in the arguments.
+func JSONToken(arguments []string) bool {
+	return slices.Contains(arguments, "--json")
+}
+
+// HelpRequested reports a help option anywhere in the arguments.
+func HelpRequested(arguments []string) bool {
+	for _, argument := range arguments {
+		if argument == "-h" || argument == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+// AssumeYes reports consent; the first separator starts opaque handler
+// arguments, including consent-like flags that cannot authorize the
+// enclosing command.
+func AssumeYes(arguments []string) bool {
+	for _, argument := range arguments {
+		if argument == "--" {
+			break
+		}
+		if argument == "--yes" || argument == "-y" {
+			return true
+		}
+	}
+	return false
+}
+
+// WithoutConsent drops every consent flag.
+func WithoutConsent(arguments []string) []string {
+	result := make([]string, 0, len(arguments))
+	for _, argument := range arguments {
+		if argument != "-y" && argument != "--yes" {
+			result = append(result, argument)
+		}
+	}
+	return result
+}
+
+// ConfigVerbs are the config arguments after a leading consent flag.
+func ConfigVerbs(arguments []string) []string {
+	if len(arguments) > 0 && (arguments[0] == "--yes" || arguments[0] == "-y") {
+		return arguments[1:]
+	}
+	return arguments
+}
+
+// ConfigReadOnly classifies config by the subcommand that owns execution.
+// Invalid arguments to these readers can only produce usage errors; later
+// tokens never select a writer.
+func ConfigReadOnly(arguments []string) bool {
+	arguments = ConfigVerbs(arguments)
+	if len(arguments) == 0 {
+		return true
+	}
+	switch arguments[0] {
+	case "fields", "show", "paths", "status":
+		return true
+	case "sync":
+		if len(arguments) > 1 {
+			return arguments[1] == "path" || arguments[1] == "help"
+		}
+	}
+	return false
+}
+
+// ConfigEarly is the config action dispatched before the gate and its
+// arguments, which keep a leading consent flag for the repairs.
+func ConfigEarly(arguments []string) (string, []string) {
+	yes := false
+	if len(arguments) != 0 && (arguments[0] == "--yes" || arguments[0] == "-y") {
+		yes = true
+		arguments = arguments[1:]
+	}
+	if len(arguments) == 0 {
+		return "", nil
+	}
+	rest := arguments[1:]
+	if yes && (arguments[0] == "repair-alias" || arguments[0] == "reduce-selection") {
+		rest = append(slices.Clone(rest), "--yes")
+	}
+	return arguments[0], rest
+}
+
+// ConfigRegistrationRepair is config repair-registration.
+func ConfigRegistrationRepair(arguments []string) bool {
+	arguments = ConfigVerbs(arguments)
+	return len(arguments) > 0 && arguments[0] == "repair-registration"
+}
+
+// ConfigSync reports a config sync, and whether it is the check or status reader.
+func ConfigSync(arguments []string) (bool, bool, bool) {
+	arguments = ConfigVerbs(arguments)
+	if len(arguments) == 0 {
+		return false, false, false
+	}
+	switch arguments[0] {
+	case "sync":
+		if len(arguments) >= 2 {
+			switch arguments[1] {
+			case "status":
+				return true, false, true
+			case "help", "--help", "-h", "path":
+				return false, false, false
+			case "pull", "push", "connect":
+				// Only the bare sync parser has --check; these verbs read it, if
+				// at all, as an option value, such as push -m --check.
+				return true, false, false
+			}
+		}
+		// The bare sync parser takes no option values: a --check token is the
+		// flag. A shape it would refuse is no reader.
+		check := false
+		for _, argument := range arguments[1:] {
+			switch argument {
+			case "--check":
+				check = true
+			case "--adopt", "--apply", "-y", "--yes":
+			default:
+				if strings.HasPrefix(argument, "-") {
+					return true, false, false
+				}
+			}
+		}
+		return true, check, false
+	default:
+		return false, false, false
+	}
+}
+
+// ConfigSyncStatus is the argument list of config sync status.
+func ConfigSyncStatus(arguments []string) []string {
+	arguments = ConfigVerbs(arguments)
+	if len(arguments) >= 2 && arguments[0] == "sync" && arguments[1] == "status" {
+		return arguments[2:]
+	}
+	return nil
+}
+
+// HostReadOnly is host help and host list.
+func HostReadOnly(arguments []string) bool {
+	arguments = WithoutConsent(arguments)
+	return len(arguments) == 0 || HelpRequested(arguments) || (len(arguments) == 1 && arguments[0] == "list")
+}
+
+// TestVMLogs is test-vms logs.
+func TestVMLogs(arguments []string) bool {
+	for _, argument := range arguments {
+		if argument == "-y" || argument == "--yes" {
+			continue
+		}
+		return argument == "logs"
+	}
+	return false
+}
+
+// TestVMStatus is test-vms status, after the owner selection options.
+func TestVMStatus(arguments []string) bool {
+	for index := 0; index < len(arguments); index++ {
+		argument := arguments[index]
+		if argument == "-y" || argument == "--yes" {
+			continue
+		}
+		if argument == "--owner" || argument == "--pool" || argument == "--expect-owner" {
+			index++
+			continue
+		}
+		return argument == "status"
+	}
+	return false
+}
+
+// HostLogs is logs of host update, audit or RPC history.
+func HostLogs(arguments []string) bool {
+	return slices.Contains(arguments, "--updates") || slices.Contains(arguments, "--audit") || slices.Contains(arguments, "--rpc")
+}
+
+// UpdateCheck reports update --check as the update option parser reads it:
+// the value of --channel, --version or --runtime-root is never an option, so
+// update --version --check is not a check.
+func UpdateCheck(arguments []string) bool {
+	check := false
+	for index := 0; index < len(arguments); index++ {
+		switch arguments[index] {
+		case "--channel", "--version", "--runtime-root":
+			index++
+		case "--check":
+			check = true
+		}
+	}
+	return check
+}
+
+// Profile is a profile invocation.
+type Profile struct {
+	Verb, ID string
+	JSON     bool
+}
+
+func ParseProfile(arguments []string) (Profile, error) {
+	var request Profile
+	var positional []string
+	for _, argument := range arguments {
+		switch argument {
+		case "--yes", "-y":
+		case "--json":
+			request.JSON = true
+		default:
+			positional = append(positional, argument)
+		}
+	}
+	if len(positional) == 1 && positional[0] == "list" {
+		request.Verb = "list"
+		return request, nil
+	}
+	if len(positional) != 2 || !slices.Contains([]string{"enable", "disable", "setup", "status"}, positional[0]) || !domain.SafeName(positional[1]) || request.JSON && positional[0] != "status" {
+		return request, errors.New("usage: profile enable|disable|setup|status <id> [--yes] [--json]")
+	}
+	request.Verb, request.ID = positional[0], positional[1]
+	return request, nil
+}
+
+// Integration is an integration invocation.
+type Integration struct {
+	Verb, ID string
+	JSON     bool
+}
+
+func ParseIntegration(arguments []string) (Integration, error) {
+	var request Integration
+	var positional []string
+	for _, argument := range arguments {
+		switch argument {
+		case "--yes", "-y":
+		case "--json":
+			request.JSON = true
+		default:
+			positional = append(positional, argument)
+		}
+	}
+	if len(positional) == 0 {
+		return request, errors.New("usage: integration enable|disable <id> | status [id] [--json]")
+	}
+	request.Verb = positional[0]
+	if len(positional) > 1 {
+		request.ID = positional[1]
+	}
+	if len(positional) > 2 || (request.Verb != "status" && request.Verb != "enable" && request.Verb != "disable") || (request.Verb != "status" && (request.ID == "" || request.JSON)) || (request.ID != "" && !domain.SafeName(request.ID)) {
+		return request, errors.New("usage: integration enable|disable <id> | status [id] [--json]")
+	}
+	return request, nil
+}
+
+// Resource is a profile resource invocation.
+type Resource struct {
+	Verb      string
+	Arguments []string
+	AssumeYes bool
+	Help      bool
+}
+
+func ParseResource(arguments []string) (Resource, error) {
+	invocation := Resource{}
+	beforeSeparator := true
+	for _, argument := range arguments {
+		if beforeSeparator && argument == "--" {
+			beforeSeparator = false
+			invocation.Arguments = append(invocation.Arguments, argument)
+			continue
+		}
+		if beforeSeparator && (argument == "-y" || argument == "--yes") {
+			invocation.AssumeYes = true
+			continue
+		}
+		invocation.Arguments = append(invocation.Arguments, argument)
+	}
+	if len(invocation.Arguments) == 0 {
+		invocation.Help = true
+		return invocation, nil
+	}
+	if invocation.Arguments[0] == "-h" || invocation.Arguments[0] == "--help" ||
+		invocation.Arguments[0] == "help" {
+		invocation.Help = true
+		return invocation, nil
+	}
+	if invocation.Arguments[0] == "--" {
+		return Resource{}, fmt.Errorf("%w: resource verb is required", resource.ErrResourceActionUnknown)
+	}
+	invocation.Verb = invocation.Arguments[0]
+	return invocation, nil
+}

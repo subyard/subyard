@@ -157,19 +157,16 @@ func TestCoreCommandResolverIsCompleteAndRejectsUnknownInternalHandler(t *testin
 	cliFixture, root, environment, _ := newPreparationParityFixture(t)
 	program := cliFixture.New(Options{RepositoryRoot: root, Program: "yard", Environment: environment, WorkingDir: root})
 	for _, definition := range program.manifest.Commands() {
-		behavior, err := resolveCoreCommand(definition)
-		if err != nil {
-			t.Errorf("manifest command %q has no behavior: %v", definition.Name, err)
-			continue
-		}
+		behavior := coreBehavior(definition.Family)
 		if behavior.prepare == nil && behavior.nonRPCReason == "" {
 			t.Errorf("manifest command %q is neither preparable nor explicitly excluded", definition.Name)
 		}
 	}
-	for _, handler := range []string{"", "@unknown"} {
-		if _, err := resolveCoreCommand(command.Definition{Name: "unknown", Handler: handler}); err == nil {
-			t.Errorf("unknown internal handler %q was accepted", handler)
-		}
+	if err := validateFamilyBindings(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := program.prepareCommand(context.Background(), prepareCommandRequest{Definition: command.Definition{Name: "unknown"}}); err == nil || !strings.Contains(err.Error(), "unsupported core handler") {
+		t.Errorf("a definition without a family was prepared: %v", err)
 	}
 }
 

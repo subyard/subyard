@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/command"
 	"io"
 	"os"
 	"slices"
@@ -62,7 +63,7 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 		if !markerBefore.Exists {
 			return false, nil
 		}
-		if _, err := cli.admitDeveloperIdentity(ctx, prepared.Loaded.Context.YardName, "@init", prepared.Arguments); err != nil {
+		if _, err := cli.admitDeveloperIdentity(ctx, prepared.Loaded.Context.YardName, command.FamilyInit, prepared.Arguments); err != nil {
 			return false, err
 		}
 		var completed config.DeveloperIdentityMarker

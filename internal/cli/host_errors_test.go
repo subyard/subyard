@@ -250,11 +250,11 @@ func TestPublishAfterCommandRefreshesOnlyItsTriggers(t *testing.T) {
 		ctx        context.Context
 		publishes  int
 	}{
-		{"start", command.Definition{Name: "start", Handler: "@lifecycle"}, nil, context.Background(), 1},
-		{"init", command.Definition{Name: "init", Handler: "@init"}, []string{"--yes"}, context.Background(), 1},
-		{"stop", command.Definition{Name: "stop", Handler: "@lifecycle"}, nil, context.Background(), 0},
-		{"help", command.Definition{Name: "init", Handler: "@init"}, []string{"--help"}, context.Background(), 0},
-		{"interrupted", command.Definition{Name: "init", Handler: "@init"}, nil, cancelled, 0},
+		{"start", command.Definition{Name: "start", Family: command.FamilyLifecycle}, nil, context.Background(), 1},
+		{"init", command.Definition{Name: "init", Family: command.FamilyInit}, []string{"--yes"}, context.Background(), 1},
+		{"stop", command.Definition{Name: "stop", Family: command.FamilyLifecycle}, nil, context.Background(), 0},
+		{"help", command.Definition{Name: "init", Family: command.FamilyInit}, []string{"--help"}, context.Background(), 0},
+		{"interrupted", command.Definition{Name: "init", Family: command.FamilyInit}, nil, cancelled, 0},
 	} {
 		incus := &testkit.Incus{
 			Instances: map[string]ports.InstanceInfo{"subyard-work/yard": {Name: "yard", Project: "subyard-work", Status: "Running"}},
@@ -290,13 +290,13 @@ func TestPublishAfterUpdateAndMigrateRefreshEveryLocalYard(t *testing.T) {
 	roots := config.Loaded{Context: domain.Context{YardName: "default", AccessKind: domain.AccessLocal,
 		Paths: domain.RuntimePaths{DataHome: yard.Context.Paths.DataHome, ConfigHome: yard.Context.Paths.ConfigHome}}}
 	key := yard.Context.IncusProject + "/" + yard.Context.YardInstanceName
-	for _, handler := range []string{"@update", "@current-migration"} {
+	for _, handler := range []command.Family{command.FamilyUpdate, command.FamilyCurrentMigration} {
 		incus := &testkit.Incus{
 			Instances: map[string]ports.InstanceInfo{key: {Name: yard.Context.YardInstanceName, Project: yard.Context.IncusProject, Status: "Running"}},
 			ExecSteps: []testkit.IncusExecStep{{}, {}},
 		}
 		program := fixture.New(Options{Environment: environment, Incus: incus, Executor: incus})
-		program.publishAfterCommand(context.Background(), command.Definition{Name: "x", Handler: handler}, roots, nil)
+		program.publishAfterCommand(context.Background(), command.Definition{Name: "x", Family: handler}, roots, nil)
 		if len(incus.ExecCalls) != 1 {
 			t.Errorf("%s: %d publications, want 1", handler, len(incus.ExecCalls))
 		}

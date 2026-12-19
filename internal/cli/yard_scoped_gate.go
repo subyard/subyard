@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -272,18 +273,19 @@ func yardGateRefusal(yard string, gate yardGate) string {
 
 // gateRequest is one invocation as the release gate decides it.
 type gateRequest struct {
-	yard, handler, name string
-	arguments           []string
-	definition          resource.Definition
-	profileResource     bool
+	yard, name      string
+	family          command.Family
+	arguments       []string
+	definition      resource.Definition
+	profileResource bool
 }
 
 // rpcGateRequest is the RPC form of an invocation, decided like the CLI's:
 // profile resource verbs keep their definition.
 func (cli *CLI) rpcGateRequest(yard string, definition command.Definition, arguments []string) gateRequest {
-	request := gateRequest{yard: yard, handler: definition.Handler, name: definition.Name, arguments: arguments}
-	if resourceDefinition, found := cli.resources.Lookup(definition.Name); found && definition.Handler == "@resource" {
-		request.handler, request.definition, request.profileResource = "", resourceDefinition, true
+	request := gateRequest{yard: yard, family: definition.Family, name: definition.Name, arguments: arguments}
+	if resourceDefinition, found := cli.resources.Lookup(definition.Name); found && definition.Family == command.FamilyResourceVerb {
+		request.family, request.definition, request.profileResource = command.FamilyNone, resourceDefinition, true
 	}
 	return request
 }
@@ -362,48 +364,45 @@ func (cli *CLI) decideGate(ctx context.Context, request gateRequest, outcome *re
 func (cli *CLI) provisionalSubject(request gateRequest) gateSubject {
 	if request.profileResource {
 		subject := gateSubject{declared: true, pending: true}
-		if invocation, err := parseResourceInvocation(request.arguments); err == nil && request.definition.Shutdown != "" && invocation.verb == request.definition.Shutdown {
+		if invocation, err := grammar.ParseResource(request.arguments); err == nil && request.definition.Shutdown != "" && invocation.Verb == request.definition.Shutdown {
 			subject.member = memberResourceShutdown
 		}
 		return subject
 	}
-	if subject, ok := nonPreparedMutators[request.handler]; ok {
+	if subject, ok := familySubject(request.family); ok {
 		return subject
 	}
-	switch request.handler {
-	case "@init":
+	switch request.family {
+	case command.FamilyInit:
 		parsed, err := parseInitArguments(request.arguments)
 		if err != nil {
 			return gateSubject{declared: true, member: memberInit, unfit: err}
 		}
 		return initSubject(parsed)
-	case "@teardown":
+	case command.FamilyTeardown:
 		return gateSubject{declared: true, member: memberTeardown, pending: true}
-	case "@lifecycle":
+	case command.FamilyLifecycle:
 		return lifecycleSubject(request.name)
-	case "@config":
+	case command.FamilyConfig:
 		// Authoring verbs read their requests with the handler's own parser.
-		if verbs := configArguments(request.arguments); len(verbs) != 0 && slices.Contains([]string{"set", "unset", "import", "edit"}, verbs[0]) {
+		if verbs := grammar.ConfigVerbs(request.arguments); len(verbs) != 0 && slices.Contains([]string{"set", "unset", "import", "edit"}, verbs[0]) {
 			if requests, err := parseConfigAuthoringRequests(verbs[0], verbs[1:], false); err == nil {
 				return configAuthoringSubject(request.yard, requests)
 			}
 		}
 		return gateSubject{declared: true, member: memberConfig}
-	case "@profile":
-		parsed, err := parseProfileArguments(request.arguments)
+	case command.FamilyProfile:
+		parsed, err := grammar.ParseProfile(request.arguments)
 		if err != nil {
 			return gateSubject{declared: true, member: memberProfileDisable, unfit: err}
 		}
-		return verbSubject(parsed.verb, memberProfileDisable)
-	case "@integration":
-		parsed, err := parseIntegrationArguments(request.arguments)
+		return verbSubject(parsed.Verb, memberProfileDisable)
+	case command.FamilyIntegration:
+		parsed, err := grammar.ParseIntegration(request.arguments)
 		if err != nil {
 			return gateSubject{declared: true, member: memberIntegrationDisable, unfit: err}
 		}
-		return verbSubject(parsed.verb, memberIntegrationDisable)
-	}
-	if subject, ok := handlerSubjects[request.handler]; ok {
-		return subject
+		return verbSubject(parsed.Verb, memberIntegrationDisable)
 	}
 	return gateSubject{}
 }
@@ -438,7 +437,7 @@ func (cli *CLI) admitGate(
 	admitted.history = *after
 	// A shell into a yard that needs repair diagnoses it with any tooling; its
 	// history was still recorded above.
-	if admitted.kind == admissionRepair && request.handler != "@shell" {
+	if admitted.kind == admissionRepair && request.family != command.FamilyShell {
 		if admitted.sources, err = cli.repairSources(ctx); err != nil {
 			return nil, outcome, inspection, nil, scoped, err
 		}
@@ -448,7 +447,7 @@ func (cli *CLI) admitGate(
 
 // boundedStopRequest is stop of one yard, the one exit over an unfinished activation.
 func (cli *CLI) boundedStopRequest(request gateRequest) bool {
-	return !request.profileResource && request.handler == "@lifecycle" && request.name == "stop" && !commandHelpRequested(request.arguments)
+	return !request.profileResource && request.family == command.FamilyLifecycle && request.name == "stop" && !grammar.HelpRequested(request.arguments)
 }
 
 // releaseHistoryToken identifies the protected release history: journal,
@@ -680,7 +679,7 @@ func (admission *gateAdmission) verifyAfterEffect(ctx context.Context, cli *CLI)
 	if current == nil || *current != admission.history {
 		return errors.New("the repair changed release history; run yard migrate --check")
 	}
-	if admission.kind == admissionBounded || admission.request.handler == "@init" || admission.request.handler == "@teardown" {
+	if admission.kind == admissionBounded || admission.request.family == command.FamilyInit || admission.request.family == command.FamilyTeardown {
 		return nil // init verifies its own readiness; a removed yard has none
 	}
 	outcome, inspection, err := cli.inspectMutationGateInspection(ctx, admission.request.yard)
@@ -752,7 +751,7 @@ func (cli *CLI) consumerRefreshAdmission(ctx context.Context, yard string, names
 	if err != nil || history == nil {
 		return refuse("its release history cannot be read")
 	}
-	admission := &gateAdmission{kind: admissionRepair, request: gateRequest{yard: yard, handler: "@config", name: "config", arguments: []string{"apply"}}, history: *history, rechecked: true}
+	admission := &gateAdmission{kind: admissionRepair, request: gateRequest{yard: yard, family: command.FamilyConfig, name: "config", arguments: []string{"apply"}}, history: *history, rechecked: true}
 	return true, func() error {
 		for _, name := range names {
 			admission.request.yard = name

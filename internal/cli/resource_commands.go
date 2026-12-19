@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"os/exec"
@@ -48,27 +49,27 @@ func (cli *CLI) runResourceCommand(
 		}
 		return 0
 	}
-	invocation, err := parseResourceInvocation(arguments)
+	invocation, err := grammar.ParseResource(arguments)
 	if err != nil {
 		cli.errorf("%s: %v", definition.Command, err)
 		return 2
 	}
-	if invocation.help {
+	if invocation.Help {
 		return cli.runResourceHelp(ctx, loaded, definition)
 	}
-	if !slices.Contains(definition.Verbs, invocation.verb) {
+	if !slices.Contains(definition.Verbs, invocation.Verb) {
 		cli.errorf("%s: %v", definition.Command, fmt.Errorf(
 			"%w: resource %q does not declare verb %q",
-			resource.ErrResourceActionUnknown, definition.Command, invocation.verb,
+			resource.ErrResourceActionUnknown, definition.Command, invocation.Verb,
 		))
 		return 2
 	}
-	if loaded.Context.AccessKind == domain.AccessRemote && definition.RemotePolicy(invocation.verb) == domain.RemoteOnController {
+	if loaded.Context.AccessKind == domain.AccessRemote && definition.RemotePolicy(invocation.Verb) == domain.RemoteOnController {
 		remote := []string{"yard"}
 		if loaded.Context.OwnerYardName != "" {
 			remote = append(remote, "-Y", loaded.Context.OwnerYardName)
 		}
-		remote = append(remote, definition.Command, "--session-wire", invocation.verb)
+		remote = append(remote, definition.Command, "--session-wire", invocation.Verb)
 		for index := range remote {
 			remote[index] = shellquote.Word(remote[index])
 		}
@@ -86,7 +87,7 @@ func (cli *CLI) runResourceCommand(
 		defer func() { cli.resourceSessionTransport = "" }()
 	}
 	baseline := loaded
-	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.arguments)
+	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		cli.errorf("%s: prepare bootstrap: %v", definition.Command, err)
 		return 1
@@ -94,12 +95,12 @@ func (cli *CLI) runResourceCommand(
 	if bootstrap != nil {
 		loaded = bootstrap.loaded
 	}
-	if definition.Endpoint != nil && invocation.verb == "status" {
+	if definition.Endpoint != nil && invocation.Verb == "status" {
 		cli.printResourceEndpoint(loaded, definition)
 	}
 
-	loaded = cli.resourceShutdownContext(ctx, loaded, definition, invocation.verb)
-	output, err := cli.prepareResource(ctx, loaded, definition, invocation.arguments)
+	loaded = cli.resourceShutdownContext(ctx, loaded, definition, invocation.Verb)
+	output, err := cli.prepareResource(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		cli.errorf("%s: %v", definition.Command, err)
 		if errors.Is(err, resource.ErrResourceUsageInvalid) {
@@ -108,34 +109,34 @@ func (cli *CLI) runResourceCommand(
 		return 1
 	}
 	native, err := cli.resources.PrepareResult(
-		cli.coreActions, definition.Command, invocation.verb, output,
+		cli.coreActions, definition.Command, invocation.Verb, output,
 	)
 	if err != nil {
 		cli.errorf("%s: %v", definition.Command, err)
 		return 1
 	}
 	exact := native.Schema == resource.PrepareAssessmentSchemaV2 && cli.resourceExactInvocation(definition, arguments)
-	if !exact && resourceOwnsIngress(definition, invocation.verb) {
+	if !exact && resourceOwnsIngress(definition, invocation.Verb) {
 		// Public ingress and desired startup change only inside a prepared
 		// operation, which takes the owner barrier before the yard lock.
 		if native.Schema != resource.PrepareAssessmentSchemaV2 {
 			cli.errorf("%s: %v: public ingress %s requires a prepared %s plan; handler returned %s",
-				definition.Command, resource.ErrResourcePlanInvalid, invocation.verb, resource.PrepareAssessmentSchemaV2, native.Schema)
+				definition.Command, resource.ErrResourcePlanInvalid, invocation.Verb, resource.PrepareAssessmentSchemaV2, native.Schema)
 		} else {
 			cli.errorf("%s: %v: public ingress %s must be an exact mutation without external-system impact; declared action %s is not",
-				definition.Command, resource.ErrResourcePlanInvalid, invocation.verb, native.Assessment.Action)
+				definition.Command, resource.ErrResourcePlanInvalid, invocation.Verb, native.Assessment.Action)
 		}
 		return 1
 	}
 	assessment := native.Assessment
 	resourceConsequences := slices.Clone(assessment.Consequences)
 	assessment = bootstrap.augment(assessment)
-	ingress, err := cli.prepareResourceIngress(ctx, loaded, definition, invocation.verb)
+	ingress, err := cli.prepareResourceIngress(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		cli.errorf("%s: prepare ingress: %v", definition.Command, err)
 		return 1
 	}
-	intent, err := cli.prepareResourceStartupIntent(ctx, loaded, definition, invocation.verb)
+	intent, err := cli.prepareResourceStartupIntent(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		cli.errorf("%s: prepare startup intent: %v", definition.Command, err)
 		return 1
@@ -152,8 +153,8 @@ func (cli *CLI) runResourceCommand(
 	}
 
 	runner := &resourceApplyRunner{
-		cli: cli, loaded: loaded, definition: definition, verb: invocation.verb,
-		localAction: localAction, effect: assessment.Effect, arguments: slices.Clone(invocation.arguments),
+		cli: cli, loaded: loaded, definition: definition, verb: invocation.Verb,
+		localAction: localAction, effect: assessment.Effect, arguments: slices.Clone(invocation.Arguments),
 		bootstrap: bootstrap, consequences: resourceConsequences, ingress: ingress, startupIntent: intent,
 	}
 	if exact {
@@ -167,7 +168,7 @@ func (cli *CLI) runResourceCommand(
 			cli.errorf("%s: plan exact resource: %v", definition.Command, err)
 			return 1
 		}
-		return cli.runPreparedCommand(ctx, prepared, globalAssumeYes || invocation.assumeYes || cli.env["ASSUME_YES"] == "1")
+		return cli.runPreparedCommand(ctx, prepared, globalAssumeYes || invocation.AssumeYes || cli.env["ASSUME_YES"] == "1")
 	}
 
 	// A yard that needs repair runs only a shutdown with a prepared plan, which
@@ -182,12 +183,12 @@ func (cli *CLI) runResourceCommand(
 		ctx,
 		loaded.Context,
 		definition.Command,
-		definition.RemotePolicy(invocation.verb),
+		definition.RemotePolicy(invocation.Verb),
 		assessment.Action,
 		domain.ActionDelta{
 			Changed: assessment.Changed, Consequences: slices.Clone(assessment.Consequences),
 		},
-		globalAssumeYes || invocation.assumeYes || cli.env["ASSUME_YES"] == "1",
+		globalAssumeYes || invocation.AssumeYes || cli.env["ASSUME_YES"] == "1",
 	)
 	if errors.Is(err, application.ErrDeclined) {
 		cli.errorf("%s: operation declined", definition.Command)
@@ -207,13 +208,13 @@ func (cli *CLI) runResourceCommand(
 			cli.errorf("%s: refresh bootstrap: %v", definition.Command, err)
 			return 1
 		}
-		refreshedOutput, refreshErr := cli.prepareResource(ctx, loaded, definition, invocation.arguments)
+		refreshedOutput, refreshErr := cli.prepareResource(ctx, loaded, definition, invocation.Arguments)
 		if refreshErr != nil {
 			cli.errorf("%s: refresh assessment: %v", definition.Command, refreshErr)
 			return 1
 		}
 		refreshed, refreshErr := cli.resources.AssessPrepareResult(
-			cli.coreActions, definition.Command, invocation.verb, refreshedOutput,
+			cli.coreActions, definition.Command, invocation.Verb, refreshedOutput,
 		)
 		if refreshErr != nil {
 			cli.errorf("%s: refresh assessment: %v", definition.Command, refreshErr)
@@ -240,7 +241,7 @@ func (cli *CLI) runResourceCommand(
 		OperationID: plan.OperationID,
 		Adapter:     "resource",
 		Action:      localAction,
-		Arguments:   slices.Clone(invocation.arguments[1:]),
+		Arguments:   slices.Clone(invocation.Arguments[1:]),
 	}, nil)
 	writeAdapterDiagnostics(cli.options.Stderr, diagnostics)
 	if err != nil {
@@ -252,44 +253,6 @@ func (cli *CLI) runResourceCommand(
 		return 1
 	}
 	return 0
-}
-
-type resourceInvocation struct {
-	verb      string
-	arguments []string
-	assumeYes bool
-	help      bool
-}
-
-func parseResourceInvocation(arguments []string) (resourceInvocation, error) {
-	invocation := resourceInvocation{}
-	beforeSeparator := true
-	for _, argument := range arguments {
-		if beforeSeparator && argument == "--" {
-			beforeSeparator = false
-			invocation.arguments = append(invocation.arguments, argument)
-			continue
-		}
-		if beforeSeparator && (argument == "-y" || argument == "--yes") {
-			invocation.assumeYes = true
-			continue
-		}
-		invocation.arguments = append(invocation.arguments, argument)
-	}
-	if len(invocation.arguments) == 0 {
-		invocation.help = true
-		return invocation, nil
-	}
-	if invocation.arguments[0] == "-h" || invocation.arguments[0] == "--help" ||
-		invocation.arguments[0] == "help" {
-		invocation.help = true
-		return invocation, nil
-	}
-	if invocation.arguments[0] == "--" {
-		return resourceInvocation{}, fmt.Errorf("%w: resource verb is required", resource.ErrResourceActionUnknown)
-	}
-	invocation.verb = invocation.arguments[0]
-	return invocation, nil
 }
 
 func (cli *CLI) prepareResource(

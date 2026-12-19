@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"path/filepath"
@@ -164,16 +165,6 @@ func keysAssumeYes(arguments []string) bool {
 	return false
 }
 
-func keysWithoutConsent(arguments []string) []string {
-	result := make([]string, 0, len(arguments))
-	for _, argument := range arguments {
-		if argument != "-y" && argument != "--yes" {
-			result = append(result, argument)
-		}
-	}
-	return result
-}
-
 func (cli *CLI) runKeys(
 	ctx context.Context,
 	loaded config.Loaded,
@@ -188,7 +179,7 @@ func (cli *CLI) runKeys(
 		cli.errorf("keys: %v", err)
 		return 1
 	}
-	prepared, err := runtime.Prepare(ctx, definition.Arg0, keysWithoutConsent(arguments))
+	prepared, err := runtime.Prepare(ctx, definition.Arg0, grammar.WithoutConsent(arguments))
 	if err != nil {
 		cli.errorf("keys: %v", err)
 		return 1

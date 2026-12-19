@@ -21,31 +21,6 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-func testVMLogsInvocation(arguments []string) bool {
-	for _, argument := range arguments {
-		if argument == "-y" || argument == "--yes" {
-			continue
-		}
-		return argument == "logs"
-	}
-	return false
-}
-
-func testVMStatusInvocation(arguments []string) bool {
-	for index := 0; index < len(arguments); index++ {
-		argument := arguments[index]
-		if argument == "-y" || argument == "--yes" {
-			continue
-		}
-		if argument == "--owner" || argument == "--pool" || argument == "--expect-owner" {
-			index++
-			continue
-		}
-		return argument == "status"
-	}
-	return false
-}
-
 func (cli *CLI) runTestVMLogs(ctx context.Context, arguments []string) int {
 	lines := 200
 	follow := false

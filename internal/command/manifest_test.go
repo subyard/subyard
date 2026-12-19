@@ -40,25 +40,27 @@ func TestRepositoryManifest(t *testing.T) {
 
 func TestManifestRejectsDuplicatesAndTraversal(t *testing.T) {
 	rows := []string{
-		"one|same|one.sh||local|read|never|public|x|simple|one|first|--help|",
-		"two|same|two.sh||local|read|never|public|x|simple|two|second|--help|",
+		"one|same|@status||local|read|never|public|x|simple|one|first|--help|",
+		"two|same|@space||local|read|never|public|x|simple|two|second|--help|",
 	}
 	if _, err := Parse(strings.NewReader(strings.Join(rows, "\n"))); err == nil {
 		t.Fatal("duplicate alias was accepted")
 	}
-	if _, err := Parse(strings.NewReader("one||../escape.sh||local|read|never|public|x|simple|one|first|||\n")); err == nil {
-		t.Fatal("handler traversal was accepted")
+	for _, handler := range []string{"../escape.sh", "one.sh", "@future"} {
+		if _, err := Parse(strings.NewReader("one||" + handler + "||local|read|never|public|x|simple|one|first||\n")); err == nil {
+			t.Fatalf("handler %q outside the family grammar was accepted", handler)
+		}
 	}
-	if _, err := Parse(strings.NewReader("one||one.sh||local|read|sometimes|public|x|simple|one|first||\n")); err == nil {
+	if _, err := Parse(strings.NewReader("one||@status||local|read|sometimes|public|x|simple|one|first||\n")); err == nil {
 		t.Fatal("unknown confirmation policy was accepted")
 	}
-	if _, err := Parse(strings.NewReader("one||one.sh||local|mutate|required|hidden|x|simple|one|first||\n")); err == nil {
+	if _, err := Parse(strings.NewReader("one||@status||local|mutate|required|hidden|x|simple|one|first||\n")); err == nil {
 		t.Fatal("legacy required confirmation policy was accepted")
 	}
 }
 
 func FuzzParseDoesNotPanic(fuzz *testing.F) {
-	fuzz.Add("one||handler.sh||local|read|never|public|section|simple|one|summary||\n")
+	fuzz.Add("one||@status||local|read|never|public|section|simple|one|summary||\n")
 	fuzz.Add("malformed")
 	fuzz.Fuzz(func(t *testing.T, value string) {
 		_, _ = Parse(strings.NewReader(value))
@@ -75,7 +77,7 @@ func repositoryRoot(t *testing.T) string {
 }
 
 func TestManifestExportsOwnNestedDeclarations(t *testing.T) {
-	manifest, err := Parse(strings.NewReader("one|alias|one.sh||local|read|never|public|x|simple|one|first|--help|show\n"))
+	manifest, err := Parse(strings.NewReader("one|alias|@status||local|read|never|public|x|simple|one|first|--help|show\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

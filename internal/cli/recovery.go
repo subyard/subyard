@@ -3,7 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
-	"slices"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -97,26 +97,12 @@ func (cli *CLI) withSource(ctx context.Context, gate yardGate) yardGate {
 
 // attempted is the recovery action an admitted invocation performs.
 func (admission *gateAdmission) attempted() domain.Action {
-	yard, arguments := admission.request.yard, admission.request.arguments
-	switch admission.request.handler {
-	case "@init":
-		return domain.Action{Verb: domain.VerbInit, Yard: yard}
-	case "@config":
-		if verbs := configArguments(arguments); len(verbs) != 0 && verbs[0] == "apply" {
-			return domain.Action{Verb: domain.VerbConfigApply, Yard: yard}
-		}
-	case "@current-migration":
-		if !slices.Contains(arguments, "--check") {
-			return domain.Action{Verb: domain.VerbMigrate}
-		}
-		return domain.Action{Verb: domain.VerbMigrateCheck}
-	case "@lifecycle":
-		if admission.request.name == "start" {
-			return domain.Action{Verb: domain.VerbStart, Yard: yard}
-		}
-		if admission.request.name == "stop" && slices.Contains(arguments, "--force") {
-			return domain.Action{Verb: domain.VerbStopForce, Yard: yard}
-		}
+	verb := grammar.Attempt(admission.request.family, admission.request.name, admission.request.arguments)
+	switch verb {
+	case domain.VerbNone:
+		return domain.Action{}
+	case domain.VerbMigrate, domain.VerbMigrateCheck:
+		return domain.Action{Verb: verb}
 	}
-	return domain.Action{}
+	return domain.Action{Verb: verb, Yard: admission.request.yard}
 }

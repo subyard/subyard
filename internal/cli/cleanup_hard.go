@@ -990,7 +990,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 }
 
 func (cli *CLI) hardProvisionProfiles(ctx context.Context, loaded config.Loaded, journal *hardCleanupJournal, diagnostics io.Writer) error {
-	definition := command.Definition{Handler: "@provision"}
+	definition := command.Definition{Family: command.FamilyProvision}
 	runner := cli.operationOrchestrator(journal.Token, loaded, nil, &definition).Runner
 	contextValues := structuredCommandContext(loaded)
 	contextValues["SUBYARD_DISPATCHER_PATH"] = cli.options.DispatcherPath

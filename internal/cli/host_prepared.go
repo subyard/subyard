@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"path/filepath"
 	"sort"
@@ -244,8 +245,8 @@ func (cli *CLI) guardHostLegacyRoutes(ctx context.Context, loaded config.Loaded,
 }
 
 func (prepared *preparedCommand) prepareHost(ctx context.Context, _ *initBootstrap) error {
-	arguments := hostArguments(prepared.Arguments)
-	if len(arguments) == 0 || commandHelpRequested(arguments) {
+	arguments := grammar.WithoutConsent(prepared.Arguments)
+	if len(arguments) == 0 || grammar.HelpRequested(arguments) {
 		prepared.displayOnly = prepared.CLI.hostUsage
 		return nil
 	}

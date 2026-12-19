@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"reflect"
@@ -24,41 +25,6 @@ import (
 type IntegrationRuntime interface {
 	IntegrationPlan(context.Context) (reconcileruntime.IntegrationPlan, error)
 	ApplyIntegrations(context.Context, reconcileruntime.IntegrationPlan) error
-}
-
-type integrationRequest struct {
-	verb, id string
-	json     bool
-}
-
-func parseIntegrationArguments(arguments []string) (integrationRequest, error) {
-	var request integrationRequest
-	var positional []string
-	for _, argument := range arguments {
-		switch argument {
-		case "--yes", "-y":
-		case "--json":
-			request.json = true
-		default:
-			positional = append(positional, argument)
-		}
-	}
-	if len(positional) == 0 {
-		return request, errors.New("usage: integration enable|disable <id> | status [id] [--json]")
-	}
-	request.verb = positional[0]
-	if len(positional) > 1 {
-		request.id = positional[1]
-	}
-	if len(positional) > 2 || (request.verb != "status" && request.verb != "enable" && request.verb != "disable") || (request.verb != "status" && (request.id == "" || request.json)) || (request.id != "" && !domain.SafeName(request.id)) {
-		return request, errors.New("usage: integration enable|disable <id> | status [id] [--json]")
-	}
-	return request, nil
-}
-
-func integrationReadOnlyInvocation(arguments []string) bool {
-	request, err := parseIntegrationArguments(arguments)
-	return err == nil && request.verb == "status"
 }
 
 func (cli *CLI) integrationRuntime(loaded config.Loaded) IntegrationRuntime {
@@ -117,20 +83,20 @@ func integrationSourceGuard(loaded config.Loaded) error {
 
 func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *initBootstrap) error {
 	cli := prepared.CLI
-	request, err := parseIntegrationArguments(prepared.Arguments)
+	request, err := grammar.ParseIntegration(prepared.Arguments)
 	if err != nil {
 		return err
 	}
-	prepared.setGateSubject(verbSubject(request.verb, memberIntegrationDisable))
+	prepared.setGateSubject(verbSubject(request.Verb, memberIntegrationDisable))
 	if prepared.Loaded.Context.AccessKind == domain.AccessRemote {
 		return errors.New("remote integration requires an owner-built operation plan")
 	}
-	if request.verb == "status" {
-		status, err := cli.queryIntegrationStatus(ctx, prepared.Loaded, request.id)
+	if request.Verb == "status" {
+		status, err := cli.queryIntegrationStatus(ctx, prepared.Loaded, request.ID)
 		if err != nil {
 			return err
 		}
-		prepared.displayOnly = func() { cli.printIntegrationStatus(status, request.json) }
+		prepared.displayOnly = func() { cli.printIntegrationStatus(status, request.JSON) }
 		return nil
 	}
 	// This precondition deliberately also precedes no-op selection and source checks.
@@ -145,12 +111,12 @@ func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *init
 		return err
 	}
 	// A retired ID can only be removed from an authored selection.
-	retired := loaded.Catalog.RetiredIntegration(request.id)
-	if retired && request.verb == "enable" {
-		return loaded.Catalog.CheckSelectableIntegrations([]string{request.id})
+	retired := loaded.Catalog.RetiredIntegration(request.ID)
+	if retired && request.Verb == "enable" {
+		return loaded.Catalog.CheckSelectableIntegrations([]string{request.ID})
 	}
 	if !retired {
-		if _, err = config.ResolveIntegrationSelection(loaded.Environment, []string{request.id}); err != nil {
+		if _, err = config.ResolveIntegrationSelection(loaded.Environment, []string{request.ID}); err != nil {
 			return err
 		}
 	}
@@ -161,21 +127,21 @@ func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *init
 	if !loaded.Integrations.AllowsCodingTools {
 		requested = []string{}
 	}
-	if request.verb == "enable" {
+	if request.Verb == "enable" {
 		if !loaded.Integrations.AllowsCodingTools {
 			return errors.New("yard role forbids coding tool integrations")
 		}
-		if !slices.Contains(requested, request.id) {
-			requested = append(requested, request.id)
+		if !slices.Contains(requested, request.ID) {
+			requested = append(requested, request.ID)
 		}
 	} else {
-		requested = slices.DeleteFunc(requested, func(id string) bool { return id == request.id })
+		requested = slices.DeleteFunc(requested, func(id string) bool { return id == request.ID })
 		selection, err := config.ResolveIntegrationSelection(loaded.Environment, requested)
 		if err != nil {
 			return err
 		}
-		if dependents := selection.DependencyReasons[request.id]; len(dependents) > 0 {
-			return fmt.Errorf("cannot disable %s: required by %s; disable dependents explicitly first", request.id, strings.Join(dependents, ", "))
+		if dependents := selection.DependencyReasons[request.ID]; len(dependents) > 0 {
+			return fmt.Errorf("cannot disable %s: required by %s; disable dependents explicitly first", request.ID, strings.Join(dependents, ", "))
 		}
 	}
 	candidate, err := cli.integrationSelectionContext(loaded, requested)

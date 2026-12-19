@@ -68,7 +68,7 @@ func TestIsolationOffCreatesAnAbsentHostLock(t *testing.T) {
 			ProfileDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": bridge, "name": "eth0"}},
 			ACL:            yardnetwork.ACL{Name: yardnetwork.ACLName(y)},
 			InstanceInfo:   ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}}
-	definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+	definition := command.Definition{Name: "network", Family: command.FamilyNetwork, Remote: command.RemoteLocal,
 		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 	isolationOff := func() {
 		t.Helper()
