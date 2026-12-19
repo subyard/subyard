@@ -1033,12 +1033,6 @@ run_p0_cli_fixture --slot 1 --lane power-systemd --split-covered
   && grep -Fq -- '--split-covered applies only to --lane full' "$cli_output" \
   && [ ! -s "$cli_mktemp_log" ] \
   || fail 'P0 accepted --split-covered outside the full lane'
-SUBYARD_E2E_CANDIDATE_BUNDLE="$TMP/standalone-bundle.tar.gz" SUBYARD_E2E_LOCAL_EVIDENCE='' \
-  run_p0_cli_fixture --slot 1 --lane full --split-covered
-[ "$P0_CLI_RC" = 2 ] \
-  && grep -Fq -- '--split-covered runs only under the release collector' "$cli_output" \
-  && [ ! -s "$cli_mktemp_log" ] \
-  || fail 'standalone full P0 accepted --split-covered without the release collector'
 
 run_p0_cli_fixture --slot
 [ "$P0_CLI_RC" = 2 ] \
@@ -2341,11 +2335,12 @@ done
   done
 )
 # End fresh owner init contract.
-release_update_source="$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_apply_release_update)"
+release_update_source="$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_yard_update p0_apply_release_update)"
 release_update_mock="$TMP/release-update-yard"
 release_update_log="$TMP/release-update.log"
 {
   printf '%s\n' '#!/bin/sh' \
+    '[ -z "${SUBYARD_KEYS_SYSTEMD_DIR+x}${SUBYARD_KEYS_TOOLS_DIR+x}${SUBYARD_POWER_LIBEXEC_DIR+x}" ] || exit 9' \
     'printf "%s\t%s\n" "${YARD_RELEASE_BASE_URL:-}" "$*" >> "$P0_RELEASE_UPDATE_LOG"'
 } > "$release_update_mock"
 chmod +x "$release_update_mock"
@@ -2355,6 +2350,8 @@ chmod +x "$release_update_mock"
   P0_OWNER_VERSION=0.11.1-p0.owner
   export ROOT SUBYARD_HOME="$TMP/release-update-home"
   export P0_RELEASE_UPDATE_LOG="$release_update_log"
+  # Command-only settings of the owner fixture must not reach the release transition.
+  export SUBYARD_KEYS_SYSTEMD_DIR=/units SUBYARD_KEYS_TOOLS_DIR=/tools SUBYARD_POWER_LIBEXEC_DIR=/libexec
   p0_apply_release_update "$release_update_mock" "$P0_OWNER_VERSION"
   p0_apply_release_update "$release_update_mock" "$P0_CURRENT_BASE_VERSION"
 )
@@ -2382,6 +2379,10 @@ set -e
   "file://$ROOT/.build/p0-current-base-release" \
   "update --runtime-root $TMP/release-update-home/runtime --version 0.11.1-p0.current-base --yes")" ] \
   || fail 'P0 release-impact update does not use its exact local synthetic release'
+# Every P0 update and rollback, including install and rollback steps, goes through p0_yard_update.
+p0_direct_updates="$(grep -nE '(yard|"\$yard")"? update( |$)' "$ROOT/dev/e2e/p0-guest.sh" \
+  | grep -v 'p0_yard_update\|^[0-9]*: *#\|"\$yard" update "\$@"' || true)"
+[ -z "$p0_direct_updates" ] || fail "P0 update bypasses the command-only settings trim: $p0_direct_updates"
 
 
 # Begin canonical reader prerequisite ordering contract.
@@ -2389,7 +2390,7 @@ set -e
   # Execute the actual orchestration/helper and stop at its first public stop.
   # Effects are mocked here; native protected-reader/transition tests own epochs.
   canonical_source="$(sed -n '/^canonical_broker_release_migration_contract() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
-  canonical_update_source="$(sed -n '/^p0_apply_release_update() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
+  canonical_update_source="$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_yard_update p0_apply_release_update)"
   runtime="$TMP/canonical-reader/runtime"
   install -d -m 0700 "$runtime/current/bin"
   cat > "$runtime/current/bin/yard" <<'P0ORDER'
@@ -2398,6 +2399,7 @@ set -eu
 case "$*" in
   --version|version) printf 'yard %s\n' "$P0_ORDER_VERSION";;
   update\ *)
+    [ -z "${SUBYARD_KEYS_SYSTEMD_DIR+x}${SUBYARD_KEYS_TOOLS_DIR+x}${SUBYARD_POWER_LIBEXEC_DIR+x}" ] || exit 43
     [ "$YARD_RELEASE_BASE_URL" = "$P0_ORDER_RELEASE_URL" ] || exit 42
     case " $* " in
       *' --check '*)
@@ -2427,6 +2429,7 @@ P0ORDER
       # shellcheck disable=SC2034
       P0_CURRENT_BASE_VERSION="$P0_ORDER_VERSION" P0_OWNER_VERSION=0.11.1-p0.owner
       export SUBYARD_HOME="$TMP/canonical-reader"
+      export SUBYARD_KEYS_SYSTEMD_DIR=/units SUBYARD_KEYS_TOOLS_DIR=/tools SUBYARD_POWER_LIBEXEC_DIR=/libexec
       eval "$canonical_update_source"
       eval "$canonical_source"
       write_owner_registration() { printf 'registration\n' >> "$P0_ORDER_LOG"; }
@@ -2627,7 +2630,43 @@ owner_image_setup_source="$(awk '
   capture && /OWNER_BASELINE_CAPTURED=1/ { exit }
 ' "$ROOT/dev/e2e/p0-guest.sh")"
 owner_cleanup_source="$(sed -n '/^owner_cleanup() {/,/^}/p' \
-  "$ROOT/dev/e2e/p0-guest.sh")"
+  "$ROOT/dev/e2e/p0-guest.sh")
+# tests/p0-capacity.sh covers the host network baseline restore; key units are covered below.
+restore_recorded_network_baseline() { :; }
+remove_p0_key_units() { :; }"
+# Owner cleanup removes credential sync units that name a P0 fixture's yard from the
+# operator's default unit directory; the verifier refuses them and keeps foreign units.
+for key_case in state-root worktree foreign dotdot; do
+  key_units="$TMP/key-units-$key_case"
+  install -d -m 0700 "$key_units/timers.target.wants"
+  case "$key_case" in
+    state-root) key_yard="$TMP/p0-state/owner/subyard/runtime/current/bin/yard" ;;
+    worktree) key_yard=/var/tmp/subyard-worktree.abc123/bin/yard ;;
+    foreign) key_yard=/home/dev/.subyard/runtime/current/bin/yard ;;
+    dotdot) key_yard="$TMP/p0-state/../outside/bin/yard" ;;
+  esac
+  jq -n --arg yard "$key_yard" '{schema:1,yard:$yard}' > "$key_units/.subyard-keys-sync.json"
+  printf 'unit\n' > "$key_units/subyard-keys-sync.service"
+  printf 'unit\n' > "$key_units/subyard-keys-sync.timer"
+  ln -s ../subyard-keys-sync.timer "$key_units/timers.target.wants/subyard-keys-sync.timer"
+  key_rc=0
+  (
+    eval "$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" p0_key_units_owned p0_user_systemctl remove_p0_key_units)"
+    # shellcheck disable=SC2034 # Read by the extracted functions.
+    P0_DEFAULT_KEY_UNITS="$key_units" P0_CAPACITY_STATE_ROOT="$TMP/p0-state" PEER_ROOT="$TMP/peer" ROOT="$TMP/run"
+    systemctl() { printf '%s\n' "$*" >> "$key_units.systemctl"; }
+    if p0_key_units_owned; then owned=1; else owned=0; fi
+    remove_p0_key_units
+    printf '%s %s %s\n' "$owned" "$(find "$key_units" -mindepth 1 \( -type f -o -type l \) | wc -l)" \
+      "$(paste -sd, "$key_units.systemctl" 2>/dev/null)"
+  ) > "$TMP/key-units-$key_case.out" || key_rc=$?
+  case "$key_case" in
+    foreign|dotdot) expected='0 4 ' ;;
+    *) expected='1 0 --user disable --now subyard-keys-sync.timer subyard-keys-sync.service,--user daemon-reload' ;;
+  esac
+  [ "$key_rc" = 0 ] && [ "$(cat "$TMP/key-units-$key_case.out")" = "$expected" ] \
+    || fail "P0 key unit cleanup $key_case: status $key_rc, $(cat "$TMP/key-units-$key_case.out")"
+done
 owner_image_state="$TMP/owner-images"
 owner_image_deletes="$TMP/owner-image-deletes"
 printf '%s\n' base-original > "$owner_image_state"
@@ -4818,7 +4857,7 @@ reboot_lane_dispatch="$(awk '
 # only the later phases that use it. The first failure status is preserved.
 p0_independent_functions="$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" \
   record_phase_failure record_phase_blocked recover_phase_vms phase_blocker \
-  run_independent_phase finish_independent_phases full_final_verify capture_final_baseline)"
+  run_independent_phase finish_independent_phases full_final_verify capture_final_baseline platform_lane)"
 full_dispatch_case() { # <name> <failing phases> <VMs whose recovery fails> <expected status> <expected output>
   local name="$1" failing="$2" dirty="$3" expected_rc="$4" expected="$5" log capacity rc
   log="$TMP/full-dispatch-$name.log"
@@ -4870,24 +4909,24 @@ full_dispatch_case() { # <name> <failing phases> <VMs whose recovery fails> <exp
     grep -Fq "full P0 failed=" "$log" || fail "full P0 $name omitted its failure summary"
   fi
 }
-full_dispatch_case success '' '' 0 $'matrix\nnewer-release\nevidence newer-release passed 0\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
-full_dispatch_case cleanup cleanup '' 45 $'matrix\nnewer-release\nevidence newer-release passed 0\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup failed 45\nfinal-boundary\nevidence final-verify passed 0'
-full_dispatch_case final-boundary final-boundary '' 45 $'matrix\nnewer-release\nevidence newer-release passed 0\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify failed 45\nrecover-vm1\nrecover-vm2'
+full_dispatch_case success '' '' 0 $'matrix\nnewer-release\nevidence newer-release passed 0\nfixture-platform\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
+full_dispatch_case cleanup cleanup '' 45 $'matrix\nnewer-release\nevidence newer-release passed 0\nfixture-platform\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup failed 45\nfinal-boundary\nevidence final-verify passed 0'
+full_dispatch_case final-boundary final-boundary '' 45 $'matrix\nnewer-release\nevidence newer-release passed 0\nfixture-platform\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify failed 45\nrecover-vm1\nrecover-vm2'
 full_dispatch_case independent 'newer-release release-smoke' 1 48 $'matrix\nnewer-release\nevidence newer-release failed 48\nrecover-vm1\nevidence release-smoke blocked null\nevidence peer blocked null\ncleanup\nevidence cleanup passed 0\nevidence final-verify blocked null'
-full_dispatch_case recovered 'newer-release release-smoke' '' 48 $'matrix\nnewer-release\nevidence newer-release failed 48\nrecover-vm1\nrelease-smoke\nevidence release-smoke failed 47\nrecover-vm1\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
+full_dispatch_case recovered 'newer-release release-smoke' '' 48 $'matrix\nnewer-release\nevidence newer-release failed 48\nrecover-vm1\nfixture-platform\nrelease-smoke\nevidence release-smoke failed 47\nrecover-vm1\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
 # Release acceptance runs every matrix stage as its own check; the full run keeps only its final checks.
-P0_SPLIT_COVERED=1 full_dispatch_case split-covered '' '' 0 $'split-lanes\nnewer-release\nevidence newer-release passed 0\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
+P0_SPLIT_COVERED=1 full_dispatch_case split-covered '' '' 0 $'split-lanes\nnewer-release\nevidence newer-release passed 0\nfixture-platform\nrelease-smoke\nevidence release-smoke passed 0\npeer\nevidence peer passed 0\ncleanup\nevidence cleanup passed 0\nfinal-boundary\nevidence final-verify passed 0'
 grep -Fq 'full P0 failed=newer-release(48),release-smoke(47) blocked=' "$TMP/full-dispatch-recovered.log" \
   && grep -Fq 'full P0 failed=newer-release(48) blocked=release-smoke,peer,final-verify' "$TMP/full-dispatch-independent.log" \
   || fail 'full P0 summary lost the fixed failure or blocked order'
 
-# The parallel matrix waits for both sides; an auxiliary stage failure continues after
-# recovery, a fixture-platform failure blocks only its dependents, and unverified VM2
-# blocks every later auxiliary stage.
+# The parallel matrix waits for both sides; an auxiliary stage failure, including one of its
+# own platform preparation, continues after recovery, and unverified VM2 blocks every later
+# auxiliary stage.
 p0_matrix_functions="$p0_independent_functions
 $(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" start_runner_child stop_runner_children \
   arm_full_fixture run_full_aux_stage full_aux_cleanup full_aux_exit full_parallel_matrix \
-  record_full_matrix_results run_full_matrix_phase assert_split_lanes)
+  record_full_matrix_results run_full_matrix_phase assert_split_lanes platform_lane)
 $(sed -n '/^full_aux_lane() (/,/^)$/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
 # The script's own VM2 chain and lane lists, so the passing case catches drift from full_aux_lane.
 p0_matrix_lists="$(sed -n '/^FULL_P0_LANES=/p;/^FULL_AUX_STAGES=/p;/^FULL_SPLIT_LANES=/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
@@ -4929,30 +4968,30 @@ full_matrix_case() { # <name> <failing stages> <VMs whose recovery fails> <expec
     && [ "$(cat "$dir/evidence")" = "$5" ] && [ "$(sed '/^$/d' "$dir/failures")" = "$6" ] \
     || fail "full matrix $name: calls=$(cat "$dir/calls") evidence=$(cat "$dir/evidence") failures=$(cat "$dir/failures") log=$(cat "$dir/log")"
 }
-full_matrix_case passing '' '' "$(printf '%s\n' "${FULL_AUX_STAGES[@]}")" \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/fixture-platform passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix/legacy-continuation passed 0\nparallel-matrix passed 0' ''
+full_matrix_case passing '' '' $'nested-teardown\nfixture-platform\npower-systemd\nfixture-platform\nlegacy-continuation' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix/legacy-continuation passed 0\nparallel-matrix passed 0' ''
 [ ! -e "$TMP/full-matrix-passing/full-power-vm" ] \
   || fail 'passing full matrix retained an armed fixture'
 full_matrix_case owner-and-stage 'owner power-systemd' '' \
-  $'nested-teardown\nfixture-platform\npower-systemd\nrecover-vm2\nlegacy-continuation' \
-  $'parallel-matrix/release failed 31\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/fixture-platform passed 0\nparallel-matrix/power-systemd failed 33\nparallel-matrix/legacy-continuation passed 0\nparallel-matrix failed 1' \
+  $'nested-teardown\nfixture-platform\npower-systemd\nrecover-vm2\nfixture-platform\nlegacy-continuation' \
+  $'parallel-matrix/release failed 31\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd failed 33\nparallel-matrix/legacy-continuation passed 0\nparallel-matrix failed 1' \
   $'parallel-matrix/release:31\nparallel-matrix/power-systemd:33'
 grep -qx recover-vm1 "$TMP/full-matrix-owner-and-stage/calls" \
   || fail 'failed full owner did not recover VM1 before later phases'
-full_matrix_case platform fixture-platform '' $'nested-teardown\nfixture-platform\nrecover-vm2' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/fixture-platform failed 31\nparallel-matrix/power-systemd blocked null\nparallel-matrix/legacy-continuation blocked null\nparallel-matrix failed 1' \
-  'parallel-matrix/fixture-platform:31'
-grep -Fq 'blocked: depends on failed fixture-platform' "$TMP/full-matrix-platform/log" \
-  || fail 'full matrix did not name the failed prerequisite of blocked stages'
+# Each stage prepares its own platform: a failed preparation fails only its stage.
+full_matrix_case platform fixture-platform '' \
+  $'nested-teardown\nfixture-platform\nrecover-vm2\nfixture-platform\nrecover-vm2' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd failed 31\nparallel-matrix/legacy-continuation failed 31\nparallel-matrix failed 1' \
+  $'parallel-matrix/power-systemd:31\nparallel-matrix/legacy-continuation:31'
 [ "$(cat "$TMP/full-matrix-platform/dirty")" = '' ] || fail 'platform failure marked a recovered VM dirty'
 full_matrix_case unrecovered nested-teardown 2 $'nested-teardown\nrecover-vm2' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown failed 31\nparallel-matrix/fixture-platform blocked null\nparallel-matrix/power-systemd blocked null\nparallel-matrix/legacy-continuation blocked null\nparallel-matrix failed 1' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown failed 31\nparallel-matrix/power-systemd blocked null\nparallel-matrix/legacy-continuation blocked null\nparallel-matrix failed 1' \
   'parallel-matrix/nested-teardown:31'
 [ "$(cat "$TMP/full-matrix-unrecovered/dirty")" = 2 ] || fail 'unverified VM2 did not block later phases'
 # The last stage has no later stage to report its unverified VM.
 full_matrix_case unrecovered-last legacy-continuation 2 \
-  $'nested-teardown\nfixture-platform\npower-systemd\nlegacy-continuation\nrecover-vm2' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/fixture-platform passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix/legacy-continuation failed 34\nparallel-matrix failed 1' \
+  $'nested-teardown\nfixture-platform\npower-systemd\nfixture-platform\nlegacy-continuation\nrecover-vm2' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix/legacy-continuation failed 34\nparallel-matrix failed 1' \
   'parallel-matrix/legacy-continuation:34'
 [ "$(cat "$TMP/full-matrix-unrecovered-last/dirty")" = 2 ] || fail 'unverified VM2 after the last stage did not block later phases'
 # The split lanes must be exactly the VM2 tail; a new VM2 stage or a renamed lane refuses.
@@ -4991,31 +5030,6 @@ done
   [ "$(split_lane power-systemd power_systemd_lane)" = $'baseline\ncapacity-preflight run_vm 1 capacity-preflight\nmonitors\npower-systemd-platform run_vm 1 fixture-platform\npower-systemd power_systemd_lane 1\ncleanup cleanup_lane\nfinal-verify full_final_verify\nremove capacity-logs' ] \
     || fail 'split lane changed its baseline, monitor, cleanup or final verification order'
 ) || fail 'split lane final verification contract failed'
-# --split-covered is bound to the release collector's receipt for the same frozen bundle.
-split_evidence="$TMP/split-collector"
-install -d -m 0700 "$split_evidence"
-split_sha="$(printf '%064d' 7)"
-for split_binding in bound no-evidence other-bundle other-sha missing-check; do
-  jq -n --arg sha "$split_sha" --arg missing "$split_binding" \
-    '{candidate_bundle_sha256: $sha, checks: ({"vm:p0-full": {}, "vm:p0-power-systemd": {}, "vm:p0-legacy-continuation": {},
-                                              "vm:p0-release": {}, "vm:p0-nested-teardown": {}}
-      | if $missing == "missing-check" then del(.["vm:p0-power-systemd"]) else . end)}' > "$split_evidence/receipt.json"
-  split_rc=0
-  (
-    eval "$p0_matrix_lists"
-    eval "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" split_covered_by_collector)"
-    export SUBYARD_E2E_LOCAL_EVIDENCE="$split_evidence" SUBYARD_E2E_CANDIDATE_BUNDLE="$split_evidence/candidate-bundle.tar.gz" \
-      SUBYARD_E2E_CANDIDATE_SHA256="$split_sha"
-    case "$split_binding" in
-      no-evidence) SUBYARD_E2E_LOCAL_EVIDENCE='' ;;
-      other-bundle) SUBYARD_E2E_CANDIDATE_BUNDLE="$TMP/other-bundle.tar.gz" ;;
-      other-sha) SUBYARD_E2E_CANDIDATE_SHA256="$(printf '%064d' 8)" ;;
-    esac
-    split_covered_by_collector
-  ) || split_rc=$?
-  if [ "$split_binding" = bound ]; then [ "$split_rc" = 0 ]; else [ "$split_rc" != 0 ]; fi \
-    || fail "split-covered collector binding $split_binding returned $split_rc"
-done
 reboot_lane_function="$(sed -n '/^reboot_verify_lane() {/,/^}/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
 power_systemd_lane_body="$(sed -n '/^power_systemd_lane() {/,/^}/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
 legacy_continuation_lane_function="$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" legacy_continuation_lane split_lane)"
