@@ -330,7 +330,7 @@ func (cli *CLI) admitRPCOperation(ctx context.Context, loaded config.Loaded, def
 	if err != nil {
 		return operationRPCError(rpc.CodeIdentityRecoveryFailed, err)
 	}
-	if definition.Family == command.FamilyUpdate || definition.Family == command.FamilyCurrentMigration || cleanupRecovery || identityRecovery {
+	if definition.Family.Traits().RPCGateExempt || cleanupRecovery || identityRecovery {
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 		return nil
 	}

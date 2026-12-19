@@ -436,9 +436,9 @@ func (cli *CLI) resolveServiceContext(yard string, arguments []string) (config.L
 	return loaded, nil, err
 }
 
-func (cli *CLI) reportServiceError(arguments []string, err error) int {
+func (cli *CLI) reportServiceError(jsonOutput bool, err error) int {
 	var failure *ownerservice.ResolutionError
-	if slices.Contains(arguments, "--json") && errors.As(err, &failure) {
+	if jsonOutput && errors.As(err, &failure) {
 		_ = json.NewEncoder(cli.options.Stdout).Encode(struct {
 			Schema int    `json:"schema_version"`
 			Status string `json:"status"`

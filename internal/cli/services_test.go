@@ -399,7 +399,7 @@ func TestInfrastructureServiceErrorsAreStructured(t *testing.T) {
 	var output bytes.Buffer
 	program := fixture.New(Options{Stdout: &output})
 	failure := &ownerservice.ResolutionError{Code: "service_absent", Owner: "fixture-owner", Service: "fixture-service"}
-	if code := program.reportServiceError([]string{"status", "--json"}, failure); code != 1 {
+	if code := program.reportServiceError(true, failure); code != 1 {
 		t.Fatal(code)
 	}
 	var response map[string]any

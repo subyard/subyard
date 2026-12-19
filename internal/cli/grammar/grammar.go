@@ -23,12 +23,15 @@ type Globals struct {
 	Yes      bool
 	// Rest is the command name and its arguments.
 	Rest []string
+	// JSON is a bare --json token anywhere on the command line, global
+	// options included. C2-QUIRK: owner service refusals follow it.
+	JSON bool
 }
 
 // ParseGlobals reads the global options; the inherited yard applies when none
 // is selected.
 func ParseGlobals(arguments []string, inheritedYard string) (Globals, error) {
-	globals := Globals{Yard: inheritedYard}
+	globals := Globals{Yard: inheritedYard, JSON: JSONToken(arguments)}
 	for len(arguments) != 0 {
 		switch {
 		case arguments[0] == "-Y" || arguments[0] == "--yard":
@@ -269,6 +272,11 @@ func Attempt(family command.Family, name string, arguments []string) domain.Verb
 // CheckToken reports a bare --check token anywhere in the arguments.
 func CheckToken(arguments []string) bool {
 	return slices.Contains(arguments, "--check")
+}
+
+// JSONToken reports a bare --json token anywhere in the arguments.
+func JSONToken(arguments []string) bool {
+	return slices.Contains(arguments, "--json")
 }
 
 // HelpRequested reports a help option anywhere in the arguments.

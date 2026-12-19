@@ -16,9 +16,9 @@ import (
 )
 
 func (cli *CLI) reportPreparationError(definition command.Definition, err error) int {
-	if definition.Family == command.FamilyTestVMs && cli.serviceSelection != nil && slices.Contains(cli.options.Arguments, "--json") {
+	if definition.Family == command.FamilyTestVMs && cli.serviceSelection != nil && cli.argvJSON {
 		record := cli.serviceSelection.record
-		return cli.reportServiceError(cli.options.Arguments, &ownerservice.ResolutionError{Code: "service_unavailable", Owner: record.Owner, Service: record.Service, Pool: record.Pool, Candidates: []ownerservice.Public{record.Public}})
+		return cli.reportServiceError(true, &ownerservice.ResolutionError{Code: "service_unavailable", Owner: record.Owner, Service: record.Service, Pool: record.Pool, Candidates: []ownerservice.Public{record.Public}})
 	}
 	behavior := coreBehavior(definition.Family)
 	code := 1
