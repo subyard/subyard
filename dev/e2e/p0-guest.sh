@@ -179,6 +179,9 @@ owner_cleanup() {
   for project in subyard-e2e-yard subyard-test-yard; do
     (reclaim_owner_project_if_present "$project") || cleanup_failed=1
   done
+  # A later phase on this VM starts from the host network baseline, not the owner's policy.
+  restore_recorded_network_baseline || cleanup_failed=1
+  remove_p0_key_units || cleanup_failed=1
   if [ "$OWNER_BASELINE_CAPTURED" = 1 ]; then
     while IFS= read -r fingerprint; do
       [ -n "$fingerprint" ] || continue
@@ -289,7 +292,7 @@ install_owner_runtime() {
   done
   active_installer="$runtime_root/current/scripts/install-runtime-release.sh"
   if grep -Fq -- '--publish-only' "$active_installer"; then
-    "$runtime_root/current/bin/yard" update --yes \
+    p0_yard_update "$runtime_root/current/bin/yard" --yes \
       --runtime-root "$runtime_root" --version "$P0_OWNER_VERSION" --offline >/dev/null
     return
   fi
@@ -304,6 +307,17 @@ install_owner_runtime() {
       --version "$P0_OWNER_VERSION" --offline >/dev/null
 }
 
+# Every P0 `yard update`, including rollback, goes through this helper. The release transition
+# reloads settings and does not carry command-only overrides, so the update gets none: it
+# reconciles credential sync units at the default location, and owner cleanup removes the
+# units this run owns. Other owner commands keep the isolated unit directory.
+p0_yard_update() { # yard [update arguments...]
+  local yard="$1"
+  shift
+  env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR \
+    "$yard" update "$@"
+}
+
 p0_apply_release_update() {
   local yard="$1" version="$2" release
   local runtime_root="${SUBYARD_HOME:-$HOME/.subyard}/runtime"
@@ -313,9 +327,9 @@ p0_apply_release_update() {
     *) die "unsupported P0 release $version" ;;
   esac
   YARD_RELEASE_BASE_URL="file://$release" \
-    "$yard" update --runtime-root "$runtime_root" --version "$version" --check >/dev/null
+    p0_yard_update "$yard" --runtime-root "$runtime_root" --version "$version" --check >/dev/null
   YARD_RELEASE_BASE_URL="file://$release" \
-    "$yard" update --runtime-root "$runtime_root" --version "$version" --yes >/dev/null
+    p0_yard_update "$yard" --runtime-root "$runtime_root" --version "$version" --yes >/dev/null
 }
 
 prepare_broker_update_artifact() {
@@ -360,7 +374,7 @@ canonical_broker_release_migration_contract() {
     --project subyard-test-yard)" = "$inactive_marker" ] \
     || die 'release migration rewrote an inactive broker'
 
-  "$runtime_root/current/bin/yard" update \
+  p0_yard_update "$runtime_root/current/bin/yard" \
     --runtime-root "$runtime_root" --rollback --yes >/dev/null
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
     || die 'active broker fixture did not restore the previous runtime'
@@ -392,7 +406,7 @@ canonical_broker_release_migration_contract() {
 
   # Rollback is the previous release's own activation: it updates the
   # registered broker in place.
-  "$runtime_root/current/bin/yard" update \
+  p0_yard_update "$runtime_root/current/bin/yard" \
     --runtime-root "$runtime_root" --rollback --yes >/dev/null
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
     || die 'canonical fixture did not restore its synthetic base runtime'
@@ -428,7 +442,7 @@ canonical_broker_release_migration_contract() {
   "$runtime_root/current/bin/yard" -Y test-yard test-vms status >/dev/null \
     || die 'recreated broker facade status failed'
 
-  "$runtime_root/current/bin/yard" update \
+  p0_yard_update "$runtime_root/current/bin/yard" \
     --runtime-root "$runtime_root" --rollback --yes >/dev/null
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
     || die 'recreated fixture did not restore its synthetic base runtime'
@@ -1800,10 +1814,58 @@ dependency_bootstrap() (
   printf 'ok: VM%s cold Go dependency bootstrap passed\n' "$SUBYARD_E2E_VM"
 )
 
+# Restore the host network baseline the run's preflight recorded as new. Without that record
+# the run owns no host network policy; a policy kept against it is not a clean host.
+restore_recorded_network_baseline() {
+  [ "$(cat "$P0_CAPACITY_STATE_ROOT/network-baseline" 2>/dev/null || true)" = new ] || return 0
+  command -v incus >/dev/null 2>&1 && incus info >/dev/null 2>&1 || return 0
+  p0_capacity_restore_network_baseline
+}
+
+# Credential sync units in the operator's default unit directory whose receipt names a yard
+# binary of this run: its state root, its peer root, the current run worktree, or a run
+# worktree an earlier phase of this run already removed (worktrees never outlive their phase).
+# A later phase observes those units as the host key tools and cannot inspect their runtime.
+P0_DEFAULT_KEY_UNITS="$HOME/.config/systemd/user"
+p0_key_units_owned() {
+  local receipt="$P0_DEFAULT_KEY_UNITS/.subyard-keys-sync.json" yard
+  [ -f "$receipt" ] && [ ! -L "$receipt" ] || return 1
+  yard="$(jq -er '.yard | strings' "$receipt" 2>/dev/null)" || return 1
+  case "/$yard/" in */../*|*/./*) return 1 ;; esac
+  case "$yard" in
+    "$P0_CAPACITY_STATE_ROOT"/*|"$PEER_ROOT"/*|"$ROOT"/*) return 0 ;;
+    /var/tmp/subyard-worktree.*/*)
+      local worktree="${yard#/var/tmp/}"
+      worktree="/var/tmp/${worktree%%/*}"
+      [ ! -e "$worktree" ] && [ ! -L "$worktree" ] && return 0 ;;
+  esac
+  return 1
+}
+
+p0_user_systemctl() {
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@" >/dev/null 2>&1
+}
+
+remove_p0_key_units() {
+  local name
+  p0_key_units_owned || return 0
+  # A loaded or enabled unit is stopped first; a missing user manager leaves nothing loaded.
+  p0_user_systemctl disable --now subyard-keys-sync.timer subyard-keys-sync.service || true
+  for name in timers.target.wants/subyard-keys-sync.timer subyard-keys-sync.timer \
+    subyard-keys-sync.service .subyard-keys-sync.json; do
+    [ ! -e "$P0_DEFAULT_KEY_UNITS/$name" ] && [ ! -L "$P0_DEFAULT_KEY_UNITS/$name" ] \
+      || find "$P0_DEFAULT_KEY_UNITS/$name" -maxdepth 0 -delete || return
+  done
+  p0_user_systemctl daemon-reload || true
+}
+
 capacity_verify_cleanup() {
   local path project leftover sidecar
   restore_p0_incus_apparmor_default
-  # The run's last consumer of its network baseline has finished.
+  restore_recorded_network_baseline || die 'the host network policy this run created remains'
+  ! p0_key_units_owned \
+    || die "P0 credential sync units remain in $P0_DEFAULT_KEY_UNITS"
+  # The baseline is restored; a later phase starts from it without the record.
   if [ -f "$P0_CAPACITY_STATE_ROOT/network-baseline" ]; then
     p0_capacity_assert_root_marker
     find "$P0_CAPACITY_STATE_ROOT/network-baseline" -maxdepth 0 -type f -delete

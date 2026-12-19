@@ -947,4 +947,58 @@ for mode in nested-teardown fixture-platform-apparmor; do
 done
 find "$HOME/.cache/subyard-p0-134" -depth -delete
 
+# Cleanup between phases restores only the host network policy the run created.
+network_bin="$TMP/network-bin"
+install -d -m 0700 "$network_bin"
+cat > "$network_bin/incus" <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+case "$*" in
+  "project get default user.subyard."*)
+    key="${4#user.subyard.}"
+    cat "$P0_FAKE_NETWORK/$key" 2>/dev/null || true ;;
+  "project unset default user.subyard."*)
+    printf 'unset %s\n' "${4#user.subyard.}" >> "$P0_FAKE_NETWORK/log"
+    rm -f "$P0_FAKE_NETWORK/${4#user.subyard.}" ;;
+  "list --all-projects --format csv -c n") cat "$P0_FAKE_NETWORK/instances" 2>/dev/null || true ;;
+  *) exit 2 ;;
+esac
+SCRIPT
+cat > "$network_bin/sudo" <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+case "$*" in
+  "-n nft list tables inet") [ ! -e "$P0_FAKE_NETWORK/egress" ] || printf 'table inet subyard_egress\n' ;;
+  "-n nft delete table inet subyard_egress")
+    printf 'delete egress\n' >> "$P0_FAKE_NETWORK/log"
+    rm -f "$P0_FAKE_NETWORK/egress" ;;
+  "-n rm -f /run/lock/subyard-network/egress.json") ;;
+  *) exit 2 ;;
+esac
+SCRIPT
+chmod 0700 "$network_bin/incus" "$network_bin/sudo"
+network_case() { # <name> <baseline> <policy> <instances> <expected status> <expected log>
+  local dir="$TMP/network-$1" rc=0
+  install -d -m 0700 "$dir" "$dir/state"
+  [ -z "$2" ] || printf '%s\n' "$2" > "$dir/state/network-baseline"
+  [ -z "$3" ] || { printf '%s\n' "$3" > "$dir/network_policy"; printf 'pairs\n' > "$dir/network_pairs"; : > "$dir/egress"; }
+  [ -z "$4" ] || printf '%s\n' "$4" > "$dir/instances"
+  : > "$dir/log"
+  ( PATH="$network_bin:$PATH" P0_FAKE_NETWORK="$dir"
+    export PATH P0_FAKE_NETWORK
+    # shellcheck source=dev/e2e/lib-p0-capacity.sh
+    . "$ROOT/dev/e2e/lib-p0-capacity.sh"
+    P0_CAPACITY_STATE_ROOT="$dir/state"
+    p0_capacity_restore_network_baseline ) > "$dir/out" 2>&1 || rc=$?
+  [ "$rc" = "$5" ] && [ "$(cat "$dir/log")" = "$6" ] \
+    || fail "network baseline $1: status $rc, log $(cat "$dir/log"), output $(cat "$dir/out")"
+}
+unbound='{"isolation":true,"bindings":[]}'
+network_case created new "$unbound" '' 0 $'unset network_policy\nunset network_pairs\ndelete egress'
+network_case unrecorded '' "$unbound" '' 2 ''
+network_case retained retained "$unbound" '' 2 ''
+network_case instances new "$unbound" 'yard' 2 ''
+network_case bound new '{"bindings":["yard"]}' '' 2 ''
+network_case none '' '' '' 0 ''
+
 printf 'ok: P0 capacity layout is persistent and marker-guarded\n'
