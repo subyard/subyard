@@ -841,7 +841,7 @@ it leaves renewal and natural-expiry waits to this owner lane.
 
 Owner and broker fixtures resolve the default-project container cache alias to its exact
 fingerprint, then use that fingerprint on the public remote selected by
-`P0_REAL_INCUS_CONTAINER_IMAGE` (default `images:debian/13/cloud`). The remote must be public
+`P0_REAL_INCUS_CONTAINER_IMAGE` (default `images:debian/13`). The remote must be public
 Incus or simplestreams and still serve that exact image; unavailable images and local-only
 or OCI sources fail before owner setup. Public init creates the owner project with its own
 installation records. The independent `real-incus` lane keeps its image override contract.
