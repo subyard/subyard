@@ -7,10 +7,12 @@ PROJECT=subyard-p0-real-incus
 ACL_PROJECT=subyard-p0-acl
 MARKER=agent-e2e-p0
 CONTAINER_IMAGE="${P0_REAL_INCUS_CONTAINER_IMAGE:-images:debian/13}"
-VM_IMAGE="${P0_REAL_INCUS_VM_IMAGE:-images:debian/13/cloud}"
+# The VM image has no cloud-init: on the first boot of a cloud image the Incus agent seeds
+# cloud-init and reboots the guest, and Incus 6.0 builds can leave a VM stopped at that reboot.
+VM_IMAGE="${P0_REAL_INCUS_VM_IMAGE:-images:debian/13}"
 # Keep the product-image cache separate from the legacy cloud-image alias.
 CONTAINER_CACHE_ALIAS="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
-VM_CACHE_ALIAS="${P0_REAL_INCUS_VM_CACHE_ALIAS:-subyard-e2e-debian-13-cloud-vm}"
+VM_CACHE_ALIAS="${P0_REAL_INCUS_VM_CACHE_ALIAS:-subyard-e2e-debian-13-vm}"
 TMP=''
 
 die() { printf 'p0-real-incus: %s\n' "$*" >&2; exit 2; }
@@ -419,10 +421,10 @@ capture_vga_screenshot() {
   emit_vga_screenshot "$image" "$name"
 }
 
-# A new cloud VM's first boot can still reboot after its agent first answers; Incus then
-# replaces QEMU and the agent disappears. A VM is ready only once its guest finished booting:
-# cloud-init done and systemd running or degraded. A reboot during this probe fails the exec,
-# so the caller keeps waiting. Each probe is bounded inside the guest and by the client.
+# A VM booted from an overridden cloud image can still reboot after its agent first answers;
+# Incus then replaces QEMU and the agent disappears. A VM is ready only once its guest finished
+# booting: cloud-init done and systemd running or degraded. A reboot during this probe fails the
+# exec, so the caller keeps waiting. Each probe is bounded inside the guest and by the client.
 vm_boot_completed() {
   local name="$1" boots
   real_incus_observe exec "$name" --project "$PROJECT" -- timeout 25 sh -c '
@@ -434,6 +436,34 @@ vm_boot_completed() {
   printf 'P0_INCUS_DIAGNOSTIC instance=%s query=boot-completed boots=%s\n' "$name" "${boots:-unknown}" >&2
 }
 
+# The state of a stopped instance and the end of a VM's QMP log, which tells a guest reset
+# that Incus did not restart from a guest poweroff or a host stop.
+stopped_diagnostics() {
+  local name="$1" kind="$2" status bytes
+  local output="$TMP/$name-stopped.out"
+  : > "$output"
+  chmod 0600 "$output"
+  if real_incus_observe query "/1.0/instances/$name/state?project=$PROJECT" >"$output" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  printf 'P0_INCUS_DIAGNOSTIC instance=%s query=state exit_status=%s\n' "$name" "$status" >&2
+  if [ "$status" != 0 ] || ! jq -c '{status, status_code}' "$output" >&2 2>/dev/null; then
+    head -c 4096 "$output" >&2 || true
+    printf '\n' >&2
+  fi
+  [ "$kind" = virtual-machine ] || return 0
+  : > "$output"
+  if real_incus_observe query "/1.0/instances/$name/logs/qemu.qmp.log?project=$PROJECT" \
+    >"$output" 2>&1; then status=0; else status=$?; fi
+  bytes="$(wc -c < "$output")"
+  printf 'P0_INCUS_DIAGNOSTIC instance=%s query=qmp-log exit_status=%s bytes=%s limit=4096\n' \
+    "$name" "$status" "$bytes" >&2
+  tail -c 4096 "$output" >&2 || true
+  printf '\n' >&2
+}
+
 wait_ready() {
   local name="$1" kind="$2" state='' replaced=0
   local wait_timeout=240 deadline
@@ -442,7 +472,7 @@ wait_ready() {
   local restart_grace="${P0_REAL_INCUS_RESTART_GRACE_ATTEMPTS:-30}"
   : > "$probe_error"
   chmod 0600 "$probe_error"
-  # A cloud VM's first boot may reboot before its agent starts, including under nested KVM.
+  # A VM's first boot under nested KVM may take minutes before its agent starts.
   [ "$kind" != virtual-machine ] || wait_timeout=600
   deadline=$((SECONDS + wait_timeout))
   printf '  [ .. ] waiting for %s\n' "$name"
@@ -470,6 +500,7 @@ wait_ready() {
       done
       [ "$SECONDS" -lt "$deadline" ] || break
       [ "$state" = STOPPED ] || continue
+      stopped_diagnostics "$name" "$kind"
       if [ "$kind" = virtual-machine ] && [ "$replaced" = 0 ]; then
         printf '  [warn] %s stopped during first boot; replacing it once\n' "$name"
         delete_marked_instance "$name"
