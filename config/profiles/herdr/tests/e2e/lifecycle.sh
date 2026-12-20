@@ -50,6 +50,11 @@ on_exit() {
       incus --project "$project" exec "$instance" -- runuser -u "$login" -- sh -c '
         cd "$HOME/.local/state/herdr-core/default" 2>/dev/null && tail -n 40 core.log holder.log
         XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user list-units --all --no-pager "hc-*"' >&2 || true
+      # Proxied clients share loopback; an sshd per-source penalty on it refuses them all.
+      stage 'guest sshd penalties:' >&2
+      incus --project "$project" exec "$instance" -- sh -c '
+        /usr/sbin/sshd -T | grep -i "^persourcepenalt"
+        journalctl -u ssh -n 400 --no-pager | grep -iE "penalt|drop connection" | tail -n 20' >&2 || true
     fi
   fi
   stage "evidence: $state" >&2
@@ -211,6 +216,10 @@ verify_policy() {
   config="$(guest /usr/sbin/sshd -T -C user=dev,addr=127.0.0.1,host=localhost,laddr=127.0.0.1,lport=22)"
   grep -Fxq 'passwordauthentication no' <<< "$config"
   grep -Fxq 'kbdinteractiveauthentication no' <<< "$config"
+  # sshd 9.8 and later exempt the shared proxy source from per-source penalties.
+  if grep -q '^persourcepenalties ' <<< "$config"; then
+    grep -Fxq 'persourcepenaltyexemptlist 127.0.0.1,::1' <<< "$config"
+  fi
 }
 client_alive() { guest sh -eu -s -- check < "$root/scripts/ssh-client-alive.sh"; }
 verify_ready
@@ -308,11 +317,7 @@ stage 'verify nested checkout and sibling worktree spaces follow their folders'
 guest systemctl is-active --quiet subyard-herdr-discovery.timer
 status="$(yard herdr status)"
 if ! grep -Eq "^hc machine add dev@$address:$port( --name [a-z0-9][a-z0-9._-]*)?\$" <<< "$status"; then
-  # Diagnostic: proxied clients share 127.0.0.1, so sshd per-source penalties
-  # may refuse the route probe.
   printf '%s\n' "$status" >&2
-  guest sh -c "journalctl -u ssh -n 80 --no-pager | grep -iE 'penalt|drop connection';
-    /usr/sbin/sshd -T | grep -i persourcepenalt" >&2 || true
   fail 'herdr status printed no hc machine add line'
 fi
 # A printed label also names the SSH config block.
