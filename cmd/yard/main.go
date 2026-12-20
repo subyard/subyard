@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/cli"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestreset"
 	"github.com/Subyard/Subyard/internal/ownerpublication"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -51,6 +53,38 @@ func bootIncusClient(socket string) *incusclient.Client {
 	client := incusclient.New(socket, "projects")
 	client.PreserveReportingVMConfig = true
 	return client
+}
+
+// bootPowerReconciler is the guarded boot start that the boot reconciler and the
+// guest-reset watcher share.
+func bootPowerReconciler(
+	ctx context.Context, client *incusclient.Client, contracts []ownerpublication.Contract,
+) application.BootPowerReconciler {
+	// The boot host reads a policy keyed by yard ID through the instance markers.
+	bootHost := yardnetwork.IDKeyedHost{Host: client, IDs: yardnetwork.InstanceYardIDs(ctx, client)}
+	bootPolicy := &yardnetwork.Service{Host: bootHost, Lock: networkruntime.HostLock{},
+		UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear,
+		Egress: networkruntime.EgressFirewall{}}
+	return application.BootPowerReconciler{
+		Inventory: client, Instances: client, Power: client,
+		Network:       hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState, AutomaticRetry: true},
+		NetworkPolicy: bootPolicy,
+		AfterStart:    bootPolicy.ClearBootStaleUDP,
+		ReconcilePublications: func(ctx context.Context, yard yardnetwork.Yard) ([]string, error) {
+			return reconcilePublications(ctx, client, contracts, yard.Project, yard.Instance)
+		},
+		ReconcileRunning: func(ctx context.Context, yard yardnetwork.Yard) error {
+			ready, err := client.VMCPUConverged(ctx, yard.Project, yard.Instance, true)
+			if err == nil && !ready {
+				return errors.New("VM host CPU weight did not converge")
+			}
+			return err
+		},
+		EnsureNetworkLock: networkruntime.EnsureHostLock,
+		ApplyEgress:       func(ctx context.Context) error { return bootPolicy.ApplyEgress(ctx, "") },
+		PowerLock:         networkruntime.HostLock{},
+		LocalAddresses:    hostruntime.LocalAddresses,
+	}
 }
 
 func main() {
@@ -457,7 +491,12 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "_power-reconcile" {
+	if len(os.Args) > 1 && (os.Args[1] == "_power-reconcile" || os.Args[1] == "_guest-reset-watch") {
+		// The guest-reset watcher's unit runs this probe first: an engine from before the
+		// watcher, left by a rollback, refuses it and the unit is skipped.
+		if os.Args[1] == "_guest-reset-watch" && len(os.Args) == 3 && os.Args[2] == "probe" {
+			return
+		}
 		client := bootIncusClient(os.Getenv("SUBYARD_INCUS_SOCKET"))
 		var contracts []ownerpublication.Contract
 		if encoded := os.Getenv("SUBYARD_PUBLICATION_CONTRACTS"); encoded != "" {
@@ -468,33 +507,45 @@ func main() {
 				os.Exit(1)
 			}
 		}
-
-		// The boot host reads a policy keyed by yard ID through the instance markers.
-		bootHost := yardnetwork.IDKeyedHost{Host: client, IDs: yardnetwork.InstanceYardIDs(ctx, client)}
-		bootPolicy := &yardnetwork.Service{Host: bootHost, Lock: networkruntime.HostLock{},
-			UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear,
-			Egress: networkruntime.EgressFirewall{}}
-		os.Exit(cli.RunBootPower(ctx, os.Args[2:], os.Stdout, os.Stderr,
-			application.BootPowerReconciler{
-				Inventory: client, Instances: client, Power: client,
-				Network:       hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState, AutomaticRetry: true},
-				NetworkPolicy: bootPolicy,
-				AfterStart:    bootPolicy.ClearBootStaleUDP,
-				ReconcilePublications: func(ctx context.Context, yard yardnetwork.Yard) ([]string, error) {
-					return reconcilePublications(ctx, client, contracts, yard.Project, yard.Instance)
-				},
-				ReconcileRunning: func(ctx context.Context, yard yardnetwork.Yard) error {
-					ready, err := client.VMCPUConverged(ctx, yard.Project, yard.Instance, true)
-					if err == nil && !ready {
-						return errors.New("VM host CPU weight did not converge")
-					}
-					return err
-				},
-				EnsureNetworkLock: networkruntime.EnsureHostLock,
-				ApplyEgress:       func(ctx context.Context) error { return bootPolicy.ApplyEgress(ctx, "") },
-				PowerLock:         networkruntime.HostLock{},
-				LocalAddresses:    hostruntime.LocalAddresses,
-			}))
+		reconciler := bootPowerReconciler(ctx, client, contracts)
+		if os.Args[1] == "_power-reconcile" {
+			os.Exit(cli.RunBootPower(ctx, os.Args[2:], os.Stdout, os.Stderr, reconciler))
+		}
+		if len(os.Args) != 2 {
+			fmt.Fprintln(os.Stderr, "subyard-guest-reset: _guest-reset-watch accepts only probe")
+			os.Exit(2)
+		}
+		// The unit's root-only runtime directory holds the restart counts.
+		runtimeDirectory := os.Getenv("RUNTIME_DIRECTORY")
+		if runtimeDirectory == "" {
+			fmt.Fprintln(os.Stderr, "subyard-guest-reset: RUNTIME_DIRECTORY is required")
+			os.Exit(2)
+		}
+		admission := &guestreset.Admission{
+			Log: client.QMPLog, Store: guestreset.Store{Dir: runtimeDirectory}, Now: time.Now, Out: os.Stdout,
+		}
+		reconciler.GuestResetStart = admission.Admit
+		watcher := guestreset.Watcher{
+			Subscribe: client.GuestResetSignals, Now: time.Now, After: time.After, Out: os.Stderr,
+			Scan: func(ctx context.Context) (time.Time, error) {
+				ctx, cancel := context.WithTimeout(ctx, guestreset.PassTimeout)
+				defer cancel()
+				result, err := reconciler.Run(ctx)
+				for _, reference := range result.Started {
+					fmt.Fprintf(os.Stdout, "subyard-guest-reset: started %s\n", reference)
+				}
+				for _, waiting := range result.Waiting {
+					fmt.Fprintf(os.Stdout, "subyard-guest-reset: waiting-for-address %s: %s\n",
+						waiting.Instance, strings.Join(waiting.Addresses, ", "))
+				}
+				return admission.TakeNextCheck(), err
+			},
+		}
+		if err := watcher.Run(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "subyard-guest-reset: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	root, err := repositoryRoot()
 	if err != nil {

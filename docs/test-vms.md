@@ -1426,14 +1426,18 @@ release smoke and peer as covered instead of repeating them. It also adds `--spl
 release, nested teardown, power-systemd and legacy-continuation run as the separate
 `vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation`
 checks of the same candidate (hosted in release preparation), so the full check keeps only boundary,
-transport, cleanup and final verification on its two VMs. A standalone `--lane full` runs them all.
+transport, cleanup and final verification on its two VMs; the collector counts it only together
+with those checks, and a run with that flag reports itself as `partial`. A standalone `--lane full`
+runs them all.
 
 After capacity preflight, boundary and transport pass, `--lane full` does not stop at the first failed
 phase. The parallel owner and auxiliary chain both finish, auxiliary stages continue after a failure,
 and newer-release, release smoke, peer, cleanup and final verification still run. After each failure
 the controller removes every owned fixture on that phase's VMs and verifies capacity cleanup; a VM
-that is not verified clean blocks later phases on it, and a failed `fixture-platform` blocks its
-dependent auxiliary stages. Evidence records every phase as passed, failed or blocked. The run ends
+that is not verified clean blocks later phases on it. Each phase that needs a platform prepares its own
+Incus platform and container image; no phase reads another phase's results. Cleanup between phases
+restores the host network baseline and removes the run's credential sync units, and the cleanup
+verifier refuses a VM that keeps either. Evidence records every phase as passed, failed or blocked. The run ends
 with one `full P0 failed=... blocked=...` line in phase order and exits with the first failure status,
 or 3 when cleanup failed.
 
@@ -1452,14 +1456,16 @@ The cache fill and local launch both emit progress. Their independent positive-i
 operation and limit. The fixture never starts a second remote pull or launch after a timeout.
 
 The full matrix keeps the historical owner, real-Incus contract, release and broker-migration chain on VM1.
-VM2 independently runs nested teardown, container-image preparation, power-systemd and legacy-continuation in that order;
+VM2 independently runs nested teardown, power-systemd and legacy-continuation in that order, each
+preparing its own container image;
 with `--split-covered` the matrix does not run. A standalone split lane runs its own capacity preflight,
 cleanup and final verification; the boundary proof stays with `vm:p0-full`.
 Independent power-systemd, legacy-continuation, reboot-verify and release-smoke lanes reconcile Incus and cache
 their container image without repeating the real-Incus contract's container/VM launches and Go tests.
 The owner fixture packages its candidate once and reuses those exact assets across its independent
 predecessor installations, active/inactive broker checks and rollback scenarios.
-The two chains join before the newer-release replacement lane on VM1 and the shared release-smoke phase and full peer checks, followed by cleanup
+The two chains join before the newer-release replacement lane on VM1, the release-smoke phase with its own
+platform preparation and full peer checks, followed by cleanup
 and final boundary verification. Host-free `./tests/run.sh`, prepared loopback SSH/crypto contracts
 and the owner engine-release contract run in their own required gates and are not repeated here.
 The parallel matrix passes only after both chains pass. It has a
@@ -1486,8 +1492,7 @@ source or baseline changes. Do not infer test progress from VM files or a previo
 independent `--lane` segments; each prepares its prerequisites on fresh VMs. Reboot continuation
 within one active lease still works. A required full P0 always runs fresh within a single lease;
 a collection of targeted passes does not replace that gate. Release acceptance's full P0 is a fresh
-`vm:p0-full` plus its split lane checks of the same frozen candidate; `--split-covered` refuses outside
-the release collector. No Markdown parser executes the plan.
+`vm:p0-full` plus its split lane checks of the same frozen candidate. No Markdown parser executes the plan.
 
 Open an unrestricted root guest session or run a root command:
 
@@ -1569,6 +1574,14 @@ independent of the five-minute renewal cadence: cleanup begins on its next ordin
 expiry, without another five-minute delay. Shared bases and caches survive disposable allocation
 cleanup; cleanup failures keep the slot unavailable through quarantine and recovery.
 
+Some Incus builds serve a guest reboot by stopping the VM and then fail to start it again. The
+reaper starts a held lease's VM whose QMP log ends in that guest reset and host quit, at least 30
+seconds after the stop, and records `guest.reset-restart`. It leaves a guest poweroff, a host stop
+or an unreadable log alone. A failed start records `guest.reset-restart-failed` and is retried on
+the next pass. After three restarts in a row, where a new stop after a guest run of ten minutes or
+more starts the count again, it records `guest.reset-restart-refused` and leaves the VM stopped.
+Both failure kinds appear in the pool error journal.
+
 A rebooting guest does not prevent fencing at the data route. No subsequent lease receives a prior
 lease's disk or key. Generation, epoch, lease ID and server-side capability verification fence old
 credentials after release and reuse.
@@ -1642,8 +1655,8 @@ dev/agent-e2e.sh --errors [--slot 1] [-n 50] [--json]
 ```
 
 The broker records a journal entry for a failed or slow (30 seconds or more) release step,
-quarantine, failed recovery, planned or failed force stop, a fatal reaper pass and a slow or
-timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
+quarantine, failed recovery, planned or failed force stop, a fatal reaper pass, a failed or
+refused guest-reset restart and a slow or timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
 state transition, `step` (`fence-and-stop`, `delete-allocation`, `readiness`, `recovery`),
 `outcome` (`error`, `timeout`, `slow`), Incus `operation`, duration, recovery attempt and
 `incident_id`. It never carries lease attribution, lease or client IDs, error text or guest output;

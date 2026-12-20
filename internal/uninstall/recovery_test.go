@@ -531,8 +531,9 @@ func TestStoreRemovalFinalPassRefusesUnexpectedEntry(t *testing.T) {
 	}
 }
 
-// The power producer owns its nftables.service drop-in; a runtime without
-// the drop-in template never installed one.
+// The power producer owns its nftables.service drop-in and the guest-reset
+// watcher with its enablement under incus.service; a runtime without their
+// templates never installed them.
 func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
 	repository, err := filepath.Abs("../..")
 	if err != nil {
@@ -546,10 +547,14 @@ func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	watchTemplate, err := os.ReadFile(filepath.Join(repository, "config/systemd/subyard-guest-reset-watch.service.in"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, kind := range []string{"current", "foreign", "older-runtime"} {
 		t.Run(kind, func(t *testing.T) {
 			home := testkit.TempDir(t)
-			for _, directory := range []string{"older/config/systemd", "units/nftables.service.d"} {
+			for _, directory := range []string{"older/config/systemd", "units/nftables.service.d", "units/incus.service.wants"} {
 				if err := os.MkdirAll(filepath.Join(home, directory), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -572,6 +577,12 @@ func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
 				body = append(body, []byte("ExecStartPost=/foreign\n")...)
 			}
 			testkit.WriteFile(t, dropIn, body, 0644)
+			watch := filepath.Join(home, "units", "subyard-guest-reset-watch.service")
+			testkit.WriteFile(t, watch, render(watchTemplate), 0644)
+			enablement := filepath.Join(home, "units", "incus.service.wants", "subyard-guest-reset-watch.service")
+			if err := os.Symlink(watch, enablement); err != nil {
+				t.Fatal(err)
+			}
 			useProducerFixture(t, "/etc/systemd/system")
 			services, err := CaptureProducers(root, RecoveryPlan{Installation: Installation{RuntimeRoot: filepath.Join(home, "runtime")}},
 				map[string]string{"SUBYARD_POWER_UNIT_PATH": unit, "SUBYARD_POWER_RECONCILER_PATH": helper, "SUBYARD_DISPATCHER_PATH": helper},
@@ -582,12 +593,14 @@ func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
 			if err != nil {
 				return
 			}
-			captured := false
+			captured := map[string]bool{}
 			for _, artifact := range services[0].Artifacts {
-				captured = captured || artifact.Path == dropIn
+				captured[artifact.Path] = true
 			}
-			if captured != (kind == "current") {
-				t.Fatalf("drop-in captured=%v: %+v", captured, services[0].Artifacts)
+			current := kind == "current"
+			if captured[dropIn] != current || captured[watch] != current || captured[enablement] != current ||
+				slices.Contains(services[0].Units, "subyard-guest-reset-watch.service") != current {
+				t.Fatalf("companions captured=%v units=%v", captured, services[0].Units)
 			}
 		})
 	}

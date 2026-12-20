@@ -236,9 +236,11 @@ class TransportTests(unittest.TestCase):
             catalog.snapshots = [snapshot]
 
         catalog.call = request
-        with patch("time.sleep", side_effect=save_tab) as sleep:
+        # Only reconcile's own clock: discovery's git probes wait on the real time.sleep.
+        with patch("reconcile.time", wraps=time) as clock:
+            clock.sleep.side_effect = save_tab
             report = reconcile(discover(workspaces), catalog, state)
-        sleep.assert_called_once()
+        clock.sleep.assert_called_once()
         self.assertTrue(removing)
         self.assertIn(repo, catalog.repos)
         self.assertEqual([snapshot], catalog.snapshots)

@@ -38,6 +38,8 @@ type fakeIncusVM struct {
 	ignoreACPI     bool
 	config         map[string]string
 	ip             string
+	qmpLog         string
+	failStart      bool
 	agentKeyWrites []guestKeyWrite
 }
 
@@ -228,6 +230,9 @@ func (fake *fakeIncus) instance(project *fakeIncusProject, args []string) (strin
 			return "", nil
 		}
 	case "start":
+		if vm.failStart {
+			return "", fmt.Errorf("instance %s is busy", name)
+		}
 		vm.status = "RUNNING"
 		return "", nil
 	case "stop":
@@ -330,6 +335,9 @@ func (fake *fakeIncus) query(path string) (string, error) {
 	case "state":
 		return fmt.Sprintf(`{"network":{"eth0":{"addresses":[{"family":"inet","scope":"global","address":%q}]}}}`, vm.ip), nil
 	case "logs":
+		if len(parts) == 3 && parts[2] == "qemu.qmp.log" && vm.qmpLog != "" {
+			return vm.qmpLog, nil
+		}
 		return "fixture console", nil
 	}
 	return "", fake.unexpected([]string{"query", path})

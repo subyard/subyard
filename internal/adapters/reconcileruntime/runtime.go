@@ -2436,9 +2436,17 @@ func (runtime Runtime) powerReconcilerConverged(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	expected := strings.ReplaceAll(string(template), "@SUBYARD_POWER_RECONCILER@", reconciler) +
-		"\n[Service]\nEnvironment=SUBYARD_PUBLICATION_CONTRACTS=" + snapshot + "\n"
-	if string(contents) != expected {
+	suffix := "\n[Service]\nEnvironment=SUBYARD_PUBLICATION_CONTRACTS=" + snapshot + "\n"
+	if string(contents) != strings.ReplaceAll(string(template), "@SUBYARD_POWER_RECONCILER@", reconciler)+suffix {
+		return false
+	}
+	// The guest-reset watcher beside the unit runs the same engine.
+	watchUnit := filepath.Join(filepath.Dir(unit), "subyard-guest-reset-watch.service")
+	watch, err := os.ReadFile(watchUnit)
+	watchTemplate, templateErr := os.ReadFile(filepath.Join(runtime.RepositoryRoot,
+		"config", "systemd", "subyard-guest-reset-watch.service.in"))
+	if err != nil || templateErr != nil ||
+		string(watch) != strings.ReplaceAll(string(watchTemplate), "@SUBYARD_POWER_RECONCILER@", reconciler)+suffix {
 		return false
 	}
 	// The nftables.service drop-in beside the unit re-applies the egress table.
@@ -2453,17 +2461,17 @@ func (runtime Runtime) powerReconcilerConverged(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	if err := systemdunit.RequireFreshLoaded(
-		ctx,
-		systemctl,
-		runtime.Environment,
-		filepath.Base(unit),
-	); err != nil {
-		return false
+	for _, name := range []string{filepath.Base(unit), filepath.Base(watchUnit)} {
+		if err := systemdunit.RequireFreshLoaded(ctx, systemctl, runtime.Environment, name); err != nil {
+			return false
+		}
+		command := exec.CommandContext(ctx, systemctl, "is-enabled", "--quiet", name)
+		command.Env = runtime.Environment
+		if command.Run() != nil {
+			return false
+		}
 	}
-	command := exec.CommandContext(ctx, systemctl, "is-enabled", "--quiet", filepath.Base(unit))
-	command.Env = runtime.Environment
-	return command.Run() == nil
+	return true
 }
 
 func (runtime Runtime) executableFromPath(name string) (string, error) {

@@ -149,6 +149,12 @@ EOF
     "$ROOT/config/systemd/subyard-nftables-egress.conf.in" \
     | cmp -s - "$temporary/install/nftables.service.d/subyard-egress.conf" \
     || fail 'install did not write the nftables.service drop-in for its reconciler'
+  watch_unit="$temporary/install/subyard-guest-reset-watch.service"
+  grep -qx "ExecStart=$SUBYARD_POWER_RECONCILER_PATH _guest-reset-watch" "$watch_unit" \
+    || fail 'install did not write the guest-reset watcher unit for its reconciler'
+  grep -qx 'enable subyard-guest-reset-watch.service' "$TEST_SYSTEMCTL_LOG" \
+    && grep -qx 'restart subyard-guest-reset-watch.service' "$TEST_SYSTEMCTL_LOG" \
+    || fail 'install did not enable and start the new guest-reset watcher while Incus runs'
 
   # Model the operator handoff without host credentials: the query must inherit
   # its own root/engine handles, and replacing the source must not change either
@@ -239,6 +245,12 @@ printf 'ok: upgrades initialize the network lock before enabling boot reconcilia
 if ! systemd-analyze verify "$unit" 2>"$diagnostics"; then
   sed -n '1,160p' "$diagnostics" >&2
   fail "systemd $systemd_version rejected the production power reconciler unit"
+fi
+watch_unit="$temporary/subyard-guest-reset-watch.service"
+sed 's|@SUBYARD_POWER_RECONCILER@|/bin/true|g' "$ROOT/config/systemd/subyard-guest-reset-watch.service.in" > "$watch_unit"
+if ! systemd-analyze verify "$watch_unit" 2>"$diagnostics"; then
+  sed -n '1,160p' "$diagnostics" >&2
+  fail "systemd $systemd_version rejected the guest-reset watcher unit"
 fi
 
 if [ "$systemd_version" -ge 256 ]; then

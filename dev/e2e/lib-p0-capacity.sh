@@ -388,6 +388,45 @@ p0_capacity_remove_root_if_empty() {
   p0_capacity_delete_tree "$P0_CAPACITY_STATE_ROOT"
 }
 
+# A phase's first yard init on a new host saves the yard network policy and egress rules
+# on the host, outside every yard. A later phase that installs an older release refuses
+# that policy, so cleanup between phases restores the host the run's preflight recorded:
+# it clears only policy this run created, and only while no Incus instance or yard
+# binding still depends on it.
+p0_capacity_restore_network_baseline() {
+  local baseline policy tables instances key value egress=0
+  baseline="$(cat "$P0_CAPACITY_STATE_ROOT/network-baseline" 2>/dev/null || true)"
+  policy="$(incus project get default user.subyard.network_policy)" \
+    || { p0_capacity_die 'cannot read the host network policy'; return; }
+  tables="$(sudo -n nft list tables inet)" \
+    || { p0_capacity_die 'cannot read the host nft tables'; return; }
+  ! grep -Fxq 'table inet subyard_egress' <<<"$tables" || egress=1
+  [ -n "$policy" ] || [ "$egress" = 1 ] || return 0
+  [ "$baseline" = new ] || {
+    p0_capacity_die "the host had yard network policy before this run (baseline ${baseline:-unrecorded}); the run clears only policy it created; use a fresh VM"
+    return
+  }
+  instances="$(incus list --all-projects --format csv -c n)" \
+    || { p0_capacity_die 'cannot list Incus instances'; return; }
+  [ -z "$instances" ] || {
+    p0_capacity_die 'Incus instances remain, so the host network policy this run created stays; use a fresh VM'
+    return
+  }
+  [ -z "$policy" ] || jq -e '((.bindings // []) | length == 0) and ((.pendingStart // []) | length == 0)
+    and ((.removing // []) | length == 0)' <<<"$policy" >/dev/null || {
+    p0_capacity_die 'the host network policy binds a yard; use a fresh VM'
+    return
+  }
+  printf '  [ .. ] clearing the host network policy earlier phases left: %s\n' "${policy:-none}"
+  [ -z "$policy" ] || incus project unset default user.subyard.network_policy || return
+  for key in network_pairs network_services; do
+    value="$(incus project get default "user.subyard.$key")" || return
+    [ -z "$value" ] || incus project unset default "user.subyard.$key" || return
+  done
+  [ "$egress" = 0 ] || sudo -n nft delete table inet subyard_egress || return
+  sudo -n rm -f /run/lock/subyard-network/egress.json
+}
+
 p0_capacity_reset_build_cache() {
   p0_capacity_prepare_root || return
   p0_capacity_remove_subtree "$P0_CAPACITY_BUILD_CACHE" || return

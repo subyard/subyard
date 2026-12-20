@@ -243,7 +243,7 @@ func (runtime *Runtime) ReapExpired(ctx context.Context, store LeaseStore) error
 			result = errors.Join(result, recoveryErr)
 		}
 	}
-	return result
+	return errors.Join(result, runtime.restartGuestResetStops(ctx, store))
 }
 
 func (runtime *Runtime) drainSlot(

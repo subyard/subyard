@@ -603,7 +603,9 @@ print('minimal owner cleanup requires ownership and native drain before disposal
 shared_fixture = pathlib.Path(__file__).with_name('p0-guest.sh').read_text()
 shared_cleanup = re.search(r'^owner_cleanup\(\) \{\n.*?^\}', shared_fixture, re.MULTILINE | re.DOTALL)[0]
 nested_capture = re.search(r'^capture_nested_broker_state\(\) \{\n.*?^\}', shared_fixture, re.MULTILINE | re.DOTALL)[0]
-shared_cleanup = f'ROOT={shlex.quote(str(REPO))}\n{nested_capture}\n{shared_cleanup}'
+# tests/p0-capacity.sh and tests/agent-e2e.sh own the network baseline and key unit cleanup.
+p0_cleanup_stubs = 'restore_recorded_network_baseline() { :; }\nremove_p0_key_units() { :; }\n'
+shared_cleanup = f'ROOT={shlex.quote(str(REPO))}\n{nested_capture}\n{p0_cleanup_stubs}{shared_cleanup}'
 residue = re.search(r'^reclaim_owner_project_residue\(\) \{\n.*?^\}', shared_fixture, re.MULTILINE | re.DOTALL)[0]
 for failed in ['instances', 'volumes', 'instance-delete', 'volume-delete', 'project-delete', '']:
     script = f'''set +e

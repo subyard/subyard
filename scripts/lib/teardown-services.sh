@@ -63,9 +63,9 @@ dropin_dirs=()
 while IFS= read -r artifact; do
   [ -n "$artifact" ] || continue
   teardown_guard remove-artifact "$artifact" || exit 75
-  case "$artifact" in */*.service.d/*) dropin_dirs+=("$(dirname "$artifact")") ;; esac
+  case "$artifact" in */*.service.d/* | */*.service.wants/*) dropin_dirs+=("$(dirname "$artifact")") ;; esac
 done < <(teardown_guard producer-artifacts)
-# A drop-in directory that held only a removed producer drop-in goes too.
+# A drop-in or wants directory that held only a removed producer entry goes too.
 for dropin_dir in "${dropin_dirs[@]}"; do
   rmdir "$dropin_dir" 2>/dev/null || true
 done

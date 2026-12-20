@@ -155,6 +155,11 @@ type LifecycleRunner struct {
 	Physical    ports.AdapterRunner
 	Yard        domain.Context
 	AfterCommit func(context.Context, domain.Context) error
+	// StopCommitLock, when set, is the host power lock held from the check that a stop
+	// established stopped through its desired power commit, so the host guest-reset watcher,
+	// which starts a yard under the same lock after rechecking its desired power, never
+	// restarts a yard whose stop is being committed.
+	StopCommitLock func(context.Context) (func(), error)
 }
 
 func (runner LifecycleRunner) Run(
@@ -181,19 +186,8 @@ func (runner LifecycleRunner) Run(
 	if request.Action == "start" {
 		desired = domain.PowerRunning
 	}
-	observed, verifyErr := runner.Power.Instances.Instance(ctx, runner.Yard.IncusProject, runner.Yard.YardInstanceName)
-	if verifyErr != nil {
-		return result, diagnostics, fmt.Errorf("verify physical power: %w", verifyErr)
-	}
-	if !strings.EqualFold(observed.Status, string(desired)) {
-		return result, diagnostics, fmt.Errorf("physical %s did not establish %s before desired power commit", request.Action, desired)
-	}
-	// Only init's finalize stage marks a yard initialized; start and stop keep
-	// the mark, so a failed init stays visible until the yard's next init.
-	initialized := parsePowerMetadata(observed).Initialized
-	if err := runner.Power.Set(ctx, runner.Yard, desired, initialized.State == fieldValid && initialized.Value); err != nil {
-		return result, diagnostics, fmt.Errorf("physical %s succeeded but desired power was not committed: %w",
-			request.Action, err)
+	if err := runner.commit(ctx, desired); err != nil {
+		return result, diagnostics, fmt.Errorf("physical %s succeeded but %w", request.Action, err)
 	}
 	if request.Action == "start" && runner.AfterCommit != nil {
 		if err := runner.AfterCommit(ctx, runner.Yard); err != nil {
@@ -205,6 +199,51 @@ func (runner LifecycleRunner) Run(
 	}
 	result.Output["desiredPower"] = string(desired)
 	return result, diagnostics, nil
+}
+
+// CommitStopped commits desired power stopped for a managed yard that is already stopped,
+// so neither the guest-reset watcher nor the boot reconciler starts it again.
+func (runner LifecycleRunner) CommitStopped(ctx context.Context) error {
+	if _, err := runner.Power.Ensure(ctx, runner.Yard); err != nil {
+		return fmt.Errorf("prepare power metadata: %w", err)
+	}
+	if err := runner.commit(ctx, domain.PowerStopped); err != nil && !errors.Is(err, errStartedBeforeStop) {
+		return fmt.Errorf("the yard is stopped but %w", err)
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+var errStartedBeforeStop = errors.New("the yard was started again before the stop could be committed; rerun yard stop")
+
+// commit verifies that the yard is in the desired power state and commits it; a stop holds
+// StopCommitLock from that check through the commit.
+func (runner LifecycleRunner) commit(ctx context.Context, desired domain.DesiredPower) error {
+	if desired == domain.PowerStopped && runner.StopCommitLock != nil {
+		release, err := runner.StopCommitLock(ctx)
+		if err != nil {
+			return fmt.Errorf("desired power was not committed: %w", err)
+		}
+		defer release()
+	}
+	observed, err := runner.Power.Instances.Instance(ctx, runner.Yard.IncusProject, runner.Yard.YardInstanceName)
+	if err != nil {
+		return fmt.Errorf("desired power was not committed: verify physical power: %w", err)
+	}
+	if !strings.EqualFold(observed.Status, string(desired)) {
+		if desired == domain.PowerStopped {
+			return errStartedBeforeStop
+		}
+		return fmt.Errorf("the instance is not %s at the desired power commit", desired)
+	}
+	// Only init's finalize stage marks a yard initialized; start and stop keep
+	// the mark, so a failed init stays visible until the yard's next init.
+	initialized := parsePowerMetadata(observed).Initialized
+	if err := runner.Power.Set(ctx, runner.Yard, desired, initialized.State == fieldValid && initialized.Value); err != nil {
+		return fmt.Errorf("desired power was not committed: %w", err)
+	}
+	return nil
 }
 
 func powerMetadataConverged(instance ports.InstanceInfo, yard domain.Context) (bool, error) {

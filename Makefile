@@ -40,6 +40,7 @@ testing-docs-check:
 
 lint:
 	bash dev/lint.sh
+	$(GO) vet -tags publishedconfig ./internal/adapters/releaseruntime/
 
 verify-in-run: rpc-vocabulary-check
 	$(MAKE) lint

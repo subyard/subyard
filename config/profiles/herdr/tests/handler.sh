@@ -57,7 +57,7 @@ case "$1" in
           case "$5" in
             check) [ "${HERDR_TEST_DROPIN:-present}" = present ] || [ -e "$HERDR_TEST_DROPIN_PATH" ] ;;
             absent) [ "${HERDR_TEST_DROPIN:-present}" = missing ] && [ ! -e "$HERDR_TEST_DROPIN_PATH" ] ;;
-            owned) [ "${HERDR_TEST_DROPIN:-present}" = present ] || [ -e "$HERDR_TEST_DROPIN_PATH" ] ;;
+            owned) case "${HERDR_TEST_DROPIN:-present}" in present|stale) ;; *) [ -e "$HERDR_TEST_DROPIN_PATH" ] ;; esac ;;
             ensure)
               printf 'install SSH drop-in\n' >> "$HERDR_TEST_CALLS"
               if [ "${HERDR_TEST_POLICY:-safe}" = overridden ]; then
@@ -485,6 +485,11 @@ jq -se --arg desired "$HERDR_TEST_DIGEST" 'length == 1 and .[0].state == "curren
 grep -o 'systemctl .*' "$HERDR_TEST_CALLS" > "$test_root/runtime-units"
 printf '%s\n' 'systemctl daemon-reload' 'systemctl is-enabled --quiet subyard-herdr-core.service' \
   'systemctl enable --now --quiet subyard-herdr-discovery.timer' | cmp - "$test_root/runtime-units"
+# The refresh brings a published drop-in from an earlier SSH policy revision up to date.
+: > "$HERDR_TEST_CALLS"
+HERDR_TEST_DROPIN=stale HERDR_TEST_ACTUAL="$old" "$handler" _runtime apply fixture "$old" "$HERDR_TEST_DIGEST" >/dev/null 2>&1
+grep -Fxq 'install SSH drop-in' "$HERDR_TEST_CALLS"
+rm -f -- "$HERDR_TEST_DROPIN_PATH"
 empty=$(printf '' | sha256sum | cut -d ' ' -f1)
 for corrupted in stale "$(printf '%063d' 0)" "$(printf '%064d' 0 | tr 0 A)"; do
   HERDR_TEST_ACTUAL="$corrupted" "$handler" _runtime observe |

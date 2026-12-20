@@ -220,6 +220,12 @@ stopped. Thereafter explicit desired state survives reboot/update for every yard
 unmanaged instances import observed power. Remote owners restore their own yards. Inner broker
 VMs never autostart and wait for acquire.
 
+Subyard restarts an existing yard on the operator's behalf only when Incus left a VM yard with
+desired power running stopped at a guest-initiated reboot (an Incus 6.0 defect that loses the
+restart of a VM marked `volatile.vm.needs_reset`). A host watcher that runs with Incus starts it
+again through the boot start, driven by Incus events rather than a timer, at most three times in
+a row; see [the guest reboot loss](../control-plane.md#release-migrations).
+
 VM yards are headless: a fixed owner `raw.qemu.conf` removes the emulated GPU, which slowed boot
 and shutdown and never rendered with host hardware. Incus refuses that key on a running VM, so
 existing VMs change lazily at their next product start rather than through a migration restart;
@@ -792,7 +798,9 @@ desktop resurrects a space with a live terminal, so it stays pending. Scan error
 or a lost `.git` remove nothing, and a removed project's terminals are never stopped. Herdr names
 machines only on the client; Subyard suggests `<host-id>-<yard>`. After a rollback to a release
 without checkout spaces, the discovery timer's condition skips every run, checkout spaces remain
-as unmanaged spaces, and `down` of that release leaves the timer enabled. See [Herdr](../herdr.md).
+as unmanaged spaces, and `down` of that release leaves the timer enabled. After a rollback to a
+release without the per-source penalty exemption, status shows route drift until `yard herdr up`
+rewrites the SSH drop-in. See [Herdr](../herdr.md).
 
 <a id="android-profile"></a>
 

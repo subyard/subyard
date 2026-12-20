@@ -98,21 +98,58 @@ else:
     raise AssertionError("core CI accepted a missing merge group trigger")
 
 
+PUBLISHED_TAG_STEP = ("ci.yml", "verify-go", "Fetch published upgrade window tags")
+PUBLISHED_TAG_INPUTS = r"""refs="$(awk -F '\t' 'NF {
+  if ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+  print "refs/tags/v" $1 ":refs/tags/v" $1
+}' dev/e2e/published-upgrade-baselines.tsv)"
+test -n "$refs"
+mapfile -t refspecs <<< "$refs"
+readonly -a refspecs
+"""
+PUBLISHED_TAG_FETCH = 'if git fetch --depth=1 --no-tags --no-write-fetch-head origin "${refspecs[@]}"; then'
+
+
 secret = re.compile(r"\bsecrets\s*(?:\.|\[)", re.I)
 privileged = re.compile(r"self-hosted|pull_request_target|/dev/kvm|dev/agent-e2e|dev/e2e/")
-for document in (ci_workflow, deep):
+
+
+def host_free_contract(filename, document):
     assert document["permissions"]["contents"] == "read"
     for name, job in document["jobs"].items():
         assert job["runs-on"] == ("ubuntu-24.04-arm" if name == "native-engine-arm64" else "ubuntu-24.04"), name
         assert type(job["timeout-minutes"]) is int and job["timeout-minutes"] > 0, name
         assert "write" not in job.get("permissions", {}).values(), name
     assert "write" not in document["permissions"].values()
-    assert not any(secret.search(value) or privileged.search(value) for value in scalar_strings(document)), (
+    scanned = deepcopy(document)
+    fetch_workflow, fetch_job, fetch_name = PUBLISHED_TAG_STEP
+    if filename == fetch_workflow:
+        fetch = select_step(scanned["jobs"][fetch_job], name=fetch_name)
+        # Exempt the validated TSV read and scan the rest of the workflow.
+        fetch["run"] = fetch["run"].removeprefix(PUBLISHED_TAG_INPUTS)
+    assert not any(secret.search(value) or privileged.search(value) for value in scalar_strings(scanned)), (
         "host-free workflow contains a privileged CI mechanism")
     actions = [step for step in steps(document) if "uses" in step]
     assert all(re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", step["uses"]) for step in actions)
     assert {"actions/checkout", "actions/setup-go"} <= {action(step) for step in actions}
     assert all(step["with"]["persist-credentials"] is False for step in actions if action(step) == "actions/checkout")
+
+
+for filename in ("ci.yml", "deep-ci.yml"):
+    host_free_contract(filename, workflows[filename])
+
+unsafe = deepcopy(ci_workflow)
+unsafe["jobs"]["verify-go"]["steps"].append({
+    "name": "Read the baseline outside the tag fetch",
+    "run": "cat dev/e2e/published-upgrade-baselines.tsv",
+})
+try:
+    host_free_contract("ci.yml", unsafe)
+except AssertionError as error:
+    assert str(error) == "host-free workflow contains a privileged CI mechanism"
+else:
+    raise AssertionError("host-free workflow accepted a baseline reference in another step")
+
 
 # The compatibility parser must come from the Ubuntu host.
 assert all("container" not in job for job in ci.values())
@@ -243,9 +280,14 @@ def dispatch_contract(name, document):
             uses = action(step)
             context = f"{name}/{job}: {uses or 'run'}"
             arguments = step.get("with", {})
+            script = step.get("run", "").replace("\\\n", " ")
+            # The baseline fetch writes only validated version tags and leaves HEAD alone.
+            if (name, job, step.get("name")) == PUBLISHED_TAG_STEP:
+                assert script.startswith(PUBLISHED_TAG_INPUTS), context + " must derive refspecs from baseline versions"
+                script = "\n".join(line for line in script.splitlines() if line.strip() != PUBLISHED_TAG_FETCH)
             # All revision changes use reviewed checkout actions, even refs hidden in variables.
             assert not re.search(r"\bgit\b[^\n;&|]*\b(?:fetch|checkout|switch|reset|pull|clone|worktree)\b",
-                step.get("run", "").replace("\\\n", " ")), context + " must not change revisions through shell Git"
+                script), context + " must not change revisions through shell Git"
             if uses == "actions/checkout":
                 publication = name == "release-publish.yml" and job == "publish" and arguments.get("ref") == CANDIDATE_REF
                 assert "ref" not in arguments or arguments["ref"] == HEAD_REF or publication, (
@@ -289,6 +331,18 @@ def require_refusal(filename, document):
         pass
     else:
         raise AssertionError(f"dispatch contract accepted an unsafe {filename} checkout")
+
+
+for original, replacement in (
+    ("refs/tags/v", "refs/heads/"),
+    ('"${refspecs[@]}"', '"${{ inputs.commit }}"'),
+    ("exit 0", "git checkout FETCH_HEAD"),
+):
+    unsafe = deepcopy(ci_workflow)
+    fetch = select_step(unsafe["jobs"]["verify-go"], name="Fetch published upgrade window tags")
+    assert original in fetch["run"]
+    fetch["run"] = fetch["run"].replace(original, replacement)
+    require_refusal("ci.yml", unsafe)
 
 
 # A disabled Go cache must never excuse an input checkout or a missing/late guard.
