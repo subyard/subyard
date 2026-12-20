@@ -1,5 +1,20 @@
 # Release notes
 
+## 0.40.1
+
+### Guest reboot on Incus 6.0
+
+- Incus 6.0 (seen with 6.0.7) can leave a VM yard stopped after a reboot from inside the guest. The
+  new host unit `subyard-guest-reset-watch.service`, installed with the boot reconciler, starts such
+  a yard again through the boot start, up to three quick restarts in a row. `yard status` names a
+  yard left stopped by a lost reboot and `yard start`. The test VM broker restarts its slot VMs the
+  same way.
+
+### Herdr
+
+- On OpenSSH 9.8 and later, the Herdr SSH drop-in exempts loopback from per-source penalties, so one
+  proxied client's failed logins no longer lock out the others.
+
 ## 0.40.0
 
 ### Yard devices
