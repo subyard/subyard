@@ -2,11 +2,11 @@ package testvmsruntime
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
-	"strings"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/incusqmp"
 )
 
 // Incus resets a new VM before its first `cont` so the firmware sees the hot-plugged boot
@@ -31,32 +31,17 @@ const (
 func incusBootResetStop(qmpLog string) bool {
 	var resetAt time.Time
 	resumed := false
-	for line := range strings.SplitSeq(qmpLog, "\n") {
-		_, payload, found := strings.Cut(line, "] Event: ")
-		if !found {
-			continue
-		}
-		var event struct {
-			Timestamp struct{ Seconds, Microseconds int64 }
-			Event     string
-			Data      struct {
-				Guest  bool
-				Reason string
-			}
-		}
-		if json.Unmarshal([]byte(payload), &event) != nil {
-			resetAt = time.Time{}
-			continue
-		}
-		at := time.Unix(event.Timestamp.Seconds, event.Timestamp.Microseconds*int64(time.Microsecond))
+	for _, event := range incusqmp.Events(qmpLog) {
 		switch {
-		case event.Event == "RESET" && !event.Data.Guest && event.Data.Reason == "host-qmp-system-reset":
-			resetAt, resumed = at, false
-		case !resetAt.IsZero() && event.Event == "RESUME":
+		case !event.Valid:
+			resetAt = time.Time{}
+		case event.Name == "RESET" && !event.Guest && event.Reason == "host-qmp-system-reset":
+			resetAt, resumed = event.At, false
+		case !resetAt.IsZero() && event.Name == "RESUME":
 			resumed = true
-		case !resetAt.IsZero() && event.Event == "SHUTDOWN":
-			return resumed && !event.Data.Guest && event.Data.Reason == "host-qmp-quit" &&
-				!at.Before(resetAt) && at.Sub(resetAt) <= bootResetQuitWindow
+		case !resetAt.IsZero() && event.Name == "SHUTDOWN":
+			return resumed && !event.Guest && event.Reason == "host-qmp-quit" &&
+				!event.At.Before(resetAt) && event.At.Sub(resetAt) <= bootResetQuitWindow
 		default:
 			resetAt = time.Time{}
 		}

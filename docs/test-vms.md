@@ -1574,6 +1574,14 @@ independent of the five-minute renewal cadence: cleanup begins on its next ordin
 expiry, without another five-minute delay. Shared bases and caches survive disposable allocation
 cleanup; cleanup failures keep the slot unavailable through quarantine and recovery.
 
+Some Incus builds serve a guest reboot by stopping the VM and then fail to start it again. The
+reaper starts a held lease's VM whose QMP log ends in that guest reset and host quit, at least 30
+seconds after the stop, and records `guest.reset-restart`. It leaves a guest poweroff, a host stop
+or an unreadable log alone. A failed start records `guest.reset-restart-failed` and is retried on
+the next pass. After three restarts in a row, where a new stop after a guest run of ten minutes or
+more starts the count again, it records `guest.reset-restart-refused` and leaves the VM stopped.
+Both failure kinds appear in the pool error journal.
+
 A rebooting guest does not prevent fencing at the data route. No subsequent lease receives a prior
 lease's disk or key. Generation, epoch, lease ID and server-side capability verification fence old
 credentials after release and reuse.
@@ -1647,8 +1655,8 @@ dev/agent-e2e.sh --errors [--slot 1] [-n 50] [--json]
 ```
 
 The broker records a journal entry for a failed or slow (30 seconds or more) release step,
-quarantine, failed recovery, planned or failed force stop, a fatal reaper pass and a slow or
-timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
+quarantine, failed recovery, planned or failed force stop, a fatal reaper pass, a failed or
+refused guest-reset restart and a slow or timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
 state transition, `step` (`fence-and-stop`, `delete-allocation`, `readiness`, `recovery`),
 `outcome` (`error`, `timeout`, `slow`), Incus `operation`, duration, recovery attempt and
 `incident_id`. It never carries lease attribution, lease or client IDs, error text or guest output;
