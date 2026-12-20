@@ -15,48 +15,9 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-// credentialExactInvocation selects public metadata workflows. Protected input
-// and internal exchanges keep their dedicated owner-local transport.
-func credentialExactInvocation(definition command.Definition, arguments []string) bool {
-	if definition.Name != "keys" || definition.Arg0 != "" {
-		return false
-	}
-	arguments = grammar.WithoutConsent(arguments)
-	if len(arguments) == 0 {
-		return false
-	}
-	switch arguments[0] {
-	case "rollback", "revoke", "delete", "materialize", "sync", "trust", "untrust", "move":
-		return true
-	case "resolve":
-		return slices.Contains(arguments[1:], "--choose") && !slices.Contains(arguments[1:], "--rotate")
-	case "auto-sync":
-		return len(arguments) > 1 && (arguments[1] == "pause" || arguments[1] == "resume")
-	default:
-		return false
-	}
-}
-
-func credentialProtectedInvocation(arguments []string) bool {
-	arguments = grammar.WithoutConsent(arguments)
-	if len(arguments) == 0 {
-		return false
-	}
-	switch arguments[0] {
-	case "add", "rotate":
-		return true
-	case "import":
-		return !slices.Contains(arguments[1:], "--dry-run")
-	case "resolve":
-		return slices.Contains(arguments[1:], "--rotate")
-	default:
-		return false
-	}
-}
-
 func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstrap) error {
-	protected := prepared.Definition.Name == "keys" && credentialProtectedInvocation(prepared.Arguments)
-	if !credentialExactInvocation(prepared.Definition, prepared.Arguments) && !protected {
+	protected := prepared.Definition.Name == "keys" && grammar.KeysProtected(prepared.Arguments)
+	if !grammar.KeysExact(prepared.Definition, prepared.Arguments) && !protected {
 		return errors.New("credential operation requires its dedicated owner-local transport")
 	}
 	var input io.Reader = strings.NewReader("")

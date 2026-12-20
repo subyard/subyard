@@ -7,7 +7,6 @@ import (
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,9 +74,9 @@ func (cli *CLI) finishSetupHistory(ctx context.Context, recorder *audit.SetupRec
 // recordSetupRefusal records an init or setup invocation refused before its
 // confirmation, best effort; a cancelled one is interrupted. Checks, help and
 // release-transition children are not attempts.
-func (cli *CLI) recordSetupRefusal(definition command.Definition, arguments []string, readOnly bool, yard, code string, cause error) {
+func (cli *CLI) recordSetupRefusal(definition command.Definition, request grammar.Request, readOnly bool, yard, code string, cause error) {
 	if definition.Family != command.FamilyInit || readOnly || cli.releaseTransitionChild ||
-		slices.Contains(arguments, "--check") || grammar.HelpRequested(arguments) || !domain.SafeName(yard) {
+		request.CheckToken || request.Help || !domain.SafeName(yard) {
 		return
 	}
 	status := "failure"

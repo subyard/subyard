@@ -103,11 +103,11 @@ func (prepared *preparedCommand) attachConfigSync(execution *configSyncExecution
 		if err := domain.CheckOperationSteps(prepared.Plan.Steps, execution.steps()); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		copyCLI := *cli
+		copyCLI := cli.child(childOutput)
 		copyCLI.options.Stdout, copyCLI.options.Stderr = output, output
 		applied := fresh
 		if execution.changed() {
-			applied, err = execution.run(ctx, &copyCLI, domain.AdapterRequest{OperationID: prepared.Plan.OperationID})
+			applied, err = execution.run(ctx, copyCLI, domain.AdapterRequest{OperationID: prepared.Plan.OperationID})
 			if err != nil {
 				return domain.AdapterResult{}, configPreparedStale(err)
 			}
@@ -123,7 +123,7 @@ func (prepared *preparedCommand) attachConfigSync(execution *configSyncExecution
 			fmt.Fprintln(output, "config sync: already converged")
 		}
 		if !execution.consumersApplied {
-			if err := execution.consumers.apply(ctx, &copyCLI, loaded, applied, output); err != nil {
+			if err := execution.consumers.apply(ctx, copyCLI, loaded, applied, output); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}

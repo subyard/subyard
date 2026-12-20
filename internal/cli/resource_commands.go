@@ -177,7 +177,7 @@ func (cli *CLI) runResourceCommand(
 		cli.errorf("%s: yard %s needs repair; its handler has no prepared shutdown plan; run yard -Y %s stop or teardown", definition.Command, loaded.Context.YardName, loaded.Context.YardName)
 		return 1
 	}
-	operationID := cli.env["SUBYARD_OPERATION_ID"]
+	operationID := cli.operationID()
 	orchestrator := cli.operationOrchestrator(operationID, loaded, nil, nil)
 	plan, err := orchestrator.PlanAction(
 		ctx,

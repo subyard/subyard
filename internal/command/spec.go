@@ -8,8 +8,8 @@ import (
 
 // Spec is the typed declaration of one registry row: how admission classifies
 // each of its verbs and options. The family's Traits hold the rest of its policy.
-// Until the grammar consumes it, Spec is the test oracle that
-// pins the registry and the golden command table; production does not read it.
+// The grammar reads the verb classes through VerbReads; the tests pin the
+// declarations to the registry and the golden command table.
 type Spec struct {
 	// Verbs maps each registry verb, or "" for a command without verbs, to
 	// VerbRead, VerbWrite, VerbEarly or the repair member its parser declares.
@@ -108,6 +108,12 @@ var specs = map[string]Spec{
 	"_keys-exchange":      {only(VerbWrite), map[string]string{}},
 	"_keys-auto-sync":     {only(VerbWrite), map[string]string{}},
 	"_keys-init":          {only(VerbWrite), map[string]string{}},
+}
+
+// VerbReads reports a verb the shipped row's Spec declares a reader.
+func VerbReads(name, verb string) bool {
+	spec, ok := specs[name]
+	return ok && spec.Verbs[verb] == VerbRead
 }
 
 // SpecOf returns the declaration of a shipped registry row.

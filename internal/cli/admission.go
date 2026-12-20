@@ -67,9 +67,9 @@ type invocationAdmission struct {
 }
 
 // grammarLeaves are the reader classifications whose parsers stay with their handlers.
-var grammarLeaves = grammar.Leaves{SSHAgentReader: func(arguments []string) bool {
+var grammarLeaves = grammar.Leaves{SSHAgentVerb: func(arguments []string) (string, bool) {
 	invocation, err := parseSSHAgentArguments(arguments)
-	return err != nil || invocation.verb != "unlock" || invocation.help
+	return invocation.verb, err == nil && !invocation.help
 }}
 
 // classify reads one invocation with the command grammar; a profile
@@ -316,8 +316,8 @@ func (cli *CLI) admitTeardownInvocation(ctx context.Context, definition command.
 // plan keeps its admission, whose history and source binding must still hold at execute;
 // otherwise the execute-time admission is the one of record. Execute rechecks a repair
 // admission after the owner barrier.
-func (cli *CLI) admitRPCOperation(ctx context.Context, loaded config.Loaded, definition command.Definition, arguments []string, execute bool) *rpc.Error {
-	yard := loaded.Context.YardName
+func (cli *CLI) admitRPCOperation(ctx context.Context, loaded config.Loaded, definition command.Definition, request grammar.Request, execute bool) *rpc.Error {
+	yard, arguments := loaded.Context.YardName, request.Args
 	cleanupRecovery := false
 	if definition.Family == command.FamilyCleanup {
 		_, err := cli.boundHardCleanupRecovery(ctx, loaded, arguments)

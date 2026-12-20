@@ -52,10 +52,10 @@ func pendingProfileCLI(log string, interactive bool, exit string) (*CLI, *bytes.
 	var output bytes.Buffer
 	env := map[string]string{"PATH": os.Getenv("PATH"), "PROVISION_LOG": log, "PROVISION_EXIT": exit}
 	return &CLI{
-		options:             Options{Program: "yard", Stdout: &output, Stderr: &output, Stdin: strings.NewReader("")},
-		env:                 env,
-		baseEnv:             env,
-		promptInputTerminal: func() bool { return interactive },
+		options: Options{Program: "yard", Stdout: &output, Stderr: &output, Stdin: strings.NewReader("")},
+		env:     env,
+		baseEnv: env,
+		engine:  engine{promptInputTerminal: func() bool { return interactive }},
 	}, &output
 }
 

@@ -72,7 +72,7 @@ func (prepared *preparedCommand) prepareClientProjects(ctx context.Context, _ *i
 	if err != nil {
 		return err
 	}
-	export, route, yard, err := cli.selectedClientProjects(ctx, prepared.Loaded, cli.env["SUBYARD_YARD"])
+	export, route, yard, err := cli.selectedClientProjects(ctx, prepared.Loaded, cli.selectedYard())
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (prepared *preparedCommand) prepareClientProjects(ctx context.Context, _ *i
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
 		result := domain.AdapterResult{Schema: 1, OperationID: prepared.Plan.OperationID, Status: "ok"}
 		// A prepared export cannot silently publish paths for a changed owner or route.
-		current, currentRoute, currentYard, err := cli.selectedClientProjects(ctx, prepared.Loaded, cli.env["SUBYARD_YARD"])
+		current, currentRoute, currentYard, err := cli.selectedClientProjects(ctx, prepared.Loaded, cli.selectedYard())
 		if err != nil {
 			return result, err
 		}

@@ -692,7 +692,7 @@ func (cli *CLI) applyTeardownYard(
 			return domain.AdapterResult{}, err
 		}
 	}
-	if execution.physicalChanged && cli.env["SUBYARD_SUDO_PREAUTHORIZED"] == "1" {
+	if execution.physicalChanged && cli.sudoPreauthorized() {
 		contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 	}
 	if execution.keepData {

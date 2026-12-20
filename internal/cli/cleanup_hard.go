@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -713,12 +712,7 @@ func (cli *CLI) detachCleanupBackup(ctx context.Context, loaded config.Loaded, j
 // hardCleanupOperation preserves reporting-only values throughout recovery,
 // including recreation, so an authorized rollback remains readable.
 func (cli *CLI) hardCleanupOperation() *CLI {
-	operation := *cli
-	operation.env = maps.Clone(cli.env)
-	operation.env["SUBYARD_PRESERVE_VM_REPORTING"] = "1"
-	// The recreation is the yard's init, from its first stage on.
-	operation.initDefaultIsolation = true
-	return &operation
+	return cli.child(childHardCleanup)
 }
 
 // Bootstrap the base guest before restoring projects: ordinary lifecycle and

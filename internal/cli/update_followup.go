@@ -58,13 +58,12 @@ func (cli *CLI) runActivationRepair(ctx context.Context, execution *releaseExecu
 	if assumeYes {
 		options.Arguments = append(options.Arguments, "--yes")
 	}
-	operation, err := New(options)
+	inputs := cli.commandInputs.WithoutBootstrapDraft()
+	operation, err := newCLI(options, nestedEngine{commandInputs: &inputs, promptInputTerminal: cli.promptInputTerminal})
 	if err != nil {
 		cli.errorf("prepare activation repair: %v", err)
 		return 1
 	}
-	operation.commandInputs = cli.commandInputs.WithoutBootstrapDraft()
 	operation.releaseRepairTarget = releasetransition.ReleaseID(execution.prepared.TargetRelease)
-	operation.promptInputTerminal = cli.promptInputTerminal
 	return operation.Run(ctx)
 }

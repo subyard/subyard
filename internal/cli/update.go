@@ -136,7 +136,7 @@ func (cli *CLI) prepareRelease(ctx context.Context, loaded config.Loaded, argume
 		DataHome:     loaded.Context.Paths.DataHome,
 		ConfigHome:   loaded.Context.Paths.ConfigHome,
 		RuntimeRoot:  loaded.Environment["YARD_RUNTIME_ROOT"],
-		OperationID:  cli.env["SUBYARD_OPERATION_ID"],
+		OperationID:  cli.operationID(),
 	})
 	runtimeConfig.ConfigurationState = func() []config.ConfigurationState { return cli.localConfigurationState(loaded) }
 	runtime := releaseruntime.New(runtimeConfig)

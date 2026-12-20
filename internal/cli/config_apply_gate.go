@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,9 +120,7 @@ func (cli *CLI) prepareActivationRepair(
 
 	// Match the trusted repair child, including inventory reloads: command
 	// overrides must never change what is assessed relative to what is written.
-	operation := *cli
-	operation.baseEnv = cli.freshMigrationEnvironment(cli.baseEnv, cli.options.RepositoryRoot)
-	operation.env = maps.Clone(operation.baseEnv)
+	operation := cli.child(childFreshEnvironment)
 	loaded, err := operation.resolveReleaseTransitionContext(ctx, yard, options.ConfigHome)
 	if err != nil {
 		return nil, nil

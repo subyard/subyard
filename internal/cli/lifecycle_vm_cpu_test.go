@@ -236,7 +236,7 @@ func TestLifecycleVMCPUPrivilegesSkipConvergedStart(t *testing.T) {
 				testkit.Reply{Script: "printf '%s\\n' \"$*\" >> \"$SUDO_LOG\"; return 1"})
 			fixture := &lifecycleCPUFixture{Incus: &testkit.Incus{}, t: t, ready: scenario.ready, err: scenario.failure}
 			program := &CLI{options: Options{Incus: fixture}, env: map[string]string{"PATH": cliFixture.Env("PATH"), "SUDO_LOG": log},
-				effectiveUID: func() int { return 1000 }, operatorTerminal: func() bool { return false }}
+				engine: engine{effectiveUID: func() int { return 1000 }, operatorTerminal: func() bool { return false }}}
 			var diagnostics bytes.Buffer
 			err := program.prepareLifecycleVMCPUPrivileges(context.Background(), &diagnostics,
 				domain.Context{IncusProject: "synthetic", YardInstanceName: "yard"},

@@ -117,10 +117,17 @@ type Request struct {
 	Attempt domain.Verb
 }
 
-// Leaves are the reader classifications that handler-owned parsers still
-// decide; their parsers live with the handlers until their feature moves.
+// Leaves are the parsers that still live with their handlers until their
+// feature moves; the grammar classifies what they parse.
 type Leaves struct {
-	SSHAgentReader func([]string) bool
+	// SSHAgentVerb is the ssh-agent verb; ok is false for help and for
+	// arguments the handler refuses.
+	SSHAgentVerb func([]string) (verb string, ok bool)
+}
+
+// verbReads is the reader class the registry Spec declares for a family's verb.
+func verbReads(family command.Family, verb string) bool {
+	return command.VerbReads(strings.TrimPrefix(family.String(), "@"), verb)
 }
 
 // Classify reads one core invocation.
@@ -145,24 +152,31 @@ func Classify(definition command.Definition, arguments []string, explicit bool, 
 		request.ReadOnlyVerb = ConfigReadOnly(arguments) || request.SyncCheck || request.SyncStatus
 		request.RegistrationRepair = ConfigRegistrationRepair(arguments)
 	case command.FamilyTestVMs:
-		request.ReadOnlyVerb = TestVMStatus(arguments) || request.TestVMLogs
+		// C2-QUIRK: logs reads only as the first argument; after the owner
+		// selection options, it is no reader.
+		verb := TestVMVerb(arguments)
+		request.ReadOnlyVerb = request.TestVMLogs || verb != "logs" && verbReads(command.FamilyTestVMs, verb)
 	case command.FamilyIntegration:
 		parsed, err := ParseIntegration(arguments)
-		request.ReadOnlyVerb = err == nil && parsed.Verb == "status"
+		request.ReadOnlyVerb = err == nil && verbReads(command.FamilyIntegration, parsed.Verb)
 	case command.FamilyProfile:
 		parsed, err := ParseProfile(arguments)
-		request.ReadOnlyVerb = err == nil && (parsed.Verb == "status" || parsed.Verb == "list")
+		request.ReadOnlyVerb = err == nil && verbReads(command.FamilyProfile, parsed.Verb)
 	case command.FamilyProjectState:
 		request.ReadOnlyVerb = len(arguments) > 0 && (arguments[0] == "check-role" || arguments[0] == "preview")
 	case command.FamilyNetwork:
-		request.ReadOnlyVerb = len(arguments) > 0 && arguments[0] == "status"
+		request.ReadOnlyVerb = len(arguments) > 0 && verbReads(command.FamilyNetwork, arguments[0])
 	case command.FamilyUpdate:
 		request.ReadOnlyVerb = UpdateCheck(arguments)
 	case command.FamilySSHAgent:
 		// Revocation must remain available during release recovery. Treat it like a
 		// reader only for preflight; its own typed action still audits the bounded
-		// mutation and never grants access.
-		request.ReadOnlyVerb = leaves.SSHAgentReader != nil && leaves.SSHAgentReader(arguments)
+		// mutation and never grants access. Help and refused arguments read too:
+		// the handler only prints them.
+		if leaves.SSHAgentVerb != nil {
+			verb, ok := leaves.SSHAgentVerb(arguments)
+			request.ReadOnlyVerb = !ok || verbReads(command.FamilySSHAgent, verb)
+		}
 	case command.FamilyCleanup:
 		request.CleanupHard = slices.Contains(arguments, "--hard")
 	case command.FamilyTeardown:
@@ -277,6 +291,23 @@ func CheckToken(arguments []string) bool {
 // JSONToken reports a bare --json token anywhere in the arguments.
 func JSONToken(arguments []string) bool {
 	return slices.Contains(arguments, "--json")
+}
+
+// ConsentToken reports a --yes or -y token anywhere in the arguments.
+// C2-QUIRK: unlike AssumeYes, it also reads past the first separator; the
+// release repairs that run in place of a refused command consent by it.
+func ConsentToken(arguments []string) bool {
+	return slices.Contains(arguments, "--yes") || slices.Contains(arguments, "-y")
+}
+
+// ProvisionList reports provision --list or -l anywhere in the arguments.
+func ProvisionList(arguments []string) bool {
+	return slices.Contains(arguments, "--list") || slices.Contains(arguments, "-l")
+}
+
+// OfflineToken reports a bare --offline token anywhere in the arguments.
+func OfflineToken(arguments []string) bool {
+	return slices.Contains(arguments, "--offline")
 }
 
 // HelpRequested reports a help option anywhere in the arguments.
@@ -415,10 +446,10 @@ func ConfigSyncStatus(arguments []string) []string {
 	return nil
 }
 
-// HostReadOnly is host help and host list.
+// HostReadOnly is host help, bare host and a reader verb alone (host list).
 func HostReadOnly(arguments []string) bool {
 	arguments = WithoutConsent(arguments)
-	return len(arguments) == 0 || HelpRequested(arguments) || (len(arguments) == 1 && arguments[0] == "list")
+	return len(arguments) == 0 || HelpRequested(arguments) || (len(arguments) == 1 && verbReads(command.FamilyHost, arguments[0]))
 }
 
 // TestVMLogs is test-vms logs.
@@ -434,6 +465,12 @@ func TestVMLogs(arguments []string) bool {
 
 // TestVMStatus is test-vms status, after the owner selection options.
 func TestVMStatus(arguments []string) bool {
+	return TestVMVerb(arguments) == "status"
+}
+
+// TestVMVerb is the first test-vms argument after consent and the owner
+// selection options.
+func TestVMVerb(arguments []string) string {
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
 		if argument == "-y" || argument == "--yes" {
@@ -443,9 +480,9 @@ func TestVMStatus(arguments []string) bool {
 			index++
 			continue
 		}
-		return argument == "status"
+		return argument
 	}
-	return false
+	return ""
 }
 
 // HostLogs is logs of host update, audit or RPC history.
@@ -467,6 +504,46 @@ func UpdateCheck(arguments []string) bool {
 		}
 	}
 	return check
+}
+
+// KeysExact selects public metadata workflows. Protected input
+// and internal exchanges keep their dedicated owner-local transport.
+func KeysExact(definition command.Definition, arguments []string) bool {
+	if definition.Name != "keys" || definition.Arg0 != "" {
+		return false
+	}
+	arguments = WithoutConsent(arguments)
+	if len(arguments) == 0 {
+		return false
+	}
+	switch arguments[0] {
+	case "rollback", "revoke", "delete", "materialize", "sync", "trust", "untrust", "move":
+		return true
+	case "resolve":
+		return slices.Contains(arguments[1:], "--choose") && !slices.Contains(arguments[1:], "--rotate")
+	case "auto-sync":
+		return len(arguments) > 1 && (arguments[1] == "pause" || arguments[1] == "resume")
+	default:
+		return false
+	}
+}
+
+// KeysProtected is a keys invocation that reads protected credential input.
+func KeysProtected(arguments []string) bool {
+	arguments = WithoutConsent(arguments)
+	if len(arguments) == 0 {
+		return false
+	}
+	switch arguments[0] {
+	case "add", "rotate":
+		return true
+	case "import":
+		return !slices.Contains(arguments[1:], "--dry-run")
+	case "resolve":
+		return slices.Contains(arguments[1:], "--rotate")
+	default:
+		return false
+	}
 }
 
 // Profile is a profile invocation.

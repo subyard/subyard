@@ -171,7 +171,7 @@ func (cli *CLI) runKeys(
 	definition command.Definition,
 	arguments []string,
 ) int {
-	if credentialExactInvocation(definition, arguments) || definition.Name == "keys" && credentialProtectedInvocation(arguments) {
+	if grammar.KeysExact(definition, arguments) || definition.Name == "keys" && grammar.KeysProtected(arguments) {
 		return cli.runPreparedKeys(ctx, loaded, definition, arguments)
 	}
 	runtime, err := cli.credentialRuntime(loaded)
@@ -190,7 +190,7 @@ func (cli *CLI) runKeys(
 	if definition.Name == "keys" {
 		name = publicKeysCommandName(arguments)
 	}
-	orchestrator := cli.operationOrchestrator(cli.env["SUBYARD_OPERATION_ID"], loaded, nil, &definition)
+	orchestrator := cli.operationOrchestrator(cli.operationID(), loaded, nil, &definition)
 	plan, err := orchestrator.PlanAction(
 		ctx, loaded.Context, name, domain.RemotePolicy(definition.Remote), prepared.Action,
 		domain.ActionDelta{Changed: prepared.Changed, Consequences: prepared.Consequences},
@@ -221,11 +221,11 @@ func (cli *CLI) runKeys(
 }
 
 func (cli *CLI) runRemoteKeys(ctx context.Context, loaded config.Loaded, definition command.Definition, arguments []string) int {
-	if credentialProtectedInvocation(arguments) {
+	if grammar.KeysProtected(arguments) {
 		cli.errorf("keys: protected credential input requires the owner host; run this command on the owner")
 		return 1
 	}
-	if credentialExactInvocation(definition, arguments) {
+	if grammar.KeysExact(definition, arguments) {
 		return cli.runPreparedKeys(ctx, loaded, definition, arguments)
 	}
 	return cli.forwardRemote(ctx, loaded.Context, definition.Name, arguments)

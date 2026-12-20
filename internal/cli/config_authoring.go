@@ -504,7 +504,7 @@ func (cli *CLI) planConfigAction(
 	unchanged bool,
 	consequence string,
 ) bool {
-	orchestrator := cli.operationOrchestrator(cli.env["SUBYARD_OPERATION_ID"], loaded, nil, nil)
+	orchestrator := cli.operationOrchestrator(cli.operationID(), loaded, nil, nil)
 	_, err := orchestrator.PlanAction(
 		ctx, loaded.Context, "config "+action, domain.RemoteOnOwner,
 		domain.ActionID("config."+action), domain.ActionDelta{

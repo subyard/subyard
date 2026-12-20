@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
-	"slices"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
@@ -50,7 +49,7 @@ func (cli *CLI) runCurrentMigration(ctx context.Context, definition command.Defi
 		cli.errorf("migrate: %v", err)
 		return 1
 	}
-	if cli.env["SUBYARD_NO_AUDIT"] == "" {
+	if !cli.noAudit() {
 		cli.audit(definition.Name, arguments, "", "")
 	}
 	prepared, err := cli.prepareCommand(ctx, prepareCommandRequest{
@@ -61,7 +60,7 @@ func (cli *CLI) runCurrentMigration(ctx context.Context, definition command.Defi
 	}
 	defer prepared.Close()
 	exit := cli.runPreparedCommand(ctx, prepared, yes || cli.env["ASSUME_YES"] == "1")
-	if !slices.Contains(arguments, "--check") {
+	if !grammar.CheckToken(arguments) {
 		cli.publishAfterCommand(ctx, definition, loaded, arguments)
 	}
 	return exit
@@ -78,7 +77,7 @@ func (prepared *preparedCommand) prepareCurrentMigration(ctx context.Context, _ 
 	}
 	prepared.Loaded = loaded
 	runtime := releaseruntime.New(cli.releaseRuntimeConfig(releaseruntime.RuntimeContext{
-		OperatorHome: loaded.Context.Paths.OperatorHome, DataHome: loaded.Context.Paths.DataHome, ConfigHome: loaded.Context.Paths.ConfigHome, RuntimeRoot: loaded.Environment["YARD_RUNTIME_ROOT"], OperationID: cli.env["SUBYARD_OPERATION_ID"],
+		OperatorHome: loaded.Context.Paths.OperatorHome, DataHome: loaded.Context.Paths.DataHome, ConfigHome: loaded.Context.Paths.ConfigHome, RuntimeRoot: loaded.Environment["YARD_RUNTIME_ROOT"], OperationID: cli.operationID(),
 	}))
 	operation, err := runtime.PrepareCurrentTransition(ctx, prepared.Arguments,
 		loaded.Context.Paths.ConfigHome, "default")

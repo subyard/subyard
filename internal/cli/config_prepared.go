@@ -571,7 +571,7 @@ func (prepared *preparedCommand) attachConfigApply(execution *configApplyExecuti
 }
 
 func (cli *CLI) executeConfigApply(ctx context.Context, execution *configApplyExecution, approvedSteps []domain.OperationStep, output io.Writer) error {
-	copyCLI := *cli
+	copyCLI := cli.child(childOutput)
 	copyCLI.options.Stdout, copyCLI.options.Stderr = output, output
 	if err := cli.refreshConfigApply(ctx, execution); err != nil {
 		return err
@@ -600,7 +600,7 @@ func (cli *CLI) executeConfigApply(ctx context.Context, execution *configApplyEx
 	// the barrier this command holds: one admission per operator command.
 	// Every other apply runs the ordinary child, admitted on its own.
 	if applier == nil && execution.inProcess {
-		applier = releaseTransitionConfigApplier{cli: &copyCLI}
+		applier = releaseTransitionConfigApplier{cli: copyCLI}
 	}
 	if applier == nil {
 		applier = dispatcherConfigApplier{path: cli.options.DispatcherPath, environment: cli.baseEnv, stdout: output, stderr: output}

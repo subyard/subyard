@@ -1296,7 +1296,7 @@ func (prepared *preparedCommand) prepareUpdate(ctx context.Context, _ *initBoots
 	prepared.preview = func() {
 		prepared.CLI.printUpdatePreview(execution)
 	}
-	if execution.prepared.Action == "update.check" && !slices.Contains(prepared.Arguments, "--json") {
+	if execution.prepared.Action == "update.check" && !grammar.JSONToken(prepared.Arguments) {
 		// The JSON report carries the same state as its configuration field.
 		// A yard load refusal is reported once, with the report.
 		prepared.readiness = func() {

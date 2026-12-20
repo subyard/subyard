@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -13,17 +14,17 @@ import (
 func TestCredentialExactInvocationTransportBoundary(t *testing.T) {
 	definition := command.Definition{Name: "keys"}
 	for _, args := range [][]string{{"revoke", "id"}, {"--yes", "delete", "id"}, {"resolve", "id", "--choose", "revision"}, {"auto-sync", "pause"}, {"materialize", "--all"}, {"sync", "--all"}, {"rollback", "id", "rev"}, {"trust", "@peer"}, {"untrust", "@peer"}, {"move", "id", "@peer"}} {
-		if !credentialExactInvocation(definition, args) {
+		if !grammar.KeysExact(definition, args) {
 			t.Fatalf("metadata invocation rejected: %v", args)
 		}
 	}
 	for _, args := range [][]string{{"add", "label"}, {"import", "file"}, {"import", "file", "--dry-run"}, {"rotate", "id"}, {"resolve", "id", "--rotate"}, {"resolve", "id", "--choose", "rev", "--rotate"}, {"status"}, {"auto-sync", "status"}} {
-		if credentialExactInvocation(definition, args) {
+		if grammar.KeysExact(definition, args) {
 			t.Fatalf("dedicated invocation accepted: %v", args)
 		}
 	}
 	definition.Arg0 = "_exchange"
-	if credentialExactInvocation(definition, []string{"revoke", "id"}) {
+	if grammar.KeysExact(definition, []string{"revoke", "id"}) {
 		t.Fatal("internal exchange exposed as exact public invocation")
 	}
 }

@@ -550,12 +550,10 @@ func (cli *CLI) powerActivationReconciler(
 		platform: func(ctx context.Context, _ activationApplicability) (ports.ReconcileStageRunner, error) {
 			// All registered yards must be loaded from candidate configuration,
 			// without treating the active CLI's resolved settings as overrides.
-			operation := *cli
-			operation.baseEnv = cli.freshMigrationEnvironment(cli.baseEnv, cli.options.RepositoryRoot)
-			operation.env = maps.Clone(operation.baseEnv)
+			operation := cli.child(childFreshEnvironment)
 			// The fresh environment drops inherited flags; keep only this process's verified one.
-			if cli.env["SUBYARD_SUDO_PREAUTHORIZED"] == "1" {
-				operation.env["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
+			if cli.sudoPreauthorized() {
+				operation.setSudoPreauthorized()
 			}
 			// Host power serves the yards that load. A yard whose own configuration
 			// is invalid is reported by the yard-scoped owners, not here.
@@ -706,7 +704,7 @@ func (applier releaseTransitionConfigApplier) ApplyConfig(
 		return platform.RefreshConfigs(ctx, consent)
 	}
 	// The in-process init --configs child writes with this consent.
-	child := *applier.cli
+	child := applier.cli.child(childConfigRefresh)
 	child.configConsent = consent
 	return child.runReleaseTransitionYardCommandIO(
 		ctx,
@@ -890,7 +888,7 @@ func (cli *CLI) coldInstallation() bool {
 }
 
 func (cli *CLI) releaseActivationOperation(requests ...releasetransition.ProcessRequest) *CLI {
-	operation := *cli
+	operation := cli.child(childReleaseActivation)
 	if len(requests) != 0 {
 		if operation.activation == nil {
 			request := requests[0]
@@ -903,19 +901,19 @@ func (cli *CLI) releaseActivationOperation(requests ...releasetransition.Process
 		operation.coldNative = operation.coldInstallation()
 		// Binding owners must preserve their ordinary applicability inputs.
 		// Yard loaders below already discard resolved caller settings.
-		return &operation
+		return operation
 	}
 	operation.coldNative = operation.coldInstallation()
 	environment := operation.freshMigrationEnvironment(
 		cli.baseEnv,
 		cli.options.RepositoryRoot,
 	)
-	if operationID := cli.env["SUBYARD_OPERATION_ID"]; operationID != "" {
+	if operationID := cli.operationID(); operationID != "" {
 		environment["SUBYARD_OPERATION_ID"] = operationID
 	}
 	operation.baseEnv = environment
 	operation.env = maps.Clone(environment)
-	return &operation
+	return operation
 }
 
 func (reconciler *materializedConfigActivationReconciler) Observe(

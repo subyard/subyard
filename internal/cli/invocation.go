@@ -104,7 +104,7 @@ func (cli *CLI) run(ctx context.Context) int {
 // grammarStage reads the global options and the command, and completes the
 // global queries and internal entry points that name no registry command.
 func (cli *CLI) grammarStage(ctx context.Context) (*invocation, int, bool) {
-	globals, err := grammar.ParseGlobals(append([]string(nil), cli.options.Arguments...), cli.env["SUBYARD_YARD"])
+	globals, err := grammar.ParseGlobals(append([]string(nil), cli.options.Arguments...), cli.selectedYard())
 	cli.argvJSON = globals.JSON
 	if err != nil {
 		cli.errorf("%v", err)
@@ -249,9 +249,9 @@ func (cli *CLI) earlyStage(inv *invocation) (int, bool) {
 		return 0, true
 	}
 	if inv.explicit {
-		cli.env["SUBYARD_YARD_EXPLICIT"] = "1"
+		cli.setYardExplicit()
 	}
-	cli.env["SUBYARD_YARD"] = inv.yard
+	cli.setSelectedYard(inv.yard)
 	ctx, yard, arguments, yes := inv.ctx, inv.yard, inv.args, inv.yes
 	switch early {
 	case grammar.EarlyCurrentMigration:
@@ -298,11 +298,11 @@ func (cli *CLI) gateStage(inv *invocation) (int, bool) {
 		code, err := cli.finishRegisteredInitMigrations(ctx, inv.yard, arguments, inv.yes)
 		if err != nil {
 			cli.errorf("init compatibility migrations: %v", err)
-			cli.recordSetupRefusal(definition, arguments, readOnly, inv.yard, "init_migration_failed", err)
+			cli.recordSetupRefusal(definition, inv.request, readOnly, inv.yard, "init_migration_failed", err)
 			return 1, true
 		}
 		if code > 0 {
-			cli.recordSetupRefusal(definition, arguments, readOnly, inv.yard, "init_migration_refused", nil)
+			cli.recordSetupRefusal(definition, inv.request, readOnly, inv.yard, "init_migration_refused", nil)
 			return code, true
 		}
 		if code == 0 {
@@ -313,7 +313,7 @@ func (cli *CLI) gateStage(inv *invocation) (int, bool) {
 	case admission.gate == gateRequired && !cli.releaseTransitionChild && !inv.identityRecovery:
 		if code, done := cli.admitReleaseGate(ctx, inv.yard, admission, inv.resource, arguments, inv.yes); done {
 			if inv.core && code != 0 {
-				cli.recordSetupRefusal(definition, arguments, readOnly, inv.yard, "release_gate_refused", nil)
+				cli.recordSetupRefusal(definition, inv.request, readOnly, inv.yard, "release_gate_refused", nil)
 			}
 			return code, true
 		}
@@ -464,9 +464,9 @@ func (cli *CLI) resolveTarget(inv *invocation) (invocationTarget, int, bool) {
 	}
 	allYards := core && (family == command.FamilyList || family == command.FamilyStatus || family == command.FamilyYards)
 	if allYards && strings.Contains(inv.yard, "/") {
-		cli.env["SUBYARD_INVENTORY_SELECTOR"] = inv.yard
+		cli.setInventorySelector(inv.yard)
 		inv.yard = "default"
-		cli.env["SUBYARD_YARD"] = inv.yard
+		cli.setSelectedYard(inv.yard)
 		*loaded, err = cli.loadContext(inv.yard)
 	}
 	if cli.serviceRemote == nil && strings.Contains(inv.yard, "/") && !allYards && !(core && family == command.FamilyClientProjects) {
@@ -480,7 +480,7 @@ func (cli *CLI) resolveTarget(inv *invocation) (invocationTarget, int, bool) {
 		(family == command.FamilyList || family == command.FamilyYards) &&
 		config.IsRetiredYardTemplate(err) {
 		inv.yard = "default"
-		cli.env["SUBYARD_YARD"] = inv.yard
+		cli.setSelectedYard(inv.yard)
 		*loaded, err = cli.loadContext(inv.yard)
 	}
 	if err != nil {
@@ -585,7 +585,7 @@ func (cli *CLI) reportTargetRefusal(inv *invocation, err error) {
 		}
 	}
 	if inv.core {
-		cli.recordSetupRefusal(definition, inv.args, inv.admission.readOnly, yard, "configuration_invalid", err)
+		cli.recordSetupRefusal(definition, inv.request, inv.admission.readOnly, yard, "configuration_invalid", err)
 	}
 }
 
@@ -603,7 +603,7 @@ func (cli *CLI) scopeStage(inv *invocation) (int, bool) {
 	inv.args = arguments
 	inv.request = classify(inv.definition, inv.core, inv.args, inv.explicit)
 	if inv.request.Full {
-		cli.env["SUBYARD_NO_AUDIT"] = "1"
+		cli.setNoAudit()
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 	} else if !cli.releaseTransitionChild {
 		if code, done := cli.admitTeardownGate(inv.ctx, inv.yard, inv.args); done {
@@ -616,7 +616,7 @@ func (cli *CLI) scopeStage(inv *invocation) (int, bool) {
 // auditStage records the invocation in the audit log, once, at the point
 // its dispatch commits to running.
 func (cli *CLI) auditStage(inv *invocation, arguments []string, yard, remote string) {
-	if cli.env["SUBYARD_NO_AUDIT"] == "" {
+	if !cli.noAudit() {
 		cli.audit(inv.name, arguments, yard, remote)
 	}
 }
@@ -637,7 +637,7 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 	cli.ensureOperationID()
 	if core && definition.Family == command.FamilyTestVMs && inv.request.TestVMLogs {
 		orchestrator := cli.operationOrchestrator(
-			cli.env["SUBYARD_OPERATION_ID"], loaded, nil, &definition,
+			cli.operationID(), loaded, nil, &definition,
 		)
 		plan, planErr := orchestrator.PlanAction(
 			ctx, loaded.Context, definition.Name, domain.RemotePolicy(definition.Remote),
@@ -779,7 +779,7 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 func directExact(loaded config.Loaded, definition command.Definition, arguments []string) bool {
 	switch definition.Family {
 	case command.FamilyKeys:
-		return credentialExactInvocation(definition, arguments)
+		return grammar.KeysExact(definition, arguments)
 	case command.FamilyConfig:
 		return configExactInvocation(loaded, arguments)
 	}
@@ -818,7 +818,7 @@ func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYe
 				cli.errorf("update history: %v", historyErr)
 			}
 		}
-		cli.recordSetupRefusal(definition, inv.args, readOnly, loaded.Context.YardName, "preparation_failed", prepareErr)
+		cli.recordSetupRefusal(definition, inv.request, readOnly, loaded.Context.YardName, "preparation_failed", prepareErr)
 		exit := cli.reportPreparationError(definition, prepareErr)
 		if !readOnly && !check {
 			cli.publishAfterCommand(ctx, definition, loaded, inv.args)

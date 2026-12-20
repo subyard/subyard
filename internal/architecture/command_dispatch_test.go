@@ -30,7 +30,9 @@ func TestCommandHandlerColumnIsPrivate(t *testing.T) {
 
 // Argv is read by the grammar: the CLI reads its command line only in the
 // grammar stage, and the later invocation stages decide by the typed Request,
-// never by comparing argument tokens.
+// never by comparing argument tokens. No CLI file searches arguments for a
+// token; the grammar names each such predicate. Handler leaf parsers still
+// compare the tokens of their own payload.
 func TestCLIArgvOnlyInGrammar(t *testing.T) {
 	root := filepath.Join("..", "cli")
 	files, err := filepath.Glob(filepath.Join(root, "*.go"))
@@ -77,7 +79,7 @@ func TestCLIArgvOnlyInGrammar(t *testing.T) {
 						}
 					}
 				case *ast.CallExpr:
-					if selector, ok := node.Fun.(*ast.SelectorExpr); ok && base == "invocation.go" && !grammarStage &&
+					if selector, ok := node.Fun.(*ast.SelectorExpr); ok && !grammarStage &&
 						selector.Sel.Name == "Contains" && slices.ContainsFunc(node.Args, flagLiteral) {
 						t.Errorf("%s searches the arguments for a token", site)
 					}

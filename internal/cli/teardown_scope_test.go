@@ -45,7 +45,7 @@ func TestTeardownScopeSelectionPrecedesConsent(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			input := strings.NewReader(test.input)
 			output := &bytes.Buffer{}
-			program := &CLI{env: map[string]string{"ASSUME_YES": test.assume}, options: Options{Stdin: input, Stdout: output}, promptInputTerminal: func() bool { return test.terminal }}
+			program := &CLI{env: map[string]string{"ASSUME_YES": test.assume}, options: Options{Stdin: input, Stdout: output}, engine: engine{promptInputTerminal: func() bool { return test.terminal }}}
 			arguments, err := program.chooseTeardownScope(domain.Context{YardName: "selected", AccessKind: domain.AccessLocal}, test.arguments)
 			if test.declined {
 				if !errors.Is(err, domain.ErrOperationDeclined) {
