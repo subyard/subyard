@@ -63,7 +63,7 @@ func TestAdmissionStartsOnlyVMsIncusLostAtAGuestReboot(t *testing.T) {
 				log = lostReboot(time.Minute)
 			}
 			admission := &Admission{
-				Log:   func(context.Context, string, string) (string, error) { return log, test.logErr },
+				Log:   func(context.Context, string, string) (string, bool, error) { return log, false, test.logErr },
 				Store: Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return boot.Add(time.Hour) },
 			}
 			for _, starting := range []bool{false, true} {
@@ -79,7 +79,9 @@ func TestAdmissionWaitsForTheStopToSettle(t *testing.T) {
 	stopped := boot.Add(time.Minute + 5*time.Millisecond)
 	now := stopped.Add(10 * time.Second)
 	admission := &Admission{
-		Log:   func(context.Context, string, string) (string, error) { return lostReboot(time.Minute), nil },
+		Log: func(context.Context, string, string) (string, bool, error) {
+			return lostReboot(time.Minute), false, nil
+		},
 		Store: Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return now },
 	}
 	if admitted, err := admission.Admit(context.Background(), vmYard("Stopped"), true); err != nil || admitted {
@@ -96,11 +98,11 @@ func TestAdmissionWaitsForTheStopToSettle(t *testing.T) {
 // A guest that loses its reboot again right after each restart is left stopped after
 // RestartLimit restarts, which yard status reports; a stable run counts afresh.
 func TestAdmissionBoundsRestartsInARow(t *testing.T) {
-	log := lostReboot(time.Minute)
+	log, truncated := lostReboot(time.Minute), false
 	now := boot.Add(time.Hour)
 	var out strings.Builder
 	admission := &Admission{
-		Log:   func(context.Context, string, string) (string, error) { return log, nil },
+		Log:   func(context.Context, string, string) (string, bool, error) { return log, truncated, nil },
 		Store: Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return now }, Out: &out,
 	}
 	instance := vmYard("Stopped")
@@ -125,6 +127,16 @@ func TestAdmissionBoundsRestartsInARow(t *testing.T) {
 	log = lostReboot(StableRun)
 	if admitted, err := admission.Admit(context.Background(), instance, true); err != nil || !admitted {
 		t.Fatalf("a stable run did not count afresh: %v, %v", admitted, err)
+	}
+	// A cut log lost its run's start; only a long run fills it.
+	for range RestartLimit - 1 {
+		if _, err := admission.Admit(context.Background(), instance, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log, truncated = lostReboot(time.Minute), true
+	if admitted, err := admission.Admit(context.Background(), instance, true); err != nil || !admitted {
+		t.Fatalf("a truncated log did not count as a stable run: %v, %v", admitted, err)
 	}
 }
 

@@ -108,15 +108,16 @@ func StatusLine(instance ports.InstanceInfo, log string, now time.Time, yard str
 	if yard != "" && yard != "default" {
 		start = "yard -Y " + yard + " start"
 	}
-	return fmt.Sprintf("Incus left the yard stopped at a guest reboot at %s; the watcher did not start it; next: %s",
+	return fmt.Sprintf("Incus left the yard stopped at a guest reboot at %s; the watcher has not started it; next: %s",
 		run.StoppedAt.UTC().Format(time.RFC3339), start)
 }
 
 // Admission decides which stopped yards are started again. It is the boot reconciler's
 // GuestResetStart hook.
 type Admission struct {
-	// Log reads the QMP log of the instance's current QEMU run.
-	Log   func(ctx context.Context, project, name string) (string, error)
+	// Log reads the end of the QMP log of the instance's current QEMU run; truncated says the
+	// read cut its start.
+	Log   func(ctx context.Context, project, name string) (log string, truncated bool, err error)
 	Store Store
 	Now   func() time.Time
 	Out   io.Writer
@@ -135,7 +136,7 @@ func (admission *Admission) Admit(ctx context.Context, instance ports.InstanceIn
 		return false, nil
 	}
 	reference := instance.Project + "/" + instance.Name
-	log, err := admission.Log(ctx, instance.Project, instance.Name)
+	log, truncated, err := admission.Log(ctx, instance.Project, instance.Name)
 	if err != nil {
 		if starting {
 			admission.printf("could not read the QMP log of %s; left as is: %v", reference, err)
@@ -156,7 +157,8 @@ func (admission *Admission) Admit(ctx context.Context, instance ports.InstanceIn
 	if err != nil {
 		return false, err
 	}
-	if !run.StartedAt.IsZero() && run.StoppedAt.Sub(run.StartedAt) >= StableRun {
+	// A log too long to read whole comes from a long run.
+	if truncated || !run.StartedAt.IsZero() && run.StoppedAt.Sub(run.StartedAt) >= StableRun {
 		record.Restarts, record.RefusedStop = 0, time.Time{}
 	}
 	if record.Restarts >= RestartLimit {

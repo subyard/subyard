@@ -849,7 +849,7 @@ func (cli *CLI) printGuestResetRefusal(ctx context.Context, incus ports.Incus, y
 		return
 	}
 	reader, ok := incus.(interface {
-		QMPLog(context.Context, string, string) (string, error)
+		QMPLog(context.Context, string, string) (string, bool, error)
 	})
 	if !ok {
 		return
@@ -860,7 +860,7 @@ func (cli *CLI) printGuestResetRefusal(ctx context.Context, incus ports.Incus, y
 	if err != nil {
 		return
 	}
-	log, err := reader.QMPLog(readCtx, yard.IncusProject, yard.YardInstanceName)
+	log, _, err := reader.QMPLog(readCtx, yard.IncusProject, yard.YardInstanceName)
 	if err != nil {
 		return
 	}

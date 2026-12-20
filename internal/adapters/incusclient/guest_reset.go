@@ -17,28 +17,29 @@ const QMPLogLimit = 4 << 20
 // QMPLog reads the end of the QMP log of the instance's current or last QEMU run. Incus logs
 // QMP commands too and starts the log afresh only with a start, so a long run's log can exceed
 // QMPLogLimit; the whole log is read and only its last QMPLogLimit bytes, from a line start, kept.
-func (client *Client) QMPLog(ctx context.Context, project, name string) (string, error) {
+// truncated reports such a cut, which loses the run's start.
+func (client *Client) QMPLog(ctx context.Context, project, name string) (log string, truncated bool, err error) {
 	server, err := client.connect(ctx, true)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	content, err := server.UseProject(project).GetInstanceLogfile(name, "qemu.qmp.log")
 	if err != nil {
-		return "", normalizeError("read QMP log", err)
+		return "", false, normalizeError("read QMP log", err)
 	}
 	defer content.Close()
 	stop := context.AfterFunc(ctx, func() { content.Close() })
 	defer stop()
-	tail, err := readTail(content, QMPLogLimit)
+	log, truncated, err = readTail(content, QMPLogLimit)
 	if err != nil {
-		return "", normalizeError("read QMP log", err)
+		return "", false, normalizeError("read QMP log", err)
 	}
-	return tail, nil
+	return log, truncated, nil
 }
 
 // readTail returns the last limit bytes of reader, from the first line start among them
-// when the reader held more.
-func readTail(reader io.Reader, limit int) (string, error) {
+// when the reader held more, and whether it held more.
+func readTail(reader io.Reader, limit int) (string, bool, error) {
 	buffer := make([]byte, 0, 2*limit)
 	chunk := make([]byte, 64<<10)
 	truncated := false
@@ -53,7 +54,7 @@ func readTail(reader io.Reader, limit int) (string, error) {
 			break
 		}
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if len(buffer) > limit {
@@ -66,7 +67,7 @@ func readTail(reader io.Reader, limit int) (string, error) {
 			buffer = nil
 		}
 	}
-	return string(buffer), nil
+	return string(buffer), truncated, nil
 }
 
 // GuestResetSignals subscribes to the Incus events that can mark an instance Incus left

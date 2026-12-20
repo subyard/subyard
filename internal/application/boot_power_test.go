@@ -782,7 +782,7 @@ func TestBootGuestResetPassRecordsTheRestartBound(t *testing.T) {
 	fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"p/lost": lost}}
 	var out strings.Builder
 	admission := &guestreset.Admission{
-		Log:   func(context.Context, string, string) (string, error) { return log, nil },
+		Log:   func(context.Context, string, string) (string, bool, error) { return log, false, nil },
 		Store: guestreset.Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return stoppedAt.Add(time.Hour) }, Out: &out,
 	}
 	reconciler := BootPowerReconciler{
