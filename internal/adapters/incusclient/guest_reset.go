@@ -1,18 +1,22 @@
 package incusclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 
 	"github.com/lxc/incus/v7/shared/api"
 )
 
-// QMPLogLimit bounds the QMP log of one QEMU run that is read.
+// QMPLogLimit bounds the part of the QMP log that is kept: its end, where a lost reboot shows.
 const QMPLogLimit = 4 << 20
 
-// QMPLog reads the QMP log of the instance's current or last QEMU run.
+// QMPLog reads the end of the QMP log of the instance's current or last QEMU run. Incus logs
+// QMP commands too and starts the log afresh only with a start, so a long run's log can exceed
+// QMPLogLimit; the whole log is read and only its last QMPLogLimit bytes, from a line start, kept.
 func (client *Client) QMPLog(ctx context.Context, project, name string) (string, error) {
 	server, err := client.connect(ctx, true)
 	if err != nil {
@@ -25,11 +29,44 @@ func (client *Client) QMPLog(ctx context.Context, project, name string) (string,
 	defer content.Close()
 	stop := context.AfterFunc(ctx, func() { content.Close() })
 	defer stop()
-	payload, err := io.ReadAll(io.LimitReader(content, QMPLogLimit))
+	tail, err := readTail(content, QMPLogLimit)
 	if err != nil {
 		return "", normalizeError("read QMP log", err)
 	}
-	return string(payload), nil
+	return tail, nil
+}
+
+// readTail returns the last limit bytes of reader, from the first line start among them
+// when the reader held more.
+func readTail(reader io.Reader, limit int) (string, error) {
+	buffer := make([]byte, 0, 2*limit)
+	chunk := make([]byte, 64<<10)
+	truncated := false
+	for {
+		count, err := reader.Read(chunk)
+		buffer = append(buffer, chunk[:count]...)
+		if len(buffer) > 2*limit-len(chunk) {
+			buffer = append(buffer[:0], buffer[len(buffer)-limit:]...)
+			truncated = true
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(buffer) > limit {
+		buffer, truncated = buffer[len(buffer)-limit:], true
+	}
+	if truncated {
+		if newline := bytes.IndexByte(buffer, '\n'); newline >= 0 {
+			buffer = buffer[newline+1:]
+		} else {
+			buffer = nil
+		}
+	}
+	return string(buffer), nil
 }
 
 // GuestResetSignals subscribes to the Incus events that can mark an instance Incus left

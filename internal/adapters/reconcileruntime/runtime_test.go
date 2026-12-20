@@ -774,7 +774,6 @@ esac
 		"PATH=" + bin, "SUBYARD_POWER_RECONCILER_PATH=" + reconciler,
 		"SUBYARD_POWER_ENGINE_SOURCE=" + reconcilerSource, "SUBYARD_POWER_UNIT_PATH=" + unit,
 		"POWER_LOAD_STATE=loaded", "POWER_NEED_RELOAD=no",
-		"SUBYARD_GUEST_RESET_STATE_DIR=" + filepath.Join(root, "guest-reset"),
 	}}
 	// Run the real installer with a fixture engine and manager, keeping every
 	// write under the private root and never invoking host sudo or systemd.

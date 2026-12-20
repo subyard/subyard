@@ -30,8 +30,6 @@ NFT_DROPIN_TEMPLATE="$SCRIPT_DIR/../config/systemd/subyard-nftables-egress.conf.
 WATCH_UNIT_PATH="$(dirname "$UNIT_PATH")/subyard-guest-reset-watch.service"
 WATCH_UNIT_NAME="$(basename "$WATCH_UNIT_PATH")"
 WATCH_TEMPLATE="$SCRIPT_DIR/../config/systemd/subyard-guest-reset-watch.service.in"
-# The watcher's restart records; yard status reads them as an incus-admin operator.
-WATCH_STATE_DIR="${SUBYARD_GUEST_RESET_STATE_DIR:-/var/lib/subyard-guest-reset}"
 
 action=install
 for arg in "$@"; do
@@ -187,7 +185,6 @@ if [ ! -f "$WATCH_UNIT_PATH" ] || ! cmp -s "$watch_tmp" "$WATCH_UNIT_PATH"; then
   watch_changed=1
   ok "installed $WATCH_UNIT_PATH"
 fi
-install -d -o root -g incus-admin -m 0750 "$WATCH_STATE_DIR"
 systemctl daemon-reload
 if ! systemctl is-enabled --quiet "$UNIT_NAME"; then
   systemctl enable "$UNIT_NAME" >/dev/null

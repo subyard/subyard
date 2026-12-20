@@ -515,21 +515,21 @@ func main() {
 			fmt.Fprintln(os.Stderr, "subyard-guest-reset: _guest-reset-watch accepts only probe")
 			os.Exit(2)
 		}
+		// The unit's root-only runtime directory holds the restart counts.
+		runtimeDirectory := os.Getenv("RUNTIME_DIRECTORY")
+		if runtimeDirectory == "" {
+			fmt.Fprintln(os.Stderr, "subyard-guest-reset: RUNTIME_DIRECTORY is required")
+			os.Exit(2)
+		}
 		admission := &guestreset.Admission{
-			Log: client.QMPLog, Store: guestreset.Store{Dir: guestreset.StateDir}, Now: time.Now, Out: os.Stdout,
+			Log: client.QMPLog, Store: guestreset.Store{Dir: runtimeDirectory}, Now: time.Now, Out: os.Stdout,
 		}
 		reconciler.GuestResetStart = admission.Admit
 		watcher := guestreset.Watcher{
 			Subscribe: client.GuestResetSignals, Now: time.Now, After: time.After, Out: os.Stderr,
 			Scan: func(ctx context.Context) (time.Time, error) {
-				// A hung Incus call must not hold the power lock for good.
 				ctx, cancel := context.WithTimeout(ctx, guestreset.PassTimeout)
 				defer cancel()
-				if instances, err := client.ListInstances(ctx); err == nil {
-					if err := admission.Store.Prune(instances); err != nil {
-						fmt.Fprintf(os.Stderr, "subyard-guest-reset: prune records of deleted yards: %v\n", err)
-					}
-				}
 				result, err := reconciler.Run(ctx)
 				for _, reference := range result.Started {
 					fmt.Fprintf(os.Stdout, "subyard-guest-reset: started %s\n", reference)

@@ -29,17 +29,14 @@ import (
 
 // A stop younger than Settle may still be Incus's own restart. RestartLimit restarts in a row
 // whose guests ran shorter than StableRun bound a guest that resets itself in a loop.
-// PassTimeout bounds one pass, so a hung Incus call cannot hold the power lock for good.
+// PassTimeout bounds the context of one pass; an Incus call that ignores its context, such as an
+// operation wait, is not bounded by it.
 const (
 	Settle       = 30 * time.Second
 	RestartLimit = 3
 	StableRun    = 10 * time.Minute
 	PassTimeout  = 5 * time.Minute
 )
-
-// StateDir holds one record per yard. The installer creates it for group incus-admin, so yard
-// status reads the records as the operator.
-const StateDir = "/var/lib/subyard-guest-reset"
 
 const (
 	managedKey     = "user.subyard.managed"
@@ -52,11 +49,13 @@ const (
 type Record struct {
 	UUID     string `json:"uuid"`
 	Restarts int    `json:"restarts"`
-	// RefusedStop is the stop the limit refused, so it is reported once.
+	// RefusedStop is the stop the limit refused, so it is logged once.
 	RefusedStop time.Time `json:"refused_stop,omitzero"`
 }
 
-// Store keeps the records under Dir.
+// Store keeps the records under Dir, the watcher's root-only runtime directory: the counts
+// last while the unit runs, and the boot reconciler starts yards with desired power running
+// at boot anyway.
 type Store struct{ Dir string }
 
 func (store Store) path(project, name string) string {
@@ -88,70 +87,29 @@ func (store Store) write(instance ports.InstanceInfo, record Record) error {
 	}
 	path := store.path(instance.Project, instance.Name)
 	return safefs.WriteFile(path, append(payload, '\n'), safefs.Options{
-		Mode: 0o640, ParentMode: 0o750, TempPattern: "." + filepath.Base(path) + ".*",
+		Mode: 0o600, ParentMode: 0o700, TempPattern: "." + filepath.Base(path) + ".*",
 	})
 }
 
-// Prune removes the records of yards that are no longer listed among instances.
-func (store Store) Prune(instances []ports.InstanceInfo) error {
-	listed := make(map[string]bool, len(instances))
-	for _, instance := range instances {
-		listed[store.path(instance.Project, instance.Name)] = true
-	}
-	projects, err := os.ReadDir(store.Dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var failures []error
-	for _, project := range projects {
-		if !project.IsDir() {
-			continue
-		}
-		directory := filepath.Join(store.Dir, project.Name())
-		records, err := os.ReadDir(directory)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		left := len(records)
-		for _, record := range records {
-			path := filepath.Join(directory, record.Name())
-			if !record.Type().IsRegular() || !strings.HasSuffix(record.Name(), ".json") || listed[path] {
-				continue
-			}
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				failures = append(failures, err)
-				continue
-			}
-			left--
-		}
-		if left == 0 {
-			if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) {
-				failures = append(failures, err)
-			}
-		}
-	}
-	return errors.Join(failures...)
-}
-
-// Refusal is the yard status line for a stopped yard that the limit left stopped, or "".
-func Refusal(store Store, instance ports.InstanceInfo, yard string) string {
-	if !strings.EqualFold(instance.Status, "stopped") || instance.Config[desiredKey] != string(domain.PowerRunning) {
+// StatusLine is the yard status line for a stopped VM yard whose desired power is running and
+// whose QMP log ends in Incus quitting QEMU at the guest's reset at least twice Settle ago, so
+// the watcher has not started it: it reached the restart limit, a guard refused its start, or
+// the watcher does not run. It is "" for any other yard.
+func StatusLine(instance ports.InstanceInfo, log string, now time.Time, yard string) string {
+	if instance.Type != domain.YardVM || !strings.EqualFold(instance.Status, "stopped") ||
+		instance.Config[desiredKey] != string(domain.PowerRunning) {
 		return ""
 	}
-	record, err := store.Read(instance)
-	if err != nil || record.RefusedStop.IsZero() {
+	run, ok := incusqmp.GuestResetStop(log)
+	if !ok || now.Sub(run.StoppedAt) < 2*Settle {
 		return ""
 	}
 	start := "yard start"
 	if yard != "" && yard != "default" {
 		start = "yard -Y " + yard + " start"
 	}
-	return fmt.Sprintf("Incus lost a guest reboot at %s again after %d automatic restarts; left stopped; next: %s",
-		record.RefusedStop.UTC().Format(time.RFC3339), record.Restarts, start)
+	return fmt.Sprintf("Incus left the yard stopped at a guest reboot at %s; the watcher did not start it; next: %s",
+		run.StoppedAt.UTC().Format(time.RFC3339), start)
 }
 
 // Admission decides which stopped yards are started again. It is the boot reconciler's
@@ -168,9 +126,8 @@ type Admission struct {
 // Admit admits a managed, initialized VM yard whose desired power is running and that Incus
 // left STOPPED at a guest reset at least Settle ago, within RestartLimit. A running yard, an
 // unreadable log and any other stop are not admitted. A stop over the limit is recorded and
-// reported once, so yard status shows it. With starting set, the caller holds the power lock
-// on a fresh read and starts the yard once Admit returns true, so Admit counts the restart
-// durably first.
+// logged once. With starting set, the caller holds the power lock on a fresh read and starts
+// the yard once Admit returns true, so Admit counts the restart first.
 func (admission *Admission) Admit(ctx context.Context, instance ports.InstanceInfo, starting bool) (bool, error) {
 	if instance.Type != domain.YardVM || !strings.EqualFold(instance.Status, "stopped") ||
 		instance.Config[managedKey] != "true" || instance.Config[initializedKey] != "true" ||
@@ -215,7 +172,7 @@ func (admission *Admission) Admit(ctx context.Context, instance ports.InstanceIn
 	}
 	record.Restarts++
 	record.RefusedStop = time.Time{}
-	// The count is durable before the start, so an interrupted pass cannot restart without bound.
+	// The count is written before the start, so an interrupted pass cannot restart without bound.
 	if err := admission.Store.write(instance, record); err != nil {
 		return false, err
 	}

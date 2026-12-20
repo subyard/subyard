@@ -207,11 +207,15 @@ func (runner LifecycleRunner) CommitStopped(ctx context.Context) error {
 	if _, err := runner.Power.Ensure(ctx, runner.Yard); err != nil {
 		return fmt.Errorf("prepare power metadata: %w", err)
 	}
-	if err := runner.commit(ctx, domain.PowerStopped); err != nil {
+	if err := runner.commit(ctx, domain.PowerStopped); err != nil && !errors.Is(err, errStartedBeforeStop) {
 		return fmt.Errorf("the yard is stopped but %w", err)
+	} else if err != nil {
+		return err
 	}
 	return nil
 }
+
+var errStartedBeforeStop = errors.New("the yard was started again before the stop could be committed; rerun yard stop")
 
 // commit verifies that the yard is in the desired power state and commits it; a stop holds
 // StopCommitLock from that check through the commit.
@@ -228,6 +232,9 @@ func (runner LifecycleRunner) commit(ctx context.Context, desired domain.Desired
 		return fmt.Errorf("desired power was not committed: verify physical power: %w", err)
 	}
 	if !strings.EqualFold(observed.Status, string(desired)) {
+		if desired == domain.PowerStopped {
+			return errStartedBeforeStop
+		}
 		return fmt.Errorf("the instance is not %s at the desired power commit", desired)
 	}
 	// Only init's finalize stage marks a yard initialized; start and stop keep

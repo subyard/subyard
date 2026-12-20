@@ -49,8 +49,6 @@ type producerFile struct {
 	expected []byte
 	helper   bool
 	owned    bool
-	// state is a producer's root-owned state directory of regular files.
-	state bool
 }
 
 var publicationSuffix = regexp.MustCompile(`^\n\[Service\]\nEnvironment=SUBYARD_PUBLICATION_CONTRACTS=[A-Za-z0-9+/=]+\n$`)
@@ -78,9 +76,6 @@ func captureService(scope string, units []string, files []producerFile, uid uint
 	helpers := slices.ContainsFunc(files, func(file producerFile) bool { return file.helper })
 	for _, file := range files {
 		err := add(file.path, func(parent int, name string, facts []Entry) error {
-			if file.state {
-				return checkStateTree(facts, uid)
-			}
 			mode := uint32(0644)
 			if file.helper {
 				mode = 0755
@@ -117,7 +112,7 @@ func captureService(scope string, units []string, files []producerFile, uid uint
 		}
 	}
 	for _, file := range files {
-		if file.helper || file.state {
+		if file.helper {
 			continue
 		}
 		for _, target := range []string{"timers.target.wants", "sockets.target.wants", "multi-user.target.wants", "incus.service.wants"} {
@@ -150,19 +145,6 @@ func captureService(scope string, units []string, files []producerFile, uid uint
 	}
 	slices.SortStableFunc(artifacts, func(left, right ports.TeardownArtifact) int { return strings.Compare(left.Path, right.Path) })
 	return RecoveryService{Scope: scope, Units: units, Artifacts: artifacts}, nil
-}
-
-// checkStateTree accepts a state directory of mode 0750 holding only directories and regular
-// files of its owner that others cannot write.
-func checkStateTree(facts []Entry, uid uint32) error {
-	for index, fact := range facts {
-		kind := fact.Mode & unix.S_IFMT
-		safe := fact.UID == uid && fact.Mode&0o002 == 0 && (kind == unix.S_IFDIR || index != 0 && kind == unix.S_IFREG)
-		if !safe || index == 0 && fact.Mode&0o7777 != 0o750 {
-			return guardRefusal("unsafe producer state directory")
-		}
-	}
-	return nil
 }
 
 func lexists(path string) bool { _, err := os.Lstat(path); return err == nil }
@@ -263,8 +245,7 @@ func coreProducers(root string, installation Installation, environment map[strin
 			if err == nil {
 				const watchUnit = "subyard-guest-reset-watch.service"
 				units = append([]string{watchUnit}, units...)
-				files = append(files, producerFile{path: filepath.Join(filepath.Dir(unit), watchUnit), expected: render(watchTemplate)},
-					producerFile{path: value("SUBYARD_GUEST_RESET_STATE_DIR", "/var/lib/subyard-guest-reset"), state: true})
+				files = append(files, producerFile{path: filepath.Join(filepath.Dir(unit), watchUnit), expected: render(watchTemplate)})
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return nil, err
 			}

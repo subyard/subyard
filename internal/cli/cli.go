@@ -842,21 +842,33 @@ func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, inde
 	}
 }
 
-// printGuestResetRefusal names a stopped yard that the host guest-reset watcher left
-// stopped after its restart limit. Only that rare state costs a read.
+// printGuestResetRefusal names a stopped VM yard that Incus left stopped at a guest reboot and
+// the host guest-reset watcher did not start. Only a stopped yard that should run costs a read.
 func (cli *CLI) printGuestResetRefusal(ctx context.Context, incus ports.Incus, yard domain.Context, status domain.YardStatus) {
 	if status.State != "STOPPED" || status.Desired != string(domain.PowerRunning) || yard.YardKind != domain.YardVM {
 		return
 	}
-	instance, err := incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
+	reader, ok := incus.(interface {
+		QMPLog(context.Context, string, string) (string, error)
+	})
+	if !ok {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	instance, err := incus.Instance(readCtx, yard.IncusProject, yard.YardInstanceName)
 	if err != nil {
 		return
 	}
-	directory := cli.env["SUBYARD_GUEST_RESET_STATE_DIR"]
-	if directory == "" {
-		directory = guestreset.StateDir
+	log, err := reader.QMPLog(readCtx, yard.IncusProject, yard.YardInstanceName)
+	if err != nil {
+		return
 	}
-	if line := guestreset.Refusal(guestreset.Store{Dir: directory}, instance, yard.YardName); line != "" {
+	var clock ports.Clock = wallClock{}
+	if cli.options.Clock != nil {
+		clock = cli.options.Clock
+	}
+	if line := guestreset.StatusLine(instance, log, clock.Now(), yard.YardName); line != "" {
 		fmt.Fprintf(cli.options.Stdout, "  reboot   %s\n", line)
 	}
 }

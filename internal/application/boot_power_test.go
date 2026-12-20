@@ -771,7 +771,7 @@ func TestBootGuestResetPassStartsOnlyAdmittedYards(t *testing.T) {
 }
 
 // A pass that finds a yard Incus lost again after RestartLimit restarts leaves it stopped and
-// records the refusal that yard status reports.
+// logs the refusal once.
 func TestBootGuestResetPassRecordsTheRestartBound(t *testing.T) {
 	stoppedAt := time.Unix(1797720104, 0)
 	log := fmt.Sprintf(`[x] Event: {"timestamp": {"seconds": %d, "microseconds": 0}, "event": "RESET", "data": {"guest": true, "reason": "guest-reset"}}`+"\n"+
@@ -780,9 +780,10 @@ func TestBootGuestResetPassRecordsTheRestartBound(t *testing.T) {
 	lost := managedPowerInstance("p", "lost", "Stopped", domain.PowerRunning)
 	lost.Type, lost.Config["volatile.uuid"] = domain.YardVM, "uuid-1"
 	fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"p/lost": lost}}
+	var out strings.Builder
 	admission := &guestreset.Admission{
 		Log:   func(context.Context, string, string) (string, error) { return log, nil },
-		Store: guestreset.Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return stoppedAt.Add(time.Hour) },
+		Store: guestreset.Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return stoppedAt.Add(time.Hour) }, Out: &out,
 	}
 	reconciler := BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake, EnsureNetworkLock: ensureBootNetworkLock,
@@ -801,9 +802,7 @@ func TestBootGuestResetPassRecordsTheRestartBound(t *testing.T) {
 		}
 		fake.Instances["p/lost"] = lost // Incus loses the reboot again.
 	}
-	line := guestreset.Refusal(admission.Store, lost, "lost")
-	if !strings.Contains(line, fmt.Sprintf("after %d automatic restarts", guestreset.RestartLimit)) ||
-		!strings.HasSuffix(line, "next: yard -Y lost start") {
-		t.Fatalf("status line = %q", line)
+	if refusals := strings.Count(out.String(), "again after 3 restarts; left stopped"); refusals != 1 {
+		t.Fatalf("the restart limit was logged %d times:\n%s", refusals, out.String())
 	}
 }

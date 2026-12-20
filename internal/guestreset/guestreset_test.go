@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -100,63 +98,64 @@ func TestAdmissionWaitsForTheStopToSettle(t *testing.T) {
 func TestAdmissionBoundsRestartsInARow(t *testing.T) {
 	log := lostReboot(time.Minute)
 	now := boot.Add(time.Hour)
+	var out strings.Builder
 	admission := &Admission{
 		Log:   func(context.Context, string, string) (string, error) { return log, nil },
-		Store: Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return now },
+		Store: Store{Dir: testkit.TempDir(t)}, Now: func() time.Time { return now }, Out: &out,
 	}
 	instance := vmYard("Stopped")
 	for restart := 1; restart <= RestartLimit; restart++ {
 		if admitted, err := admission.Admit(context.Background(), instance, true); err != nil || !admitted {
 			t.Fatalf("restart %d refused: %v", restart, err)
 		}
-		if line := Refusal(admission.Store, instance, "work"); line != "" {
-			t.Fatalf("status reported a refusal within the limit: %s", line)
-		}
 	}
 	for range 2 {
-		if admitted, err := admission.Admit(context.Background(), instance, true); err != nil || admitted {
+		if admitted, err := admission.Admit(context.Background(), instance, false); err != nil || admitted {
 			t.Fatalf("restart beyond the limit: %v, %v", admitted, err)
 		}
 	}
-	line := Refusal(admission.Store, instance, "work")
-	if !strings.Contains(line, "after 3 automatic restarts") || !strings.HasSuffix(line, "next: yard -Y work start") {
-		t.Fatalf("status line = %q", line)
-	}
-	running := instance
-	running.Status = "Running"
-	if line := Refusal(admission.Store, running, "work"); line != "" {
-		t.Fatalf("status reported a refusal for a running yard: %s", line)
+	if refusals := strings.Count(out.String(), "left stopped"); refusals != 1 {
+		t.Fatalf("the limit was logged %d times:\n%s", refusals, out.String())
 	}
 	recreated := vmYard("Stopped")
 	recreated.Config["volatile.uuid"] = "uuid-2"
-	if line := Refusal(admission.Store, recreated, "work"); line != "" {
-		t.Fatalf("a recreated yard inherited the refusal: %s", line)
+	if admitted, err := admission.Admit(context.Background(), recreated, true); err != nil || !admitted {
+		t.Fatalf("a recreated yard inherited the count: %v, %v", admitted, err)
 	}
 	log = lostReboot(StableRun)
 	if admitted, err := admission.Admit(context.Background(), instance, true); err != nil || !admitted {
 		t.Fatalf("a stable run did not count afresh: %v, %v", admitted, err)
 	}
-	if line := Refusal(admission.Store, instance, "work"); line != "" {
-		t.Fatalf("status kept the refusal after a stable run: %s", line)
-	}
 }
 
-func TestStorePruneDropsRecordsOfDeletedYards(t *testing.T) {
-	store := Store{Dir: testkit.TempDir(t)}
-	kept, deleted := vmYard("Stopped"), vmYard("Stopped")
-	deleted.Project = "gone"
-	for _, instance := range []ports.InstanceInfo{kept, deleted} {
-		if err := store.write(instance, Record{UUID: "uuid-1", Restarts: 1}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := store.Prune([]ports.InstanceInfo{kept}); err != nil {
-		t.Fatal(err)
-	}
-	if record, err := store.Read(kept); err != nil || record.Restarts != 1 {
-		t.Fatalf("kept record = %+v, %v", record, err)
-	}
-	if _, err := os.Stat(filepath.Join(store.Dir, "gone")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the deleted yard's records remain: %v", err)
+func TestStatusLineNamesALostRebootTheWatcherLeft(t *testing.T) {
+	stopped := boot.Add(time.Minute + 5*time.Millisecond)
+	for _, test := range []struct {
+		name   string
+		change func(*ports.InstanceInfo)
+		log    string
+		now    time.Time
+		want   bool
+	}{
+		{name: "left stopped", now: stopped.Add(2 * Settle), want: true},
+		{name: "watcher may still start it", now: stopped.Add(Settle)},
+		{name: "guest poweroff", log: qmpEvent(boot, "SHUTDOWN", true, "guest-shutdown"), now: stopped.Add(time.Hour)},
+		{name: "running", change: func(instance *ports.InstanceInfo) { instance.Status = "Running" }, now: stopped.Add(time.Hour)},
+		{name: "desired stopped", change: func(instance *ports.InstanceInfo) { instance.Config["user.subyard.desired_power"] = "stopped" }, now: stopped.Add(time.Hour)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			instance := vmYard("Stopped")
+			if test.change != nil {
+				test.change(&instance)
+			}
+			log := test.log
+			if log == "" {
+				log = lostReboot(time.Minute)
+			}
+			line := StatusLine(instance, log, test.now, "work")
+			if (line != "") != test.want || test.want && !strings.HasSuffix(line, "next: yard -Y work start") {
+				t.Fatalf("status line = %q", line)
+			}
+		})
 	}
 }

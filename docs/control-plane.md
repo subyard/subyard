@@ -1128,18 +1128,22 @@ from one second to a minute. A pass starts a stopped, initialized, managed VM ya
 power is `running` only when its QMP log ends in Incus quitting QEMU at the guest's reset at
 least 30 seconds ago (`internal/incusqmp`), through the boot start: the same network policy and
 guards, under the host power lock, after rechecking the yard under that lock. A guard failure
-refuses that start and, unlike boot, stops no running yard; a pass is bounded to five minutes.
+refuses that start and, unlike boot, stops no running yard. A pass's context ends after five
+minutes; an Incus call that ignores its context, such as an operation wait, is not bounded by it.
 A guest poweroff, a host stop, `yard stop`, a yard init has entered, a container and an
 unreadable log are left alone, and a pass without such a yard changes nothing. `yard stop`
 commits desired power `stopped` under the same lock, also for a yard that is already stopped,
 such as one Incus left stopped. Restarts are bounded: three in a row whose guests ran shorter
-than ten minutes leave the yard stopped; `yard status` then names the lost reboot and
-`yard start`. The counts live in `/var/lib/subyard-guest-reset`, readable by group
-`incus-admin`; the watcher drops the counts of deleted yards. An engine from before the
+than ten minutes leave the yard stopped. The counts are root-only, in the unit's runtime
+directory `/run/subyard-guest-reset`, and start afresh when the unit stops; the boot
+reconciler starts yards whose desired power is `running` at boot anyway. `yard status` reads
+the QMP log of a stopped VM yard whose desired power is `running`: when it ends in a lost
+reboot more than a minute ago, it names the reboot and `yard start`, whether the limit, a
+guard or a watcher that does not run left the yard stopped. An engine from before the
 watcher, as a rollback leaves it, refuses the unit's start condition, so the unit is skipped
 from the next Incus restart or host reboot; until then the running watcher keeps the newer
-engine it loaded. The last teardown and a full uninstall remove the unit and the counts with
-the boot reconciler.
+engine it loaded. The last teardown and a full uninstall remove the unit with the boot
+reconciler.
 
 The same guest policy installs bounded native temporary cleanup. The early
 `subyard-tmp-shutdown.service` starts before `sysinit.target`, so its stop command

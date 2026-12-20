@@ -15,8 +15,11 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=read-only
 ProtectSystem=strict
-# Its records live in a directory the installer creates for group incus-admin.
-ReadWritePaths=/run/lock -/var/lib/subyard-guest-reset
+ReadWritePaths=/run/lock
+# The restart counts are root-only and last while the unit runs.
+RuntimeDirectory=subyard-guest-reset
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 
 [Install]
 WantedBy=incus.service

@@ -507,6 +507,22 @@ watcher_journal() { sudo -n journalctl --no-pager -o cat -u subyard-guest-reset-
 watcher_starts() {
   watcher_journal --since "@$1" | grep -c "Incus left $project/$instance stopped at its guest's reboot" || true
 }
+# The QMP log of the current QEMU run: its size and the seconds since its first event.
+qmp_log_growth() {
+  local log first
+  log="$(incus query "/1.0/instances/$instance/logs/qemu.qmp.log?project=$project")"
+  first="$(grep -m1 -o '"seconds": [0-9]*' <<< "$log" | grep -o '[0-9]*$')"
+  printf 'evidence: vm qmp_log_bytes=%s qmp_log_age_s=%s\n' "$(printf '%s' "$log" | wc -c)" "$(( $(date +%s) - ${first:-0} ))"
+}
+# The watcher keeps its counts in a root-only runtime directory that ends with the unit.
+watcher_runtime_directory() {
+  [ "$(sudo -n stat -c %a:%u /run/subyard-guest-reset)" = 700:0 ] \
+    || die 'the guest-reset watcher has no root-only runtime directory'
+  sudo -n systemctl stop subyard-guest-reset-watch.service
+  ! sudo -n test -e /run/subyard-guest-reset || die 'the watcher runtime directory outlived its unit'
+  sudo -n systemctl start subyard-guest-reset-watch.service
+  printf 'evidence: vm watcher_runtime_directory=PASS\n'
+}
 # Incus 6.0 builds that lose the restart of a VM marked volatile.vm.needs_reset leave it
 # STOPPED after a reboot from inside the guest; the host watcher starts it again. A guest
 # poweroff stays stopped.
@@ -514,6 +530,8 @@ guest_reboot_restored() {
   local before since current deadline starts state stopped_since='' seen_stopped=0
   sudo -n systemctl is-active --quiet subyard-guest-reset-watch.service \
     || die 'the guest-reset watcher does not run with Incus'
+  watcher_runtime_directory
+  qmp_log_growth
   if [ -z "$(incus config get "$instance" volatile.vm.needs_reset --project "$project")" ]; then
     # A live update marks the VM the way Subyard's own configuration writes do.
     incus config set "$instance" --project "$project" "user.subyard-e2e.reset=$RUN_ID"
@@ -527,7 +545,7 @@ guest_reboot_restored() {
   while state="$(instance_state)"
     if [ "$state" != STOPPED ]; then stopped_since=''
     elif [ -z "$stopped_since" ]; then stopped_since=$SECONDS
-    elif (( SECONDS - stopped_since >= 15 )); then seen_stopped=1
+    elif (( SECONDS - stopped_since >= 25 )); then seen_stopped=1
     fi
     ! { [ "$state" = RUNNING ] && current="$(boot_id 2>/dev/null)" \
       && [ -n "$current" ] && [ "$current" != "$before" ]; }; do
