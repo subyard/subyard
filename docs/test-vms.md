@@ -1655,8 +1655,8 @@ dev/agent-e2e.sh --errors [--slot 1] [-n 50] [--json]
 ```
 
 The broker records a journal entry for a failed or slow (30 seconds or more) release step,
-quarantine, failed recovery, planned or failed force stop, a fatal reaper pass and a slow or
-timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
+quarantine, failed recovery, planned or failed force stop, a fatal reaper pass, a failed or
+refused guest-reset restart and a slow or timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
 state transition, `step` (`fence-and-stop`, `delete-allocation`, `readiness`, `recovery`),
 `outcome` (`error`, `timeout`, `slow`), Incus `operation`, duration, recovery attempt and
 `incident_id`. It never carries lease attribution, lease or client IDs, error text or guest output;
