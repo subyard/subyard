@@ -1,9 +1,17 @@
 package architecture
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,144 +39,157 @@ func cliProductionFiles(t *testing.T) map[string]*ast.File {
 	return files
 }
 
-func structFields(t *testing.T, files map[string]*ast.File, name string) map[string]bool {
+// typedCLI type-checks the production files of internal/cli against the
+// export data go list builds for its imports.
+func typedCLI(t *testing.T) (*token.FileSet, map[*ast.File]string, *types.Info, *types.Package) {
 	t.Helper()
-	fields := map[string]bool{}
-	for _, file := range files {
+	list := exec.Command("go", "list", "-export", "-deps", "-json=ImportPath,Export", "../cli")
+	output, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	exports := map[string]string{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for decoder.More() {
+		var entry struct{ ImportPath, Export string }
+		if err := decoder.Decode(&entry); err != nil {
+			t.Fatal(err)
+		}
+		exports[entry.ImportPath] = entry.Export
+	}
+	fset := token.NewFileSet()
+	paths, err := filepath.Glob(filepath.Join("..", "cli", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[*ast.File]string{}
+	var files []*ast.File
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[parsed] = filepath.Base(path)
+		files = append(files, parsed)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	config := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		export, ok := exports[path]
+		if !ok || export == "" {
+			return nil, fmt.Errorf("no export data for %s", path)
+		}
+		return os.Open(export)
+	})}
+	pkg, err := config.Check("github.com/Subyard/Subyard/internal/cli", fset, files, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fset, names, info, pkg
+}
+
+// eachFunction visits every function body of the files, with its name.
+func eachFunction(files map[*ast.File]string, visit func(base, name string, body *ast.BlockStmt)) {
+	for file, base := range files {
 		for _, declaration := range file.Decls {
-			general, ok := declaration.(*ast.GenDecl)
-			if !ok {
-				continue
+			if function, ok := declaration.(*ast.FuncDecl); ok && function.Body != nil {
+				visit(base, function.Name.Name, function.Body)
 			}
-			for _, spec := range general.Specs {
-				typeSpec, ok := spec.(*ast.TypeSpec)
-				if !ok || typeSpec.Name.Name != name {
+		}
+	}
+}
+
+// The CLI engine is fixed for the process: only its constructor assigns an
+// engine field, or the engine itself, of any CLI value. Reads through an
+// address, such as config.LoadOptions.Catalog, are not writes.
+func TestCLIEngineIsAssignedOnlyByItsConstructor(t *testing.T) {
+	_, files, info, pkg := typedCLI(t)
+	cliType := pkg.Scope().Lookup("CLI").Type()
+	engineType := pkg.Scope().Lookup("engine").Type()
+	engineIndex := -1
+	structure := cliType.Underlying().(*types.Struct)
+	for index := range structure.NumFields() {
+		if structure.Field(index).Name() == "engine" {
+			engineIndex = index
+		}
+	}
+	if engineIndex < 0 {
+		t.Fatal("CLI embeds no engine")
+	}
+	isCLI := func(value types.Type) bool {
+		if pointer, ok := value.(*types.Pointer); ok {
+			value = pointer.Elem()
+		}
+		return types.Identical(value, cliType)
+	}
+	isEngine := func(value types.Type) bool {
+		if pointer, ok := value.(*types.Pointer); ok {
+			value = pointer.Elem()
+		}
+		return types.Identical(value, engineType)
+	}
+	eachFunction(files, func(base, name string, body *ast.BlockStmt) {
+		if base == "cli.go" && name == "newCLI" {
+			return
+		}
+		ast.Inspect(body, func(node ast.Node) bool {
+			var targets []ast.Expr
+			switch node := node.(type) {
+			case *ast.AssignStmt:
+				targets = node.Lhs
+			case *ast.IncDecStmt:
+				targets = []ast.Expr{node.X}
+			}
+			for _, target := range targets {
+				selector, ok := target.(*ast.SelectorExpr)
+				if !ok {
 					continue
 				}
-				for _, field := range typeSpec.Type.(*ast.StructType).Fields.List {
-					for _, fieldName := range field.Names {
-						fields[fieldName.Name] = true
-					}
+				selection := info.Selections[selector]
+				if selection == nil || selection.Kind() != types.FieldVal {
+					continue
+				}
+				receiver := selection.Recv()
+				if isEngine(receiver) || isCLI(receiver) && selection.Index()[0] == engineIndex {
+					t.Errorf("%s:%s assigns engine field %s", base, name, selector.Sel.Name)
 				}
 			}
-		}
-	}
-	if len(fields) == 0 {
-		t.Fatalf("internal/cli has no struct %s", name)
-	}
-	return fields
-}
-
-// The CLI engine is fixed for the process: only its constructor assigns it,
-// and every child invocation shares it.
-func TestCLIEngineIsAssignedOnlyByItsConstructor(t *testing.T) {
-	files := cliProductionFiles(t)
-	fields := structFields(t, files, "engine")
-	for base, file := range files {
-		for _, declaration := range file.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Body == nil || base == "cli.go" && function.Name.Name == "newCLI" {
-				continue
-			}
-			// The CLI values here: the receiver and every value a CLI
-			// constructor or child returned.
-			values := map[string]bool{cliReceiver(function): true}
-			ast.Inspect(function.Body, func(node ast.Node) bool {
-				var targets []ast.Expr
-				switch node := node.(type) {
-				case *ast.AssignStmt:
-					targets = node.Lhs
-					for index, value := range node.Rhs {
-						if call, ok := value.(*ast.CallExpr); ok && index < len(node.Lhs) && cliConstructor(call.Fun) {
-							if ident, ok := node.Lhs[index].(*ast.Ident); ok {
-								values[ident.Name] = true
-							}
-						}
-					}
-				case *ast.IncDecStmt:
-					targets = []ast.Expr{node.X}
-				}
-				for _, target := range targets {
-					selector, ok := target.(*ast.SelectorExpr)
-					if !ok || !fields[selector.Sel.Name] {
-						continue
-					}
-					switch operand := selector.X.(type) {
-					case *ast.Ident:
-						ok = values[operand.Name]
-					case *ast.SelectorExpr:
-						ok = operand.Sel.Name == "cli" || operand.Sel.Name == "CLI" || operand.Sel.Name == "engine"
-					default:
-						ok = false
-					}
-					if ok {
-						t.Errorf("%s:%s assigns engine field %s", base, function.Name.Name, selector.Sel.Name)
-					}
-				}
-				return true
-			})
-		}
-	}
-}
-
-// cliReceiver is the receiver name of a *CLI method, or "".
-func cliReceiver(function *ast.FuncDecl) string {
-	if function.Recv == nil || len(function.Recv.List[0].Names) == 0 {
-		return ""
-	}
-	if star, ok := function.Recv.List[0].Type.(*ast.StarExpr); ok {
-		if ident, ok := star.X.(*ast.Ident); ok && ident.Name == "CLI" {
-			return function.Recv.List[0].Names[0].Name
-		}
-	}
-	return ""
-}
-
-// cliConstructor is a call that returns a CLI value.
-func cliConstructor(function ast.Expr) bool {
-	name := ""
-	switch function := function.(type) {
-	case *ast.Ident:
-		name = function.Name
-	case *ast.SelectorExpr:
-		name = function.Sel.Name
-	}
-	switch name {
-	case "New", "newCLI", "child", "rpcOperation", "hardCleanupOperation", "serviceContextReader", "releaseActivationOperation":
-		return true
-	}
-	return false
+			return true
+		})
+	})
 }
 
 // A CLI value is copied only by child, which decides per role what the copy
-// shares with its parent.
+// shares with its parent: no other code dereferences a *CLI or builds a CLI
+// value outside its constructor.
 func TestCLICopiesOnlyThroughChild(t *testing.T) {
-	for base, file := range cliProductionFiles(t) {
-		for _, declaration := range file.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Body == nil || base == "child.go" && function.Name.Name == "child" {
-				continue
-			}
-			receiver := cliReceiver(function)
-			ast.Inspect(function.Body, func(node ast.Node) bool {
-				star, ok := node.(*ast.StarExpr)
-				if !ok {
+	_, files, info, pkg := typedCLI(t)
+	cliType := pkg.Scope().Lookup("CLI").Type()
+	eachFunction(files, func(base, name string, body *ast.BlockStmt) {
+		if base == "child.go" && name == "child" {
+			return
+		}
+		ast.Inspect(body, func(node ast.Node) bool {
+			var value ast.Expr
+			switch node := node.(type) {
+			case *ast.StarExpr:
+				value = node
+			case *ast.CompositeLit:
+				if base == "cli.go" && name == "newCLI" {
 					return true
 				}
-				switch operand := star.X.(type) {
-				case *ast.Ident:
-					if receiver != "" && operand.Name == receiver {
-						t.Errorf("%s:%s copies the CLI outside child", base, function.Name.Name)
-					}
-				case *ast.SelectorExpr:
-					if operand.Sel.Name == "cli" || operand.Sel.Name == "CLI" {
-						t.Errorf("%s:%s copies the CLI outside child", base, function.Name.Name)
-					}
-				}
+				value = node
+			default:
 				return true
-			})
-		}
-	}
+			}
+			if typed, ok := info.Types[value]; ok && typed.IsValue() && types.Identical(typed.Type, cliType) {
+				t.Errorf("%s:%s copies a CLI value outside child", base, name)
+			}
+			return true
+		})
+	})
 }
 
 // The environment entries this process both sets and reads have typed

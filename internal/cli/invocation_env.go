@@ -1,9 +1,10 @@
 package cli
 
 // The environment is the wire to child processes and scripts, which read
-// these entries as they always have. This process also decides by them; it
-// reads and writes them only through these accessors, so each in-process
-// fact has a typed name and one place that publishes it to the wire.
+// these entries as they always have. This process also decides by them: a
+// CLI's env and baseEnv are read and written by these names only through
+// the accessors below. Environment maps built for another process or a
+// fresh engine context still set or drop entries directly.
 const (
 	envOperationID         = "SUBYARD_OPERATION_ID"
 	envSudoPreauthorized   = "SUBYARD_SUDO_PREAUTHORIZED"
