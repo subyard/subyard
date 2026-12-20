@@ -686,3 +686,65 @@ func TestBootPowerReconcilerBoundsBlockedIncusInventory(t *testing.T) {
 		t.Fatal("blocked Incus inventory outlived its readiness budget")
 	}
 }
+
+// A guest-reset pass starts only the stopped yards it admits, stops none on desired power,
+// leaves running yards alone and has no effect without an admitted yard; the admission
+// asked under the power lock right before the start can still decline it.
+func TestBootGuestResetPassStartsOnlyAdmittedYards(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		admit    func(name string, starting bool) bool
+		started  []string
+		effected bool
+	}{
+		{name: "admitted", admit: func(name string, _ bool) bool { return name == "lost" }, started: []string{"p/lost"}, effected: true},
+		{name: "none admitted", admit: func(string, bool) bool { return false }},
+		{name: "declined under the lock", admit: func(name string, starting bool) bool { return name == "lost" && !starting }, effected: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{
+				"p/lost": managedPowerInstance("p", "lost", "Stopped", domain.PowerRunning),
+				"p/off":  managedPowerInstance("p", "off", "Stopped", domain.PowerRunning),
+				"p/stop": managedPowerInstance("p", "stop", "Running", domain.PowerStopped),
+				"p/up":   managedPowerInstance("p", "up", "Running", domain.PowerRunning),
+			}}
+			effects := 0
+			var locked bool
+			reconciler := BootPowerReconciler{
+				Inventory: fake, Instances: fake, Power: fake, EnsureNetworkLock: ensureBootNetworkLock,
+				NetworkPolicy: bootNetworkPolicyFunc(func(_ context.Context, _ yardnetwork.Yard, start func() error) error {
+					locked = true
+					defer func() { locked = false }()
+					return start()
+				}),
+				ApplyEgress: func(context.Context) error { effects++; return nil },
+				Network:     networkGuardFunc(func(context.Context, []string) error { effects++; return nil }),
+				ReconcileRunning: func(context.Context, yardnetwork.Yard) error {
+					t.Fatal("a guest-reset pass reconciled a running yard")
+					return nil
+				},
+				GuestResetStart: func(_ context.Context, instance ports.InstanceInfo, starting bool) (bool, error) {
+					if starting != locked {
+						t.Fatalf("admission starting=%v outside the matching lock state", starting)
+					}
+					return test.admit(instance.Name, starting), nil
+				},
+			}
+			result, err := reconciler.Run(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var started []string
+			for _, update := range fake.PowerUpdates {
+				if update.Action != "start" {
+					t.Fatalf("a guest-reset pass changed power: %+v", update)
+				}
+				started = append(started, update.Project+"/"+update.Name)
+			}
+			if !reflect.DeepEqual(started, test.started) || !reflect.DeepEqual(result.Started, test.started) ||
+				(effects != 0) != test.effected {
+				t.Fatalf("started=%v result=%+v effects=%d", started, result, effects)
+			}
+		})
+	}
+}

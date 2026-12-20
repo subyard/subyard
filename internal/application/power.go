@@ -155,6 +155,11 @@ type LifecycleRunner struct {
 	Physical    ports.AdapterRunner
 	Yard        domain.Context
 	AfterCommit func(context.Context, domain.Context) error
+	// StopCommitLock, when set, is the host power lock held from the check that a stop
+	// established stopped through its desired power commit, so the host guest-reset watcher,
+	// which starts a yard under the same lock after rechecking its desired power, never
+	// restarts a yard whose stop is being committed.
+	StopCommitLock func(context.Context) (func(), error)
 }
 
 func (runner LifecycleRunner) Run(
@@ -180,6 +185,12 @@ func (runner LifecycleRunner) Run(
 	desired := domain.PowerStopped
 	if request.Action == "start" {
 		desired = domain.PowerRunning
+	} else if runner.StopCommitLock != nil {
+		release, err := runner.StopCommitLock(ctx)
+		if err != nil {
+			return result, diagnostics, fmt.Errorf("physical stop succeeded but desired power was not committed: %w", err)
+		}
+		defer release()
 	}
 	observed, verifyErr := runner.Power.Instances.Instance(ctx, runner.Yard.IncusProject, runner.Yard.YardInstanceName)
 	if verifyErr != nil {

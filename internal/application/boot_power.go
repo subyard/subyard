@@ -65,6 +65,13 @@ type BootPowerReconciler struct {
 	Clock          ports.Clock
 	IncusWait      time.Duration
 	LocalAddresses func() ([]netip.Addr, error)
+	// GuestResetStart, when set, makes Run a start-only pass for yards that Incus left
+	// stopped at a guest reboot. Run then starts only the stopped yards with desired power
+	// running that it admits, stops none on desired power and leaves running ones alone;
+	// without an admitted yard it has no effect. It asks of each listed yard with starting
+	// false, and again on a fresh read under the power lock with starting true right before
+	// the start, so a yard stop or init that commits meanwhile is never undone.
+	GuestResetStart func(ctx context.Context, instance ports.InstanceInfo, starting bool) (bool, error)
 }
 
 func (reconciler BootPowerReconciler) HasManaged(ctx context.Context) (bool, error) {
@@ -84,6 +91,14 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	instances, uninitialized, err := reconciler.waitForManaged(ctx, true)
 	if err != nil {
 		return result, err
+	}
+	// A candidate that could not be read is reported after the others are started.
+	var candidateErr error
+	if reconciler.GuestResetStart != nil {
+		uninitialized = nil
+		if instances, candidateErr = reconciler.guestResetCandidates(ctx, instances); len(instances) == 0 {
+			return result, candidateErr
+		}
 	}
 	// A yard whose init did not finish is left as it is, in any state: a
 	// stopped one stays down, and a running or transitional one may be in its
@@ -169,8 +184,10 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 		// that every WithStart below holds, so this read inside the lock is
 		// the power boundary: a yard init has entered is never touched.
 		leftToInit := false
+		var current ports.InstanceInfo
 		enteredInit := func() (bool, error) {
-			current, err := reconciler.Instances.Instance(ctx, observed.Project, observed.Name)
+			var err error
+			current, err = reconciler.Instances.Instance(ctx, observed.Project, observed.Name)
 			if err != nil {
 				return false, fmt.Errorf("re-read %s: %w", reference, err)
 			}
@@ -220,6 +237,9 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 		}
 		switch strings.ToLower(instance.Status) {
 		case "running":
+			if reconciler.GuestResetStart != nil {
+				continue
+			}
 			var runtimeErr, readErr error
 			if err := reconciler.NetworkPolicy.WithStart(
 				ctx, bootNetworkYard(instance), func() error {
@@ -266,10 +286,18 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 			var startErr error
 			yard := bootNetworkYard(instance)
 			var readErr error
+			declined := false
 			if err := reconciler.NetworkPolicy.WithStart(ctx, yard, func() error {
 				if entered, err := enteredInit(); err != nil || entered {
 					readErr = err
 					return nil
+				}
+				if reconciler.GuestResetStart != nil {
+					admitted, err := reconciler.GuestResetStart(ctx, current, true)
+					if err != nil || !admitted {
+						readErr, declined = err, true
+						return nil
+					}
 				}
 				startErr = reconciler.Power.SetInstancePower(ctx, instance.Project, instance.Name, "start", false)
 				if startErr != nil || reconciler.AfterStart == nil {
@@ -293,7 +321,7 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 			if readErr != nil {
 				return result, readErr
 			}
-			if leftToInit {
+			if leftToInit || declined {
 				continue
 			}
 			result.Started = append(result.Started, reference)
@@ -305,9 +333,31 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 		}
 	}
 	if len(result.Waiting) != 0 || len(result.PublicationWaiting) != 0 {
-		return result, errors.Join(append(result.PublicationErrors, ports.ErrHostAddressUnavailable)...)
+		return result, errors.Join(append(result.PublicationErrors, candidateErr, ports.ErrHostAddressUnavailable)...)
 	}
-	return result, errors.Join(result.PublicationErrors...)
+	return result, errors.Join(append(result.PublicationErrors, candidateErr)...)
+}
+
+// guestResetCandidates keeps the stopped yards with desired power running that
+// GuestResetStart admits; any other yard is left out of the pass.
+func (reconciler BootPowerReconciler) guestResetCandidates(
+	ctx context.Context, instances []ports.InstanceInfo,
+) ([]ports.InstanceInfo, error) {
+	var candidates []ports.InstanceInfo
+	var failures []error
+	for _, instance := range instances {
+		if !strings.EqualFold(instance.Status, "stopped") ||
+			parsePowerMetadata(instance).Desired.Value != domain.PowerRunning {
+			continue
+		}
+		admitted, err := reconciler.GuestResetStart(ctx, instance, false)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", instanceReference(instance), err))
+		} else if admitted {
+			candidates = append(candidates, instance)
+		}
+	}
+	return candidates, domain.CollectRefusals(failures...)
 }
 
 func (result *BootPowerResult) uninitialized(instance ports.InstanceInfo) {
