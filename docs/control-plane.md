@@ -1113,11 +1113,28 @@ that stays STOPPED for 30 seconds is not booting, so the wait ends at once with 
 cause. The first in-guest reboot of a new VM always needs such a restart (Incus marks
 it `volatile.vm.needs_reset`), and Incus 6.0 can lose it when the old QEMU monitor
 disconnects. Incus 6.0 also sets that mark on any configuration change to a running VM,
-so a later reboot from inside the guest can leave the yard stopped the same way; start
-it again with `yard start`. Initialization therefore starts a VM it created in the same invocation
+so a later reboot from inside the guest can leave the yard stopped the same way.
+Initialization therefore starts a VM it created in the same invocation
 once more through the guarded start. A second loss, or a lost boot of an existing yard,
-refuses with the instance's boot-log command and the init or start command to retry;
-an existing yard is never restarted on the operator's behalf.
+refuses with the instance's boot-log command and the init or start command to retry.
+
+The host guest-reset watcher `subyard-guest-reset-watch.service` restarts such a yard. The
+boot reconciler installer installs it beside the boot reconciler with the same engine; it runs
+while `incus.service` runs and waits on the Incus event subscription, so without events it does
+no work. Incus emits no lifecycle event for the lost reboot, only its error log, so the watcher
+listens to warnings and errors logged about an instance and to instance stops, and rescans 30
+seconds after one, and once per connection; it reconnects after an incusd restart with a backoff
+from one second to a minute. A pass starts a stopped, initialized, managed VM yard whose desired
+power is `running` only when its QMP log ends in Incus quitting QEMU at the guest's reset at
+least 30 seconds ago (`internal/incusqmp`), through the boot start: the same network policy and
+guards, under the host power lock, after rechecking the yard under that lock. A guest poweroff,
+a host stop, `yard stop`, which commits desired power under the same lock, a yard init has
+entered, a container and an unreadable log are left alone, and a pass without such a yard
+changes nothing. Three restarts in a row whose guests ran shorter than ten minutes leave the
+yard stopped; `yard status` then names the lost reboot and `yard start`. The root-owned counts
+live in `/var/lib/subyard-guest-reset`. An engine from before the watcher, as a rollback leaves
+it, refuses the unit's start condition, so the unit is skipped; the last teardown and a full
+uninstall remove it with the boot reconciler.
 
 The same guest policy installs bounded native temporary cleanup. The early
 `subyard-tmp-shutdown.service` starts before `sysinit.target`, so its stop command

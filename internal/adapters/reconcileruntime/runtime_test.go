@@ -712,6 +712,11 @@ func TestPowerProbeSeparatesInstallFromFinalMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(filepath.Join(root, "config", "systemd", "subyard-nftables-egress.conf.in"), string(dropInTemplate), 0o600)
+	watchTemplate, err := os.ReadFile(filepath.Join(repository, "config", "systemd", "subyard-guest-reset-watch.service.in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(root, "config", "systemd", "subyard-guest-reset-watch.service.in"), string(watchTemplate), 0o600)
 	contracts, err := ownerpublication.Load(root)
 	if err != nil {
 		t.Fatal(err)
@@ -745,7 +750,11 @@ case "$*" in
   "show subyard-power-reconcile.service --property=LoadState --property=NeedDaemonReload")
     printf 'LoadState=%s\nNeedDaemonReload=%s\n' "$POWER_LOAD_STATE" "$POWER_NEED_RELOAD"
     ;;
-  "is-enabled --quiet subyard-power-reconcile.service") ;;
+  "show subyard-guest-reset-watch.service --property=LoadState --property=NeedDaemonReload")
+    printf 'LoadState=loaded\nNeedDaemonReload=no\n'
+    ;;
+  "is-enabled --quiet subyard-power-reconcile.service" | "is-enabled --quiet subyard-guest-reset-watch.service") ;;
+  "is-active --quiet incus.service") exit 3 ;;
   daemon-reload) ;;
   *) exit 2 ;;
 esac

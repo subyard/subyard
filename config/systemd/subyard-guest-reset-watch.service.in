@@ -1,0 +1,23 @@
+[Unit]
+Description=Start Subyard VM yards that Incus left stopped at a guest reboot
+# It runs while Incus runs and sleeps on the Incus event subscription.
+PartOf=incus.service
+After=incus.service incus.socket subyard-power-reconcile.service
+
+[Service]
+Type=exec
+# An engine from before this unit, left by a rollback, refuses the probe: the unit is skipped.
+ExecCondition=@SUBYARD_POWER_RECONCILER@ _guest-reset-watch probe
+ExecStart=@SUBYARD_POWER_RECONCILER@ _guest-reset-watch
+Restart=on-failure
+RestartSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/run/lock
+StateDirectory=subyard-guest-reset
+StateDirectoryMode=0755
+
+[Install]
+WantedBy=incus.service

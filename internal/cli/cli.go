@@ -44,6 +44,7 @@ import (
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestreset"
 	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -841,6 +842,25 @@ func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, inde
 	}
 }
 
+// printGuestResetRefusal names a stopped yard that the host guest-reset watcher left
+// stopped after its restart limit. Only that rare state costs a read.
+func (cli *CLI) printGuestResetRefusal(ctx context.Context, incus ports.Incus, yard domain.Context, status domain.YardStatus) {
+	if status.State != "STOPPED" || status.Desired != string(domain.PowerRunning) || yard.YardKind != domain.YardVM {
+		return
+	}
+	instance, err := incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
+	if err != nil {
+		return
+	}
+	directory := cli.env["SUBYARD_GUEST_RESET_STATE_DIR"]
+	if directory == "" {
+		directory = guestreset.StateDir
+	}
+	if line := guestreset.Refusal(guestreset.Store{Dir: directory}, instance, yard.YardName); line != "" {
+		fmt.Fprintf(cli.options.Stdout, "  reboot   %s\n", line)
+	}
+}
+
 // sudoStatusLine names the configured DEV_SUDO mode of a local yard.
 func sudoStatusLine(mode string) string {
 	switch mode {
@@ -883,6 +903,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 	for _, endpoint := range status.DeferredPublications {
 		fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
 	}
+	cli.printGuestResetRefusal(ctx, incusPort, loaded.Context, status)
 	resolvedImage := string(status.ResolvedYardImage)
 	if resolvedImage == "" {
 		resolvedImage = "unknown"

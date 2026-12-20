@@ -231,9 +231,13 @@ func (cli *CLI) executeLifecycle(
 		contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 	}
 	physical := orchestrator.Runner
+	var stopCommitLock func(context.Context) (func(), error)
+	if execution.action == "stop" {
+		stopCommitLock = cli.stopCommitLock(yard)
+	}
 	orchestrator.Runner = application.LifecycleRunner{
 		Power:    power,
-		Physical: physical, Yard: yard,
+		Physical: physical, Yard: yard, StopCommitLock: stopCommitLock,
 		AfterCommit: func(ctx context.Context, yard domain.Context) error {
 			instance, err := power.Instances.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 			if err != nil || len(ownerpublication.Deferred(instance)) == 0 {
@@ -358,4 +362,17 @@ func (execution *lifecycleExecution) steps(yard domain.Context) []domain.Operati
 			Verify: "host CPU scheduling matches persisted weight", Consequence: "converge yard host CPU scheduling"})
 	}
 	return steps
+}
+
+// stopCommitLock is the host power lock a stop holds while it commits desired power, or nil
+// on a host whose lock was never initialized: no guest-reset watcher starts yards there.
+func (cli *CLI) stopCommitLock(yard domain.Context) func(context.Context) (func(), error) {
+	service := cli.networkService([]domain.Context{yard})
+	if service == nil || service.Lock == nil {
+		return nil
+	}
+	if ready, ok := service.Lock.(interface{ Ready() error }); ok && ready.Ready() != nil {
+		return nil
+	}
+	return service.Lock.Acquire
 }
