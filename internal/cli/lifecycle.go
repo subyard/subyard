@@ -193,6 +193,20 @@ func (cli *CLI) executeLifecycle(
 		return domain.AdapterResult{}, err
 	}
 	if execution.action == "stop" && !execution.changed {
+		// A yard that is already stopped, such as one Incus left stopped at a guest
+		// reboot, still records the operator's stop.
+		if execution.observed.Config["user.subyard.managed"] == "true" &&
+			execution.observed.Config["user.subyard.desired_power"] != string(domain.PowerStopped) {
+			power, err := cli.lifecyclePowerService()
+			if err != nil {
+				return domain.AdapterResult{}, err
+			}
+			runner := application.LifecycleRunner{Power: power, Yard: yard, StopCommitLock: cli.stopCommitLock(yard)}
+			if err := runner.CommitStopped(ctx); err != nil {
+				return domain.AdapterResult{}, err
+			}
+			fmt.Fprintf(diagnostics, "  [ ok ] %s stopped (desired=stopped)\n", yard.YardInstanceName)
+		}
 		return domain.AdapterResult{Schema: 1, OperationID: plan.OperationID, Status: "ok"}, nil
 	}
 	if execution.action == "start" && cli.options.AdapterRunner == nil {
@@ -231,9 +245,13 @@ func (cli *CLI) executeLifecycle(
 		contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 	}
 	physical := orchestrator.Runner
+	var stopCommitLock func(context.Context) (func(), error)
+	if execution.action == "stop" {
+		stopCommitLock = cli.stopCommitLock(yard)
+	}
 	orchestrator.Runner = application.LifecycleRunner{
 		Power:    power,
-		Physical: physical, Yard: yard,
+		Physical: physical, Yard: yard, StopCommitLock: stopCommitLock,
 		AfterCommit: func(ctx context.Context, yard domain.Context) error {
 			instance, err := power.Instances.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 			if err != nil || len(ownerpublication.Deferred(instance)) == 0 {
@@ -358,4 +376,17 @@ func (execution *lifecycleExecution) steps(yard domain.Context) []domain.Operati
 			Verify: "host CPU scheduling matches persisted weight", Consequence: "converge yard host CPU scheduling"})
 	}
 	return steps
+}
+
+// stopCommitLock is the host power lock a stop holds while it commits desired power, or nil
+// on a host whose lock was never initialized: no guest-reset watcher starts yards there.
+func (cli *CLI) stopCommitLock(yard domain.Context) func(context.Context) (func(), error) {
+	service := cli.networkService([]domain.Context{yard})
+	if service == nil || service.Lock == nil {
+		return nil
+	}
+	if ready, ok := service.Lock.(interface{ Ready() error }); ok && ready.Ready() != nil {
+		return nil
+	}
+	return service.Lock.Acquire
 }

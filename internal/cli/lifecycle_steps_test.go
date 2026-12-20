@@ -45,6 +45,36 @@ func TestStopCapturedNoOpRejectsNewWork(t *testing.T) {
 	}
 }
 
+// A stop of a yard that is already stopped while it should run, as Incus leaves one at a lost
+// guest reboot, still records desired=stopped so nothing starts it again.
+func TestStopOfAStoppedYardCommitsDesiredStopped(t *testing.T) {
+	program, loaded, _, _ := credentialCLIFixture(t, strings.NewReader(""), &testkit.Prompt{}, false)
+	yard := loaded.Context
+	key := yard.IncusProject + "/" + yard.YardInstanceName
+	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{key: {
+		Name: yard.YardInstanceName, Project: yard.IncusProject, Status: "Stopped", Config: map[string]string{
+			"user.subyard.managed": "true", "user.subyard.initialized": "true",
+			"user.subyard.desired_power": string(domain.PowerRunning), "user.subyard.name": yard.YardName,
+			"user.subyard.bridge": "incusbr0", "boot.autostart": "false",
+		},
+	}}}
+	program.options.Incus = incus
+	execution, err := prepareLifecycleExecution(command.Definition{Name: "stop", Handler: "@lifecycle"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := program.observeLifecycleExecution(context.Background(), yard, execution); err != nil {
+		t.Fatal(err)
+	}
+	plan := domain.OperationPlan{OperationID: "operation-stop"}
+	if _, err := program.executeLifecycle(context.Background(), nil, loaded, plan, execution, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if desired := incus.Instances[key].Config["user.subyard.desired_power"]; desired != "stopped" {
+		t.Fatalf("stop of a stopped yard left desired power %q", desired)
+	}
+}
+
 func TestTeardownSnapshotRejectsNewResourceAndArtifactChanges(t *testing.T) {
 	resource := ports.TeardownResource{Kind: "instance", Name: "approved", Binding: strings.Repeat("a", 64)}
 	approved := &teardownSnapshot{Resources: []ports.TeardownResource{resource}, Artifacts: []teardownArtifact{{Path: "owned", Binding: "before"}}}
