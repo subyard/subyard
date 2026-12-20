@@ -29,13 +29,16 @@ import (
 
 // A stop younger than Settle may still be Incus's own restart. RestartLimit restarts in a row
 // whose guests ran shorter than StableRun bound a guest that resets itself in a loop.
+// PassTimeout bounds one pass, so a hung Incus call cannot hold the power lock for good.
 const (
 	Settle       = 30 * time.Second
 	RestartLimit = 3
 	StableRun    = 10 * time.Minute
+	PassTimeout  = 5 * time.Minute
 )
 
-// StateDir holds one record per yard; yard status reads it as the operator.
+// StateDir holds one record per yard. The installer creates it for group incus-admin, so yard
+// status reads the records as the operator.
 const StateDir = "/var/lib/subyard-guest-reset"
 
 const (
@@ -85,8 +88,53 @@ func (store Store) write(instance ports.InstanceInfo, record Record) error {
 	}
 	path := store.path(instance.Project, instance.Name)
 	return safefs.WriteFile(path, append(payload, '\n'), safefs.Options{
-		Mode: 0o644, ParentMode: 0o755, TempPattern: "." + filepath.Base(path) + ".*",
+		Mode: 0o640, ParentMode: 0o750, TempPattern: "." + filepath.Base(path) + ".*",
 	})
+}
+
+// Prune removes the records of yards that are no longer listed among instances.
+func (store Store) Prune(instances []ports.InstanceInfo) error {
+	listed := make(map[string]bool, len(instances))
+	for _, instance := range instances {
+		listed[store.path(instance.Project, instance.Name)] = true
+	}
+	projects, err := os.ReadDir(store.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, project := range projects {
+		if !project.IsDir() {
+			continue
+		}
+		directory := filepath.Join(store.Dir, project.Name())
+		records, err := os.ReadDir(directory)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		left := len(records)
+		for _, record := range records {
+			path := filepath.Join(directory, record.Name())
+			if !record.Type().IsRegular() || !strings.HasSuffix(record.Name(), ".json") || listed[path] {
+				continue
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				failures = append(failures, err)
+				continue
+			}
+			left--
+		}
+		if left == 0 {
+			if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) {
+				failures = append(failures, err)
+			}
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // Refusal is the yard status line for a stopped yard that the limit left stopped, or "".
@@ -119,9 +167,10 @@ type Admission struct {
 
 // Admit admits a managed, initialized VM yard whose desired power is running and that Incus
 // left STOPPED at a guest reset at least Settle ago, within RestartLimit. A running yard, an
-// unreadable log and any other stop are not admitted. With starting set, the caller holds the
-// power lock on a fresh read and starts the yard once Admit returns true, so Admit counts the
-// restart durably first.
+// unreadable log and any other stop are not admitted. A stop over the limit is recorded and
+// reported once, so yard status shows it. With starting set, the caller holds the power lock
+// on a fresh read and starts the yard once Admit returns true, so Admit counts the restart
+// durably first.
 func (admission *Admission) Admit(ctx context.Context, instance ports.InstanceInfo, starting bool) (bool, error) {
 	if instance.Type != domain.YardVM || !strings.EqualFold(instance.Status, "stopped") ||
 		instance.Config[managedKey] != "true" || instance.Config[initializedKey] != "true" ||
@@ -154,7 +203,7 @@ func (admission *Admission) Admit(ctx context.Context, instance ports.InstanceIn
 		record.Restarts, record.RefusedStop = 0, time.Time{}
 	}
 	if record.Restarts >= RestartLimit {
-		if !starting || record.RefusedStop.Equal(run.StoppedAt) {
+		if record.RefusedStop.Equal(run.StoppedAt) {
 			return false, nil
 		}
 		record.RefusedStop = run.StoppedAt

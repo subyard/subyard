@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +138,25 @@ func TestAdmissionBoundsRestartsInARow(t *testing.T) {
 	}
 	if line := Refusal(admission.Store, instance, "work"); line != "" {
 		t.Fatalf("status kept the refusal after a stable run: %s", line)
+	}
+}
+
+func TestStorePruneDropsRecordsOfDeletedYards(t *testing.T) {
+	store := Store{Dir: testkit.TempDir(t)}
+	kept, deleted := vmYard("Stopped"), vmYard("Stopped")
+	deleted.Project = "gone"
+	for _, instance := range []ports.InstanceInfo{kept, deleted} {
+		if err := store.write(instance, Record{UUID: "uuid-1", Restarts: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Prune([]ports.InstanceInfo{kept}); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := store.Read(kept); err != nil || record.Restarts != 1 {
+		t.Fatalf("kept record = %+v, %v", record, err)
+	}
+	if _, err := os.Stat(filepath.Join(store.Dir, "gone")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the deleted yard's records remain: %v", err)
 	}
 }

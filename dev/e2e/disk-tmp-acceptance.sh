@@ -511,7 +511,7 @@ watcher_starts() {
 # STOPPED after a reboot from inside the guest; the host watcher starts it again. A guest
 # poweroff stays stopped.
 guest_reboot_restored() {
-  local before since current deadline starts
+  local before since current deadline starts state stopped_since='' seen_stopped=0
   sudo -n systemctl is-active --quiet subyard-guest-reset-watch.service \
     || die 'the guest-reset watcher does not run with Incus'
   if [ -z "$(incus config get "$instance" volatile.vm.needs_reset --project "$project")" ]; then
@@ -523,15 +523,27 @@ guest_reboot_restored() {
   before="$(boot_id)" since="$(date +%s)"
   guest systemctl reboot || true
   deadline=$((SECONDS + 900))
-  until [ "$(instance_state)" = RUNNING ] && current="$(boot_id 2>/dev/null)" \
-      && [ -n "$current" ] && [ "$current" != "$before" ]; do
+  # Incus's own restart passes STOPPED briefly; a lost one stays stopped past the settle window.
+  while state="$(instance_state)"
+    if [ "$state" != STOPPED ]; then stopped_since=''
+    elif [ -z "$stopped_since" ]; then stopped_since=$SECONDS
+    elif (( SECONDS - stopped_since >= 15 )); then seen_stopped=1
+    fi
+    ! { [ "$state" = RUNNING ] && current="$(boot_id 2>/dev/null)" \
+      && [ -n "$current" ] && [ "$current" != "$before" ]; }; do
     (( SECONDS < deadline )) || { watcher_journal -n 40 >&2 || true
-      die "the yard did not come back after a guest reboot: $(instance_state)"; }
+      die "the yard did not come back after a guest reboot: $state"; }
     sleep 2
   done
   guest sh -s -- wait-boot < "$YARD_RUNTIME_ROOT/current/scripts/guest-disk-tmp.sh"
   starts="$(watcher_starts "$since")"
-  printf 'evidence: vm guest_reboot_restored=PASS watcher_restarts=%s\n' "$starts"
+  if [ "$seen_stopped" = 1 ]; then
+    # Incus left the yard stopped: only the watcher can have started it.
+    [ "$starts" -ge 1 ] || die 'the yard came back from a lost reboot without a watcher start'
+    printf 'evidence: vm guest_reboot_restored=PASS watcher_restarts=%s\n' "$starts"
+  else
+    printf 'evidence: vm guest_reboot_restored=not-exercised (Incus restarted the guest itself) watcher_restarts=%s\n' "$starts"
+  fi
   since="$(date +%s)"
   guest systemctl poweroff || true
   deadline=$((SECONDS + 300))

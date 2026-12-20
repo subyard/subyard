@@ -67,8 +67,9 @@ type BootPowerReconciler struct {
 	LocalAddresses func() ([]netip.Addr, error)
 	// GuestResetStart, when set, makes Run a start-only pass for yards that Incus left
 	// stopped at a guest reboot. Run then starts only the stopped yards with desired power
-	// running that it admits, stops none on desired power and leaves running ones alone;
-	// without an admitted yard it has no effect. It asks of each listed yard with starting
+	// running that it admits and stops none: a host network guard failure refuses the start,
+	// as yard start does, and running yards keep running. Without an admitted yard it has no
+	// effect. It asks of each listed yard with starting
 	// false, and again on a fresh read under the power lock with starting true right before
 	// the start, so a yard stop or init that commits meanwhile is never undone.
 	GuestResetStart func(ctx context.Context, instance ports.InstanceInfo, starting bool) (bool, error)
@@ -116,7 +117,7 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	if err := reconciler.ApplyEgress(ctx); errors.Is(err, yardnetwork.ErrForeignBridgePort) {
 		bridgeErr = fmt.Errorf("apply host egress rules: %w", err)
 	} else if err != nil {
-		return result, reconciler.stopRunningFailClosed(ctx, fmt.Errorf("apply host egress rules: %w", err))
+		return result, reconciler.failClosed(ctx, fmt.Errorf("apply host egress rules: %w", err))
 	}
 	if len(instances)+len(uninitialized) == 0 {
 		return result, bridgeErr
@@ -158,7 +159,7 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 		}
 	}
 	if err := reconciler.Network.Check(ctx, bridges); err != nil {
-		return result, reconciler.stopRunningFailClosed(ctx, domain.CollectRefusals(bridgeErr, err))
+		return result, reconciler.failClosed(ctx, domain.CollectRefusals(bridgeErr, err))
 	}
 	if len(instances) == 0 || bridgeErr != nil {
 		return result, bridgeErr
@@ -211,7 +212,7 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 				return nil // Publication failures are isolated; policy failures still stop all yards.
 			})
 			if err != nil {
-				return result, reconciler.stopRunningFailClosed(ctx, err)
+				return result, reconciler.failClosed(ctx, err)
 			}
 			if readErr != nil {
 				return result, readErr
@@ -260,7 +261,7 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 					stopErr := reconciler.Power.SetInstancePower(stopContext, instance.Project, instance.Name, "stop", true)
 					return result, fmt.Errorf("reconcile running %s: %w", reference, errors.Join(runtimeErr, stopErr))
 				}
-				return result, reconciler.stopRunningFailClosed(
+				return result, reconciler.failClosed(
 					ctx, fmt.Errorf("validate network policy for %s: %w", reference, err),
 				)
 			}
@@ -314,7 +315,7 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 					}
 					return result, fmt.Errorf("start %s: %w", reference, err)
 				}
-				return result, reconciler.stopRunningFailClosed(
+				return result, reconciler.failClosed(
 					ctx, fmt.Errorf("validate network policy for %s: %w", reference, err),
 				)
 			}
@@ -329,7 +330,7 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 			return result, fmt.Errorf("cannot restore %s from state %q", reference, instance.Status)
 		}
 		if err := reconciler.Network.Check(ctx, bridges); err != nil {
-			return result, reconciler.stopRunningFailClosed(ctx, err)
+			return result, reconciler.failClosed(ctx, err)
 		}
 	}
 	if len(result.Waiting) != 0 || len(result.PublicationWaiting) != 0 {
@@ -496,6 +497,15 @@ func filterManagedInstances(instances []ports.InstanceInfo, validate bool) ([]po
 		})
 	}
 	return managed, uninitialized, nil
+}
+
+// failClosed handles a host network guard failure: at boot it stops every running yard; a
+// guest-reset pass refuses its start and stops nothing.
+func (reconciler BootPowerReconciler) failClosed(ctx context.Context, cause error) error {
+	if reconciler.GuestResetStart != nil {
+		return cause
+	}
+	return reconciler.stopRunningFailClosed(ctx, cause)
 }
 
 func (reconciler BootPowerReconciler) stopRunningFailClosed(ctx context.Context, reason error) error {

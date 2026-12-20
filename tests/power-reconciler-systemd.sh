@@ -81,6 +81,7 @@ fi
   export SUBYARD_POWER_LIBEXEC_DIR="$temporary/install/libexec"
   export SUBYARD_POWER_RECONCILER_PATH="$SUBYARD_POWER_LIBEXEC_DIR/yard-boot-reconcile"
   export SUBYARD_POWER_UNIT_PATH="$temporary/install/power.service"
+  export SUBYARD_GUEST_RESET_STATE_DIR="$temporary/install/guest-reset"
   export TEST_NETWORK_LOCK="$temporary/install/network.lock"
   export TEST_SYSTEMCTL_LOG="$temporary/install/systemctl.log"
   export TEST_NETWORK_LOCK_FAIL=0
@@ -155,6 +156,8 @@ EOF
   grep -qx 'enable subyard-guest-reset-watch.service' "$TEST_SYSTEMCTL_LOG" \
     && grep -qx 'restart subyard-guest-reset-watch.service' "$TEST_SYSTEMCTL_LOG" \
     || fail 'install did not enable and start the new guest-reset watcher while Incus runs'
+  [ "$(stat -c %a "$SUBYARD_GUEST_RESET_STATE_DIR")" = 750 ] \
+    || fail 'install did not create the guest-reset records directory for incus-admin'
 
   # Model the operator handoff without host credentials: the query must inherit
   # its own root/engine handles, and replacing the source must not change either

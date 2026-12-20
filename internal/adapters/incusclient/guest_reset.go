@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"strings"
 	"sync"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -34,9 +33,8 @@ func (client *Client) QMPLog(ctx context.Context, project, name string) (string,
 }
 
 // GuestResetSignals subscribes to the Incus events that can mark an instance Incus left
-// stopped at a guest reboot: a warning or error logged about an instance (the lost reboot
-// emits no lifecycle event, only "Failed to cleanly stop instance") and an instance stop or
-// shutdown. Signals coalesce; the channel closes when the subscription ends, and errors
+// stopped at a guest reboot: an error logged about an instance (the lost reboot emits no
+// lifecycle event, only "Failed to cleanly stop instance") and an instance stop or shutdown. Signals coalesce; the channel closes when the subscription ends, and errors
 // carries why.
 func (client *Client) GuestResetSignals(ctx context.Context) (<-chan struct{}, <-chan error) {
 	signals := make(chan struct{}, 1)
@@ -51,7 +49,7 @@ func (client *Client) GuestResetSignals(ctx context.Context) (<-chan struct{}, <
 	if err != nil {
 		return fail(err)
 	}
-	listener, err := server.GetEventsAllProjects()
+	listener, err := server.GetEventsAllProjectsByType([]string{api.EventTypeLogging, api.EventTypeLifecycle})
 	if err != nil {
 		return fail(normalizeError("open event stream", err))
 	}
@@ -99,7 +97,7 @@ func guestResetSignal(event api.Event) bool {
 		if json.Unmarshal(event.Metadata, &entry) != nil {
 			return false
 		}
-		return (entry.Level == "error" || strings.HasPrefix(entry.Level, "warn")) && entry.Context["instance"] != ""
+		return entry.Level == "error" && entry.Context["instance"] != ""
 	case api.EventTypeLifecycle:
 		var entry api.EventLifecycle
 		if json.Unmarshal(event.Metadata, &entry) != nil {

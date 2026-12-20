@@ -554,7 +554,7 @@ func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
 	for _, kind := range []string{"current", "foreign", "older-runtime"} {
 		t.Run(kind, func(t *testing.T) {
 			home := testkit.TempDir(t)
-			for _, directory := range []string{"older/config/systemd", "units/nftables.service.d", "units/incus.service.wants"} {
+			for _, directory := range []string{"older/config/systemd", "units/nftables.service.d", "units/incus.service.wants", "guest-reset/subyard"} {
 				if err := os.MkdirAll(filepath.Join(home, directory), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -583,9 +583,17 @@ func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
 			if err := os.Symlink(watch, enablement); err != nil {
 				t.Fatal(err)
 			}
+			state := filepath.Join(home, "guest-reset")
+			testkit.WriteFile(t, filepath.Join(state, "subyard", "yard.json"), []byte("{}\n"), 0640)
+			for _, directory := range []string{filepath.Join(state, "subyard"), state} {
+				if err := os.Chmod(directory, 0750); err != nil {
+					t.Fatal(err)
+				}
+			}
 			useProducerFixture(t, "/etc/systemd/system")
 			services, err := CaptureProducers(root, RecoveryPlan{Installation: Installation{RuntimeRoot: filepath.Join(home, "runtime")}},
-				map[string]string{"SUBYARD_POWER_UNIT_PATH": unit, "SUBYARD_POWER_RECONCILER_PATH": helper, "SUBYARD_DISPATCHER_PATH": helper},
+				map[string]string{"SUBYARD_POWER_UNIT_PATH": unit, "SUBYARD_POWER_RECONCILER_PATH": helper, "SUBYARD_DISPATCHER_PATH": helper,
+					"SUBYARD_GUEST_RESET_STATE_DIR": state},
 				[]string{"power"}, 0, ProducerEvidence{})
 			if (err != nil) != (kind == "foreign") {
 				t.Fatalf("capture: %v", err)
@@ -598,7 +606,7 @@ func TestPowerProducerCapturesItsNftablesDropIn(t *testing.T) {
 				captured[artifact.Path] = true
 			}
 			current := kind == "current"
-			if captured[dropIn] != current || captured[watch] != current || captured[enablement] != current ||
+			if captured[dropIn] != current || captured[watch] != current || captured[enablement] != current || captured[state] != current ||
 				slices.Contains(services[0].Units, "subyard-guest-reset-watch.service") != current {
 				t.Fatalf("companions captured=%v units=%v", captured, services[0].Units)
 			}

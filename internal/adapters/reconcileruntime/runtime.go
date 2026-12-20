@@ -2449,6 +2449,10 @@ func (runtime Runtime) powerReconcilerConverged(ctx context.Context) bool {
 		string(watch) != strings.ReplaceAll(string(watchTemplate), "@SUBYARD_POWER_RECONCILER@", reconciler)+suffix {
 		return false
 	}
+	if info, err := os.Lstat(runtime.environmentDefault("SUBYARD_GUEST_RESET_STATE_DIR",
+		"/var/lib/subyard-guest-reset")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o750 {
+		return false
+	}
 	// The nftables.service drop-in beside the unit re-applies the egress table.
 	dropIn, err := os.ReadFile(filepath.Join(filepath.Dir(unit), "nftables.service.d", "subyard-egress.conf"))
 	dropInTemplate, templateErr := os.ReadFile(filepath.Join(runtime.RepositoryRoot,

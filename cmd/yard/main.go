@@ -522,6 +522,14 @@ func main() {
 		watcher := guestreset.Watcher{
 			Subscribe: client.GuestResetSignals, Now: time.Now, After: time.After, Out: os.Stderr,
 			Scan: func(ctx context.Context) (time.Time, error) {
+				// A hung Incus call must not hold the power lock for good.
+				ctx, cancel := context.WithTimeout(ctx, guestreset.PassTimeout)
+				defer cancel()
+				if instances, err := client.ListInstances(ctx); err == nil {
+					if err := admission.Store.Prune(instances); err != nil {
+						fmt.Fprintf(os.Stderr, "subyard-guest-reset: prune records of deleted yards: %v\n", err)
+					}
+				}
 				result, err := reconciler.Run(ctx)
 				for _, reference := range result.Started {
 					fmt.Fprintf(os.Stdout, "subyard-guest-reset: started %s\n", reference)
