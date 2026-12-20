@@ -26,6 +26,10 @@ TEMPLATE="$SCRIPT_DIR/../config/systemd/subyard-power-reconcile.service.in"
 NFT_DROPIN_DIR="$(dirname "$UNIT_PATH")/nftables.service.d"
 NFT_DROPIN_PATH="$NFT_DROPIN_DIR/subyard-egress.conf"
 NFT_DROPIN_TEMPLATE="$SCRIPT_DIR/../config/systemd/subyard-nftables-egress.conf.in"
+# Beside the unit: the watcher that starts VM yards Incus left stopped at a guest reboot.
+WATCH_UNIT_PATH="$(dirname "$UNIT_PATH")/subyard-guest-reset-watch.service"
+WATCH_UNIT_NAME="$(basename "$WATCH_UNIT_PATH")"
+WATCH_TEMPLATE="$SCRIPT_DIR/../config/systemd/subyard-guest-reset-watch.service.in"
 
 action=install
 for arg in "$@"; do
@@ -72,7 +76,8 @@ if [ "$action" = install ]; then
   announce "Subyard — install guarded yard boot reconciliation" \
     "Install a root-owned systemd service that restores only yards with desired=running after Incus/network guards are ready." \
     "Keep Incus boot.autostart=false; validate NetworkManager and host default routes before and after every yard start." \
-    "Apply the host egress rules of enabled yard isolation (nftables table inet subyard_egress), and again after nftables.service loads or flushes the ruleset."
+    "Apply the host egress rules of enabled yard isolation (nftables table inet subyard_egress), and again after nftables.service loads or flushes the ruleset." \
+    "Run a watcher with Incus that starts a VM yard with desired=running again when Incus leaves it stopped at a guest reboot, at most 3 times in a row."
 else
   announce "Subyard — remove unused yard boot reconciliation" \
     "Disable and remove the host boot reconciler only when no managed local yard remains."
@@ -112,6 +117,7 @@ fi
 
 [ -r "$TEMPLATE" ] || die "systemd template missing: $TEMPLATE"
 [ -r "$NFT_DROPIN_TEMPLATE" ] || die "systemd template missing: $NFT_DROPIN_TEMPLATE"
+[ -r "$WATCH_TEMPLATE" ] || die "systemd template missing: $WATCH_TEMPLATE"
 [ -n "$ENGINE_SOURCE" ] || die "SUBYARD_POWER_ENGINE_SOURCE is required"
 [ -f "$ENGINE_SOURCE" ] && [ -x "$ENGINE_SOURCE" ] \
   || die "power engine source must be an executable regular file: $ENGINE_SOURCE"
@@ -136,6 +142,10 @@ publication_contracts="$("${publication_args[@]}" "$publication_engine" _publica
 exec {publication_root_fd}<&-
 [[ "$publication_contracts" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || die 'invalid publication contract snapshot'
 install -d -o root -g root -m 0755 "$LIBEXEC_DIR" "$(dirname "$UNIT_PATH")"
+engine_changed=1
+if [ -f "$RECONCILER_PATH" ] && cmp -s "$publication_engine" "$RECONCILER_PATH"; then
+  engine_changed=0
+fi
 install -o root -g root -m 0755 "$publication_engine" "$RECONCILER_PATH"
 exec {publication_engine_fd}<&-
 # Before the apply below can fail: a rerun finds the unit current only with it.
@@ -153,20 +163,43 @@ fi
   || die "could not apply the host egress rules of yard isolation"
 
 tmp="$(mktemp)"
+watch_tmp="$(mktemp)"
 subyard_result=0
-trap 'subyard_result=$?; rm -f "$tmp"; subyard_prepared_installed_finish "$subyard_result"' EXIT
-sed "s|@SUBYARD_POWER_RECONCILER@|$RECONCILER_PATH|g" "$TEMPLATE" > "$tmp"
-# Snapshot owning declarations into the root-owned unit beside its copied engine.
-printf '\n[Service]\nEnvironment=SUBYARD_PUBLICATION_CONTRACTS=%s\n' "$publication_contracts" >> "$tmp"
+trap 'subyard_result=$?; rm -f "$tmp" "$watch_tmp"; subyard_prepared_installed_finish "$subyard_result"' EXIT
+# Snapshot owning declarations into the root-owned units beside their copied engine.
+render_unit() { # <template> <output>
+  sed "s|@SUBYARD_POWER_RECONCILER@|$RECONCILER_PATH|g" "$1" > "$2"
+  printf '\n[Service]\nEnvironment=SUBYARD_PUBLICATION_CONTRACTS=%s\n' "$publication_contracts" >> "$2"
+}
+render_unit "$TEMPLATE" "$tmp"
+render_unit "$WATCH_TEMPLATE" "$watch_tmp"
 if [ ! -f "$UNIT_PATH" ] || ! cmp -s "$tmp" "$UNIT_PATH"; then
   install -o root -g root -m 0644 "$tmp" "$UNIT_PATH"
   ok "installed $UNIT_PATH"
 else
   ok "$UNIT_NAME already current"
 fi
+watch_changed=0
+if [ ! -f "$WATCH_UNIT_PATH" ] || ! cmp -s "$watch_tmp" "$WATCH_UNIT_PATH"; then
+  install -o root -g root -m 0644 "$watch_tmp" "$WATCH_UNIT_PATH"
+  watch_changed=1
+  ok "installed $WATCH_UNIT_PATH"
+fi
 systemctl daemon-reload
 if ! systemctl is-enabled --quiet "$UNIT_NAME"; then
   systemctl enable "$UNIT_NAME" >/dev/null
 fi
 ok "$UNIT_NAME enabled (it runs on boot; not started during setup)"
+if ! systemctl is-enabled --quiet "$WATCH_UNIT_NAME"; then
+  systemctl enable "$WATCH_UNIT_NAME" >/dev/null
+fi
+# The watcher runs while Incus runs; a new engine or unit replaces a running one.
+if systemctl is-active --quiet incus.service; then
+  if [ "$watch_changed" = 1 ] || [ "$engine_changed" = 1 ]; then
+    systemctl restart "$WATCH_UNIT_NAME"
+  else
+    systemctl start "$WATCH_UNIT_NAME"
+  fi
+fi
+ok "$WATCH_UNIT_NAME enabled (it runs with Incus)"
 subyard_install_custody_verify host-power "$LIBEXEC_DIR"

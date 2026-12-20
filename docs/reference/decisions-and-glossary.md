@@ -220,6 +220,12 @@ stopped. Thereafter explicit desired state survives reboot/update for every yard
 unmanaged instances import observed power. Remote owners restore their own yards. Inner broker
 VMs never autostart and wait for acquire.
 
+Subyard restarts an existing yard on the operator's behalf only when Incus left a VM yard with
+desired power running stopped at a guest-initiated reboot (an Incus 6.0 defect that loses the
+restart of a VM marked `volatile.vm.needs_reset`). A host watcher that runs with Incus starts it
+again through the boot start, driven by Incus events rather than a timer, at most three times in
+a row; see [the guest reboot loss](../control-plane.md#release-migrations).
+
 VM yards are headless: a fixed owner `raw.qemu.conf` removes the emulated GPU, which slowed boot
 and shutdown and never rendered with host hardware. Incus refuses that key on a running VM, so
 existing VMs change lazily at their next product start rather than through a migration restart;

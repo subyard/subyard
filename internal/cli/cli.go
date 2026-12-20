@@ -44,6 +44,7 @@ import (
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestreset"
 	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -841,6 +842,37 @@ func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, inde
 	}
 }
 
+// printGuestResetRefusal names a stopped VM yard that Incus left stopped at a guest reboot and
+// the host guest-reset watcher did not start. Only a stopped yard that should run costs a read.
+func (cli *CLI) printGuestResetRefusal(ctx context.Context, incus ports.Incus, yard domain.Context, status domain.YardStatus) {
+	if status.State != "STOPPED" || status.Desired != string(domain.PowerRunning) || yard.YardKind != domain.YardVM {
+		return
+	}
+	reader, ok := incus.(interface {
+		QMPLog(context.Context, string, string) (string, bool, error)
+	})
+	if !ok {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	instance, err := incus.Instance(readCtx, yard.IncusProject, yard.YardInstanceName)
+	if err != nil {
+		return
+	}
+	log, _, err := reader.QMPLog(readCtx, yard.IncusProject, yard.YardInstanceName)
+	if err != nil {
+		return
+	}
+	var clock ports.Clock = wallClock{}
+	if cli.options.Clock != nil {
+		clock = cli.options.Clock
+	}
+	if line := guestreset.StatusLine(instance, log, clock.Now(), yard.YardName); line != "" {
+		fmt.Fprintf(cli.options.Stdout, "  reboot   %s\n", line)
+	}
+}
+
 // sudoStatusLine names the configured DEV_SUDO mode of a local yard.
 func sudoStatusLine(mode string) string {
 	switch mode {
@@ -883,6 +915,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 	for _, endpoint := range status.DeferredPublications {
 		fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
 	}
+	cli.printGuestResetRefusal(ctx, incusPort, loaded.Context, status)
 	resolvedImage := string(status.ResolvedYardImage)
 	if resolvedImage == "" {
 		resolvedImage = "unknown"

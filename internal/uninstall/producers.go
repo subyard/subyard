@@ -115,7 +115,7 @@ func captureService(scope string, units []string, files []producerFile, uid uint
 		if file.helper {
 			continue
 		}
-		for _, target := range []string{"timers.target.wants", "sockets.target.wants", "multi-user.target.wants"} {
+		for _, target := range []string{"timers.target.wants", "sockets.target.wants", "multi-user.target.wants", "incus.service.wants"} {
 			link := filepath.Join(filepath.Dir(file.path), target, filepath.Base(file.path))
 			err := withParent(link, "producer enablement changed", func(parent int, name string) error {
 				facts, err := walkEntries(parent, name, artifactLimit, nil, nil, false, nil)
@@ -239,7 +239,17 @@ func coreProducers(root string, installation Installation, environment map[strin
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return nil, err
 			}
-			if err := add("system", []string{filepath.Base(unit)}, files, producerSystemUID); err != nil {
+			// The guest-reset watcher runs the same helper; it stops first.
+			units := []string{filepath.Base(unit)}
+			watchTemplate, err := template("subyard-guest-reset-watch.service.in")
+			if err == nil {
+				const watchUnit = "subyard-guest-reset-watch.service"
+				units = append([]string{watchUnit}, units...)
+				files = append(files, producerFile{path: filepath.Join(filepath.Dir(unit), watchUnit), expected: render(watchTemplate)})
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			if err := add("system", units, files, producerSystemUID); err != nil {
 				return nil, err
 			}
 		}
