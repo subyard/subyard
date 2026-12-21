@@ -16,12 +16,12 @@ policy_files='/etc/subyard-guest-tmpfiles.conf
 policy_units='subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.service subyard-tmp-clean.timer subyard-tmp-age-v2.service subyard-tmp-age-v2.timer'
 policy_links='subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.timer subyard-tmp-age-v2.timer'
 # Releases 0.33.0 to 0.40.1 refuse any other content at these paths, so the
-# v2 ageing policy lives beside them. Apply removes only this exact content; a
-# rollback reinstalls it and re-enables its timer.
-retired_files='/usr/local/lib/subyard-guest-tmp-age 2db824bdd8773f8484a52a31394a49172d09b0b6c6c50407533b4bded90805f4
-/etc/systemd/system/subyard-tmp-age.service e9e127bece50fdbafc98521b6a6d4bac06baf4f1784849f452ada8533fcec6a8
-/etc/systemd/system/subyard-tmp-age.timer 8fd47f221d743b75db156af5313b5d42fc7cebf1033e539bc9da01dce7bb9e2a'
-retired_link=/etc/systemd/system/timers.target.wants/subyard-tmp-age.timer
+# v2 ageing policy lives beside them. Apply unlinks them; a rollback reinstalls
+# them and re-enables their timer.
+retired_paths='/usr/local/lib/subyard-guest-tmp-age
+/etc/systemd/system/subyard-tmp-age.service
+/etc/systemd/system/subyard-tmp-age.timer
+/etc/systemd/system/timers.target.wants/subyard-tmp-age.timer'
 
 # The host shows only these prefixed lines to the operator.
 refuse() { echo "guest-disk-tmp: $*" >&2; }
@@ -219,24 +219,27 @@ runtime=${RUNTIME_DIRECTORY:-}
 # tmpfiles ignores open files, working directories and mappings. Exclude each
 # top-level entry a live process references; without that view nothing ages.
 # Only a process that exits during the scan may fail to be read.
-# Inside a user namespace even root cannot read the entries of a zombie, which
-# no longer holds files or mappings; any other unreadable process refuses.
+# Threads may hold their own working directory and descriptors: read each
+# task too. Inside a user namespace even root cannot read the entries of a
+# zombie; only a zombie without live threads holds nothing.
 exited() {
   [ -e "/proc/$1" ] || return 0
-  state=$(sed -n 's/.*) \(.\).*/\1/p' "/proc/$1/stat" 2>/dev/null) || return 1
-  case "$state" in Z|X) return 0 ;; esac
-  return 1
+  status=$(sed -n -e 's/^State:[[:space:]]*\([ZX]\).*/\1/p' -e 's/^Threads:[[:space:]]*\([0-9]*\)$/\1/p' \
+    "/proc/$1/status" 2>/dev/null) || return 1
+  [ "$status" = "Z
+1" ] || [ "$status" = "X
+1" ]
 }
 readlink /proc/1/cwd >/dev/null || fail 'cannot inspect process references'
 scan=0
-find /proc/ -mindepth 1 -maxdepth 3 -ignore_readdir_race -regextype posix-extended \
-  -regex '/proc/[0-9]+/(cwd|root|exe|fd/[0-9]+)' -lname '/tmp/*' -printf '%l\0' \
-  -o -regex '/proc/[0-9]+(/fd)?' -o -prune >"$runtime/links" 2>"$runtime/errors" || scan=1
+find /proc/ -mindepth 1 -maxdepth 5 -ignore_readdir_race -regextype posix-extended \
+  -regex '/proc/[0-9]+(/task/[0-9]+)?/(cwd|root|exe|fd/[0-9]+)' -lname '/tmp/*' -printf '%l\0' \
+  -o -regex '/proc/[0-9]+(/task(/[0-9]+(/fd)?)?|/fd)?' -o -prune >"$runtime/links" 2>"$runtime/errors" || scan=1
 # Mapping paths escape newlines, so an escape widens the rest of the name to "*".
-find /proc/ -mindepth 1 -maxdepth 2 -ignore_readdir_race -regextype posix-extended \
-  -regex '/proc/[0-9]+/maps' -exec sed -n \
+find /proc/ -mindepth 1 -maxdepth 4 -ignore_readdir_race -regextype posix-extended \
+  -regex '/proc/[0-9]+(/task/[0-9]+)?/maps' -exec sed -n \
   's|^[^ ]* [^ ]* [^ ]* [^ ]* [^ ]*  */tmp/\([^/][^/]*\).*|\1|; T; s/\\.*/*/; s/[^A-Za-z0-9._*-]/?/g; p' {} + \
-  -o -regex '/proc/[0-9]+' -o -prune >"$runtime/mapped" 2>>"$runtime/errors" || scan=1
+  -o -regex '/proc/[0-9]+(/task(/[0-9]+)?)?' -o -prune >"$runtime/mapped" 2>>"$runtime/errors" || scan=1
 # tmpfiles keeps only sockets bound in its own network namespace: read the
 # socket table of every namespace once, through any process still in it.
 find /proc/ -mindepth 1 -maxdepth 3 -ignore_readdir_race -regextype posix-extended \
@@ -364,26 +367,14 @@ policy_guard() {
       refuse "guest temporary policy boot link missing: $unit"; guard_failed=1
     fi
   done
-  while read -r file digest; do
-    [ -e "$file" ] || [ -L "$file" ] || continue
-    if [ -f "$file" ] && [ ! -L "$file" ] && actual=$(stat -c '%a:%u:%g' "$file") \
-      && [ "${actual#*:}" = 0:0 ] && [ $(( 0${actual%%:*} & 07022 )) = 0 ] \
-      && [ "$(sha256sum <"$file")" = "$digest  -" ]; then
-      [ "$1" != check ] || { refuse "retired guest temporary policy file present: $file"; guard_failed=1; }
-    else
-      refuse "foreign or unsafe guest temporary policy file: $file"; guard_failed=1
+  # Apply unlinks a retired path itself, never a symlink target.
+  for file in $retired_paths; do
+    if [ -L "$file" ] || [ -f "$file" ]; then
+      [ "$1" != check ] || { refuse "retired guest temporary policy path present: $file"; guard_failed=1; }
+    elif [ -e "$file" ]; then
+      refuse "retired guest temporary policy path is not a file: $file"; guard_failed=1
     fi
-  done <<EOF
-$retired_files
-EOF
-  if [ -e "$retired_link" ] || [ -L "$retired_link" ]; then
-    if [ -L "$retired_link" ] && [ "$(stat -c '%u:%g' "$retired_link")" = 0:0 ] \
-      && [ "$(readlink -f "$retired_link")" = /etc/systemd/system/subyard-tmp-age.timer ]; then
-      [ "$1" != check ] || { refuse 'retired guest temporary policy boot link present: subyard-tmp-age.timer'; guard_failed=1; }
-    else
-      refuse 'foreign guest temporary policy boot link: subyard-tmp-age.timer'; guard_failed=1
-    fi
-  fi
+  done
   if [ -e /tmp/subyard-disposable ] || [ -L /tmp/subyard-disposable ]; then
     [ -d /tmp/subyard-disposable ] && [ ! -L /tmp/subyard-disposable ] \
       && [ "$(stat -c '%a:%u:%g' /tmp/subyard-disposable)" = 1777:0:0 ] \
@@ -442,19 +433,18 @@ check_units() {
   return "$units_failed"
 }
 
-# Runs after policy_guard verified every retired file present.
+# Runs after policy_guard accepted every retired path.
 retire_policy() {
   if [ "$(systemctl show subyard-tmp-age.timer -p LoadState --value)" != not-found ]; then
     systemctl stop subyard-tmp-age.timer
   fi
   retired=0
-  if [ -e "$retired_link" ] || [ -L "$retired_link" ]; then rm -- "$retired_link"; retired=1; fi
-  while read -r file _; do
-    if [ -e "$file" ]; then rm -- "$file"; retired=1; fi
-  done <<EOF
-$retired_files
-EOF
+  for file in $retired_paths; do
+    if [ -L "$file" ] || [ -e "$file" ]; then rm -f -- "$file"; retired=1; fi
+  done
   [ "$retired" = 0 ] || systemctl daemon-reload
+  # A failed retired run must not keep the guest degraded.
+  systemctl reset-failed subyard-tmp-age.service subyard-tmp-age.timer 2>/dev/null || true
 }
 
 apply_policy() {

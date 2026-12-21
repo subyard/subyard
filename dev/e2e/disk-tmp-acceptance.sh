@@ -302,7 +302,7 @@ published_policy_transition() {
   disk_ready
   guest systemctl is-active --quiet subyard-tmp-age-v2.timer || die 'upgrade did not start runtime ageing'
   # Releases through 0.40.1 refuse changed ageing files: a rollback reinstalls
-  # them beside v2 and the next update retires exactly their content.
+  # them beside v2 and the next update unlinks them again.
   predecessor="$ROOT/internal/adapters/reconcileruntime/testdata/v0.40.1-guest-disk-tmp.sh"
   for mode in apply check; do
     guest sh -s -- "$mode" < "$predecessor" || die "predecessor $mode refused the candidate policy"

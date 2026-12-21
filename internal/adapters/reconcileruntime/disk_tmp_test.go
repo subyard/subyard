@@ -3,9 +3,7 @@ package reconcileruntime
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -448,9 +446,9 @@ func TestDiskTmpPolicyRollsBackToPublishedRelease(t *testing.T) {
 }
 
 // Releases through 0.40.1 refuse changed ageing files, so v2 lives beside them:
-// an update retires exactly their content and a rollback reinstalls it.
+// an update unlinks their paths and a rollback reinstalls them.
 func TestDiskTmpAgeingV2RetiresAndRollsBackToPredecessor(t *testing.T) {
-	root, script, run := diskTmpFixture(t)
+	root, _, run := diskTmpFixture(t)
 	published := diskTmpFixtureScript(t, root, "testdata/v0.40.1-guest-disk-tmp.sh", "published.sh")
 	runPublished := func(mode string) {
 		t.Helper()
@@ -460,53 +458,20 @@ func TestDiskTmpAgeingV2RetiresAndRollsBackToPredecessor(t *testing.T) {
 			t.Fatalf("published %s: %v: %s", mode, err, output)
 		}
 	}
-	runPublished("apply")
-	retired := []string{"usr/local/lib/subyard-guest-tmp-age", "etc/systemd/system/subyard-tmp-age.service", "etc/systemd/system/subyard-tmp-age.timer"}
-	digest := regexp.MustCompile(`\b[0-9a-f]{64}\b`)
-	// The guest digests are those of the predecessor's own policy content.
-	source, err := os.ReadFile("../../../scripts/guest-disk-tmp.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	extract := exec.Command("sh", "-c", `eval "$(sed -n '/^policy_content() {/,/^# Reports every independent/p' "$0")"
-for file do policy_content "$file" | sha256sum; done`, "testdata/v0.40.1-guest-disk-tmp.sh",
-		"/"+retired[0], "/"+retired[1], "/"+retired[2])
-	if output, err := extract.CombinedOutput(); err != nil || string(bytes.Join(digest.FindAll(output, -1), nil)) != string(bytes.Join(digest.FindAll(source, -1), nil)) {
-		t.Fatalf("retired digests differ from the predecessor: %v: %s", err, output)
-	}
-	// Fixture paths change the installed bytes: bind the retired digests to them.
-	body, err := os.ReadFile(script)
-	if err != nil {
-		t.Fatal(err)
-	}
-	digests := digest.FindAll(body, -1)
-	if len(digests) != len(retired) {
-		t.Fatalf("retired digests: %d", len(digests))
-	}
-	for index, relative := range retired {
-		data, err := os.ReadFile(filepath.Join(root, relative))
-		if err != nil {
-			t.Fatal(err)
-		}
-		body = bytes.Replace(body, digests[index], []byte(fmt.Sprintf("%x", sha256.Sum256(data))), 1)
-	}
-	testkit.WriteFile(t, script, body, 0o700)
-	link := filepath.Join(root, "etc/systemd/system/timers.target.wants/subyard-tmp-age.timer")
+	retired := []string{"usr/local/lib/subyard-guest-tmp-age", "etc/systemd/system/subyard-tmp-age.service",
+		"etc/systemd/system/subyard-tmp-age.timer", "etc/systemd/system/timers.target.wants/subyard-tmp-age.timer"}
 	for range 2 {
+		runPublished("apply")
 		output, err := run("check")
-		if err == nil || !strings.Contains(string(output), "retired guest temporary policy file present: "+filepath.Join(root, retired[2])) ||
-			!strings.Contains(string(output), "retired guest temporary policy boot link present: subyard-tmp-age.timer") {
+		if err == nil || strings.Count(string(output), "retired guest temporary policy path present: ") != len(retired) {
 			t.Fatalf("check with retired policy: %v: %s", err, output)
 		}
 		if output, err := run("apply"); err != nil {
 			t.Fatalf("apply: %v: %s", err, output)
 		}
-		for _, path := range append([]string{link}, retired...) {
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(root, path)
-			}
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("retired %s kept: %v", path, err)
+		for _, relative := range retired {
+			if _, err := os.Lstat(filepath.Join(root, relative)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("retired %s kept: %v", relative, err)
 			}
 		}
 		if output, err := run("check"); err != nil {
@@ -519,13 +484,28 @@ for file do policy_content "$file" | sha256sum; done`, "testdata/v0.40.1-guest-d
 	if stops, err := os.ReadFile(filepath.Join(root, "stops")); err != nil || strings.Count(string(stops), "stop subyard-tmp-age.timer") != 2 {
 		t.Fatalf("retired timer stops: %q %v", stops, err)
 	}
-	timer := filepath.Join(root, retired[2])
-	testkit.WriteFile(t, timer, []byte("foreign\n"), 0o644)
-	if output, err := run("apply"); err == nil || !strings.Contains(string(output), "foreign or unsafe guest temporary policy file: "+timer) {
-		t.Fatalf("foreign retired timer accepted: %v: %s", err, output)
+	// Any content is retired; a symlink is unlinked, never its target.
+	target := filepath.Join(root, "kept")
+	testkit.WriteFile(t, target, []byte("kept\n"), 0o644)
+	helper := filepath.Join(root, retired[0])
+	if err := os.Remove(helper); err != nil {
+		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(timer); string(data) != "foreign\n" {
-		t.Fatal("foreign retired timer changed")
+	if err := os.Symlink(target, helper); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(root, retired[2]), []byte("edited\n"), 0o644)
+	if output, err := run("apply"); err != nil {
+		t.Fatalf("apply over edited retired paths: %v: %s", err, output)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "kept\n" {
+		t.Fatalf("symlink target changed: %q %v", data, err)
+	}
+	if err := os.Mkdir(filepath.Join(root, retired[1]), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := run("apply"); err == nil || !strings.Contains(string(output), "retired guest temporary policy path is not a file: ") {
+		t.Fatalf("retired directory accepted: %v: %s", err, output)
 	}
 }
 
@@ -589,7 +569,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 	// Names are bytes whatever the service locale; non-ASCII bytes widen to "?".
 	weird, accented, invalid := "we ird*\n%b", "caf\u00e9", "a\xffb"
 	entries := []string{"stale/file", "stale-file", "cwd/file", "open/file", "open/sibling", weird + "/file", accented + "/file", invalid + "/file",
-		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "fresh/file", "subyard-disposable/old"}
+		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "task/file", "fresh/file", "subyard-disposable/old"}
 	for _, entry := range entries {
 		path := filepath.Join(tmp, entry)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -615,7 +595,8 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		"proc/20/cwd": filepath.Join(tmp, "cwd"), "proc/20/fd/3": filepath.Join(tmp, "open/file") + " (deleted)",
 		"proc/21/fd/4": filepath.Join(tmp, weird, "file"), "proc/21/fd/5": filepath.Join(tmp, invalid, "file"),
 		"proc/22/exe": "/usr/bin/true", "proc/22/cwd": filepath.Join(tmp, accented), "proc/self": "22",
-		"proc/25/ns/net": "net:[2]", "proc/24/ns/net": "net:[2]", "proc/26/ns/net": "net:[2]",
+		"proc/30/task/31/fd/3": filepath.Join(tmp, "task/file"),
+		"proc/25/ns/net":       "net:[2]", "proc/24/ns/net": "net:[2]", "proc/26/ns/net": "net:[2]",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, link)), 0o755); err != nil {
 			t.Fatal(err)
@@ -680,17 +661,38 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		if _, err := os.Stat(filepath.Join(tmp, "stale/file")); err != nil {
 			t.Fatalf("ageing removed data with an unreadable process: %v", err)
 		}
-		// A zombie holds nothing; inside a user namespace its entries refuse root.
-		// Its command name may contain ") R (".
-		if err := os.Mkdir(filepath.Join(root, "proc/27"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		testkit.WriteFile(t, filepath.Join(root, "proc/27/stat"), []byte("27 (sh) R (sh) Z 1 27 27 0 -1\n"), 0o644)
-		for _, entry := range []string{"proc/27/fd", "proc/27/ns"} {
-			if err := os.Mkdir(filepath.Join(root, entry), 0); err != nil {
+		// Inside a user namespace a zombie leader's entries refuse root. It holds
+		// nothing only without live threads, whose references its tasks show.
+		zombie := func(pid, threads string) {
+			if err := os.MkdirAll(filepath.Join(root, "proc", pid), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			testkit.WriteFile(t, filepath.Join(root, "proc", pid, "status"), []byte("Name:\tState: S\nState:\tZ (zombie)\nThreads:\t"+threads+"\n"), 0o644)
+			for _, entry := range []string{"fd", "ns"} {
+				if err := os.Mkdir(filepath.Join(root, "proc", pid, entry), 0); err != nil && !errors.Is(err, os.ErrExist) {
+					t.Fatal(err)
+				}
+			}
 		}
+		zombie("27", "1")
+		zombie("28", "2")
+		if err := os.MkdirAll(filepath.Join(root, "proc/28/task/29/fd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(tmp, "task/file"), filepath.Join(root, "proc/28/task/29/fd/3")); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := age(); err == nil || !strings.Contains(string(output), "cannot inspect process references") {
+			t.Fatalf("ageing with a zombie leader of live threads: %v %s", err, output)
+		}
+		if _, err := os.Stat(filepath.Join(tmp, "stale/file")); err != nil {
+			t.Fatalf("ageing removed data with a zombie leader of live threads: %v", err)
+		}
+		// Once its threads exited, the zombie leader holds nothing.
+		if err := os.RemoveAll(filepath.Join(root, "proc/28/task")); err != nil {
+			t.Fatal(err)
+		}
+		zombie("28", "1")
 	}
 	if output, err := age(); err != nil {
 		t.Fatalf("ageing: %v %s", err, output)
@@ -701,7 +703,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		}
 	}
 	for _, entry := range []string{"cwd/file", "open/file", "open/sibling", weird + "/file", accented + "/file", invalid + "/file",
-		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "fresh/file", "subyard-disposable/old"} {
+		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "task/file", "fresh/file", "subyard-disposable/old"} {
 		if _, err := os.Lstat(filepath.Join(tmp, entry)); err != nil {
 			t.Errorf("referenced, fresh or separately owned entry removed: %q %v", entry, err)
 		}
@@ -713,7 +715,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "x " + tmp + "/a?b\nx " + tmp + "/caf??\nx " + tmp + "/cwd\nx " + tmp + "/mapped*\nx " + tmp + "/open\nx " + tmp + "/sockets*\nx " + tmp + "/we?ird???b\n" +
+	want := "x " + tmp + "/a?b\nx " + tmp + "/caf??\nx " + tmp + "/cwd\nx " + tmp + "/mapped*\nx " + tmp + "/open\nx " + tmp + "/sockets*\nx " + tmp + "/task\nx " + tmp + "/we?ird???b\n" +
 		"x " + tmp + "/podman-run-*\nX " + tmp + "/vendor\nx " + tmp + "/.X11-unix\n"
 	if string(exclusions) != want {
 		t.Fatalf("exclusions:\n got %q\nwant %q", exclusions, want)
