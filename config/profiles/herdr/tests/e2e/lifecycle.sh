@@ -132,8 +132,6 @@ RESTRICTED_DISK_PATHS=$state/host
 CODING_TOOL_INTEGRATIONS=
 ENVIRONMENT_PROFILES=herdr
 FORWARD_SSH_AGENT=0
-HERDR_ADVERTISE_HOST=$address
-HERDR_HOST_PORT=$port
 EOF
 chmod 0600 "$state/config/yards/$name/config.env"
 yard() {
@@ -156,6 +154,7 @@ stage 'verify up and connect without Tailscale'
 yard herdr up --yes > "$state/up-unpublished.log" 2>&1
 yard herdr is-up
 yard herdr status > "$state/status-unpublished.log"
+grep -Fq 'Endpoint: none (optional)' "$state/status-unpublished.log"
 grep -Fq 'SSH endpoint: not published' "$state/status-unpublished.log"
 unpublished() {
   ! incus --project "$project" config device get "$instance" herdr-ssh listen >/dev/null 2>&1 &&
@@ -200,7 +199,13 @@ case "\$*" in
   *) exit 2 ;;
 esac
 EOF
+# Tailscale that is there but does not work is a failure, not an absent endpoint.
+printf '#!/bin/sh\nexit 1\n' > "$state/tailscale-broken"
+sudo -n install -o root -g root -m 0755 "$state/tailscale-broken" /usr/local/bin/tailscale
+if yard herdr up --yes > "$state/up-broken-tailnet.log" 2>&1; then fail 'up skipped a broken Tailscale'; fi
+grep -Fq 'cannot discover owner Tailscale address' "$state/up-broken-tailnet.log"
 sudo -n install -o root -g root -m 0755 "$state/tailscale" /usr/local/bin/tailscale
+printf 'HERDR_ADVERTISE_HOST=%s\nHERDR_HOST_PORT=%s\n' "$address" "$port" >> "$state/config/yards/$name/config.env"
 # A new owner address also moves the web preview, which init repairs before other commands run.
 yard init --yes > "$state/tailnet-init.log" 2>&1
 yard herdr up --yes > "$state/up.log" 2>&1

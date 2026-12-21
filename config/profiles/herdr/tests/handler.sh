@@ -206,11 +206,8 @@ if HERDR_TEST_DROPIN=missing "$handler" pair --key fixture >/dev/null 2>&1; then
 (
   # Without Tailscale and a published route Herdr runs unpublished; only pairing needs the endpoint.
   export HERDR_TEST_ROUTE='{}' HERDR_TEST_DROPIN=missing HERDR_TEST_LISTENER=down
-  mkdir "$test_root/no-tailnet"
-  printf '#!/bin/sh\nexit 1\n' > "$test_root/no-tailnet/tailscale"
-  chmod 0755 "$test_root/no-tailnet/tailscale"
   "$handler" up | jq -e '.changed' >/dev/null
-  export PATH="$test_root/no-tailnet:$PATH"
+  export SUBYARD_RESOURCE_ENDPOINT=none HERDR_ADVERTISE_HOST='' HERDR_HOST_PORT=''
   "$handler" up | jq -e '.changed == false' >/dev/null
   HERDR_TEST_TIMER=inactive "$handler" up | jq -e '.changed and (.consequences[0] | contains("without a tailnet proxy"))' >/dev/null
   env -u SUBYARD_RESOURCE_MODE "$handler" is-up

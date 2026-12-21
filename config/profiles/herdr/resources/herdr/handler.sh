@@ -422,7 +422,7 @@ assessment() {
         consequence='install or refresh Herdr Core and publish its tailnet proxy with password and keyboard-interactive SSH disabled'
       else
         desired='core ready and kick enabled without a tailnet proxy'
-        consequence='install or refresh Herdr Core without a tailnet proxy, because the owner host has no active Tailscale'
+        consequence='install or refresh Herdr Core without a tailnet proxy, because the owner host has no Tailscale'
       fi ;;
     update)
       allowed

@@ -7,6 +7,8 @@
 - `yard herdr connect` adds a yard to Herdr Desktop as a machine over the yard's own SSH access, for a
   local yard, a remote one with `-Y HOST/YARD` or every yard with `--all`. Run it on the computer with Herdr Desktop;
   `--check` shows the plan. Existing machines are never replaced.
+- The first `yard herdr up` no longer needs Tailscale: without it, Herdr runs unpublished and `connect`
+  reaches it. Installed Tailscale must still be connected.
 - `yard herdr down` names a connected Herdr client that starts Core again.
 
 ## 0.40.1

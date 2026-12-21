@@ -804,7 +804,9 @@ rewrites the SSH drop-in. See [Herdr](../herdr.md).
 
 `yard herdr connect` is the main way to reach a yard from Herdr Desktop: it runs on the desktop
 computer, uses the yard's SSH alias and changes only Herdr's local machine list, through `hc`. It needs
-no tailnet, so publication is optional in `up`; an already published route is still required to work.
+no tailnet, so publication is optional in `up` on an owner without Tailscale; installed Tailscale and
+an already published route are still required to work. After a rollback to a release without the
+optional endpoint, `up` on such an owner fails again and an unpublished Herdr shows route drift.
 A machine's identity is the yard's Core ID, not its name. `connect` never replaces or removes a machine
 and never connects to a stopped yard Core, because `hc` would start one outside the clean login.
 
