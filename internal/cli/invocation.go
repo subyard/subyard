@@ -247,6 +247,11 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 // every mutation: developer identity, pending hard cleanup and yard rename.
 func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 	inv.admission = cli.admission(inv.definition, inv.core, inv.resource, inv.profileResource, inv.request)
+	// Resource handlers can run readers as part of a larger operation. Keep
+	// those records in the owning operation's audit trail.
+	if cli.env["SUBYARD_RESOURCE_MODE"] == "" && cli.auditQuery(inv) {
+		cli.suppressAudit = true
+	}
 	readOnly, request := inv.admission.readOnly, inv.request
 	// A full uninstall binds the data home: it starts no refresh that could
 	// write there.
@@ -278,6 +283,58 @@ func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 		return code, true
 	}
 	return 0, false
+}
+
+// auditQuery identifies standalone readers. Release admission also exempts
+// some bounded writers, so its read-only verdict alone is not sufficient.
+func (cli *CLI) auditQuery(inv *invocation) bool {
+	switch inv.definition.Family {
+	case command.FamilyShell:
+		return false
+	case command.FamilyNone:
+		if inv.profileResource {
+			request, err := grammar.ParseResource(inv.args)
+			return err == nil && cli.resources.VerbReadOnly(inv.resource.Command, request.Verb)
+		}
+	case command.FamilyClientProjects:
+		request, err := parseClientProjectsArguments(inv.args)
+		return err == nil && request.check
+	case command.FamilySSHAgent:
+		request, err := parseSSHAgentArguments(inv.args)
+		return err == nil && request.verb == "status"
+	case command.FamilyCurrentMigration:
+		return inv.request.CheckToken
+	case command.FamilyProvision:
+		return grammar.ProvisionList(inv.args)
+	case command.FamilyKeys:
+		if inv.definition.Arg0 != "" {
+			return false
+		}
+		arguments := grammar.WithoutConsent(inv.args)
+		if len(arguments) != 0 {
+			switch arguments[0] {
+			case "list", "status", "history":
+				return true
+			case "auto-sync":
+				return len(arguments) == 1 || len(arguments) == 2 && arguments[1] == "status"
+			case "import":
+				return !grammar.KeysProtected(inv.args)
+			}
+		}
+	case command.FamilyTestVMs:
+		return grammar.TestVMVerb(inv.args) == "logs" || inv.request.ReadOnlyVerb
+	case command.FamilyResource:
+		arguments := inv.args
+		if inv.yes {
+			arguments = arguments[1:]
+		}
+		if len(arguments) != 0 {
+			request, err := grammar.ParseResource(arguments[1:])
+			definition, found := cli.resources.Lookup(arguments[0])
+			return found && err == nil && cli.resources.VerbReadOnly(definition.Command, request.Verb)
+		}
+	}
+	return inv.admission.readOnly
 }
 
 // earlyStage completes the dispatches that precede the release gate; each
@@ -862,7 +919,7 @@ func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYe
 		Loaded: loaded, Definition: definition, Arguments: inv.args,
 		ExplicitYard: inv.explicit, ReadOnly: readOnly, Bootstrap: inv.target.bootstrap, InteractiveSetup: true,
 		OnResolved: func(resolved config.Loaded, arguments []string) {
-			if !(definition.Family == command.FamilyClientProjects && grammar.CheckToken(arguments)) {
+			if !(definition.Family == command.FamilyClientProjects && inv.request.CheckToken) {
 				cli.auditStage(inv, arguments, inv.yard, remoteEndpoint(resolved.Context))
 			}
 		},

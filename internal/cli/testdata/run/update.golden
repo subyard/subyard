@@ -12,10 +12,7 @@ exit: 1
 --- stderr
 yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --check
 
 === update --check --json
 exit: 1
@@ -23,10 +20,7 @@ exit: 1
 --- stderr
 yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --check --json
 
 === update --version 9.9.9 --check
 exit: 1
@@ -34,10 +28,7 @@ exit: 1
 --- stderr
 yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --version 9.9.9 --check
 
 === update --version --check
 exit: 2
@@ -131,10 +122,7 @@ exit: 1
 --- stderr
 yard: update: lstat $ROOT/scripts/install-runtime-release.sh: no such file or directory
 --- effects
-file $ROOT/data created dir
-file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- update --check
 
 === [yard-pending] -Y named update --yes
 exit: 1

@@ -127,10 +127,7 @@ YARD_TEMPLATE                    scalar  name             <none>                
 AGENT_<name>_{CONFIG,RULES,CONFIG_DEST,RULES_DEST,PROVISION,COMMAND,CHECK,DEPENDS,PERSIST} are typed catalog patterns.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config fields
 
 === config show
 exit: 0
@@ -226,10 +223,7 @@ YARD_INSTANCE_NAME             yard                                             
 YARD_KIND                      container                                                                 default  $ROOT/config/subyard.env:13                    yard init
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config show
 
 === config paths
 exit: 0
@@ -266,10 +260,7 @@ file-setting codex.rules: $ROOT/config/agents/codex/rules/repo.rules (scope=defa
 file-setting pi.config: $ROOT/config/agents/pi/settings.json (scope=default, role=shipped defaults, consumer=/home/dev/.pi/agent/settings.json)
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config paths
 
 === config validate
 exit: 0
@@ -286,10 +277,7 @@ yard default materialized-config: absent
 yard default: installed configuration unknown (not inspected)
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config status
 
 === config set GIT_USER_NAME Fixture
 exit: 2
@@ -461,10 +449,7 @@ exit: 2
 --- stderr
 yard: config sync: no checkout was provided or registered; run yard config sync connect <git-url>
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config sync --check
 
 === config repair-alias
 exit: 2

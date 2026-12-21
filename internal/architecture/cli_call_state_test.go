@@ -17,7 +17,7 @@ var callAdmissionWriters = map[string][]string{
 	"admission.go:admitTeardownGate":                              {"gateAdmitted"},
 	"admission.go:admitTeardownInvocation":                        {"allowResetYard", "gateAdmitted"},
 	"cli.go:Handle":                                               {"gateAdmitted"},
-	"invocation.go:admitStage":                                    {"yardStateDispatch"},
+	"invocation.go:admitStage":                                    {"suppressAudit", "yardStateDispatch"},
 	"invocation.go:earlyStage":                                    {"gateAdmitted", "localMetadataDiagnostics"},
 	"invocation.go:gateStage":                                     {"gateAdmitted", "registeredInitMigrated"},
 	"invocation.go:grammarStage":                                  {"argvJSON"},

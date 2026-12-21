@@ -18,10 +18,7 @@ exit: 0
 SSH key access: locked
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent status
 
 === ssh-agent status --json
 exit: 0
@@ -29,10 +26,7 @@ exit: 0
 {"state":"locked"}
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent status --json
 
 === ssh-agent lock
 exit: 0
@@ -64,10 +58,7 @@ exit: 0
 SSH key access: locked
 --- stderr
 --- effects
-file $ROOT/data created dir
-file $ROOT/data/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT where=host yard=named op=op-ID -- ssh-agent status
 
 === [yard-pending] -Y named ssh-agent lock
 exit: 0

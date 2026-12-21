@@ -13,10 +13,7 @@ Subyard security contract passed (1 warning(s))
 --- stderr
   [warn] live Incus state unavailable; static contract checked only
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- security
 
 === [incus] security
 exit: 1
@@ -26,6 +23,4 @@ exit: 1
   [fail] yard network policy could not be read: get default project network policy: project not found
 yard: security: inspect live Incus policy: get storage pool: The server is missing the required "storage" API extension
 --- effects
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- security

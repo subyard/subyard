@@ -34,12 +34,7 @@ exit: 1
 --- stderr
 yard: keys list: host credential ledger is not initialized — run: yard init
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys list
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === keys status
 exit: 0
@@ -47,12 +42,7 @@ exit: 0
 credential ledger is not initialized (run: yard init)
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys status
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === keys bogus
 exit: 2

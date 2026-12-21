@@ -6,10 +6,8 @@ golden-host/default      local  container yard             UNKNOWN             0
 --- stderr
 --- effects
 file $DATA created dir
-file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- yards
 
 === yards --json
 exit: 0
@@ -18,10 +16,8 @@ exit: 0
 --- stderr
 --- effects
 file $DATA created dir
-file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- yards --json
 
 === yards --verbose
 exit: 0
@@ -31,10 +27,8 @@ golden-host/default      local  container yard             UNKNOWN             0
 --- stderr
 --- effects
 file $DATA created dir
-file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- yards --verbose
 
 === [incus] yards
 exit: 0
@@ -43,7 +37,5 @@ NAME                     ACCESS KIND      INSTANCE         STATE               P
 golden-host/default      local  container yard             RUNNING             0 
 --- stderr
 --- effects
-file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- yards

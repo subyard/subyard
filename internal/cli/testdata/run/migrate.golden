@@ -25,10 +25,7 @@ exit: 1
 --- stderr
 yard: prepare migrate: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --check
 
 === migrate --check --json
 exit: 1
@@ -36,10 +33,7 @@ exit: 1
 --- stderr
 yard: prepare migrate: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --check --json
 
 === migrate
 exit: 1

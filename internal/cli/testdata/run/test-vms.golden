@@ -27,10 +27,7 @@ exit: 0
 --- stdout
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- test-vms logs
 
 === test-vms refresh
 exit: 1

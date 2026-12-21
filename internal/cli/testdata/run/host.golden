@@ -13,10 +13,8 @@ HOST ID                  OWNER ENDPOINT
 --- stderr
 --- effects
 file $DATA created dir
-file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- host list
 
 === host add
 exit: 2
