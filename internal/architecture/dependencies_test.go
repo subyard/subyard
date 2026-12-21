@@ -61,6 +61,25 @@ func TestLowerLayersDoNotImportTheCLI(t *testing.T) {
 	}
 }
 
+// While the CLI still asks wiring for its native ports, only the CLI and the
+// commands may import wiring: no other package reaches adapters through it.
+func TestOnlyTheCLIAndCommandsImportWiring(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	walkGoFiles(t, root, func(path string, file *ast.File) {
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name = filepath.ToSlash(name)
+		if strings.HasPrefix(name, "internal/cli/") || strings.HasPrefix(name, "cmd/") {
+			return
+		}
+		if slices.Contains(imports(file), "github.com/Subyard/Subyard/internal/wiring") {
+			t.Errorf("%s imports internal/wiring; only internal/cli and cmd may", name)
+		}
+	})
+}
+
 // The CLI may keep, but not grow, its direct adapter imports: orchestration
 // moves to internal/application. Remove an entry when its import goes away.
 var cliAdapterImports = map[string][]string{
