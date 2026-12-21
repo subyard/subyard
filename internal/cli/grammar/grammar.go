@@ -826,6 +826,16 @@ func ParseProjectSelector(name string, arguments []string) (string, bool, error)
 	return selector, true, nil
 }
 
+// ProjectFlags are the options of a command on an existing project.
+type ProjectFlags struct{ Soft, Purge, Rebuild bool }
+
+func ParseProjectFlags(arguments []string) ProjectFlags {
+	return ProjectFlags{
+		Soft: slices.Contains(arguments, "--soft"), Purge: slices.Contains(arguments, "--purge"),
+		Rebuild: slices.Contains(arguments, "--rebuild"),
+	}
+}
+
 // ReplaceProjectSelector puts a project ID in place of the selector.
 func ReplaceProjectSelector(name string, arguments []string, id string) []string {
 	result := append([]string(nil), arguments...)
@@ -845,14 +855,4 @@ func ReplaceProjectSelector(name string, arguments []string, id string) []string
 		result = append(result, id)
 	}
 	return result
-}
-
-// HasArgument is "1" when the arguments contain wanted, else "0".
-func HasArgument(arguments []string, wanted string) string {
-	for _, argument := range arguments {
-		if argument == wanted {
-			return "1"
-		}
-	}
-	return "0"
 }

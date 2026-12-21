@@ -1438,7 +1438,7 @@ func (cli *CLI) printInitProvisionHint(
 	execution *initExecution,
 	output io.Writer,
 ) error {
-	project, err := cli.prepareProjectInventory(ctx, execution.loaded, nil)
+	project, err := cli.projects().PrepareInventory(ctx, execution.loaded)
 	if err != nil {
 		return err
 	}

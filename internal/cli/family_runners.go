@@ -3,13 +3,14 @@ package cli
 import (
 	"fmt"
 
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 )
 
 // runFamily runs a family whose invocation the stages did not complete:
 // its native runner, or the family's usage when no runner applies.
-func (cli *CLI) runFamily(inv *invocation, loaded config.Loaded, projectRun *projectExecution) (int, bool) {
+func (cli *CLI) runFamily(inv *invocation, loaded config.Loaded, projectRun *projects.Execution) (int, bool) {
 	ctx, definition, commandArguments, explicit, yes := inv.ctx, inv.definition, inv.args, inv.explicit, inv.yes
 	switch definition.Family {
 	case command.FamilyClientProjects:

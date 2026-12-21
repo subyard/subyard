@@ -33,6 +33,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/clientprojects"
@@ -1503,7 +1504,7 @@ func (cli *CLI) runShell(
 	ctx context.Context,
 	loaded config.Loaded,
 	arguments []string,
-	project *projectExecution,
+	project *projects.Execution,
 ) int {
 	root, selector, guestCommand, help, err := parseShellArguments(arguments)
 	if err != nil {
@@ -2305,7 +2306,7 @@ func commandPolicy(
 	definition command.Definition,
 	yard domain.Context,
 	arguments []string,
-	project *projectExecution,
+	project *projects.Execution,
 ) domain.CommandPolicy {
 	consequences := []string{
 		fmt.Sprintf("%s in yard %s", definition.Summary, yard.YardName),
@@ -2320,9 +2321,9 @@ func commandPolicy(
 		consequences = append(consequences, application.ProjectConsequences(definition.Name,
 			project.Record, project.Environment["SUBYARD_PROJECT_REMOVE_SOFT"] == "1")...)
 		switch project.Commit {
-		case projectCommitPut:
+		case projects.CommitPut:
 			consequences = append(consequences, "publish project state only after the physical operation succeeds")
-		case projectCommitDelete:
+		case projects.CommitDelete:
 			consequences = append(consequences, "delete project state only after physical cleanup succeeds")
 		}
 	}
@@ -3160,13 +3161,13 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 	case rpc.MethodOperationPlan:
 		handler.pruneExpiredPlans()
 		var params struct {
-			Command    string                       `json:"command"`
-			Arguments  []string                     `json:"arguments"`
-			Exact      bool                         `json:"exact,omitempty"`
-			Source     *ProjectCopySourceDescriptor `json:"source,omitempty"`
-			Export     *ProjectExportDescriptor     `json:"export,omitempty"`
-			StepSchema int                          `json:"stepSchema,omitempty"`
-			TargetYard *string                      `json:"targetYard,omitempty"`
+			Command    string                     `json:"command"`
+			Arguments  []string                   `json:"arguments"`
+			Exact      bool                       `json:"exact,omitempty"`
+			Source     *projects.CopyDescriptor   `json:"source,omitempty"`
+			Export     *projects.ExportDescriptor `json:"export,omitempty"`
+			StepSchema int                        `json:"stepSchema,omitempty"`
+			TargetYard *string                    `json:"targetYard,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
 			return nil, err
@@ -3423,7 +3424,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if result.Status != "ok" {
 			return nil, &rpc.Error{Code: rpc.CodeAdapterFailed, Message: result.ErrorCode}
 		}
-		if planned.Project != nil && (planned.Project.ownerCopy != nil || planned.Project.ownerExport != nil) {
+		if planned.Project != nil && planned.Project.OwnerTransfer() {
 			if !bound {
 				return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "project copy requires an exact plan"}
 			}
@@ -3458,7 +3459,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if params.Digest == "" || params.Digest != copy.exact.Digest || params.Digest != exactOperationDigest(copy.prepared, copy.exact) {
 			return nil, &rpc.Error{Code: rpc.CodePlanBindingInvalid, Message: "project copy digest does not match the stored plan"}
 		}
-		result, err := copy.prepared.CLI.finalizeOwnerProjectTransfer(ctx, copy.prepared)
+		result, err := copy.prepared.CLI.projects().FinalizeOwnerTransfer(ctx, copy.prepared.Project, copy.prepared.Plan.OperationID)
 		handler.yardStateChanged(ctx, copy.prepared.Loaded.Context)
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeProjectCopyFailed, err)

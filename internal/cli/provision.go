@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -76,7 +77,7 @@ func parseProvisionArguments(arguments []string) (string, bool, error) {
 func (cli *CLI) prepareProvisionExecution(
 	loaded config.Loaded,
 	arguments []string,
-	project *projectExecution,
+	project *projects.Execution,
 ) (*provisionExecution, error) {
 	want, list, err := parseProvisionArguments(arguments)
 	if err != nil {

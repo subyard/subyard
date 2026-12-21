@@ -8,6 +8,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -26,6 +27,8 @@ type NativePorts interface {
 	// ProjectDataPlane runs project data commands in a yard, streaming when the
 	// executor can.
 	ProjectDataPlane(executor ports.InstanceExecutor, environment []string) ports.YardExecutor
+	// ProjectHookPaths lists the project hook files installed in a yard.
+	ProjectHookPaths(ctx context.Context, repositoryRoot string, yard domain.Context, data ports.YardExecutor) []string
 	ProjectArchiver(environment []string) ports.DirectoryArchiver
 	ProjectExportStore(directory string) ports.ProjectExportStore
 	VSCode(program string, environment []string) ports.VSCode

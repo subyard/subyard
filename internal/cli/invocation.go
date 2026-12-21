@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -807,7 +808,7 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 			return cli.dispatchPrepared(inv, loaded, assumeYes)
 		}
 	}
-	var projectRun *projectExecution
+	var projectRun *projects.Execution
 	if !inv.request.Help {
 		var err error
 		projectRun, err = cli.prepareProjectExecution(
@@ -823,7 +824,7 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		}
 	}
 	if projectRun != nil {
-		defer cli.abortProjectExecution(context.Background(), projectRun)
+		defer cli.projects().Abort(context.Background(), projectRun)
 		loaded = projectRun.Loaded
 		inv.target.loaded, inv.target.context = loaded, loaded.Context
 		inv.args = projectRun.Arguments
@@ -847,13 +848,13 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		}
 		return 1
 	}
-	releaseProject, projectErr := cli.beginProjectMutation(ctx, projectRun)
+	releaseProject, projectErr := cli.projects().BeginMutation(ctx, projectRun)
 	if projectErr != nil {
 		cli.errorf("prepare %s: %v", inv.name, projectErr)
 		return 1
 	}
 	defer func() {
-		cli.abortProjectExecution(context.Background(), projectRun)
+		cli.projects().Abort(context.Background(), projectRun)
 		releaseProject()
 	}()
 	if route == domain.TargetRemoteOwner {

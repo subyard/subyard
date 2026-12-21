@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -72,12 +73,12 @@ func TestPreparedProjectRejectsRemovedOwnerBeforeRefreshOrPhysicalWork(t *testin
 		OwnerYardName: "default", SSHHost: "yard-alias"}
 	yard.Paths.DataHome = data
 	yard.Paths.StateDir = filepath.Join(routing, "default", "projects")
-	project := &projectExecution{Loaded: config.Loaded{Context: yard}}
+	project := &projects.Execution{Loaded: config.Loaded{Context: yard}}
 	cli := &CLI{}
-	if err := cli.captureProjectOwner(ctx, project); err != nil {
+	if err := cli.projects().CaptureOwner(ctx, project); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openProjectPreparationStore(ctx, yard); err != nil {
+	if _, err := projects.OpenPreparationStore(ctx, yard); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(routing); !errors.Is(err, os.ErrNotExist) {
@@ -114,7 +115,7 @@ func TestPreparedProjectRejectsRemovedOwnerBeforeRefreshOrPhysicalWork(t *testin
 	if _, err := os.Stat(routing); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale command recreated routing state: %v", err)
 	}
-	if err := cli.captureProjectOwner(ctx, &projectExecution{Loaded: config.Loaded{Context: yard}}); !errors.Is(err, domain.ErrPlanStale) {
+	if err := cli.projects().CaptureOwner(ctx, &projects.Execution{Loaded: config.Loaded{Context: yard}}); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("removed canonical route still prepares: %v", err)
 	}
 }
@@ -137,12 +138,12 @@ func TestPreparedProjectRejectsChangedOwnerBeforeRoleCheckOrPhysicalWork(t *test
 				OwnerEndpoint: connection.Destination, OwnerYardName: "build", SSHHost: "yard-alias"}
 			yard.Paths.DataHome = data
 			yard.Paths.StateDir = filepath.Join(routing, "build", "projects")
-			project := &projectExecution{Loaded: config.Loaded{Context: yard}, RequiresProjects: true}
+			project := &projects.Execution{Loaded: config.Loaded{Context: yard}, RequiresProjects: true}
 			cli := &CLI{options: Options{WorkingDir: data, Stderr: io.Discard}}
-			if err := cli.captureProjectOwner(ctx, project); err != nil {
+			if err := cli.projects().CaptureOwner(ctx, project); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := openProjectPreparationStore(ctx, yard); err != nil {
+			if _, err := projects.OpenPreparationStore(ctx, yard); err != nil {
 				t.Fatal(err)
 			}
 			changed := connection

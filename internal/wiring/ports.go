@@ -5,6 +5,9 @@
 package wiring
 
 import (
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/domain"
+
 	"context"
 	"io"
 	"net/netip"
@@ -54,6 +57,11 @@ func (Native) ProjectDataPlane(executor ports.InstanceExecutor, environment []st
 		Executor: executor, Streamer: streamer,
 		Environment: environment, Timeout: 10 * time.Minute, MaxBytes: 64 << 20,
 	}
+}
+
+// ProjectHookPaths lists the project hook files installed in a yard.
+func (Native) ProjectHookPaths(ctx context.Context, repositoryRoot string, yard domain.Context, data ports.YardExecutor) []string {
+	return reconcileruntime.CaptureProjectHookPaths(ctx, repositoryRoot, yard, data)
 }
 
 // ProjectArchiver archives project directories with the host tar.

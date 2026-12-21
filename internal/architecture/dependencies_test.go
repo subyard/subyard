@@ -117,7 +117,6 @@ var cliAdapterImports = map[string][]string{
 	"network_commands.go":               {"hostruntime", "networkruntime"},
 	"prepared_command.go":               {"hostruntime", "reconcileruntime", "remotecontrol"},
 	"profile_activation.go":             {"reconcileruntime"},
-	"project_remote_plan.go":            {"reconcileruntime"},
 	"provision_endpoint.go":             {"hostruntime"},
 	"registered_yard_migration.go":      {"reconcileruntime"},
 	"release_configuration.go":          {"reconcileruntime"},

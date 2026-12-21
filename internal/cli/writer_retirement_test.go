@@ -55,7 +55,7 @@ func TestInitProjectInventoryAssessmentDoesNotCreateState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = program.prepareProjectInventory(context.Background(), loaded, nil); err != nil {
+	if _, err = program.projects().PrepareInventory(context.Background(), loaded); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Lstat(loaded.Context.Paths.ConfigHome); !os.IsNotExist(err) {

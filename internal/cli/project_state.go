@@ -15,13 +15,6 @@ import (
 	"github.com/Subyard/Subyard/internal/state"
 )
 
-func (cli *CLI) projects() projects.Service {
-	return projects.Service{
-		RepositoryRoot: cli.options.RepositoryRoot, WorkingDir: cli.options.WorkingDir,
-		Owners: cli.owners(), ExplicitYard: cli.yardExplicit,
-	}
-}
-
 func (cli *CLI) runProjectState(
 	ctx context.Context,
 	loaded config.Loaded,

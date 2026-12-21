@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
@@ -180,7 +180,7 @@ type preparedCommand struct {
 	exactState       string
 	ownerPlan        bool
 	interactiveSetup bool
-	Project          *projectExecution
+	Project          *projects.Execution
 	release          *releaseExecution
 	policy           domain.CommandPolicy
 	assess           commandAssessment
@@ -388,24 +388,8 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		for name, value := range prepared.Project.Environment {
 			cli.env[name] = value
 		}
-		approved := prepared.Project.Record
-		prepared.Project.recordApproved = &approved
-		if prepared.Loaded.Context.AccessKind == domain.AccessLocal {
-			prepared.Project.inputBaseline, err = cli.captureOwnerInputs(prepared.Loaded, "", nil)
-			if err != nil {
-				return nil, err
-			}
-			if prepared.Project.SecretPath != "" {
-				info, statErr := os.Lstat(prepared.Project.SecretPath)
-				if statErr != nil {
-					return nil, statErr
-				}
-				identity, identityErr := ownerInputIdentity(prepared.Project.SecretPath, info)
-				if identityErr != nil {
-					return nil, identityErr
-				}
-				prepared.Project.secretIdentity = &identity
-			}
+		if err = cli.projects().Approve(prepared.Project); err != nil {
+			return nil, err
 		}
 	}
 	if request.OnResolved != nil {
@@ -531,10 +515,10 @@ func (prepared *preparedCommand) Close() error {
 	return prepared.lifecycle.Close(func() error {
 		var err error
 		if prepared.CLI != nil {
-			prepared.CLI.abortProjectExecution(context.Background(), prepared.Project)
+			prepared.CLI.projects().Abort(context.Background(), prepared.Project)
 		}
 		if prepared.Project != nil {
-			err = prepared.Project.closePreparedSource()
+			err = prepared.Project.CloseSource()
 		}
 		if prepared.closeResource != nil {
 			err = errors.Join(err, prepared.closeResource())
@@ -622,13 +606,13 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 	noOp := func() (domain.AdapterResult, error) {
 		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 	}
-	release, err := prepared.CLI.beginProjectMutation(ctx, prepared.Project)
+	release, err := prepared.CLI.projects().BeginMutation(ctx, prepared.Project)
 	if err != nil {
 		return domain.AdapterResult{}, err
 	}
 	defer release()
 	// Abort before releasing the host barrier, including failures after reservation.
-	defer prepared.CLI.abortProjectExecution(context.Background(), prepared.Project)
+	defer prepared.CLI.projects().Abort(context.Background(), prepared.Project)
 	if prepared.initExecution != nil && prepared.initExecution.hooksOnly() {
 		var unlock func()
 		ctx, unlock, err = prepared.initExecution.lock(ctx)
@@ -679,7 +663,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 		return noOp()
 	}
 	if !prepared.ownerPlan {
-		if err := prepared.CLI.reserveProjectExecution(ctx, prepared.Project); err != nil {
+		if err := prepared.CLI.projects().Reserve(ctx, prepared.Project); err != nil {
 			return domain.AdapterResult{}, err
 		}
 	}
@@ -692,7 +676,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 func (prepared *preparedCommand) commitResult(ctx context.Context, execute func() (domain.AdapterResult, error)) (domain.AdapterResult, error) {
 	result, err := execute()
 	if err == nil && result.Status == "ok" && !prepared.ownerPlan && prepared.Project != nil && !operationPlanNoOp(prepared.Plan) {
-		if commitErr := prepared.CLI.commitProjectExecution(ctx, prepared.Project); commitErr != nil {
+		if commitErr := prepared.CLI.projects().Commit(ctx, prepared.Project); commitErr != nil {
 			return result, &appoperation.CommitError{Err: commitErr}
 		}
 	}
@@ -1258,7 +1242,7 @@ func (prepared *preparedCommand) prepareUpdate(ctx context.Context, _ *initBoots
 func (prepared *preparedCommand) prepareProject(ctx context.Context, _ *initBootstrap) (err error) {
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, prepared.Project.closePreparedSource())
+			err = errors.Join(err, prepared.Project.CloseSource())
 		}
 	}()
 	project := prepared.Project
@@ -1266,133 +1250,50 @@ func (prepared *preparedCommand) prepareProject(ctx context.Context, _ *initBoot
 		return errors.New("project execution is required")
 	}
 	cli, loaded, definition := prepared.CLI, prepared.Loaded, prepared.Definition
-	switch definition.Name {
-	case "clone", "remove", "sync", "bind":
-		project.approvedHookPaths = reconcileruntime.CaptureProjectHookPaths(ctx, cli.options.RepositoryRoot, loaded.Context, cli.projectDataPlane())
+	if err := cli.projects().PrepareAction(ctx, project, definition.Name); err != nil {
+		return err
 	}
 	if definition.Name == "sync" || definition.Name == "clone" || definition.Name == "export" {
-		if err := project.prepareSource(ctx, cli); err != nil {
-			return err
-		}
-		if definition.Name == "export" {
-			if err := project.prepareProjectExportDestination(ctx, cli); err != nil {
-				return err
-			}
-		}
-		prepared.exactState = project.sourceBinding()
+		prepared.exactState = project.Binding()
 	}
-	prepared.steps = func() []domain.OperationStep { return project.operationSteps(definition.Name) }
+	prepared.steps = func() []domain.OperationStep { return project.OperationSteps(definition.Name) }
 	prepared.stepsComplete = true
 	switch definition.Name {
 	case "remove":
 		prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-			if err := cli.prepareProjectRemoval(ctx, project); err != nil {
+			if err := cli.projects().PrepareRemoval(ctx, project); err != nil {
 				return "", domain.ActionDelta{}, err
 			}
 			if prepared.exactState == "" {
-				prepared.exactState = project.sourceBinding()
+				prepared.exactState = project.Binding()
 			}
-			return project.removeActionPlan()
+			return project.RemoveActionPlan()
 		}
 	case "sync", "bind", "clone", "export", "up", "down":
 		prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-			if err := cli.observeProjectAction(ctx, definition.Name, project); err != nil {
+			if err := cli.projects().Observe(ctx, definition.Name, project); err != nil {
 				return "", domain.ActionDelta{}, err
 			}
 			if prepared.Plan.OperationID == "" {
-				prepared.exactState = project.sourceBinding()
+				prepared.exactState = project.Binding()
 			}
-			return project.actionPlan(definition.Name)
+			return project.ActionPlan(definition.Name)
 		}
 	}
 	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		if err := project.inputBaseline.check(ctx, cli); err != nil {
-			return "", domain.ActionDelta{}, err
-		}
-		if err := project.checkPreparedSource(ctx, cli); err != nil {
+		if err := cli.projects().Recheck(ctx, project); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
 		return prepared.assess(ctx)
 	}
+	run := projects.Service.RunEnvironment
 	if definition.Family == command.FamilyProject {
-		prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-			incusPort, _ := cli.statusPorts()
-			orchestrator.Runner = application.ProjectActionRunner{
-				Data: cli.projectDataPlane(), Devices: cli.projectDeviceManager(), Archive: cli.projectArchiver(),
-				PreparedArchive: project.preparedArchive, CloneRevision: project.cloneRevision, CloneUnborn: project.cloneUnborn, ExportObservedTree: project.exportObservedTree,
-				ExportSourceTree: project.exportSourceTree,
-				VerifyExport: func(ctx context.Context) error {
-					return cli.verifyLocalProjectExport(ctx, project)
-				},
-				VerifyPrepared: true, RemovalApproval: project.removalApproval(),
-				Exports: executionProjectExportStore(project, cli.projectExportStore(loaded)), Instances: incusPort, VSCode: cli.projectVSCode(loaded),
-				Extensions:         strings.Fields(cli.env["CODE_RECOMMENDED_EXTENSIONS"]),
-				WorkspaceDirectory: filepath.Join(loaded.Context.Paths.ConfigHome, "workspaces"),
-				Yard:               loaded.Context, Project: project.Record, YardIdentity: project.YardIdentity,
-				SoftRemove: project.Environment["SUBYARD_PROJECT_REMOVE_SOFT"] == "1", ApprovedHookPaths: project.approvedHookPaths,
-			}
-			result, stderr, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
-				Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "project", Action: definition.Name,
-			}, nil)
-			writeAdapterDiagnostics(diagnostics, stderr)
-			return result, err
-		}
-	} else {
-		prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-			var protected io.ReadCloser
-			if project.SecretPath != "" {
-				info, err := os.Lstat(project.SecretPath)
-				if err != nil {
-					return domain.AdapterResult{}, err
-				}
-				identity, err := ownerInputIdentity(project.SecretPath, info)
-				if err != nil {
-					return domain.AdapterResult{}, err
-				}
-				if project.secretIdentity == nil || identity != *project.secretIdentity {
-					return domain.AdapterResult{}, fmt.Errorf("%w: protected project input changed", domain.ErrPlanStale)
-				}
-				file, err := os.Open(project.SecretPath)
-				if err != nil {
-					return domain.AdapterResult{}, err
-				}
-				opened, err := file.Stat()
-				if err != nil {
-					_ = file.Close()
-					return domain.AdapterResult{}, err
-				}
-				openedIdentity, err := ownerInputIdentity(project.SecretPath, opened)
-				if err != nil || openedIdentity != identity {
-					_ = file.Close()
-					return domain.AdapterResult{}, fmt.Errorf("%w: protected project input was replaced", domain.ErrPlanStale)
-				}
-				protected = file
-				defer protected.Close()
-			}
-			orchestrator.Runner = application.ProjectEnvironmentRunner{
-				Data: cli.projectDataPlane(), Yard: loaded.Context, Project: project.Record,
-				Profile: project.Profile, HostLinks: project.HostLinks,
-				Rebuild: project.Environment["SUBYARD_PROJECT_REBUILD"] == "1", HasSecret: project.SecretPath != "",
-				PreparedObservation: project.approvedEnvironment,
-			}
-			result, stderr, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
-				Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "project-env", Action: definition.Name,
-			}, protected)
-			if err == nil && result.Status == "ok" && project.SecretPath != "" {
-				file := protected.(*os.File)
-				opened, statErr := file.Stat()
-				if statErr != nil {
-					return result, statErr
-				}
-				identity, identityErr := ownerInputIdentity(project.SecretPath, opened)
-				current, pathErr := os.Lstat(project.SecretPath)
-				if identityErr != nil || pathErr != nil || identity != *project.secretIdentity || !os.SameFile(opened, current) {
-					return result, fmt.Errorf("%w: protected project input changed during transfer", domain.ErrPlanStale)
-				}
-			}
-			writeAdapterDiagnostics(diagnostics, stderr)
-			return result, err
-		}
+		run = projects.Service.Run
+	}
+	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
+		result, stderr, err := run(cli.projects(), ctx, orchestrator, prepared.Plan, loaded, project, definition.Name)
+		writeAdapterDiagnostics(diagnostics, stderr)
+		return result, err
 	}
 	return nil
 }

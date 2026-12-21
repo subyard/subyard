@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/state"
@@ -262,8 +263,8 @@ func TestPreparedCommandClassifiesProjectCommitFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared.Project = &projectExecution{
-		Store: store, Commit: projectCommitDelete,
+	prepared.Project = &projects.Execution{
+		Store: store, Commit: projects.CommitDelete,
 		Record: domain.ProjectRecord{ProjectID: "invalid project"},
 	}
 	orchestrator := prepared.CLI.operationOrchestrator(
@@ -298,7 +299,7 @@ func TestPreparedCommandCloseReleasesProjectReservationOnce(t *testing.T) {
 	}
 	prepared := &preparedCommand{
 		CLI: admitPreparedFixture(&CLI{}),
-		Project: &projectExecution{
+		Project: &projects.Execution{
 			Store:       store,
 			Reservation: reservation.Reservation,
 		},
@@ -335,7 +336,7 @@ func TestRPCHandlerCloseReleasesEveryPreparedCommand(t *testing.T) {
 			lifecycle:     &appoperation.Lifecycle{},
 			CLI:           admitPreparedFixture(&CLI{}),
 			closeResource: release.Close,
-			Project: &projectExecution{
+			Project: &projects.Execution{
 				Store:       store,
 				Reservation: reservation.Reservation,
 			},

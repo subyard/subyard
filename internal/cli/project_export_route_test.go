@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -91,18 +92,18 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 	canonical.HostPath, canonical.SourceKey, canonical.ImportedAt = source, state.SourceKey(source), "2026-10-04T00:00:00Z"
 	canonical.SSHHost = loaded.Context.SSHHost
 	match.Record.SourceKey = canonical.SourceKey
-	project := &projectExecution{Loaded: selected, Record: match.Record}
-	if err := hydrateExportProject(project, canonical); err != nil {
+	project := &projects.Execution{Loaded: selected, Record: match.Record}
+	if err := projects.HydrateExport(project, canonical); err != nil {
 		t.Fatal(err)
 	}
 	// The host-free data plane represents the managed guest with a private tree.
 	project.Record.YardPath = guest
 	canonical = project.Record
-	if err := project.prepareSource(context.Background(), program); err != nil {
+	if err := program.projects().PrepareSource(context.Background(), project); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closePreparedSourceFixture(t, project) })
-	archive, err := project.preparedArchive.Open(context.Background(), source)
+	archive, err := project.PreparedArchive.Open(context.Background(), source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,14 +116,14 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project.exportSourceTree, project.exportObservedTree, project.ActionChanged = tree, observed, true
-	if err := project.prepareProjectExportDestination(context.Background(), program); err != nil {
+	project.ExportSourceTree, project.ExportObservedTree, project.ActionChanged = tree, observed, true
+	if err := program.projects().PrepareAction(context.Background(), project, "export"); err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.ValidateOperationSteps(project.exportOperationSteps()); err != nil {
+	if err := domain.ValidateOperationSteps(project.OperationSteps("export")); err != nil {
 		t.Fatal(err)
 	}
-	runner := application.ProjectActionRunner{Data: data, PreparedArchive: project.preparedArchive, Project: canonical, Yard: selected.Context, ExportSourceTree: tree, ExportObservedTree: observed, Exports: project.controllerExport.store}
+	runner := application.ProjectActionRunner{Data: data, PreparedArchive: project.PreparedArchive, Project: canonical, Yard: selected.Context, ExportSourceTree: tree, ExportObservedTree: observed, Exports: project.ControllerExport}
 	operationID := "same-host-native-export-" + state.SourceKey(source)[:16]
 	draft, err := runner.PrepareExport(context.Background(), operationID, "")
 	if err != nil {

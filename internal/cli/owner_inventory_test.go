@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -176,7 +177,7 @@ func TestNamedCodePreservesExplicitRemoteAliasWithoutOwnerRouteWrites(t *testing
 			if err != nil || selected.Context != loaded.Context || selected.Environment["SSH_HOST"] != "yard-preview-remote" {
 				t.Fatalf("selected alias changed: selected=%#v err=%v", selected.Context, err)
 			}
-			if err := program.recheckProjectRole(context.Background(), &projectExecution{Loaded: selected, RequiresProjects: true}); err != nil {
+			if err := program.projects().RecheckRole(context.Background(), &projects.Execution{Loaded: selected, RequiresProjects: true}); err != nil {
 				t.Fatalf("role recheck treated the owner yard as a controller registration: %v", err)
 			}
 			identity, err := owners.CanonicalYardIdentity(selected)

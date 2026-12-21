@@ -166,7 +166,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			return 1
 		}
 		defer finish()
-		release, err := cli.beginProjectMutation(ctx, prepared.Project)
+		release, err := cli.projects().BeginMutation(ctx, prepared.Project)
 		if err != nil {
 			cli.errorf("prepare remote %s: %v", prepared.Definition.Name, err)
 			return 1
