@@ -2806,8 +2806,9 @@ description in `SUBYARD_RESOURCE_SESSION_TRANSPORT`. The reserved
 `yard RESOURCE --session-wire VERB` invocation is accepted only on the selected owner for a
 declared controller session and launches the handler in `wire` mode with
 `SUBYARD_RESOURCE_VERB`. The profile owns its wire protocol and resource authentication; core owns
-route selection, SSH trust, session environment and cancellation. GUI environment variables
-remain on the controller. Controller routing is rejected for non-session actions.
+route selection, SSH trust, session environment and cancellation. A declared session receives the
+operator's `SSH_AUTH_SOCK` for a local yard too; other actions and the `wire` side do not. GUI
+environment variables remain on the controller. Controller routing is rejected for non-session actions.
 
 `CONTEXT_ENV` explicitly allows up to 16 unique uppercase environment names (at most 64 characters
 each) into that resource's apply process. Without a declaration, existing environment filtering
