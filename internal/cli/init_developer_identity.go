@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/Subyard/Subyard/internal/command"
+	"github.com/Subyard/Subyard/internal/state"
 	"io"
 	"os"
 	"slices"
@@ -103,7 +104,7 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 	if err != nil {
 		return false, err
 	}
-	store, err := openProjectStoreReadOnly(prepared.Loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(prepared.Loaded.Context.Paths.StateDir)
 	if err != nil {
 		return false, err
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -22,14 +23,14 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func inventoryResult(hostID, yard, project string) ownerInventoryResult {
+func inventoryResult(hostID, yard, project string) owners.Result {
 	projects := []domain.OwnerProject{}
 	if project != "" {
 		projects = append(projects, domain.OwnerProject{
 			ProjectID: strings.ToLower(project) + "-id", Name: project, Mode: "sync", Target: "yard",
 		})
 	}
-	return ownerInventoryResult{inventory: domain.OwnerInventory{
+	return owners.Result{Inventory: domain.OwnerInventory{
 		Schema: domain.OwnerInventorySchema, HostID: hostID, ObservedAt: time.Now(),
 		Yards: []domain.OwnerYard{{
 			Name: yard, Kind: "container", Instance: "subyard-" + yard, State: "RUNNING",
@@ -63,92 +64,6 @@ func TestCompactProjectListOwner(t *testing.T) {
 	}
 }
 
-func TestCanonicalYardIdentity(t *testing.T) {
-	root := testkit.TempDir(t)
-	configHome := filepath.Join(root, "config")
-	dataHome := filepath.Join(root, "data")
-	if err := os.MkdirAll(configHome, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeCLIFile(t, filepath.Join(configHome, "host-id"), "local-owner\n", 0o600)
-	if err := (ownerinventory.Connections{Root: filepath.Join(dataHome, "owner-inventory")}).Write(
-		ownerinventory.Connection{
-			HostID: "remote-owner", Destination: "dev@remote.example",
-			Yards: map[string]ownerinventory.YardRoute{
-				"default":      {SSHHost: "yard-remote"},
-				"sample-build": {SSHHost: "yard-remote-sample-build"},
-			},
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	tests := []struct {
-		name string
-		yard domain.Context
-		want string
-	}{
-		{
-			name: "local default",
-			yard: domain.Context{YardName: "default", AccessKind: domain.AccessLocal},
-			want: "local-owner/default",
-		},
-		{
-			name: "local named",
-			yard: domain.Context{YardName: "sample-build", AccessKind: domain.AccessLocal},
-			want: "local-owner/sample-build",
-		},
-		{
-			name: "remote default explicit",
-			yard: domain.Context{
-				YardName: "default", AccessKind: domain.AccessRemote,
-				OwnerEndpoint: "dev@remote.example", OwnerYardName: "default",
-			},
-			want: "remote-owner/default",
-		},
-		{
-			name: "remote default implicit",
-			yard: domain.Context{
-				YardName: "local-route-name", AccessKind: domain.AccessRemote,
-				OwnerEndpoint: "dev@remote.example",
-			},
-			want: "remote-owner/default",
-		},
-		{
-			name: "remote named",
-			yard: domain.Context{
-				YardName: "sample-build", AccessKind: domain.AccessRemote,
-				OwnerEndpoint: "dev@remote.example", OwnerYardName: "sample-build",
-			},
-			want: "remote-owner/sample-build",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			test.yard.Paths.ConfigHome = configHome
-			test.yard.Paths.DataHome = dataHome
-			got, err := canonicalYardIdentity(config.Loaded{Context: test.yard})
-			if err != nil || got != test.want {
-				t.Fatalf("canonicalYardIdentity() = %q, %v; want %q", got, err, test.want)
-			}
-		})
-	}
-}
-
-func TestCanonicalYardIdentityRejectsUnknownRemoteOwner(t *testing.T) {
-	root := testkit.TempDir(t)
-	_, err := canonicalYardIdentity(config.Loaded{Context: domain.Context{
-		YardName: "default", AccessKind: domain.AccessRemote, OwnerEndpoint: "dev@missing.example",
-		Paths: domain.RuntimePaths{
-			ConfigHome: filepath.Join(root, "config"),
-			DataHome:   filepath.Join(root, "data"),
-		},
-	}})
-	if err == nil || !strings.Contains(err.Error(), "canonical owner") {
-		t.Fatalf("unknown remote owner was accepted: %v", err)
-	}
-}
-
 func TestReadOnlyOwnerInventoriesDoNotRefreshOrMigrateConnections(t *testing.T) {
 	fixture := newFixture(t)
 	program := fixture.New(Options{})
@@ -166,7 +81,7 @@ func TestReadOnlyOwnerInventoriesDoNotRefreshOrMigrateConnections(t *testing.T) 
 	}
 	cache := ownerinventory.Cache{Root: ownerRoot}
 	if err := cache.Write(ownerinventory.Snapshot{
-		FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("remote-owner", "default", "Remote").inventory,
+		FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("remote-owner", "default", "Remote").Inventory,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -181,12 +96,12 @@ func TestReadOnlyOwnerInventoriesDoNotRefreshOrMigrateConnections(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	results := program.allOwnerInventoriesReadOnly(context.Background(), loaded, false)
-	if len(results) != 2 || !results[1].stale || results[1].err == nil ||
-		len(results[1].inventory.Yards) != 1 || results[1].inventory.Yards[0].Projects[0].Name != "Remote" {
+	results := program.owners().AllReadOnly(context.Background(), loaded, false)
+	if len(results) != 2 || !results[1].Stale || results[1].Err == nil ||
+		len(results[1].Inventory.Yards) != 1 || results[1].Inventory.Yards[0].Projects[0].Name != "Remote" {
 		t.Fatalf("read-only inventories=%#v", results)
 	}
-	_, route, err := program.ownerYardRouteReadOnly(context.Background(), loaded, "remote-owner", "default")
+	_, route, err := program.owners().YardRouteReadOnly(context.Background(), loaded, "remote-owner", "default")
 	if err != nil || route.SSHHost != "yard-remote" || route.SSHHost == loaded.Context.SSHHost {
 		t.Fatalf("remote code route inherited the local alias: route=%#v err=%v", route, err)
 	}
@@ -231,7 +146,7 @@ func TestNamedCodePreservesExplicitRemoteAliasWithoutOwnerRouteWrites(t *testing
 			}
 			remote := inventoryResult("remote-owner", ownerYard, "Preview")
 			if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{
-				FetchedAt: time.Now().UTC(), Inventory: remote.inventory,
+				FetchedAt: time.Now().UTC(), Inventory: remote.Inventory,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -252,8 +167,8 @@ func TestNamedCodePreservesExplicitRemoteAliasWithoutOwnerRouteWrites(t *testing
 			if err := store.Put(context.Background(), record); err != nil {
 				t.Fatal(err)
 			}
-			match, err := program.resolveOwnerProjectFromInventories(context.Background(), loaded, "Preview", true, true,
-				[]ownerInventoryResult{inventoryResult("local-owner", "default", ""), remote})
+			match, err := program.owners().ResolveProjectFromInventories(context.Background(), loaded, "Preview", true, true,
+				[]owners.Result{inventoryResult("local-owner", "default", ""), remote})
 			if err != nil || match.Yard != "preview-remote" || match.Record != record {
 				t.Fatalf("named remote project resolved through a different route: match=%#v err=%v", match, err)
 			}
@@ -264,7 +179,7 @@ func TestNamedCodePreservesExplicitRemoteAliasWithoutOwnerRouteWrites(t *testing
 			if err := program.recheckProjectRole(context.Background(), &projectExecution{Loaded: selected, RequiresProjects: true}); err != nil {
 				t.Fatalf("role recheck treated the owner yard as a controller registration: %v", err)
 			}
-			identity, err := canonicalYardIdentity(selected)
+			identity, err := owners.CanonicalYardIdentity(selected)
 			if err != nil || identity != "remote-owner/"+ownerYard {
 				t.Fatalf("canonical identity=%q err=%v", identity, err)
 			}
@@ -292,7 +207,7 @@ func TestNamedCodePreservesExplicitRemoteAliasWithoutOwnerRouteWrites(t *testing
 			if err := connections.Write(connection); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := program.ownerYardRouteReadOnly(context.Background(), loaded, "remote-owner", ownerYard); !errors.Is(err, domain.ErrPlanStale) {
+			if _, _, err := program.owners().YardRouteReadOnly(context.Background(), loaded, "remote-owner", ownerYard); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("conflicting persisted route was bypassed: %v", err)
 			}
 		})
@@ -322,7 +237,7 @@ func TestReadOnlyProjectListHonorsFreshCacheAndLiveForce(t *testing.T) {
 			}
 			cache := ownerinventory.Cache{Root: ownerRoot}
 			if err := cache.Write(ownerinventory.Snapshot{
-				FetchedAt: now, Inventory: inventoryResult("remote-owner", "default", "Remote").inventory,
+				FetchedAt: now, Inventory: inventoryResult("remote-owner", "default", "Remote").Inventory,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -332,7 +247,7 @@ func TestReadOnlyProjectListHonorsFreshCacheAndLiveForce(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			liveInventory := inventoryResult("remote-owner", "default", "Live").inventory
+			liveInventory := inventoryResult("remote-owner", "default", "Live").Inventory
 			var response bytes.Buffer
 			codec := rpc.NewCodec(bytes.NewReader(nil), &response)
 			if err := codec.Write(rpc.Response{
@@ -417,7 +332,7 @@ func TestCanonicalReadOnlyInvocationDoesNotRecoverOwnerRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{
-		FetchedAt: time.Now().UTC(), Inventory: inventoryResult("remote-owner", "default", "").inventory,
+		FetchedAt: time.Now().UTC(), Inventory: inventoryResult("remote-owner", "default", "").Inventory,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -475,10 +390,10 @@ func TestRemoteYardStatusAllowsFullProfileChecksOnBothRoutes(t *testing.T) {
 			var status domain.YardStatus
 			var err error
 			if route == "selector" {
-				status, err = program.remoteYardStatus(ctx, domain.Context{OwnerEndpoint: "dev@remote.example", OwnerYardName: "demo"})
+				status, err = program.owners().YardStatus(ctx, domain.Context{OwnerEndpoint: "dev@remote.example", OwnerYardName: "demo"})
 			} else {
 				var destination string
-				status, destination, err = program.remoteOwnerYardStatus(ctx, loaded, "remote-owner", "demo")
+				status, destination, err = program.owners().RegisteredYardStatus(ctx, loaded, "remote-owner", "demo")
 				if err == nil && destination != "dev@remote.example" {
 					t.Fatal("registered route changed")
 				}
@@ -560,26 +475,10 @@ func TestProjectListOwnerKeepsYardColumnStable(t *testing.T) {
 	}
 }
 
-func TestOwnerYardSelectorRequiresCanonicalPathWhenAmbiguous(t *testing.T) {
-	results := []ownerInventoryResult{
-		inventoryResult("owner-a", "dev", "Demo"),
-		inventoryResult("owner-b", "dev", "Other"),
-	}
-	if _, _, err := selectOwnerYards(results, "dev"); err == nil ||
-		!strings.Contains(err.Error(), "owner-a/dev") ||
-		!strings.Contains(err.Error(), "owner-b/dev") {
-		t.Fatalf("ambiguous short selector diagnostic drifted: %v", err)
-	}
-	selected, _, err := selectOwnerYards(results, "owner-b/dev")
-	if err != nil || len(selected) != 1 || selected[0].inventory.HostID != "owner-b" {
-		t.Fatalf("canonical selector failed: selected=%#v err=%v", selected, err)
-	}
-}
-
 func TestOwnerIdentityOutputsKeepFullHostID(t *testing.T) {
 	const ownerA = "5034c950-74d0-46c4-9428-b7835e602109"
 	const ownerB = "6034c950-74d0-46c4-9428-b7835e602109"
-	results := []ownerInventoryResult{
+	results := []owners.Result{
 		inventoryResult(ownerA, "dev", "Demo"),
 		inventoryResult(ownerB, "dev", "Other"),
 	}
@@ -589,7 +488,7 @@ func TestOwnerIdentityOutputsKeepFullHostID(t *testing.T) {
 		strings.Contains(completions.String(), "Demo/dev/"+compactProjectListOwner(ownerA)) {
 		t.Fatalf("completion truncated owner identity:\n%s", completions.String())
 	}
-	if _, _, err := selectOwnerYards(results, "dev"); err == nil ||
+	if _, _, err := owners.SelectYards(results, "dev"); err == nil ||
 		!strings.Contains(err.Error(), ownerA+"/dev") ||
 		!strings.Contains(err.Error(), ownerB+"/dev") {
 		t.Fatalf("diagnostic truncated owner identity: %v", err)
@@ -597,7 +496,7 @@ func TestOwnerIdentityOutputsKeepFullHostID(t *testing.T) {
 }
 
 func TestOwnerCompletionPrintsFullAndOnlyUniqueShortSelectors(t *testing.T) {
-	results := []ownerInventoryResult{
+	results := []owners.Result{
 		inventoryResult("owner-a", "dev", "Demo"),
 		inventoryResult("owner-b", "dev", "Demo"),
 		inventoryResult("owner-b", "ops", "Unique"),
@@ -617,22 +516,6 @@ func TestOwnerCompletionPrintsFullAndOnlyUniqueShortSelectors(t *testing.T) {
 		!strings.Contains(projects.String(), "Demo/dev/owner-a") ||
 		!strings.Contains(projectLines, "\nUnique\n") {
 		t.Fatalf("project completion drifted:\n%s", projects.String())
-	}
-}
-
-func TestCanonicalProjectSelectorKeepsProjectPrefix(t *testing.T) {
-	if got := canonicalProjectSelector("Demo", "default", "owner-a"); got != "Demo/owner-a" {
-		t.Fatalf("default selector = %q", got)
-	}
-	if got := canonicalProjectSelector("Demo", "dev", "owner-a"); got != "Demo/dev/owner-a" {
-		t.Fatalf("named-yard selector = %q", got)
-	}
-	for _, selector := range []string{
-		"Demo/dev/owner-a", "dev/Demo", "owner-a/dev/Demo",
-	} {
-		if !projectSelectorMatches(selector, "Demo", "dev", "owner-a", true) {
-			t.Fatalf("compatible selector %q did not match", selector)
-		}
 	}
 }
 

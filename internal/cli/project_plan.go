@@ -349,7 +349,7 @@ func (execution *projectExecution) checkProjectRecord(ctx context.Context, cli *
 	var current domain.ProjectRecord
 	var err error
 	if execution.Loaded.Context.AccessKind == domain.AccessRemote {
-		match, resolveErr := cli.resolveOwnerProject(ctx, execution.Loaded, execution.Record.ProjectID, true, true, true)
+		match, resolveErr := cli.owners().ResolveProject(ctx, execution.Loaded, execution.Record.ProjectID, true, true, true)
 		err, current = resolveErr, match.Record
 	} else {
 		current, err = execution.Store.GetReadOnly(ctx, execution.Record.ProjectID)

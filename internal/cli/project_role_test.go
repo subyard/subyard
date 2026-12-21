@@ -89,7 +89,7 @@ func TestCanonicalProjectRoleDenialPreservesStaleControllerState(t *testing.T) {
 				if err := (ownerinventory.Connections{Root: ownerRoot}).Write(connection); err != nil {
 					t.Fatal(err)
 				}
-				inventory := inventoryResult("remote-owner", "build", "Demo").inventory
+				inventory := inventoryResult("remote-owner", "build", "Demo").Inventory
 				if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{
 					FetchedAt: fetchedAt, Inventory: inventory,
 				}); err != nil {
@@ -172,7 +172,7 @@ func TestCanonicalCompatibilityProjectRouteRevalidatedBeforeWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Unix(1_000, 0).UTC()
-			inventory := inventoryResult(connection.HostID, "build", "Demo").inventory
+			inventory := inventoryResult(connection.HostID, "build", "Demo").Inventory
 			if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{FetchedAt: now, Inventory: inventory}); err != nil {
 				t.Fatal(err)
 			}
@@ -192,8 +192,8 @@ func TestCanonicalCompatibilityProjectRouteRevalidatedBeforeWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			beforePreparation := nativeTreeSnapshot(t, root)
-			program.allOwnerInventoriesReadOnly(ctx, loaded, false)
-			route, _, err := program.ownerYardRouteReadOnly(ctx, loaded, connection.HostID, "build")
+			program.owners().AllReadOnly(ctx, loaded, false)
+			route, _, err := program.owners().YardRouteReadOnly(ctx, loaded, connection.HostID, "build")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -409,7 +409,7 @@ func TestCanonicalRemoteProjectRoleRecheckedOnOwner(t *testing.T) {
 			if err := store.Write(connection); err != nil {
 				t.Fatal(err)
 			}
-			route, _, err := program.ownerYardRouteReadOnly(context.Background(), loaded, connection.HostID, "build")
+			route, _, err := program.owners().YardRouteReadOnly(context.Background(), loaded, connection.HostID, "build")
 			if err != nil {
 				t.Fatal(err)
 			}

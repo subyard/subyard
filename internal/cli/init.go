@@ -21,6 +21,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasetransition"
+	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -782,7 +783,7 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 		if err != nil {
 			return nil, err
 		}
-		store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+		store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 		if err != nil {
 			return nil, err
 		}
@@ -1558,7 +1559,7 @@ func (execution *initExecution) checkHookProjects(ctx context.Context) error {
 	if execution.hookPlan == nil {
 		return nil
 	}
-	store, err := openProjectStoreReadOnly(execution.loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(execution.loaded.Context.Paths.StateDir)
 	if err != nil {
 		return err
 	}

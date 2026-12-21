@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -172,7 +173,7 @@ func TestServedInventoryCarriesRecordedYardIDs(t *testing.T) {
 	program := fixture.New(Options{Incus: lifecycleIncus()})
 	runtime := func(name string) string {
 		t.Helper()
-		result, _ := cliOwnerSource{cli: program, readOnly: true}.Runtime(context.Background(), domain.Context{YardName: name, Paths: domain.RuntimePaths{ConfigHome: fixture.ConfigHome}})
+		result, _ := owners.Source{Service: program.owners(), ReadOnly: true}.Runtime(context.Background(), domain.Context{YardName: name, Paths: domain.RuntimePaths{ConfigHome: fixture.ConfigHome}})
 		return result.ID
 	}
 	if got := runtime("synced"); got != id {

@@ -113,7 +113,7 @@ func TestConfigRegistrationRepairCanonicalRemoteRefusalPreservesOwnerRoutes(t *t
 		t.Fatal(err)
 	}
 	if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{
-		FetchedAt: time.Now().UTC(), Inventory: inventoryResult("remote-owner", "default", "").inventory,
+		FetchedAt: time.Now().UTC(), Inventory: inventoryResult("remote-owner", "default", "").Inventory,
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -145,11 +145,11 @@ func (cli *CLI) prepareOwnerProjectExport(ctx context.Context, loaded config.Loa
 	if !ok {
 		return nil, errors.New("export command is unavailable")
 	}
-	readOnly, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+	readOnly, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 	if err != nil {
 		return nil, err
 	}
-	record, err := readOnly.store.GetReadOnly(ctx, descriptor.ProjectID)
+	record, err := readOnly.Get(ctx, descriptor.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (cli *CLI) prepareOwnerProjectExport(ctx context.Context, loaded config.Loa
 		return nil, errors.New("export descriptor does not match the authoritative synced project")
 	}
 	before, approved := record, record
-	project := &projectExecution{Loaded: loaded, Store: readOnly.store, Record: record, recordBefore: &before, recordApproved: &approved, OperationID: cli.ensureOperationID(),
+	project := &projectExecution{Loaded: loaded, Store: readOnly.Files, Record: record, recordBefore: &before, recordApproved: &approved, OperationID: cli.ensureOperationID(),
 		ownerExport: &ownerProjectExport{descriptor: descriptor}, sourceDigest: descriptor.ArchiveDigest, sourceSize: descriptor.ArchiveSize, exportSourceTree: descriptor.SourceTree}
 	project.inputBaseline, err = cli.captureOwnerInputs(loaded, "", nil)
 	if err != nil {

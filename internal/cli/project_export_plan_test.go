@@ -138,7 +138,7 @@ func ownerProjectExportFixture(t *testing.T) (*CLI, *preparedCommand, *exportOwn
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := openProjectStore(context.Background(), loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjects(context.Background(), loaded.Context.Paths.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestProjectExportOwnerRejectsLiveDriftBeforeTemporaryWrite(t *testing.T) {
 				record := prepared.Project.Record
 				record.HostPath = "/changed-controller-source"
 				record.SourceKey = state.SourceKey(record.HostPath)
-				store, err := openProjectStore(context.Background(), prepared.Loaded.Context.Paths.StateDir)
+				store, err := state.OpenProjects(context.Background(), prepared.Loaded.Context.Paths.StateDir)
 				if err != nil {
 					t.Fatal(err)
 				}

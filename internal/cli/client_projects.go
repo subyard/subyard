@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/clientprojects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -154,8 +155,8 @@ func (cli *CLI) fetchClientOwner(ctx context.Context, base config.Loaded, connec
 }
 
 func (cli *CLI) clientLocalInventory(ctx context.Context, loaded config.Loaded) (domain.OwnerInventory, error) {
-	return (application.OwnerInventoryBuilder{Source: cliOwnerSource{
-		cli: cli, loaded: loaded, readOnly: true, selected: &loaded.Context,
+	return (application.OwnerInventoryBuilder{Source: owners.Source{
+		Service: cli.owners(), Loaded: loaded, ReadOnly: true, Selected: &loaded.Context,
 	}, Clock: cli.options.Clock}).Read(ctx)
 }
 
@@ -225,16 +226,16 @@ func (cli *CLI) selectedClientProjects(ctx context.Context, base config.Loaded, 
 			// Bare named selectors retain ordinary ambiguity checks. Failed unrelated
 			// owners are ignored unless their registered routes share this yard name.
 			if err == nil && selector != "default" && selector != "" {
-				matches := []ownerInventoryResult{{inventory: inventory}}
+				matches := []owners.Result{{Inventory: inventory}}
 				for _, connection := range connections {
 					remote, fetchErr := cli.fetchClientOwner(ctx, base, connection)
 					if fetchErr == nil {
-						matches = append(matches, ownerInventoryResult{inventory: remote})
+						matches = append(matches, owners.Result{Inventory: remote})
 					} else if _, known := connection.Yards[yardName]; known {
-						matches = append(matches, ownerInventoryResult{inventory: domain.OwnerInventory{HostID: connection.HostID, Yards: []domain.OwnerYard{{Name: yardName}}}, err: fetchErr})
+						matches = append(matches, owners.Result{Inventory: domain.OwnerInventory{HostID: connection.HostID, Yards: []domain.OwnerYard{{Name: yardName}}}, Err: fetchErr})
 					}
 				}
-				_, _, err = selectOwnerYards(matches, yardName)
+				_, _, err = owners.SelectYards(matches, yardName)
 			}
 		}
 	}
@@ -257,7 +258,7 @@ func (cli *CLI) selectedClientProjects(ctx context.Context, base config.Loaded, 
 	if !strings.EqualFold(yard.State, "running") {
 		return clientprojects.Export{}, domain.Context{}, domain.OwnerYard{}, fmt.Errorf("yard %s/%s is %s; start it separately before exporting", hostID, yardName, yard.State)
 	}
-	_, route, err := cli.ownerYardRouteReadOnly(ctx, selected, hostID, yardName)
+	_, route, err := cli.owners().YardRouteReadOnly(ctx, selected, hostID, yardName)
 	if err != nil {
 		return clientprojects.Export{}, domain.Context{}, domain.OwnerYard{}, err
 	}

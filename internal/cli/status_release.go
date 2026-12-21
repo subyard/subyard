@@ -5,71 +5,12 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sync"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
-
-func (cli *CLI) remoteReleaseReadiness(ctx context.Context, endpoint string) *domain.ReleaseReadiness {
-	process, err := cli.native().OwnerSSH().Owner(endpoint, "", remoteYardStatusTimeout)
-	if err != nil {
-		return nil
-	}
-	readiness, err := (ownerinventory.Client{Transport: process}).ReleaseReadiness(ctx)
-	if err != nil {
-		return nil
-	}
-	return readiness
-}
-
-func (cli *CLI) summaryReleaseReadiness(ctx context.Context, loaded config.Loaded, results []ownerInventoryResult) []*domain.ReleaseReadiness {
-	readiness := make([]*domain.ReleaseReadiness, len(results))
-	if len(results) == 0 {
-		return readiness
-	}
-	var wait sync.WaitGroup
-	wait.Add(1)
-	go func() {
-		defer wait.Done()
-		readiness[0] = cli.releaseReadiness(ctx)
-	}()
-	connections, err := (ownerinventory.Connections{
-		Root: loaded.Context.Paths.DataHome + "/owner-inventory",
-	}).ListReadOnly()
-	if err != nil {
-		wait.Wait()
-		return readiness
-	}
-	for index, result := range results[1:] {
-		if result.err != nil {
-			continue
-		}
-		endpoint := ""
-		for _, connection := range connections {
-			if connection.HostID == result.inventory.HostID {
-				endpoint = connection.Destination
-				break
-			}
-		}
-		if endpoint == "" {
-			endpoint = cli.discoveredOwners[result.inventory.HostID].Destination
-		}
-		if endpoint != "" {
-			wait.Add(1)
-			go func(index int, endpoint string) {
-				defer wait.Done()
-				readiness[index+1] = cli.remoteReleaseReadiness(ctx, endpoint)
-			}(index, endpoint)
-		}
-	}
-	wait.Wait()
-	return readiness
-}
 
 func (cli *CLI) releaseReadiness(ctx context.Context) *domain.ReleaseReadiness {
 	unknown := &domain.ReleaseReadiness{

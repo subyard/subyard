@@ -268,7 +268,7 @@ func TestProjectStateChangedAfterConsentRefusals(t *testing.T) {
 func TestHostRefusals(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig(), withCommands("ssh"))
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	inventory := inventoryResult("owner-a", "default", "").inventory
+	inventory := inventoryResult("owner-a", "default", "").Inventory
 	bin, trust := hostAddSSHFixture(t, inventory)
 	store := ownerinventory.Connections{Root: filepath.Join(fixture.DataHome, "owner-inventory")}
 	for _, connection := range []ownerinventory.Connection{{HostID: "owner-a", Destination: "owner-alias", Trust: &trust}, {HostID: "owner-z", Destination: "other-alias", Trust: &trust}} {
@@ -281,7 +281,7 @@ func TestHostRefusals(t *testing.T) {
 	response := filepath.Join(bin, "response")
 	serve := func(hostID, project string) func(*Options) {
 		return func(*Options) {
-			writeHostRPCFixture(t, response, inventoryResult(hostID, "default", project).inventory)
+			writeHostRPCFixture(t, response, inventoryResult(hostID, "default", project).Inventory)
 		}
 	}
 	silent := func(*Options) { testkit.WriteFile(t, response, nil, 0o600) }
@@ -454,7 +454,7 @@ func TestRemoteProjectRefusals(t *testing.T) {
 		Yards: map[string]ownerinventory.YardRoute{"build": {SSHHost: "yard-remote"}}}); err != nil {
 		t.Fatal(err)
 	}
-	inventory := inventoryResult("remote-owner", "build", "Demo").inventory
+	inventory := inventoryResult("remote-owner", "build", "Demo").Inventory
 	source := filepath.Join(fixture.Root, "src", "Demo")
 	inventory.Yards[0].Projects[0].SourceKey = state.SourceKey(source)
 	inventory.Yards = append(inventory.Yards, domain.OwnerYard{Name: "routeless", Kind: "container", Instance: "subyard-routeless", State: "RUNNING", SSHPort: 2223, DevUser: "dev",

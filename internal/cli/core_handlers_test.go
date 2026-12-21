@@ -874,7 +874,7 @@ func TestTestVMLogsRoutesSelectedRemoteOwner(t *testing.T) {
 				if err := (ownerinventory.Connections{Root: ownerRoot}).Write(ownerinventory.Connection{HostID: "remote-owner", Destination: "owner.example", Yards: map[string]ownerinventory.YardRoute{"inner": {SSHHost: "yard-remote"}}}); err != nil {
 					t.Fatal(err)
 				}
-				if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{FetchedAt: time.Now().UTC(), Inventory: inventoryResult("remote-owner", "inner", "").inventory}); err != nil {
+				if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{FetchedAt: time.Now().UTC(), Inventory: inventoryResult("remote-owner", "inner", "").Inventory}); err != nil {
 					t.Fatal(err)
 				}
 				arguments = []string{"-Y", "remote-owner/inner", "test-vms", "logs"}

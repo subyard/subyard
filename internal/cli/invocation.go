@@ -12,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -617,34 +618,34 @@ func (cli *CLI) routeCanonicalYard(inv *invocation, loaded *config.Loaded) (int,
 		}
 	}
 	readOnlyRoute := inv.admission.readOnlyRoute
-	var results []ownerInventoryResult
+	var results []owners.Result
 	if readOnly && !request.Help && !(inv.core && inv.definition.Family == command.FamilyTestVMs && request.TestVMLogs) {
-		results = cli.allOwnerInventoriesForQueries(ctx, base, false)
+		results = cli.owners().AllForQueries(ctx, base, false)
 	} else if readOnlyRoute {
-		results = cli.allOwnerInventoriesReadOnly(ctx, base, false)
+		results = cli.owners().AllReadOnly(ctx, base, false)
 	} else {
-		results = cli.allOwnerInventories(ctx, base, false)
+		results = cli.owners().All(ctx, base, false)
 	}
-	selected, _, selectErr := selectOwnerYards(results, canonical)
+	selected, _, selectErr := owners.SelectYards(results, canonical)
 	if selectErr != nil {
 		return 0, false, selectErr
 	}
-	if inv.core && inv.definition.Family == command.FamilyProject && errors.Is(selected[0].err, ownerinventory.ErrIntegrity) {
-		return 0, false, fmt.Errorf("resolve canonical project owner: %w", selected[0].err)
+	if inv.core && inv.definition.Family == command.FamilyProject && errors.Is(selected[0].Err, ownerinventory.ErrIntegrity) {
+		return 0, false, fmt.Errorf("resolve canonical project owner: %w", selected[0].Err)
 	}
-	hostID := selected[0].inventory.HostID
-	yardName := selected[0].inventory.Yards[0].Name
+	hostID := selected[0].Inventory.HostID
+	yardName := selected[0].Inventory.Yards[0].Name
 	var routeName string
 	var routeErr error
 	if readOnlyRoute {
-		routeName, _, routeErr = cli.ownerYardRouteReadOnly(ctx, base, hostID, yardName)
+		routeName, _, routeErr = cli.owners().YardRouteReadOnly(ctx, base, hostID, yardName)
 	} else {
-		routeName, _, routeErr = cli.ownerYardRoute(ctx, base, hostID, yardName)
+		routeName, _, routeErr = cli.owners().YardRoute(ctx, base, hostID, yardName)
 	}
 	if routeErr != nil {
 		return 0, false, routeErr
 	}
-	if dynamic, ok := cli.inventoryRoutes[routeName]; ok {
+	if dynamic, ok := cli.ownerRoutes.Yards[routeName]; ok {
 		*loaded = dynamic
 		return 0, false, nil
 	}

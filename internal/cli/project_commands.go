@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -260,7 +261,7 @@ func (cli *CLI) checkProjectOwnerRoute(ctx context.Context, execution *projectEx
 	if !strings.HasPrefix(filepath.Clean(yard.Paths.StateDir), filepath.Join(root, "routing")+string(filepath.Separator)) {
 		return nil
 	}
-	effective, err := cli.effectiveOwnerConnection(ctx, execution.Loaded, connection)
+	effective, err := cli.owners().EffectiveConnection(ctx, execution.Loaded, connection)
 	if err != nil {
 		return fmt.Errorf("%w: revalidate owner project route: %v", domain.ErrPlanStale, err)
 	}
@@ -325,7 +326,7 @@ func openProjectPreparationStore(ctx context.Context, yard domain.Context) (*sta
 		// recreate it or migrate controller records before taking the host lock.
 		return state.NewFileStore(yard.Paths.StateDir)
 	}
-	return openProjectStore(ctx, yard.Paths.StateDir)
+	return state.OpenProjects(ctx, yard.Paths.StateDir)
 }
 
 func (cli *CLI) prepareProjectInventory(
@@ -334,7 +335,7 @@ func (cli *CLI) prepareProjectInventory(
 	arguments []string,
 ) (*projectExecution, error) {
 	if loaded.Environment["ALLOWS_PROJECTS"] == "false" {
-		store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+		store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 		if err != nil {
 			return nil, err
 		}
@@ -348,7 +349,7 @@ func (cli *CLI) prepareProjectInventory(
 		return &projectExecution{Loaded: loaded, Arguments: arguments,
 			Environment: map[string]string{"SUBYARD_PROJECT_PROFILES": ""}}, nil
 	}
-	store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -656,20 +657,20 @@ func (cli *CLI) prepareExistingProject(
 	}
 	yardIdentity := ""
 	if name == "code" {
-		yardIdentity, err = canonicalYardIdentity(selectedLoaded)
+		yardIdentity, err = owners.CanonicalYardIdentity(selectedLoaded)
 		if err != nil {
 			return nil, err
 		}
 	}
 	var store *state.FileStore
 	if readOnlyProject || selectedLoaded.Context.AccessKind == domain.AccessRemote {
-		readOnlyStore, storeErr := openProjectStoreReadOnly(selectedLoaded.Context.Paths.StateDir)
+		readOnlyStore, storeErr := state.OpenProjectsReadOnly(selectedLoaded.Context.Paths.StateDir)
 		if storeErr != nil {
 			return nil, storeErr
 		}
-		store = readOnlyStore.store
+		store = readOnlyStore.Files
 	} else {
-		store, err = openProjectStore(ctx, selectedLoaded.Context.Paths.StateDir)
+		store, err = state.OpenProjects(ctx, selectedLoaded.Context.Paths.StateDir)
 	}
 	if err != nil {
 		return nil, err
@@ -794,16 +795,16 @@ func (cli *CLI) resolveProjectForCommand(
 	readOnly bool,
 ) (state.Match, error) {
 	if !isExplicitProjectPath(selector) {
-		return cli.resolveOwnerProject(ctx, loaded, selector, explicit, force, readOnly)
+		return cli.owners().ResolveProject(ctx, loaded, selector, explicit, force, readOnly)
 	}
 	if explicit {
 		selector = stripCurrentYardQualifier(selector, loaded.Context.YardName)
 		var store ports.ProjectStore
 		var err error
 		if readOnly || loaded.Context.AccessKind == domain.AccessRemote {
-			store, err = openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+			store, err = state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 		} else {
-			store, err = openProjectStore(ctx, loaded.Context.Paths.StateDir)
+			store, err = state.OpenProjects(ctx, loaded.Context.Paths.StateDir)
 		}
 		if err != nil {
 			return state.Match{}, err
@@ -821,7 +822,7 @@ func (cli *CLI) resolveProjectForCommand(
 }
 
 func (cli *CLI) activateProjectContext(name string, loaded config.Loaded, requireProjects bool) (config.Loaded, error) {
-	if selected, ok := cli.inventoryRoutes[name]; ok {
+	if selected, ok := cli.ownerRoutes.Yards[name]; ok {
 		if requireProjects && selected.Context.AccessKind != domain.AccessRemote {
 			if err := requireProjectRole(selected); err != nil {
 				return config.Loaded{}, err
@@ -898,7 +899,7 @@ func (cli *CLI) commitProjectExecution(ctx context.Context, execution *projectEx
 				return errors.New("physical operation completed, but owner project state was not updated; re-run the command")
 			}
 			execution.RemoteReserved = false
-			if err := cli.invalidateOwnerInventory(execution.Loaded); err != nil {
+			if err := cli.owners().Invalidate(execution.Loaded); err != nil {
 				return fmt.Errorf("owner state updated, but inventory invalidation failed: %w", err)
 			}
 			if err := execution.Store.Delete(ctx, execution.Record.ProjectID); err != nil &&
@@ -913,7 +914,7 @@ func (cli *CLI) commitProjectExecution(ctx context.Context, execution *projectEx
 				}
 				execution.Reservation = nil
 			}
-			if err := cli.cleanupObsoleteRemoteProjectState(
+			if err := cli.owners().CleanupObsoleteProjectState(
 				ctx, execution.Loaded, execution.Record.ProjectID,
 			); err != nil {
 				return fmt.Errorf("owner state updated, but obsolete controller state cleanup failed: %w", err)
@@ -942,14 +943,14 @@ func (cli *CLI) commitProjectExecution(ctx context.Context, execution *projectEx
 				}); code != 0 {
 				return errors.New("physical removal completed, but owner project state was not updated; re-run the command")
 			}
-			if err := cli.invalidateOwnerInventory(execution.Loaded); err != nil {
+			if err := cli.owners().Invalidate(execution.Loaded); err != nil {
 				return fmt.Errorf("owner state updated, but inventory invalidation failed: %w", err)
 			}
 			if err := execution.Store.Delete(ctx, execution.Record.ProjectID); err != nil &&
 				!errors.Is(err, state.ErrNotFound) {
 				return fmt.Errorf("owner state updated, but obsolete controller state cleanup failed: %w", err)
 			}
-			if err := cli.cleanupObsoleteRemoteProjectState(
+			if err := cli.owners().CleanupObsoleteProjectState(
 				ctx, execution.Loaded, execution.Record.ProjectID,
 			); err != nil {
 				return fmt.Errorf("owner state updated, but obsolete controller state cleanup failed: %w", err)

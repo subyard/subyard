@@ -89,24 +89,24 @@ func TestRPCOperationCopiesMutableMaps(t *testing.T) {
 	program := cliFixture.New(Options{
 		RepositoryRoot: root, Program: "yard", Environment: environment, WorkingDir: root,
 	})
-	program.inventoryRoutes["existing-route"] = config.Loaded{}
-	program.discoveredOwners["existing-owner"] = ownerinventory.Connection{}
+	program.ownerRoutes.Yards["existing-route"] = config.Loaded{}
+	program.ownerRoutes.Discovered["existing-owner"] = ownerinventory.Connection{}
 
 	operation := program.rpcOperation("operation-copy")
-	delete(operation.inventoryRoutes, "existing-route")
-	delete(operation.discoveredOwners, "existing-owner")
-	operation.inventoryRoutes["operation-route"] = config.Loaded{}
-	operation.discoveredOwners["operation-owner"] = ownerinventory.Connection{}
+	delete(operation.ownerRoutes.Yards, "existing-route")
+	delete(operation.ownerRoutes.Discovered, "existing-owner")
+	operation.ownerRoutes.Yards["operation-route"] = config.Loaded{}
+	operation.ownerRoutes.Discovered["operation-owner"] = ownerinventory.Connection{}
 
 	if program.env["SUBYARD_OPERATION_ID"] != "" || operation.env["SUBYARD_OPERATION_ID"] != "operation-copy" {
 		t.Fatalf("operation environment was not isolated: session=%q operation=%q",
 			program.env["SUBYARD_OPERATION_ID"], operation.env["SUBYARD_OPERATION_ID"])
 	}
-	if _, ok := program.inventoryRoutes["existing-route"]; !ok || len(program.inventoryRoutes) != 1 {
-		t.Fatalf("operation changed session inventory routes: %#v", program.inventoryRoutes)
+	if _, ok := program.ownerRoutes.Yards["existing-route"]; !ok || len(program.ownerRoutes.Yards) != 1 {
+		t.Fatalf("operation changed session inventory routes: %#v", program.ownerRoutes.Yards)
 	}
-	if _, ok := program.discoveredOwners["existing-owner"]; !ok || len(program.discoveredOwners) != 1 {
-		t.Fatalf("operation changed session discovered owners: %#v", program.discoveredOwners)
+	if _, ok := program.ownerRoutes.Discovered["existing-owner"]; !ok || len(program.ownerRoutes.Discovered) != 1 {
+		t.Fatalf("operation changed session discovered owners: %#v", program.ownerRoutes.Discovered)
 	}
 }
 

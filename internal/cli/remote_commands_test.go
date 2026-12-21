@@ -235,7 +235,7 @@ func auditedRemoteOwnerFixture(t *testing.T) (Options, remotecontrol.Runtime) {
 			t.Fatal(err)
 		}
 	}
-	bin, trust := hostAddSSHFixture(t, inventoryResult("fixture-owner", "default", "").inventory)
+	bin, trust := hostAddSSHFixture(t, inventoryResult("fixture-owner", "default", "").Inventory)
 	public := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA fixture\n"
 	key := filepath.Join(root, "controller.pub")
 	testkit.WriteFile(t, key, []byte(public), 0600)

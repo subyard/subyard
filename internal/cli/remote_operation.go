@@ -159,14 +159,14 @@ func (prepared *preparedCommand) prepareRemoteOperation(ctx context.Context) err
 			return domain.AdapterResult{}, err
 		}
 		if response.Result.Status == "ok" && prepared.Project != nil {
-			if err := cli.invalidateOwnerInventory(prepared.Loaded); err != nil {
+			if err := cli.owners().Invalidate(prepared.Loaded); err != nil {
 				return response.Result, fmt.Errorf("owner operation completed, but inventory invalidation failed: %w", err)
 			}
 			if prepared.Definition.Name == "remove" {
 				if err := prepared.Project.Store.Delete(ctx, prepared.Project.Record.ProjectID); err != nil && !errors.Is(err, state.ErrNotFound) {
 					return response.Result, fmt.Errorf("owner removal completed, but controller index cleanup failed: %w", err)
 				}
-				if err := cli.cleanupObsoleteRemoteProjectState(ctx, prepared.Loaded, prepared.Project.Record.ProjectID); err != nil {
+				if err := cli.owners().CleanupObsoleteProjectState(ctx, prepared.Loaded, prepared.Project.Record.ProjectID); err != nil {
 					return response.Result, fmt.Errorf("owner removal completed, but controller cache cleanup failed: %w", err)
 				}
 			}

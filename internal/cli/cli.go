@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
@@ -222,8 +223,7 @@ type callResources struct {
 
 	configResources           *resource.Registry
 	configResourcesRoot       string
-	inventoryRoutes           map[string]config.Loaded
-	discoveredOwners          map[string]ownerinventory.Connection
+	ownerRoutes               owners.Routes
 	ownerMutationLock         *uninstall.Tree
 	ownerMutationLockExpected *uninstall.Tree
 	ownerAdmission            *ownerWriteAdmission
@@ -545,8 +545,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	cli := &CLI{
 		engine: processEngine, options: options, env: activeEnvironment, baseEnv: baseEnvironment,
 		callState: callState{callResources: callResources{
-			ownerAdmissionMutex: &sync.Mutex{}, inventoryRoutes: make(map[string]config.Loaded),
-			discoveredOwners: make(map[string]ownerinventory.Connection),
+			ownerAdmissionMutex: &sync.Mutex{}, ownerRoutes: owners.NewRoutes(),
 		}},
 	}
 	return cli, nil
@@ -616,46 +615,6 @@ func (cli *CLI) projectDeviceManager() ports.InstanceDeviceManager {
 	incusPort, _ := cli.statusPorts()
 	manager, _ := incusPort.(ports.InstanceDeviceManager)
 	return manager
-}
-
-func openProjectStore(ctx context.Context, directory string) (*state.FileStore, error) {
-	store, err := state.NewFileStore(directory)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := store.RepairLegacyPermissions(ctx); err != nil {
-		return nil, err
-	}
-	if _, err := store.MigrateLegacyNames(ctx); err != nil {
-		return nil, err
-	}
-	return store, nil
-}
-
-type readOnlyProjectStore struct{ store *state.FileStore }
-
-func openProjectStoreReadOnly(directory string) (readOnlyProjectStore, error) {
-	store, err := state.NewFileStore(directory)
-	if err != nil {
-		return readOnlyProjectStore{}, err
-	}
-	return readOnlyProjectStore{store: store}, nil
-}
-
-func (store readOnlyProjectStore) List(ctx context.Context) ([]domain.ProjectRecord, error) {
-	return store.store.ListReadOnly(ctx)
-}
-
-func (store readOnlyProjectStore) Get(ctx context.Context, id string) (domain.ProjectRecord, error) {
-	return store.store.GetReadOnly(ctx, id)
-}
-
-func (store readOnlyProjectStore) Put(context.Context, domain.ProjectRecord) error {
-	return errors.New("read-only project store")
-}
-
-func (store readOnlyProjectStore) Delete(context.Context, string) error {
-	return errors.New("read-only project store")
 }
 
 func (cli *CLI) statusPorts() (ports.IncusReader, ports.InstanceExecutor) {
@@ -744,19 +703,19 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 	}
 	if !all {
 		if selector := cli.inventorySelector(); selector != "" {
-			results := cli.allOwnerInventoriesForStatus(ctx, loaded)
-			selected, _, err := selectOwnerYards(results, selector)
+			results := cli.owners().AllForStatus(ctx, loaded)
+			selected, _, err := owners.SelectYards(results, selector)
 			if err != nil {
 				cli.errorf("status: %v", err)
 				return 1
 			}
-			if errors.Is(selected[0].err, ownerinventory.ErrIntegrity) {
-				cli.errorf("status: %v", selected[0].err)
+			if errors.Is(selected[0].Err, ownerinventory.ErrIntegrity) {
+				cli.errorf("status: %v", selected[0].Err)
 				return 1
 			}
-			hostID := selected[0].inventory.HostID
-			yard := selected[0].inventory.Yards[0]
-			localHostID := results[0].inventory.HostID
+			hostID := selected[0].Inventory.HostID
+			yard := selected[0].Inventory.Yards[0]
+			localHostID := results[0].Inventory.HostID
 			if hostID == localHostID {
 				local, loadErr := cli.loadInventoryLoaded(yard.Name, loaded)
 				if loadErr != nil {
@@ -765,7 +724,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 				}
 				return cli.printYardStatus(ctx, local, refresh)
 			}
-			status, ownerEndpoint, statusErr := cli.remoteOwnerYardStatus(ctx, loaded, hostID, yard.Name)
+			status, ownerEndpoint, statusErr := cli.owners().RegisteredYardStatus(ctx, loaded, hostID, yard.Name)
 			if statusErr != nil {
 				cli.errorf("remote status: %v", statusErr)
 				return 1
@@ -779,11 +738,11 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			fmt.Fprintf(cli.options.Stdout, "  ssh      %s:%d\n",
 				status.Context.DevUser, status.Context.SSHPort)
 			cli.printRemoteStatusFacts(status, ownerEndpoint)
-			cli.printReleaseReadiness(cli.remoteReleaseReadiness(ctx, ownerEndpoint), ownerEndpoint)
+			cli.printReleaseReadiness(cli.owners().RemoteReleaseReadiness(ctx, ownerEndpoint), ownerEndpoint)
 			return 0
 		}
 		if loaded.Context.AccessKind == domain.AccessRemote {
-			status, err := cli.remoteYardStatus(ctx, loaded.Context)
+			status, err := cli.owners().YardStatus(ctx, loaded.Context)
 			if err != nil {
 				cli.errorf("remote status: %v", err)
 				return 1
@@ -798,13 +757,13 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			fmt.Fprintf(cli.options.Stdout, "  ssh      %s:%d\n",
 				status.Context.DevUser, status.Context.SSHPort)
 			cli.printRemoteStatusFacts(status, loaded.Context.OwnerEndpoint)
-			cli.printReleaseReadiness(cli.remoteReleaseReadiness(ctx, loaded.Context.OwnerEndpoint), loaded.Context.OwnerEndpoint)
+			cli.printReleaseReadiness(cli.owners().RemoteReleaseReadiness(ctx, loaded.Context.OwnerEndpoint), loaded.Context.OwnerEndpoint)
 			return 0
 		}
 		return cli.printYardStatus(ctx, loaded, refresh)
 	}
-	results := cli.allOwnerInventoriesForStatus(ctx, loaded)
-	releases := cli.summaryReleaseReadiness(ctx, loaded, results)
+	results := cli.owners().AllForStatus(ctx, loaded)
+	releases := cli.owners().ReleaseReadiness(ctx, loaded, results, cli.releaseReadiness)
 	var localGate releasegate.Gate
 	yardScoped := false
 	if len(releases) != 0 {
@@ -817,17 +776,17 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 	code := 0
 	first := true
 	for index, result := range results {
-		if result.err != nil {
+		if result.Err != nil {
 			code = 1
-			fmt.Fprintf(cli.options.Stderr, "Warning: owner inventory refresh: %v\n", result.err)
+			fmt.Fprintf(cli.options.Stderr, "Warning: owner inventory refresh: %v\n", result.Err)
 		}
-		for _, yard := range result.inventory.Yards {
+		for _, yard := range result.Inventory.Yards {
 			if !first {
 				fmt.Fprintln(cli.options.Stdout)
 			}
 			first = false
 			fmt.Fprintf(cli.options.Stdout, "%s/%s  %s\n",
-				result.inventory.HostID, yard.Name, displayYardState(yard.State, yard.StartState))
+				result.Inventory.HostID, yard.Name, displayYardState(yard.State, yard.StartState))
 			cli.printAddressWait(yard.WaitingForAddresses)
 			for _, endpoint := range yard.DeferredPublications {
 				fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
@@ -837,7 +796,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			fmt.Fprintf(cli.options.Stdout, "  projects %d\n", len(yard.Projects))
 			owner := ""
 			if index != 0 {
-				owner = result.inventory.HostID
+				owner = result.Inventory.HostID
 				if yard.Readiness != nil {
 					cli.printYardReadinessRow(*yard.Readiness, "refresh on the owner",
 						cli.options.Program+" -Y "+owner+"/"+yard.Name+" status")
@@ -856,7 +815,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 		if index == 0 {
 			// The first inventory is this host's, whatever yard the selector
 			// names; its egress rules are read even when the inventory is not.
-			label := result.inventory.HostID
+			label := result.Inventory.HostID
 			if label == "" {
 				label = "local"
 			}
@@ -936,7 +895,7 @@ func sudoStatusLine(mode string) string {
 }
 
 func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refresh bool) int {
-	store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 	if err != nil {
 		cli.errorf("open project state: %v", err)
 		return 1
@@ -1265,7 +1224,7 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 		cli.errorf("yards --verbose and --json are mutually exclusive")
 		return 2
 	}
-	results := cli.allOwnerInventoriesForQueries(ctx, loaded, false)
+	results := cli.owners().AllForQueries(ctx, loaded, false)
 	type yardOutput struct {
 		Role                 string                   `json:"role,omitempty"`
 		Service              string                   `json:"service,omitempty"`
@@ -1287,7 +1246,7 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 	code := 0
 	localHostID := ""
 	if len(results) != 0 {
-		localHostID = results[0].inventory.HostID
+		localHostID = results[0].Inventory.HostID
 	}
 	endpoints := make(map[string]string)
 	connections, connectionErr := (ownerinventory.Connections{
@@ -1299,22 +1258,22 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 		}
 	}
 	for _, result := range results {
-		if result.err != nil {
+		if result.Err != nil {
 			code = 1
-			owner := result.inventory.HostID
+			owner := result.Inventory.HostID
 			if owner == "" {
 				owner = "unknown owner"
 			}
 			marker := "unavailable"
-			if result.stale {
-				marker = "stale, age " + ageHuman(time.Since(result.fetchedAt))
+			if result.Stale {
+				marker = "stale, age " + ageHuman(time.Since(result.FetchedAt))
 			}
 			fmt.Fprintf(cli.options.Stderr, "Warning: %s inventory is %s: %v\n",
-				owner, marker, result.err)
+				owner, marker, result.Err)
 		}
-		for _, yard := range result.inventory.Yards {
+		for _, yard := range result.Inventory.Yards {
 			accessKind := domain.AccessRemote
-			if result.inventory.HostID == localHostID {
+			if result.Inventory.HostID == localHostID {
 				accessKind = domain.AccessLocal
 			}
 			stateValue := yard.State
@@ -1322,13 +1281,13 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 				stateValue = "?"
 			}
 			rows = append(rows, yardOutput{Role: yard.Role, Service: yard.Service, Pool: yard.Pool,
-				YardRef:    domain.YardRef{HostID: result.inventory.HostID, YardName: yard.Name},
+				YardRef:    domain.YardRef{HostID: result.Inventory.HostID, YardName: yard.Name},
 				AccessKind: accessKind, YardKind: domain.YardKind(yard.Kind),
 				YardInstanceName: yard.Instance, State: stateValue, Projects: len(yard.Projects),
 				StartState: yard.StartState, WaitingForAddresses: yard.WaitingForAddresses,
 				DeferredPublications: yard.DeferredPublications,
 				YardImageRef:         yard.YardImageRef, ResolvedYardImage: yard.ResolvedYardImage,
-				OwnerEndpoint: endpoints[result.inventory.HostID],
+				OwnerEndpoint: endpoints[result.Inventory.HostID],
 			})
 		}
 	}
@@ -1700,11 +1659,11 @@ func (cli *CLI) runProjectList(
 			return 2
 		}
 	}
-	var results []ownerInventoryResult
+	var results []owners.Result
 	if completion != "" {
-		results = cli.allOwnerInventoriesReadOnly(ctx, loaded, live)
+		results = cli.owners().AllReadOnly(ctx, loaded, live)
 	} else {
-		results = cli.allOwnerInventoriesForQueries(ctx, loaded, live)
+		results = cli.owners().AllForQueries(ctx, loaded, live)
 	}
 	if completion != "" {
 		printOwnerCompletions(cli.options.Stdout, results, completion)
@@ -1718,7 +1677,7 @@ func (cli *CLI) runProjectList(
 			selector = loaded.Context.OwnerYardName
 		}
 	}
-	selected, _, err := selectOwnerYards(results, selector)
+	selected, _, err := owners.SelectYards(results, selector)
 	if err != nil {
 		cli.errorf("list projects: %v", err)
 		return 1
@@ -1730,27 +1689,27 @@ func (cli *CLI) runProjectList(
 	var rows []row
 	fatal := false
 	for _, result := range selected {
-		if result.err != nil {
-			if result.inventory.HostID == "" || errors.Is(result.err, ownerinventory.ErrIntegrity) {
+		if result.Err != nil {
+			if result.Inventory.HostID == "" || errors.Is(result.Err, ownerinventory.ErrIntegrity) {
 				fatal = true
 			}
-			owner := result.inventory.HostID
+			owner := result.Inventory.HostID
 			if owner == "" {
 				owner = "unknown owner"
 			}
-			if result.stale {
+			if result.Stale {
 				fmt.Fprintf(cli.options.Stderr,
 					"Warning: %s inventory is stale (age %s): %v\n",
-					owner, ageHuman(time.Since(result.fetchedAt)), result.err)
+					owner, ageHuman(time.Since(result.FetchedAt)), result.Err)
 			} else {
 				fmt.Fprintf(cli.options.Stderr, "Warning: %s inventory is unavailable: %v\n",
-					owner, result.err)
+					owner, result.Err)
 			}
 		}
-		for _, yard := range result.inventory.Yards {
+		for _, yard := range result.Inventory.Yards {
 			for _, project := range yard.Projects {
 				rows = append(rows, row{
-					owner: result.inventory.HostID, yard: yard.Name, project: project,
+					owner: result.Inventory.HostID, yard: yard.Name, project: project,
 				})
 			}
 		}
@@ -1852,7 +1811,7 @@ func (cli *CLI) runProjectState(
 			return 1
 		}
 		defer release()
-		store, err = openProjectStore(ctx, yard.Paths.StateDir)
+		store, err = state.OpenProjects(ctx, yard.Paths.StateDir)
 	}
 	if err != nil {
 		cli.errorf("open project state: %v", err)
@@ -2263,9 +2222,9 @@ func (cli *CLI) projectStores(ctx context.Context, yard domain.Context) (map[str
 		}
 		var store ports.ProjectStore
 		if contextForYard.AccessKind == domain.AccessRemote {
-			store, err = openProjectStoreReadOnly(contextForYard.Paths.StateDir)
+			store, err = state.OpenProjectsReadOnly(contextForYard.Paths.StateDir)
 		} else {
-			store, err = openProjectStore(ctx, contextForYard.Paths.StateDir)
+			store, err = state.OpenProjects(ctx, contextForYard.Paths.StateDir)
 		}
 		if err != nil {
 			return nil, err
@@ -2292,7 +2251,7 @@ func (cli *CLI) projectStoresReadOnly(
 		if loadErr != nil {
 			return nil, loadErr
 		}
-		store, storeErr := openProjectStoreReadOnly(contextForYard.Paths.StateDir)
+		store, storeErr := state.OpenProjectsReadOnly(contextForYard.Paths.StateDir)
 		if storeErr != nil {
 			return nil, storeErr
 		}
@@ -4252,7 +4211,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
-		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryServed(ctx, handler.loaded)
+		inventory, err := handler.cli.rpcOperation(call.OperationID).owners().InventoryServed(ctx, handler.loaded)
 		if err != nil {
 			return nil, &rpc.Error{Code: rpc.CodeOwnerInventoryFailed, Message: err.Error()}
 		}
@@ -4390,7 +4349,7 @@ func (handler *rpcHandler) commands() []map[string]any {
 }
 
 func (handler *rpcHandler) projects(ctx context.Context, live bool) (rpcProjectList, error) {
-	store, err := openProjectStoreReadOnly(handler.loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(handler.loaded.Context.Paths.StateDir)
 	if err != nil {
 		return rpcProjectList{}, err
 	}
@@ -4400,7 +4359,7 @@ func (handler *rpcHandler) projects(ctx context.Context, live bool) (rpcProjectL
 }
 
 func (handler *rpcHandler) status(ctx context.Context) (domain.YardStatus, error) {
-	store, err := openProjectStoreReadOnly(handler.loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(handler.loaded.Context.Paths.StateDir)
 	if err != nil {
 		return domain.YardStatus{}, err
 	}

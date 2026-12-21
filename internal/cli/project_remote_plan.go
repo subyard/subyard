@@ -317,7 +317,7 @@ func (prepared *preparedCommand) prepareRemoteProjectCopy(ctx context.Context) (
 		if response.Result.OperationID != exact.Plan.OperationID || response.Result.Status != "ok" {
 			return result, errors.New("owner project finalization response mismatch")
 		}
-		if err := cli.invalidateOwnerInventory(project.Loaded); err != nil {
+		if err := cli.owners().Invalidate(project.Loaded); err != nil {
 			return result, err
 		}
 		return result, nil

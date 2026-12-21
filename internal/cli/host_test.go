@@ -106,7 +106,7 @@ func TestHostAddPinsFingerprintAndRegistersInitialSnapshotTogether(t *testing.T)
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	inventory := inventoryResult("remote-owner", "default", "").inventory
+	inventory := inventoryResult("remote-owner", "default", "").Inventory
 	_, trust := hostAddSSHFixture(t, inventory)
 	prompt := &testkit.Prompt{Answers: []bool{true}}
 	var stdout, stderr bytes.Buffer
@@ -136,7 +136,7 @@ func TestHostAddPinsFingerprintAndRegistersInitialSnapshotTogether(t *testing.T)
 func TestHostAddFromAnOwnerServingReadinessVerifies(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	inventory := inventoryResult("remote-owner", "default", "").inventory
+	inventory := inventoryResult("remote-owner", "default", "").Inventory
 	inventory.Yards[0].Readiness = &domain.OwnerYardReadiness{Freshness: domain.ReadinessAbsent}
 	hostAddSSHFixture(t, inventory, rpc.CapabilityYardReadinessV1)
 	var stderr bytes.Buffer
@@ -154,7 +154,7 @@ func TestHostAddUpgradesLegacyDiscoveryToManagedTrust(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	inventory := inventoryResult("remote-owner", "default", "").inventory
+	inventory := inventoryResult("remote-owner", "default", "").Inventory
 	_, trust := hostAddSSHFixture(t, inventory)
 	dataRoot := filepath.Join(home, ".subyard", "owner-inventory")
 	store := ownerinventory.Connections{Root: dataRoot}
@@ -179,7 +179,7 @@ func TestHostAddEOFDoesNotMutateState(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	hostAddSSHFixture(t, inventoryResult("remote-owner", "default", "").inventory)
+	hostAddSSHFixture(t, inventoryResult("remote-owner", "default", "").Inventory)
 	var stdout, stderr bytes.Buffer
 	program := fixture.New(Options{Arguments: []string{"host", "add", "owner-alias"}, Stdin: bytes.NewReader(nil), Stdout: &stdout, Stderr: &stderr})
 	if code := program.Run(context.Background()); code != 1 {
@@ -195,7 +195,7 @@ func TestHostAddCollisionIsRejectedBeforePrompt(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	inventory := inventoryResult("remote-owner", "default", "").inventory
+	inventory := inventoryResult("remote-owner", "default", "").Inventory
 	hostAddSSHFixture(t, inventory)
 	dataRoot := filepath.Join(home, ".subyard", "owner-inventory")
 	if err := os.MkdirAll(filepath.Join(dataRoot, "routing", "remote-owner"), 0o700); err != nil {
@@ -214,7 +214,7 @@ func TestHostRepairShowsKeyAndHostIDChangeBeforeApplying(t *testing.T) {
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
 	dataRoot := filepath.Join(home, ".subyard", "owner-inventory")
-	oldInventory := inventoryResult("owner-a", "default", "").inventory
+	oldInventory := inventoryResult("owner-a", "default", "").Inventory
 	_, oldTrust := hostAddSSHFixture(t, oldInventory)
 	store := ownerinventory.Connections{Root: dataRoot}
 	if err := store.Register(ownerinventory.Connection{
@@ -222,7 +222,7 @@ func TestHostRepairShowsKeyAndHostIDChangeBeforeApplying(t *testing.T) {
 	}, ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: oldInventory}); err != nil {
 		t.Fatal(err)
 	}
-	newInventory := inventoryResult("owner-b", "default", "").inventory
+	newInventory := inventoryResult("owner-b", "default", "").Inventory
 	_, newTrust := hostAddSSHFixture(t, newInventory)
 	prompt := &testkit.Prompt{Answers: []bool{false}}
 	var stdout, stderr bytes.Buffer
@@ -262,14 +262,14 @@ func TestHostRemoveUsesAuthoritativeInventoryBeforePrompt(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	empty := inventoryResult("owner-a", "default", "").inventory
+	empty := inventoryResult("owner-a", "default", "").Inventory
 	_, trust := hostAddSSHFixture(t, empty)
 	dataRoot := filepath.Join(home, ".subyard", "owner-inventory")
 	store := ownerinventory.Connections{Root: dataRoot}
 	if err := store.Register(ownerinventory.Connection{HostID: "owner-a", Destination: "owner-alias", Trust: &trust}, ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: empty}); err != nil {
 		t.Fatal(err)
 	}
-	withProject := inventoryResult("owner-a", "default", "Demo").inventory
+	withProject := inventoryResult("owner-a", "default", "Demo").Inventory
 	writeHostRPCFixture(t, os.Getenv("SSH_RPC_RESPONSE"), withProject)
 	prompt := &testkit.Prompt{Answers: []bool{true}}
 	var stdout, stderr bytes.Buffer
@@ -287,7 +287,7 @@ func TestHostRemoveAllowsMissingCacheAfterAuthoritativeEmptyInventory(t *testing
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	empty := inventoryResult("owner-a", "default", "").inventory
+	empty := inventoryResult("owner-a", "default", "").Inventory
 	_, trust := hostAddSSHFixture(t, empty)
 	dataRoot := filepath.Join(home, ".subyard", "owner-inventory")
 	store := ownerinventory.Connections{Root: dataRoot}
@@ -312,7 +312,7 @@ func TestHostRemoveFindsUnmergedLegacyRouteByEndpointBeforePrompt(t *testing.T) 
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
-	empty := inventoryResult("owner-a", "default", "").inventory
+	empty := inventoryResult("owner-a", "default", "").Inventory
 	_, trust := hostAddSSHFixture(t, empty)
 	store := ownerinventory.Connections{Root: filepath.Join(home, ".subyard", "owner-inventory")}
 	if err := store.Register(ownerinventory.Connection{HostID: "owner-a", Destination: "owner-alias", Trust: &trust}, ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: empty}); err != nil {
@@ -373,7 +373,7 @@ func TestHostExactRPCPlanUsesNativeTransactionAndRejectsReplay(t *testing.T) {
 			home, configHome := fixture.Home, fixture.ConfigHome
 			fixture.Write(configsync.HostIDPath(configHome), "local-owner\n", 0o600)
 			store := ownerinventory.Connections{Root: filepath.Join(home, ".subyard", "owner-inventory")}
-			inventory := inventoryResult("owner-a", "default", "").inventory
+			inventory := inventoryResult("owner-a", "default", "").Inventory
 			_, trust := hostAddSSHFixture(t, inventory)
 			if verb == "repair" || verb == "remove" {
 				if err := store.Register(ownerinventory.Connection{HostID: "owner-a", Destination: "owner-alias", Trust: &trust}, ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: inventory}); err != nil {
@@ -385,7 +385,7 @@ func TestHostExactRPCPlanUsesNativeTransactionAndRejectsReplay(t *testing.T) {
 				target = "owner-alias"
 			}
 			if verb == "repair" {
-				hostAddSSHFixture(t, inventoryResult("owner-b", "default", "").inventory)
+				hostAddSSHFixture(t, inventoryResult("owner-b", "default", "").Inventory)
 			}
 			if verb == "rename" {
 				target = "local-renamed"
