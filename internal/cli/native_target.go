@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"os"
@@ -35,7 +36,7 @@ func (cli *CLI) observeNativeOwner(ctx context.Context, loaded config.Loaded) (m
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName: instance.Config["user.subyard.name"]}, domain.NativeYardTargetOwnership(loaded.Context, localYardID(loaded.Context), instance.Config)
+	return map[string]string{loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName: instance.Config["user.subyard.name"]}, domain.NativeYardTargetOwnership(loaded.Context, yards.LocalID(loaded.Context), instance.Config)
 }
 
 // observeInitNativeOwner lets only reconcile-mode init plan before socket access

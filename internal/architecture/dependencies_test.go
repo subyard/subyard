@@ -139,8 +139,6 @@ var cliAdapterImports = map[string][]string{
 	"test_vms.go":                       {"testvmsruntime"},
 	"update.go":                         {"hostruntime", "releaseruntime"},
 	"update_path.go":                    {"releaseruntime"},
-	"yard_rename_adoption.go":           {"credentialruntime"},
-	"yard_rename.go":                    {"credentialruntime", "networkruntime", "sshagentruntime"},
 	"yard_scoped_gate.go":               {"releaseruntime"},
 	"yard_state.go":                     {"statusruntime"},
 }

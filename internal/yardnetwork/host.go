@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
 )
@@ -16,6 +17,11 @@ type Yard struct {
 	Project  string `json:"project"`
 	Instance string `json:"instance"`
 	Network  string `json:"network"`
+}
+
+// ContextYard is the network identity of a yard's context.
+func ContextYard(y domain.Context) Yard {
+	return Yard{Name: y.YardName, Project: y.IncusProject, Instance: y.YardInstanceName, Network: y.IncusBridge}
 }
 
 type StoredPolicy struct {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
@@ -1414,7 +1415,7 @@ func (cli *CLI) assessConfigTarget(
 		return configTargetAssessment{}, domain.CollectRefusals(prepareErr, err)
 	}
 	nativeOwner = info.Config["user.subyard.name"]
-	if err := domain.NativeYardTargetOwnership(target.Loaded.Context, localYardID(target.Loaded.Context), info.Config); err != nil {
+	if err := domain.NativeYardTargetOwnership(target.Loaded.Context, yards.LocalID(target.Loaded.Context), info.Config); err != nil {
 		return configTargetAssessment{NativeOwner: nativeOwner}, domain.CollectRefusals(prepareErr, err)
 	}
 	// Release work leaves a yard whose last init did not finish to that init,

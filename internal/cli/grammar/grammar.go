@@ -668,3 +668,30 @@ func ParseResource(arguments []string) (Resource, error) {
 	invocation.Verb = invocation.Arguments[0]
 	return invocation, nil
 }
+
+// YardRename is a rename of the selected yard.
+type YardRename struct {
+	Target     string
+	Check, Yes bool
+}
+
+func ParseYardRename(arguments []string) (YardRename, error) {
+	var invocation YardRename
+	for _, argument := range arguments {
+		switch argument {
+		case "--check":
+			invocation.Check = true
+		case "--yes", "-y":
+			invocation.Yes = true
+		default:
+			if strings.HasPrefix(argument, "-") || invocation.Target != "" {
+				return invocation, fmt.Errorf("unexpected rename argument %q", argument)
+			}
+			invocation.Target = argument
+		}
+	}
+	if invocation.Target == "" {
+		return invocation, errors.New("rename expects the new yard name")
+	}
+	return invocation, nil
+}

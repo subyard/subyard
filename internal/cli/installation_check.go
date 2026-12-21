@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -347,7 +348,7 @@ func inspectLocalState(ctx context.Context, home, data string, names []string, l
 		}
 	}
 	if home != "" {
-		result = append(result, inspectYardRename(home)...)
+		result = append(result, yards.InspectRename(home)...)
 	}
 	if !filepath.IsAbs(data) {
 		return append(result, domain.Inspected{Key: "data.read", State: domain.InspectedUnknown, Resource: data, Message: "the data root is not an absolute path"})

@@ -22,6 +22,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -1428,7 +1429,7 @@ func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target con
 	if err != nil || !strings.EqualFold(instance.Status, "running") {
 		return target, false, nil // The ordinary assessment owns absent/stopped/read failures.
 	}
-	if err := domain.NativeYardTargetOwnership(target.Loaded.Context, localYardID(target.Loaded.Context), instance.Config); err != nil {
+	if err := domain.NativeYardTargetOwnership(target.Loaded.Context, yards.LocalID(target.Loaded.Context), instance.Config); err != nil {
 		return target, false, err
 	}
 	applied, err := observer.AppliedIntegrationConfiguration(ctx)

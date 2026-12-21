@@ -29,7 +29,6 @@ func (cli *CLI) owners() owners.Service {
 			return incusPort
 		},
 		LocalAddresses:  cli.localAddresses,
-		YardID:          localYardID,
 		YardRole:        cli.serviceRuntimeRole,
 		ServedReadiness: cli.servedYardReadiness,
 		ExplicitYard:    func(name string) bool { return cli.yardExplicit() && cli.selectedYard() == name },

@@ -37,6 +37,8 @@ type NativePorts interface {
 	// SourceInspector verifies the published runtime at repositoryRoot;
 	// diagnostics receives the output of its candidate processes.
 	SourceInspector(repositoryRoot string, diagnostics io.Writer) hosts.SourceInspector
+	// LockSSHAgent ends the SSH-agent grant of a yard name.
+	LockSSHAgent(ctx context.Context, dataHome, yard string) error
 	LocalAddresses() ([]netip.Addr, error)
 	CredentialMetadata(root string) ports.CredentialMetadataReader
 }

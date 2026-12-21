@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -82,7 +83,7 @@ func yardStateInstanceInputs(store yardstate.Store, id string, instance ports.In
 // inventory; nil for a yard without a stable ID or a store.
 func (cli *CLI) servedYardReadiness(yard domain.Context, instance ports.InstanceInfo) *domain.OwnerYardReadiness {
 	store, ok := cli.yardStateStore()
-	id := localYardID(yard)
+	id := yards.LocalID(yard)
 	if !ok || id == "" {
 		return nil
 	}
@@ -131,7 +132,7 @@ func (cli *CLI) writeYardState(ctx context.Context, wait time.Duration, store ya
 func (cli *CLI) observeYardState(ctx context.Context, yard domain.Context, facts ports.StatusFactsReader, refresh bool) (ports.StatusFactsReader, func() time.Time) {
 	runtime, ok := facts.(statusruntime.Runtime)
 	store, stored := cli.yardStateStore()
-	id := localYardID(yard)
+	id := yards.LocalID(yard)
 	if !ok || !stored || id == "" || yard.AccessKind != domain.AccessLocal {
 		return facts, func() time.Time { return time.Time{} }
 	}
@@ -436,7 +437,7 @@ func (cli *CLI) refreshYardStates(ctx context.Context, store yardstate.Store) bo
 	probed := false
 	for _, name := range names {
 		loaded, err := cli.loadInventoryLoaded(name, base)
-		id := localYardID(loaded.Context)
+		id := yards.LocalID(loaded.Context)
 		if err != nil || loaded.Context.AccessKind != domain.AccessLocal || id == "" {
 			continue
 		}
@@ -492,7 +493,7 @@ func yardStateChangeTarget(yard domain.Context, host bool) string {
 	if host || yard.AccessKind != domain.AccessLocal || yard.Paths.ConfigHome == "" {
 		return ""
 	}
-	return localYardID(yard)
+	return yards.LocalID(yard)
 }
 
 // bumpYardStateHeld records a change while the caller holds the owner
@@ -574,7 +575,7 @@ func (cli *CLI) afterDispatchYardState(ctx context.Context) {
 // needs it starts the refresh.
 func (cli *CLI) printYardStateSummary(ctx context.Context, yard domain.Context) {
 	store, ok := cli.yardStateStore()
-	id := localYardID(yard)
+	id := yards.LocalID(yard)
 	if !ok || id == "" {
 		return
 	}

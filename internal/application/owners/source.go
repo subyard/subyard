@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -84,7 +85,7 @@ func (source Source) Runtime(
 	// A yard's stable ID is served when its record is readable and no other
 	// local yard shares it; controllers otherwise keep addressing the yard by
 	// name.
-	runtime.ID = source.Service.YardID(yard)
+	runtime.ID = yards.LocalID(yard)
 	return runtime, err
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -445,7 +446,7 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := hardCleanupOwnsInstance(loaded.Context, localYardID(loaded.Context), instance); err != nil {
+		if err := hardCleanupOwnsInstance(loaded.Context, yards.LocalID(loaded.Context), instance); err != nil {
 			return err
 		}
 		for _, project := range projects {

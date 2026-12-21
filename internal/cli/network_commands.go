@@ -54,7 +54,7 @@ or special-use addresses; applying these host rules needs sudo.
 }
 
 func networkYard(y domain.Context) yardnetwork.Yard {
-	return yardnetwork.Yard{Name: y.YardName, Project: y.IncusProject, Instance: y.YardInstanceName, Network: y.IncusBridge}
+	return yardnetwork.ContextYard(y)
 }
 
 // networkService is the host network policy of yards, always through the
@@ -671,4 +671,17 @@ func (cli *CLI) applyEgressAsRoot(ctx context.Context) error {
 		return fmt.Errorf("apply host egress rules as root: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+// yardRenameNetwork is the host network policy of the yard a rename keys by
+// its stable ID; it holds the host network lock only for its write.
+func (cli *CLI) yardRenameNetwork(yard domain.Context) *yardnetwork.Service {
+	service := cli.networkService([]domain.Context{yard})
+	if service == nil {
+		return nil
+	}
+	if service.Lock == nil {
+		service.Lock = networkruntime.HostLock{}
+	}
+	return service
 }

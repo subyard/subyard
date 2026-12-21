@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -106,7 +107,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 		host, port := config.ResourceEndpointOverrides(loaded, definition)
 		bootstrap.request = resourceendpoint.Request{
 			Directory: filepath.Join(loaded.Context.Paths.DataHome, "resource-endpoints"),
-			Yard:      loaded.Context.YardName, YardID: localYardID(loaded.Context), Resource: definition.Profile + "." + definition.Name,
+			Yard:      loaded.Context.YardName, YardID: yards.LocalID(loaded.Context), Resource: definition.Profile + "." + definition.Name,
 			Host: host, Port: port, PreferredPort: definition.Endpoint.PreferredPort,
 		}
 		reserved, err := cli.resourceReservedPorts(loaded, definition)

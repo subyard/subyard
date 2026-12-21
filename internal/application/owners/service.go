@@ -43,7 +43,6 @@ type Service struct {
 	AdmitWrite     func(context.Context, config.Loaded) (func(), error)
 	Incus          func() ports.IncusReader
 	LocalAddresses func() ([]netip.Addr, error)
-	YardID         func(domain.Context) string
 	// YardRole is the infrastructure service an instance runs, if any.
 	YardRole func(yard domain.Context, uuid string) (role, service, pool string, err error)
 	// ServedReadiness is the yard's condensed check for a controller.

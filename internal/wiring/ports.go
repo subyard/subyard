@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
+	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
@@ -86,6 +87,11 @@ var _ ports.RemoteControl = remotecontrol.Runtime{}
 // SourceInspector verifies the published runtime at repositoryRoot.
 func (Native) SourceInspector(repositoryRoot string, diagnostics io.Writer) hosts.SourceInspector {
 	return releaseruntime.NewSourceInspector(repositoryRoot, diagnostics)
+}
+
+// LockSSHAgent ends the SSH-agent grant of a yard name.
+func (Native) LockSSHAgent(ctx context.Context, dataHome, yard string) error {
+	return sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(dataHome, yard)}}.Lock(ctx)
 }
 
 // LocalAddresses are the addresses of the host's active interfaces.
