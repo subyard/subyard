@@ -207,7 +207,7 @@ func TestPreparedCommandExecutesItsCapturedStopPlan(t *testing.T) {
 
 func TestPreparedCommandRejectsCancellationAfterConfirmation(t *testing.T) {
 	prepared := preparedCommand{
-		CLI: &CLI{gateAdmitted: &gateAdmission{kind: admissionExempt}},
+		CLI: &CLI{callState: callState{gateAdmitted: &gateAdmission{kind: admissionExempt}}},
 		Plan: domain.OperationPlan{
 			OperationID: "test-cancelled-command", Command: "stop", Effect: domain.CommandMutate,
 			Confirmation: domain.ConfirmationPromptDefaultYes,

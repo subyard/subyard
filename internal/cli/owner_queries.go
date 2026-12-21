@@ -51,14 +51,14 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 		Loaded: handler.loaded, RepositoryRoot: handler.cli.options.RepositoryRoot,
 		Environment: handler.cli.baseEnv, Instances: incus, Resources: handler.cli.resources,
 		ProjectsAllowed: requireProjectRole(handler.loaded) == nil,
-		OperationID:     handler.cli.env["SUBYARD_OPERATION_ID"], Credentials: handler.credentials(),
+		OperationID:     handler.cli.operationID(), Credentials: handler.credentials(),
 		ProfileCheck: func() ownerapi.ProfileCheck {
 			definition, ok := handler.cli.manifest.Lookup("provision")
 			if !ok {
 				return ownerapi.ProfileCheck{}
 			}
 			return ownerapi.ProfileCheck{
-				Runner:  handler.cli.operationOrchestrator(handler.cli.env["SUBYARD_OPERATION_ID"], handler.loaded, nil, &definition).Runner,
+				Runner:  handler.cli.operationOrchestrator(handler.cli.operationID(), handler.loaded, nil, &definition).Runner,
 				Context: structuredCommandContext(handler.loaded),
 			}
 		},

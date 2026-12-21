@@ -389,7 +389,7 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 	}
 	confirmed := plan.StateDigest()
 	cli.ensureOperationID()
-	if _, err := cli.operationOrchestrator(cli.env["SUBYARD_OPERATION_ID"], loaded, nil, nil).PlanAction(ctx, loaded.Context, "yard rename", domain.RemoteOnController, "yard.rename", domain.ActionDelta{Changed: true, Consequences: consequences}, invocation.yes); err != nil {
+	if _, err := cli.operationOrchestrator(cli.operationID(), loaded, nil, nil).PlanAction(ctx, loaded.Context, "yard rename", domain.RemoteOnController, "yard.rename", domain.ActionDelta{Changed: true, Consequences: consequences}, invocation.yes); err != nil {
 		cli.errorf("rename: %v", err)
 		return 1
 	}

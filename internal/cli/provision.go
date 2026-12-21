@@ -265,7 +265,7 @@ func (cli *CLI) observeProvisionExecution(
 		return fmt.Errorf("cannot assess provision while yard state is %q", instance.Status)
 	}
 	runner := cli.operationOrchestrator(
-		cli.env["SUBYARD_OPERATION_ID"], loaded, nil, &definition,
+		cli.operationID(), loaded, nil, &definition,
 	).Runner
 	contextValues := structuredCommandContext(loaded)
 	for _, profile := range execution.profiles {
@@ -274,7 +274,7 @@ func (cli *CLI) observeProvisionExecution(
 			return fmt.Errorf("%w: %v", domain.ErrPlanStale, err)
 		}
 		result, diagnostics, err := runner.Run(ctx, domain.AdapterRequest{
-			Schema: shelladapter.ProtocolSchema, OperationID: cli.env["SUBYARD_OPERATION_ID"],
+			Schema: shelladapter.ProtocolSchema, OperationID: cli.operationID(),
 			Adapter: "provision", Action: "profile-check",
 			Arguments: []string{"--check", profile}, Context: contextValues,
 			Input: map[string]any{"profileBinding": binding},
@@ -346,7 +346,7 @@ func (cli *CLI) executeProvision(
 				return domain.AdapterResult{}, err
 			}
 		}
-		if cli.env["SUBYARD_SUDO_PREAUTHORIZED"] == "1" {
+		if cli.sudoPreauthorized() {
 			contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 		}
 	}

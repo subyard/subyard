@@ -275,8 +275,10 @@ func TestOperationPromptAcceptsInteractiveInputWithRedirectedOutput(t *testing.T
 			Stdin: strings.NewReader("\n"), Stdout: &output,
 			AdapterRunner: &testkit.ScriptedAdapter{}, Clock: testkit.NewManualClock(time.Unix(100, 0)),
 		},
-		promptInputTerminal: func() bool { return true },
-		operatorTerminal:    func() bool { return false },
+		engine: engine{
+			promptInputTerminal: func() bool { return true },
+			operatorTerminal:    func() bool { return false },
+		},
 	}
 	orchestrator := program.operationOrchestrator(
 		"operation-redirected-output",

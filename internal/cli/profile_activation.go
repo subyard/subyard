@@ -477,8 +477,8 @@ func (reconciler *profileRuntimeActivationReconciler) reconcileTarget(ctx contex
 			}
 			// The fresh activation environment drops inherited flags; pass only this
 			// process's verified authorization to the handler.
-			if reconciler.cli.env["SUBYARD_SUDO_PREAUTHORIZED"] == "1" && operation.env["SUBYARD_SUDO_PREAUTHORIZED"] != "1" {
-				operation.env["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
+			if reconciler.cli.sudoPreauthorized() && !operation.sudoPreauthorized() {
+				operation.setSudoPreauthorized()
 				platform = profileActivationPlatform(operation, target)
 				apply = platform.ApplyProfileRuntime
 				if coreInstalledRuntimeID(reconciler.id) {

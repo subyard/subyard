@@ -231,7 +231,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 			}
 			// The runtime was built before sudo preparation; its guarded start and
 			// finalize scripts need the verified result. Bindings exclude this flag.
-			if cli.env["SUBYARD_SUDO_PREAUTHORIZED"] == "1" {
+			if cli.sudoPreauthorized() {
 				runtime.Environment = environmentList(environmentMap(runtime.Environment), map[string]string{"SUBYARD_SUDO_PREAUTHORIZED": "1"})
 			}
 			// Ensure imports legacy missing intent from the captured stopped instance,

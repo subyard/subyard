@@ -190,9 +190,8 @@ func (cli *CLI) observeInstalledReleaseTarget(ctx context.Context, target config
 	if unavailableUnknown {
 		_, executor := cli.statusPorts()
 		probe = &guestExecProbe{executor: executor}
-		operation := *cli
-		operation.options.Executor = probe
-		observing = &operation
+		observing = cli.child(childProbe)
+		observing.options.Executor = probe
 	}
 	unavailable := func(err error) bool {
 		lost := err != nil && probe != nil && probe.lost

@@ -45,7 +45,7 @@ func (cli *CLI) checkPersistentSelectionInputs() error {
 // desired selection; the original sealed owner separately authorizes recovery.
 func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, family command.Family, arguments []string, yes bool, outcome releasetransition.Outcome, inspection *releasetransition.Inspection) (bool, int) {
 	request := configAliasRepairRequest{scope: config.ScopeYard, local: true, selection: true,
-		yes: yes || slices.Contains(arguments, "--yes") || slices.Contains(arguments, "-y")}
+		yes: yes || grammar.ConsentToken(arguments)}
 	switch family {
 	case command.FamilyConfig:
 		arguments = grammar.ConfigVerbs(arguments)

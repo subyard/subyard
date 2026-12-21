@@ -161,9 +161,9 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 		// RPC supplies its diagnostic stream here; handler output must never
 		// enter framed protocol stdout. Pairing is excluded before preparation.
 		// Handler stderr stays on stderr, so a redirected stdout keeps its failure.
-		operationCLI := *runner.cli
+		operationCLI := runner.cli.child(childOutput)
 		operationCLI.options.Stdout = diagnostics
-		runner.cli = &operationCLI
+		runner.cli = operationCLI
 		orchestrator.Runner = runner
 		result, stderr, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
 			Schema: 1, OperationID: prepared.Plan.OperationID, Adapter: "resource", Action: runner.localAction,

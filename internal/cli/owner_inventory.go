@@ -1000,7 +1000,7 @@ func (cli *CLI) ownerYardRouteWithMode(
 	// registration and data-plane route. Keep its configured SSH authorities.
 	if loaded.Context.AccessKind == domain.AccessRemote && destination != "" &&
 		loaded.Context.OwnerEndpoint == destination && ownerYard == yardName &&
-		cli.env["SUBYARD_YARD_EXPLICIT"] != "" && cli.env["SUBYARD_YARD"] == loaded.Context.YardName {
+		cli.yardExplicit() && cli.selectedYard() == loaded.Context.YardName {
 		if route.SSHHost != "" && route.SSHHost != loaded.Context.SSHHost {
 			return "", domain.Context{}, fmt.Errorf("%w: remote yard alias conflicts with the registered owner route", domain.ErrPlanStale)
 		}

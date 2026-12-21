@@ -1310,7 +1310,7 @@ func TestLegacyContinuationInstallationDiagnostics(t *testing.T) {
 
 func TestOwnerMetadataCLIAndRPCBoundary(t *testing.T) {
 	var stderr bytes.Buffer
-	program := &CLI{options: Options{Program: "yard", Stderr: &stderr}, env: map[string]string{}, localMetadataDiagnostics: true}
+	program := &CLI{options: Options{Program: "yard", Stderr: &stderr}, env: map[string]string{}, callState: callState{localMetadataDiagnostics: true}}
 	cause := config.OwnerMetadataError("/owner/installation.json", "installation inventory", "roots differ", `configHome: stored="/stored", current="/current"`, domain.ErrPlanStale)
 	program.errorf("prepare init: %v", cause)
 	if !strings.Contains(stderr.String(), `prepare init: operation plan is stale:`) || !strings.Contains(stderr.String(), `installation inventory: roots differ`) || !strings.Contains(stderr.String(), `stored="/stored"`) {

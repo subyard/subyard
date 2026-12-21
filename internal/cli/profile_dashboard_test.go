@@ -41,7 +41,7 @@ func TestProfileDashboardRenderingPreservesClosedStatusSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program := &CLI{catalog: catalog}
+	program := &CLI{engine: engine{catalog: catalog}}
 	shared := domain.SharedResourceStatus{Profile: "sample", Name: "dashboard", State: "up", URL: "http://127.0.0.1:22222/ui"}
 	for _, test := range []struct {
 		kind  domain.YardKind

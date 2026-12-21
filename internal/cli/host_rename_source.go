@@ -7,7 +7,6 @@ import (
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/config"
@@ -20,7 +19,7 @@ import (
 // Registered-source repair is assessed before loading possibly broken effective
 // settings. Only the preserved explicit subtree contributes prospective settings.
 func (cli *CLI) runRegisteredHostRename(ctx context.Context, yard string, args []string, yes bool) (int, bool) {
-	yes = yes || slices.Contains(args, "--yes") || slices.Contains(args, "-y")
+	yes = yes || grammar.ConsentToken(args)
 	arguments := grammar.WithoutConsent(args)
 	if len(arguments) == 0 || arguments[0] != "rename" || grammar.HelpRequested(arguments) {
 		return 0, false
@@ -131,7 +130,7 @@ func (cli *CLI) runRegisteredHostRename(ctx context.Context, yard string, args [
 	}
 	consequences := append([]string{fmt.Sprintf("rename owner HostID %s -> %s; preserve local overrides, ports and runtime resource identities", plan.OldHostID, plan.NewHostID)}, plan.SourceConsequences()...)
 	cli.ensureOperationID()
-	_, err = cli.operationOrchestrator(cli.env["SUBYARD_OPERATION_ID"], loaded, nil, nil).PlanAction(ctx, loaded.Context, "host rename", domain.RemoteOnController, "host.rename", domain.ActionDelta{Changed: true, Consequences: consequences}, yes || cli.env["ASSUME_YES"] == "1")
+	_, err = cli.operationOrchestrator(cli.operationID(), loaded, nil, nil).PlanAction(ctx, loaded.Context, "host rename", domain.RemoteOnController, "host.rename", domain.ActionDelta{Changed: true, Consequences: consequences}, yes || cli.env["ASSUME_YES"] == "1")
 	if err != nil {
 		cli.errorf("host rename: %v", err)
 		return 1, true

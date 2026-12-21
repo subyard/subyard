@@ -830,7 +830,7 @@ func (cli *CLI) activateProjectContext(name string, loaded config.Loaded, requir
 		for key, value := range selected.Environment {
 			cli.env[key] = value
 		}
-		cli.env["SUBYARD_YARD"] = name
+		cli.setSelectedYard(name)
 		cli.env["SUBYARD_CONFIG_LOADED"] = "1"
 		cli.env["SUBYARD_ENGINE_CONTEXT"] = "1"
 		return selected, nil
@@ -863,7 +863,7 @@ func (cli *CLI) activateProjectContext(name string, loaded config.Loaded, requir
 	for key, value := range selected.Environment {
 		cli.env[key] = value
 	}
-	cli.env["SUBYARD_YARD"] = name
+	cli.setSelectedYard(name)
 	cli.env["SUBYARD_CONFIG_LOADED"] = "1"
 	cli.env["SUBYARD_ENGINE_CONTEXT"] = "1"
 	return selected, nil
@@ -1126,7 +1126,7 @@ func (cli *CLI) remoteProjectStateCall(
 	for index, argument := range remote {
 		parts[index] = shellquote.Word(argument)
 	}
-	line := "SUBYARD_OPERATION_ID=" + shellquote.Word(cli.env["SUBYARD_OPERATION_ID"]) +
+	line := "SUBYARD_OPERATION_ID=" + shellquote.Word(cli.operationID()) +
 		" " + strings.Join(parts, " ")
 	sshArguments, err := cli.sshArguments(ctx, yard.OwnerEndpoint,
 		[]string{"-T", yard.OwnerEndpoint, "--", "bash", "-lc", shellquote.Word(line)})

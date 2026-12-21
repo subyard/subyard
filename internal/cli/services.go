@@ -380,12 +380,7 @@ func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.
 // A prepared service operation may read its context several times. Previously
 // adopted profile settings are resolved values, not new command overrides.
 func (cli *CLI) serviceContextReader() *CLI {
-	reader := *cli
-	reader.env = maps.Clone(cli.baseEnv)
-	if operation := cli.env["SUBYARD_OPERATION_ID"]; operation != "" {
-		reader.env["SUBYARD_OPERATION_ID"] = operation
-	}
-	return &reader
+	return cli.child(childServiceReader)
 }
 
 func (cli *CLI) loadServiceYard(yard string) (config.Loaded, error) {

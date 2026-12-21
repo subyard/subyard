@@ -262,7 +262,7 @@ func TestMigrationLiveWorkConsentReadsTheOperatorDescriptor(t *testing.T) {
 	}
 	writer.Close()
 	var stderr bytes.Buffer
-	program := &CLI{env: map[string]string{}, options: Options{Stderr: &stderr}, migrationOperatorInput: int(reader.Fd())}
+	program := &CLI{env: map[string]string{}, options: Options{Stderr: &stderr}, callState: callState{migrationOperatorInput: int(reader.Fd())}}
 	// A released controller reaches a non-interactive engine only with --yes.
 	if interrupt, err := program.migrationLiveWorkConsent().interrupt(context.Background(), "live"); err != nil || !interrupt {
 		t.Fatal("released non-interactive controller consent was not kept", interrupt, err)

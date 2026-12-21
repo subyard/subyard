@@ -431,7 +431,7 @@ func (cli *CLI) runNestedCommand(ctx context.Context, arguments []string, diagno
 	if diagnostics != nil {
 		options.Stderr = io.MultiWriter(cli.options.Stderr, diagnostics)
 	}
-	operation, err := New(options)
+	operation, err := newCLI(options, nestedEngine{promptInputTerminal: cli.promptInputTerminal})
 	if err != nil {
 		cli.errorf("prepare %s: %v", strings.Join(arguments, " "), err)
 		if diagnostics != nil {
@@ -439,7 +439,6 @@ func (cli *CLI) runNestedCommand(ctx context.Context, arguments []string, diagno
 		}
 		return 1
 	}
-	operation.promptInputTerminal = cli.promptInputTerminal
 	return operation.Run(ctx)
 }
 
@@ -449,8 +448,7 @@ func (cli *CLI) runNestedCommand(ctx context.Context, arguments []string, diagno
 // source publication would leave. Desired inputs that cannot be read remain
 // uninspected, as in the pending-init listing.
 func (cli *CLI) pendingInitIntegrationRefusal(ctx context.Context, installed configTarget, configHome string, files *config.ProspectiveFiles) error {
-	desiredView := *cli
-	desiredView.activation = nil
+	desiredView := cli.child(childDesiredView)
 	var prospective []*config.ProspectiveFiles
 	if files != nil {
 		prospective = append(prospective, files)

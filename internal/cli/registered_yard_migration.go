@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -160,7 +161,7 @@ func (cli *CLI) finishRegisteredInitMigrations(ctx context.Context, yard string,
 	previousAdmission := cli.gateAdmitted
 	cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 	defer func() { cli.gateAdmitted = previousAdmission }()
-	return cli.runCurrentMigration(ctx, definition, nil, false, yes || slices.Contains(arguments, "--yes") || slices.Contains(arguments, "-y")), nil
+	return cli.runCurrentMigration(ctx, definition, nil, false, yes || grammar.ConsentToken(arguments)), nil
 }
 
 // localYardAccessRefusals reports every local yard whose native state this

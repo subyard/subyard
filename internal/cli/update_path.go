@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
 
@@ -41,7 +41,7 @@ func (execution *releaseExecution) updatePathContinuation(arguments []string, as
 	launcher := execution.prepared.ActiveLauncher
 	continuation := []string{"-Y", execution.yard, "update", "--version", path[len(path)-1],
 		"--runtime-root", filepath.Dir(filepath.Dir(filepath.Dir(launcher)))}
-	if slices.Contains(arguments, "--offline") {
+	if grammar.OfflineToken(arguments) {
 		continuation = append(continuation, "--offline")
 	}
 	if assumeYes {

@@ -2387,7 +2387,7 @@ func TestOlderOwnerDashboardStatusUsesShippedRenderingMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			var output bytes.Buffer
-			program := &CLI{catalog: catalog, options: Options{Stdout: &output}}
+			program := &CLI{engine: engine{catalog: catalog}, options: Options{Stdout: &output}}
 			program.printRemoteStatusFacts(domain.YardStatus{Context: domain.Context{YardKind: test.kind, SSHHost: "retained-owner-yard"}, Facts: domain.StatusFacts{Agents: []domain.AgentStatus{agent}}}, "operator@owner.example")
 			for _, expected := range []string{test.url, test.forward, "operator@owner.example"} {
 				if !strings.Contains(output.String(), expected) {

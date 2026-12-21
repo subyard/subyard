@@ -241,7 +241,7 @@ func (cli *CLI) executeLifecycle(
 	if execution.force {
 		arguments = append(arguments, "--force")
 	}
-	if execution.action == "start" && cli.env["SUBYARD_SUDO_PREAUTHORIZED"] == "1" {
+	if execution.action == "start" && cli.sudoPreauthorized() {
 		contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 	}
 	physical := orchestrator.Runner

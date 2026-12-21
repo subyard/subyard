@@ -56,7 +56,7 @@ func (cli *CLI) runFullTeardownRecovery(ctx context.Context, args []string) (cod
 		loaded.Context = saved.Yards[0].Context
 		loaded.Environment = saved.Yards[0].Environment
 	}
-	cli.env["SUBYARD_NO_AUDIT"] = "1"
+	cli.setNoAudit()
 	definition, _ := cli.manifest.Lookup("teardown")
 	prepared, err := cli.prepareCommand(ctx, prepareCommandRequest{Definition: definition, Loaded: loaded, Arguments: []string{"--full"}})
 	if err != nil {
@@ -158,7 +158,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	}
 	// All following leaves use the retained engine and public assets, never a
 	// runtime root that this operation may already have removed.
-	clone := *cli
+	clone := cli.child(childRetainedRuntime)
 	clone.options.RepositoryRoot = filepath.Join(directory, "runtime")
 	clone.options.DispatcherPath = filepath.Join(clone.options.RepositoryRoot, "bin", "yard-engine")
 	clone.fullTeardownRecovery = directory
@@ -179,7 +179,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	definition, _ := clone.manifest.Lookup("teardown")
 	orchestrator.Runner = clone.operationOrchestrator(operation.OperationID, current, nil, &definition).Runner
 	leaf := func(action string, values map[string]string) error {
-		if bindErr := execution.bindFullPlanContext(&clone, values); bindErr != nil {
+		if bindErr := execution.bindFullPlanContext(clone, values); bindErr != nil {
 			return bindErr
 		}
 		request := domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: operation.OperationID, Adapter: "teardown", Action: action, Arguments: []string{action, "--yes"}, Context: values}

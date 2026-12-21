@@ -44,11 +44,11 @@ func ownerPreparedInvocation(definition command.Definition, arguments []string) 
 	case command.FamilyIntegration, command.FamilyInit, command.FamilyLifecycle, command.FamilyTeardown, command.FamilyService:
 		return true
 	case command.FamilyProvision:
-		return !slices.Contains(arguments, "--list") && !slices.Contains(arguments, "-l")
+		return !grammar.ProvisionList(arguments)
 	case command.FamilyTestVMs:
 		return !grammar.TestVMStatus(arguments)
 	case command.FamilyKeys:
-		return credentialExactInvocation(definition, arguments)
+		return grammar.KeysExact(definition, arguments)
 	case command.FamilyResourceVerb:
 		return true
 	case command.FamilyProject, command.FamilyProjectEnv:

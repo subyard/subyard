@@ -107,46 +107,80 @@ type Options struct {
 	yardRenameInterrupt func(string) error
 }
 
+// CLI is one command invocation over the process engine. Child invocations
+// (see child) carry the same engine and copy the rest by their role.
+//
+// The design target is an Invocation that is fixed after admission. Here the
+// per-call state is only grouped: handlers still record gate admissions,
+// activation and owner locks while they execute. Fixing it after admission
+// belongs with the prepared command lifecycle.
 type CLI struct {
-	// A direct update follow-up may repair only this already active release.
-	releaseRepairTarget  releasetransition.ReleaseID
-	serviceExpectedOwner string
-	serviceRemote        *config.Loaded
-	serviceSelection     *serviceSelection
+	engine
+	options Options
+	// env is the environment this invocation runs and hands to its children;
+	// baseEnv is the original command input it was built from. Entries this
+	// process both sets and reads go through the typed accessors in
+	// invocation_env.go.
+	env     map[string]string
+	baseEnv map[string]string
+	callState
+}
+
+// engine is what New fixes for the process: the command tables, the
+// settings catalog and the host hooks tests replace. Nothing assigns its
+// fields after construction, so every child carries the same engine; the
+// zero engine of a bare test CLI behaves as the zero fields did.
+type engine struct {
+	catalog       config.Catalog
+	commandInputs releaseruntime.CommandInputs
+	manifest      command.Manifest
+	resources     resource.Registry
+	coreActions   *domain.ActionRegistry
+	// configRefusals is where an init --configs child reports the files it
+	// refused to its config apply parent.
+	configRefusals *os.File
 
 	// yardStateRefresh replaces the detached refresh worker start in tests.
 	yardStateRefresh func(change string) bool
 	// yardStateSystemd, when set, runs the user-manager commands that arm the
 	// next refresh.
-	yardStateSystemd   func(ctx context.Context, arguments ...string) error
-	yardStateRequested bool
-	yardStateDispatch  *yardStateDispatch
-	// yardStateBumped: an execution recorded its change under the barrier.
-	// It is set atomically, since RPC requests may execute concurrently.
-	yardStateBumped int32
-
-	registeredInitMigrated       bool
-	catalog                      config.Catalog
+	yardStateSystemd             func(ctx context.Context, arguments ...string) error
 	provisionEndpointAddresses   func() ([]hostruntime.OwnerIPv4, error)
-	options                      Options
-	env                          map[string]string
-	baseEnv                      map[string]string
-	commandInputs                releaseruntime.CommandInputs
-	manifest                     command.Manifest
-	resources                    resource.Registry
-	configResources              *resource.Registry
-	configResourcesRoot          string
-	inventoryRoutes              map[string]config.Loaded
-	discoveredOwners             map[string]ownerinventory.Connection
-	coreActions                  *domain.ActionRegistry
 	promptInputTerminal          func() bool
 	operatorTerminal             func() bool
 	openTerminal                 func() (*os.File, error)
 	effectiveUID                 func() int
 	findNFT                      func() (string, bool)
 	retainedAdapterCompatibility bool
-	updateProgress               io.Writer
-	releaseTransitionChild       bool
+	// sourceBinding replaces the installed-source proof of repair admissions
+	// in tests whose fixture CLI is not a published runtime.
+	sourceBinding func(context.Context, releasetransition.JournalRecord) (string, string, error)
+	// nestedCommand replaces same-host follow-up commands in tests.
+	nestedCommand func(context.Context, []string, io.Writer) int
+}
+
+// callState is the state of one invocation. A child copies it; the pointers
+// and maps it shares or clones are decided per role in child.
+type callState struct {
+	// A direct update follow-up may repair only this already active release.
+	releaseRepairTarget  releasetransition.ReleaseID
+	serviceExpectedOwner string
+	serviceRemote        *config.Loaded
+	serviceSelection     *serviceSelection
+
+	yardStateRequested bool
+	yardStateDispatch  *yardStateDispatch
+	// yardStateBumped: an execution recorded its change under the barrier.
+	// It is set atomically, since RPC requests may execute concurrently.
+	yardStateBumped int32
+
+	registeredInitMigrated bool
+	configResources        *resource.Registry
+	configResourcesRoot    string
+	inventoryRoutes        map[string]config.Loaded
+	discoveredOwners       map[string]ownerinventory.Connection
+	updateProgress         io.Writer
+	releaseTransitionChild bool
 	// initDefaultIsolation lets yard init, as the operator runs it, turn
 	// isolation on for a new host.
 	initDefaultIsolation bool
@@ -159,15 +193,9 @@ type CLI struct {
 	// configConsent is the consent an in-process init --configs child of a
 	// confirmed config apply writes with.
 	configConsent *ports.ConfigConsent
-	// configRefusals is where an init --configs child reports the files it
-	// refused to its config apply parent.
-	configRefusals *os.File
 	// gateAdmitted records how a non-ready release gate admitted this
 	// invocation; a repair admission is rechecked once after consent.
-	gateAdmitted *gateAdmission
-	// sourceBinding replaces the installed-source proof of repair admissions
-	// in tests whose fixture CLI is not a published runtime.
-	sourceBinding             func(context.Context, releasetransition.JournalRecord) (string, string, error)
+	gateAdmitted              *gateAdmission
 	allowResetYard            bool
 	resourceSessionTransport  string
 	resourceWire              string
@@ -183,9 +211,7 @@ type CLI struct {
 	// profileOfferSuppressed keeps init-embedded migration from offering provisioning.
 	profileOfferSuppressed bool
 
-	// nestedCommand replaces same-host follow-up commands in tests.
-	nestedCommand func(context.Context, []string, io.Writer) int
-	activation    *releaseConfiguration
+	activation *releaseConfiguration
 	// argvJSON is the command line's bare --json token, which the grammar
 	// stage records for owner service refusals. C2-QUIRK.
 	argvJSON bool
@@ -195,17 +221,9 @@ type CLI struct {
 }
 
 func (cli *CLI) rpcOperation(operationID string) *CLI {
-	operation := *cli
-	operation.updateProgress = nil
-	operation.localMetadataDiagnostics = false
-	operation.configResources, operation.configResourcesRoot = nil, ""
-	// The session owns framed stdin; native children must see EOF, not RPC frames.
-	operation.options.Stdin = strings.NewReader("")
-	operation.env = maps.Clone(cli.env)
-	operation.env["SUBYARD_OPERATION_ID"] = operationID
-	operation.inventoryRoutes = maps.Clone(cli.inventoryRoutes)
-	operation.discoveredOwners = maps.Clone(cli.discoveredOwners)
-	return &operation
+	operation := cli.child(childRPCOperation)
+	operation.setOperationID(operationID)
+	return operation
 }
 
 func (cli *CLI) runReleaseTransitionYardCommand(
@@ -230,7 +248,7 @@ func (cli *CLI) runReleaseTransitionYardCommandIO(
 	operation := cli.rpcOperation(operationID)
 	environment := cli.freshMigrationEnvironment(cli.baseEnv, cli.options.RepositoryRoot)
 	operation.env = maps.Clone(environment)
-	operation.env["SUBYARD_OPERATION_ID"] = operationID
+	operation.setOperationID(operationID)
 	operation.baseEnv = maps.Clone(environment)
 	for _, environment := range []map[string]string{operation.env, operation.baseEnv} {
 		delete(environment, "SUBYARD_CONFIG_LOADED")
@@ -381,7 +399,7 @@ func (cli *CLI) inspectMutationGateInspection(
 	if err != nil || !available {
 		return nil, nil, err
 	}
-	runtime := releaseruntime.New(cli.releaseRuntimeConfig(releaseruntime.RuntimeContext{OperatorHome: firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), DataHome: options.DataHome, ConfigHome: options.ConfigHome, RuntimeRoot: options.RuntimeRoot, OperationID: cli.env["SUBYARD_OPERATION_ID"]}))
+	runtime := releaseruntime.New(cli.releaseRuntimeConfig(releaseruntime.RuntimeContext{OperatorHome: firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), DataHome: options.DataHome, ConfigHome: options.ConfigHome, RuntimeRoot: options.RuntimeRoot, OperationID: cli.operationID()}))
 	defer runtime.Close()
 	v2, err := runtime.InspectMutationGateInspection(
 		ctx, options.RuntimeRoot, options.ConfigHome, "default",
@@ -402,6 +420,17 @@ const (
 )
 
 func New(options Options) (*CLI, error) {
+	return newCLI(options, nestedEngine{})
+}
+
+// nestedEngine is what a same-host nested CLI inherits from its parent's
+// engine instead of capturing it again.
+type nestedEngine struct {
+	commandInputs       *releaseruntime.CommandInputs
+	promptInputTerminal func() bool
+}
+
+func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	root, err := filepath.Abs(options.RepositoryRoot)
 	if err != nil {
 		return nil, err
@@ -476,23 +505,35 @@ func New(options Options) (*CLI, error) {
 	for name, value := range baseEnvironment {
 		activeEnvironment[name] = value
 	}
-	cli := &CLI{
-		catalog: settings, options: options, env: activeEnvironment, baseEnv: baseEnvironment, ownerAdmissionMutex: &sync.Mutex{},
+	processEngine := engine{
+		catalog:       settings,
 		commandInputs: releaseruntime.CaptureCommandInputs(options.Environment, func(name string) bool { _, ok := settings.LookupSetting(name); return ok }),
-		manifest:      manifest, resources: resources, inventoryRoutes: make(map[string]config.Loaded),
-		discoveredOwners: make(map[string]ownerinventory.Connection), coreActions: coreActions, configRefusals: configRefusals,
+		manifest:      manifest, resources: resources, coreActions: coreActions, configRefusals: configRefusals,
+		promptInputTerminal: func() bool { return terminalStream(options.Stdin) },
+		operatorTerminal: func() bool {
+			return terminalStream(options.Stdin) &&
+				terminalStream(options.Stdout) &&
+				terminalStream(options.Stderr)
+		},
+		openTerminal: func() (*os.File, error) {
+			return os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		},
+		effectiveUID: os.Geteuid,
+		findNFT:      hostruntime.FindNFT,
 	}
-	cli.promptInputTerminal = func() bool { return terminalStream(options.Stdin) }
-	cli.operatorTerminal = func() bool {
-		return terminalStream(options.Stdin) &&
-			terminalStream(options.Stdout) &&
-			terminalStream(options.Stderr)
+	if nested.commandInputs != nil {
+		processEngine.commandInputs = *nested.commandInputs
 	}
-	cli.openTerminal = func() (*os.File, error) {
-		return os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if nested.promptInputTerminal != nil {
+		processEngine.promptInputTerminal = nested.promptInputTerminal
 	}
-	cli.effectiveUID = os.Geteuid
-	cli.findNFT = hostruntime.FindNFT
+	cli := &CLI{
+		engine: processEngine, options: options, env: activeEnvironment, baseEnv: baseEnvironment,
+		callState: callState{
+			ownerAdmissionMutex: &sync.Mutex{}, inventoryRoutes: make(map[string]config.Loaded),
+			discoveredOwners: make(map[string]ownerinventory.Connection),
+		},
+	}
 	return cli, nil
 }
 
@@ -615,7 +656,7 @@ func (cli *CLI) statusPorts() (reconcileruntime.IncusReader, ports.InstanceExecu
 	executor := cli.options.Executor
 	if incusPort == nil || executor == nil {
 		client := incusclient.New(cli.env["SUBYARD_INCUS_SOCKET"], "projects")
-		client.PreserveReportingVMConfig = cli.env["SUBYARD_PRESERVE_VM_REPORTING"] == "1"
+		client.PreserveReportingVMConfig = cli.preserveVMReporting()
 		if incusPort == nil {
 			incusPort = client
 		}
@@ -693,7 +734,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 		}
 	}
 	if !all {
-		if selector := cli.env["SUBYARD_INVENTORY_SELECTOR"]; selector != "" {
+		if selector := cli.inventorySelector(); selector != "" {
 			results := cli.allOwnerInventoriesForStatus(ctx, loaded)
 			selected, _, err := selectOwnerYards(results, selector)
 			if err != nil {
@@ -1621,7 +1662,7 @@ func ageHuman(age time.Duration) string {
 }
 
 func (cli *CLI) yardSelectionExplicit(loaded config.Loaded, explicit bool) bool {
-	return explicit || cli.env["SUBYARD_YARD_EXPLICIT"] != "" ||
+	return explicit || cli.yardExplicit() ||
 		loaded.Context.YardName != "default"
 }
 
@@ -1660,7 +1701,7 @@ func (cli *CLI) runProjectList(
 		printOwnerCompletions(cli.options.Stdout, results, completion)
 		return 0
 	}
-	selector := cli.env["SUBYARD_INVENTORY_SELECTOR"]
+	selector := cli.inventorySelector()
 	explicit = cli.yardSelectionExplicit(loaded, explicit)
 	if selector == "" && explicit {
 		selector = loaded.Context.YardName
@@ -2329,7 +2370,7 @@ func (cli *CLI) routeProjectSource(
 	if err != nil {
 		return "", err
 	}
-	if cli.env["SUBYARD_YARD_EXPLICIT"] != "" {
+	if cli.yardExplicit() {
 		if explicitTarget != "" && explicitTarget != yard.YardName {
 			return "", fmt.Errorf("conflicting yard: context is -Y %s but @%s was given", yard.YardName, explicitTarget)
 		}
@@ -2796,7 +2837,7 @@ func (cli *CLI) operationOrchestrator(
 		}
 	}
 	auditSink := cli.options.Audit
-	if auditSink == nil && cli.env["SUBYARD_NO_AUDIT"] == "" {
+	if auditSink == nil && !cli.noAudit() {
 		home := cli.env["SUBYARD_HOME"]
 		if home == "" {
 			home = loaded.Context.Paths.DataHome
@@ -2973,11 +3014,11 @@ func (cli *CLI) prepareSudoPrivileges(
 	operation string,
 ) error {
 	if effectiveUID == 0 {
-		cli.env["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
+		cli.setSudoPreauthorized()
 		return nil
 	}
 	if cli.sudoAvailableWithoutPrompt(ctx) {
-		cli.env["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
+		cli.setSudoPreauthorized()
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -3019,7 +3060,7 @@ func (cli *CLI) prepareSudoPrivileges(
 			operation,
 		)
 	}
-	cli.env["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
+	cli.setSudoPreauthorized()
 	return nil
 }
 
@@ -3276,9 +3317,9 @@ func (cli *CLI) forwardRemote(ctx context.Context, yardContext domain.Context, n
 	for index, argument := range remote {
 		parts[index] = shellquote.Word(argument)
 	}
-	remoteLine := "SUBYARD_OPERATION_ID=" + shellquote.Word(cli.env["SUBYARD_OPERATION_ID"]) + " " + strings.Join(parts, " ")
+	remoteLine := "SUBYARD_OPERATION_ID=" + shellquote.Word(cli.operationID()) + " " + strings.Join(parts, " ")
 	if name == "usage" {
-		hint := "yard -Y " + cli.env["SUBYARD_YARD"] + " init"
+		hint := "yard -Y " + cli.selectedYard() + " init"
 		remoteLine = "SUBYARD_USAGE_REPAIR_HINT=" + shellquote.Word(hint) + " " + remoteLine
 	}
 	sshArguments, err := cli.sshArguments(ctx, yardContext.OwnerEndpoint, []string{"-t", yardContext.OwnerEndpoint, "--", "bash", "-lc", shellquote.Word(remoteLine)})
@@ -3319,7 +3360,7 @@ func (cli *CLI) audit(commandName string, arguments []string, yard, remote strin
 	_ = audit.WriteInvocation(audit.Invocation{
 		Home: home, Command: commandName, Arguments: arguments, WorkingDir: cli.options.WorkingDir,
 		Yard: yard, Remote: remote, Maximum: audit.MaximumFrom(cli.env["SUBYARD_AUDIT_MAX_BYTES"]),
-		OperationID: cli.env["SUBYARD_OPERATION_ID"], BeforeWrite: cli.auditWriteAdmission(home),
+		OperationID: cli.operationID(), BeforeWrite: cli.auditWriteAdmission(home),
 	})
 }
 
@@ -3334,10 +3375,10 @@ func newOperationID() string {
 }
 
 func (cli *CLI) ensureOperationID() string {
-	if cli.env["SUBYARD_OPERATION_ID"] == "" {
-		cli.env["SUBYARD_OPERATION_ID"] = newOperationID()
+	if cli.operationID() == "" {
+		cli.setOperationID(newOperationID())
 	}
-	return cli.env["SUBYARD_OPERATION_ID"]
+	return cli.operationID()
 }
 
 func (cli *CLI) errorf(format string, arguments ...any) {
@@ -3418,7 +3459,7 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 	}
 	// The session context remains immutable. Exact named-yard bootstrap retains
 	// its own native context without switching the query session.
-	cli.env["SUBYARD_YARD_EXPLICIT"] = "1"
+	cli.setYardExplicit()
 	handler := &rpcHandler{cli: cli, loaded: loaded, ownerServicesOnly: ownerServicesOnly, plans: make(map[string]*preparedCommand)}
 	defer handler.closePlans()
 	home := cli.hostDataHome()
@@ -3776,7 +3817,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if definition.Effect != command.EffectMutate {
 			return nil, &rpc.Error{Code: rpc.CodeCommandNotMutating, Message: params.Command}
 		}
-		if definition.Family == command.FamilyKeys && !credentialExactInvocation(definition, params.Arguments) {
+		if definition.Family == command.FamilyKeys && !grammar.KeysExact(definition, params.Arguments) {
 			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "credentials require dedicated owner-local transport"}
 		}
 		if definition.Family == command.FamilyConfig && !configExactInvocation(handler.loaded, params.Arguments) {
@@ -3823,16 +3864,18 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 				return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "request the service operation on its owner host"}
 			}
 		}
+		// The operation's payload passes the grammar like a command line.
+		request := classify(definition, true, params.Arguments, true)
 		if params.TargetYard != nil {
 			// Reload from original command inputs, never inherited settings of the
 			// session yard. Native init owns preset validation and registration.
 			operationCLI.env = maps.Clone(handler.cli.baseEnv)
-			operationCLI.env["SUBYARD_OPERATION_ID"] = call.OperationID
-			operationCLI.env["SUBYARD_YARD_EXPLICIT"] = "1"
+			operationCLI.setOperationID(call.OperationID)
+			operationCLI.setYardExplicit()
 			noteRPCYard(ctx, domain.Context{YardName: *params.TargetYard})
 			operationLoaded, bootstrap, err = operationCLI.loadInitContext(*params.TargetYard, true, params.Arguments)
 			if err != nil {
-				operationCLI.recordSetupRefusal(definition, params.Arguments, false, *params.TargetYard, "configuration_invalid", err)
+				operationCLI.recordSetupRefusal(definition, request, false, *params.TargetYard, "configuration_invalid", err)
 				return nil, preparationRPCError(definition, err)
 			}
 			noteRPCYard(ctx, operationLoaded.Context)
@@ -3840,7 +3883,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 				return nil, &rpc.Error{Code: rpc.CodeOwnerContextChanged, Message: "bootstrap owner context changed; reconnect before planning"}
 			}
 		}
-		if fault := operationCLI.admitRPCOperation(ctx, operationLoaded, definition, params.Arguments, false); fault != nil {
+		if fault := operationCLI.admitRPCOperation(ctx, operationLoaded, definition, request, false); fault != nil {
 			return nil, fault
 		}
 		var prepared *preparedCommand
@@ -3856,7 +3899,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		if err != nil {
 			// Clients plan setup exactly, so a refused plan is a refused attempt.
-			operationCLI.recordSetupRefusal(definition, params.Arguments, false, operationLoaded.Context.YardName, "preparation_failed", err)
+			operationCLI.recordSetupRefusal(definition, request, false, operationLoaded.Context.YardName, "preparation_failed", err)
 			return nil, preparationRPCError(definition, err)
 		}
 		keep := false
@@ -3946,7 +3989,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		planAdmission := planned.gateAdmission()
 		planned.CLI.gateAdmitted = planAdmission
-		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, planned.Arguments, true); fault != nil {
+		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, classify(planned.Definition, true, planned.Arguments, true), true); fault != nil {
 			return nil, fault
 		}
 		// The execute-time admission is the one of record; Execute decides the

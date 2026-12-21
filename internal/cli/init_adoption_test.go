@@ -1310,7 +1310,7 @@ func TestAdoptionRefusalsSurviveOperatorStderr(t *testing.T) {
 	}
 	for _, local := range []bool{false, true} {
 		var stderr bytes.Buffer
-		program := &CLI{options: Options{Program: "yard-engine", Stderr: &stderr}, env: map[string]string{}, localMetadataDiagnostics: local}
+		program := &CLI{options: Options{Program: "yard-engine", Stderr: &stderr}, env: map[string]string{}, callState: callState{localMetadataDiagnostics: local}}
 		program.errorf("release transition: %v", err)
 		output := stderr.String()
 		if !strings.HasPrefix(output, "yard-engine: release transition: ") || strings.Count(output, "\n") != 1 || !strings.Contains(output, "legacy continuation native identity") || !strings.Contains(output, "yard adoption refuses srv device") {

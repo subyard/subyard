@@ -76,7 +76,7 @@ func TestEarlyOwnerMutationRequiresActualHeldBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program := &CLI{ownerMutationLock: &uninstall.Tree{Path: uninstall.OwnerLockPath(home)}}
+	program := &CLI{callState: callState{ownerMutationLock: &uninstall.Tree{Path: uninstall.OwnerLockPath(home)}}}
 	if release, err := program.acquireOwnerMutation(context.Background(), admission, false, true); err == nil {
 		release()
 		t.Fatal("a pointer to an unheld barrier admitted an early writer")
