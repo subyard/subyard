@@ -15,9 +15,12 @@ cmd/yard                                native CLI/RPC entrypoint
 internal/
   ├── command, config, domain           manifest and immutable context
   ├── cli/prepared_command.go           shared core-command prepare/execute ownership
+  ├── application/operation             prepared-operation lifecycle and exact plans
+  ├── releasegate                       yard-scoped release gate verdict and recovery advice
   ├── application, credential           routing/reconciliation and credential DAG policy
   ├── ownerapi                          typed owner queries and session preparation
   ├── state, migration, rpc              atomic state, schema checks and framed sessions
+  ├── wiring                            native adapter construction behind ports
   └── adapters/                          Incus, release, metadata and local/SSH transports
 scripts/
   ├── NN-*.sh                           host/platform mutation leaves
