@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/incusclient"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -88,8 +87,9 @@ func installationUserName(uid string) string {
 // exists: DATA_HOME CONFIG_HOME are the roots being installed and OPERATOR_UID
 // defaults to the caller (root passes the operator's). It prints the
 // capability first, so an installer can tell an older engine apart; an Incus
-// that cannot be read passes, and init repeats the check strictly.
-func RunSingleInstallationCheck(ctx context.Context, arguments []string, stdout, stderr io.Writer) int {
+// that cannot be read passes, and init repeats the check strictly. The
+// caller supplies the Incus reader, so the CLI keeps no adapter import.
+func RunSingleInstallationCheck(ctx context.Context, native ports.InstallationProjectReader, arguments []string, stdout, stderr io.Writer) int {
 	if _, err := fmt.Fprintln(stdout, singleInstallationCapability); err != nil {
 		return 2
 	}
@@ -113,7 +113,6 @@ func RunSingleInstallationCheck(ctx context.Context, arguments []string, stdout,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	native := incusclient.New(os.Getenv("SUBYARD_INCUS_SOCKET"), "projects")
 	if err := singleInstallationRefusal(ctx, native, self, false); err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
