@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -210,7 +211,7 @@ func TestCleanupRegistryRoundTripRetainsReservationsAndModes(t *testing.T) {
 		}
 	}
 	actual, err := captureCleanupState(destination)
-	if err != nil || operationStateDigest(actual) != operationStateDigest(original) {
+	if err != nil || appoperation.StateDigest(actual) != appoperation.StateDigest(original) {
 		t.Fatal("registry backup differs", err)
 	}
 	if err := os.Symlink(source, filepath.Join(root, "linked")); err != nil {

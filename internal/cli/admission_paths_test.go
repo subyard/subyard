@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -186,7 +187,7 @@ func TestRPCOperationGateRecoverySkip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		marker := config.DeveloperIdentityMarker{Schema: 1, Yard: "default", Inputs: inputs.binding(), Identity: operationStateDigest("guest"), Release: release}
+		marker := config.DeveloperIdentityMarker{Schema: 1, Yard: "default", Inputs: inputs.binding(), Identity: appoperation.StateDigest("guest"), Release: release}
 		content, _ := json.Marshal(marker)
 		writeCLIFile(t, config.DeveloperIdentityMarkerPath(loaded.Context.Paths.ConfigHome, "default"), string(content), 0o600)
 	}

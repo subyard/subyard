@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"reflect"
@@ -12,15 +13,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"github.com/Subyard/Subyard/internal/releasegate"
-
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
 // IntegrationRuntime is shared by prepared mutations and the read-only query.
@@ -161,7 +161,7 @@ func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *init
 	if err != nil {
 		return err
 	}
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Runtime string
 		Write   *config.YardIntegrationWrite
 	}{plan.StateBinding(), write})
@@ -253,7 +253,7 @@ func integrationConfigurationFingerprint(loaded config.Loaded) string {
 			values[name] = value
 		}
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Values    map[string]string
 		Requested []string
 		Allowed   bool
@@ -457,7 +457,7 @@ func (prepared *preparedCommand) capturePersistSteps(plan reconcileruntime.Integ
 	if len(transfers) == 0 {
 		return
 	}
-	prepared.exactState = operationStateDigest([]string{prepared.exactState, plan.StateBinding()})
+	prepared.exactState = appoperation.StateDigest([]string{prepared.exactState, plan.StateBinding()})
 	steps := prepared.steps
 	prepared.steps = func() []domain.OperationStep {
 		result := steps()

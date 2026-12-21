@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -529,7 +529,7 @@ func (cli *CLI) executeTestVMs(
 	}
 	if execution.noOp {
 		return domain.AdapterResult{
-			Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Status: "ok",
+			Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok",
 		}, nil
 	}
 	incusPort, _ := cli.statusPorts()
@@ -566,7 +566,7 @@ func (cli *CLI) executeTestVMs(
 		)
 	}
 	request := domain.AdapterRequest{
-		Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID,
+		Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID,
 		Adapter: "test-vms", Action: execution.action, Arguments: arguments,
 		Context: structuredCommandContext(loaded),
 	}
@@ -616,20 +616,20 @@ func testVMSlotBinding(slot testvmsruntime.LeaseSlot) string {
 	slot.LastHeartbeatAt = time.Time{}
 	slot.ExpiresAt = time.Time{}
 	slot.NextRecoveryAt = time.Time{}
-	return operationStateDigest(slot)
+	return appoperation.StateDigest(slot)
 }
 func testVMPoolBinding(pool testvmsruntime.LeasePool) string {
 	var bindings []string
 	for _, slot := range pool.Slots {
 		bindings = append(bindings, testVMSlotBinding(slot))
 	}
-	return operationStateDigest(bindings)
+	return appoperation.StateDigest(bindings)
 }
 func (execution *testVMExecution) binding() string {
 	if execution.service != nil {
 		copy := *execution
 		copy.service = nil
-		return operationStateDigest(struct {
+		return appoperation.StateDigest(struct {
 			Service any
 			Slot    string
 		}{execution.service.record, copy.binding()})
@@ -640,7 +640,7 @@ func (execution *testVMExecution) binding() string {
 	if execution.poolSnapshot != nil {
 		return testVMPoolBinding(*execution.poolSnapshot)
 	}
-	return operationStateDigest(struct{ Action, Environment, Image string }{execution.action, execution.environment, testVMImage(execution.image)})
+	return appoperation.StateDigest(struct{ Action, Environment, Image string }{execution.action, execution.environment, testVMImage(execution.image)})
 }
 func (execution *testVMExecution) steps() []domain.OperationStep {
 	if execution.service != nil && execution.action != "status" {

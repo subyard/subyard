@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -275,7 +275,7 @@ func (cli *CLI) runSSHAgent(ctx context.Context, loaded config.Loaded, definitio
 		if err != nil {
 			return err
 		}
-		if operationStateDigest(current) != operationStateDigest(targetIdentity) {
+		if appoperation.StateDigest(current) != appoperation.StateDigest(targetIdentity) {
 			return fmt.Errorf("%w: SSH access yard state changed", domain.ErrPlanStale)
 		}
 		_, executor := cli.statusPorts()
@@ -290,7 +290,7 @@ func (cli *CLI) runSSHAgent(ctx context.Context, loaded config.Loaded, definitio
 		}
 		return err
 	}}
-	_, _, err = orchestrator.RunAdapter(ctx, plan, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema,
+	_, _, err = orchestrator.RunAdapter(ctx, plan, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema,
 		OperationID: plan.OperationID, Adapter: "ssh-agent", Action: invocation.verb}, nil)
 	if err != nil {
 		cli.errorf("ssh-agent %s: %v", invocation.verb, err)
@@ -328,5 +328,5 @@ func (adapter sshAgentAdapter) Run(ctx context.Context, request domain.AdapterRe
 	if err := adapter.execute(ctx); err != nil {
 		return domain.AdapterResult{}, "", err
 	}
-	return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
+	return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/state"
@@ -273,7 +274,7 @@ func TestPreparedCommandClassifiesProjectCommitFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = prepared.Execute(context.Background(), orchestrator, io.Discard)
-	var commitErr *commandCommitError
+	var commitErr *appoperation.CommitError
 	if !errors.As(err, &commitErr) || !strings.Contains(err.Error(), "invalid project ID") {
 		t.Fatalf("project commit error was not classified: %v", err)
 	}
@@ -331,7 +332,7 @@ func TestRPCHandlerCloseReleasesEveryPreparedCommand(t *testing.T) {
 	release := &releaseExecution{runtime: releaseruntime.New(releaseruntime.Config{})}
 	handler := &rpcHandler{plans: map[string]*preparedCommand{
 		"operation-rpc-one": {
-			lifecycle:     &preparedLifecycle{},
+			lifecycle:     &appoperation.Lifecycle{},
 			CLI:           admitPreparedFixture(&CLI{}),
 			closeResource: release.Close,
 			Project: &projectExecution{

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -158,7 +159,7 @@ func (cli *CLI) runResourceCommand(
 		bootstrap: bootstrap, consequences: resourceConsequences, ingress: ingress, startupIntent: intent,
 	}
 	if exact {
-		prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: cli, Definition: resourceCommandDefinition(definition), Arguments: slices.Clone(arguments), Loaded: loaded}
+		prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: resourceCommandDefinition(definition), Arguments: slices.Clone(arguments), Loaded: loaded}
 		if err := prepared.attachResourceExecution(runner, baseline, native); err != nil {
 			cli.errorf("%s: prepare exact resource: %v", definition.Command, err)
 			return 1

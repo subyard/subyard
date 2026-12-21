@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -42,9 +43,9 @@ func TestExactSessionOwnerClockPrunesAndLiveInputsRemainGuarded(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			exact := value.(exactOperationPlan)
+			exact := value.(appoperation.ExactPlan)
 			prepared := handler.plans["captured"]
-			if exact.ExpiresAt != now.Add(exactPlanLifetime) {
+			if exact.ExpiresAt != now.Add(appoperation.ExactPlanLifetime) {
 				t.Fatal("expiry does not use owner clock")
 			}
 			if mode == "owner-clock" {
@@ -52,7 +53,7 @@ func TestExactSessionOwnerClockPrunesAndLiveInputsRemainGuarded(t *testing.T) {
 				if _, err := handler.Handle(context.Background(), rpc.Call{Method: "operation.plan", OperationID: "next", Params: request}, nil); err != nil {
 					t.Fatal(err)
 				}
-				if !(prepared.lifecycle.phase == commandClosed) || handler.plans["captured"] != nil || handler.exactPlans["captured"].Digest != "" {
+				if !(prepared.lifecycle.Phase() == appoperation.Closed) || handler.plans["captured"] != nil || handler.exactPlans["captured"].Digest != "" {
 					t.Fatal("expired plan retained resources")
 				}
 				return
@@ -67,7 +68,7 @@ func TestExactSessionOwnerClockPrunesAndLiveInputsRemainGuarded(t *testing.T) {
 			if _, err := handler.Handle(context.Background(), rpc.Call{Method: "operation.execute", OperationID: "captured", Params: params}, nil); err == nil {
 				t.Fatal("real config drift accepted")
 			}
-			if runtime.applied != 0 || !(prepared.lifecycle.phase == commandClosed) {
+			if runtime.applied != 0 || !(prepared.lifecycle.Phase() == appoperation.Closed) {
 				t.Fatal("real config drift reached native apply or leaked plan")
 			}
 			after, err := os.ReadFile(path)

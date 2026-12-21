@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -310,7 +311,7 @@ func TestInfrastructureServiceExactOwnerRPCRejectsStaleTargets(t *testing.T) {
 			}
 			handler := &rpcHandler{cli: program, loaded: loaded}
 			session := exactOwnerSessionFixture(t, handler)
-			var plan exactOperationPlan
+			var plan appoperation.ExactPlan
 			arguments := []string{"revoke", "--slot", "1"}
 			if kind == "expected-owner" {
 				arguments = append(arguments, "--expect-owner", "another-owner")

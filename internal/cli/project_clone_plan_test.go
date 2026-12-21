@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -90,7 +91,7 @@ func TestProjectEmptyCloneNativeExecutionCommitsOnlyVerifiedCopy(t *testing.T) {
 			data.failingHook = "/usr/local/libexec/subyard/projects-changed.d/fixture"
 			testkit.WriteFile(t, filepath.Join(program.options.RepositoryRoot, "config/projects-changed.sh"), []byte("#!/bin/sh\n"), 0o644)
 			definition, _ := program.manifest.Lookup("clone")
-			prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.Loaded, Project: execution}
+			prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.Loaded, Project: execution}
 			t.Cleanup(func() {
 				if err := prepared.Close(); err != nil {
 					t.Error(err)
@@ -162,7 +163,7 @@ func TestProjectCloneUsesNativeGitGlobalConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := program.manifest.Lookup("clone")
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.Loaded, Project: execution}
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.Loaded, Project: execution}
 	t.Cleanup(func() {
 		if err := prepared.Close(); err != nil {
 			t.Error(err)
@@ -245,7 +246,7 @@ func TestProjectEmptyCloneRetainsStateAndRefusesNewRefsBeforeAdmission(t *testin
 	if !ok {
 		t.Fatal("clone definition missing")
 	}
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.Loaded, Project: execution}
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.Loaded, Project: execution}
 	t.Cleanup(func() {
 		if err := prepared.Close(); err != nil {
 			t.Error(err)

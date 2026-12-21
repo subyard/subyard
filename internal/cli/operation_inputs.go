@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"syscall"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -124,7 +125,7 @@ func (baseline *ownerInputBaseline) binding() string {
 	if baseline == nil {
 		return ""
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Context  domain.Context
 		Settings map[string]config.SettingTrace
 		Files    map[string]ownerInputFile

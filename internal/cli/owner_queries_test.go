@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -783,7 +784,7 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			case "yard-status.json":
 				typed = &domain.YardStatus{}
 			case "operation-exact.json":
-				typed = &exactOperationPlan{}
+				typed = &appoperation.ExactPlan{}
 			case "session-shell.json", "session-vscode.json":
 				typed = &ownerapi.SessionPreparation{}
 			}
@@ -805,7 +806,7 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 				if !reflect.DeepEqual(shape, decoded.Result) {
 					t.Fatal("golden result differs from native DTO shape")
 				}
-				if exact, ok := typed.(*exactOperationPlan); ok {
+				if exact, ok := typed.(*appoperation.ExactPlan); ok {
 					if exact.StepSchema != 1 || len(exact.Plan.Steps) == 0 {
 						t.Fatal("exact golden lacks complete steps")
 					}

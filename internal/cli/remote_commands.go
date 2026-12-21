@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/wiring"
 )
 
 func (cli *CLI) remoteService(loaded config.Loaded) application.RemoteService {
@@ -20,13 +20,8 @@ func (cli *CLI) remoteControl(loaded config.Loaded, timeout time.Duration) ports
 	if cli.options.RemoteControl != nil {
 		return cli.options.RemoteControl
 	}
-	return remotecontrol.Runtime{
-		Home: loaded.Context.Paths.OperatorHome, ConfigHome: loaded.Context.Paths.ConfigHome,
-		DataHome:    loaded.Context.Paths.DataHome,
-		PublicKey:   cli.env["SUBYARD_SSH_PUBKEY"],
-		Environment: environmentList(cli.env, nil),
-		Timeout:     timeout,
-	}
+	return wiring.RemoteControl(loaded.Context.Paths.OperatorHome, loaded.Context.Paths.ConfigHome, loaded.Context.Paths.DataHome,
+		cli.env["SUBYARD_SSH_PUBKEY"], environmentList(cli.env, nil), timeout)
 }
 
 func (cli *CLI) prepareRemoteExecution(ctx context.Context, loaded config.Loaded, arguments []string) (*domain.RemotePrepared, error) {
@@ -59,5 +54,3 @@ func (cli *CLI) printRemoteResult(result domain.AdapterResult) {
 		fmt.Fprintln(cli.options.Stdout, "  [ .. ] no remote yards registered")
 	}
 }
-
-var _ ports.RemoteControl = remotecontrol.Runtime{}

@@ -23,7 +23,7 @@ const MinimumSourceVersion = "0.11.0"
 
 // UpdateAnchorVersion is the oldest installed release a direct update accepts
 // and the rollback floor.
-const UpdateAnchorVersion = "0.28.0"
+const UpdateAnchorVersion = releasetransition.UpdateAnchorVersion
 
 // UpdateHopVersion is the release a below-anchor source updates to first. It is
 // at least the anchor: a fix release that completes the hop where the anchor

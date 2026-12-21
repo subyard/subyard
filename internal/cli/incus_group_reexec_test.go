@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -200,7 +201,7 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 			}
 			beforeEnv, afterEnv := environmentMap(runtime.Environment), environmentMap(attached.Environment)
 			delete(afterEnv, "SUBYARD_SUDO_PREAUTHORIZED")
-			if operationStateDigest(beforeEnv) != operationStateDigest(afterEnv) {
+			if appoperation.StateDigest(beforeEnv) != appoperation.StateDigest(afterEnv) {
 				t.Fatal("authorization rebuilt business inputs rather than changing only its internal marker")
 			}
 			steps := execution.operationSteps()

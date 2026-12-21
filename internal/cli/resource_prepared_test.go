@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -509,7 +510,7 @@ func TestResourceExactRPCUsesNativePlanAndSeparateDiagnosticStream(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := value.(exactOperationPlan)
+	plan := value.(appoperation.ExactPlan)
 	if len(plan.Plan.Steps) != 2 || plan.Plan.Steps[1].Decision != domain.StepConditional {
 		t.Fatalf("native dependency authorization omitted: %#v", plan.Plan.Steps)
 	}

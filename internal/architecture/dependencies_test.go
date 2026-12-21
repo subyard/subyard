@@ -29,7 +29,7 @@ func TestProductionDoesNotImportTestkit(t *testing.T) {
 
 func TestDomainAndPortsHaveNoPlatformDependencies(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
-	for _, packageName := range []string{"domain", "ports", "application", "credential"} {
+	for _, packageName := range []string{"domain", "ports", "application", "credential", "releasegate"} {
 		directory := filepath.Join(root, "internal", packageName)
 		if _, err := os.Stat(directory); err != nil {
 			continue
@@ -46,24 +46,37 @@ func TestDomainAndPortsHaveNoPlatformDependencies(t *testing.T) {
 	}
 }
 
+// The operation lifecycle, the release gate verdict and the port
+// constructors sit below presentation: none of them imports the CLI.
+func TestLowerLayersDoNotImportTheCLI(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	for _, packageName := range []string{"application", "command", "domain", "ports", "releasegate", "wiring"} {
+		walkGoFiles(t, filepath.Join(root, "internal", packageName), func(path string, file *ast.File) {
+			for _, imported := range imports(file) {
+				if strings.HasSuffix(imported, "/internal/cli") || strings.Contains(imported, "/internal/cli/") {
+					t.Errorf("%s imports the CLI package %q", path, imported)
+				}
+			}
+		})
+	}
+}
+
 // The CLI may keep, but not grow, its direct adapter imports: orchestration
 // moves to internal/application. Remove an entry when its import goes away.
 var cliAdapterImports = map[string][]string{
 	"activation_selection_repair.go":    {"releaseruntime"},
-	"admission.go":                      {"releaseruntime"},
 	"applied_identity_hint.go":          {"reconcileruntime"},
 	"check.go":                          {"hostruntime"},
-	"cleanup_hard.go":                   {"reconcileruntime", "shelladapter"},
+	"cleanup_hard.go":                   {"reconcileruntime"},
 	"client_integrations.go":            {"codexdesktop"},
 	"client_projects.go":                {"transport"},
-	"cli.go":                            {"credentialmeta", "hostruntime", "incusclient", "projectruntime", "reconcileruntime", "releaseruntime", "shelladapter", "statusruntime", "transport"},
+	"cli.go":                            {"hostruntime", "releaseruntime", "shelladapter", "statusruntime"},
 	"config_alias_repair.go":            {"releaseruntime"},
 	"config_apply_gate.go":              {"releaseruntime"},
 	"config_command.go":                 {"configmaterial"},
 	"config_diagnostics.go":             {"reconcileruntime"},
 	"config_prepared.go":                {"configmaterial"},
 	"disk_tmp.go":                       {"reconcileruntime"},
-	"host_prepared.go":                  {"shelladapter"},
 	"host_rename_source.go":             {"releaseruntime"},
 	"init_adoption.go":                  {"reconcileruntime"},
 	"init_developer_identity.go":        {"reconcileruntime"},
@@ -77,45 +90,38 @@ var cliAdapterImports = map[string][]string{
 	"init_registration.go":              {"reconcileruntime"},
 	"init_steps.go":                     {"reconcileruntime"},
 	"installation_check.go":             {"hostruntime", "releaseruntime", "transport"},
-	"installation.go":                   {"releaseruntime"},
 	"integrations.go":                   {"reconcileruntime", "statusruntime"},
 	"invocation.go":                     {"releaseruntime", "transport"},
-	"keys.go":                           {"credentialruntime", "shelladapter"},
-	"keys_prepared.go":                  {"shelladapter"},
-	"lifecycle.go":                      {"shelladapter"},
+	"keys.go":                           {"credentialruntime"},
 	"lifecycle_steps.go":                {"reconcileruntime", "sshagentruntime"},
 	"migrate.go":                        {"releaseruntime"},
-	"network_commands.go":               {"hostruntime", "networkruntime", "shelladapter"},
+	"network_commands.go":               {"hostruntime", "networkruntime"},
 	"owner_inventory.go":                {"transport"},
-	"prepared_command.go":               {"hostruntime", "reconcileruntime", "remotecontrol", "shelladapter"},
+	"prepared_command.go":               {"hostruntime", "reconcileruntime", "remotecontrol"},
 	"profile_activation.go":             {"reconcileruntime"},
-	"project_export_plan.go":            {"projectruntime", "shelladapter"},
-	"project_remote_plan.go":            {"reconcileruntime", "shelladapter"},
+	"project_export_plan.go":            {"projectruntime"},
+	"project_remote_plan.go":            {"reconcileruntime"},
 	"provision_endpoint.go":             {"hostruntime"},
-	"provision.go":                      {"shelladapter"},
 	"registered_yard_migration.go":      {"reconcileruntime"},
 	"release_configuration.go":          {"reconcileruntime"},
 	"release_pending_init.go":           {"reconcileruntime"},
 	"release_source_activation.go":      {"reconcileruntime"},
 	"release_transition.go":             {"hostruntime", "reconcileruntime", "releaseruntime"},
-	"remote_commands.go":                {"remotecontrol"},
 	"remote_operation.go":               {"transport"},
 	"resource_bootstrap.go":             {"reconcileruntime"},
 	"resource_ingress.go":               {"hostruntime"},
 	"security.go":                       {"securityruntime"},
 	"service_recreation.go":             {"reconcileruntime"},
-	"services.go":                       {"shelladapter"},
 	"space.go":                          {"statusruntime"},
-	"ssh_agent.go":                      {"shelladapter", "sshagentruntime"},
+	"ssh_agent.go":                      {"sshagentruntime"},
 	"ssh_trust.go":                      {"remotecontrol", "transport"},
-	"start_readiness.go":                {"hostruntime"},
 	"status_release.go":                 {"releaseruntime", "transport"},
-	"teardown_full_apply.go":            {"shelladapter", "sshagentruntime"},
+	"teardown_full_apply.go":            {"sshagentruntime"},
 	"teardown_full.go":                  {"incusclient", "releaseruntime", "sshagentruntime"},
 	"teardown_full_legacy_ownership.go": {"releaseruntime"},
-	"teardown.go":                       {"reconcileruntime", "shelladapter", "sshagentruntime"},
-	"test_vms.go":                       {"shelladapter", "testvmsruntime"},
-	"update.go":                         {"hostruntime", "releaseruntime", "shelladapter"},
+	"teardown.go":                       {"reconcileruntime", "sshagentruntime"},
+	"test_vms.go":                       {"testvmsruntime"},
+	"update.go":                         {"hostruntime", "releaseruntime"},
 	"update_path.go":                    {"releaseruntime"},
 	"yard_rename_adoption.go":           {"credentialruntime"},
 	"yard_rename.go":                    {"credentialruntime", "networkruntime", "sshagentruntime"},

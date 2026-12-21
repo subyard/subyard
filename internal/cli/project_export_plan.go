@@ -13,8 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -110,7 +110,7 @@ func executionProjectExportStore(project *projectExecution, fallback ports.Proje
 
 func (execution *projectExecution) exportDestinationBinding() string {
 	if execution.ownerExport != nil {
-		return operationStateDigest(execution.ownerExport.descriptor)
+		return appoperation.StateDigest(execution.ownerExport.descriptor)
 	}
 	if execution.controllerExport != nil {
 		return execution.controllerExport.store.Binding()
@@ -172,7 +172,7 @@ func (cli *CLI) prepareOwnerProjectExport(ctx context.Context, loaded config.Loa
 		return nil, err
 	}
 	project.ActionChanged = project.exportObservedTree != project.exportSourceTree
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: cli, Loaded: loaded, Definition: definition, Project: project, stepsComplete: true}
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Loaded: loaded, Definition: definition, Project: project, stepsComplete: true}
 	prepared.exactState = project.sourceBinding()
 	prepared.policy = commandPolicy(definition, loaded.Context, nil, project)
 	prepared.steps = project.exportOperationSteps
@@ -191,7 +191,7 @@ func (cli *CLI) prepareOwnerProjectExport(ctx context.Context, loaded config.Loa
 			return domain.AdapterResult{}, err
 		}
 		project.ownerExport.temporaryIdentity = identity
-		return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok", Output: map[string]any{"project": record, "temporaryIdentity": identity, "observedTree": project.exportObservedTree}}, nil
+		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok", Output: map[string]any{"project": record, "temporaryIdentity": identity, "observedTree": project.exportObservedTree}}, nil
 	}
 	prepared.closeResource = func() error {
 		if project.ownerExport.temporaryIdentity == "" {
@@ -216,7 +216,7 @@ func (cli *CLI) checkOwnerProjectExport(ctx context.Context, project *projectExe
 	if err != nil {
 		return err
 	}
-	if operationStateDigest(fresh.Context) != operationStateDigest(project.Loaded.Context) {
+	if appoperation.StateDigest(fresh.Context) != appoperation.StateDigest(project.Loaded.Context) {
 		return fmt.Errorf("%w: owner export context changed", domain.ErrPlanStale)
 	}
 	live, err := application.ObserveProjectTree(ctx, cli.projectDataPlane(), project.Loaded.Context, project.Record.YardPath)
@@ -241,7 +241,7 @@ func (cli *CLI) verifyLocalProjectExport(ctx context.Context, project *projectEx
 	if err != nil {
 		return err
 	}
-	if operationStateDigest(fresh.Context) != operationStateDigest(project.Loaded.Context) {
+	if appoperation.StateDigest(fresh.Context) != appoperation.StateDigest(project.Loaded.Context) {
 		return fmt.Errorf("%w: local export context changed", domain.ErrPlanStale)
 	}
 	live, err := application.ObserveProjectTree(ctx, cli.projectDataPlane(), project.Loaded.Context, project.Record.YardPath)
@@ -291,7 +291,7 @@ func (cli *CLI) finalizeOwnerProjectTransfer(ctx context.Context, prepared *prep
 		transfer.temporaryIdentity = ""
 	}
 	transfer.finalized = true
-	return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
+	return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 }
 
 func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context) (err error) {
@@ -363,7 +363,7 @@ func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context)
 	if err := descriptor.validate(); err != nil {
 		return err
 	}
-	var exact exactOperationPlan
+	var exact appoperation.ExactPlan
 	if err := session.call(ctx, rpc.MethodOperationPlan, cli.ensureOperationID(), struct {
 		Command    string                  `json:"command"`
 		Exact      bool                    `json:"exact"`
@@ -433,7 +433,7 @@ func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context)
 		if response.Result.OperationID != exact.Plan.OperationID || response.Result.Status != "ok" {
 			return domain.AdapterResult{}, errors.New("owner export verification response mismatch")
 		}
-		result = domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: exact.Plan.OperationID, Status: "ok", Output: map[string]any{"projectId": project.Record.ProjectID, "yardPath": project.Record.YardPath}}
+		result = domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: exact.Plan.OperationID, Status: "ok", Output: map[string]any{"projectId": project.Record.ProjectID, "yardPath": project.Record.YardPath}}
 		if draft == nil || !draft.Changed {
 			fmt.Fprintf(diagnostics, "no changes in the yard (%s)\n", project.Record.Name)
 			return result, nil

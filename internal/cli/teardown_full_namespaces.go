@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -106,7 +107,7 @@ func ownedIdentityRemovalMarker(root string, yard uninstall.RecoveryYard) (strin
 	var proof map[string]any
 	decoder = json.NewDecoder(strings.NewReader(marker.Proof))
 	decoder.UseNumber()
-	if decoder.Decode(&proof) != nil || decoder.Decode(new(any)) != io.EOF || operationStateDigest(proof) != marker.Identity {
+	if decoder.Decode(&proof) != nil || decoder.Decode(new(any)) != io.EOF || appoperation.StateDigest(proof) != marker.Identity {
 		return "", fmt.Errorf("invalid pending identity removal proof")
 	}
 	native, ok := proof["yard"].(map[string]any)

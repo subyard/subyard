@@ -4,17 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"slices"
 
-	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"github.com/Subyard/Subyard/internal/releasegate"
-
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
@@ -67,7 +67,7 @@ func resourceSettingsDigest(loaded config.Loaded) string {
 	for name, trace := range loaded.Settings {
 		settings[name] = trace.EffectiveValue
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Context  domain.Context
 		Settings map[string]string
 	}{loaded.Context, settings})
@@ -139,14 +139,14 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 		return err
 	}
 	execution := &resourceExecution{runner: runner, baseline: baseline, approved: native, current: native,
-		handlerDigest: operationStateDigest(handler), configDigest: resourceSettingsDigest(baseline)}
+		handlerDigest: appoperation.StateDigest(handler), configDigest: resourceSettingsDigest(baseline)}
 	assessment := execution.assessment()
 	execution.consequences = slices.Clone(assessment.Consequences)
 	execution.approvedSteps = domain.CloneOperationSteps(execution.steps())
 	runner.exact = execution
 	prepared.policy = commandPolicy(prepared.Definition, prepared.Loaded.Context, prepared.Arguments, nil)
 	prepared.policy.RemotePolicy = domain.RemoteOnOwner
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Binding, Handler, Configuration, Bootstrap string
 		Steps                                      []domain.OperationStep
 	}{native.Binding, execution.handlerDigest, execution.configDigest, runner.bootstrap.stateBinding(), execution.approvedSteps})
@@ -242,7 +242,7 @@ func (execution *resourceExecution) refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if operationStateDigest(handler) != execution.handlerDigest {
+	if appoperation.StateDigest(handler) != execution.handlerDigest {
 		return fmt.Errorf("%w: resource handler changed after preparation", domain.ErrPlanStale)
 	}
 	freshLoaded, err := config.Load(config.LoadOptions{Catalog: &runner.cli.catalog, RepositoryRoot: runner.cli.options.RepositoryRoot,

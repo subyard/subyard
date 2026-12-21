@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -92,7 +93,7 @@ func TestPreparedProjectRejectsRemovedOwnerBeforeRefreshOrPhysicalWork(t *testin
 		t.Fatal(err)
 	}
 	called := false
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(cli), Project: project,
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(cli), Project: project,
 		Plan: domain.OperationPlan{Confirmed: true, Assessment: &domain.ActionAssessment{Action: "project.sync", Changed: true, Effect: domain.ActionMutation}},
 		refresh: func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 			called = true
@@ -186,7 +187,7 @@ func TestPreparedProjectRejectsChangedOwnerBeforeRoleCheckOrPhysicalWork(t *test
 			cliFixture := newFixture(t, withCommands("ssh"))
 			cli.env = map[string]string{"PATH": cliFixture.Bin}
 			called := false
-			prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(cli), Project: project,
+			prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(cli), Project: project,
 				Plan: domain.OperationPlan{Confirmed: true, Assessment: &domain.ActionAssessment{
 					Action: "project.sync", Changed: true, Effect: domain.ActionMutation}},
 				refresh: func(context.Context) (domain.ActionID, domain.ActionDelta, error) {

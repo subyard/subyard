@@ -4,26 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/uninstall"
@@ -33,7 +32,7 @@ import (
 // leaves. User-facing metadata continues to come from the command manifest.
 type coreCommandBehavior struct {
 	prepare        func(*preparedCommand, context.Context, *initBootstrap) error
-	shellActions   func(string) map[string]map[string]shelladapter.Action
+	shellActions   func(string) map[string]map[string]ports.AdapterAction
 	nonRPCReason   string
 	prepareExit    int
 	prepareRPCCode rpc.ErrorCode
@@ -98,23 +97,23 @@ func familyPreparation(family command.Family) func(*preparedCommand, context.Con
 }
 
 // familyShellActions are the physical leaves a prepared family may run.
-func familyShellActions(family command.Family) func(string) map[string]map[string]shelladapter.Action {
+func familyShellActions(family command.Family) func(string) map[string]map[string]ports.AdapterAction {
 	switch family {
 	case command.FamilyLifecycle, command.FamilyService:
 		return lifecycleShellActions
 	case command.FamilyProvision:
-		return func(root string) map[string]map[string]shelladapter.Action {
+		return func(root string) map[string]map[string]ports.AdapterAction {
 			actions := lifecycleShellActions(root)
-			actions["provision"] = map[string]shelladapter.Action{
+			actions["provision"] = map[string]ports.AdapterAction{
 				"profile":       {Path: filepath.Join(root, "scripts/provision-profile.sh"), Direct: true, Refusals: true, Timeout: 45 * time.Minute},
 				"profile-check": {Path: filepath.Join(root, "scripts/provision-profile.sh"), Direct: true, Capture: true},
 			}
 			return actions
 		}
 	case command.FamilyTestVMs:
-		return func(root string) map[string]map[string]shelladapter.Action {
+		return func(root string) map[string]map[string]ports.AdapterAction {
 			path := filepath.Join(root, "scripts/e2e-lab/invoke.sh")
-			return map[string]map[string]shelladapter.Action{"test-vms": {
+			return map[string]map[string]ports.AdapterAction{"test-vms": {
 				"up": {Path: path, Direct: true}, "status": {Path: path, Direct: true, Capture: true},
 				"down": {Path: path, Direct: true}, "revoke": {Path: path, Direct: true},
 				"recover": {Path: path, Direct: true},
@@ -122,12 +121,12 @@ func familyShellActions(family command.Family) func(string) map[string]map[strin
 			}}
 		}
 	case command.FamilyTeardown:
-		return func(root string) map[string]map[string]shelladapter.Action {
-			actions := map[string]shelladapter.Action{}
+		return func(root string) map[string]map[string]ports.AdapterAction {
+			actions := map[string]ports.AdapterAction{}
 			for _, phase := range []string{"apply", "prepare-lock", "check-sessions", "check-profiles", "remove-shared", "converge-egress", "remove-files", "stop-services"} {
-				actions[phase] = shelladapter.Action{Path: filepath.Join(root, "scripts/teardown-physical.sh"), Direct: true}
+				actions[phase] = ports.AdapterAction{Path: filepath.Join(root, "scripts/teardown-physical.sh"), Direct: true}
 			}
-			return map[string]map[string]shelladapter.Action{"teardown": actions}
+			return map[string]map[string]ports.AdapterAction{"teardown": actions}
 		}
 	}
 	return nil
@@ -147,9 +146,9 @@ func validateFamilyBindings() error {
 	return nil
 }
 
-func lifecycleShellActions(root string) map[string]map[string]shelladapter.Action {
+func lifecycleShellActions(root string) map[string]map[string]ports.AdapterAction {
 	path := filepath.Join(root, "scripts", "lifecycle-guard.sh")
-	return map[string]map[string]shelladapter.Action{"lifecycle": {
+	return map[string]map[string]ports.AdapterAction{"lifecycle": {
 		"start": {Path: path, Direct: true}, "stop": {Path: path, Direct: true},
 	}}
 }
@@ -199,7 +198,7 @@ type preparedCommand struct {
 	printResult      func(domain.AdapterResult)
 	remoteArguments  func([]string) ([]string, error)
 	executeNoOp      bool
-	lifecycle        *preparedLifecycle
+	lifecycle        *appoperation.Lifecycle
 	ownerAdmission   ownerWriteAdmission
 	remotePhased     bool
 	// profileFollowup offers pending profile provisioning after success.
@@ -325,19 +324,6 @@ func (cli *CLI) acquireOwnerMutation(ctx context.Context, admission ownerWriteAd
 	}, nil
 }
 
-type commandPreparationError struct {
-	phase string
-	err   error
-}
-
-func (failure *commandPreparationError) Error() string { return failure.err.Error() }
-func (failure *commandPreparationError) Unwrap() error { return failure.err }
-
-type commandCommitError struct{ err error }
-
-func (failure *commandCommitError) Error() string { return failure.err.Error() }
-func (failure *commandCommitError) Unwrap() error { return failure.err }
-
 func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandRequest) (_ *preparedCommand, err error) {
 	if request.Definition.Family != command.FamilyCleanup && !request.ReadOnly {
 		if err := pendingHardCleanup(request.Loaded.Context); err != nil {
@@ -382,7 +368,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		cli.serviceSelection = selection
 	}
 	cli.ensureOperationID()
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: cli, Definition: request.Definition,
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: request.Definition,
 		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, interactiveSetup: request.InteractiveSetup && !request.ReadOnly}
 	defer func() {
 		if err != nil {
@@ -394,7 +380,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 	prepared.Project, err = cli.prepareProjectExecution(ctx, prepared.Loaded, prepared.Definition,
 		prepared.Arguments, request.ExplicitYard, request.ReadOnly)
 	if err != nil {
-		return nil, &commandPreparationError{phase: "project", err: err}
+		return nil, &appoperation.PreparationError{Phase: "project", Err: err}
 	}
 	if prepared.Project != nil {
 		prepared.Loaded = prepared.Project.Loaded
@@ -428,24 +414,24 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 	prepared.policy = commandPolicy(prepared.Definition, prepared.Loaded.Context, prepared.Arguments, prepared.Project)
 	if prepared.Definition.Name == "sync" && prepared.Loaded.Context.AccessKind == domain.AccessRemote {
 		if err = prepared.prepareRemoteProjectCopy(ctx); err != nil {
-			return nil, &commandPreparationError{phase: "prepare", err: err}
+			return nil, &appoperation.PreparationError{Phase: "prepare", Err: err}
 		}
 		return prepared, nil
 	}
 	if prepared.Definition.Name == "export" && prepared.Loaded.Context.AccessKind == domain.AccessRemote {
 		if err = prepared.prepareRemoteProjectExport(ctx); err != nil {
-			return nil, &commandPreparationError{phase: "prepare", err: err}
+			return nil, &appoperation.PreparationError{Phase: "prepare", Err: err}
 		}
 		return prepared, nil
 	}
 	if ownerPreparedInvocation(prepared.Definition, prepared.Arguments) && prepared.Loaded.Context.AccessKind == domain.AccessRemote {
 		if err = prepared.prepareRemoteOperation(ctx); err != nil {
-			return nil, &commandPreparationError{phase: "prepare", err: err}
+			return nil, &appoperation.PreparationError{Phase: "prepare", Err: err}
 		}
 		return prepared, nil
 	}
 	if err = behavior.prepare(prepared, ctx, request.Bootstrap); err != nil {
-		return nil, &commandPreparationError{phase: "prepare", err: err}
+		return nil, &appoperation.PreparationError{Phase: "prepare", Err: err}
 	}
 	if prepared.displayOnly != nil {
 		return prepared, nil
@@ -467,14 +453,14 @@ func (prepared *preparedCommand) preparePlan(ctx context.Context) error {
 	if prepared.assess != nil {
 		action, delta, err = prepared.assess(ctx)
 		if err != nil {
-			return &commandPreparationError{phase: "assessment", err: err}
+			return &appoperation.PreparationError{Phase: "assessment", Err: err}
 		}
 	}
 	var steps []domain.OperationStep
 	if prepared.steps != nil {
 		steps = domain.CloneOperationSteps(prepared.steps())
 		if err := domain.ValidateOperationSteps(steps); err != nil {
-			return &commandPreparationError{phase: "plan", err: err}
+			return &appoperation.PreparationError{Phase: "plan", Err: err}
 		}
 	}
 	if prepared.assess != nil {
@@ -486,43 +472,25 @@ func (prepared *preparedCommand) preparePlan(ctx context.Context) error {
 		prepared.Plan, err = orchestrator.Prepare(prepared.Loaded.Context, resolveCommandConfirmation(prepared.Definition, prepared.policy))
 	}
 	if err != nil {
-		return &commandPreparationError{phase: "plan", err: err}
+		return &appoperation.PreparationError{Phase: "plan", Err: err}
 	}
 	prepared.Plan.Steps = steps
 	if err := prepared.earlyGate(); err != nil {
-		return &commandPreparationError{phase: "release gate", err: err}
+		return &appoperation.PreparationError{Phase: "release gate", Err: err}
 	}
 
 	if prepared.Loaded.Context.AccessKind == domain.AccessLocal {
 		prepared.ownerAdmission, err = prepared.CLI.originalOwnerWrite(prepared.Loaded)
 		if err != nil {
-			return &commandPreparationError{phase: "owner generation", err: err}
+			return &appoperation.PreparationError{Phase: "owner generation", Err: err}
 		}
 	}
 	prepared.seal()
 	return nil
 }
 
-// Copies share lifecycle ownership. Calls to Confirm, Execute and Close serialize;
-// callers must not concurrently mutate the preview or other preparation inputs.
-type preparedLifecycle struct {
-	mu       sync.Mutex
-	phase    preparedPhase
-	scope    string
-	plan     domain.OperationPlan
-	closeErr error
-}
-type preparedPhase uint8
-
-const (
-	commandPrepared preparedPhase = iota
-	commandAuthorized
-	commandConsumed
-	commandClosed
-)
-
 func (prepared *preparedCommand) scope() string {
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Plan       domain.OperationPlan
 		Definition command.Definition
 		Context    domain.Context
@@ -533,10 +501,9 @@ func (prepared *preparedCommand) scope() string {
 
 func (prepared *preparedCommand) seal() {
 	if prepared.lifecycle == nil {
-		prepared.lifecycle = &preparedLifecycle{}
+		prepared.lifecycle = &appoperation.Lifecycle{}
 	}
-	prepared.lifecycle.plan = prepared.Plan.Clone()
-	prepared.lifecycle.scope = prepared.scope()
+	prepared.lifecycle.Seal(prepared.Plan, prepared.scope())
 }
 
 // Confirm is the sole transition that grants this command execution authority.
@@ -545,29 +512,13 @@ func (prepared *preparedCommand) Confirm(ctx context.Context, orchestrator *appl
 	if prepared == nil || prepared.lifecycle == nil {
 		return domain.OperationPlan{}, errors.New("prepared command is not executable")
 	}
-	state := prepared.lifecycle
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.phase != commandPrepared {
-		return domain.OperationPlan{}, errors.New("prepared command is not awaiting confirmation")
-	}
-	if state.scope != prepared.scope() {
-		return domain.OperationPlan{}, domain.ErrPlanStale
-	}
-	confirmation := state.plan.Clone()
 	confirm := orchestrator.Confirm
 	if prepared.ownerPlan {
 		confirm = orchestrator.ConfirmResolved
 	}
-	plan, err := confirm(ctx, confirmation, assumeYes)
-	if err != nil {
-		return domain.OperationPlan{}, err
-	}
-	prepared.Plan = plan.Clone()
-	state.plan = plan.Clone()
-	state.scope = prepared.scope()
-	state.phase = commandAuthorized
-	return plan.Clone(), nil
+	return prepared.lifecycle.Confirm(prepared.scope, func(confirmation domain.OperationPlan) (domain.OperationPlan, error) {
+		return confirm(ctx, confirmation, assumeYes)
+	}, func(plan domain.OperationPlan) { prepared.Plan = plan })
 }
 
 func (prepared *preparedCommand) Close() error {
@@ -577,23 +528,19 @@ func (prepared *preparedCommand) Close() error {
 	if prepared.lifecycle == nil {
 		return nil
 	}
-	state := prepared.lifecycle
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.phase == commandClosed {
-		return state.closeErr
-	}
-	state.phase = commandClosed
-	if prepared.CLI != nil {
-		prepared.CLI.abortProjectExecution(context.Background(), prepared.Project)
-	}
-	if prepared.Project != nil {
-		state.closeErr = prepared.Project.closePreparedSource()
-	}
-	if prepared.closeResource != nil {
-		state.closeErr = errors.Join(state.closeErr, prepared.closeResource())
-	}
-	return state.closeErr
+	return prepared.lifecycle.Close(func() error {
+		var err error
+		if prepared.CLI != nil {
+			prepared.CLI.abortProjectExecution(context.Background(), prepared.Project)
+		}
+		if prepared.Project != nil {
+			err = prepared.Project.closePreparedSource()
+		}
+		if prepared.closeResource != nil {
+			err = errors.Join(err, prepared.closeResource())
+		}
+		return err
+	})
 }
 
 // consume holds lifecycle ownership until the caller finishes its execution path.
@@ -601,29 +548,13 @@ func (prepared *preparedCommand) consume(ctx context.Context) (func(), error) {
 	if prepared == nil || prepared.lifecycle == nil {
 		return nil, errors.New("prepared command is not executable")
 	}
-	state := prepared.lifecycle
-	state.mu.Lock()
-	fail := func(err error) (func(), error) { state.mu.Unlock(); return nil, err }
-	if state.phase == commandPrepared {
-		return fail(domain.ErrConfirmationRequired)
-	}
-	if state.phase != commandAuthorized {
-		return fail(errors.New("prepared command is not executable"))
-	}
-	if state.scope != prepared.scope() {
-		return fail(domain.ErrPlanStale)
-	}
-	// Consume before admission: a refused attempt requires fresh preparation.
-	state.phase = commandConsumed
-	if err := ctx.Err(); err != nil {
+	return prepared.lifecycle.Consume(ctx, prepared.scope, func() {
 		if prepared.release != nil {
 			if _, tracked := updateDirection(prepared.release.prepared.Action); tracked {
 				prepared.CLI.recordInterruptedUpdateConfirmation(prepared)
 			}
 		}
-		return fail(err)
-	}
-	return state.mu.Unlock, nil
+	})
 }
 
 func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (result domain.AdapterResult, err error) {
@@ -689,7 +620,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 		return domain.AdapterResult{}, err
 	}
 	noOp := func() (domain.AdapterResult, error) {
-		return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
+		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 	}
 	release, err := prepared.CLI.beginProjectMutation(ctx, prepared.Project)
 	if err != nil {
@@ -762,7 +693,7 @@ func (prepared *preparedCommand) commitResult(ctx context.Context, execute func(
 	result, err := execute()
 	if err == nil && result.Status == "ok" && !prepared.ownerPlan && prepared.Project != nil && !operationPlanNoOp(prepared.Plan) {
 		if commitErr := prepared.CLI.commitProjectExecution(ctx, prepared.Project); commitErr != nil {
-			return result, &commandCommitError{err: commitErr}
+			return result, &appoperation.CommitError{Err: commitErr}
 		}
 	}
 	return result, err
@@ -820,7 +751,7 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 	if err != nil {
 		return err
 	}
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Baseline *initIntegrationBaseline
 		Adoption reconcileruntime.IntegrationPlan
 		Inputs   string
@@ -903,7 +834,7 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 		}
 		orchestrator.Runner = initAdapter{execution: execution, cli: cli, output: diagnostics}
 		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
-			Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "init", Action: "reconcile",
+			Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "init", Action: "reconcile",
 		}, nil)
 		if err == nil && execution.profileProvisionChanged() {
 			result, err = cli.executeInitProfileProvision(ctx, execution, orchestrator, prepared.Plan, diagnostics)
@@ -985,7 +916,7 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 		}
 		prepared.refresh = prepared.assess
 	}
-	prepared.exactState = operationStateDigest(struct{ Lifecycle, Startup, Scope string }{execution.binding(), startup.binding(), startupScope})
+	prepared.exactState = appoperation.StateDigest(struct{ Lifecycle, Startup, Scope string }{execution.binding(), startup.binding(), startupScope})
 	prepared.stepsComplete = startup.stepsComplete()
 	prepared.steps = func() []domain.OperationStep {
 		return append(execution.steps(prepared.Loaded.Context), startup.steps()...)
@@ -1095,7 +1026,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 		assessment := bootstrap.augment(domain.ActionAssessment{Changed: delta.Changed, Consequences: delta.Consequences})
 		delta.Changed, delta.Consequences = assessment.Changed, assessment.Consequences
 		if prepared.exactState == "" {
-			prepared.exactState = operationStateDigest(struct{ Inputs, Provision, Bootstrap string }{inputs.binding(), execution.stateBinding(), bootstrap.stateBinding()})
+			prepared.exactState = appoperation.StateDigest(struct{ Inputs, Provision, Bootstrap string }{inputs.binding(), execution.stateBinding(), bootstrap.stateBinding()})
 		}
 		return action, delta, err
 	}
@@ -1236,8 +1167,8 @@ func (prepared *preparedCommand) prepareRemote(ctx context.Context, _ *initBoots
 		return err
 	}
 	prepared.policy = application.RemotePolicy(*execution)
-	prepared.exactState = operationStateDigest(execution)
-	prepared.exactState = operationStateDigest(struct{ State, Native string }{prepared.exactState, execution.Binding})
+	prepared.exactState = appoperation.StateDigest(execution)
+	prepared.exactState = appoperation.StateDigest(struct{ State, Native string }{prepared.exactState, execution.Binding})
 	if len(execution.Steps) != 0 {
 		prepared.stepsComplete = execution.Binding != ""
 		prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(execution.Steps) }
@@ -1262,7 +1193,7 @@ func (prepared *preparedCommand) prepareRemote(ctx context.Context, _ *initBoots
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
 		orchestrator.Runner = application.RemoteRunner{Control: control, Prepared: *execution}
 		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
-			Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "remote", Action: string(execution.Action),
+			Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "remote", Action: string(execution.Action),
 		}, nil)
 		return result, err
 	}
@@ -1401,7 +1332,7 @@ func (prepared *preparedCommand) prepareProject(ctx context.Context, _ *initBoot
 				SoftRemove: project.Environment["SUBYARD_PROJECT_REMOVE_SOFT"] == "1", ApprovedHookPaths: project.approvedHookPaths,
 			}
 			result, stderr, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
-				Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "project", Action: definition.Name,
+				Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "project", Action: definition.Name,
 			}, nil)
 			writeAdapterDiagnostics(diagnostics, stderr)
 			return result, err
@@ -1445,7 +1376,7 @@ func (prepared *preparedCommand) prepareProject(ctx context.Context, _ *initBoot
 				PreparedObservation: project.approvedEnvironment,
 			}
 			result, stderr, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
-				Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "project-env", Action: definition.Name,
+				Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "project-env", Action: definition.Name,
 			}, protected)
 			if err == nil && result.Status == "ok" && project.SecretPath != "" {
 				file := protected.(*os.File)

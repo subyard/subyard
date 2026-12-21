@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -83,14 +84,14 @@ func (cli *CLI) prepareResourceStartup(ctx context.Context, loaded config.Loaded
 	}
 	assessment = intent.augment(assessment)
 	return &resourceStartup{loaded: loaded, definition: definition, consequences: assessment.Consequences,
-		ingress: ingress, intent: intent, localAction: local, assessment: result, scope: operationStateDigest(definitions)}, nil
+		ingress: ingress, intent: intent, localAction: local, assessment: result, scope: appoperation.StateDigest(definitions)}, nil
 }
 
 func (startup *resourceStartup) refresh(ctx context.Context, cli *CLI) error {
 	if startup == nil {
 		return nil
 	}
-	if operationStateDigest(cli.selectedStartupResources(startup.loaded)) != startup.scope {
+	if appoperation.StateDigest(cli.selectedStartupResources(startup.loaded)) != startup.scope {
 		return fmt.Errorf("%w: startup resource selection changed", domain.ErrPlanStale)
 	}
 	if err := startup.intent.refresh(ctx, cli); err != nil {
@@ -191,7 +192,7 @@ func (startup *resourceStartup) binding() string {
 	if startup == nil {
 		return ""
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Resource      resource.Definition
 		Assessment    resource.PrepareResult
 		Ingress       yardnetwork.IngressPreview
@@ -236,5 +237,5 @@ func (cli *CLI) startupScopeBinding(ctx context.Context, loaded config.Loaded) (
 		}
 		values = append(values, selected{definition, before, after})
 	}
-	return operationStateDigest(values), nil
+	return appoperation.StateDigest(values), nil
 }

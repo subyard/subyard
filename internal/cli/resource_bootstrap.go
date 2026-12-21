@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -158,7 +159,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 				}
 				if owned {
 					bootstrap.ready = execution
-					bootstrap.nativeBinding = operationStateDigest(state)
+					bootstrap.nativeBinding = appoperation.StateDigest(state)
 					return bootstrap, nil
 				}
 			}
@@ -325,7 +326,7 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 		if err != nil {
 			return fmt.Errorf("%w: inspect native provision prerequisites: %v", domain.ErrPlanStale, err)
 		}
-		if !ready || operationStateDigest(state) != bootstrap.nativeBinding {
+		if !ready || appoperation.StateDigest(state) != bootstrap.nativeBinding {
 			return fmt.Errorf("%w: native provision prerequisites changed", domain.ErrPlanStale)
 		}
 	}

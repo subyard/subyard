@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/transport"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -33,7 +34,7 @@ func TestExactRPCPlanBindingAndSingleUse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan := value.(exactOperationPlan)
+			plan := value.(appoperation.ExactPlan)
 			if plan.Schema != 1 || plan.StepSchema != 1 || len(plan.Plan.Steps) == 0 || len(plan.Digest) != 64 || !plan.ExpiresAt.After(time.Now()) {
 				t.Fatalf("invalid binding: %#v", plan)
 			}
@@ -102,7 +103,7 @@ func TestExactRPCRequiresCapabilityAndDiscardsOnDisconnect(t *testing.T) {
 	if err = session.negotiate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	var plan exactOperationPlan
+	var plan appoperation.ExactPlan
 	if err = session.call(context.Background(), "operation.plan", "disconnect", map[string]any{"command": "integration", "arguments": []string{"enable", "codex"}, "exact": true, "stepSchema": 1}, &plan); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +335,7 @@ while True:
 // and requires its digest on execution. It never launches controller handlers.
 func writeStructuredOwnerFixture(t *testing.T, folder, command string, arguments []string, steps []domain.OperationStep, consequence string) string {
 	t.Helper()
-	plan := exactOperationPlan{Schema: 1, StepSchema: 1, Digest: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Minute), Plan: domain.OperationPlan{Command: command, Effect: domain.CommandMutate, Target: domain.TargetLocalOwner, Confirmation: domain.ConfirmationPromptDefaultYes, Consequences: []string{consequence}, Steps: steps}}
+	plan := appoperation.ExactPlan{Schema: 1, StepSchema: 1, Digest: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Minute), Plan: domain.OperationPlan{Command: command, Effect: domain.CommandMutate, Target: domain.TargetLocalOwner, Confirmation: domain.ConfirmationPromptDefaultYes, Consequences: []string{consequence}, Steps: steps}}
 	payload, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -375,26 +376,26 @@ while True:
 }
 
 func TestOwnerRPCPlanEnvelope(t *testing.T) {
-	valid := exactOperationPlan{Schema: 1, StepSchema: 1, Digest: strings.Repeat("a", 64), ExpiresAt: time.Unix(1, 0), Plan: domain.OperationPlan{OperationID: "envelope", Command: "sync", Target: domain.TargetLocalOwner, Effect: domain.CommandMutate, Confirmation: domain.ConfirmationNever, Steps: []domain.OperationStep{{ID: "copy", Target: "owner", Observed: "missing", Desired: "copied", Decision: domain.StepApply, Verify: "content"}}}}
+	valid := appoperation.ExactPlan{Schema: 1, StepSchema: 1, Digest: strings.Repeat("a", 64), ExpiresAt: time.Unix(1, 0), Plan: domain.OperationPlan{OperationID: "envelope", Command: "sync", Target: domain.TargetLocalOwner, Effect: domain.CommandMutate, Confirmation: domain.ConfirmationNever, Steps: []domain.OperationStep{{ID: "copy", Target: "owner", Observed: "missing", Desired: "copied", Decision: domain.StepApply, Verify: "content"}}}}
 	for _, tc := range []struct {
 		name   string
-		change func(*exactOperationPlan)
+		change func(*appoperation.ExactPlan)
 	}{
-		{"schema", func(p *exactOperationPlan) { p.Schema = 2 }},
-		{"step-schema", func(p *exactOperationPlan) { p.StepSchema = 0 }},
-		{"missing-steps", func(p *exactOperationPlan) { p.Plan.Steps = nil }},
-		{"operation-id", func(p *exactOperationPlan) { p.Plan.OperationID = "other" }},
-		{"command", func(p *exactOperationPlan) { p.Plan.Command = "remove" }},
-		{"target", func(p *exactOperationPlan) { p.Plan.Target = "other" }},
-		{"effect", func(p *exactOperationPlan) { p.Plan.Effect = "other" }},
-		{"digest-encoding", func(p *exactOperationPlan) { p.Digest = strings.Repeat("z", 64) }},
-		{"digest-length", func(p *exactOperationPlan) { p.Digest = "ab" }},
-		{"expiry-missing", func(p *exactOperationPlan) { p.ExpiresAt = time.Time{} }},
-		{"preconfirmed-prompt", func(p *exactOperationPlan) {
+		{"schema", func(p *appoperation.ExactPlan) { p.Schema = 2 }},
+		{"step-schema", func(p *appoperation.ExactPlan) { p.StepSchema = 0 }},
+		{"missing-steps", func(p *appoperation.ExactPlan) { p.Plan.Steps = nil }},
+		{"operation-id", func(p *appoperation.ExactPlan) { p.Plan.OperationID = "other" }},
+		{"command", func(p *appoperation.ExactPlan) { p.Plan.Command = "remove" }},
+		{"target", func(p *appoperation.ExactPlan) { p.Plan.Target = "other" }},
+		{"effect", func(p *appoperation.ExactPlan) { p.Plan.Effect = "other" }},
+		{"digest-encoding", func(p *appoperation.ExactPlan) { p.Digest = strings.Repeat("z", 64) }},
+		{"digest-length", func(p *appoperation.ExactPlan) { p.Digest = "ab" }},
+		{"expiry-missing", func(p *appoperation.ExactPlan) { p.ExpiresAt = time.Time{} }},
+		{"preconfirmed-prompt", func(p *appoperation.ExactPlan) {
 			p.Plan.Confirmed = true
 			p.Plan.Confirmation = domain.ConfirmationPromptDefaultYes
 		}},
-		{"malformed-step", func(p *exactOperationPlan) {
+		{"malformed-step", func(p *appoperation.ExactPlan) {
 			p.Plan.Steps = domain.CloneOperationSteps(p.Plan.Steps)
 			p.Plan.Steps[0].Verify = ""
 		}},
@@ -417,7 +418,7 @@ func TestOwnerRPCPlanEnvelope(t *testing.T) {
 func TestOwnerRPCExecutionEnvelope(t *testing.T) {
 	for _, kind := range []string{"ok", "failed", "plan-identity", "result-identity"} {
 		t.Run(kind, func(t *testing.T) {
-			exact := exactOperationPlan{Digest: strings.Repeat("a", 64), Plan: domain.OperationPlan{OperationID: "execute-envelope"}}
+			exact := appoperation.ExactPlan{Digest: strings.Repeat("a", 64), Plan: domain.OperationPlan{OperationID: "execute-envelope"}}
 			response := ownerOperationResponse{Plan: exact.Plan, Result: domain.AdapterResult{OperationID: exact.Plan.OperationID, Status: "ok"}}
 			switch kind {
 			case "failed":

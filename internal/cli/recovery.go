@@ -2,11 +2,10 @@ package cli
 
 import (
 	"context"
-
 	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
 // The gate's recovery advice: the yard gate and the installed-source

@@ -5,21 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"github.com/Subyard/Subyard/internal/releasegate"
-
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -80,7 +80,7 @@ func (cli *CLI) observeProfileYard(ctx context.Context, loaded config.Loaded) (p
 }
 
 func profileYardBinding(instance ports.InstanceInfo) string {
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Name, Project string
 		Type          domain.YardKind
 		UUID          string
@@ -147,7 +147,7 @@ func (cli *CLI) profileConnection(loaded config.Loaded, definition profile.Defin
 		}
 	}
 	binding, err := runtime.ConsumerFileBinding(key)
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Settings config.PersistentFileSnapshot
 		Key      string
 	}{before, binding}), err
@@ -396,7 +396,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if request.Verb == "setup" {
 		action = "profile.setup"
 	}
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Inputs, Connection, Setup, Yard, Runtime string
 		Selection                                config.PersistentFileSnapshot
 		Keys                                     application.ReconcilePlan

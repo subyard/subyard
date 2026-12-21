@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -161,11 +162,11 @@ func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, re
 	}
 	// Integration provisioning or services can drift while config files remain
 	// current. A source-only reduction does not apply either kind of drift.
-	pendingSelection := selection != nil && inspection != nil && cli.pendingIntegrationConfigurationGate(inspection.Outcome, inspection) && operationStateDigest(inspection.Outcome) == operationStateDigest(outcome)
+	pendingSelection := selection != nil && inspection != nil && cli.pendingIntegrationConfigurationGate(inspection.Outcome, inspection) && appoperation.StateDigest(inspection.Outcome) == appoperation.StateDigest(outcome)
 	var permit *configApplyRepairPermit
 	facts := ""
 	if pendingSelection {
-		facts = operationStateDigest(inspection)
+		facts = appoperation.StateDigest(inspection)
 	} else {
 		permit, err = cli.prepareActivationRepair(ctx, yard, true, outcome, activationRepairMode{})
 	}
@@ -193,7 +194,7 @@ func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, re
 	guard := func() error {
 		if pendingSelection {
 			freshOutcome, fresh, err := cli.inspectMutationGateInspection(ctx, yard)
-			if err != nil || !cli.pendingIntegrationConfigurationGate(freshOutcome, fresh) || operationStateDigest(fresh) != facts {
+			if err != nil || !cli.pendingIntegrationConfigurationGate(freshOutcome, fresh) || appoperation.StateDigest(fresh) != facts {
 				return domain.ErrPlanStale
 			}
 		}
@@ -214,7 +215,7 @@ func (cli *CLI) runCompletedScalarAuthoring(ctx context.Context, yard string, re
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return fail(errors.New("source authoring requires the local source owner"))
 	}
-	request.sourceBinding, request.sourceGuard = operationStateDigest([]string{proof.Binding, tooling, facts}), guard
+	request.sourceBinding, request.sourceGuard = appoperation.StateDigest([]string{proof.Binding, tooling, facts}), guard
 	arguments := []string{request.action, request.name}
 	if request.action == "set" {
 		arguments = append(arguments, request.value)

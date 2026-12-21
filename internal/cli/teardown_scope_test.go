@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
@@ -385,7 +386,7 @@ func TestQueuedLocalMutationRefusesCompletedEpochInRetainedRoot(t *testing.T) {
 	}
 	release()
 	called := false
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(&CLI{}), Loaded: config.Loaded{Context: domain.Context{AccessKind: domain.AccessLocal, Paths: domain.RuntimePaths{DataHome: home, ConfigHome: filepath.Join(home, "config")}}}, Plan: domain.OperationPlan{Confirmed: true}, ownerAdmission: ownerWriteAdmission{home: home, generation: []uninstall.Tree{generation}}, execute: func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error) {
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(&CLI{}), Loaded: config.Loaded{Context: domain.Context{AccessKind: domain.AccessLocal, Paths: domain.RuntimePaths{DataHome: home, ConfigHome: filepath.Join(home, "config")}}}, Plan: domain.OperationPlan{Confirmed: true}, ownerAdmission: ownerWriteAdmission{home: home, generation: []uninstall.Tree{generation}}, execute: func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error) {
 		called = true
 		return domain.AdapterResult{}, nil
 	}}
@@ -554,7 +555,7 @@ func TestTeardownLegacySourceInventoryRetainsExactShellPaths(t *testing.T) {
 			if kind == "different" {
 				expected = append(expected, login)
 			}
-			if saved.RuntimeRoot != runtime || operationStateDigest(saved.ShellFiles) != operationStateDigest(expected) {
+			if saved.RuntimeRoot != runtime || appoperation.StateDigest(saved.ShellFiles) != appoperation.StateDigest(expected) {
 				t.Fatal("legacy source inventory changed exact paths", saved.RuntimeRoot, saved.ShellFiles)
 			}
 		})
@@ -599,7 +600,7 @@ func TestTeardownBatchUsesOneApprovedYardSetAndOneLock(t *testing.T) {
 	for _, yard := range execution.Yards {
 		yard.Snapshot.Registered = execution.contexts()
 	}
-	original := operationStateDigest(execution.RecoveryPlan)
+	original := appoperation.StateDigest(execution.RecoveryPlan)
 	lock := &teardownBatchLock{}
 	program.options.NetworkPolicy.Lock = lock
 	sessions := 0
@@ -632,7 +633,7 @@ func TestTeardownBatchUsesOneApprovedYardSetAndOneLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lock.held || lock.acquisitions != 1 || len(runner.Requests) != 2 || operationStateDigest(execution.RecoveryPlan) != original {
+	if lock.held || lock.acquisitions != 1 || len(runner.Requests) != 2 || appoperation.StateDigest(execution.RecoveryPlan) != original {
 		t.Fatal("batch duplicated locking, skipped a target, or changed original approved facts")
 	}
 }
@@ -760,7 +761,7 @@ func TestFullTeardownRetiresOnlyOwnedIdentityAuthority(t *testing.T) {
 				proof["yard"].(map[string]any)["project"] = "foreign"
 			}
 			body, _ := json.Marshal(proof)
-			marker := config.DeveloperIdentityMarker{Schema: 1, Yard: "owned", Inputs: strings.Repeat("a", 64), Identity: operationStateDigest(proof), Release: strings.Repeat("b", 64), Proof: string(body)}
+			marker := config.DeveloperIdentityMarker{Schema: 1, Yard: "owned", Inputs: strings.Repeat("a", 64), Identity: appoperation.StateDigest(proof), Release: strings.Repeat("b", 64), Proof: string(body)}
 			body, _ = json.Marshal(marker)
 			path := config.DeveloperIdentityMarkerPath(root, "owned")
 			mode := os.FileMode(0600)

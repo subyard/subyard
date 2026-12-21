@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"net"
@@ -26,19 +27,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"github.com/Subyard/Subyard/internal/releasegate"
-
-	"github.com/Subyard/Subyard/internal/adapters/credentialmeta"
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
-	"github.com/Subyard/Subyard/internal/adapters/incusclient"
-	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
-	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/clientprojects"
 	"github.com/Subyard/Subyard/internal/command"
@@ -51,6 +45,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -58,6 +53,7 @@ import (
 	"github.com/Subyard/Subyard/internal/sshidentity"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/wiring"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/keyanswer"
 	"golang.org/x/crypto/ssh"
@@ -78,7 +74,7 @@ type Options struct {
 	Stdin                io.Reader
 	Stdout               io.Writer
 	Stderr               io.Writer
-	Incus                reconcileruntime.IncusReader
+	Incus                ports.IncusReader
 	NetworkPolicy        *yardnetwork.Service
 	Executor             ports.InstanceExecutor
 	ProjectData          ports.YardExecutor
@@ -112,10 +108,9 @@ type Options struct {
 // CLI is one command invocation over the process engine. Child invocations
 // (see child) carry the same engine and copy the rest by their role.
 //
-// The design target is an Invocation that is fixed after admission. Here the
-// per-call state is only grouped: handlers still record gate admissions,
-// activation and owner locks while they execute. Fixing it after admission
-// belongs with the prepared command lifecycle.
+// The design target is an Invocation that is fixed after admission: its call
+// parameters are, except the writers that TestCallParametersAreFixedAfterAdmission
+// still pins, and only its call resources change while it executes.
 type CLI struct {
 	engine
 	options Options
@@ -161,7 +156,11 @@ type engine struct {
 	nestedCommand func(context.Context, []string, io.Writer) int
 }
 
-// callState is the state of one invocation. A child copies it; the pointers
+// callState is the state of one invocation. Its own fields are parameters:
+// the invocation stages, a child's construction or an RPC operation's
+// admission set them, and the remaining writers after admission are pinned
+// by TestCallParametersAreFixedAfterAdmission. What an invocation acquires
+// while it executes is in callResources. A child copies both; the pointers
 // and maps it shares or clones are decided per role in child.
 type callState struct {
 	// A direct update follow-up may repair only this already active release.
@@ -170,17 +169,9 @@ type callState struct {
 	serviceRemote        *config.Loaded
 	serviceSelection     *serviceSelection
 
-	yardStateRequested bool
-	yardStateDispatch  *yardStateDispatch
-	// yardStateBumped: an execution recorded its change under the barrier.
-	// It is set atomically, since RPC requests may execute concurrently.
-	yardStateBumped int32
+	yardStateDispatch *yardStateDispatch
 
 	registeredInitMigrated bool
-	configResources        *resource.Registry
-	configResourcesRoot    string
-	inventoryRoutes        map[string]config.Loaded
-	discoveredOwners       map[string]ownerinventory.Connection
 	updateProgress         io.Writer
 	releaseTransitionChild bool
 	// initDefaultIsolation lets yard init, as the operator runs it, turn
@@ -197,18 +188,12 @@ type callState struct {
 	configConsent *ports.ConfigConsent
 	// gateAdmitted records how a non-ready release gate admitted this
 	// invocation; a repair admission is rechecked once after consent.
-	gateAdmitted              *gateAdmission
-	allowResetYard            bool
-	resourceSessionTransport  string
-	resourceWire              string
-	fullTeardownRecovery      string
-	ownerMutationLock         *uninstall.Tree
-	ownerMutationLockExpected *uninstall.Tree
-	ownerAdmission            *ownerWriteAdmission
-	ownerAdmissionMutex       *sync.Mutex
-	localMetadataDiagnostics  bool
-	// configGitSSH shares one SSH connection across a configuration command.
-	configGitSSH *configGitSSHSession
+	gateAdmitted             *gateAdmission
+	allowResetYard           bool
+	resourceSessionTransport string
+	resourceWire             string
+	fullTeardownRecovery     string
+	localMetadataDiagnostics bool
 
 	// profileOfferSuppressed keeps init-embedded migration from offering provisioning.
 	profileOfferSuppressed bool
@@ -220,6 +205,29 @@ type callState struct {
 	// coldNative marks a release-activation operation of an installation that
 	// owns no native yard state; its Incus reads observe an absent server.
 	coldNative bool
+
+	callResources
+}
+
+// callResources is what one invocation acquires and caches while it runs:
+// the owner barrier and its admission, configuration and owner route caches,
+// a shared configuration SSH session and the record of its yard state change.
+type callResources struct {
+	yardStateRequested bool
+	// yardStateBumped: an execution recorded its change under the barrier.
+	// It is set atomically, since RPC requests may execute concurrently.
+	yardStateBumped int32
+
+	configResources           *resource.Registry
+	configResourcesRoot       string
+	inventoryRoutes           map[string]config.Loaded
+	discoveredOwners          map[string]ownerinventory.Connection
+	ownerMutationLock         *uninstall.Tree
+	ownerMutationLockExpected *uninstall.Tree
+	ownerAdmission            *ownerWriteAdmission
+	ownerAdmissionMutex       *sync.Mutex
+	// configGitSSH shares one SSH connection across a configuration command.
+	configGitSSH *configGitSSHSession
 }
 
 func (cli *CLI) rpcOperation(operationID string) *CLI {
@@ -531,10 +539,10 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	}
 	cli := &CLI{
 		engine: processEngine, options: options, env: activeEnvironment, baseEnv: baseEnvironment,
-		callState: callState{
+		callState: callState{callResources: callResources{
 			ownerAdmissionMutex: &sync.Mutex{}, inventoryRoutes: make(map[string]config.Loaded),
 			discoveredOwners: make(map[string]ownerinventory.Connection),
-		},
+		}},
 	}
 	return cli, nil
 }
@@ -560,7 +568,7 @@ func (cli *CLI) projectObserver() ports.ProjectObserver {
 		return cli.options.ProjectObserver
 	}
 	incusPort, executor := cli.statusPorts()
-	return projectruntime.Runtime{Incus: incusPort, Executor: executor}
+	return wiring.ProjectObserver(incusPort, executor)
 }
 
 func (cli *CLI) projectDataPlane() ports.YardExecutor {
@@ -568,25 +576,21 @@ func (cli *CLI) projectDataPlane() ports.YardExecutor {
 		return cli.options.ProjectData
 	}
 	_, executor := cli.statusPorts()
-	streamer, _ := executor.(ports.InstanceStreamExecutor)
-	return projectruntime.Runtime{
-		Executor: executor, Streamer: streamer,
-		Environment: environmentList(cli.env, nil), Timeout: 10 * time.Minute, MaxBytes: 64 << 20,
-	}
+	return wiring.ProjectDataPlane(executor, environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectArchiver() ports.DirectoryArchiver {
 	if cli.options.ProjectArchive != nil {
 		return cli.options.ProjectArchive
 	}
-	return projectruntime.TarArchiver{Environment: environmentList(cli.env, nil)}
+	return wiring.ProjectArchiver(environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectExportStore(loaded config.Loaded) ports.ProjectExportStore {
 	if cli.options.ProjectExports != nil {
 		return cli.options.ProjectExports
 	}
-	return projectruntime.PatchStore{Directory: filepath.Join(loaded.Context.Paths.DataHome, "exports")}
+	return wiring.ProjectExportStore(filepath.Join(loaded.Context.Paths.DataHome, "exports"))
 }
 
 func (cli *CLI) projectVSCode(loaded config.Loaded) ports.VSCode {
@@ -597,7 +601,7 @@ func (cli *CLI) projectVSCode(loaded config.Loaded) ports.VSCode {
 	if err != nil {
 		return nil
 	}
-	return transport.Process{Program: program, Env: environmentList(cli.env, nil), MaxBytes: 4 << 20}
+	return wiring.VSCode(program, environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectDeviceManager() ports.InstanceDeviceManager {
@@ -649,21 +653,19 @@ func (store readOnlyProjectStore) Delete(context.Context, string) error {
 	return errors.New("read-only project store")
 }
 
-func (cli *CLI) statusPorts() (reconcileruntime.IncusReader, ports.InstanceExecutor) {
+func (cli *CLI) statusPorts() (ports.IncusReader, ports.InstanceExecutor) {
 	if cli.coldNative {
-		absent := incusclient.NewAbsent()
-		return absent, absent
+		return wiring.AbsentIncusPorts()
 	}
 	incusPort := cli.options.Incus
 	executor := cli.options.Executor
 	if incusPort == nil || executor == nil {
-		client := incusclient.New(cli.env["SUBYARD_INCUS_SOCKET"], "projects")
-		client.PreserveReportingVMConfig = cli.preserveVMReporting()
+		nativeReader, nativeExecutor := wiring.IncusPorts(cli.env["SUBYARD_INCUS_SOCKET"], cli.preserveVMReporting())
 		if incusPort == nil {
-			incusPort = client
+			incusPort = nativeReader
 		}
 		if executor == nil {
-			executor = client
+			executor = nativeExecutor
 		}
 	}
 	return incusPort, executor
@@ -2823,7 +2825,7 @@ func (cli *CLI) operationOrchestrator(
 		} {
 			contextKeys[key] = struct{}{}
 		}
-		actions := map[string]map[string]shelladapter.Action{}
+		actions := map[string]map[string]ports.AdapterAction{}
 		if definition != nil {
 			if shellActions := coreBehavior(definition.Family).shellActions; shellActions != nil {
 				actions = shellActions(cli.options.RepositoryRoot)
@@ -3633,7 +3635,7 @@ type rpcHandler struct {
 	loaded              config.Loaded
 	plansMu             sync.Mutex
 	plans               map[string]*preparedCommand
-	exactPlans          map[string]exactOperationPlan
+	exactPlans          map[string]appoperation.ExactPlan
 	activeProjectCopies map[string]activeProjectCopy
 	executingPlans      map[string]struct{}
 	clock               func() time.Time
@@ -3641,7 +3643,7 @@ type rpcHandler struct {
 
 type activeProjectCopy struct {
 	prepared *preparedCommand
-	exact    exactOperationPlan
+	exact    appoperation.ExactPlan
 }
 
 func (handler *rpcHandler) now() time.Time {
@@ -3805,6 +3807,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			}
 		}
 		definition, ok := handler.cli.manifest.Lookup(params.Command)
+		// A profile resource verb is classified like the CLI classifies it: no
+		// core family. Only the arguments, help and check tokens are read here.
+		core := ok
 		if !ok {
 			if resource, found := handler.cli.resources.Lookup(params.Command); found {
 				definition, ok = resourceCommandDefinition(resource), true
@@ -3867,7 +3872,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			}
 		}
 		// The operation's payload passes the grammar like a command line.
-		request := classify(definition, true, params.Arguments, true)
+		request := classify(definition, core, params.Arguments, true)
 		if params.TargetYard != nil {
 			// Reload from original command inputs, never inherited settings of the
 			// session yard. Native init owns preset validation and registration.
@@ -3938,7 +3943,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		keep = true
 		if params.Exact {
 			if handler.exactPlans == nil {
-				handler.exactPlans = make(map[string]exactOperationPlan)
+				handler.exactPlans = make(map[string]appoperation.ExactPlan)
 			}
 			exact := bindExactOperationPlan(prepared, handler.now())
 			handler.exactPlans[plan.OperationID] = exact
@@ -3991,7 +3996,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		planAdmission := planned.gateAdmission()
 		planned.CLI.gateAdmitted = planAdmission
-		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, classify(planned.Definition, true, planned.Arguments, true), true); fault != nil {
+		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, classify(planned.Definition, rpcCoreDefinition(planned.CLI, planned.Definition), planned.Arguments, true), true); fault != nil {
 			return nil, fault
 		}
 		// The execute-time admission is the one of record; Execute decides the
@@ -4023,7 +4028,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 				// invocation included --yes. The controller must prepare again.
 				return nil, operationRPCError(rpcTransitionRequiredCode, err)
 			}
-			var commitErr *commandCommitError
+			var commitErr *appoperation.CommitError
 			if errors.As(err, &commitErr) {
 				return nil, &rpc.Error{Code: rpc.CodeStateCommitFailed, Message: err.Error()}
 			}
@@ -4327,6 +4332,13 @@ func (handler *rpcHandler) status(ctx context.Context) (domain.YardStatus, error
 	}).Read(ctx, handler.loaded.Context)
 }
 
+// rpcCoreDefinition reports a definition the plan took from the command
+// manifest rather than from a profile resource.
+func rpcCoreDefinition(cli *CLI, definition command.Definition) bool {
+	_, core := cli.manifest.Lookup(definition.Name)
+	return core
+}
+
 func (handler *rpcHandler) credentials() ports.CredentialMetadataReader {
 	if handler.cli.options.Credentials != nil {
 		return handler.cli.options.Credentials
@@ -4335,7 +4347,7 @@ func (handler *rpcHandler) credentials() ports.CredentialMetadataReader {
 	if root == "" {
 		root = filepath.Join(handler.loaded.Context.Paths.ConfigHome, "keys")
 	}
-	return credentialmeta.Reader{Root: root}
+	return wiring.CredentialMetadata(root)
 }
 
 func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.CredentialStatus, error) {

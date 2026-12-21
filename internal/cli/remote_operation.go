@@ -17,6 +17,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -56,15 +57,6 @@ func ownerPreparedInvocation(definition command.Definition, arguments []string) 
 	default:
 		return false
 	}
-}
-
-func operationStateDigest(value any) string {
-	payload, err := json.Marshal(value)
-	if err != nil {
-		panic("operation binding must be JSON encodable")
-	}
-	digest := sha256.Sum256(payload)
-	return hex.EncodeToString(digest[:])
 }
 
 // ownerRPCSession owns one SSH process for negotiation, preview, confirmation,
@@ -193,7 +185,7 @@ func (session *ownerRPCSession) requireOperationSteps() error {
 
 // validatePlan checks only the shared owner envelope; command-specific scope and
 // status remain with the caller. Expiry is enforced by the issuing owner's clock.
-func (session *ownerRPCSession) validatePlan(exact exactOperationPlan, operationID, command string) error {
+func (session *ownerRPCSession) validatePlan(exact appoperation.ExactPlan, operationID, command string) error {
 	digest, err := hex.DecodeString(exact.Digest)
 	if err != nil || len(digest) != sha256.Size || exact.Schema != 1 || exact.StepSchema != 1 || len(exact.Plan.Steps) == 0 || exact.Plan.OperationID != operationID || exact.Plan.Command != command || exact.Plan.Target != domain.TargetLocalOwner || exact.Plan.Effect != domain.CommandMutate || exact.ExpiresAt.IsZero() || exact.Plan.Confirmed && exact.Plan.Confirmation != domain.ConfirmationNever {
 		return errors.New("owner returned an invalid exact operation plan")
@@ -206,7 +198,7 @@ type ownerOperationResponse struct {
 	Result domain.AdapterResult `json:"result"`
 }
 
-func (session *ownerRPCSession) execute(ctx context.Context, exact exactOperationPlan) (ownerOperationResponse, error) {
+func (session *ownerRPCSession) execute(ctx context.Context, exact appoperation.ExactPlan) (ownerOperationResponse, error) {
 	var response ownerOperationResponse
 	err := session.call(ctx, rpc.MethodOperationExecute, exact.Plan.OperationID, struct {
 		Confirmed bool   `json:"confirmed"`
@@ -294,7 +286,7 @@ func (prepared *preparedCommand) prepareRemoteOperation(ctx context.Context) err
 		}
 		prepared.Arguments = append(slices.Clone(prepared.Arguments), "--expect-owner", cli.serviceExpectedOwner)
 	}
-	var exact exactOperationPlan
+	var exact appoperation.ExactPlan
 	params := struct {
 		Command    string   `json:"command"`
 		Arguments  []string `json:"arguments"`

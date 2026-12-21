@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -1380,7 +1381,7 @@ func (harness *repairHarness) rpcPlanExecute(t *testing.T, name string, argument
 	}
 	between()
 	executeParams := map[string]any{"confirmed": true}
-	if exact, ok := plan.(exactOperationPlan); ok {
+	if exact, ok := plan.(appoperation.ExactPlan); ok {
 		executeParams["digest"] = exact.Digest
 	}
 	payload, err := json.Marshal(executeParams)

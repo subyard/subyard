@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -68,7 +69,7 @@ func (prepared *preparedCommand) preparePostRepairInit(ctx context.Context, exec
 	prepared.pendingInit = &plan
 	steps := prepared.steps
 	prepared.steps = func() []domain.OperationStep { return plan.steps(steps()) }
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Release string
 		Pending pendingInitPlan
 	}{prepared.exactState, plan})

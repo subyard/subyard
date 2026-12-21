@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerpublication"
@@ -392,7 +393,7 @@ func TestLegacyContinuationInstalledSourceAndTypedConsent(t *testing.T) {
 				t.Fatal(err)
 			}
 			definition, _ := program.manifest.Lookup("init")
-			prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: loaded, Arguments: []string{"--continue-legacy"}, steps: execution.operationSteps, stepsComplete: true, exactState: execution.stateBinding(), assess: func(context.Context) (domain.ActionID, domain.ActionDelta, error) { return execution.actionPlan() }}
+			prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: loaded, Arguments: []string{"--continue-legacy"}, steps: execution.operationSteps, stepsComplete: true, exactState: execution.stateBinding(), assess: func(context.Context) (domain.ActionID, domain.ActionDelta, error) { return execution.actionPlan() }}
 			prepared.policy = commandPolicy(definition, loaded.Context, nil, nil)
 			prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 				if err := execution.inputBaseline.check(ctx, program); err != nil {

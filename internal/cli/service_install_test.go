@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/ownerservice"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -193,7 +194,7 @@ func TestInfrastructureServicePreparationRetainsResolvedPool(t *testing.T) {
 					}
 					handler := &rpcHandler{cli: program, loaded: loaded}
 					session := exactOwnerSessionFixture(t, handler)
-					var plan exactOperationPlan
+					var plan appoperation.ExactPlan
 					operationErr = session.call(context.Background(), "operation.plan", "install-pool", map[string]any{"command": "service", "arguments": append(slices.Clone(arguments), "--expect-owner", main.Owner), "exact": true}, &plan)
 					if operationErr == nil {
 						_, operationErr = session.execute(context.Background(), plan)

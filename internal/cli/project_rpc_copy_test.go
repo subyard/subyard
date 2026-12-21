@@ -7,17 +7,18 @@ import (
 	"testing"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/state"
 )
 
-func activeProjectRPCFixture(t *testing.T) (*rpcHandler, *preparedCommand, exactOperationPlan, *time.Time) {
+func activeProjectRPCFixture(t *testing.T) (*rpcHandler, *preparedCommand, appoperation.ExactPlan, *time.Time) {
 	t.Helper()
 	_, program, prepared, _ := newOwnerProjectCopyFixture(t)
 	now := time.Now()
 	exact := bindExactOperationPlan(prepared, now)
 	id := prepared.Plan.OperationID
-	handler := &rpcHandler{cli: program, loaded: prepared.Loaded, plans: map[string]*preparedCommand{id: prepared}, exactPlans: map[string]exactOperationPlan{id: exact}, clock: func() time.Time { return now }}
+	handler := &rpcHandler{cli: program, loaded: prepared.Loaded, plans: map[string]*preparedCommand{id: prepared}, exactPlans: map[string]appoperation.ExactPlan{id: exact}, clock: func() time.Time { return now }}
 	t.Cleanup(handler.closePlans)
 	params, _ := json.Marshal(map[string]any{"confirmed": true, "digest": exact.Digest})
 	if _, err := handler.Handle(context.Background(), rpc.Call{OperationID: id, Method: "operation.execute", Params: params}, func(string, any) (uint64, error) { return 1, nil }); err != nil {

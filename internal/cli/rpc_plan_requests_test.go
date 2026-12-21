@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -96,7 +97,7 @@ func rpcPlanRequestRefusals(t *testing.T, root string, paths []string) []error {
 		case !refused && err != nil:
 			refusals = append(refusals, fmt.Errorf("%s: the form no longer plans: %v", label, err))
 		case !refused:
-			if exact, ok := result.(exactOperationPlan); !ok || exact.StepSchema != 1 || len(exact.Plan.Steps) == 0 {
+			if exact, ok := result.(appoperation.ExactPlan); !ok || exact.StepSchema != 1 || len(exact.Plan.Steps) == 0 {
 				refusals = append(refusals, fmt.Errorf("%s: the form did not return a complete exact plan", label))
 			}
 		}

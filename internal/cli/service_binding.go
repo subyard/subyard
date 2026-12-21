@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
@@ -46,7 +47,7 @@ func (cli *CLI) runServiceBinding(ctx context.Context, selection *serviceSelecti
 	if _, err := file.Seek(0, 0); err != nil {
 		return "", err
 	}
-	digest := operationStateDigest(source)
+	digest := appoperation.StateDigest(source)
 	if expectedSource != "" && digest != expectedSource {
 		return "", domain.ErrPlanStale
 	}
@@ -116,7 +117,7 @@ func (prepared *preparedCommand) bindServiceOperation(ctx context.Context, selec
 	if source == "" {
 		return nil
 	}
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Inputs, Source string
 		Binding        serviceOperationBinding
 	}{prepared.exactState, source, binding})
@@ -126,7 +127,7 @@ func (prepared *preparedCommand) bindServiceOperation(ctx context.Context, selec
 		if err != nil {
 			return err
 		}
-		if currentSource != source || operationStateDigest(current) != operationStateDigest(binding) {
+		if currentSource != source || appoperation.StateDigest(current) != appoperation.StateDigest(binding) {
 			return errors.Join(domain.ErrPlanStale, errors.New("service operation scope changed"))
 		}
 		return nil

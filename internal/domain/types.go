@@ -460,6 +460,9 @@ type AdapterRequest struct {
 	Input       map[string]any    `json:"input,omitempty"`
 }
 
+// AdapterProtocolSchema is the schema of adapter requests and results.
+const AdapterProtocolSchema = 1
+
 type AdapterResult struct {
 	Schema      int            `json:"schema"`
 	OperationID string         `json:"operationId"`

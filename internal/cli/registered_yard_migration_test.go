@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"testing"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -72,7 +73,7 @@ func TestRegisteredNestedBrokerRecognizesOwnedHostMemory(t *testing.T) {
 			owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, LoadTargets: func(context.Context, releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
 				return []migration.RegisteredYardTarget{{Loaded: loaded, Runtime: runtime}}, nil
 			}}
-			before := operationStateDigest(*instance)
+			before := appoperation.StateDigest(*instance)
 			_, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
 			// Devices are taken as found, including memory ones in any state. Only the
 			// effective-device consistency check and nested privileges still refuse here.
@@ -80,7 +81,7 @@ func TestRegisteredNestedBrokerRecognizesOwnedHostMemory(t *testing.T) {
 			if (err == nil) != admitted {
 				t.Fatalf("registered nested broker assessment: %v", err)
 			}
-			if fake.writes != 0 || operationStateDigest(*instance) != before {
+			if fake.writes != 0 || appoperation.StateDigest(*instance) != before {
 				t.Fatal("inspection mutated native state")
 			}
 			if admitted {

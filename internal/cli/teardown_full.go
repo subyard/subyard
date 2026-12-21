@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/incusclient"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -114,7 +115,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		return config.OwnerMetadataError("", "full uninstall installation", "the executing runtime belongs to a different recorded installation", "runtimeRoot: stored="+config.QuoteMetadataPath(installation.RuntimeRoot)+", current="+config.QuoteMetadataPath(runtimeRootForRepository(cli.options.RepositoryRoot, installation.RuntimeRoot)), nil)
 	}
 	if execution.Assessed {
-		if operationStateDigest(execution.Installation) != operationStateDigest(installation) {
+		if appoperation.StateDigest(execution.Installation) != appoperation.StateDigest(installation) {
 			return domain.ErrPlanStale
 		}
 		for _, yard := range execution.Yards {
@@ -660,7 +661,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 }
 
 func (execution *fullTeardown) installationBinding() string {
-	return operationStateDigest(execution.RecoveryPlan)
+	return appoperation.StateDigest(execution.RecoveryPlan)
 }
 
 func uniqueFullRoots(paths []string) []string { sort.Strings(paths); return slices.Compact(paths) }

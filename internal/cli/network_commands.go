@@ -15,7 +15,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/networkruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -559,7 +558,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			}
 		}
 		orchestrator.Runner = networkPolicyAdapter{service: service, plan: plan}
-		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "network", Action: "apply"}, nil)
+		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "network", Action: "apply"}, nil)
 		if !egressPlanned {
 			return result, err
 		}
@@ -589,7 +588,7 @@ func (adapter networkPolicyAdapter) Run(ctx context.Context, request domain.Adap
 	if err := adapter.service.Apply(ctx, adapter.plan); err != nil {
 		return domain.AdapterResult{}, "", err
 	}
-	return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
+	return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
 }
 
 // networkGateSubject is what a network policy plan acts on: the yards it

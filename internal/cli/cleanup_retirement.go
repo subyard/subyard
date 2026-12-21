@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -66,7 +67,7 @@ func (cli *CLI) captureHardRetirement(loaded config.Loaded, journal *hardCleanup
 		return err
 	}
 	if journal.Retirement != nil {
-		if operationStateDigest(*journal.Retirement) != operationStateDigest(binding) {
+		if appoperation.StateDigest(*journal.Retirement) != appoperation.StateDigest(binding) {
 			return domain.ErrPlanStale
 		}
 		return nil
@@ -84,7 +85,7 @@ func (cli *CLI) captureHardRetirement(loaded config.Loaded, journal *hardCleanup
 	if binding.Snapshot.Exists {
 		found := false
 		for _, old := range journal.RetiredBindings {
-			found = found || operationStateDigest(old) == operationStateDigest(binding)
+			found = found || appoperation.StateDigest(old) == appoperation.StateDigest(binding)
 		}
 		if !found {
 			journal.RetiredBindings = append(journal.RetiredBindings, binding)
@@ -113,6 +114,6 @@ func (cli *CLI) publishHardRetirement(loaded config.Loaded, journal *hardCleanup
 	if err := cli.captureHardRetirement(loaded, journal, store); err != nil {
 		return err
 	}
-	receipt := hardCleanupRetirement{Schema: 1, Yard: loaded.Context.YardName, Project: journal.Native.Project, Instance: journal.Native.Instance, Bridge: loaded.Context.IncusBridge, Pool: journal.Native.Pool, Volume: journal.Native.Volume, OriginalUUID: journal.Native.OriginalUUID, NewUUID: journal.ReplacementUUID, Token: journal.Token, Bindings: journal.RetiredBindings, SourceBinding: journal.SourceBinding, StateBinding: journal.StateBinding, PreservationBinding: operationStateDigest(journal.Preserved), NativeBinding: operationStateDigest(journal.Native)}
+	receipt := hardCleanupRetirement{Schema: 1, Yard: loaded.Context.YardName, Project: journal.Native.Project, Instance: journal.Native.Instance, Bridge: loaded.Context.IncusBridge, Pool: journal.Native.Pool, Volume: journal.Native.Volume, OriginalUUID: journal.Native.OriginalUUID, NewUUID: journal.ReplacementUUID, Token: journal.Token, Bindings: journal.RetiredBindings, SourceBinding: journal.SourceBinding, StateBinding: journal.StateBinding, PreservationBinding: appoperation.StateDigest(journal.Preserved), NativeBinding: appoperation.StateDigest(journal.Native)}
 	return saveCleanupRecord(hardRetirementPath(loaded.Context), receipt)
 }

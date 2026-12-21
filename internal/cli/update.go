@@ -14,7 +14,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/command"
@@ -84,7 +83,7 @@ func (adapter releaseAdapter) Run(ctx context.Context, request domain.AdapterReq
 	if err := adapter.prepared.Execute(ctx); err != nil {
 		return domain.AdapterResult{}, "", fmt.Errorf("execute prepared release: %w", err)
 	}
-	return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
+	return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
 }
 
 func (cli *CLI) runUpdate(ctx context.Context, loaded config.Loaded, definition command.Definition, arguments []string) int {
@@ -322,7 +321,7 @@ func (cli *CLI) executeRelease(ctx context.Context, orchestrator *application.Or
 	plan domain.OperationPlan, execution *releaseExecution) (domain.AdapterResult, error) {
 	orchestrator.Runner = releaseAdapter{prepared: execution.prepared, authorize: cli.releaseTransitionPrivilegeAuthorization}
 	result, _, runErr := orchestrator.RunAdapter(ctx, plan, domain.AdapterRequest{
-		Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Adapter: "release", Action: "execute",
+		Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Adapter: "release", Action: "execute",
 	}, nil)
 	executionFailed := runErr != nil || result.Status != "ok"
 	if executionFailed {

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -167,7 +168,7 @@ func TestConfigExactRPCUsesRetainedNativeCaptureAndSafeDiagnostics(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := value.(exactOperationPlan)
+	plan := value.(appoperation.ExactPlan)
 	if len(plan.Plan.Steps) != 1 || plan.Plan.Steps[0].Desired == "2390" || len(plan.Digest) != 64 {
 		t.Fatal("RPC config plan lacks bounded native capture")
 	}
@@ -508,14 +509,14 @@ func TestConfigExactScalarValidatesProspectiveProfileCompatibility(t *testing.T)
 	writeConfigCommandFile(t, target, "YARD_TEMPLATE=isolated\n")
 	loaded := loadConfigCommandContext(t, root, environment, "named")
 	program := fixture.New(configExactOptions(environment, nil, nil))
-	valid := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded}
+	valid := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded}
 	err := valid.prepareConfigScalar(context.Background(), "set", []string{"SSH_PORT", "2390", "--scope", "yard"})
 	_ = valid.Close()
 	if err != nil {
 		t.Fatalf("valid profile-compatible draft rejected: %v", err)
 	}
 	for _, arguments := range [][]string{{"ENVIRONMENT_PROFILES", "another"}, {"YARD_KIND", "container"}} {
-		prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded}
+		prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded}
 		err := prepared.prepareConfigScalar(context.Background(), "set", append(arguments, "--scope", "yard"))
 		_ = prepared.Close()
 		if err == nil {
@@ -729,7 +730,7 @@ func TestConfigProspectiveBindsValidatedPackageInputs(t *testing.T) {
 				writeConfigCommandFile(t, dependency, content, mode)
 				writeConfigCommandFile(t, target, initial)
 				loaded := loadConfigCommandContext(t, root, environment, "named")
-				prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(fixture.New(configExactOptions(environment, nil, nil))), Loaded: loaded}
+				prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(fixture.New(configExactOptions(environment, nil, nil))), Loaded: loaded}
 				t.Cleanup(func() { _ = prepared.Close() })
 				if err := prepared.prepareConfigScalar(context.Background(), "set", []string{"SSH_PORT", "2390", "--scope", "yard"}); err != nil {
 					t.Fatal(errors.Unwrap(err))
@@ -774,7 +775,7 @@ func TestConfigProspectiveSelectedProfileThroughConfigAlias(t *testing.T) {
 	if loaded.Environment["ENVIRONMENT_PROFILES"] != "sample" {
 		t.Fatal("selected profile lost through alias")
 	}
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(fixture.New(configExactOptions(environment, nil, nil))), Loaded: loaded}
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(fixture.New(configExactOptions(environment, nil, nil))), Loaded: loaded}
 	t.Cleanup(func() { _ = prepared.Close() })
 	if err := prepared.prepareConfigScalar(context.Background(), "set", []string{"SSH_PORT", "2390", "--scope", "yard"}); err != nil {
 		t.Fatal(err)
@@ -881,7 +882,7 @@ func TestConfigApplyAndRPCAuthoringIgnoreProfileOnlyAssignments(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RPC plan %s refused: %v", id, err)
 		}
-		params, _ := json.Marshal(map[string]any{"confirmed": true, "digest": value.(exactOperationPlan).Digest})
+		params, _ := json.Marshal(map[string]any{"confirmed": true, "digest": value.(appoperation.ExactPlan).Digest})
 		if _, err := handler.Handle(context.Background(), rpc.Call{Method: "operation.execute", OperationID: id, Params: params}, nil); err != nil {
 			t.Fatalf("RPC execute %s refused: %v", id, err)
 		}

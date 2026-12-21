@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -16,10 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/cli/grammar"
-	"github.com/Subyard/Subyard/internal/releasegate"
-
 	"github.com/Subyard/Subyard/internal/command"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"

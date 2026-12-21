@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -1567,7 +1568,7 @@ func (execution *initExecution) checkHookProjects(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if operationStateDigest(records) != operationStateDigest(execution.hookProjects) {
+	if appoperation.StateDigest(records) != appoperation.StateDigest(execution.hookProjects) {
 		return fmt.Errorf("%w: captured project hook owner records changed", domain.ErrPlanStale)
 	}
 	return nil

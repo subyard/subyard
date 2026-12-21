@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -166,7 +167,7 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 		if err != nil {
 			return err
 		}
-		if operationStateDigest(current) != operationStateDigest(projects) {
+		if appoperation.StateDigest(current) != appoperation.StateDigest(projects) {
 			return fmt.Errorf("%w: identity continuation projects changed", domain.ErrPlanStale)
 		}
 		release, err := identityReleaseBinding(prepared.Loaded.Context.Paths.ConfigHome)
@@ -178,7 +179,7 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 		}
 		return nil
 	}
-	prepared.exactState = operationStateDigest([]string{binding, inputs.binding(), operationStateDigest(projects)})
+	prepared.exactState = appoperation.StateDigest([]string{binding, inputs.binding(), appoperation.StateDigest(projects)})
 	prepared.stepsComplete = true
 	prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -72,7 +73,7 @@ func TestReadinessAndMigrateProtectedOwnerReceiveOnlyExplicitSettingOverrides(t 
 							t.Fatalf("gate outcome=%#v err=%v", outcome, err)
 						}
 					} else {
-						prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded, Arguments: []string{"--check", "--json"}, Plan: domain.OperationPlan{Confirmed: true}}
+						prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded, Arguments: []string{"--check", "--json"}, Plan: domain.OperationPlan{Confirmed: true}}
 						if err := prepared.prepareCurrentMigration(context.Background(), nil); err != nil {
 							t.Fatal(err)
 						}

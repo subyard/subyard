@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -92,7 +93,7 @@ func TestVerandaBootstrapUsesNativeInitWithoutSwitchingSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			exact := value.(exactOperationPlan)
+			exact := value.(appoperation.ExactPlan)
 			prepared := handler.plans["bootstrap"]
 			if prepared.Loaded.Context.YardName != "new-yard" || prepared.Loaded.Context.SSHPort != 2234 ||
 				exact.Plan.Confirmation != domain.ConfirmationPromptDefaultYes || len(exact.Digest) != 64 {
@@ -106,7 +107,7 @@ func TestVerandaBootstrapUsesNativeInitWithoutSwitchingSession(t *testing.T) {
 			}
 			if action == "discard" {
 				_, err = handler.Handle(context.Background(), rpc.Call{Method: "operation.discard", OperationID: "bootstrap", Params: json.RawMessage(`{}`)}, nil)
-				if err != nil || !(prepared.lifecycle.phase == commandClosed) {
+				if err != nil || !(prepared.lifecycle.Phase() == appoperation.Closed) {
 					t.Fatal("discard did not release bootstrap")
 				}
 				if _, err := os.Lstat(target); !os.IsNotExist(err) {
@@ -145,7 +146,7 @@ func TestVerandaBootstrapUsesNativeInitWithoutSwitchingSession(t *testing.T) {
 			}
 			_, err = handler.Handle(context.Background(), rpc.Call{Method: "operation.execute", OperationID: "bootstrap", Params: params}, nil)
 			var fault *rpc.Error
-			if !errors.As(err, &fault) || fault.Code != "plan_not_found" || !(prepared.lifecycle.phase == commandClosed) {
+			if !errors.As(err, &fault) || fault.Code != "plan_not_found" || !(prepared.lifecycle.Phase() == appoperation.Closed) {
 				t.Fatal("bootstrap replay or retained resources accepted")
 			}
 			if !reflect.DeepEqual(handler.loaded, original) || !maps.Equal(environment, handler.cli.env) {
