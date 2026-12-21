@@ -2347,8 +2347,20 @@ func (cli *CLI) resolveProjectInStores(
 		}
 	}
 	if len(matches) > 1 {
-		return state.Match{}, fmt.Errorf("%w: project path %q is registered in multiple yards",
-			state.ErrAmbiguous, selector)
+		yard := matches[0].Yard
+		names := make([]string, 0, len(matches))
+		for _, match := range matches {
+			if match.Yard != yard {
+				return state.Match{}, fmt.Errorf("%w: project path %q is registered in multiple yards",
+					state.ErrAmbiguous, selector)
+			}
+			names = append(names, yard+"/"+match.Record.Name)
+		}
+		sort.Strings(names)
+		return state.Match{}, fmt.Errorf(
+			"%w: project path %q has multiple copies in yard %q; select by name: %s",
+			state.ErrAmbiguous, selector, yard, strings.Join(names, ", "),
+		)
 	}
 	if len(matches) == 0 {
 		return state.Match{}, fmt.Errorf("project path %q is not in any yard", selector)
