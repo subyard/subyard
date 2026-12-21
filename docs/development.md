@@ -66,6 +66,19 @@ beyond that granularity. Protected entries can keep usage above the target until
 a later run; this is a periodic limit, not a hard quota. Root permissions and other filesystems
 are preserved. Manual soft cleanup retains its existing behavior.
 
+A separate dev-owned service and timer on the same schedule trims Cargo target directories.
+Set `SUBYARD_CARGO_TARGET_LIMIT` the same way (default `30G`). The helper finds directories
+tagged by Cargo's `CACHEDIR.TAG` below `/srv/workspaces` and `/srv/cache/cargo-build`, at most
+six levels deep, without following links or crossing filesystems. A unit is one profile
+directory (`<target>/[<triple>/]<profile>`) holding a Cargo lock file. Above the limit it
+empties the oldest units toward 80%, keeping the lock files. It takes Cargo's own build
+locks without waiting and skips busy units, units changed within two hours before the run,
+and units that change during it. Other target contents count toward the limit but are kept.
+Cargo cleans its registry and Git caches itself (`cache.auto-clean-frequency`). The profile
+leaves `CARGO_INCREMENTAL`, debuginfo and other compiler settings alone so that each
+project's `Cargo.toml` stays in charge. A rollback to a release without this helper leaves
+the timer installed and running, which is harmless.
+
 A second dev-owned daily timer runs the shared run-root helper `dev/test-run-temp.py`; the
 profile ships a byte copy that its host-free test keeps identical. It removes only unlocked
 run roots in `/tmp` with valid receipts that were created more than seven days ago; it

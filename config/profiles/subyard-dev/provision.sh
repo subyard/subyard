@@ -26,12 +26,14 @@ DEV_HOME="${SUBYARD_DEV_HOME:-$(getent passwd "$DEV_USER" | cut -d: -f6)}"
 DEV_HOME="${DEV_HOME:-/home/$DEV_USER}"
 GOCACHE="${GOCACHE:-/srv/cache/go-build}"
 GOMODCACHE="${GOMODCACHE:-/srv/cache/go-mod}"
-SUBYARD_CARGO_BUILD_ROOT="${SUBYARD_CARGO_BUILD_ROOT:-/srv/cache/cargo-build/subyard}"
 SUBYARD_NPM_PUBLIC_CACHE="${SUBYARD_NPM_PUBLIC_CACHE:-/srv/cache/npm-public}"
 SYSTEM_ROOT="${SUBYARD_DEV_SYSTEM_ROOT:-}"
 PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUBYARD_GOCACHE_LIMIT="${SUBYARD_GOCACHE_LIMIT:-30G}"
 python3 "$PROFILE_DIR/trim-gocache.py" --validate "$GOCACHE" "$SUBYARD_GOCACHE_LIMIT"
+SUBYARD_CARGO_TARGET_LIMIT="${SUBYARD_CARGO_TARGET_LIMIT:-30G}"
+CARGO_TRIM_ROOTS=(/srv/workspaces /srv/cache/cargo-build)
+python3 "$PROFILE_DIR/trim-cargo-targets.py" --validate "$SUBYARD_CARGO_TARGET_LIMIT" "${CARGO_TRIM_ROOTS[@]}"
 
 # Paths are passed as systemd quoted arguments; specifiers must remain literal.
 unit_argument() {
@@ -68,6 +70,41 @@ RandomizedDelaySec=30m
 [Install]
 WantedBy=timers.target
 EOF
+}
+# Cargo has no stable target-directory GC; trim whole idle profile directories under Cargo's locks.
+cargo_trim_service() {
+  local root roots=""
+  for root in "${CARGO_TRIM_ROOTS[@]}"; do roots+=" $(unit_argument "$root")"; done
+  cat <<EOF
+[Unit]
+Description=Trim Subyard development Cargo target directories
+[Service]
+Type=oneshot
+User=$DEV_USER
+Group=$DEV_GROUP
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 /usr/local/lib/subyard-dev/trim-cargo-targets.py $SUBYARD_CARGO_TARGET_LIMIT$roots
+EOF
+}
+cargo_trim_timer() {
+  cat <<'EOF'
+[Unit]
+Description=Trim Subyard development Cargo target directories four times daily
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00
+Persistent=true
+RandomizedDelaySec=30m
+[Install]
+WantedBy=timers.target
+EOF
+}
+check_cargo_trim_timer() {
+  cmp -s "$PROFILE_DIR/trim-cargo-targets.py" "$SYSTEM_ROOT/usr/local/lib/subyard-dev/trim-cargo-targets.py" &&
+    cmp -s <(cargo_trim_service) "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-cargo-trim.service" &&
+    cmp -s <(cargo_trim_timer) "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-cargo-trim.timer" &&
+    systemctl is-enabled --quiet subyard-dev-cargo-trim.timer &&
+    systemctl is-active --quiet subyard-dev-cargo-trim.timer
 }
 # Host-free runners sweep abandoned run roots on entry; the timer catches those no run followed.
 # test-run-temp.py is a byte copy of dev/test-run-temp.py, which the yard does not receive.
@@ -117,7 +154,6 @@ check_cache_timer() {
 cache_environment() {
   printf '%s\n' "GOCACHE=$GOCACHE" "GOMODCACHE=$GOMODCACHE" \
     "CARGO_HOME=$DEV_HOME/.cargo" "RUSTUP_HOME=$DEV_HOME/.rustup" \
-    "SUBYARD_CARGO_BUILD_ROOT=$SUBYARD_CARGO_BUILD_ROOT" \
     "SUBYARD_NPM_PUBLIC_CACHE=$SUBYARD_NPM_PUBLIC_CACHE"
 }
 check_environment() {
@@ -196,7 +232,7 @@ if [ "$check_only" -eq 1 ]; then
   fi
   group_id="$(getent group "$DEV_GROUP" | cut -d: -f3)"
   expected_owner="$(id -u "$DEV_USER"):$group_id"
-  directories=("$GOCACHE" "$GOMODCACHE" "$SUBYARD_CARGO_BUILD_ROOT" "$SUBYARD_NPM_PUBLIC_CACHE" "$DEV_HOME/.config/go")
+  directories=("$GOCACHE" "$GOMODCACHE" "$SUBYARD_NPM_PUBLIC_CACHE" "$DEV_HOME/.config/go")
   [ "$with_rust" = 0 ] || directories+=("$DEV_HOME/.cargo" "$DEV_HOME/.rustup")
   for directory in "${directories[@]}"; do
     if [ ! -d "$directory" ] || [ -L "$directory" ] \
@@ -206,6 +242,7 @@ if [ "$check_only" -eq 1 ]; then
   done
   check_environment || changed=1
   check_cache_timer || changed=1
+  check_cargo_trim_timer || changed=1
   check_run_roots_timer || changed=1
   if [ "$changed" -eq 0 ]; then
     mapfile -t go_env < <(run_go_as_dev env GOCACHE GOMODCACHE GOTOOLCHAIN)
@@ -237,7 +274,7 @@ apt-get update -qq
 apt-get install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx nodejs
 
 install -d -o "$DEV_USER" -g "$DEV_GROUP" "$GOCACHE" "$GOMODCACHE" "$DEV_HOME/.config/go"
-install -d -o "$DEV_USER" -g "$DEV_GROUP" "$SUBYARD_CARGO_BUILD_ROOT" "$SUBYARD_NPM_PUBLIC_CACHE"
+install -d -o "$DEV_USER" -g "$DEV_GROUP" "$SUBYARD_NPM_PUBLIC_CACHE"
 install -d -m 0755 "$SYSTEM_ROOT/etc/profile.d" "$SYSTEM_ROOT/etc/environment.d"
 # Preserve other profiles' PAM settings; replace only our marked block.
 [ ! -L "$SYSTEM_ROOT/etc/environment" ] || { printf 'subyard-dev provision: environment must not be a symlink\n' >&2; exit 1; }
@@ -257,12 +294,17 @@ install -m 0644 "$PROFILE_DIR/trim-gocache.py" "$SYSTEM_ROOT/usr/local/lib/subya
 cache_service > "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-gocache-trim.service"
 cache_timer > "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-gocache-trim.timer"
 chmod 0644 "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-gocache-trim."{service,timer}
+install -m 0644 "$PROFILE_DIR/trim-cargo-targets.py" "$SYSTEM_ROOT/usr/local/lib/subyard-dev/trim-cargo-targets.py"
+cargo_trim_service > "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-cargo-trim.service"
+cargo_trim_timer > "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-cargo-trim.timer"
+chmod 0644 "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-cargo-trim."{service,timer}
 install -m 0644 "$RUN_ROOTS_HELPER" "$SYSTEM_ROOT/usr/local/lib/subyard-dev/test-run-temp.py"
 run_roots_service > "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-run-roots-trim.service"
 run_roots_timer > "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-run-roots-trim.timer"
 chmod 0644 "$SYSTEM_ROOT/etc/systemd/system/subyard-dev-run-roots-trim."{service,timer}
 systemctl daemon-reload
 systemctl enable --now subyard-dev-gocache-trim.timer
+systemctl enable --now subyard-dev-cargo-trim.timer
 systemctl enable --now subyard-dev-run-roots-trim.timer
 
 if [ "$with_rust" = 1 ]; then

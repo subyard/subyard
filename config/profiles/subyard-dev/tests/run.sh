@@ -10,3 +10,4 @@ bash "$ROOT/config/profiles/subyard-dev/tests/e2e/acceptance.sh" --help >/dev/nu
 bash "$ROOT/config/profiles/subyard-dev/tests/cache-contract.sh"
 
 python3 "$ROOT/config/profiles/subyard-dev/tests/trim-gocache-test.py"
+python3 "$ROOT/config/profiles/subyard-dev/tests/trim-cargo-targets-test.py"
