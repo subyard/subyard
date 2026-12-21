@@ -3352,7 +3352,7 @@ func (cli *CLI) runExternal(ctx context.Context, program string, arguments []str
 	return 0
 }
 
-func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+func (cli *CLI) auditHome() string {
 	home := cli.env["SUBYARD_HOME"]
 	if home == "" {
 		operatorHome := cli.env["SUBYARD_OPERATOR_HOME"]
@@ -3361,10 +3361,31 @@ func (cli *CLI) audit(commandName string, arguments []string, yard, remote strin
 		}
 		home = filepath.Join(operatorHome, ".subyard")
 	}
+	return home
+}
+
+func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+	home := cli.auditHome()
+	cli.writeAudit(home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
+}
+
+func (cli *CLI) fullTeardownAudit(arguments []string, yard string) func() {
+	if cli.noAudit() {
+		return nil
+	}
+	home := cli.auditHome()
+	admit := cli.sessionLogAdmission(home)
+	return func() {
+		cli.ensureOperationID()
+		cli.writeAudit(home, "teardown", arguments, yard, "", admit)
+	}
+}
+
+func (cli *CLI) writeAudit(home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
 	_ = audit.WriteInvocation(audit.Invocation{
 		Home: home, Command: commandName, Arguments: arguments, WorkingDir: cli.options.WorkingDir,
 		Yard: yard, Remote: remote, Maximum: audit.MaximumFrom(cli.env["SUBYARD_AUDIT_MAX_BYTES"]),
-		OperationID: cli.operationID(), BeforeWrite: cli.auditWriteAdmission(home),
+		OperationID: cli.operationID(), BeforeWrite: admit,
 	})
 }
 

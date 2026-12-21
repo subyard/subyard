@@ -130,9 +130,10 @@ teardown --help
 teardown
 teardown --keep-data
 teardown --reset-config
-# C2-QUIRK: --full is found again by raw argument checks that disable the audit and the state refresh.
 teardown --full
 teardown --keep-data --full
+[existing-audit] teardown --full
+[existing-audit] teardown --keep-data --full
 [incus] teardown --yes
 sync --help
 sync

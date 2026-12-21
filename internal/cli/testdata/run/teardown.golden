@@ -59,6 +59,24 @@ yard: --full cannot be combined with --keep-data
 --- effects
 --- audit
 
+=== [existing-audit] teardown --full
+exit: 1
+--- stdout
+--- stderr
+yard: prepare teardown action: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --full
+
+=== [existing-audit] teardown --keep-data --full
+exit: 2
+--- stdout
+--- stderr
+yard: --full cannot be combined with --keep-data
+--- effects
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --keep-data --full
+
 === [incus] teardown --yes
 exit: 1
 --- stdout

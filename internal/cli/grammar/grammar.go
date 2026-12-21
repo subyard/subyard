@@ -178,7 +178,7 @@ func Classify(definition command.Definition, arguments []string, explicit bool, 
 	case command.FamilyCleanup:
 		request.CleanupHard = slices.Contains(arguments, "--hard")
 	case command.FamilyTeardown:
-		request.Full = slices.Contains(arguments, "--full")
+		request.Full = TeardownFull(arguments)
 	}
 	request.Shared = SharedChange(definition.Family, arguments)
 	request.Early, request.EarlyArgs = early(definition, arguments, explicit, request.Help)
@@ -193,7 +193,7 @@ func SharedChange(family command.Family, arguments []string) bool {
 	case command.FamilyUpdate, command.FamilyCurrentMigration, command.FamilyHost, command.FamilyConfig:
 		return true
 	case command.FamilyTeardown:
-		return slices.Contains(arguments, "--full")
+		return TeardownFull(arguments)
 	}
 	return false
 }
@@ -279,6 +279,11 @@ func Attempt(family command.Family, name string, arguments []string) domain.Verb
 		}
 	}
 	return domain.VerbNone
+}
+
+// TeardownFull reports a request to remove the whole installation.
+func TeardownFull(arguments []string) bool {
+	return slices.Contains(arguments, "--full")
 }
 
 // CheckToken reports a bare --check token anywhere in the arguments.

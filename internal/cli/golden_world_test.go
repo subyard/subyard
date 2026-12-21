@@ -95,7 +95,10 @@ func newGoldenWorld(t *testing.T, world string) *goldenWorld {
 	result.tokens = append(result.tokens, goldenToken{base, "$BASE"})
 	shimGoldenTools(result.exec)
 	switch world {
-	case "":
+	case "", "existing-audit":
+		if world == "existing-audit" {
+			fixture.Write(filepath.Join(fixture.DataHome, "logs", "yard.log"), "", 0o600)
+		}
 		environment = append(environment, "SUBYARD_INCUS_SOCKET="+filepath.Join(sockets, "absent-incus.socket"))
 	case "incus", "incus-stopped":
 		server, err := testkit.NewIncusServer(sockets)

@@ -42,9 +42,10 @@ type invocation struct {
 	request         grammar.Request
 	admission       invocationAdmission
 	// identityRecovery: this init resumes a pending developer identity transition.
-	identityRecovery bool
-	ownerDataHome    string
-	target           invocationTarget
+	identityRecovery         bool
+	ownerDataHome            string
+	fullTeardownRefusalAudit func()
+	target                   invocationTarget
 	// cleanups run in reverse order when the invocation completes.
 	cleanups []func()
 }
@@ -77,7 +78,7 @@ func invocationStages() []invocationStage {
 	}
 }
 
-func (cli *CLI) run(ctx context.Context) int {
+func (cli *CLI) run(ctx context.Context) (exit int) {
 	cli.localMetadataDiagnostics = !cli.releaseTransitionChild
 	cli.configResources, cli.configResourcesRoot = nil, ""
 	// No admission until a path decides one: each path before the release
@@ -89,10 +90,24 @@ func (cli *CLI) run(ctx context.Context) int {
 		return code
 	}
 	defer func() {
+		if exit != 0 && inv.fullTeardownRefusalAudit != nil {
+			inv.fullTeardownRefusalAudit()
+		}
+	}()
+
+	defer func() {
 		for index := len(inv.cleanups) - 1; index >= 0; index-- {
 			inv.cleanups[index]()
 		}
 	}()
+	if inv.core && inv.definition.Family == command.FamilyTeardown &&
+		grammar.TeardownFull(inv.args) && !grammar.HelpRequested(inv.args) {
+		inv.fullTeardownRefusalAudit = cli.fullTeardownAudit(inv.args, inv.yard)
+	}
+	if code, done := cli.admitTeardownInvocation(ctx, inv.definition, inv.core, inv.yard, inv.args); done {
+		return code
+	}
+
 	for _, stage := range invocationStages() {
 		if code, done := stage(cli, inv); done {
 			return code
@@ -137,9 +152,6 @@ func (cli *CLI) grammarStage(ctx context.Context) (*invocation, int, bool) {
 		inv.args = append([]string{"--yes"}, inv.args...)
 	}
 	inv.definition, inv.core = cli.manifest.Lookup(inv.name)
-	if code, done := cli.admitTeardownInvocation(ctx, inv.definition, inv.core, inv.yard, inv.args); done {
-		return nil, code, true
-	}
 	inv.resource, inv.profileResource = cli.resources.Lookup(inv.name)
 	if !inv.core && !inv.profileResource {
 		cli.errorf("unknown command %q\nTry %q.", inv.name, cli.options.Program+" --help")
@@ -603,6 +615,11 @@ func (cli *CLI) scopeStage(inv *invocation) (int, bool) {
 	inv.args = arguments
 	inv.request = classify(inv.definition, inv.core, inv.args, inv.explicit)
 	if inv.request.Full {
+		if inv.fullTeardownRefusalAudit == nil {
+			inv.fullTeardownRefusalAudit = cli.fullTeardownAudit(inv.args, inv.yard)
+		}
+		// The uninstall owns the audit directory among the trees it removes.
+		// Only the refusal path writes, if the original generation survives.
 		cli.setNoAudit()
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 	} else if !cli.releaseTransitionChild {
