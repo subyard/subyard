@@ -31,6 +31,8 @@ Read by task; links are relative to this skill.
 - **Commits:** the coordinator commits and pushes the accepted candidate without asking.
 - **Checks:** [Choose checks by risk](#choose-checks-by-risk). **PR format:** [Pull requests](#pull-requests).
 - **Code areas:** `product`, `tests`, `fixtures and tools`, `documentation`.
+- **Stacked branches:** branching from an unmerged PR branch is the coordinator's call; retarget
+  the PR after its base merges.
 
 ## Engineering
 
@@ -53,6 +55,13 @@ Read by task; links are relative to this skill.
 - A commit that passed before and fails after a dependency build changed (the Periodic summary
   names the exact Incus packages) is an upstream break. Treat it as `bp0`: stop depending on the
   broken path in Subyard. Never pin the dependency or quarantine the check.
+- Build a feature like its working analogue in the product, at the analogue's guarantee level; add
+  only what differs and prefer the simpler way. A review finding that asks for more than the
+  analogue gives, or for a guarantee nobody required, is dropped with a reason.
+- Add no requirement the task or the operator did not state (atomicity, stronger guarantees,
+  broader coverage); ask first, with its cost.
+- Test one component's logic with host-free tests and fakes; keep E2E for physical contracts.
+  Keep tests proportionate: few outcome-level tests, reuse fixtures; review flags test bloat.
 
 ## Choose checks by risk
 
@@ -68,6 +77,8 @@ Read by task; links are relative to this skill.
   inputs. Installed-runtime and reboot checks package that worktree and install it through the
   supported installer. A published release is only a problem-reproduction baseline.
 - Source-text assertions belong only to explicit source-level contracts.
+- VM lanes and Periodic dispatches run only on a candidate that passed required review; a repair
+  found by a VM run goes through review again.
 - Before an expensive VM check, run changed-component unit/contract checks, then the smallest
   [fixture preflight](../../../docs/test-vms.md#fixture-preflight), then the affected lane. Reuse a
   current applicable PASS. If no local check can prove the physical contract, record that limit
@@ -86,10 +97,12 @@ Read by task; links are relative to this skill.
 - Also run the existing tests and lanes the change can break outside its own area: shared code,
   callers, affected profiles. A whole Periodic run is not required. Merge only when they show
   nothing existing breaks.
-- A test that fails on the default branch or its scheduled runs, even once on a loaded runner, is
-  a defect, not a tolerated flake. Plan its fix at once and queue it first; tell the operator
-  which merged change let it in and which check missed it. Make timing-dependent tests wait for
-  completed work, not deadlines.
+- A test that fails, even once on a loaded runner, is a defect, not a tolerated flake. Triage it
+  first: a regression of the PR is fixed in that PR; a failure matching an existing task or an
+  open `check-*` task goes there; one-off infrastructure is not a defect. Only an independent real
+  defect gets a new `bp0` task, created and queued first without asking. For the default branch or
+  its scheduled runs, also tell the operator which merged change let it in and which check missed
+  it. Make timing-dependent tests wait for completed work, not deadlines.
 - Planned checks on available allocated VMs are agent work: complete them before readiness.
 - Release preparation, acceptance and publication follow the
   [agent release workflow](../../../docs/reference/release-publication.md#agent-release-workflow).
@@ -116,7 +129,12 @@ Read by task; links are relative to this skill.
 
 - Run `gh workflow run`, `gh run rerun`, `gh pr create`, `gh pr update-branch`, and
   `git push` only through `dev/ci/ci-pace.sh`, and use one blocking background command
-  for long waits, with `dev/ci/await-run.sh` for CI runs.
+  for long waits, with `dev/ci/await-run.sh` for CI runs. Poll long waits every 30 minutes or
+  more; a waiting worker ends its turn only for a result, a blocker or a needed decision. Long
+  Actions queues are normal: restart only a job that started and hung.
+- A Periodic E2E run is finished only when its `Nested VM checks on Intel … for run N` retry runs
+  have finished. Re-dispatch a default-branch Periodic run cancelled for capacity once runners free
+  up; merged code always gets a completed run.
 - By default a change ships as one PR: the first commit adds the mechanism without changing
   behavior, the second changes behavior, and the first review round goes commit by commit.
   A task ships as one PR; moving existing code onto shared primitives is a separate task.
@@ -157,6 +175,8 @@ Read by task; links are relative to this skill.
 - On every bridge `start`, pass the role class's `Compact at` (integer tokens) as `--compact-window`;
   for "default" pass none. Pass it only when the installed bridge's `start --help` lists
   `--compact-window`; otherwise launch without it.
+- Every assignment says: delete only literal absolute paths, with no globs, variables, `$(...)` or
+  relative paths in delete targets. Codex workers do not read Claude's instructions.
 - Use the installed bridge skill.
   `--approve-for-me` forces a sandbox in which protected-runtime tests and the GitHub broker fail.
 - Scratch files are per session and disposable. Never rely on another session's scratch paths,
@@ -172,11 +192,14 @@ Read by task; links are relative to this skill.
   [repair after a failure](../../../docs/testing.md#repair-after-a-failure) and
   [evidence handoff](../../../docs/testing.md#evidence-handoff-and-cache-cleanup). Keep global
   settings and existing runner infrastructure unchanged.
+- **Developer:** after required review accepted the pushed candidate, dispatch the owning Periodic
+  E2E profile and lane checks on its branch, on every image each check declares, and report the
+  run URLs.
 - **Reviewer:** assess execution evidence by the same execution principles.
 - **Describer:** English Markdown; omit statistics.
 
 ## Environment
 
 - Use allocated test targets within the VM guide's ownership boundary. Ask the operator to run
-  exact commands that need operator access or `sudo`.
+  exact commands that need operator or host access.
 - Exclude production updates and post-deployment checks from development plans and follow-up tasks.

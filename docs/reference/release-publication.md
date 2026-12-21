@@ -365,6 +365,8 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   result; every candidate runs every check. External checks follow [external checks](#external-checks).
 - Release acceptance has priority on CI. While a Release VM checks run is active, agents start no
   long hosted dispatches such as Periodic E2E.
+- Release notes carry only new information: new limits, briefly. They do not restate default
+  behavior such as working rollback.
 - Release repairs land as reviewed PRs to the release base; each repair needs a new candidate, which
   runs every check again. Diagnose a failed hosted check from its `hosted-diagnostics-*` artifact.
 - Every release is prepared from a release branch at the candidate, also at the default branch

@@ -1407,6 +1407,7 @@ print('authentic predecessor init, explicit service registration and typed cold 
 # A failed old service install leaves a new instance and an unfinished active release.
 published_hop = fixture.split('  # Rollback needs a published release', 1)[1].split('  # An agent shell', 1)[0].split('\n', 1)[1]
 hop_helper = re.search(r'^advance_published_broker\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
+update_helper = re.search(r'^p0_yard_update\(\) \{ .*?^\}$', pathlib.Path(__file__).with_name('p0-guest.sh').read_text(), re.M | re.S)[0]
 for case, wanted in (
     ('ordinary', ['update']),
     ('bridge', ['update', 'repair', 'resume', 'install', 'verify-filter']),
@@ -1468,7 +1469,7 @@ incus() {
 die() { printf '%s\n' "$*" >&2; exit 2; }
 '''
         matcher = re.search(r'^predecessor_bridge_failure\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
-        script += matcher + '\n' + hop_helper + '\n' + published_hop
+        script += matcher + '\n' + update_helper + '\n' + hop_helper + '\n' + published_hop
         script += '\nprintf "rollback=%s compatible=%s\\n" "$rollback_release" "$rollback_compatible"\n'
         result = subprocess.run(['bash', '-c', script, 'published-hop', directory, case],
                                 capture_output=True, text=True, timeout=5)

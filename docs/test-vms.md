@@ -81,6 +81,9 @@ For use from any yard without a checkout, see the
 `dev/agent-e2e.sh` sources that same client and adds worktree copying, lanes and phase evidence;
 its lease is bound to the wrapper and launching process. Guests get the Go toolchain that the
 staged `go.mod` selects from the controller as `/usr/local/bin/go`, so lanes do not download it.
+It runs only from a checkout at `/srv/workspaces/<ProjectID>/src`, so a worktree that runs lanes
+gets its own project directory, such as `/srv/workspaces/<ProjectID>-<branch>/src`, not a
+subdirectory of another project.
 
 ### Capacity and test scope
 

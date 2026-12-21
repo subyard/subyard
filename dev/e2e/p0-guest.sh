@@ -311,11 +311,13 @@ install_owner_runtime() {
 # reloads settings and does not carry command-only overrides, so the update gets none: it
 # reconciles credential sync units at the default location, and owner cleanup removes the
 # units this run owns. Other owner commands keep the isolated unit directory.
-p0_yard_update() { # yard [update arguments...]
+p0_yard_update() { # yard [update arguments...]; yard may be a shell function
   local yard="$1"
   shift
-  env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR \
+  (
+    unset SUBYARD_KEYS_SYSTEMD_DIR SUBYARD_KEYS_TOOLS_DIR SUBYARD_POWER_LIBEXEC_DIR
     "$yard" update "$@"
+  )
 }
 
 p0_apply_release_update() {
