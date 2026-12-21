@@ -611,18 +611,22 @@ mktemp() {
 }
 PREFLIGHT_HOOK
 rmdir "$bundle_extract/config/installation-capabilities.json"
-for boundary_case in absent malformed old-engine api; do
+for boundary_case in absent malformed old-engine api foreign-installation; do
   case "$boundary_case" in
     absent) ;;
     malformed) printf '{' > "$bundle_extract/config/installation-capabilities.json" ;;
-    old-engine|api)
+    old-engine|api|foreign-installation)
       cp "$ROOT/config/installation-capabilities.json" "$bundle_extract/config/installation-capabilities.json"
       cat > "$bundle_extract/bin/yard-engine" <<'NO_INSTALLATION_API'
 #!/bin/sh
 [ "${1:-}" = --version ] && { echo 'yard-engine 1.0.0-test'; exit 0; }
 NO_INSTALLATION_API
-      if [ "$boundary_case" = api ]; then
+      if [ "$boundary_case" != old-engine ]; then
         printf '%s\n' '[ "${1:-}" = _bootstrap-draft-capability ] && { echo private-release-draft-v1; exit 0; }' >> "$bundle_extract/bin/yard-engine"
+      fi
+      if [ "$boundary_case" = foreign-installation ]; then
+        # shellcheck disable=SC2016 # expanded by the stub engine
+        printf '%s\n' '[ "${1:-}" = _single-installation ] && { echo single-installation-v1; echo "another Subyard installation uses this host'"'"'s Incus; installing $2 $3" >&2; exit 1; }' >> "$bundle_extract/bin/yard-engine"
       fi
       printf 'exit 2\n' >> "$bundle_extract/bin/yard-engine"
       chmod 0755 "$bundle_extract/bin/yard-engine" ;;
@@ -700,6 +704,10 @@ PY
     case "$boundary_case" in
       absent) grep -Fq 'full bootstrap requires installation-inventory-v1 capability' "$TMP/boundary-$boundary_case-$boundary_kind.log" ;;
       malformed) grep -Fq 'unsupported installation capability' "$TMP/boundary-$boundary_case-$boundary_kind.log" ;;
+      foreign-installation)
+        grep -Fq "bootstrap-runtime: another Subyard installation uses this host's Incus; installing $boundary_home/.subyard $boundary_home/.config/subyard" "$boundary_log" \
+          && ! grep -Fq 'channel=stable' "$boundary_log" \
+          || fail 'bootstrap did not refuse another installation before installing' ;;
       old-engine)
         grep -Fq 'Subyard 1.0.0-test does not support this bootstrap' "$TMP/boundary-$boundary_case-$boundary_kind.log"
         mapfile -t preflight < "$preflight_record"

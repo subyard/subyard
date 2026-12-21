@@ -999,6 +999,13 @@ client types only a permission error of the socket dial as `domain.ErrIncusAcces
 Profile runtime handlers that run the `incus` CLI themselves report their own
 permission-denied observation failure instead.
 
+A host runs one Subyard installation, identified by the operator UID, data home and config
+home recorded on its Incus projects. While this installation owns no such project, the
+installer (through the verified engine's `_single-installation` check, before consent) and
+`yard init` (with its native owner checks, again after a deferred Incus stage) refuse when
+the projects of another installation exist, naming each one. Projects without owner markers
+name no installation and are ignored; an unreadable Incus passes the installer check.
+
 Schema-1 installation identity and protected metadata publication are shared by bootstrap,
 runtime publication, candidate activation and ownership consumers. The candidate advertises
 `installation-runtime-v1` and assesses missing runtime inventory as an activation step,

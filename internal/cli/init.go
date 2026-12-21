@@ -1211,7 +1211,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		// Planning may have deferred the owner check until this stage granted
 		// access. Repeat it strictly before any instance stage or yard write.
 		owners, ownershipErr := cli.observeNativeOwner(ctx, execution.loaded)
-		if err := domain.CollectRefusals(cli.checkNativeTargets(execution.loaded, false, owners), ownershipErr); err != nil {
+		if err := domain.CollectRefusals(cli.checkNativeTargets(execution.loaded, false, owners), ownershipErr, cli.checkSingleInstallation(ctx, execution.loaded)); err != nil {
 			return err
 		}
 		// The installer activates access in this process. Keep the approved
