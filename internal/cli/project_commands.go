@@ -409,9 +409,9 @@ func (cli *CLI) prepareProjectImport(
 		projectName = requestedName
 	}
 	if !domain.SafeProjectName(projectName) {
-		return nil, fmt.Errorf(
+		return nil, domain.UsageError{Cause: fmt.Errorf(
 			"invalid project name %q; choose a safe name with --name", projectName,
-		)
+		)}
 	}
 	selected, err := cli.routeProjectSource(ctx, loaded.Context, hostPath, targetYard)
 	if err != nil {
@@ -519,7 +519,7 @@ func (cli *CLI) prepareProjectClone(
 		name = strings.TrimSuffix(filepath.Base(url), ".git")
 	}
 	if !domain.SafeProjectName(name) {
-		return nil, fmt.Errorf("invalid project name %q; choose a safe name with --name", name)
+		return nil, domain.UsageError{Cause: fmt.Errorf("invalid project name %q; choose a safe name with --name", name)}
 	}
 	selected, err := cli.routeProjectSource(ctx, loaded.Context, url, targetYard)
 	if err != nil {

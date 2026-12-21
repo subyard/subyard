@@ -377,10 +377,6 @@ func (cli *CLI) earlyStage(inv *invocation) (int, bool) {
 	case grammar.EarlyInstallationCheck:
 		return cli.runInstallationCheck(ctx, inv.explicit, arguments), true
 	case grammar.EarlyHelp:
-		if args := grammar.WithoutConsent(arguments); len(args) != 0 && !grammar.HelpRequested(args) {
-			cli.errorf("help takes no arguments")
-			return 2, true
-		}
 		cli.usage()
 		return 0, true
 	case grammar.EarlyRPC:

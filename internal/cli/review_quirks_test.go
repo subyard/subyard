@@ -99,7 +99,6 @@ func TestCoreFamilyUsageRefusals(t *testing.T) {
 		{"codex bogus", "codex"},
 		{"config bogus", "config set"},
 		{"migrate --bogus", ""},
-		{"help --bogus", ""},
 		{"host bogus", "host add"},
 		{"_info --bogus", ""},
 		{"init --bogus", "init --profile"},
@@ -139,6 +138,8 @@ func TestCoreFamilyUsageRefusals(t *testing.T) {
 		// usage forwards its operands to ccusage. Resource verbs are validated
 		// by their owning handlers and covered by the synthetic resource tests.
 		command.FamilyUsage: true, command.FamilyResourceVerb: true,
+		// Help always prints top-level usage, including when given a topic.
+		command.FamilyHelp: true,
 	}
 	for _, test := range cases {
 		definition, ok := manifest.Lookup(strings.Fields(test.unknown)[0])
@@ -162,5 +163,30 @@ func TestCoreFamilyUsageRefusals(t *testing.T) {
 		if !covered[family] {
 			t.Errorf("no usage case for %s", family)
 		}
+	}
+}
+
+func TestHelpTopicKeepsUnauditedUsage(t *testing.T) {
+	result := runGoldenShape(t, runShape{args: []string{"help", "status"}})
+	if !strings.HasPrefix(result, "exit: 0\n") || !strings.Contains(result, "Usage: yard [option]") ||
+		!strings.HasSuffix(result, "--- effects\n--- audit\n") {
+		t.Fatalf("help topic did not show unaudited usage: %s", result)
+	}
+}
+
+func TestInvalidProjectNamesAreUsageErrors(t *testing.T) {
+	for _, invocation := range []string{"clone https://example.invalid/repo.git ../x", "sync --name ../x"} {
+		t.Run(invocation, func(t *testing.T) {
+			args := strings.Fields(invocation)
+			message := `invalid project name "../x"; choose a safe name with --name`
+			if result := runGoldenShape(t, runShape{args: args}); !strings.HasPrefix(result, "exit: 2\n") ||
+				!strings.Contains(result, "yard: prepare "+args[0]+": "+message+"\n") {
+				t.Errorf("expected CLI usage refusal, got %s", result)
+			}
+			world := newGoldenWorld(t, "")
+			if result := goldenRPCPlan(t, world, map[string]any{"command": args[0], "arguments": args[1:]}); result != "invalid_params: "+message {
+				t.Errorf("expected RPC invalid_params, got %s", result)
+			}
+		})
 	}
 }
