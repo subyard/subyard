@@ -33,12 +33,67 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex open
 
 === codex export --config --check
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare codex: --config requires one absolute GUI configuration path
 --- effects
 --- audit
+
+=== codex export --config
+exit: 2
+--- stdout
+--- stderr
+yard: prepare codex: --config requires one absolute GUI configuration path
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex export --config
+
+=== codex export --config /one --config /two
+exit: 2
+--- stdout
+--- stderr
+yard: prepare codex: --config requires one absolute GUI configuration path
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex export --config /one --config /two
+
+=== codex export open
+exit: 2
+--- stdout
+--- stderr
+yard: prepare codex: choose exactly one action: export or open
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex export open
+
+=== codex bogus
+exit: 2
+--- stdout
+--- stderr
+yard: prepare codex: unexpected argument "bogus"; use export|open [--check] [--config PATH]
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex bogus
+
+=== codex
+exit: 2
+--- stdout
+--- stderr
+yard: prepare codex: choose an action: export or open
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex
 
 === [incus] codex export --check
 exit: 1

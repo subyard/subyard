@@ -70,7 +70,7 @@ func (prepared *preparedCommand) prepareClientProjects(ctx context.Context, _ *i
 	cli := prepared.CLI
 	request, err := parseClientProjectsArguments(prepared.Arguments)
 	if err != nil {
-		return err
+		return domain.UsageError{Cause: err}
 	}
 	export, route, yard, err := cli.selectedClientProjects(ctx, prepared.Loaded, cli.selectedYard())
 	if err != nil {

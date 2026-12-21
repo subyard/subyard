@@ -41,7 +41,8 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 	if errors.Is(err, domain.ErrPlanStale) {
 		code = 1
 	}
-	if errors.Is(err, errNetworkUsage) || errors.Is(err, errHostUsage) || errors.Is(err, errConfigUsage) {
+	var commandUsage domain.UsageError
+	if errors.As(err, &commandUsage) || errors.Is(err, errNetworkUsage) || errors.Is(err, errHostUsage) || errors.Is(err, errConfigUsage) {
 		code = 2
 	}
 	// Only configuration validation and usage causes go through the renderer.

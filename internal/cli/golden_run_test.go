@@ -149,8 +149,12 @@ code ghost
 codex --help
 codex export --check
 codex open
-# C2-QUIRK: --check as the value of --config is no check for the parser, but skips the audit.
 codex export --config --check
+codex export --config
+codex export --config /one --config /two
+codex export open
+codex bogus
+codex
 [incus] codex export --check
 export --help
 export ghost
