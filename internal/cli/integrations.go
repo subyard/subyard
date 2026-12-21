@@ -289,11 +289,11 @@ func (cli *CLI) queryIntegrationStatus(ctx context.Context, loaded config.Loaded
 		if err != nil {
 			return integrationStatus{}, err
 		}
-		defer session.close()
-		if err := session.negotiate(ctx); err != nil {
+		defer session.Close()
+		if err := session.Negotiate(ctx); err != nil {
 			return integrationStatus{}, err
 		}
-		return session.integrationStatus(ctx, loaded.Context, cli.ensureOperationID(), id)
+		return ownerIntegrationStatus(ctx, session, loaded.Context, cli.ensureOperationID(), id)
 	}
 	status := integrationStatus{Yard: loaded.Context.YardName, ID: id, Selection: loaded.Integrations, Observed: "unknown", ObservedScope: "yard"}
 	for _, component := range loaded.IntegrationInventory() {

@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -194,11 +193,10 @@ func (cli *CLI) remoteYardStatus(ctx context.Context, yard domain.Context) (doma
 	if ownerYard == "" {
 		ownerYard = "default"
 	}
-	process, err := transport.SSHYard("ssh", yard.OwnerEndpoint, ownerYard, 3*time.Second)
+	process, err := cli.native().OwnerSSH().Owner(yard.OwnerEndpoint, ownerYard, remoteYardStatusTimeout)
 	if err != nil {
 		return domain.YardStatus{}, err
 	}
-	process.Timeout = remoteYardStatusTimeout
 	return (ownerinventory.Client{Transport: process}).YardStatus(ctx)
 }
 
@@ -221,11 +219,10 @@ func (cli *CLI) remoteOwnerYardStatus(
 	if destination == "" {
 		return domain.YardStatus{}, "", fmt.Errorf("OwnerHost %q has no registered connection", hostID)
 	}
-	process, err := transport.SSHYard("ssh", destination, yardName, 3*time.Second)
+	process, err := cli.native().OwnerSSH().Owner(destination, yardName, remoteYardStatusTimeout)
 	if err != nil {
 		return domain.YardStatus{}, "", err
 	}
-	process.Timeout = remoteYardStatusTimeout
 	status, err := (ownerinventory.Client{Transport: process}).YardStatus(ctx)
 	return status, destination, err
 }
@@ -372,6 +369,7 @@ func (cli *CLI) allOwnerInventories(
 	sort.Slice(requests, func(i, j int) bool {
 		return requests[i].connection.Destination < requests[j].connection.Destination
 	})
+	ssh := cli.native().OwnerSSH()
 	remoteResults := make([]ownerInventoryResult, len(requests))
 	var wait sync.WaitGroup
 	// Each network call is bounded after its SSH trust gate. Human fingerprint
@@ -386,14 +384,11 @@ func (cli *CLI) allOwnerInventories(
 				// listing must never turn an unconfirmed TOFU observation into
 				// controller-managed SSH trust; explicit `yard host add` owns that
 				// confirmation and transaction.
-				process, clientErr := transport.SSH(
-					"ssh", request.connection.Destination, 3*time.Second,
-				)
+				process, clientErr := ssh.Owner(request.connection.Destination, "", 8*time.Second)
 				if clientErr != nil {
 					remoteResults[index].err = clientErr
 					return
 				}
-				process.Timeout = 8 * time.Second
 				client := ownerinventory.Client{Transport: process}
 				read := (ownerinventory.LegacyService{
 					Store: connectionStore, Clock: cli.options.Clock,
@@ -410,9 +405,7 @@ func (cli *CLI) allOwnerInventories(
 				}
 				return
 			}
-			client, clientErr := connectionStore.TrustedSSHClient(
-				request.connection, "ssh", 3*time.Second,
-			)
+			client, clientErr := connectionStore.TrustedSSHClient(request.connection, ssh)
 			if clientErr != nil {
 				remoteResults[index].err = clientErr
 				return
@@ -522,6 +515,7 @@ func (cli *CLI) observeOwnerInventories(
 		return connections[i].Destination < connections[j].Destination
 	})
 	cache := ownerinventory.Cache{Root: root}
+	ssh := cli.native().OwnerSSH()
 	remote := make([]ownerInventoryResult, len(connections))
 	common := ctx
 	var wait sync.WaitGroup
@@ -530,14 +524,11 @@ func (cli *CLI) observeOwnerInventories(
 		go func(index int, connection ownerinventory.Connection) {
 			defer wait.Done()
 			if connection.HostID == "" {
-				process, transportErr := transport.SSH(
-					"ssh", connection.Destination, 3*time.Second,
-				)
+				process, transportErr := ssh.Owner(connection.Destination, "", 8*time.Second)
 				if transportErr != nil {
 					remote[index].err = transportErr
 					return
 				}
-				process.Timeout = 8 * time.Second
 				inventory, fetchErr := (ownerinventory.Client{Transport: process}).Fetch(common, "")
 				if fetchErr != nil {
 					remote[index].err = fetchErr
@@ -558,7 +549,7 @@ func (cli *CLI) observeOwnerInventories(
 				read := (ownerinventory.Service{
 					Cache: cache, Store: &connectionStore, Clock: cli.options.Clock,
 					Fetch: func(fetchCtx context.Context, _ string) (domain.OwnerInventory, error) {
-						client, err := connectionStore.TrustedSSHClient(connection, "ssh", 3*time.Second)
+						client, err := connectionStore.TrustedSSHClient(connection, ssh)
 						if err != nil {
 							return domain.OwnerInventory{}, err
 						}
@@ -570,9 +561,8 @@ func (cli *CLI) observeOwnerInventories(
 				}
 				return
 			}
-			process, transportErr := transport.SSH("ssh", connection.Destination, 3*time.Second)
+			process, transportErr := ssh.Owner(connection.Destination, "", 8*time.Second)
 			if transportErr == nil {
-				process.Timeout = 8 * time.Second
 				inventory, fetchErr := (ownerinventory.Client{Transport: process}).Fetch(common, connection.HostID)
 				if fetchErr == nil {
 					remote[index] = ownerInventoryResult{inventory: inventory, fetchedAt: now}

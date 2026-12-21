@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"net/netip"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
@@ -25,6 +28,10 @@ type NativePorts interface {
 	ProjectExportStore(directory string) ports.ProjectExportStore
 	VSCode(program string, environment []string) ports.VSCode
 	RemoteControl(home, configHome, dataHome, publicKey string, environment []string, timeout time.Duration) ports.RemoteControl
+	OwnerSSH() ownerinventory.SSH
+	// OpenOwnerSession starts an RPC session with the yard engine at a
+	// destination; its SSH process runs with environment from directory.
+	OpenOwnerSession(ctx context.Context, destination, yard string, environment []string, directory string) (owners.Session, error)
 	LocalAddresses() ([]netip.Addr, error)
 	CredentialMetadata(root string) ports.CredentialMetadataReader
 }

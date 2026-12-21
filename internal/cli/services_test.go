@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/adapters/transport"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -25,7 +27,7 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func exactOwnerSessionFixture(t *testing.T, handler *rpcHandler) *ownerRPCSession {
+func exactOwnerSessionFixture(t *testing.T, handler *rpcHandler) owners.Session {
 	t.Helper()
 	client, server := net.Pipe()
 	done := make(chan error, 1)
@@ -45,8 +47,8 @@ func exactOwnerSessionFixture(t *testing.T, handler *rpcHandler) *ownerRPCSessio
 			t.Error("owner session leaked")
 		}
 	})
-	session := &ownerRPCSession{codec: rpc.NewCodec(client, client), close: client.Close}
-	if err := session.negotiate(context.Background()); err != nil {
+	session := transport.NewOwnerSession(rpc.NewCodec(client, client), client.Close)
+	if err := session.Negotiate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	return session
@@ -316,7 +318,7 @@ func TestInfrastructureServiceExactOwnerRPCRejectsStaleTargets(t *testing.T) {
 			if kind == "expected-owner" {
 				arguments = append(arguments, "--expect-owner", "another-owner")
 			}
-			planErr := session.call(context.Background(), "operation.plan", "service-rpc", map[string]any{"command": "test-vms", "arguments": arguments, "exact": true, "stepSchema": 1}, &plan)
+			planErr := session.Call(context.Background(), "operation.plan", "service-rpc", map[string]any{"command": "test-vms", "arguments": arguments, "exact": true, "stepSchema": 1}, &plan)
 			if kind == "expected-owner" {
 				var fault *rpc.Error
 				if !errors.As(planErr, &fault) || fault.Code != domain.PlanStaleCode || len(runner.Requests) != 0 {
@@ -345,7 +347,7 @@ func TestInfrastructureServiceExactOwnerRPCRejectsStaleTargets(t *testing.T) {
 			if kind != "success" && program.checkServiceSelection(context.Background(), loaded, selection) == nil {
 				t.Fatal("changed target accepted by service guard")
 			}
-			_, err = session.execute(context.Background(), plan)
+			_, err = session.Execute(context.Background(), plan)
 			if kind == "success" {
 				if err != nil || len(runner.Requests) != 1 {
 					t.Fatalf("owner execute: %v calls=%d", err, len(runner.Requests))

@@ -130,7 +130,7 @@ func (cli *CLI) prepareHostOperation(ctx context.Context, loaded config.Loaded, 
 		if err := cli.guardHostLegacyRoutes(ctx, loaded, operation.connection); err != nil {
 			return nil, err
 		}
-		client, err := operation.store.TrustedSSHClient(operation.connection, "ssh", 3*time.Second)
+		client, err := operation.store.TrustedSSHClient(operation.connection, cli.native().OwnerSSH())
 		if err != nil {
 			return nil, fmt.Errorf("prepare OwnerHost %q removal refresh: %w", target, err)
 		}
@@ -166,11 +166,11 @@ func (cli *CLI) prepareHostOperation(ctx context.Context, loaded config.Loaded, 
 	if !domain.SafeSSHTarget(endpoint) {
 		return nil, fmt.Errorf("%w: invalid owner endpoint %q", errHostUsage, endpoint)
 	}
-	trust, err := ownerinventory.AssessSSHHostKey(ctx, operation.store.Root, "ssh", endpoint, 3*time.Second)
+	trust, err := cli.native().OwnerSSH().AssessHostKey(ctx, operation.store.Root, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("assess OwnerHost SSH key: %w", err)
 	}
-	client, err := ownerinventory.CandidateSSHClient(operation.store.Root, endpoint, trust, "ssh", 3*time.Second)
+	client, err := ownerinventory.CandidateSSHClient(operation.store.Root, endpoint, trust, cli.native().OwnerSSH())
 	if err != nil {
 		return nil, fmt.Errorf("prepare OwnerHost candidate transport: %w", err)
 	}

@@ -12,13 +12,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/state"
 )
 
@@ -41,7 +39,7 @@ type ownerProjectExport struct {
 }
 
 type controllerProjectExport struct {
-	store *projectruntime.PreparedPatchStore
+	store ports.PreparedProjectExport
 }
 
 func hydrateExportProject(project *projectExecution, owner domain.ProjectRecord) error {
@@ -82,14 +80,12 @@ func (execution *projectExecution) prepareProjectExportDestination(ctx context.C
 		return err
 	}
 	store := cli.projectExportStore(execution.Loaded)
-	var prepared *projectruntime.PreparedPatchStore
+	var prepared ports.PreparedProjectExport
 	var err error
 	switch store := store.(type) {
-	case projectruntime.PatchStore:
-		prepared, err = store.Prepare(execution.Record.ProjectID)
-	case *projectruntime.PatchStore:
-		prepared, err = store.Prepare(execution.Record.ProjectID)
-	case *projectruntime.PreparedPatchStore:
+	case ports.ProjectExportPreparer:
+		prepared, err = store.PrepareExport(execution.Record.ProjectID)
+	case ports.PreparedProjectExport:
 		prepared, err = store, store.Check()
 	default:
 		return errors.New("exact export requires the native retained patch publisher")
@@ -314,29 +310,27 @@ func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context)
 		if priorClose != nil {
 			prior = priorClose()
 		}
-		err := session.close()
-		_, _ = cli.options.Stderr.Write(session.diagnostics())
+		err := session.Close()
+		_, _ = cli.options.Stderr.Write(session.Diagnostics())
 		return errors.Join(prior, err)
 	}
-	if err := session.negotiate(ctx); err != nil {
+	if err := session.Negotiate(ctx); err != nil {
 		return err
 	}
-	if err := session.requireOperationSteps(); err != nil {
+	if err := session.RequireOperationSteps(); err != nil {
 		return err
 	}
-	var ownerProjects rpcProjectList
-	if err := session.call(ctx, rpc.MethodProjectList, cli.ensureOperationID(), struct {
-		Live bool `json:"live"`
-	}{false}, &ownerProjects); err != nil {
+	ownerProjects, err := session.Projects(ctx, cli.ensureOperationID())
+	if err != nil {
 		return err
 	}
 	var ownerRecord *domain.ProjectRecord
-	for index := range ownerProjects.Projects {
-		if ownerProjects.Projects[index].ProjectID == project.Record.ProjectID {
+	for index := range ownerProjects {
+		if ownerProjects[index].ProjectID == project.Record.ProjectID {
 			if ownerRecord != nil {
 				return errors.New("owner export project identity is ambiguous")
 			}
-			ownerRecord = &ownerProjects.Projects[index]
+			ownerRecord = &ownerProjects[index]
 		}
 	}
 	if ownerRecord == nil {
@@ -363,16 +357,16 @@ func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context)
 	if err := descriptor.validate(); err != nil {
 		return err
 	}
-	var exact appoperation.ExactPlan
-	if err := session.call(ctx, rpc.MethodOperationPlan, cli.ensureOperationID(), struct {
+	exact, err := session.Plan(ctx, cli.ensureOperationID(), struct {
 		Command    string                  `json:"command"`
 		Exact      bool                    `json:"exact"`
 		StepSchema int                     `json:"stepSchema"`
 		Export     ProjectExportDescriptor `json:"export"`
-	}{"export", true, 1, descriptor}, &exact); err != nil {
+	}{"export", true, 1, descriptor})
+	if err != nil {
 		return err
 	}
-	if err := session.validatePlan(exact, cli.ensureOperationID(), "export"); err != nil {
+	if err := appoperation.ValidateOwnerPlan(exact, cli.ensureOperationID(), "export"); err != nil {
 		return err
 	}
 	if !validExportDigest(exact.Digest) || len(exact.Plan.Steps) != 3 || exact.Plan.Confirmation != domain.ConfirmationNever {
@@ -390,7 +384,7 @@ func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context)
 		if err := project.controllerExport.store.Check(); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		response, err := session.execute(ctx, exact)
+		response, err := session.Execute(ctx, exact)
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
@@ -425,9 +419,7 @@ func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context)
 			}
 			defer func() { runErr = errors.Join(runErr, draft.Close()) }()
 		}
-		if err := session.call(ctx, rpc.MethodProjectCopyFinalize, exact.Plan.OperationID, struct {
-			Digest string `json:"digest"`
-		}{exact.Digest}, &response); err != nil {
+		if err := session.FinalizeProject(ctx, exact, &response); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		if response.Result.OperationID != exact.Plan.OperationID || response.Result.Status != "ok" {

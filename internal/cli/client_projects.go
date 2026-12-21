@@ -145,7 +145,7 @@ func (prepared *preparedCommand) prepareClientProjects(ctx context.Context, _ *i
 
 func (cli *CLI) fetchClientOwner(ctx context.Context, base config.Loaded, connection ownerinventory.Connection) (domain.OwnerInventory, error) {
 	store := ownerinventory.Connections{Root: filepath.Join(base.Context.Paths.DataHome, "owner-inventory")}
-	client, err := store.TrustedSSHClientReadOnly(connection, "ssh", 3*time.Second)
+	client, err := store.TrustedSSHClientReadOnly(connection, cli.native().OwnerSSH())
 	if err != nil {
 		return domain.OwnerInventory{}, err
 	}

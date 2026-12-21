@@ -99,15 +99,15 @@ func TestExactRPCRequiresCapabilityAndDiscardsOnDisconnect(t *testing.T) {
 		handler.closePlans()
 		done <- err
 	}()
-	session := ownerRPCSession{codec: rpc.NewCodec(client, client), close: client.Close}
-	if err = session.negotiate(context.Background()); err != nil {
+	session := transport.NewOwnerSession(rpc.NewCodec(client, client), client.Close)
+	if err = session.Negotiate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	var plan appoperation.ExactPlan
-	if err = session.call(context.Background(), "operation.plan", "disconnect", map[string]any{"command": "integration", "arguments": []string{"enable", "codex"}, "exact": true, "stepSchema": 1}, &plan); err != nil {
+	if err = session.Call(context.Background(), "operation.plan", "disconnect", map[string]any{"command": "integration", "arguments": []string{"enable", "codex"}, "exact": true, "stepSchema": 1}, &plan); err != nil {
 		t.Fatal(err)
 	}
-	_ = session.close()
+	_ = session.Close()
 	select {
 	case err = <-done:
 		if err != nil {
@@ -403,14 +403,14 @@ func TestOwnerRPCPlanEnvelope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := valid
 			tc.change(&p)
-			if err := (&ownerRPCSession{}).validatePlan(p, "envelope", "sync"); err == nil {
+			if err := appoperation.ValidateOwnerPlan(p, "envelope", "sync"); err == nil {
 				t.Fatal("malformed plan accepted")
 			}
 		})
 	}
 	// A controller clock must not reject an envelope issued by a skewed owner.
 	valid.Plan.Confirmed = true
-	if err := (&ownerRPCSession{}).validatePlan(valid, "envelope", "sync"); err != nil {
+	if err := appoperation.ValidateOwnerPlan(valid, "envelope", "sync"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -419,7 +419,7 @@ func TestOwnerRPCExecutionEnvelope(t *testing.T) {
 	for _, kind := range []string{"ok", "failed", "plan-identity", "result-identity"} {
 		t.Run(kind, func(t *testing.T) {
 			exact := appoperation.ExactPlan{Digest: strings.Repeat("a", 64), Plan: domain.OperationPlan{OperationID: "execute-envelope"}}
-			response := ownerOperationResponse{Plan: exact.Plan, Result: domain.AdapterResult{OperationID: exact.Plan.OperationID, Status: "ok"}}
+			response := appoperation.OwnerResponse{Plan: exact.Plan, Result: domain.AdapterResult{OperationID: exact.Plan.OperationID, Status: "ok"}}
 			switch kind {
 			case "failed":
 				response.Result.Status = "failed"
@@ -432,8 +432,8 @@ func TestOwnerRPCExecutionEnvelope(t *testing.T) {
 			if err := rpc.NewCodec(nil, &input).Write(rpc.Response{Version: rpc.ProtocolVersion, Type: "response", ID: "operation.execute", OperationID: exact.Plan.OperationID, Result: response}); err != nil {
 				t.Fatal(err)
 			}
-			session := ownerRPCSession{codec: rpc.NewCodec(&input, &output), close: func() error { return nil }}
-			got, err := session.execute(context.Background(), exact)
+			session := transport.NewOwnerSession(rpc.NewCodec(&input, &output), func() error { return nil })
+			got, err := session.Execute(context.Background(), exact)
 			if strings.HasSuffix(kind, "identity") {
 				if err == nil {
 					t.Fatal("mismatched identity accepted")

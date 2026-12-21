@@ -6,10 +6,8 @@ import (
 	"io"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -18,11 +16,10 @@ import (
 )
 
 func (cli *CLI) remoteReleaseReadiness(ctx context.Context, endpoint string) *domain.ReleaseReadiness {
-	process, err := transport.SSH("ssh", endpoint, 3*time.Second)
+	process, err := cli.native().OwnerSSH().Owner(endpoint, "", remoteYardStatusTimeout)
 	if err != nil {
 		return nil
 	}
-	process.Timeout = remoteYardStatusTimeout
 	readiness, err := (ownerinventory.Client{Transport: process}).ReleaseReadiness(ctx)
 	if err != nil {
 		return nil

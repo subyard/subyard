@@ -1063,11 +1063,11 @@ func (prepared *preparedCommand) prepareTestVMs(ctx context.Context, _ *initBoot
 		if err != nil {
 			return err
 		}
-		defer session.close()
-		if err := session.negotiate(ctx); err != nil {
+		defer session.Close()
+		if err := session.Negotiate(ctx); err != nil {
 			return err
 		}
-		if !slices.Contains(session.capabilities, ownerServicesCapability) {
+		if !slices.Contains(session.Capabilities(), ownerServicesCapability) {
 			return errors.New("owner service routing unavailable; update Subyard on the owner host")
 		}
 		if prepared.CLI.serviceExpectedOwner == "" {

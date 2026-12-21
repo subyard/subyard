@@ -20,7 +20,6 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/state"
 )
 
@@ -241,26 +240,26 @@ func (prepared *preparedCommand) prepareRemoteProjectCopy(ctx context.Context) (
 		if previousClose != nil {
 			prior = previousClose()
 		}
-		err := session.close()
-		_, _ = cli.options.Stderr.Write(session.diagnostics())
+		err := session.Close()
+		_, _ = cli.options.Stderr.Write(session.Diagnostics())
 		return errors.Join(prior, err)
 	}
-	if err := session.negotiate(ctx); err != nil {
+	if err := session.Negotiate(ctx); err != nil {
 		return err
 	}
-	if err := session.requireOperationSteps(); err != nil {
+	if err := session.RequireOperationSteps(); err != nil {
 		return err
 	}
-	var exact appoperation.ExactPlan
-	if err := session.call(ctx, rpc.MethodOperationPlan, cli.ensureOperationID(), struct {
+	exact, err := session.Plan(ctx, cli.ensureOperationID(), struct {
 		Command    string                       `json:"command"`
 		Exact      bool                         `json:"exact"`
 		Source     *ProjectCopySourceDescriptor `json:"source"`
 		StepSchema int                          `json:"stepSchema"`
-	}{"sync", true, &source, 1}, &exact); err != nil {
+	}{"sync", true, &source, 1})
+	if err != nil {
 		return err
 	}
-	if err := session.validatePlan(exact, cli.ensureOperationID(), "sync"); err != nil {
+	if err := appoperation.ValidateOwnerPlan(exact, cli.ensureOperationID(), "sync"); err != nil {
 		return err
 	}
 	prepared.Plan, prepared.ownerPlan, prepared.executeNoOp = exact.Plan, true, true
@@ -275,7 +274,7 @@ func (prepared *preparedCommand) prepareRemoteProjectCopy(ctx context.Context) (
 		if err := project.checkPreparedSource(ctx, cli); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		response, err := session.execute(ctx, exact)
+		response, err := session.Execute(ctx, exact)
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
@@ -312,9 +311,7 @@ func (prepared *preparedCommand) prepareRemoteProjectCopy(ctx context.Context) (
 		if err != nil || result.Status != "ok" {
 			return result, err
 		}
-		if err := session.call(ctx, rpc.MethodProjectCopyFinalize, exact.Plan.OperationID, struct {
-			Digest string `json:"digest"`
-		}{exact.Digest}, &response); err != nil {
+		if err := session.FinalizeProject(ctx, exact, &response); err != nil {
 			return result, err
 		}
 		if response.Result.OperationID != exact.Plan.OperationID || response.Result.Status != "ok" {

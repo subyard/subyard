@@ -5,6 +5,7 @@
 package wiring
 
 import (
+	"context"
 	"net/netip"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
+	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
@@ -85,4 +88,20 @@ func (Native) LocalAddresses() ([]netip.Addr, error) {
 // CredentialMetadata reads credential metadata under root.
 func (Native) CredentialMetadata(root string) ports.CredentialMetadataReader {
 	return credentialmeta.Reader{Root: root}
+}
+
+const ownerConnectTimeout = 3 * time.Second
+
+// OwnerSSH opens SSH transports to owner hosts.
+func (Native) OwnerSSH() ownerinventory.SSH {
+	return transport.OwnerSSH{Program: "ssh", ConnectTimeout: ownerConnectTimeout}
+}
+
+// OpenOwnerSession starts an RPC session with the yard engine at a destination.
+func (Native) OpenOwnerSession(ctx context.Context, destination, yard string, environment []string, directory string) (owners.Session, error) {
+	session, err := (transport.OwnerSSH{Program: "ssh", ConnectTimeout: ownerConnectTimeout}).OpenSession(ctx, destination, yard, environment, directory)
+	if err != nil {
+		return nil, err
+	}
+	return session, nil
 }
