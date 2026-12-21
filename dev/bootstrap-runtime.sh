@@ -562,8 +562,8 @@ jq -es --arg name "$name" --arg version "$VERSION" --arg sha "$actual" '
 ' "$probe_bundle.provenance.json" >/dev/null \
   || { printf 'bootstrap-runtime: provenance does not match the bundle\n' >&2; exit 1; }
 
-probe_engine() {
-  python3 - "$probe_bundle" "$1" "$2" <<'PY'
+probe_engine() { # <plan> <confirmation> [DATA_HOME CONFIG_HOME]
+  python3 - "$probe_bundle" "$@" <<'PY'
 import errno, fcntl, os, shutil, subprocess, sys, tarfile
 
 
@@ -604,6 +604,19 @@ try:
             probe = subprocess.run([executable, "_bootstrap-draft-capability"], **probe_options)
             if probe.returncode or probe.stdout != b"private-release-draft-v1\n":
                 sys.exit(2)
+            if len(sys.argv) == 6:
+                # One installation per host: refuse before consent and any write.
+                # An older engine prints no capability; a slow Incus does not block.
+                check_env = dict(options["env"], **{key: os.environ[key] for key in
+                    ("SUBYARD_INCUS_SOCKET", "INCUS_SOCKET", "INCUS_DIR") if key in os.environ})
+                try:
+                    check = subprocess.run([executable, "_single-installation", sys.argv[4], sys.argv[5]],
+                                           **dict(probe_options, env=check_env))
+                except subprocess.TimeoutExpired:
+                    check = None
+                if check is not None and check.stdout.startswith(b"single-installation-v1\n") and check.returncode == 1:
+                    sys.stderr.buffer.write(b"bootstrap-runtime: " + check.stderr)
+                    sys.exit(5)
             sys.stdout.buffer.write(os.fsencode(sys.argv[2]) + b"\n")
             sys.stdout.buffer.flush()
             if sys.argv[3] != "terminal":
@@ -655,7 +668,12 @@ else
 fi
 
 probe_result=0
-probe_engine "$plan" "$confirmation" || probe_result=$?
+# Only a first installation can be another installation on this host.
+if [ "$PUBLISH_ONLY" = 0 ] && [ "$existing_runtime" = 0 ]; then
+  probe_engine "$plan" "$confirmation" "$DATA_HOME" "$CONFIG_HOME" || probe_result=$?
+else
+  probe_engine "$plan" "$confirmation" || probe_result=$?
+fi
 case "$probe_result" in
   0) ;;
   2) refuse_unsupported_bootstrap ;;

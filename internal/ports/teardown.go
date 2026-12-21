@@ -186,3 +186,24 @@ type InstallationYard struct {
 	StoragePool string
 	StoragePath string
 }
+
+// InstallationOwner identifies one Subyard installation by the operator and
+// roots recorded on the Incus projects it created.
+type InstallationOwner struct {
+	UID        string
+	DataHome   string
+	ConfigHome string
+}
+
+// InstallationProject is one Incus project that carries the installation
+// marker, with its recorded owner. Owner fields may be empty on old projects.
+type InstallationProject struct {
+	Project string
+	Owner   InstallationOwner
+}
+
+// InstallationProjectReader lists installation-marked projects without
+// validating the rest of their ownership metadata.
+type InstallationProjectReader interface {
+	InstallationProjects(context.Context) ([]InstallationProject, error)
+}

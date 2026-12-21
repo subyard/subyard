@@ -189,6 +189,19 @@ if [ "$UPGRADE_ONLY" = 1 ]; then
 else
   nm_unmanaged_guard_early "$NM_GUARD_CONF" "$INCUS_BRIDGE"
 fi
+# One Subyard installation per host. Root reads the projects this operator may
+# not reach yet, right after the guard that protects networking against the
+# daemon its inventory may start, and refuses before any package, group,
+# storage, bridge or socket change. Standalone callers without the captured
+# helper leave the check to 'yard init'.
+if [ "$UPGRADE_ONLY" != 1 ] && [ -n "${SUBYARD_DISPATCHER_PATH:-}" ] && command -v incus >/dev/null 2>&1; then
+  case "$SUBYARD_DISPATCHER_PATH" in
+    /*) [ -x "$SUBYARD_DISPATCHER_PATH" ] ;;
+    *) false ;;
+  esac || die "the native installation check helper '$SUBYARD_DISPATCHER_PATH' is not an absolute executable path"
+  "$SUBYARD_DISPATCHER_PATH" _single-installation "$SUBYARD_HOME" "${SUBYARD_CONFIG_HOME:?}" "$operator_uid" >/dev/null \
+    || die "Incus was left unchanged"
+fi
 
 # Elevated Incus commands use root's HOME. Older Subyard runs could preserve the
 # operator's HOME across sudo and leave the Incus client directory root-owned,
