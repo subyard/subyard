@@ -51,7 +51,7 @@ func (cli *CLI) observeInitNativeOwner(ctx context.Context, loaded config.Loaded
 		errors.Is(err, domain.ErrIncusAccessDenied) && cli.coldInstallation() {
 		return nil, nil
 	}
-	return owners, domain.CollectRefusals(err, cli.checkSingleInstallation(ctx, loaded))
+	return owners, domain.CollectRefusals(err, cli.checkSingleInstallation(ctx, loaded, false))
 }
 
 // Collision assessment only resolves addresses. Full-inventory callers report

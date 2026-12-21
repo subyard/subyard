@@ -705,9 +705,15 @@ PY
       absent) grep -Fq 'full bootstrap requires installation-inventory-v1 capability' "$TMP/boundary-$boundary_case-$boundary_kind.log" ;;
       malformed) grep -Fq 'unsupported installation capability' "$TMP/boundary-$boundary_case-$boundary_kind.log" ;;
       foreign-installation)
-        grep -Fq "bootstrap-runtime: another Subyard installation uses this host's Incus; installing $boundary_home/.subyard $boundary_home/.config/subyard" "$boundary_log" \
-          && ! grep -Fq 'channel=stable' "$boundary_log" \
-          || fail 'bootstrap did not refuse another installation before installing' ;;
+        # An update of an installed runtime is never another installation.
+        if [ "$boundary_kind" = existing ]; then
+          ! grep -Fq 'another Subyard installation' "$boundary_log" \
+            || fail 'bootstrap refused an update as another installation'
+        else
+          grep -Fq "bootstrap-runtime: another Subyard installation uses this host's Incus; installing $boundary_home/.subyard $boundary_home/.config/subyard" "$boundary_log" \
+            && ! grep -Fq 'channel=stable' "$boundary_log" \
+            || fail 'bootstrap did not refuse another installation before installing'
+        fi ;;
       old-engine)
         grep -Fq 'Subyard 1.0.0-test does not support this bootstrap' "$TMP/boundary-$boundary_case-$boundary_kind.log"
         mapfile -t preflight < "$preflight_record"

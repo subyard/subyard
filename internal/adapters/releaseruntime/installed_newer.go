@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/blang/semver/v4"
 )
@@ -59,7 +60,7 @@ func (runtime *Runtime) prepareInstalledNewer(
 ) (Prepared, error) {
 	downgrade := "yard update --version " + parsed.version
 	if parsed.rootExplicit {
-		downgrade += " --runtime-root " + shellWord(parsed.root)
+		downgrade += " --runtime-root " + domain.ShellWord(parsed.root)
 	}
 	report := InstalledNewer{
 		InstalledVersion: installed.String(), LatestVersion: parsed.version,

@@ -194,6 +194,13 @@ cat > "$TMP/bin/dispatcher" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
   _confirm|_nm-guard-violations|_nm-guard-file-id) exec "$TEST_NATIVE_ENGINE" "$@" ;;
+  _single-installation)
+    [ "$#" = 4 ] && [ "$2" = "$TEST_DATA_HOME" ] && [ "$3" = "$SUBYARD_CONFIG_HOME" ] \
+      && [ "$4" = "$(/usr/bin/id -u)" ] || exit 96
+    [ -z "${TEST_EFFECT_LOG:-}" ] || printf 'dispatcher %s\n' "$1" >> "$TEST_EFFECT_LOG"
+    printf 'single-installation-v1\n'
+    [ -z "${TEST_SINGLE_INSTALLATION_REFUSAL:-}" ] || { printf '%s\n' "$TEST_SINGLE_INSTALLATION_REFUSAL" >&2; exit 1; }
+    exit 0 ;;
   _incus-bridge-firewall)
     [ "$#" = 3 ] && [ "$2" = incusbr0 ] && [ "$3" = "$(/usr/bin/id -u)" ] \
       && [ "$SUBYARD_USER" = "$TEST_OPERATOR_USER" ] && [ "$INCUS_REMOTE" = local ] || exit 96
@@ -399,6 +406,17 @@ for refusal in 'turns ipv4.routing off' 'no matching Subyard installation owners
     fail 'installer changed the bridge or pool before reporting the native refusal'
   fi
 done
+
+# Root refuses another installation on the host before any host change.
+: > "$bridge_fixture/calls"
+if TEST_POOL_MISSING=1 TEST_SINGLE_INSTALLATION_REFUSAL='another Subyard installation uses this host' run_bridge_installer; then
+  fail 'installer ignored another installation on the host'
+fi
+after_check="$(sed '1,/^dispatcher _single-installation$/d' "$bridge_fixture/calls")"
+grep -Fq 'another Subyard installation uses this host' "$bridge_fixture/output" \
+  && grep -Fxq 'dispatcher _single-installation' "$bridge_fixture/calls" \
+  && ! grep -Eq '^(incus (network|storage|admin|project)|systemctl|dispatcher)' <<< "$after_check" \
+  || fail 'installer changed the host before refusing another installation'
 
 # Root runs only an absolute, executable captured helper. Standalone trusted
 # callers leave an existing bridge to init.

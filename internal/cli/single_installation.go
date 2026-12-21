@@ -23,27 +23,30 @@ const SingleInstallationVerb = "_single-installation"
 const singleInstallationCapability = "single-installation-v1"
 
 // checkSingleInstallation refuses the first init of an installation on a host
-// whose Incus holds another installation's projects. A read that fails cannot
-// name an owner; init reports its own Incus access refusal, and a cold first
-// init repeats this check after its Incus stage grants access.
-func (cli *CLI) checkSingleInstallation(ctx context.Context, loaded config.Loaded) error {
+// whose Incus holds another installation's projects. Planning may not have
+// socket access yet: a failed read there names no owner, and the Incus stage
+// and the strict repeat after it decide. strict fails closed on a read error.
+func (cli *CLI) checkSingleInstallation(ctx context.Context, loaded config.Loaded, strict bool) error {
 	if loaded.Context.AccessKind == domain.AccessRemote {
 		return nil
 	}
 	native, _ := cli.statusPorts()
-	return singleInstallationRefusal(ctx, native, loaded.Context.Paths.DataHome, loaded.Context.Paths.ConfigHome)
+	self := ports.InstallationOwner{UID: strconv.Itoa(os.Getuid()), DataHome: loaded.Context.Paths.DataHome, ConfigHome: loaded.Context.Paths.ConfigHome}
+	return singleInstallationRefusal(ctx, native, self, strict)
 }
 
-func singleInstallationRefusal(ctx context.Context, native any, dataHome, configHome string) error {
+func singleInstallationRefusal(ctx context.Context, native any, self ports.InstallationOwner, strict bool) error {
 	reader, ok := native.(ports.InstallationProjectReader)
 	if !ok || ports.LocalInstallationAbsent(native) {
 		return nil
 	}
 	projects, err := reader.InstallationProjects(ctx)
 	if err != nil {
+		if strict {
+			return fmt.Errorf("check for another Subyard installation on this host: %w", err)
+		}
 		return nil
 	}
-	self := ports.InstallationOwner{UID: strconv.Itoa(os.Getuid()), DataHome: dataHome, ConfigHome: configHome}
 	return application.SingleInstallationRefusal(self, projects, installationUserName)
 }
 
@@ -55,28 +58,37 @@ func installationUserName(uid string) string {
 	return account.Username
 }
 
-// RunSingleInstallationCheck answers the installer before any repository
-// exists: DATA_HOME CONFIG_HOME are the roots it is about to install. It
-// prints the capability first, so an installer can tell an older engine apart;
-// an Incus that cannot be read passes.
+// RunSingleInstallationCheck answers installers before any repository
+// exists: DATA_HOME CONFIG_HOME are the roots being installed and OPERATOR_UID
+// defaults to the caller (root passes the operator's). It prints the
+// capability first, so an installer can tell an older engine apart; an Incus
+// that cannot be read passes, and init repeats the check strictly.
 func RunSingleInstallationCheck(ctx context.Context, arguments []string, stdout, stderr io.Writer) int {
 	if _, err := fmt.Fprintln(stdout, singleInstallationCapability); err != nil {
 		return 2
 	}
-	if len(arguments) != 2 {
-		fmt.Fprintf(stderr, "usage: %s DATA_HOME CONFIG_HOME\n", SingleInstallationVerb)
+	if len(arguments) != 2 && len(arguments) != 3 {
+		fmt.Fprintf(stderr, "usage: %s DATA_HOME CONFIG_HOME [OPERATOR_UID]\n", SingleInstallationVerb)
 		return 2
 	}
-	for _, path := range arguments {
+	for _, path := range arguments[:2] {
 		if !filepath.IsAbs(path) || filepath.Clean(path) == "/" {
 			fmt.Fprintf(stderr, "%s: installation roots must be absolute non-root paths\n", SingleInstallationVerb)
 			return 2
 		}
 	}
+	self := ports.InstallationOwner{UID: strconv.Itoa(os.Getuid()), DataHome: arguments[0], ConfigHome: arguments[1]}
+	if len(arguments) == 3 {
+		if _, err := strconv.ParseUint(arguments[2], 10, 32); err != nil {
+			fmt.Fprintf(stderr, "%s: invalid operator UID\n", SingleInstallationVerb)
+			return 2
+		}
+		self.UID = arguments[2]
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	native := incusclient.New(os.Getenv("SUBYARD_INCUS_SOCKET"), "projects")
-	if err := singleInstallationRefusal(ctx, native, arguments[0], arguments[1]); err != nil {
+	if err := singleInstallationRefusal(ctx, native, self, false); err != nil {
 		fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}

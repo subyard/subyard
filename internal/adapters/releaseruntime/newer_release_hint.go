@@ -2,10 +2,10 @@ package releaseruntime
 
 import (
 	"context"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/blang/semver/v4"
 )
@@ -58,7 +58,7 @@ func (runtime *Runtime) newerReleaseProbe(parsed options, configHome string) fun
 		}
 		command := "yard update --version " + version
 		if parsed.rootExplicit {
-			command += " --runtime-root " + shellWord(parsed.root)
+			command += " --runtime-root " + domain.ShellWord(parsed.root)
 		}
 		return NewerRelease{Version: version, Command: command}
 	}
@@ -89,13 +89,4 @@ func replaceableJournal(
 		return releasetransition.JournalRecord{}, releasetransition.ProtectedSnapshot{}, false
 	}
 	return journal, snapshot, true
-}
-
-var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=-]+$`)
-
-func shellWord(value string) string {
-	if plainShellWord.MatchString(value) {
-		return value
-	}
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

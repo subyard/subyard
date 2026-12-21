@@ -668,7 +668,8 @@ else
 fi
 
 probe_result=0
-if [ "$PUBLISH_ONLY" = 0 ]; then
+# Only a first installation can be another installation on this host.
+if [ "$PUBLISH_ONLY" = 0 ] && [ "$existing_runtime" = 0 ]; then
   probe_engine "$plan" "$confirmation" "$DATA_HOME" "$CONFIG_HOME" || probe_result=$?
 else
   probe_engine "$plan" "$confirmation" || probe_result=$?

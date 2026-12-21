@@ -24,11 +24,16 @@ func TestSingleInstallationRefusal(t *testing.T) {
 	}{
 		{name: "empty host"},
 		{name: "pre-marker project names no owner", projects: []ports.InstallationProject{{Project: "subyard-old"}}},
+		{name: "a UID alone is not this installation", projects: []ports.InstallationProject{
+			{Project: "subyard-uid", Owner: ports.InstallationOwner{UID: "1000"}}, {Project: "subyard-ann", Owner: other},
+		}, want: []string{"uid 1000; projects subyard-uid.", "as its user run: yard teardown --full."}},
 		{name: "own project", projects: []ports.InstallationProject{{Project: "subyard-default", Owner: self}, {Project: "subyard-ann", Owner: other}}},
 		{name: "every other installation", projects: []ports.InstallationProject{
 			{Project: "subyard-b", Owner: other}, {Project: "subyard-a", Owner: other}, {Project: "subyard-srv", Owner: sameUserOtherHome},
 		}, want: []string{
 			"user ann (uid 1001), data home /home/ann/.subyard, config home /home/ann/.config/subyard; projects subyard-a, subyard-b.",
+			"as its user run: SUBYARD_HOME=/home/ann/.subyard SUBYARD_CONFIG_HOME=/home/ann/.config/subyard yard teardown --full.",
+			"then run: incus project delete subyard-a; incus project delete subyard-b",
 			"uid 1000, data home /srv/subyard, config home /home/dev/.config/subyard; projects subyard-srv.",
 		}},
 	} {
