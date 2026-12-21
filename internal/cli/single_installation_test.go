@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -102,5 +103,44 @@ func TestInitOfAnExistingInstallationIgnoresOtherInstallations(t *testing.T) {
 	})
 	if code != 0 || strings.Contains(output, "another Subyard installation") {
 		t.Fatalf("init = %d, want the existing installation to pass:\n%s", code, output)
+	}
+}
+
+type installationProjectsReader []ports.InstallationProject
+
+func (projects installationProjectsReader) InstallationProjects(context.Context) ([]ports.InstallationProject, error) {
+	return projects, nil
+}
+
+// Shell stages pass symlink-resolved roots while markers record the configured
+// path; either side may name the ancestor link and the data home may not exist.
+func TestSingleInstallationComparesRootsThroughSymlinkedAncestors(t *testing.T) {
+	root := testkit.TempDir(t)
+	real := filepath.Join(root, "var-home", "dev")
+	if err := os.MkdirAll(filepath.Join(real, ".config", "subyard"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "var-home"), filepath.Join(root, "home")); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(root, "home", "dev")
+	owner := func(home string) ports.InstallationOwner {
+		return ports.InstallationOwner{UID: "1000", DataHome: filepath.Join(home, ".subyard"), ConfigHome: filepath.Join(home, ".config", "subyard")}
+	}
+	foreign := ports.InstallationProject{Project: "subyard-ann", Owner: ports.InstallationOwner{UID: "1001", DataHome: "/home/ann/.subyard"}}
+	for _, test := range []struct{ name, recorded, self string }{
+		{"marker through the link", linked, real},
+		{"stage through the link", real, linked},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			projects := installationProjectsReader{foreign, {Project: "subyard-default", Owner: owner(test.recorded)}}
+			if err := singleInstallationRefusal(context.Background(), projects, owner(test.self), true); err != nil {
+				t.Fatalf("own installation refused: %v", err)
+			}
+		})
+	}
+	err := singleInstallationRefusal(context.Background(), installationProjectsReader{foreign}, owner(linked), true)
+	if err == nil || !strings.Contains(err.Error(), "SUBYARD_HOME=/home/ann/.subyard yard teardown --full") {
+		t.Fatalf("refusal = %v, want the recorded root in its remedy", err)
 	}
 }

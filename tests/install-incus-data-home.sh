@@ -195,7 +195,7 @@ cat > "$TMP/bin/dispatcher" <<'SH'
 case "${1:-}" in
   _confirm|_nm-guard-violations|_nm-guard-file-id) exec "$TEST_NATIVE_ENGINE" "$@" ;;
   _single-installation)
-    [ "$#" = 4 ] && [ "$2" = "$TEST_DATA_HOME" ] && [ "$3" = "$SUBYARD_CONFIG_HOME" ] \
+    [ "$#" = 4 ] && [ "$2" = "$(realpath -m -- "$TEST_DATA_HOME")" ] && [ "$3" = "$SUBYARD_CONFIG_HOME" ] \
       && [ "$4" = "$(/usr/bin/id -u)" ] || exit 96
     [ -z "${TEST_EFFECT_LOG:-}" ] || printf 'dispatcher %s\n' "$1" >> "$TEST_EFFECT_LOG"
     printf 'single-installation-v1\n'

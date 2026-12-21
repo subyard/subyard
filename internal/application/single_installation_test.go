@@ -38,7 +38,7 @@ func TestSingleInstallationRefusal(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := SingleInstallationRefusal(self, test.projects, names)
+			err := SingleInstallationRefusal(self, test.projects, func(path string) string { return path }, names)
 			if len(test.want) == 0 {
 				if err != nil {
 					t.Fatalf("refusal = %v", err)

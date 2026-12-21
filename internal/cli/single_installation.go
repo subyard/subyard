@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -47,7 +49,31 @@ func singleInstallationRefusal(ctx context.Context, native any, self ports.Insta
 		}
 		return nil
 	}
-	return application.SingleInstallationRefusal(self, projects, installationUserName)
+	return application.SingleInstallationRefusal(self, projects, canonicalInstallationRoot, installationUserName)
+}
+
+// canonicalInstallationRoot resolves a root as realpath -m does: the longest
+// existing prefix through its symlinks, then the missing tail. Shell stages
+// see resolved roots while markers record the cleaned configured value, so
+// both sides compare resolved. An unresolvable prefix keeps the cleaned path.
+func canonicalInstallationRoot(path string) string {
+	path = filepath.Clean(path)
+	prefix, tail := path, ""
+	for {
+		resolved, err := filepath.EvalSymlinks(prefix)
+		if err == nil {
+			return filepath.Join(resolved, tail)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return path
+		}
+		parent := filepath.Dir(prefix)
+		if parent == prefix {
+			return path
+		}
+		tail = filepath.Join(filepath.Base(prefix), tail)
+		prefix = parent
+	}
 }
 
 func installationUserName(uid string) string {

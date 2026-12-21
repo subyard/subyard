@@ -1004,8 +1004,10 @@ home recorded on its Incus projects. While this installation owns no such projec
 projects of another installation are refused, each named with its teardown command: by a first
 install (the verified engine's `_single-installation` check, before consent), by `yard init`
 with its native owner checks, by the Incus stage as root before its first host change, and
-again, failing closed, after that stage. Projects without a recorded root name no installation
-of their own; an unreadable Incus passes the checks that precede the Incus stage.
+again, failing closed, after that stage. Roots are compared after symlink resolution, as
+`realpath -m` resolves them; refusals print the recorded values. The root pass reads only a
+running daemon. Projects without a recorded root name no installation of their own; an
+unreadable Incus passes the checks that precede the Incus stage.
 
 Schema-1 installation identity and protected metadata publication are shared by bootstrap,
 runtime publication, candidate activation and ownership consumers. The candidate advertises

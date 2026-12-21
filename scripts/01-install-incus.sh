@@ -56,9 +56,6 @@ fi
 [ -z "$APPROVED_OPERATOR_UID" ] || [ "$operator_uid" = "$APPROVED_OPERATOR_UID" ] \
   || die "operator numeric identity differs from the approved installer"
 
-# The installation identity as recorded on Incus projects, before path validation rewrites it.
-INSTALLATION_DATA_HOME="${SUBYARD_HOME:-}"
-
 # $SUBYARD_HOME is already resolved under the real operator by explicit context loading (it reads
 # the same SUDO_USER), so it points at the operator's home even though this script self-elevates.
 STORAGE_POOL="${STORAGE_POOL:-default}"
@@ -185,14 +182,17 @@ else
 fi
 require_root "$root_reason"
 # One Subyard installation per host. Root reads the projects this operator may
-# not reach yet and refuses before the first host change. Standalone callers
-# without the captured helper leave the check to 'yard init'.
-if [ "$UPGRADE_ONLY" != 1 ] && [ -n "${SUBYARD_DISPATCHER_PATH:-}" ] && command -v incus >/dev/null 2>&1; then
+# not reach yet and refuses before the first host change; the NetworkManager
+# guard below already writes host configuration, so a dormant daemon is not
+# socket-activated here and init's strict repeat after this stage decides.
+# Standalone callers without the captured helper leave the check to 'yard init'.
+if [ "$UPGRADE_ONLY" != 1 ] && [ -n "${SUBYARD_DISPATCHER_PATH:-}" ] && command -v incus >/dev/null 2>&1 \
+  && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet incus.service; then
   case "$SUBYARD_DISPATCHER_PATH" in
     /*) [ -x "$SUBYARD_DISPATCHER_PATH" ] ;;
     *) false ;;
   esac || die "the native installation check helper '$SUBYARD_DISPATCHER_PATH' is not an absolute executable path"
-  "$SUBYARD_DISPATCHER_PATH" _single-installation "$INSTALLATION_DATA_HOME" "${SUBYARD_CONFIG_HOME:?}" "$operator_uid" >/dev/null \
+  "$SUBYARD_DISPATCHER_PATH" _single-installation "$SUBYARD_HOME" "${SUBYARD_CONFIG_HOME:?}" "$operator_uid" >/dev/null \
     || die "Incus was left unchanged"
 fi
 # Package installation can restart incusd too. Protect host networking before

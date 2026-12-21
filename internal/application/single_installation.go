@@ -2,7 +2,6 @@ package application
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -13,20 +12,28 @@ import (
 // SingleInstallationRefusal refuses a first installation on a host whose Incus
 // already holds projects of another Subyard installation. An installation that
 // owns one of the projects is not new, so its re-runs pass. Projects without
-// any recorded owner predate the markers and name no installation. userName
-// resolves a UID to a login name, or returns "".
-func SingleInstallationRefusal(self ports.InstallationOwner, projects []ports.InstallationProject, userName func(string) string) error {
-	self = cleanInstallationOwner(self)
+// any recorded owner predate the markers and name no installation. Roots are
+// compared after canonical resolves them on both sides; refusals print the
+// recorded markers. userName resolves a UID to a login name, or returns "".
+func SingleInstallationRefusal(self ports.InstallationOwner, projects []ports.InstallationProject, canonical, userName func(string) string) error {
+	resolve := func(owner ports.InstallationOwner) ports.InstallationOwner {
+		for _, path := range []*string{&owner.DataHome, &owner.ConfigHome} {
+			if *path != "" {
+				*path = canonical(*path)
+			}
+		}
+		return owner
+	}
+	self = resolve(self)
 	foreign := map[ports.InstallationOwner][]string{}
 	for _, project := range projects {
-		owner := cleanInstallationOwner(project.Owner)
-		if owner == (ports.InstallationOwner{}) {
+		if project.Owner == (ports.InstallationOwner{}) {
 			continue
 		}
-		if sameInstallation(self, owner) {
+		if sameInstallation(self, resolve(project.Owner)) {
 			return nil
 		}
-		foreign[owner] = append(foreign[owner], project.Project)
+		foreign[project.Owner] = append(foreign[project.Owner], project.Project)
 	}
 	refusals := []error{}
 	for owner, names := range foreign {
@@ -52,15 +59,6 @@ func foreignInstallationRefusal(owner ports.InstallationOwner, projects []string
 	return fmt.Errorf(
 		"another Subyard installation uses this host's Incus: %s; projects %s. Subyard supports one installation per host: use that installation, or remove it first; as its user run: %s. If it no longer exists, remove the instances, images, profiles and volumes in each listed project, then run: %s",
 		describeInstallationOwner(owner, userName), strings.Join(projects, ", "), strings.Join(teardown, " "), strings.Join(deletes, "; "))
-}
-
-func cleanInstallationOwner(owner ports.InstallationOwner) ports.InstallationOwner {
-	for _, path := range []*string{&owner.DataHome, &owner.ConfigHome} {
-		if *path != "" {
-			*path = filepath.Clean(*path)
-		}
-	}
-	return owner
 }
 
 // Old projects can lack a marker; only recorded values are compared, and a
