@@ -87,6 +87,10 @@ def discover(root):
         root_fd = os.open(root, DIRECTORY_FLAGS)
     except FileNotFoundError:
         return
+    except OSError as error:
+        # A linked or unreadable root is skipped; the other roots are still trimmed.
+        print("cargo target trim: skipping root {}: {}".format(root, error.strerror), flush=True)
+        return
     try:
         device = os.fstat(root_fd).st_dev
         for path, directory in walk(root, root_fd, device, 0):
@@ -195,7 +199,8 @@ def lock(unit):
     try:
         for name in LOCKS:
             try:
-                handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=unit)
+                # O_NONBLOCK: a FIFO in place of a lock must not stall the service.
+                handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=unit)
             except FileNotFoundError:
                 continue
             held.append(handle)
@@ -304,8 +309,9 @@ def trim_unit(target, relative, device, mtime, summary):
                 summary["changed"] += 1
                 return 0
             before = usage(unit, device, set())
-            summary["errors"] += remove_contents(unit, device, keep=LOCKS)
-            summary["removed"] += 1
+            errors = remove_contents(unit, device, keep=LOCKS)
+            summary["errors"] += errors
+            summary["removed"] += errors == 0
             return before - usage(unit, device, set())
         finally:
             for handle in held:

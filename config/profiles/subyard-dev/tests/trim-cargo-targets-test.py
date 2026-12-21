@@ -55,6 +55,11 @@ class TrimCargoTargetsTest(unittest.TestCase):
             oldest = unit(first, "debug", 9 * 3600)
             older = unit(first, "x86_64-unknown-linux-musl/release", 8 * 3600)
             old = unit(second, "debug", 7 * 3600, lock=".cargo-build-lock")
+            fifo = unit(first, "fifo", 10 * 3600, size=64)  # Oldest, but its lock is a FIFO.
+            os.mkfifo(fifo.parent.parent / ".cargo-artifact-lock")
+            os.utime(fifo.parent.parent, (time.time() - 10 * 3600,) * 2)
+            linked_root = Path(tmp) / "linked-root"
+            linked_root.symlink_to(workspaces)
             (first / "doc").mkdir()
             unlocked = first / "doc" / "index.html"  # Counts toward usage only.
             unlocked.write_bytes(b"x" * 64)
@@ -66,14 +71,16 @@ class TrimCargoTargetsTest(unittest.TestCase):
 
             summary, _ = run([workspaces, cache], 4 * MIB)
             self.assertEqual(summary["removed"], 0)
-            summary, output = run([workspaces, cache, Path(tmp) / "missing"], int(2.4 * MIB))
-            self.assertEqual(summary["removed"], 2)
+            summary, output = run([linked_root, workspaces, cache, Path(tmp) / "missing"], int(2.4 * MIB))
+            self.assertEqual((summary["removed"], summary["errors"]), (2, 1))
+            self.assertTrue(fifo.exists())
             self.assertFalse(oldest.exists() or older.exists())
             self.assertTrue((first / "debug" / ".cargo-lock").is_file())
             self.assertFalse((first / "debug" / "deps").exists())
             self.assertTrue(old.exists() and unlocked.exists())
             self.assertTrue(beyond.exists() and foreign.exists())
-            self.assertIn("cargo target trim: 2 targets, 3 units", output)
+            self.assertIn("skipping root " + str(linked_root), output)
+            self.assertIn("cargo target trim: 2 targets, 4 units", output)
 
     def test_busy_fresh_links_and_devices_are_kept(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -115,6 +122,22 @@ class TrimCargoTargetsTest(unittest.TestCase):
             self.assertTrue(busy.exists() and fresh.exists() and victim.exists())
             self.assertFalse(stale.exists())
             self.assertEqual((mounted / "kept").read_bytes(), b"keep")
+
+    def test_unit_changed_during_pass_is_kept(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp) / "workspaces"
+            cargo = target(root / "project" / "target")
+            artifact = unit(cargo, "debug", 9 * 3600)
+            trim_unit = trim.trim_unit
+
+            def build_between_scan_and_trim(*args):
+                os.utime(artifact, None)  # A build refreshes an output after the scan.
+                return trim_unit(*args)
+
+            with patch.object(trim, "trim_unit", side_effect=build_between_scan_and_trim):
+                summary, _ = run([root], 1)
+            self.assertEqual((summary["changed"], summary["removed"]), (1, 0))
+            self.assertTrue(artifact.exists())
 
     def test_limits(self):
         self.assertEqual(trim.limit_bytes("30G"), 30 * 1024**3)
