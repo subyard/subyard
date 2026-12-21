@@ -100,10 +100,8 @@ type Request struct {
 	CleanupHard bool
 	// Full is teardown --full. C2-QUIRK: the bare token decides, as before.
 	Full bool
-	// CheckToken is a bare --check token anywhere in the arguments. C2-QUIRK:
-	// for update it differs from the reader classification, which skips
-	// option values (update --version --check is no reader but suppresses
-	// publication and terminal history).
+	// CheckToken is a bare --check token anywhere in the arguments.
+	// Update admission uses UpdateCheck to identify a valid check flag.
 	CheckToken bool
 	// HostLogs reads host update, audit or RPC history.
 	HostLogs bool

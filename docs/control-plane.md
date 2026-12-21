@@ -928,7 +928,8 @@ Remote CLI updates use the same owner-side flow. An RPC execution, including an
 exact pinned plan, authorizes only its stored plan and never extends consent to
 the follow-up. It returns `transition_required` with the active release, pending
 readiness and remaining plan; the controller must request and authorize a fresh
-operation plan. `update --check --json` remains read-only.
+operation plan. `update --check` is read-only, including with `--version VERSION`
+and `--json`. It does not activate a release or create an update-history attempt.
 
 Activation plans explain each affected yard's optional selection from that yard's loaded resolver
 snapshot, including inherited host Git selection and local empty overrides. Read-only component

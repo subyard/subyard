@@ -184,7 +184,6 @@ update --help
 update --check
 update --check --json
 update --version 9.9.9 --check
-# C2-QUIRK: --check as the value of --version is no check for admission, but skips update history.
 update --version --check
 update --version 9.9.9
 update --rollback

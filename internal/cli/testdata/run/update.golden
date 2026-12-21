@@ -45,12 +45,10 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --version 9.9.9 --check
 
 === update --version --check
-exit: 1
+exit: 2
 --- stdout
-Installed version: unknown
-Inspecting the installed release...
 --- stderr
-yard: update: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
+yard: update: --version needs a value; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 --- effects
 file $DATA created dir
 file $DATA/logs created dir

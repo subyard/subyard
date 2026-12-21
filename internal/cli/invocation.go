@@ -799,10 +799,11 @@ func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYe
 			}
 		},
 	})
-	// C2-QUIRK: publication and update history follow the bare --check token.
+	// Check forms do not publish state or record an update attempt.
 	check := inv.request.CheckToken
 	if prepareErr != nil {
-		if definition.Family == command.FamilyUpdate && !check && !inv.request.Help {
+		var usage domain.UsageError
+		if definition.Family == command.FamilyUpdate && !check && !inv.request.Help && !errors.As(prepareErr, &usage) {
 			operationID := cli.ensureOperationID()
 			status, code := "failure", "preparation_failed"
 			if errors.Is(prepareErr, context.Canceled) || errors.Is(prepareErr, context.DeadlineExceeded) {
