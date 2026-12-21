@@ -101,6 +101,21 @@ endpoint() {
   printf '%s\n' "$address"
 }
 
+# The tailnet endpoint is optional. It is expected once a route is published or
+# saved, or while the owner has both an endpoint and an active Tailscale.
+route_expected() {
+  local state
+  if [ -n "${HERDR_ADVERTISE_HOST:-}" ] && [ -n "${HERDR_HOST_PORT:-}" ] && tailscale ip -4 >/dev/null 2>&1; then
+    return 0
+  fi
+  # An unreadable route of a running yard is a fault, not an absent route.
+  state=$(route_state 2>/dev/null) || { yard_running; return; }
+  jq -e '.live != null or .effective != null or .receipt != "" or .saved != ""' <<< "$state" >/dev/null
+}
+
+# Succeeds when Herdr's tailnet route is as it should be, published or not.
+route_settled() { ! route_expected || route_ready; }
+
 route_shape() {
   jq -cn --arg listen "tcp:$1:$HERDR_HOST_PORT" --arg connect "$connect" \
     '{type:"proxy",bind:"host",listen:$listen,connect:$connect}'

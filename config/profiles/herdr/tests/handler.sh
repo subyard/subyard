@@ -203,6 +203,29 @@ HERDR_TEST_DROPIN=missing "$handler" up | jq -e '.changed == true' >/dev/null
 if HERDR_TEST_LISTENER=down "$handler" pair --key fixture >/dev/null 2>&1; then exit 1; fi
 if HERDR_TEST_DROPIN=missing "$handler" pair --key fixture >/dev/null 2>&1; then exit 1; fi
 
+(
+  # Without Tailscale and a published route Herdr runs unpublished; only pairing needs the endpoint.
+  export HERDR_TEST_ROUTE='{}' HERDR_TEST_DROPIN=missing HERDR_TEST_LISTENER=down
+  mkdir "$test_root/no-tailnet"
+  printf '#!/bin/sh\nexit 1\n' > "$test_root/no-tailnet/tailscale"
+  chmod 0755 "$test_root/no-tailnet/tailscale"
+  "$handler" up | jq -e '.changed' >/dev/null
+  export PATH="$test_root/no-tailnet:$PATH"
+  "$handler" up | jq -e '.changed == false' >/dev/null
+  HERDR_TEST_TIMER=inactive "$handler" up | jq -e '.changed and (.consequences[0] | contains("without a tailnet proxy"))' >/dev/null
+  env -u SUBYARD_RESOURCE_MODE "$handler" is-up
+  [ "$(env -u SUBYARD_RESOURCE_MODE "$handler" readiness)" = '{"state":"ready"}' ]
+  if result=$("$handler" pair --key fixture 2>&1); then exit 1; fi
+  [[ "$result" == *'no tailnet endpoint'*'yard herdr connect'* ]]
+  export SUBYARD_RESOURCE_MODE=apply SUBYARD_OPERATION_ID=fixture
+  : > "$HERDR_TEST_CALLS"
+  SUBYARD_RESOURCE_ACTION=up "$handler" up >/dev/null
+  if grep -Eq '^(install SSH drop-in|config device )' "$HERDR_TEST_CALLS"; then exit 1; fi
+  [ ! -e "$HERDR_TEST_DROPIN_PATH" ]
+  result=$(SUBYARD_RESOURCE_ACTION=status "$handler" status)
+  [[ "$result" == *'SSH endpoint: not published'* ]]
+)
+
 # yard status asks readiness: silent JSON findings, each with a declared repair.
 herdr_verbs=$(sed -n 's/^ACTION="[^ ]* \([^ ]*\) .*/\1/p' "$profile/resources/herdr.res" | sort -u)
 readiness() { # <expected finding ids> [<id>=<repair>...]

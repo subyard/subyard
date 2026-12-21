@@ -273,7 +273,7 @@ readiness() {
   discovery_scheduled >/dev/null 2>&1 || finding discovery-timer 'Checkout discovery timer is inactive' 'herdr up'
   { yexec test -x "$project_hook" && yexec cmp -s - "$project_hook" < "$here/projects-changed.sh"; } >/dev/null 2>&1 ||
     finding project-hook 'Herdr project hook is missing or stale' 'herdr up'
-  ( route_ready ) >/dev/null 2>&1 || finding route 'Herdr SSH route is unpublished or unreachable' 'herdr up'
+  ( route_settled ) >/dev/null 2>&1 || finding route 'Herdr SSH route is unpublished or unreachable' 'herdr up'
   if [ "$core" != null ] && [ "$core" != unavailable ]; then
     clean=$(jq -r '.CleanStart // empty' <<< "$core" 2>/dev/null) || clean=''
     [ "$clean" != absent ] || finding clean-start 'Herdr Core runs without the clean startup marker' 'herdr restart'
@@ -372,7 +372,7 @@ runtime() {
 usage() {
   cat <<EOF
 Usage: ${PROG:-yard} herdr <up|connect|status|is-up|pair|sync|update|restart|logs|down>
-  up                Start Core and publish it to the tailnet
+  up                Start Core, and publish it to the tailnet when the owner host uses Tailscale
   connect [--all] [--check]
                     Add the selected yard, or every yard, to Herdr Desktop on this computer
   pair --key PUBKEY [--name LABEL] | --list | --revoke FINGERPRINT
@@ -413,9 +413,14 @@ assessment() {
       return ;;
     up)
       allowed
-      if yard_running && route_ready && up_ready; then ready=true; fi
-      desired='core ready, kick enabled and proxy published'
-      consequence='install or refresh Herdr Core and publish its tailnet proxy with password and keyboard-interactive SSH disabled' ;;
+      if yard_running && route_settled && up_ready; then ready=true; fi
+      if route_expected; then
+        desired='core ready, kick enabled and proxy published'
+        consequence='install or refresh Herdr Core and publish its tailnet proxy with password and keyboard-interactive SSH disabled'
+      else
+        desired='core ready and kick enabled without a tailnet proxy'
+        consequence='install or refresh Herdr Core without a tailnet proxy, because the owner host has no active Tailscale'
+      fi ;;
     update)
       allowed
       svc_require_yard_running
@@ -478,10 +483,12 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         svc_require_yard_running
         sync_failed=0
         up
-        guest_ssh ensure
-        if ! route_ready; then ensure_route; fi
+        if route_expected; then
+          guest_ssh ensure
+          if ! route_ready; then ensure_route; fi
+        fi
         [ "$sync_failed" = 0 ] || die 'Herdr is up, but project sync failed; see the error above, then run yard herdr sync' ;;
-      is-up) yard_running && running && route_ready ;;
+      is-up) yard_running && running && route_settled ;;
       status)
         if ! yard_running; then printf 'Herdr: yard is stopped or unavailable\n'; exit; fi
         if ! yexec test -x "$helper"; then printf 'Herdr: not installed\n'; exit; fi
@@ -489,8 +496,10 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         if route_ready 2>/dev/null; then
           printf 'SSH endpoint: %s@%s:%s\n' "$DEV_USER" "$HERDR_ADVERTISE_HOST" "$HERDR_HOST_PORT"
           machine_instructions
-        else
+        elif route_expected; then
           printf 'SSH endpoint: unpublished or unavailable\n'
+        else
+          printf 'SSH endpoint: not published; yard herdr connect needs none\n'
         fi
         as_dev env "SUBYARD_HERDR_MINIMUM=$HERDR_VERSION" "$helper" status ;;
       sync) allowed; svc_require_yard_running; as_dev "$helper" sync "$@" ;;
@@ -525,6 +534,6 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
     esac ;;
   '')
     if [ "$action" = readiness ]; then readiness; exit; fi
-    [ "$action" = is-up ] && yard_running && running && route_ready ;;
+    [ "$action" = is-up ] && yard_running && running && route_settled ;;
   *) die 'unsupported Herdr execution mode' ;;
 esac

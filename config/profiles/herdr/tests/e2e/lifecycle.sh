@@ -106,15 +106,6 @@ ip -o -4 addr show | awk '{print $4}' | grep -Fx "$address/32" >/dev/null && fai
 [ ! -e /usr/local/bin/tailscale ] && [ ! -L /usr/local/bin/tailscale ] && ! command -v tailscale >/dev/null ||
   fail 'the synthetic tailnet needs a VM without tailscale'
 sudo -n ip address add "$address/32" dev lo
-cat > "$state/tailscale" <<EOF
-#!/bin/sh
-case "\$*" in
-  'ip -4') printf '%s\n' $address ;;
-  'status --json') printf '{"BackendState":"Running","Self":{"TailscaleIPs":["%s"]}}\n' $address ;;
-  *) exit 2 ;;
-esac
-EOF
-sudo -n install -o root -g root -m 0755 "$state/tailscale" /usr/local/bin/tailscale
 read -r ssh_port port < <(python3 - "$address" <<'PY'
 import socket
 import sys
@@ -161,7 +152,57 @@ yard init --yes > "$state/init.log" 2>&1
 yard start --yes > "$state/start.log" 2>&1
 project_ready=1
 
-stage 'verify a fresh up: kick, key-only SSH and ClientAlive convergence'
+stage 'verify up and connect without Tailscale'
+yard herdr up --yes > "$state/up-unpublished.log" 2>&1
+yard herdr is-up
+yard herdr status > "$state/status-unpublished.log"
+grep -Fq 'SSH endpoint: not published' "$state/status-unpublished.log"
+unpublished() {
+  ! incus --project "$project" config device get "$instance" herdr-ssh listen >/dev/null 2>&1 &&
+    guest test ! -e /etc/ssh/sshd_config.d/00-subyard-herdr.conf
+}
+unpublished || fail 'up published Herdr without Tailscale'
+# The VM account stands in for the computer with Herdr Desktop: hc is the yard's release.
+[ ! -e "$HOME/.local/bin/hc" ] || fail 'the VM account already has Herdr'
+if yard herdr connect --check > "$state/connect-no-hc.log" 2>&1; then fail 'connect ran without Herdr'; fi
+grep -Fq 'computer with Herdr Desktop' "$state/connect-no-hc.log"
+mkdir -p "$HOME/.local/bin"
+guest cat /home/dev/.local/bin/herdr-core > "$HOME/.local/bin/herdr-core"
+chmod 0755 "$HOME/.local/bin/herdr-core"
+ln -s herdr-core "$HOME/.local/bin/hc"
+hc() { "$HOME/.local/bin/hc" "$@"; }
+# Prints the Core ID of the only machine once it is connected.
+machine_id() {
+  local attempt
+  for ((attempt=0; attempt<30; attempt++)); do
+    if hc machine ls --json | jq -er 'select(.machines | length == 1) | .machines[0] | select(.state == "connected") | .id'; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+yard herdr connect --yes > "$state/connect.log" 2>&1
+grep -Fq "$name: added Herdr machine" "$state/connect.log"
+connected=$(machine_id)
+[ "$connected" = "$(guest_dev /usr/local/libexec/subyard/herdr-profile observe | jq -r .Core.ID)" ] ||
+  fail 'the added machine is not the yard Core'
+yard herdr connect --check > "$state/connect-repeat.log" 2>&1
+grep -Fq "$name: unchanged: already Herdr machine" "$state/connect-repeat.log"
+unpublished || fail 'connect changed the yard ingress'
+
+stage 'verify up publishes once Tailscale is there: kick, key-only SSH and ClientAlive convergence'
+cat > "$state/tailscale" <<EOF
+#!/bin/sh
+case "\$*" in
+  'ip -4') printf '%s\n' $address ;;
+  'status --json') printf '{"BackendState":"Running","Self":{"TailscaleIPs":["%s"]}}\n' $address ;;
+  *) exit 2 ;;
+esac
+EOF
+sudo -n install -o root -g root -m 0755 "$state/tailscale" /usr/local/bin/tailscale
+# A new owner address also moves the web preview, which init repairs before other commands run.
+yard init --yes > "$state/tailnet-init.log" 2>&1
 yard herdr up --yes > "$state/up.log" 2>&1
 client() { python3 -I "$fixture/client.py" "$1" "$state" "$address" "$port" "${@:2}"; }
 groups_file=/home/dev/.config/herdr-grouped-spaces/groups.json
@@ -225,6 +266,15 @@ client_alive() { guest sh -eu -s -- check < "$root/scripts/ssh-client-alive.sh";
 verify_ready
 verify_policy
 client_alive
+yard herdr connect > "$state/connect-published.log" 2>&1
+[ "$(machine_id)" = "$connected" ] || fail 'publishing the endpoint changed the connected machine'
+if yard herdr down --yes > "$state/down-connected.log" 2>&1; then fail 'down ignored a connected client'; fi
+grep -Fq 'connected Herdr client started Core again' "$state/down-connected.log"
+# A connected machine starts Core again, so the rest runs without one.
+hc machine rm "$(hc machine ls --json | jq -r '.machines[0].name')" > "$state/disconnect.log"
+hc server stop >> "$state/disconnect.log"
+yard herdr up --yes > "$state/up-disconnected.log" 2>&1
+verify_ready
 # Detailed status shows a stopped enabled Core as drift with its repair.
 status_started=$(date +%s%N)
 yard status > "$state/status-ready.log"
@@ -517,6 +567,8 @@ verify_deselected() {
 }
 yard init --yes > "$state/deselect.log" 2>&1
 verify_deselected
+if yard herdr connect > "$state/connect-deselected.log" 2>&1; then fail 'connect ran with the profile disabled'; fi
+grep -Fq 'the herdr profile is disabled in this yard' "$state/connect-deselected.log"
 if ssh "${ssh_options[@]}" -o BatchMode=yes -o ConnectTimeout=5 -i "$state/a" "herdrnext@$address" true </dev/null; then
   fail 'a client still reaches the yard through the Herdr route'
 fi
