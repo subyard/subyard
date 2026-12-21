@@ -96,6 +96,9 @@ downed() {
   owned_route || route=$?
   [ "$route" = 1 ] && [ "$(observe 2>/dev/null)" = null ] && ! enabled && ! discovery_enabled && ! guest_ssh owned
 }
+# Closed ingress does not stop a machine added with connect: its client starts
+# Core again within a second over the yard's own SSH access.
+reconnected='a connected Herdr client can start Core again; close Herdr Desktop there or remove the machine with hc machine rm, then retry'
 # Close ingress first, so no client can start Core again while it stops. A
 # deselected Herdr, which no command can repair, leaves foreign ingress alone.
 teardown() {
@@ -110,10 +113,10 @@ teardown() {
   fi
   disable_units
   if yexec test -x "$helper"; then
-    as_dev "$helper" stop || die 'Herdr ingress is closed, but Core shutdown could not be verified'
+    as_dev "$helper" stop || die "Herdr ingress is closed, but Core shutdown could not be verified; $reconnected"
   fi
   result=$(observe) || die 'Herdr ingress is closed, but Core status could not be verified'
-  if [ "$result" != null ]; then die 'Herdr Core is still running or was started by another client'; fi
+  if [ "$result" != null ]; then die "Herdr Core is still running or was started by another client; $reconnected"; fi
   if [ -z "$deselected" ] || guest_ssh owned; then guest_ssh remove; fi
 }
 core_release() {
@@ -525,11 +528,9 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         wait_core "$old" ;;
       down)
         teardown
-        # Closed ingress does not stop a machine added with connect: its client
-        # starts Core again within a second over the yard's own SSH access.
         sleep 3
         if result=$(observe) && [ "$result" != null ]; then
-          die 'a connected Herdr client started Core again; close Herdr Desktop there or remove the machine with hc machine rm, then run yard herdr down again'
+          die "Herdr Core was started again; $reconnected"
         fi ;;
     esac ;;
   '')

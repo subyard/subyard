@@ -269,10 +269,11 @@ client_alive
 yard herdr connect > "$state/connect-published.log" 2>&1
 [ "$(machine_id)" = "$connected" ] || fail 'publishing the endpoint changed the connected machine'
 if yard herdr down --yes > "$state/down-connected.log" 2>&1; then fail 'down ignored a connected client'; fi
-grep -Fq 'connected Herdr client started Core again' "$state/down-connected.log"
-# A connected machine starts Core again, so the rest runs without one.
+grep -Fq 'connected Herdr client can start Core again' "$state/down-connected.log"
+# The named fix works, and the rest runs without a machine that starts Core again.
 hc machine rm "$(hc machine ls --json | jq -r '.machines[0].name')" > "$state/disconnect.log"
 hc server stop >> "$state/disconnect.log"
+yard herdr down --yes > "$state/down-disconnected.log" 2>&1
 yard herdr up --yes > "$state/up-disconnected.log" 2>&1
 verify_ready
 # Detailed status shows a stopped enabled Core as drift with its repair.
