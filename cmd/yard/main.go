@@ -28,6 +28,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/wiring"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -578,6 +579,7 @@ func main() {
 		Stderr:         os.Stderr,
 		// The engine itself runs the detached yard state refresh.
 		YardStateWorker: dispatcherPath,
+		Native:          wiring.Native{},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "yard: initialize engine: %v\n", err)

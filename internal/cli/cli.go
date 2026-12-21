@@ -53,7 +53,6 @@ import (
 	"github.com/Subyard/Subyard/internal/sshidentity"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/uninstall"
-	"github.com/Subyard/Subyard/internal/wiring"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/keyanswer"
 	"golang.org/x/crypto/ssh"
@@ -96,8 +95,10 @@ type Options struct {
 	Config               ports.ConfigApplier
 	Clock                ports.Clock
 	Audit                ports.AuditSink
-	ClientProjects       func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
-	ClientYardProbe      func(context.Context, domain.Context, domain.OwnerYard) error
+	// Native builds the native ports that the fields above leave unset.
+	Native          NativePorts
+	ClientProjects  func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
+	ClientYardProbe func(context.Context, domain.Context, domain.OwnerYard) error
 	// YardStateWorker is the engine executable that runs the detached yard
 	// state refresh; empty starts none.
 	YardStateWorker string
@@ -462,6 +463,9 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	if options.Stderr == nil {
 		options.Stderr = io.Discard
 	}
+	if options.Native == nil && defaultNativePorts == nil {
+		return nil, errors.New("native ports are required")
+	}
 	manifestFile, err := os.Open(filepath.Join(root, "config", "commands.registry"))
 	if err != nil {
 		return nil, fmt.Errorf("open command manifest: %w", err)
@@ -569,7 +573,7 @@ func (cli *CLI) projectObserver() ports.ProjectObserver {
 		return cli.options.ProjectObserver
 	}
 	incusPort, executor := cli.statusPorts()
-	return wiring.ProjectObserver(incusPort, executor)
+	return cli.native().ProjectObserver(incusPort, executor)
 }
 
 func (cli *CLI) projectDataPlane() ports.YardExecutor {
@@ -577,21 +581,21 @@ func (cli *CLI) projectDataPlane() ports.YardExecutor {
 		return cli.options.ProjectData
 	}
 	_, executor := cli.statusPorts()
-	return wiring.ProjectDataPlane(executor, environmentList(cli.env, nil))
+	return cli.native().ProjectDataPlane(executor, environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectArchiver() ports.DirectoryArchiver {
 	if cli.options.ProjectArchive != nil {
 		return cli.options.ProjectArchive
 	}
-	return wiring.ProjectArchiver(environmentList(cli.env, nil))
+	return cli.native().ProjectArchiver(environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectExportStore(loaded config.Loaded) ports.ProjectExportStore {
 	if cli.options.ProjectExports != nil {
 		return cli.options.ProjectExports
 	}
-	return wiring.ProjectExportStore(filepath.Join(loaded.Context.Paths.DataHome, "exports"))
+	return cli.native().ProjectExportStore(filepath.Join(loaded.Context.Paths.DataHome, "exports"))
 }
 
 func (cli *CLI) projectVSCode(loaded config.Loaded) ports.VSCode {
@@ -602,7 +606,7 @@ func (cli *CLI) projectVSCode(loaded config.Loaded) ports.VSCode {
 	if err != nil {
 		return nil
 	}
-	return wiring.VSCode(program, environmentList(cli.env, nil))
+	return cli.native().VSCode(program, environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectDeviceManager() ports.InstanceDeviceManager {
@@ -656,12 +660,12 @@ func (store readOnlyProjectStore) Delete(context.Context, string) error {
 
 func (cli *CLI) statusPorts() (ports.IncusReader, ports.InstanceExecutor) {
 	if cli.coldNative {
-		return wiring.AbsentIncusPorts()
+		return cli.native().AbsentIncus()
 	}
 	incusPort := cli.options.Incus
 	executor := cli.options.Executor
 	if incusPort == nil || executor == nil {
-		nativeReader, nativeExecutor := wiring.IncusPorts(cli.env["SUBYARD_INCUS_SOCKET"], cli.preserveVMReporting())
+		nativeReader, nativeExecutor := cli.native().Incus(cli.env["SUBYARD_INCUS_SOCKET"], cli.preserveVMReporting())
 		if incusPort == nil {
 			incusPort = nativeReader
 		}
@@ -4423,7 +4427,7 @@ func (handler *rpcHandler) credentials() ports.CredentialMetadataReader {
 	if root == "" {
 		root = filepath.Join(handler.loaded.Context.Paths.ConfigHome, "keys")
 	}
-	return wiring.CredentialMetadata(root)
+	return handler.cli.native().CredentialMetadata(root)
 }
 
 func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.CredentialStatus, error) {

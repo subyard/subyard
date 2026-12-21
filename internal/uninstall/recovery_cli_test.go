@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/testkit/interrupt"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/wiring"
 )
 
 // A failed observation stops store removal without compensation, and the sweep rejects any
@@ -39,7 +40,7 @@ func TestStoreRemovalResumesAtEveryInterruption(t *testing.T) {
 			var diagnostics bytes.Buffer
 			root := filepath.Dir(s.plan.Installation.DataHome)
 			program, err := cli.New(cli.Options{
-				RepositoryRoot: "../..", WorkingDir: root, Stdout: &diagnostics, Stderr: &diagnostics,
+				Native: wiring.Native{}, RepositoryRoot: "../..", WorkingDir: root, Stdout: &diagnostics, Stderr: &diagnostics,
 				Environment: []string{"HOME=" + root},
 				Arguments:   []string{"_uninstall-resume", s.store.Directory, "--yes"},
 			})
@@ -150,7 +151,7 @@ func TestRebootResumesAtEveryInterruption(t *testing.T) {
 			var diagnostics bytes.Buffer
 			root := filepath.Dir(s.home)
 			program, err := cli.New(cli.Options{
-				RepositoryRoot: "../..", WorkingDir: root, Stdout: &diagnostics, Stderr: &diagnostics,
+				Native: wiring.Native{}, RepositoryRoot: "../..", WorkingDir: root, Stdout: &diagnostics, Stderr: &diagnostics,
 				Environment: []string{"HOME=" + root},
 				Arguments:   []string{"_uninstall-resume", s.store.Directory, "--yes"},
 			})
@@ -200,7 +201,7 @@ func TestResumeRefusesSchemaOnePlanWithItsNextStep(t *testing.T) {
 	var diagnostics bytes.Buffer
 	root := filepath.Dir(plan.Installation.DataHome)
 	program, err := cli.New(cli.Options{
-		RepositoryRoot: "../..", WorkingDir: root, Stdout: &diagnostics, Stderr: &diagnostics,
+		Native: wiring.Native{}, RepositoryRoot: "../..", WorkingDir: root, Stdout: &diagnostics, Stderr: &diagnostics,
 		Environment: []string{"HOME=" + root},
 		Arguments:   []string{"_uninstall-resume", store.Directory, "--yes"},
 	})

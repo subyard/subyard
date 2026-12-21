@@ -61,9 +61,9 @@ func TestLowerLayersDoNotImportTheCLI(t *testing.T) {
 	}
 }
 
-// While the CLI still asks wiring for its native ports, only the CLI and the
-// commands may import wiring: no other package reaches adapters through it.
-func TestOnlyTheCLIAndCommandsImportWiring(t *testing.T) {
+// The commands choose the native adapters: they import wiring and inject its
+// ports, so no other package reaches adapters through it.
+func TestOnlyCommandsImportWiring(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
 	walkGoFiles(t, root, func(path string, file *ast.File) {
 		name, err := filepath.Rel(root, path)
@@ -71,11 +71,11 @@ func TestOnlyTheCLIAndCommandsImportWiring(t *testing.T) {
 			t.Fatal(err)
 		}
 		name = filepath.ToSlash(name)
-		if strings.HasPrefix(name, "internal/cli/") || strings.HasPrefix(name, "cmd/") {
+		if strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "tests/helpers/") {
 			return
 		}
 		if slices.Contains(imports(file), "github.com/Subyard/Subyard/internal/wiring") {
-			t.Errorf("%s imports internal/wiring; only internal/cli and cmd may", name)
+			t.Errorf("%s imports internal/wiring; only the commands may", name)
 		}
 	})
 }
