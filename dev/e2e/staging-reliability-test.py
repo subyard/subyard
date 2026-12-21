@@ -559,12 +559,12 @@ audit_prepare = re.search(r'^prepare_owner_audit\(\) \{\n.*?^\}', fixture, re.MU
 with tempfile.TemporaryDirectory(prefix='subyard-owner-audit-', dir='/tmp') as directory:
     root = pathlib.Path(directory)
     foreign = root/'foreign'; foreign.mkdir(); keep = foreign/'keep'; keep.write_bytes(b'foreign evidence')
-    for failed in ['', 'command', 'absent', 'mode', 'symlink', 'file-symlink', 'home-symlink']:
+    for failed in ['', 'fresh', 'command', 'absent', 'mode', 'symlink', 'file-symlink', 'home-symlink']:
         home = root/(failed or 'success'); home.mkdir(); home.chmod(0o700)
         logs = home/'logs'
         if failed == 'symlink':
             logs.symlink_to(foreign)
-        elif failed != 'absent':
+        elif failed not in ['absent', 'fresh']:
             logs.mkdir(); logs.chmod(0o700)
             for name in ['yard.log', '.yard.lock']:
                 path = logs/name; path.write_bytes(b''); path.chmod(0o600)
@@ -576,13 +576,23 @@ with tempfile.TemporaryDirectory(prefix='subyard-owner-audit-', dir='/tmp') as d
         calls = root/((failed or 'success')+'.calls')
         script = f'''set -euo pipefail
 SUBYARD_HOME={str(home)!r}; CALLS={str(calls)!r}; FAILED={failed!r}
-timeout() {{ printf '%s\\n' "$*" >> "$CALLS"; [ "$FAILED" != command ]; }}
+timeout() {{
+  printf '%s\\n' "$*" >> "$CALLS"
+  [[ "$*" == *"/bin/yard rpc --stdio" ]] || return 1
+  if IFS= read -r unexpected; then return 1; fi
+  [ "$FAILED" != command ] || return 1
+  if [ "$FAILED" = fresh ]; then
+    install -d -m 0700 "$SUBYARD_HOME/logs"
+    install -m 0600 /dev/null "$SUBYARD_HOME/logs/yard.log"
+    install -m 0600 /dev/null "$SUBYARD_HOME/logs/.yard.lock"
+  fi
+}}
 ''' + audit_prepare + '\nprepare_owner_audit\n'
         result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=5)
-        assert result.returncode == (0 if not failed else 1), (failed, result)
+        assert result.returncode == (0 if failed in ['', 'fresh'] else 1), (failed, result)
         assert calls.exists() == (failed not in ['symlink', 'file-symlink', 'home-symlink']), failed
         if calls.exists():
-            assert 'env SUBYARD_NO_AUDIT=' in calls.read_text() and calls.read_text().rstrip().endswith('/bin/yard help')
+            assert 'env SUBYARD_NO_AUDIT=' in calls.read_text() and calls.read_text().rstrip().endswith('/bin/yard rpc --stdio')
     assert keep.read_bytes() == b'foreign evidence' and foreign.stat().st_uid == keep.stat().st_uid
 print('owner audit setup requires normal installed CLI success and exact user-owned private paths before the sink')
 

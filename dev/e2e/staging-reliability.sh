@@ -860,9 +860,9 @@ prepare_owner_audit() {
     fi
   done
   # Normal init audits as the operator before enabling the root host sink.
-  # Use the installed CLI writer; the sink preserves an existing user log root.
+  # An empty RPC session exercises the installed CLI audit writer as the operator.
   timeout --signal=TERM --kill-after=10 30 env SUBYARD_NO_AUDIT= \
-    "$SUBYARD_HOME/runtime/current/bin/yard" help >/dev/null || return 1
+    "$SUBYARD_HOME/runtime/current/bin/yard" rpc --stdio </dev/null >/dev/null || return 1
   [ -d "$logs" ] && [ ! -L "$logs" ] && [ -O "$logs" ] \
     && [ "$(stat -c '%u:%a' "$logs")" = "$(id -u):700" ] || return 1
   for path in "$logs/yard.log" "$logs/.yard.lock"; do
