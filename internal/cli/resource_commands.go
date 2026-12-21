@@ -394,6 +394,12 @@ func (cli *CLI) resourceEnvironment(
 	if path == "" {
 		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
+	if definition.Endpoint != nil && definition.Endpoint.Optional {
+		values["SUBYARD_RESOURCE_ENDPOINT"] = "none"
+		if resourceEndpointAssigned(loaded, definition) {
+			values["SUBYARD_RESOURCE_ENDPOINT"] = "assigned"
+		}
+	}
 	values["PATH"] = path
 	values["LANG"] = "C.UTF-8"
 	values["LC_ALL"] = "C.UTF-8"

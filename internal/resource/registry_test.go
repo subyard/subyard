@@ -748,6 +748,7 @@ func TestEndpointMetadataValidation(t *testing.T) {
 		`ENDPOINT_DEFAULTS="unknown 6768"`,
 		`ENDPOINT_DEFAULTS="tailscale-self 0"`,
 		`ENDPOINT_DEFAULTS="tailscale-self 65536"`,
+		`ENDPOINT_DEFAULTS="tailscale-self 6768 required"`,
 		`BOOTSTRAP=yard`,
 	} {
 		t.Run(metadata, func(t *testing.T) {

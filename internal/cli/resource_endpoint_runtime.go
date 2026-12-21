@@ -19,10 +19,28 @@ import (
 	"github.com/Subyard/Subyard/internal/resourceendpoint"
 )
 
+const noEndpointAddress = "cannot discover owner Tailscale address; connect this host to Tailscale or explicitly configure a loopback endpoint for SSH forwarding"
+
+var (
+	errEndpointCommandAbsent = errors.New("command is not installed")
+	// errNoEndpointProvider is an owner without Tailscale at all, the only
+	// discovery failure that an optional endpoint accepts.
+	errNoEndpointProvider = errors.New(noEndpointAddress)
+)
+
+// resourceEndpointAssigned reports whether the resource has both endpoint settings.
+func resourceEndpointAssigned(loaded config.Loaded, definition resource.Definition) bool {
+	return loaded.Environment[definition.Proxy.AdvertiseHostSetting] != "" && loaded.Environment[definition.Proxy.HostPortSetting] != ""
+}
+
 func (cli *CLI) printResourceEndpoint(loaded config.Loaded, definition resource.Definition) {
 	host := loaded.Environment[definition.Proxy.AdvertiseHostSetting]
 	port := loaded.Environment[definition.Proxy.HostPortSetting]
-	if host == "" || port == "" {
+	if !resourceEndpointAssigned(loaded, definition) {
+		if definition.Endpoint.Optional {
+			fmt.Fprintf(cli.options.Stdout, "Endpoint: none (optional); %s %s selects one when the owner has Tailscale\n", definition.Command, definition.BringUp)
+			return
+		}
 		fmt.Fprintf(cli.options.Stdout, "Endpoint: not allocated; %s up discovers the owner Tailscale address and selects a port starting at %d\n", definition.Command, definition.Endpoint.PreferredPort)
 		return
 	}
@@ -41,8 +59,11 @@ func (cli *CLI) resourceEndpointManager() resourceendpoint.Manager {
 	return resourceendpoint.Manager{
 		Discover: func(ctx context.Context) (string, error) {
 			data, err := cli.readEndpointCommand(ctx, "tailscale", "status", "--json")
+			if errors.Is(err, errEndpointCommandAbsent) {
+				return "", errNoEndpointProvider
+			}
 			if err != nil {
-				return "", errors.New("cannot discover owner Tailscale address; connect this host to Tailscale or explicitly configure a loopback endpoint for SSH forwarding")
+				return "", errors.New(noEndpointAddress)
 			}
 			host, address, err := tailscaleEndpointHost(data)
 			if err != nil {
@@ -93,16 +114,22 @@ func (cli *CLI) readEndpointCommand(ctx context.Context, name string, arguments 
 	if path == "" {
 		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
-	program := ""
+	program, present := "", false
 	for _, directory := range filepath.SplitList(path) {
 		if !filepath.IsAbs(directory) {
 			continue
 		}
 		candidate := filepath.Join(directory, name)
+		if _, err := os.Lstat(candidate); err == nil {
+			present = true
+		}
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
 			program = candidate
 			break
 		}
+	}
+	if program == "" && !present {
+		return nil, fmt.Errorf("%s: %w", name, errEndpointCommandAbsent)
 	}
 	if program == "" {
 		return nil, fmt.Errorf("%s is unavailable", name)

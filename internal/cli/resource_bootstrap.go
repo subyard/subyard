@@ -116,12 +116,14 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 		bootstrap.request.ReservedPorts = reserved
 		bootstrap.manager = cli.resourceEndpointManager()
 		endpoint, err := bootstrap.previewEndpoint(ctx)
-		if err != nil {
+		if err != nil && !(definition.Endpoint.Optional && errors.Is(err, errNoEndpointProvider)) {
 			return nil, err
 		}
-		bootstrap.endpoint = &endpoint
-		bootstrap.loaded.Environment[definition.Proxy.AdvertiseHostSetting] = endpoint.Host
-		bootstrap.loaded.Environment[definition.Proxy.HostPortSetting] = strconv.Itoa(endpoint.Port)
+		if err == nil {
+			bootstrap.endpoint = &endpoint
+			bootstrap.loaded.Environment[definition.Proxy.AdvertiseHostSetting] = endpoint.Host
+			bootstrap.loaded.Environment[definition.Proxy.HostPortSetting] = strconv.Itoa(endpoint.Port)
+		}
 	}
 	if resourceDefinition == nil && bootstrap.selectionPath == "" {
 		platform := cli.options.InitPlatform

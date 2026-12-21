@@ -2779,7 +2779,7 @@ SHUTDOWN=<verb>
 STARTUP=bringup                   # optional first-start activation after provisioning
 PROXY="..."                       # optional typed owner-host proxy contract
 DASHBOARD="http HOST_SETTING PORT_SETTING /path" # optional browser endpoint metadata
-ENDPOINT_DEFAULTS="tailscale-self 6768" # optional automatic owner endpoint policy
+ENDPOINT_DEFAULTS="tailscale-self 6768 [optional]" # optional automatic owner endpoint policy
 BOOTSTRAP=profile                 # optional profile selection and init on bring-up
 CONTROLLER_SESSION="view"         # optional session verbs run on the controller for remote yards
 CONTEXT_ENV="SAMPLE_RUN_CONTEXT"   # optional inherited nonsecret metadata for resource apply
@@ -2826,7 +2826,12 @@ select the profile, reconcile the yard, then apply the resource under one typed 
 Its bring-up action must use `bootstrap-change` with recoverable mutation metadata.
 `ENDPOINT_DEFAULTS` requires a proxy contract and supplies its host/port setting names through
 that contract. The engine previews and atomically records owner-local endpoint assignments;
-read-only configuration/status calls never allocate a port. See the shipped `.res` files for complete examples.
+read-only configuration/status calls never allocate a port. By default bring-up fails without an
+endpoint. With the `optional` word it runs without one when no host is configured or saved and the
+owner has no `tailscale` command; nothing is saved, and a later bring-up selects an endpoint once
+Tailscale is there. Tailscale that is installed but stopped, logged out or failing still fails
+bring-up. The handler of an optional endpoint always receives `SUBYARD_RESOURCE_ENDPOINT`: `assigned`
+when both endpoint settings have a value, otherwise `none`. See the shipped `.res` files for complete examples.
 `DASHBOARD` is explicit because a TCP proxy does not imply HTTP. Detailed status publishes its URL
 only while the resource's `is-up` probe succeeds and the referenced host and port settings are
 valid. For an owner IPv4 ingress `PROXY`, detailed status likewise shows the published
