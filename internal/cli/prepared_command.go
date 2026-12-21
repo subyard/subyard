@@ -333,7 +333,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 	if request.Definition.Family == command.FamilyTeardown {
 		execution, parseErr := prepareTeardownExecution(request.Arguments)
 		if parseErr != nil {
-			return nil, parseErr
+			return nil, domain.UsageError{Cause: parseErr}
 		}
 		if execution.full && request.Loaded.Context.AccessKind != domain.AccessLocal {
 			return nil, errors.New("--full must run locally on the owner host; remote operation plans cannot authorize full uninstall")

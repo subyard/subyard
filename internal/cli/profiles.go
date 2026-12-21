@@ -168,7 +168,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	cli, loaded := prepared.CLI, prepared.Loaded
 	request, err := grammar.ParseProfile(prepared.Arguments)
 	if err != nil {
-		return err
+		return domain.UsageError{Cause: err}
 	}
 	prepared.setGateSubject(releasegate.VerbSubject(request.Verb, releasegate.MemberProfileDisable))
 	if loaded.Context.AccessKind != domain.AccessLocal {

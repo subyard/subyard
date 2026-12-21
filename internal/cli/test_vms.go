@@ -21,62 +21,69 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-func (cli *CLI) runTestVMLogs(ctx context.Context, arguments []string) int {
-	lines := 200
-	follow := false
-	slotID := ""
+type testVMLogArguments struct {
+	lines        int
+	follow, help bool
+	slotID       string
+}
+
+func parseTestVMLogArguments(arguments []string) (testVMLogArguments, error) {
+	request := testVMLogArguments{lines: 200}
 	actionSeen := false
 	for index := 0; index < len(arguments); index++ {
 		switch argument := arguments[index]; argument {
 		case "logs":
 			if actionSeen {
-				cli.errorf("test-vms logs: accepts one command")
-				return 2
+				return request, errors.New("accepts one command")
 			}
 			actionSeen = true
 		case "-n":
 			index++
 			if index >= len(arguments) {
-				cli.errorf("test-vms logs: -n needs a positive number")
-				return 2
+				return request, errors.New("-n needs a positive number")
 			}
 			value, err := strconv.Atoi(arguments[index])
 			if err != nil || value < 1 || value > 100000 {
-				cli.errorf("test-vms logs: -n needs a number from 1 to 100000")
-				return 2
+				return request, errors.New("-n needs a number from 1 to 100000")
 			}
-			lines = value
+			request.lines = value
 		case "-f":
-			follow = true
+			request.follow = true
 		case "--slot":
 			index++
 			if index >= len(arguments) {
-				cli.errorf("test-vms logs: --slot needs a number")
-				return 2
+				return request, errors.New("--slot needs a number")
 			}
 			value, err := strconv.Atoi(arguments[index])
 			if err != nil || value < 1 || value > 999 {
-				cli.errorf("test-vms logs: --slot needs a number from 1 to 999")
-				return 2
+				return request, errors.New("--slot needs a number from 1 to 999")
 			}
-			slotID = fmt.Sprintf("slot-%03d", value)
+			request.slotID = fmt.Sprintf("slot-%03d", value)
 		case "-y", "--yes":
 		case "-h", "--help":
-			fmt.Fprintf(
-				cli.options.Stdout,
-				"Usage: %s test-vms logs [-n N] [-f] [--slot N]\n",
-				cli.options.Program,
-			)
-			return 0
+			request.help = true
+			return request, nil
 		default:
-			cli.errorf("test-vms logs: unknown option %q", argument)
-			return 2
+			return request, fmt.Errorf("unknown option %q", argument)
 		}
 	}
 	if !actionSeen {
-		cli.errorf("test-vms logs: logs command is required")
+		return request, errors.New("logs command is required")
+	}
+	return request, nil
+}
+
+func (cli *CLI) runTestVMLogs(ctx context.Context, arguments []string) int {
+	request, err := parseTestVMLogArguments(arguments)
+	if err != nil {
+		cli.errorf("test-vms logs: %v", err)
 		return 2
 	}
+	if request.help {
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s test-vms logs [-n N] [-f] [--slot N]\n", cli.options.Program)
+		return 0
+	}
+
 	dataHome := cli.env["SUBYARD_HOME"]
 	if dataHome == "" {
 		operatorHome := cli.env["SUBYARD_OPERATOR_HOME"]
@@ -94,9 +101,9 @@ func (cli *CLI) runTestVMLogs(ctx context.Context, arguments []string) int {
 		return 1
 	}
 	path := filepath.Join(dataHome, "logs", testvmsruntime.HostEventLogName)
-	reader := testvmsruntime.HostBrokerEventReader{Path: path, SlotID: slotID}
+	reader := testvmsruntime.HostBrokerEventReader{Path: path, SlotID: request.slotID}
 	printCurrent := func() error {
-		events, err := reader.Read(lines)
+		events, err := reader.Read(request.lines)
 		if err != nil {
 			return err
 		}
@@ -113,7 +120,7 @@ func (cli *CLI) runTestVMLogs(ctx context.Context, arguments []string) int {
 		cli.errorf("test-vms logs: %v", err)
 		return 1
 	}
-	if !follow {
+	if !request.follow {
 		return 0
 	}
 	ticker := time.NewTicker(500 * time.Millisecond)
@@ -156,17 +163,15 @@ type testVMStatusResponse struct {
 	Pool          *testvmsruntime.LeasePool `json:"pool"`
 }
 
-func (cli *CLI) prepareTestVMExecution(
-	ctx context.Context,
-	loaded config.Loaded,
-	arguments []string,
-) (*testVMExecution, error) {
-	if loaded.Context.AccessKind != domain.AccessRemote && !loaded.Context.NestedE2EVMs {
-		return nil, errors.New("nested E2E VMs are disabled for this yard")
-	}
-	if loaded.Context.AccessKind != domain.AccessRemote && loaded.Context.YardKind != domain.YardContainer {
-		return nil, errors.New("nested E2E VMs require a container yard")
-	}
+type testVMArguments struct {
+	action, environment, image        string
+	jsonOutput                        bool
+	slot                              int
+	expectedGeneration, expectedEpoch uint64
+	expectedGenerationSet             bool
+}
+
+func parseTestVMArguments(arguments []string) (testVMArguments, error) {
 	action := ""
 	jsonOutput := false
 	environment := ""
@@ -180,93 +185,116 @@ func (cli *CLI) prepareTestVMExecution(
 		case "--image":
 			index++
 			if index >= len(arguments) || arguments[index] == "" || image != "" {
-				return nil, errors.New("--image requires one image")
+				return testVMArguments{}, errors.New("--image requires one image")
 			}
 			image = arguments[index]
 			if err := testvmsruntime.ValidateImage(image); err != nil {
-				return nil, err
+				return testVMArguments{}, err
 			}
 		case "--json":
 			jsonOutput = true
 		case "-y", "--yes":
 		case "-h", "--help":
-			return nil, errors.New("help is not an executable test-vms operation")
+			return testVMArguments{}, errors.New("help is not an executable test-vms operation")
 		case "--slot":
 			index++
 			if index >= len(arguments) {
-				return nil, errors.New("--slot requires a number")
+				return testVMArguments{}, errors.New("--slot requires a number")
 			}
 			var err error
 			slot, err = strconv.Atoi(arguments[index])
 			if err != nil || slot < 1 {
-				return nil, errors.New("--slot requires a positive integer")
+				return testVMArguments{}, errors.New("--slot requires a positive integer")
 			}
 		case "--expect-resource-generation", "--expect-lease-epoch":
 			option := argument
 			index++
 			if index >= len(arguments) {
-				return nil, fmt.Errorf("%s requires a non-negative integer", option)
+				return testVMArguments{}, fmt.Errorf("%s requires a non-negative integer", option)
 			}
 			value, err := strconv.ParseUint(arguments[index], 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("%s requires a non-negative integer", option)
+				return testVMArguments{}, fmt.Errorf("%s requires a non-negative integer", option)
 			}
 			if option == "--expect-resource-generation" {
 				if expectedGenerationSet {
-					return nil, fmt.Errorf("%s may be specified only once", option)
+					return testVMArguments{}, fmt.Errorf("%s may be specified only once", option)
 				}
 				expectedGeneration, expectedGenerationSet = value, true
 			} else {
 				if expectedEpochSet {
-					return nil, fmt.Errorf("%s may be specified only once", option)
+					return testVMArguments{}, fmt.Errorf("%s may be specified only once", option)
 				}
 				expectedEpoch, expectedEpochSet = value, true
 			}
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return nil, fmt.Errorf("unknown test-vms option %q", argument)
+				return testVMArguments{}, fmt.Errorf("unknown test-vms option %q", argument)
 			}
 			if action == "refresh" && environment == "" {
 				environment = argument
 				continue
 			}
 			if action != "" {
-				return nil, errors.New("test-vms accepts one command")
+				return testVMArguments{}, errors.New("test-vms accepts one command")
 			}
 			action = argument
 		}
 	}
 	if image != "" && action != "refresh" {
-		return nil, errors.New("--image is valid only for refresh")
+		return testVMArguments{}, errors.New("--image is valid only for refresh")
 	}
 	if jsonOutput && action != "status" {
-		return nil, errors.New("--json is supported only by test-vms status")
+		return testVMArguments{}, errors.New("--json is supported only by test-vms status")
 	}
 	switch action {
 	case "refresh":
 		if environment != testvmsruntime.EnvironmentPair && environment != testvmsruntime.EnvironmentAndroid {
-			return nil, errors.New("refresh requires subyard-pair or android-test")
+			return testVMArguments{}, errors.New("refresh requires subyard-pair or android-test")
 		}
 		if slot != 0 {
-			return nil, errors.New("--slot is not valid for refresh")
+			return testVMArguments{}, errors.New("--slot is not valid for refresh")
 		}
 	case "status":
 		if slot != 0 {
-			return nil, errors.New("--slot is not valid for status")
+			return testVMArguments{}, errors.New("--slot is not valid for status")
 		}
 	case "revoke", "recover", "retire-legacy":
 		if slot == 0 {
-			return nil, fmt.Errorf("%s requires --slot N", action)
+			return testVMArguments{}, fmt.Errorf("%s requires --slot N", action)
 		}
 	default:
-		return nil, fmt.Errorf("unknown test-vms command %q", action)
+		return testVMArguments{}, fmt.Errorf("unknown test-vms command %q", action)
 	}
 	if expectedGenerationSet != expectedEpochSet {
-		return nil, errors.New("forwarded test VM target identity requires generation and epoch")
+		return testVMArguments{}, errors.New("forwarded test VM target identity requires generation and epoch")
 	}
 	if expectedGenerationSet && (action == "status" || action == "refresh") {
-		return nil, errors.New("forwarded test VM target identity requires revoke or recover")
+		return testVMArguments{}, errors.New("forwarded test VM target identity requires revoke or recover")
 	}
+	return testVMArguments{
+		action: action, environment: environment, image: image, jsonOutput: jsonOutput, slot: slot,
+		expectedGeneration: expectedGeneration, expectedEpoch: expectedEpoch, expectedGenerationSet: expectedGenerationSet,
+	}, nil
+}
+
+func (cli *CLI) prepareTestVMExecution(
+	ctx context.Context,
+	loaded config.Loaded,
+	arguments []string,
+) (*testVMExecution, error) {
+	if loaded.Context.AccessKind != domain.AccessRemote && !loaded.Context.NestedE2EVMs {
+		return nil, errors.New("nested E2E VMs are disabled for this yard")
+	}
+	if loaded.Context.AccessKind != domain.AccessRemote && loaded.Context.YardKind != domain.YardContainer {
+		return nil, errors.New("nested E2E VMs require a container yard")
+	}
+	request, err := parseTestVMArguments(arguments)
+	if err != nil {
+		return nil, domain.UsageError{Cause: err}
+	}
+	action, slot := request.action, request.slot
+
 	// A remote invocation is preflighted by the owner after forwarding. A local
 	// invocation must prove the yard can run the broker operation before any
 	// confirmation is requested.
@@ -282,7 +310,7 @@ func (cli *CLI) prepareTestVMExecution(
 			return nil, fmt.Errorf("yard %q must be running", loaded.Context.YardInstanceName)
 		}
 	}
-	execution := &testVMExecution{action: action, slot: slot, environment: environment, image: image, json: jsonOutput}
+	execution := &testVMExecution{action: action, slot: slot, environment: request.environment, image: request.image, json: request.jsonOutput}
 	if action == "refresh" && loaded.Context.AccessKind != domain.AccessRemote {
 		pool, err := cli.probeTestVMPool(ctx, loaded)
 		if err != nil {
@@ -305,9 +333,9 @@ func (cli *CLI) prepareTestVMExecution(
 			LeaseEpoch:         slotSnapshot.LeaseEpoch,
 		}
 		execution.hasSnapshot = true
-		if expectedGenerationSet &&
-			(slotSnapshot.ResourceGeneration != expectedGeneration ||
-				slotSnapshot.LeaseEpoch != expectedEpoch) {
+		if request.expectedGenerationSet &&
+			(slotSnapshot.ResourceGeneration != request.expectedGeneration ||
+				slotSnapshot.LeaseEpoch != request.expectedEpoch) {
 			return nil, fmt.Errorf(
 				"%w: test VM lease target changed after remote confirmation",
 				domain.ErrPlanStale,

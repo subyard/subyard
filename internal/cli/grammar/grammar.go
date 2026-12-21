@@ -540,8 +540,6 @@ func KeysProtected(arguments []string) bool {
 	switch arguments[0] {
 	case "add", "rotate":
 		return true
-	case "import":
-		return !slices.Contains(arguments[1:], "--dry-run")
 	case "resolve":
 		return slices.Contains(arguments[1:], "--rotate")
 	default:

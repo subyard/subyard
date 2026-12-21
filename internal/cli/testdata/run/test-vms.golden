@@ -30,9 +30,9 @@ exit: 0
 --- audit
 
 === test-vms refresh
-exit: 1
+exit: 2
 --- stdout
 --- stderr
-yard: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+yard: refresh requires subyard-pair or android-test
 --- effects
 --- audit

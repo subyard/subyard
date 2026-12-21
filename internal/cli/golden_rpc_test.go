@@ -28,6 +28,10 @@ init --profile ghost
 stop --force
 start --bogus
 stop --bogus
+provision --bogus
+provision github
+clone https://example.invalid/repo.git
+teardown --bogus
 config set --scope yard --local SSH_PORT 2224
 config apply --check
 remove --soft ghost

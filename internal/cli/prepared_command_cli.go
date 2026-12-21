@@ -17,7 +17,9 @@ import (
 )
 
 func (cli *CLI) reportPreparationError(definition command.Definition, err error) int {
-	if definition.Family == command.FamilyTestVMs && cli.serviceSelection != nil && cli.argvJSON {
+	var commandUsage domain.UsageError
+	usageFailure := errors.As(err, &commandUsage)
+	if !usageFailure && definition.Family == command.FamilyTestVMs && cli.serviceSelection != nil && cli.argvJSON {
 		record := cli.serviceSelection.record
 		return cli.reportServiceError(true, &ownerservice.ResolutionError{Code: "service_unavailable", Owner: record.Owner, Service: record.Service, Pool: record.Pool, Candidates: []ownerservice.Public{record.Public}})
 	}
@@ -41,8 +43,7 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 	if errors.Is(err, domain.ErrPlanStale) {
 		code = 1
 	}
-	var commandUsage domain.UsageError
-	if errors.As(err, &commandUsage) || errors.Is(err, errNetworkUsage) || errors.Is(err, errHostUsage) || errors.Is(err, errConfigUsage) {
+	if usageFailure || errors.Is(err, errNetworkUsage) || errors.Is(err, errHostUsage) || errors.Is(err, errConfigUsage) {
 		code = 2
 	}
 	// Only configuration validation and usage causes go through the renderer.
@@ -69,7 +70,7 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 
 func preparationRPCError(definition command.Definition, err error) error {
 	var usage domain.UsageError
-	if definition.Family == command.FamilyLifecycle && errors.As(err, &usage) {
+	if errors.As(err, &usage) {
 		return operationRPCError(rpc.CodeInvalidParams, err)
 	}
 
@@ -80,8 +81,6 @@ func preparationRPCError(definition command.Definition, err error) error {
 	var failure *appoperation.PreparationError
 	if errors.As(err, &failure) {
 		switch failure.Phase {
-		case "project":
-			code = rpc.CodeInvalidParams
 		case "prepare":
 			code = coreBehavior(definition.Family).prepareRPCCode
 		}

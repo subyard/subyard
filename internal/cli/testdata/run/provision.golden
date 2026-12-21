@@ -37,6 +37,17 @@ file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision ghost
 
+=== provision github
+exit: 1
+--- stdout
+--- stderr
+yard: prepare provision: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision github
+
 === provision
 exit: 1
 --- stdout

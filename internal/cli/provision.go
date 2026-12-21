@@ -43,11 +43,7 @@ func (reporter provisionReporter) ProfileCompleted(name string) {
 	fmt.Fprintf(reporter.output, "  [ ok ] provisioned %s\n", name)
 }
 
-func (cli *CLI) prepareProvisionExecution(
-	loaded config.Loaded,
-	arguments []string,
-	project *projectExecution,
-) (*provisionExecution, error) {
+func parseProvisionArguments(arguments []string) (string, bool, error) {
 	want := ""
 	list := false
 	for _, argument := range arguments {
@@ -56,22 +52,35 @@ func (cli *CLI) prepareProvisionExecution(
 		case "-l", "--list":
 			list = true
 		case "-h", "--help":
-			return nil, domain.UsageError{Cause: errors.New("help is not an executable provision operation")}
+			return "", false, errors.New("help is not an executable provision operation")
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return nil, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
+				return "", false, fmt.Errorf("unknown option %q", argument)
 			}
 			if want != "" {
-				return nil, domain.UsageError{Cause: errors.New("provision accepts at most one profile")}
+				return "", false, errors.New("provision accepts at most one profile")
 			}
 			if !domain.SafeName(argument) {
-				return nil, domain.UsageError{Cause: fmt.Errorf("invalid profile %q", argument)}
+				return "", false, fmt.Errorf("invalid profile %q", argument)
 			}
 			want = argument
 		}
 	}
 	if list && want != "" {
-		return nil, domain.UsageError{Cause: errors.New("--list does not accept a profile")}
+		return "", false, errors.New("--list does not accept a profile")
+	}
+
+	return want, list, nil
+}
+
+func (cli *CLI) prepareProvisionExecution(
+	loaded config.Loaded,
+	arguments []string,
+	project *projectExecution,
+) (*provisionExecution, error) {
+	want, list, err := parseProvisionArguments(arguments)
+	if err != nil {
+		return nil, domain.UsageError{Cause: err}
 	}
 
 	available, err := provisionableProfiles(cli.options.RepositoryRoot)

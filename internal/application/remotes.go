@@ -187,6 +187,12 @@ func (runner RemoteRunner) Run(ctx context.Context, request domain.AdapterReques
 	}, "", nil
 }
 
+// RemoteListing reports an invocation of the legacy remote registry reader.
+func RemoteListing(arguments []string) bool {
+	action, _, err := parseRemoteArguments(arguments)
+	return err == nil && action == domain.RemoteList
+}
+
 func parseRemoteArguments(arguments []string) (domain.RemoteAction, domain.RemoteSpec, error) {
 	filtered := make([]string, 0, len(arguments))
 	for _, argument := range arguments {

@@ -116,6 +116,11 @@ func (l *LockFile) Acquire(ctx context.Context, shared bool, poll time.Duration)
 	}
 }
 
+// TryAcquireExclusive attempts an exclusive lock once.
+func (l *LockFile) TryAcquireExclusive() error {
+	return unix.Flock(int(l.file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+}
+
 func (l *LockFile) Release() {
 	_ = unix.Flock(int(l.file.Fd()), unix.LOCK_UN)
 	_ = l.file.Close()

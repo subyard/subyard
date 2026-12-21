@@ -155,6 +155,32 @@ func (runtime *Runtime) preparePublic(ctx context.Context, arguments []string) (
 	}
 }
 
+// PublicQuery classifies only valid credential readers, using their preparers' parsers.
+func PublicQuery(arguments []string) bool {
+	arguments = withoutYes(arguments)
+	if len(arguments) == 0 {
+		return false
+	}
+	verb, values := arguments[0], arguments[1:]
+	switch verb {
+	case "list", "status":
+		return onlyYes(values) == nil
+	case "history":
+		wanted, err := optionalValue(values)
+		return err == nil && (wanted == "" || validCredentialID(wanted))
+	case "check-exclusive":
+		zone, err := requiredValue(values, "check-exclusive needs a zone")
+		return err == nil && validZone(zone)
+	case "auto-sync":
+		action, _, err := parseAutoSync(values)
+		return err == nil && action == "status"
+	case "import":
+		return ImportPreview(values)
+	default:
+		return false
+	}
+}
+
 func (runtime *Runtime) readOperation(action domain.ActionID, run func(context.Context) error) Prepared {
 	return Prepared{Action: action, run: run}
 }
@@ -212,7 +238,13 @@ func parseAdd(arguments []string) (addOptions, error) {
 		case "--kind", "--zone", "--consumer", "--file":
 			index++
 			if index >= len(arguments) {
-				return options, domain.UsageError{Cause: fmt.Errorf("%s needs a value", argument)}
+				return options, fmt.Errorf("%s needs a value", argument)
+			}
+			if strings.HasPrefix(arguments[index], "-") {
+				if argument == "--kind" {
+					return options, fmt.Errorf("invalid credential kind %q", arguments[index])
+				}
+				return options, fmt.Errorf("%s needs a value", argument)
 			}
 			switch argument {
 			case "--kind":
@@ -231,16 +263,16 @@ func parseAdd(arguments []string) (addOptions, error) {
 		case "-y", "--yes":
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return options, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
+				return options, fmt.Errorf("unknown option %q", argument)
 			}
 			if options.label != "" {
-				return options, domain.UsageError{Cause: errors.New("add takes one label")}
+				return options, errors.New("add takes one label")
 			}
 			options.label = argument
 		}
 	}
 	if options.label == "" {
-		return options, domain.UsageError{Cause: errors.New("keys add needs a label")}
+		return options, errors.New("keys add needs a label")
 	}
 	if err := validateClassification(options.label, options.kind, options.zone, options.consumer); err != nil {
 		return options, err
@@ -251,7 +283,7 @@ func parseAdd(arguments []string) (addOptions, error) {
 func (runtime *Runtime) prepareAdd(ctx context.Context, arguments []string) (Prepared, error) {
 	options, err := parseAdd(arguments)
 	if err != nil {
-		return Prepared{}, err
+		return Prepared{}, domain.UsageError{Cause: err}
 	}
 	if _, _, err := runtime.consumerPath(options.consumer, options.zone); err != nil {
 		return Prepared{}, err
@@ -344,15 +376,21 @@ type importOptions struct {
 	dryRun bool
 }
 
-func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (Prepared, error) {
+// ImportPreview reports a syntactically valid import dry run.
+func ImportPreview(arguments []string) bool {
+	options, err := parseImport(arguments)
+	return err == nil && options.dryRun
+}
+
+func parseImport(arguments []string) (importOptions, error) {
 	options := importOptions{addOptions: addOptions{kind: "file"}}
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
 		switch argument {
 		case "--label", "--kind", "--zone", "--consumer":
 			index++
-			if index >= len(arguments) {
-				return Prepared{}, fmt.Errorf("%s needs a value", argument)
+			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
+				return options, fmt.Errorf("%s needs a value", argument)
 			}
 			switch argument {
 			case "--label":
@@ -373,16 +411,24 @@ func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (
 		case "-y", "--yes":
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return Prepared{}, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
+				return options, fmt.Errorf("unknown option %q", argument)
 			}
 			if options.source != "" {
-				return Prepared{}, errors.New("import takes one source file")
+				return options, errors.New("import takes one source file")
 			}
 			options.source = argument
 		}
 	}
 	if options.source == "" {
-		return Prepared{}, errors.New("keys import needs a source file")
+		return options, errors.New("keys import needs a source file")
+	}
+	return options, nil
+}
+
+func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (Prepared, error) {
+	options, err := parseImport(arguments)
+	if err != nil {
+		return Prepared{}, domain.UsageError{Cause: err}
 	}
 	real, err := runtime.validateImportPath(options.source)
 	if err != nil {
@@ -461,7 +507,7 @@ func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (
 func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (Prepared, error) {
 	credentialID, source, err := parseCredentialAndFile(arguments)
 	if err != nil {
-		return Prepared{}, fmt.Errorf("keys rotate: %w", err)
+		return Prepared{}, domain.UsageError{Cause: fmt.Errorf("keys rotate: %w", err)}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
@@ -525,12 +571,20 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 	}).withPlan("credential/"+credentialID, "active revision "+expectedHead.RevisionID+"; replacement unread", "publish one successor of the approved revision with its original recipients", "native signed ledger readback verifies the approved parent, classification and recipients", []any{expectedScope, expectedHead, approval.binding}), nil
 }
 
-func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string) (Prepared, error) {
+func parseRollback(arguments []string) (string, string, error) {
 	values := withoutYes(arguments)
 	if len(values) != 2 || !validCredentialID(values[0]) || !domain.SafeID(values[1]) {
-		return Prepared{}, errors.New("keys rollback needs a credential ID and revision ID")
+		return "", "", errors.New("keys rollback needs a credential ID and revision ID")
 	}
 	credentialID, revisionID := values[0], values[1]
+	return credentialID, revisionID, nil
+}
+
+func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string) (Prepared, error) {
+	credentialID, revisionID, err := parseRollback(arguments)
+	if err != nil {
+		return Prepared{}, domain.UsageError{Cause: err}
+	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
 	}
@@ -597,7 +651,7 @@ func (runtime *Runtime) prepareTerminal(
 ) (Prepared, error) {
 	credentialID, err := requiredValue(arguments, action+" needs a credential ID")
 	if err != nil || !validCredentialID(credentialID) {
-		return Prepared{}, errors.New(action + " needs a valid credential ID")
+		return Prepared{}, domain.UsageError{Cause: errors.New(action + " needs a valid credential ID")}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
@@ -654,10 +708,10 @@ func (runtime *Runtime) prepareTerminal(
 	}).withPlan("credential/"+credentialID, "heads "+strings.Join(expectedHeadIDs, ","), "publish "+state+" successor and remove mapped consumer", "ledger head is "+state+" and mapped consumer is absent", []any{expectedScope, expectedHeads, state}), nil
 }
 
-func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) (Prepared, error) {
+func parseResolve(arguments []string) (string, string, string, string, error) {
 	values := withoutYes(arguments)
 	if len(values) < 2 || !validCredentialID(values[0]) {
-		return Prepared{}, errors.New("keys resolve needs a credential ID and --choose REV or --rotate")
+		return "", "", "", "", errors.New("keys resolve needs a credential ID and --choose REV or --rotate")
 	}
 	credentialID := values[0]
 	mode, chosen, source := "", "", ""
@@ -665,24 +719,32 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 		switch values[index] {
 		case "--choose":
 			index++
-			if index >= len(values) {
-				return Prepared{}, errors.New("--choose needs a revision")
+			if index >= len(values) || strings.HasPrefix(values[index], "-") {
+				return "", "", "", "", errors.New("--choose needs a revision")
 			}
 			mode, chosen = "choose", values[index]
 		case "--rotate":
 			mode = "rotate"
 		case "--file":
 			index++
-			if index >= len(values) {
-				return Prepared{}, errors.New("--file needs a path")
+			if index >= len(values) || strings.HasPrefix(values[index], "-") {
+				return "", "", "", "", errors.New("--file needs a path")
 			}
 			source = values[index]
 		default:
-			return Prepared{}, fmt.Errorf("unexpected argument %q", values[index])
+			return "", "", "", "", fmt.Errorf("unexpected argument %q", values[index])
 		}
 	}
 	if mode == "" || mode == "choose" && !domain.SafeID(chosen) {
-		return Prepared{}, errors.New("resolve needs --choose REV or --rotate")
+		return "", "", "", "", errors.New("resolve needs --choose REV or --rotate")
+	}
+	return credentialID, mode, chosen, source, nil
+}
+
+func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) (Prepared, error) {
+	credentialID, mode, chosen, source, err := parseResolve(arguments)
+	if err != nil {
+		return Prepared{}, domain.UsageError{Cause: err}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
@@ -793,17 +855,25 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 	return prepared, nil
 }
 
-func (runtime *Runtime) prepareMaterialize(ctx context.Context, arguments []string) (Prepared, error) {
+func parseMaterialize(arguments []string) (string, error) {
 	values := withoutYes(arguments)
 	zone := ""
 	if len(values) > 1 {
-		return Prepared{}, errors.New("materialize accepts one zone or --all")
+		return "", errors.New("materialize accepts one zone or --all")
 	}
 	if len(values) == 1 && values[0] != "--all" {
 		if !validZone(values[0]) {
-			return Prepared{}, fmt.Errorf("invalid zone %q", values[0])
+			return "", fmt.Errorf("invalid zone %q", values[0])
 		}
 		zone = values[0]
+	}
+	return zone, nil
+}
+
+func (runtime *Runtime) prepareMaterialize(ctx context.Context, arguments []string) (Prepared, error) {
+	zone, err := parseMaterialize(arguments)
+	if err != nil {
+		return Prepared{}, domain.UsageError{Cause: err}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
@@ -1051,7 +1121,7 @@ func (runtime *Runtime) reassign(ctx context.Context, scope ledgerScope, head do
 	return err
 }
 
-func (runtime *Runtime) prepareAutoSync(arguments []string) (Prepared, error) {
+func parseAutoSync(arguments []string) (string, string, error) {
 	values := withoutYes(arguments)
 	action := "status"
 	if len(values) != 0 {
@@ -1059,15 +1129,12 @@ func (runtime *Runtime) prepareAutoSync(arguments []string) (Prepared, error) {
 	}
 	if action == "status" {
 		if len(values) != 0 {
-			return Prepared{}, errors.New("auto-sync status takes no target")
+			return "", "", errors.New("auto-sync status takes no target")
 		}
-		return runtime.readOperation("keys.auto-sync-status", runtime.status), nil
+		return action, "", nil
 	}
 	if action != "pause" && action != "resume" {
-		return Prepared{}, errors.New("auto-sync expects status, pause or resume")
-	}
-	if err := runtime.requireInitialized(); err != nil {
-		return Prepared{}, err
+		return "", "", errors.New("auto-sync expects status, pause or resume")
 	}
 	target := ""
 	for _, value := range values {
@@ -1075,9 +1142,23 @@ func (runtime *Runtime) prepareAutoSync(arguments []string) (Prepared, error) {
 			continue
 		}
 		if !strings.HasPrefix(value, "@") || !domain.SafeName(strings.TrimPrefix(value, "@")) || target != "" {
-			return Prepared{}, fmt.Errorf("auto-sync: unexpected %q", value)
+			return "", "", fmt.Errorf("auto-sync: unexpected %q", value)
 		}
 		target = strings.TrimPrefix(value, "@")
+	}
+	return action, target, nil
+}
+
+func (runtime *Runtime) prepareAutoSync(arguments []string) (Prepared, error) {
+	action, target, err := parseAutoSync(arguments)
+	if err != nil {
+		return Prepared{}, domain.UsageError{Cause: err}
+	}
+	if action == "status" {
+		return runtime.readOperation("keys.auto-sync-status", runtime.status), nil
+	}
+	if err := runtime.requireInitialized(); err != nil {
+		return Prepared{}, err
 	}
 	peers, err := runtime.peers()
 	if err != nil {
@@ -1150,21 +1231,29 @@ func (runtime *Runtime) prepareAutoSync(arguments []string) (Prepared, error) {
 	}).withPeerPlan(selected, "manual-only="+strconv.FormatBool(desiredManual), "captured active peer has the approved manual-only policy", desiredManual), nil
 }
 
-func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (Prepared, error) {
+func parseTrust(arguments []string) (string, bool, error) {
 	values := withoutYes(arguments)
 	if len(values) == 0 || !strings.HasPrefix(values[0], "@") {
-		return Prepared{}, errors.New("keys trust needs @peer")
+		return "", false, errors.New("keys trust needs @peer")
 	}
 	name := strings.TrimPrefix(values[0], "@")
 	if !domain.SafeName(name) {
-		return Prepared{}, errors.New("invalid credential peer")
+		return "", false, errors.New("invalid credential peer")
 	}
 	manual := false
 	for _, value := range values[1:] {
 		if value != "--manual-only" {
-			return Prepared{}, fmt.Errorf("trust: unexpected %q", value)
+			return "", false, fmt.Errorf("trust: unexpected %q", value)
 		}
 		manual = true
+	}
+	return name, manual, nil
+}
+
+func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (Prepared, error) {
+	name, manual, err := parseTrust(arguments)
+	if err != nil {
+		return Prepared{}, domain.UsageError{Cause: err}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
@@ -1316,7 +1405,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) (Prepared, error) {
 	value, err := requiredValue(arguments, "keys untrust needs @peer")
 	if err != nil || !strings.HasPrefix(value, "@") || !domain.SafeName(strings.TrimPrefix(value, "@")) {
-		return Prepared{}, errors.New("keys untrust needs @peer")
+		return Prepared{}, domain.UsageError{Cause: errors.New("keys untrust needs @peer")}
 	}
 	name := strings.TrimPrefix(value, "@")
 	if err := runtime.requireInitialized(); err != nil {
@@ -1404,7 +1493,7 @@ type movePlan struct {
 func (runtime *Runtime) prepareMove(ctx context.Context, arguments []string) (Prepared, error) {
 	values := withoutYes(arguments)
 	if len(values) != 2 || !validCredentialID(values[0]) || !strings.HasPrefix(values[1], "@") {
-		return Prepared{}, errors.New("keys move needs a credential ID and @peer")
+		return Prepared{}, domain.UsageError{Cause: errors.New("keys move needs a credential ID and @peer")}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
@@ -2312,7 +2401,7 @@ func (runtime *Runtime) classicActiveHeads(revisions []domain.CredentialMetadata
 
 func (runtime *Runtime) history(ctx context.Context, wanted string) error {
 	if wanted != "" && !validCredentialID(wanted) {
-		return errors.New("history needs a valid credential ID")
+		return domain.UsageError{Cause: errors.New("history needs a valid credential ID")}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return err
@@ -2845,7 +2934,7 @@ func parseCredentialAndFile(arguments []string) (string, string, error) {
 	for index := 0; index < len(values); index++ {
 		if values[index] == "--file" {
 			index++
-			if index >= len(values) {
+			if index >= len(values) || strings.HasPrefix(values[index], "-") {
 				return "", "", errors.New("--file needs a path")
 			}
 			source = values[index]

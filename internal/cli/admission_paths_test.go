@@ -288,6 +288,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 	blocker := filepath.Join(root, "not-a-directory")
 	testkit.WriteFile(t, blocker, []byte("file\n"), 0o600)
 	resume := "yard: full uninstall recovery at " + pending + ": "
+	repository := root
 	var prompt *testkit.Prompt
 	run := func(t *testing.T, arguments []string, extra ...string) (int, string, string) {
 		t.Helper()
@@ -299,6 +300,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 			Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr,
 			Incus: lifecycleIncus(), AdapterRunner: &testkit.ScriptedAdapter{}, Prompt: prompt,
 		})
+		program.options.RepositoryRoot = repository
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		code := program.Run(ctx)
@@ -393,6 +395,27 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 			}
 		})
 	}
+	t.Run("installed data home", func(t *testing.T) {
+		repository = filepath.Join(original.Installation.RuntimeRoot, "releases", "test-release")
+		manifest, err := json.Marshal(original.Installation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(original.Installation.RuntimeRoot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(original.Installation.RuntimeRoot, uninstall.ManifestName), manifest, 0600)
+		auditLog := filepath.Join(home, "logs", "yard.log")
+		fixture.Write(auditLog, "")
+		code, _, stderr := run(t, []string{"teardown", "--full"}, "SUBYARD_NO_AUDIT=")
+		if code != 1 || len(prompt.Requests) != 1 || !strings.Contains(stderr, "operation declined") {
+			t.Fatalf("exit=%d prompts=%d stderr=%q", code, len(prompt.Requests), stderr)
+		}
+		if records := mustReadConfigFixture(t, auditLog); !bytes.Contains(records, []byte(" -- teardown --full")) {
+			t.Fatal("declined recovery did not audit the installed data home")
+		}
+	})
+
 }
 
 // TestRunAdmissionSelectorPaths characterizes paths whose admission depends on the yard

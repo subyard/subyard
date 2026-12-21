@@ -39,6 +39,10 @@ func (cli *CLI) currentMigrationContext() (config.Loaded, error) {
 	}, nil
 }
 
+func currentMigrationDisplay(arguments []string) (help, check bool) {
+	return releaseruntime.CurrentMigrationDisplay(arguments)
+}
+
 func (cli *CLI) runCurrentMigration(ctx context.Context, definition command.Definition, arguments []string, explicit bool, yes bool) int {
 	if explicit && !grammar.HelpRequested(arguments) {
 		cli.errorf("migrate operates on this host's installed release; run it without a yard selector")

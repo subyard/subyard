@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -283,9 +284,18 @@ func (cli *CLI) resolveServiceBinding(id string, arguments []string, requirePubl
 
 // Resolve the installation owner before inspecting any selected workspace.
 func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.Definition, arguments []string) (string, []string, error) {
-	options, _, err := serviceOptions(arguments)
+	options, native, err := serviceOptions(arguments)
 	if err != nil {
 		return "", nil, err
+	}
+	if definition.Family == command.FamilyService {
+		if _, err := parseServiceArguments(arguments); err != nil {
+			return "", nil, err
+		}
+	} else if definition.Family == command.FamilyTestVMs && !grammar.TestVMLogs(native) {
+		if _, err := parseTestVMArguments(native); err != nil {
+			return "", nil, domain.UsageError{Cause: err}
+		}
 	}
 	home, _, owner, err := cli.servicePaths()
 	if err != nil {

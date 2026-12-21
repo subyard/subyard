@@ -42,10 +42,10 @@ type invocation struct {
 	request         grammar.Request
 	admission       invocationAdmission
 	// identityRecovery: this init resumes a pending developer identity transition.
-	identityRecovery         bool
-	ownerDataHome            string
-	fullTeardownRefusalAudit func()
-	target                   invocationTarget
+	identityRecovery bool
+	ownerDataHome    string
+	fullTeardownHome string
+	target           invocationTarget
 	// cleanups run in reverse order when the invocation completes.
 	cleanups []func()
 }
@@ -90,9 +90,11 @@ func (cli *CLI) run(ctx context.Context) (exit int) {
 	if done {
 		return code
 	}
+	auditRefusal := !cli.noAudit() && inv.core && inv.definition.Family == command.FamilyTeardown &&
+		!grammar.HelpRequested(inv.args)
 	defer func() {
-		if exit != 0 && inv.fullTeardownRefusalAudit != nil {
-			inv.fullTeardownRefusalAudit()
+		if exit != 0 && auditRefusal && grammar.TeardownFull(inv.args) {
+			cli.auditFullTeardownRefusal(ctx, firstNonempty(inv.fullTeardownHome, cli.auditHome()), inv.args, inv.yard)
 		}
 	}()
 
@@ -101,11 +103,7 @@ func (cli *CLI) run(ctx context.Context) (exit int) {
 			inv.cleanups[index]()
 		}
 	}()
-	if inv.core && inv.definition.Family == command.FamilyTeardown &&
-		grammar.TeardownFull(inv.args) && !grammar.HelpRequested(inv.args) {
-		inv.fullTeardownRefusalAudit = cli.fullTeardownAudit(inv.args, inv.yard)
-	}
-	if code, done := cli.admitTeardownInvocation(ctx, inv.definition, inv.core, inv.yard, inv.args); done {
+	if code, done := cli.admitTeardownInvocation(inv); done {
 		return code
 	}
 
@@ -225,7 +223,8 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 		cli.suppressAudit = cli.suppressAudit || len(arguments) == 0 ||
 			slices.Equal(arguments, []string{"sync", "help"})
 	case command.FamilyKeys:
-		cli.suppressAudit = cli.suppressAudit || inv.definition.Arg0 == "" && len(grammar.WithoutConsent(inv.args)) == 0
+		arguments := grammar.WithoutConsent(inv.args)
+		cli.suppressAudit = inv.definition.Arg0 == "" && (len(arguments) == 0 || grammar.HelpRequested(arguments[:1]))
 	case command.FamilyResource:
 		arguments := inv.args
 		if inv.yes {
@@ -236,9 +235,7 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 			cli.suppressAudit = err == nil && resourceRequest.Help
 		}
 	case command.FamilyRemote:
-		arguments := grammar.WithoutConsent(inv.args)
-		cli.suppressAudit = cli.suppressAudit || len(arguments) == 0 ||
-			len(arguments) == 1 && (arguments[0] == "list" || arguments[0] == "ls")
+		cli.suppressAudit = cli.suppressAudit || application.RemoteListing(inv.args)
 	}
 	return 0, false
 }
@@ -303,26 +300,24 @@ func (cli *CLI) auditQuery(inv *invocation) bool {
 		request, err := parseSSHAgentArguments(inv.args)
 		return err == nil && request.verb == "status"
 	case command.FamilyCurrentMigration:
-		return inv.request.CheckToken
+		_, check := currentMigrationDisplay(inv.args)
+		return check
 	case command.FamilyProvision:
-		return grammar.ProvisionList(inv.args)
+		_, list, err := parseProvisionArguments(inv.args)
+		return err == nil && list
 	case command.FamilyKeys:
-		if inv.definition.Arg0 != "" {
+		return inv.definition.Arg0 == "" && keysQuery(inv.args)
+	case command.FamilyTestVMs:
+		if inv.request.TestVMLogs {
+			_, err := parseTestVMLogArguments(inv.args)
+			return err == nil
+		}
+		_, native, err := serviceOptions(inv.args)
+		if err != nil {
 			return false
 		}
-		arguments := grammar.WithoutConsent(inv.args)
-		if len(arguments) != 0 {
-			switch arguments[0] {
-			case "list", "status", "history":
-				return true
-			case "auto-sync":
-				return len(arguments) == 1 || len(arguments) == 2 && arguments[1] == "status"
-			case "import":
-				return !grammar.KeysProtected(inv.args)
-			}
-		}
-	case command.FamilyTestVMs:
-		return grammar.TestVMVerb(inv.args) == "logs" || inv.request.ReadOnlyVerb
+		request, err := parseTestVMArguments(native)
+		return err == nil && request.action == "status"
 	case command.FamilyResource:
 		arguments := inv.args
 		if inv.yes {
@@ -382,7 +377,10 @@ func (cli *CLI) earlyStage(inv *invocation) (int, bool) {
 	case grammar.EarlyInstallationCheck:
 		return cli.runInstallationCheck(ctx, inv.explicit, arguments), true
 	case grammar.EarlyHelp:
-		cli.auditStage(inv, arguments, yard, "")
+		if args := grammar.WithoutConsent(arguments); len(args) != 0 && !grammar.HelpRequested(args) {
+			cli.errorf("help takes no arguments")
+			return 2, true
+		}
 		cli.usage()
 		return 0, true
 	case grammar.EarlyRPC:
@@ -714,13 +712,16 @@ func (cli *CLI) scopeStage(inv *invocation) (int, bool) {
 	arguments, err := cli.chooseTeardownScope(inv.target.loaded.Context, inv.args)
 	if err != nil {
 		cli.errorf("teardown: %v", err)
+		if errors.Is(err, domain.ErrOperationDeclined) {
+			return 1, true
+		}
 		return 2, true
 	}
 	inv.args = arguments
 	inv.request = classify(inv.definition, inv.core, inv.args, inv.explicit)
 	if inv.request.Full {
-		if inv.fullTeardownRefusalAudit == nil {
-			inv.fullTeardownRefusalAudit = cli.fullTeardownAudit(inv.args, inv.yard)
+		if inv.fullTeardownHome == "" {
+			inv.fullTeardownHome = inv.target.loaded.Context.Paths.DataHome
 		}
 		// The uninstall owns the audit directory among the trees it removes.
 		// Only the refusal path writes, if the original generation survives.
@@ -919,9 +920,7 @@ func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYe
 		Loaded: loaded, Definition: definition, Arguments: inv.args,
 		ExplicitYard: inv.explicit, ReadOnly: readOnly, Bootstrap: inv.target.bootstrap, InteractiveSetup: true,
 		OnResolved: func(resolved config.Loaded, arguments []string) {
-			if !(definition.Family == command.FamilyClientProjects && inv.request.CheckToken) {
-				cli.auditStage(inv, arguments, inv.yard, remoteEndpoint(resolved.Context))
-			}
+			cli.auditStage(inv, arguments, inv.yard, remoteEndpoint(resolved.Context))
 		},
 	})
 	// Check forms do not publish state or record an update attempt.

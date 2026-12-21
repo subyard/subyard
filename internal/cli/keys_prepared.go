@@ -15,7 +15,7 @@ import (
 )
 
 func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstrap) error {
-	protected := prepared.Definition.Name == "keys" && grammar.KeysProtected(prepared.Arguments)
+	protected := prepared.Definition.Name == "keys" && keysProtected(prepared.Arguments)
 	if !grammar.KeysExact(prepared.Definition, prepared.Arguments) && !protected {
 		return errors.New("credential operation requires its dedicated owner-local transport")
 	}

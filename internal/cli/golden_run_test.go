@@ -111,6 +111,7 @@ shell --root
 provision --help
 provision -l
 provision ghost
+provision github
 provision
 [incus] provision --yes
 service --help
