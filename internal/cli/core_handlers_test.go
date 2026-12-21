@@ -413,7 +413,7 @@ func TestTestVMsRejectsStoppedYardBeforePrompt(t *testing.T) {
 	var stderr bytes.Buffer
 	program := fixture.New(Options{Arguments: []string{"test-vms", "recover", "--slot", "2"}, Incus: incus, AdapterRunner: runner, Prompt: prompt, Stderr: &stderr})
 	infrastructureFixture(t, program, incus, "test-vms")
-	if code := program.Run(context.Background()); code != 2 || !strings.Contains(stderr.String(), "must be running") {
+	if code := program.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), "must be running") {
 		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
 	if len(prompt.Requests) != 0 || len(runner.Requests) != 0 {
@@ -535,7 +535,7 @@ func TestTestVMPreflightRejectsNoncanonicalSlotInventory(t *testing.T) {
 			var stderr bytes.Buffer
 			program := fixture.New(Options{Arguments: []string{"test-vms", "revoke", "--slot", "1"}, Incus: incus, ProjectData: probe, AdapterRunner: runner, Prompt: prompt, Stderr: &stderr})
 			infrastructureFixture(t, program, incus, "test-vms")
-			if code := program.Run(context.Background()); code != 2 ||
+			if code := program.Run(context.Background()); code != 1 ||
 				!strings.Contains(stderr.String(), "invalid status response") {
 				t.Fatalf("code=%d stderr=%q", code, stderr.String())
 			}
