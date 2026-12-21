@@ -189,6 +189,12 @@ func (cli *CLI) internalEntry(ctx context.Context, remaining []string) (int, boo
 // selectServiceStage selects the owner service an owner service command addresses.
 func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 	family := inv.definition.Family
+	if inv.core && family == command.FamilyInit && !grammar.HelpRequested(inv.args) {
+		if _, err := parseInitArguments(inv.args); err != nil {
+			cli.errorf("init compatibility migrations: %v", err)
+			return 2, true
+		}
+	}
 	// A migration child addresses its exact yard; registration may not exist yet.
 	if inv.core && !cli.releaseTransitionChild && (family == command.FamilyService || family == command.FamilyTestVMs && !grammar.TestVMLogs(inv.args)) && !grammar.HelpRequested(inv.args) {
 		selected, arguments, selectionErr := cli.selectServiceInvocation(inv.ctx, inv.definition, inv.args)
@@ -496,6 +502,11 @@ func (cli *CLI) resolveTarget(inv *invocation) (invocationTarget, int, bool) {
 		*loaded, err = cli.loadContext(inv.yard)
 	}
 	if err != nil {
+		var usage domain.UsageError
+		if errors.As(err, &usage) {
+			cli.errorf("%s: %v", inv.name, err)
+			return target, 2, true
+		}
 		cli.reportTargetRefusal(inv, err)
 		return target, 2, true
 	}
@@ -713,6 +724,10 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		)
 		if err != nil {
 			cli.errorf("prepare %s: %v", inv.name, err)
+			var usage domain.UsageError
+			if errors.As(err, &usage) {
+				return 2
+			}
 			return 1
 		}
 	}

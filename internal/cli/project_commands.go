@@ -1173,33 +1173,33 @@ func parseProjectImportArguments(arguments []string) (path, target, yard, name s
 		case argument == "-y" || argument == "--yes":
 		case argument == "--target":
 			index++
-			if index >= len(arguments) {
-				return "", "", "", "", errors.New("--target needs yard or a profile")
+			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
+				return "", "", "", "", domain.UsageError{Cause: errors.New("--target needs yard or a profile")}
 			}
 			target = arguments[index]
 		case strings.HasPrefix(argument, "--target="):
 			target = strings.TrimPrefix(argument, "--target=")
 		case argument == "--name":
 			index++
-			if index >= len(arguments) {
-				return "", "", "", "", errors.New("--name needs a project name")
+			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
+				return "", "", "", "", domain.UsageError{Cause: errors.New("--name needs a project name")}
 			}
 			name = arguments[index]
 			if name == "" {
-				return "", "", "", "", errors.New("--name needs a project name")
+				return "", "", "", "", domain.UsageError{Cause: errors.New("--name needs a project name")}
 			}
 		case strings.HasPrefix(argument, "--name="):
 			name = strings.TrimPrefix(argument, "--name=")
 			if name == "" {
-				return "", "", "", "", errors.New("--name needs a project name")
+				return "", "", "", "", domain.UsageError{Cause: errors.New("--name needs a project name")}
 			}
 		case strings.HasPrefix(argument, "@") && len(argument) > 1:
 			yard = strings.TrimPrefix(argument, "@")
 		case strings.HasPrefix(argument, "-"):
-			return "", "", "", "", fmt.Errorf("unknown option %q", argument)
+			return "", "", "", "", domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 		default:
 			if positional {
-				return "", "", "", "", errors.New("only one project path may be selected")
+				return "", "", "", "", domain.UsageError{Cause: errors.New("only one project path may be selected")}
 			}
 			path, positional = argument, true
 		}
@@ -1217,40 +1217,40 @@ func parseProjectCloneArguments(arguments []string) (
 		case argument == "-y" || argument == "--yes":
 		case argument == "--target":
 			index++
-			if index >= len(arguments) {
-				return "", "", "", "", false, errors.New("--target needs yard or a profile")
+			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
+				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--target needs yard or a profile")}
 			}
 			target = arguments[index]
 		case strings.HasPrefix(argument, "--target="):
 			target = strings.TrimPrefix(argument, "--target=")
 		case argument == "--name":
 			index++
-			if index >= len(arguments) {
-				return "", "", "", "", false, errors.New("--name needs a project name")
+			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
+				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--name needs a project name")}
 			}
 			name, explicitName = arguments[index], true
 			if name == "" {
-				return "", "", "", "", false, errors.New("--name needs a project name")
+				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--name needs a project name")}
 			}
 		case strings.HasPrefix(argument, "--name="):
 			name, explicitName = strings.TrimPrefix(argument, "--name="), true
 			if name == "" {
-				return "", "", "", "", false, errors.New("--name needs a project name")
+				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--name needs a project name")}
 			}
 		case strings.HasPrefix(argument, "@") && len(argument) > 1:
 			yard = strings.TrimPrefix(argument, "@")
 		case strings.HasPrefix(argument, "-"):
-			return "", "", "", "", false, fmt.Errorf("unknown option %q", argument)
+			return "", "", "", "", false, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 		case url == "":
 			url = argument
 		case name == "":
 			name, explicitName = argument, true
 		default:
-			return "", "", "", "", false, errors.New("too many clone arguments")
+			return "", "", "", "", false, domain.UsageError{Cause: errors.New("too many clone arguments")}
 		}
 	}
 	if url == "" {
-		return "", "", "", "", false, errors.New("clone needs a git URL")
+		return "", "", "", "", false, domain.UsageError{Cause: errors.New("clone needs a git URL")}
 	}
 	return url, name, target, yard, explicitName, nil
 }
@@ -1269,10 +1269,10 @@ func parseProjectSelector(name string, arguments []string) (string, bool, error)
 			return "", false, nil
 		}
 		if strings.HasPrefix(argument, "-") {
-			return "", false, fmt.Errorf("unknown option %q", argument)
+			return "", false, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 		}
 		if selector != "" {
-			return "", false, errors.New("only one project may be selected")
+			return "", false, domain.UsageError{Cause: errors.New("only one project may be selected")}
 		}
 		selector = argument
 	}

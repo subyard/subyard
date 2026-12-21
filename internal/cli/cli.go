@@ -3143,6 +3143,10 @@ func (cli *CLI) globalQuery(arguments []string) (int, bool) {
 			fmt.Fprintf(cli.options.Stdout, "Usage: %s version\n\nShow the installed Subyard version.\n", cli.options.Program)
 			return 0, true
 		}
+		if len(arguments) > 1 {
+			cli.errorf("unexpected version argument %q", arguments[1])
+			return 2, true
+		}
 		fmt.Fprintf(cli.options.Stdout, "%s %s\n", cli.options.Program, Version)
 		return 0, true
 	case "--command-manifest":

@@ -323,14 +323,14 @@ func (runtime *Runtime) parseCurrent(arguments []string) (currentOptions, error)
 		case "--help", "-h":
 			parsed.help = true
 		default:
-			return parsed, fmt.Errorf("unknown option %q", argument)
+			return parsed, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 		}
 	}
 	if parsed.help {
 		return parsed, nil
 	}
 	if parsed.json && !parsed.check {
-		return parsed, errors.New("--json requires --check")
+		return parsed, domain.UsageError{Cause: errors.New("--json requires --check")}
 	}
 	home := runtime.config.Inputs.value("SUBYARD_HOME", runtime.config.Context)
 	if home == "" {

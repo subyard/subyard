@@ -13,6 +13,17 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --help
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
+=== migrate --bogus
+exit: 2
+--- stdout
+--- stderr
+yard: prepare migrate: unknown option "--bogus"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --bogus
+
 === migrate --check
 exit: 1
 --- stdout

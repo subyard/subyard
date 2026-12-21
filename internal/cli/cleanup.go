@@ -29,11 +29,11 @@ func cleanupMode(arguments []string) (bool, error) {
 		case "--hard":
 			hard = true
 		default:
-			return false, fmt.Errorf("unknown cleanup option %q", argument)
+			return false, domain.UsageError{Cause: fmt.Errorf("unknown cleanup option %q", argument)}
 		}
 	}
 	if soft && hard {
-		return false, errors.New("choose either --soft or --hard")
+		return false, domain.UsageError{Cause: errors.New("choose either --soft or --hard")}
 	}
 	return hard, nil
 }

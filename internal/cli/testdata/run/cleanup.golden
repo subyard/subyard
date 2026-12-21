@@ -11,6 +11,17 @@ file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --help
 
+=== cleanup --bogus
+exit: 2
+--- stdout
+--- stderr
+yard: prepare cleanup: unknown cleanup option "--bogus"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --bogus
+
 === cleanup
 exit: 1
 --- stdout
@@ -47,7 +58,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --hard
 
 === cleanup --soft --hard
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare cleanup: choose either --soft or --hard

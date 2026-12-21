@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,22 +56,22 @@ func (cli *CLI) prepareProvisionExecution(
 		case "-l", "--list":
 			list = true
 		case "-h", "--help":
-			return nil, errors.New("help is not an executable provision operation")
+			return nil, domain.UsageError{Cause: errors.New("help is not an executable provision operation")}
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return nil, fmt.Errorf("unknown option %q", argument)
+				return nil, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 			}
 			if want != "" {
-				return nil, errors.New("provision accepts at most one profile")
+				return nil, domain.UsageError{Cause: errors.New("provision accepts at most one profile")}
 			}
 			if !domain.SafeName(argument) {
-				return nil, fmt.Errorf("invalid profile %q", argument)
+				return nil, domain.UsageError{Cause: fmt.Errorf("invalid profile %q", argument)}
 			}
 			want = argument
 		}
 	}
 	if list && want != "" {
-		return nil, errors.New("--list does not accept a profile")
+		return nil, domain.UsageError{Cause: errors.New("--list does not accept a profile")}
 	}
 
 	available, err := provisionableProfiles(cli.options.RepositoryRoot)
@@ -110,8 +111,11 @@ func (cli *CLI) prepareProvisionExecution(
 		if !byName[name] {
 			if want != "" {
 				_, err := profile.ResolvePackage(cli.options.RepositoryRoot, name)
+				if errors.Is(err, os.ErrNotExist) {
+					return nil, domain.UsageError{Cause: fmt.Errorf("unknown environment profile %q", name)}
+				}
 				if err != nil {
-					return nil, fmt.Errorf("unknown environment profile %q", name)
+					return nil, err
 				}
 			}
 			continue

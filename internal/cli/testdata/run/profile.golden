@@ -61,7 +61,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile list --json
 
 === profile status ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service
@@ -72,7 +72,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile status ghost
 
 === profile enable ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service
@@ -83,7 +83,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile enable ghost
 
 === profile disable ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service
@@ -94,7 +94,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile disable ghost
 
 === profile setup ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service

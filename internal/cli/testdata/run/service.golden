@@ -18,7 +18,7 @@ yard: infrastructure service "svc" is not declared by a shipped profile
 --- audit
 
 === service bogus
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: service requires register|install|start|stop|update|remove and a service ID

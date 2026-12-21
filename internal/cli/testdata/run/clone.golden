@@ -10,7 +10,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- clone --help
 
 === clone
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare clone: clone needs a git URL

@@ -279,17 +279,15 @@ func (cli *CLI) loadInitContext(
 		}
 		return loaded, nil, err
 	}
-	if !explicit || yard == "" || yard == "default" {
-		return config.Loaded{}, nil, errors.New(
-			"--profile requires selecting a non-default yard with -Y",
-		)
-	}
 	pkg, err := profile.ResolvePackage(cli.options.RepositoryRoot, request.profile)
 	if errors.Is(err, os.ErrNotExist) {
-		return config.Loaded{}, nil, &config.SourceError{Key: "YARD_TEMPLATE", Role: "init profile", Reason: "selected profile has no named-yard preset"}
+		return config.Loaded{}, nil, domain.UsageError{Cause: fmt.Errorf("unknown profile %q", request.profile)}
 	}
 	if err != nil {
 		return config.Loaded{}, nil, fmt.Errorf("inspect profile preset: %w", err)
+	}
+	if !explicit || yard == "" || yard == "default" {
+		return config.Loaded{}, nil, errors.New("--profile requires selecting a non-default yard with -Y")
 	}
 	if pkg.PresetError != nil {
 		return config.Loaded{}, nil, fmt.Errorf("inspect profile preset: %w", pkg.PresetError)

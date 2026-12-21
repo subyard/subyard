@@ -60,7 +60,7 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === keys bogus
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: keys: unknown keys command "bogus" (run: yard keys --help)
@@ -70,8 +70,19 @@ file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys bogus
 
+=== keys sync --bogus
+exit: 2
+--- stdout
+--- stderr
+yard: prepare keys: keys sync: unexpected "--bogus"
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys sync --bogus
+
 === keys add
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: keys: keys add needs a label

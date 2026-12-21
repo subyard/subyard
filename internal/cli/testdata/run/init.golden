@@ -73,12 +73,8 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --reset
 exit: 2
 --- stdout
 --- stderr
-yard: yard default, config inspection: an input is invalid or unavailable; run config validate for scoped schema diagnostics
+yard: init: unknown profile "ghost"
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
-file $DATA/logs/setup created dir
-file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
 
 === init --continue-legacy
@@ -108,15 +104,11 @@ file $DATA/logs/setup/attempt-RANDOM.json created file
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --adopt
 
 === init --bogus
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: init compatibility migrations: unknown option "--bogus"
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
-file $DATA/logs/setup created dir
-file $DATA/logs/setup/attempt-RANDOM.json created file
 --- audit
 
 === [incus] init --yes

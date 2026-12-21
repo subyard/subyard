@@ -181,6 +181,10 @@ func (cli *CLI) runKeys(
 	prepared, err := runtime.Prepare(ctx, definition.Arg0, grammar.WithoutConsent(arguments))
 	if err != nil {
 		cli.errorf("keys: %v", err)
+		var usage domain.UsageError
+		if errors.As(err, &usage) {
+			return 2
+		}
 		return 1
 	}
 	assumeYes := definition.Visibility != command.VisibilityPublic ||

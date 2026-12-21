@@ -196,7 +196,7 @@ func parseRemoteArguments(arguments []string) (domain.RemoteAction, domain.Remot
 	}
 	if len(filtered) == 0 || filtered[0] == "list" || filtered[0] == "ls" {
 		if len(filtered) > 1 {
-			return "", domain.RemoteSpec{}, errors.New("remote list takes no arguments")
+			return "", domain.RemoteSpec{}, domain.UsageError{Cause: errors.New("remote list takes no arguments")}
 		}
 		return domain.RemoteList, domain.RemoteSpec{}, nil
 	}
@@ -205,7 +205,7 @@ func parseRemoteArguments(arguments []string) (domain.RemoteAction, domain.Remot
 		action = domain.RemoteRemove
 	}
 	if action != domain.RemoteAdd && action != domain.RemoteRepairKey && action != domain.RemoteRemove {
-		return "", domain.RemoteSpec{}, fmt.Errorf("unknown remote subcommand %q", filtered[0])
+		return "", domain.RemoteSpec{}, domain.UsageError{Cause: fmt.Errorf("unknown remote subcommand %q", filtered[0])}
 	}
 	spec := domain.RemoteSpec{}
 	for index := 1; index < len(filtered); index++ {
@@ -214,32 +214,32 @@ func parseRemoteArguments(arguments []string) (domain.RemoteAction, domain.Remot
 		case argument == "--yard":
 			index++
 			if index >= len(filtered) {
-				return "", spec, errors.New("--yard needs a name")
+				return "", spec, domain.UsageError{Cause: errors.New("--yard needs a name")}
 			}
 			spec.OwnerYardName = filtered[index]
 		case strings.HasPrefix(argument, "--yard="):
 			spec.OwnerYardName = strings.TrimPrefix(argument, "--yard=")
 		case strings.HasPrefix(argument, "-"):
-			return "", spec, fmt.Errorf("unknown option %q", argument)
+			return "", spec, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 		case spec.LegacyAlias == "":
 			spec.LegacyAlias = argument
 		case spec.OwnerEndpoint == "" && action == domain.RemoteAdd:
 			spec.OwnerEndpoint = argument
 		default:
-			return "", spec, fmt.Errorf("unexpected argument %q", argument)
+			return "", spec, domain.UsageError{Cause: fmt.Errorf("unexpected argument %q", argument)}
 		}
 	}
 	if !domain.SafeName(spec.LegacyAlias) {
-		return "", spec, fmt.Errorf("invalid remote context name %q", spec.LegacyAlias)
+		return "", spec, domain.UsageError{Cause: fmt.Errorf("invalid remote context name %q", spec.LegacyAlias)}
 	}
 	if spec.OwnerYardName != "" && !domain.SafeName(spec.OwnerYardName) {
-		return "", spec, fmt.Errorf("invalid owner yard name %q", spec.OwnerYardName)
+		return "", spec, domain.UsageError{Cause: fmt.Errorf("invalid owner yard name %q", spec.OwnerYardName)}
 	}
 	if action != domain.RemoteAdd && spec.OwnerYardName != "" {
-		return "", spec, errors.New("--yard is valid only with remote add")
+		return "", spec, domain.UsageError{Cause: errors.New("--yard is valid only with remote add")}
 	}
 	if action == domain.RemoteAdd && !domain.SafeSSHTarget(spec.OwnerEndpoint) {
-		return "", spec, fmt.Errorf("invalid ssh destination %q", spec.OwnerEndpoint)
+		return "", spec, domain.UsageError{Cause: fmt.Errorf("invalid ssh destination %q", spec.OwnerEndpoint)}
 	}
 	return action, spec, nil
 }

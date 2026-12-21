@@ -1420,7 +1420,7 @@ func TestNativeInitProfileIsAdvertisedAndUnknownPresetDoesNotWrite(t *testing.T)
 	var stderr bytes.Buffer
 	program.options.Stderr = &stderr
 	if code := program.Run(context.Background()); code != 2 ||
-		!strings.Contains(stderr.String(), "has no named-yard preset") {
+		!strings.Contains(stderr.String(), `unknown profile "missing"`) {
 		t.Fatalf("unknown profile: code=%d stderr=%q", code, stderr.String())
 	}
 	target := filepath.Join(root, "state", "yards", "sample-service", "config.env")

@@ -106,24 +106,24 @@ func (runtime *Runtime) preparePublic(ctx context.Context, arguments []string) (
 	switch subcommand {
 	case "list":
 		if err := onlyYes(arguments); err != nil {
-			return Prepared{}, fmt.Errorf("keys list: %w", err)
+			return Prepared{}, domain.UsageError{Cause: fmt.Errorf("keys list: %w", err)}
 		}
 		return runtime.readOperation("keys.list", runtime.list), nil
 	case "status":
 		if err := onlyYes(arguments); err != nil {
-			return Prepared{}, fmt.Errorf("keys status: %w", err)
+			return Prepared{}, domain.UsageError{Cause: fmt.Errorf("keys status: %w", err)}
 		}
 		return runtime.readOperation("keys.status", runtime.status), nil
 	case "history":
 		wanted, err := optionalValue(arguments)
 		if err != nil {
-			return Prepared{}, fmt.Errorf("keys history: %w", err)
+			return Prepared{}, domain.UsageError{Cause: fmt.Errorf("keys history: %w", err)}
 		}
 		return runtime.readOperation("keys.history", func(ctx context.Context) error { return runtime.history(ctx, wanted) }), nil
 	case "check-exclusive":
 		zone, err := requiredValue(arguments, "check-exclusive needs a zone")
 		if err != nil || !validZone(zone) {
-			return Prepared{}, errors.New("check-exclusive needs a valid zone")
+			return Prepared{}, domain.UsageError{Cause: errors.New("check-exclusive needs a valid zone")}
 		}
 		return runtime.readOperation("keys.check-exclusive", func(ctx context.Context) error { return runtime.checkExclusive(ctx, zone) }), nil
 	case "add":
@@ -151,7 +151,7 @@ func (runtime *Runtime) preparePublic(ctx context.Context, arguments []string) (
 	case "move":
 		return runtime.prepareMove(ctx, arguments)
 	default:
-		return Prepared{}, fmt.Errorf("unknown keys command %q (run: yard keys --help)", subcommand)
+		return Prepared{}, domain.UsageError{Cause: fmt.Errorf("unknown keys command %q (run: yard keys --help)", subcommand)}
 	}
 }
 
@@ -212,7 +212,7 @@ func parseAdd(arguments []string) (addOptions, error) {
 		case "--kind", "--zone", "--consumer", "--file":
 			index++
 			if index >= len(arguments) {
-				return options, fmt.Errorf("%s needs a value", argument)
+				return options, domain.UsageError{Cause: fmt.Errorf("%s needs a value", argument)}
 			}
 			switch argument {
 			case "--kind":
@@ -231,16 +231,16 @@ func parseAdd(arguments []string) (addOptions, error) {
 		case "-y", "--yes":
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return options, fmt.Errorf("unknown option %q", argument)
+				return options, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 			}
 			if options.label != "" {
-				return options, errors.New("add takes one label")
+				return options, domain.UsageError{Cause: errors.New("add takes one label")}
 			}
 			options.label = argument
 		}
 	}
 	if options.label == "" {
-		return options, errors.New("keys add needs a label")
+		return options, domain.UsageError{Cause: errors.New("keys add needs a label")}
 	}
 	if err := validateClassification(options.label, options.kind, options.zone, options.consumer); err != nil {
 		return options, err
@@ -373,7 +373,7 @@ func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (
 		case "-y", "--yes":
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return Prepared{}, fmt.Errorf("unknown option %q", argument)
+				return Prepared{}, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 			}
 			if options.source != "" {
 				return Prepared{}, errors.New("import takes one source file")
@@ -890,11 +890,11 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 		case value == "--all" || value == "--now":
 		case strings.HasPrefix(value, "@") && domain.SafeName(strings.TrimPrefix(value, "@")):
 			if target != "" {
-				return Prepared{}, errors.New("sync accepts at most one peer")
+				return Prepared{}, domain.UsageError{Cause: errors.New("sync accepts at most one peer")}
 			}
 			target = strings.TrimPrefix(value, "@")
 		default:
-			return Prepared{}, fmt.Errorf("keys sync: unexpected %q", value)
+			return Prepared{}, domain.UsageError{Cause: fmt.Errorf("keys sync: unexpected %q", value)}
 		}
 	}
 	if err := runtime.requireInitialized(); err != nil {

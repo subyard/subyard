@@ -78,6 +78,7 @@ space
 space --refresh
 [incus] space --refresh
 cleanup --help
+cleanup --bogus
 cleanup
 cleanup --soft
 cleanup --hard
@@ -96,6 +97,7 @@ keys --help
 keys list
 keys status
 keys bogus
+keys sync --bogus
 keys add
 ssh-agent --help
 ssh-agent status
@@ -136,6 +138,7 @@ teardown --keep-data --full
 [existing-audit] teardown --keep-data --full
 [incus] teardown --yes
 sync --help
+sync --bogus
 sync
 [incus] sync --yes
 bind --help
@@ -192,11 +195,13 @@ update --offline
 update --force
 update
 migrate --help
+migrate --bogus
 migrate --check
 migrate --check --json
 migrate
 version
 version --help
+version --bogus
 integration --help
 integration status
 integration status --json

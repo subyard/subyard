@@ -50,6 +50,10 @@ func (cli *CLI) runPreparedKeys(ctx context.Context, loaded config.Loaded, defin
 	prepared, err := cli.prepareCommand(ctx, prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: arguments, ExplicitYard: true})
 	if err != nil {
 		cli.errorf("keys: %v", err)
+		var usage domain.UsageError
+		if errors.As(err, &usage) {
+			return 2
+		}
 		return 1
 	}
 	defer prepared.Close()

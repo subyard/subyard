@@ -298,6 +298,8 @@ hook, including deselected profiles with installed services. The Orca profile ow
 drop-in and durable refresh marker; repeated grants do not restart an already-current service. See [temporary SSH access](ssh-agent.md) for the public command contract
 and the distinction between expiring signatures and already authenticated SSH sessions.
 
+The CLI uses exit status 2 for usage errors and 1 for operation failures.
+
 ### RPC
 
 `yard rpc --stdio` is the only machine protocol. Each frame is a four-byte big-endian length
