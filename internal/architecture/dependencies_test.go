@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -43,6 +44,27 @@ func TestDomainAndPortsHaveNoPlatformDependencies(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A use case reaches adapters only through ports, so no package it depends on
+// may import one either.
+func TestApplicationReachesNoAdapterTransitively(t *testing.T) {
+	output, err := exec.Command("go", "list", "-f", `{{.ImportPath}} {{join .Deps " "}}`, "../application/...").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("go list returned %d application packages", len(lines))
+	}
+	for _, line := range lines {
+		packages := strings.Fields(line)
+		for _, dependency := range packages[1:] {
+			if strings.Contains(dependency, "/internal/adapters/") {
+				t.Errorf("%s reaches adapter %s", packages[0], dependency)
+			}
+		}
 	}
 }
 
