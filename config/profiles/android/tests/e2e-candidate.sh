@@ -166,7 +166,7 @@ func TestAndroidFixtureMigrationContext(t *testing.T) {
         name, value, _ := strings.Cut(entry, "=")
         inherited[name] = value
     }
-    program := CLI{catalog: catalog, baseEnv: inherited, options: Options{RepositoryRoot: root}}
+    program := CLI{engine: engine{catalog: catalog}, baseEnv: inherited, options: Options{RepositoryRoot: root}}
     operation := program.releaseActivationOperation()
     if _, present := operation.env["SUBYARD_KEYS_SYSTEMD_DIR"]; present {
         t.Fatal("activation retained a transient setting")
