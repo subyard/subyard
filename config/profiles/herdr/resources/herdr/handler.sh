@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Share a container yard's Herdr Core over tailnet SSH.
-# Usage: yard herdr <up|status|is-up|pair|sync|update|restart|logs|down>
+# Run a container yard's Herdr Core for this computer's Herdr Desktop and tailnet clients.
+# Usage: yard herdr <up|connect|status|is-up|pair|sync|update|restart|logs|down>
+#   connect [--all] [--check]  Add yards to Herdr Desktop on this computer
 #   pair --key PUBKEY [--name LABEL] | --from-host [--all | FINGERPRINT...] | --list | --revoke FINGERPRINT
 #   sync [--restore]  Reconcile project spaces, optionally restoring closed ones
 #   update [--force]  Upgrade or restore the pinned release
@@ -33,6 +34,15 @@ library="$root/scripts/lib/checkout-discovery"
 library_files=(checkouts.py discovery.py inventory.py)
 native="$profile/bin/herdr-profile"
 [ -x "$native" ] || native="$root/.build/profiles/herdr/bin/herdr-profile"
+# connect runs on the computer with Herdr Desktop, not on the yard's owner. The
+# yard is reached through its SSH alias, so the owner's session wire is unused.
+if [ "${1:-}" = connect ]; then
+  [ -x "$native" ] || die 'Herdr profile helper is missing from the built runtime'
+  case "${SUBYARD_RESOURCE_MODE:-}" in
+    prepare|apply) exec "$native" connect "$SUBYARD_RESOURCE_MODE" "${@:2}" ;;
+    *) die 'unsupported Herdr execution mode' ;;
+  esac
+fi
 yexec() { incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- "$@"; }
 as_dev() { yexec runuser -u "$DEV_USER" -- "$@"; }
 guest_ssh() { cat "$root/scripts/lib/sshd.sh" "$profile/guest-ssh.sh" | yexec sh -eu -s -- "$1" "$DEV_USER"; }
@@ -361,7 +371,10 @@ runtime() {
 
 usage() {
   cat <<EOF
-Usage: ${PROG:-yard} herdr <up|status|is-up|pair|sync|update|restart|logs|down>
+Usage: ${PROG:-yard} herdr <up|connect|status|is-up|pair|sync|update|restart|logs|down>
+  up                Start Core and publish it to the tailnet
+  connect [--all] [--check]
+                    Add the selected yard, or every yard, to Herdr Desktop on this computer
   pair --key PUBKEY [--name LABEL] | --list | --revoke FINGERPRINT
   pair --from-host [--all | FINGERPRINT...]
                     Preview or pair keys from the host account's authorized_keys
@@ -501,7 +514,14 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         old=$(core_pid) || die 'Herdr Core must be running to restart'
         as_dev "$login" server restart --fresh
         wait_core "$old" ;;
-      down) teardown ;;
+      down)
+        teardown
+        # Closed ingress does not stop a machine added with connect: its client
+        # starts Core again within a second over the yard's own SSH access.
+        sleep 3
+        if result=$(observe) && [ "$result" != null ]; then
+          die 'a connected Herdr client started Core again; close Herdr Desktop there or remove the machine with hc machine rm, then run yard herdr down again'
+        fi ;;
     esac ;;
   '')
     if [ "$action" = readiness ]; then readiness; exit; fi

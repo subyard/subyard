@@ -1,5 +1,14 @@
 # Release notes
 
+## Unreleased
+
+### Herdr
+
+- `yard herdr connect` adds a yard to Herdr Desktop as a machine over the yard's own SSH access, for a
+  local yard, a remote one with `-Y HOST/YARD` or every yard with `--all`. Run it on the computer with Herdr Desktop;
+  `--check` shows the plan. Existing machines are never replaced.
+- `yard herdr down` names a connected Herdr client that starts Core again.
+
 ## 0.40.1
 
 ### Guest reboot on Incus 6.0

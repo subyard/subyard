@@ -802,6 +802,12 @@ as unmanaged spaces, and `down` of that release leaves the timer enabled. After 
 release without the per-source penalty exemption, status shows route drift until `yard herdr up`
 rewrites the SSH drop-in. See [Herdr](../herdr.md).
 
+`yard herdr connect` is the main way to reach a yard from Herdr Desktop: it runs on the desktop
+computer, uses the yard's SSH alias and changes only Herdr's local machine list, through `hc`. It needs
+no tailnet, so publication is optional in `up`; an already published route is still required to work.
+A machine's identity is the yard's Core ID, not its name. `connect` never replaces or removes a machine
+and never connects to a stopped yard Core, because `hc` would start one outside the clean login.
+
 <a id="android-profile"></a>
 
 ## Android profile

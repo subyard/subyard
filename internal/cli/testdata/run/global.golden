@@ -61,7 +61,7 @@ Profile resources (long-lived in-yard services; run 'yard <cmd> -h' for each):
   emu       Exclusive Android emulator leases (default pool: 2; phone/API 36)
             verbs: catalog status run acquire renew release cache view revoke down
   herdr     Herdr remote core
-            verbs: up is-up status pair sync update restart logs down
+            verbs: up connect is-up status pair sync update restart logs down
   dashboard Hermes browser route
             verbs: up is-up status down
   qa-pool   QA bot pool (in-yard credential broker)
@@ -170,7 +170,7 @@ Profile resources (long-lived in-yard services; run 'yard <cmd> -h' for each):
   emu       Exclusive Android emulator leases (default pool: 2; phone/API 36)
             verbs: catalog status run acquire renew release cache view revoke down
   herdr     Herdr remote core
-            verbs: up is-up status pair sync update restart logs down
+            verbs: up connect is-up status pair sync update restart logs down
   dashboard Hermes browser route
             verbs: up is-up status down
   qa-pool   QA bot pool (in-yard credential broker)

@@ -1,0 +1,239 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/testkit"
+)
+
+const (
+	yardObserved = `{"Core":{"ID":"yard-core"},"PID":42}`
+	yardRows     = `{"yardRef":{"hostId":"Owner","yardName":"default"},"accessKind":"local","yardKind":"container","yardInstanceName":"yard","state":"RUNNING"}`
+)
+
+type connectFixture struct {
+	connector
+	root   string
+	stdout bytes.Buffer
+	stderr bytes.Buffer
+}
+
+func (fixture *connectFixture) write(t *testing.T, name, content string) {
+	t.Helper()
+	testkit.WriteFile(t, filepath.Join(fixture.root, name), []byte(content), 0o700)
+}
+
+// calls returns the recorded changes: hc machine additions and nested yard commands.
+func (fixture *connectFixture) calls() string {
+	data, _ := os.ReadFile(filepath.Join(fixture.root, "calls"))
+	return string(data)
+}
+
+// newConnectFixture fakes hc, the ssh command into the yard and the yard
+// command. The selected yard is the local default one.
+func newConnectFixture(t *testing.T, machines string, running bool) *connectFixture {
+	t.Helper()
+	root := testkit.TempDir(t)
+	fixture := &connectFixture{root: root}
+	fixture.connector = connector{yard: filepath.Join(root, "yard"), home: root, ssh: filepath.Join(root, "ssh"),
+		socket: filepath.Join(root, "absent.sock"), stdout: &fixture.stdout, stderr: &fixture.stderr}
+	if err := os.MkdirAll(filepath.Join(root, ".local", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Children must not see the selected yard's settings or the implied consent.
+	clean := "#!/bin/sh\n[ -z \"${YARD_NAME:-}${ASSUME_YES:-}\" ] || { echo 'leaked environment' >&2; exit 99; }\n"
+	fixture.write(t, ".local/bin/hc", clean+`case "$1 ${2-}" in
+  '--version ') echo 'hc 0.1.23' ;;
+  'machine ls') echo '{"machines":[`+machines+`]}' ;;
+  'machine add') echo "hc $*" >> '`+root+`/calls'
+    [ ! -e '`+root+`/refuse' ] || { echo '{"error":{"message":"not reachable","hint":"check ssh"}}' >&2; exit 1; } ;;
+  *) exit 9 ;;
+esac
+`)
+	fixture.write(t, "ssh", clean+"echo yard\necho '"+yardObserved+"'\n")
+	fixture.write(t, "yard", clean+`if [ "$1" = yards ]; then cat '`+root+`/yards'; exit "$(cat '`+root+`/yards-rc')"; fi
+echo "yard $*" >> '`+root+`/calls'
+case "$*" in *broken*) exit 1 ;; *' shell -- true') : > '`+root+`/trusted' ;; esac
+`)
+	fixture.write(t, "yards", "["+yardRows+"]")
+	fixture.write(t, "yards-rc", "0")
+	if running {
+		path := filepath.Join(testkit.SocketDir(t), "core.sock")
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { listener.Close() })
+		fixture.socket = path
+	}
+	for name, value := range map[string]string{"PATH": "/usr/bin:/bin", "YARD_NAME": "default", "ACCESS_KIND": "local", "SSH_HOST": "yard", "ASSUME_YES": "1"} {
+		t.Setenv(name, value)
+	}
+	return fixture
+}
+
+func TestConnectComparesWithExistingMachines(t *testing.T) {
+	for name, test := range map[string]struct {
+		machines string
+		change   bool
+		refused  bool
+		text     []string
+	}{
+		"new":                                {`{"id":"other","name":"other","target":"elsewhere","via":false}`, true, false, []string{"Owner/default: ", "Herdr machine owner-default through SSH alias yard"}},
+		"same Core under any name and route": {`{"id":"yard-core","name":"mine","target":"dev@host:6768","via":false}`, false, false, []string{"unchanged: already Herdr machine mine"}},
+		"name of another target":             {`{"id":"other","name":"owner-default","target":"elsewhere","via":false}`, false, true, []string{"owner-default already connects to elsewhere", "hc machine rename owner-default"}},
+		"recreated Core":                     {`{"id":"old","name":"owner-default","target":"yard","via":false}`, false, true, []string{"added for an earlier Core", "hc machine rm owner-default"}},
+		"name and alias of two machines": {`{"id":"a","name":"owner-default","target":"elsewhere","via":false},{"id":"b","name":"old","target":"yard","via":false}`, false, true,
+			[]string{"already connects to elsewhere", "hc machine rm old"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, check := range []bool{true, false} {
+				fixture := newConnectFixture(t, test.machines, true)
+				fixture.check = check
+				err := fixture.connectSelected()
+				text := fixture.stdout.String()
+				if err != nil {
+					text = err.Error()
+				}
+				if (err != nil) != test.refused {
+					t.Fatalf("check=%v err=%v stdout=%s", check, err, text)
+				}
+				for _, want := range test.text {
+					if !strings.Contains(text, want) {
+						t.Errorf("check=%v: %q lacks %q", check, text, want)
+					}
+				}
+				want := ""
+				if test.change && !check {
+					want = "hc machine add yard --name owner-default --json\n"
+				}
+				if fixture.calls() != want {
+					t.Errorf("check=%v calls: %q", check, fixture.calls())
+				}
+			}
+		})
+	}
+}
+
+func TestConnectCheckDoesNotStartLocalCore(t *testing.T) {
+	fixture := newConnectFixture(t, ``, false)
+	fixture.check = true
+	fixture.write(t, ".local/bin/hc", "#!/bin/sh\n[ \"$1\" = --version ] && echo 'hc 0.1.23' && exit\nexit 9\n")
+	if err := fixture.connectSelected(); err != nil || !strings.Contains(fixture.stdout.String(), "existing machines are checked") {
+		t.Fatalf("err=%v stdout=%s", err, fixture.stdout.String())
+	}
+}
+
+func TestConnectCollectsRefusals(t *testing.T) {
+	for name, test := range map[string]struct{ ssh, state, want string }{
+		"not installed": {"echo yard; exit 78", "RUNNING", "Herdr is not installed in the yard; run yard -Y long"},
+		"Core stopped":  {"echo yard; echo null", "RUNNING", "Herdr Core is stopped in the yard; run yard -Y long"},
+		"invalid":       {"echo yard; echo text", "RUNNING", "invalid Herdr Core status"},
+		"incomplete":    {`echo yard; echo '{"PID":42}'`, "RUNNING", "incomplete Herdr Core status"},
+		"unreachable":   {"echo refused >&2; exit 255", "RUNNING", "observe the yard's Herdr Core over SSH: refused"},
+		"another host":  {"echo owner-host; exit 78", "RUNNING", `reaches "owner-host" instead of the yard`},
+		"stopped yard":  {"exit 9", "STOPPED", "the yard is STOPPED; run yard -Y long"},
+		"disabled":      {"exit 9", "STOPPED", "the herdr profile is disabled in this yard; yard -Y long"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newConnectFixture(t, ``, false)
+			fixture.disabled = name == "disabled"
+			fixture.write(t, "ssh", "#!/bin/sh\n"+test.ssh+"\n")
+			row := strings.Replace(yardRows, "Owner", strings.Repeat("long", 10), 1)
+			fixture.write(t, "yards", "["+strings.Replace(row, "RUNNING", test.state, 1)+"]")
+			fixture.write(t, ".local/bin/hc", "#!/bin/sh\nexit 1\n")
+			err := fixture.connectSelected()
+			for _, want := range []string{test.want, "is not a Herdr machine name", "computer with Herdr Desktop"} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal lacks %q: %v", want, err)
+				}
+			}
+			if fixture.calls() != "" {
+				t.Errorf("calls: %s", fixture.calls())
+			}
+		})
+	}
+	// Core can still run until init applies a removed profile.
+	fixture := newConnectFixture(t, ``, true)
+	fixture.disabled = true
+	if err := fixture.connectSelected(); err == nil || !strings.Contains(err.Error(), "profile is disabled") || fixture.calls() != "" {
+		t.Fatalf("disabled profile: %v calls=%q", err, fixture.calls())
+	}
+	fixture = newConnectFixture(t, ``, true)
+	fixture.write(t, "refuse", "")
+	if err := fixture.connectSelected(); err == nil || !strings.Contains(err.Error(), "not reachable (check ssh)") {
+		t.Fatalf("hc refusal: %v", err)
+	}
+}
+
+// The yard command asks to trust an unknown key; --check only reports it.
+func TestConnectLeavesKeyTrustToYard(t *testing.T) {
+	for _, check := range []bool{true, false} {
+		fixture := newConnectFixture(t, ``, true)
+		fixture.check = check
+		fixture.write(t, "ssh", "#!/bin/sh\n[ -e '"+fixture.root+"/trusted' ] || { echo 'Host key verification failed.' >&2; exit 255; }\necho yard\necho '"+yardObserved+"'\n")
+		err := fixture.connectSelected()
+		want := "yard -Y Owner/default shell -- true\nhc machine add yard --name owner-default --json\n"
+		if check {
+			want = ""
+		}
+		if (err != nil) != check || fixture.calls() != want {
+			t.Fatalf("check=%v err=%v calls=%q", check, err, fixture.calls())
+		}
+	}
+}
+
+func TestConnectSelectsRemoteYardByOwner(t *testing.T) {
+	fixture := newConnectFixture(t, ``, true)
+	remote := strings.NewReplacer("Owner", "server", `"local"`, `"remote","ownerEndpoint":"server-ssh"`).Replace(yardRows)
+	fixture.write(t, "yards", "["+yardRows+","+remote+"]")
+	for name, value := range map[string]string{"YARD_NAME": "alias", "ACCESS_KIND": "remote", "OWNER_ENDPOINT": "server-ssh", "OWNER_YARD_NAME": "", "SSH_HOST": "yard-server"} {
+		t.Setenv(name, value)
+	}
+	hostname := "#!/bin/sh\necho 'ssh: Could not resolve hostname yard-server: Name or service not known' >&2; exit 255\n"
+	reachable, err := os.ReadFile(fixture.ssh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.write(t, "ssh", hostname)
+	if err := fixture.connectSelected(); err == nil || !strings.Contains(err.Error(), "yard remote add NAME server-ssh --yard default") {
+		t.Fatalf("missing route: %v", err)
+	}
+	fixture.write(t, "ssh", string(reachable))
+	if err := fixture.connectSelected(); err != nil || fixture.calls() != "hc machine add yard-server --name server-default --json\n" {
+		t.Fatalf("err=%v calls=%q", err, fixture.calls())
+	}
+}
+
+func TestConnectAllContinuesPastFailures(t *testing.T) {
+	rename := func(name, from, to string) string {
+		return strings.NewReplacer("default", name, from, to).Replace(yardRows)
+	}
+	rows := []string{rename("broken", "", ""), rename("vm", `"container"`, `"vm"`), rename("absent", "RUNNING", "NOT_CREATED"),
+		rename("service", `"state"`, `"role":"infrastructure-service","state"`), yardRows}
+	fixture := newConnectFixture(t, ``, true)
+	fixture.write(t, "yards", "["+strings.Join(rows, ",")+"]")
+	fixture.check = true
+	if err := fixture.connectAll(); err == nil {
+		t.Fatal("a failed yard was not reported")
+	}
+	if fixture.calls() != "yard -Y Owner/broken herdr connect --check\nyard -Y Owner/default herdr connect --check\n" {
+		t.Errorf("calls: %s", fixture.calls())
+	}
+	for _, want := range []string{"Owner/vm: skipped: Herdr supports container yards only", "Owner/absent: skipped: yard is not created", "Owner/service: skipped"} {
+		if !strings.Contains(fixture.stdout.String(), want) {
+			t.Errorf("stdout lacks %q: %s", want, fixture.stdout.String())
+		}
+	}
+	// An owner missing from the list fails the command without stopping the rest.
+	fixture = newConnectFixture(t, ``, true)
+	fixture.write(t, "yards-rc", "1")
+	if err := fixture.connectAll(); err == nil || fixture.calls() != "yard -Y Owner/default herdr connect\n" {
+		t.Fatalf("err=%v calls=%q", err, fixture.calls())
+	}
+}
