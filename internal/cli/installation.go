@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -318,7 +319,7 @@ func (cli *CLI) runInstallationHistoryOwner(candidate releasetransition.ReleaseI
 	// unversioned build follows the same rules as a supported release.
 	if len(active) > 13 {
 		if version, err := semver.Parse(string(active[:len(active)-13])); err == nil &&
-			version.LT(semver.MustParse(releasetransition.UpdateAnchorVersion)) {
+			version.LT(semver.MustParse(releaseruntime.UpdateAnchorVersion)) {
 			return 0
 		}
 	}
