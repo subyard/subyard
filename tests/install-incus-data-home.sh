@@ -407,16 +407,21 @@ for refusal in 'turns ipv4.routing off' 'no matching Subyard installation owners
   fi
 done
 
-# Root refuses another installation on the host before any host change.
-: > "$bridge_fixture/calls"
-if TEST_POOL_MISSING=1 TEST_SINGLE_INSTALLATION_REFUSAL='another Subyard installation uses this host' run_bridge_installer; then
-  fail 'installer ignored another installation on the host'
-fi
-after_check="$(sed '1,/^dispatcher _single-installation$/d' "$bridge_fixture/calls")"
-grep -Fq 'another Subyard installation uses this host' "$bridge_fixture/output" \
-  && grep -Fxq 'dispatcher _single-installation' "$bridge_fixture/calls" \
-  && ! grep -Eq '^(incus (network|storage|admin|project)|systemctl|dispatcher)' <<< "$after_check" \
-  || fail 'installer changed the host before refusing another installation'
+# Root refuses another installation after the NetworkManager guard and before
+# any package, group, storage, bridge or socket change, also when the daemon is
+# dormant until the guard's inventory starts it.
+for service_state in active inactive; do
+  : > "$bridge_fixture/calls"
+  if TEST_INCUS_SERVICE_STATE="$service_state" TEST_POOL_MISSING=1 \
+    TEST_SINGLE_INSTALLATION_REFUSAL='another Subyard installation uses this host' run_bridge_installer; then
+    fail "installer ignored another installation on the host (incus.service $service_state)"
+  fi
+  after_check="$(sed '1,/^dispatcher _single-installation$/d' "$bridge_fixture/calls")"
+  grep -Fq 'another Subyard installation uses this host' "$bridge_fixture/output" \
+    && grep -Fxq 'dispatcher _single-installation' "$bridge_fixture/calls" \
+    && ! grep -Eq '^(incus (network|storage|admin|project)|systemctl|dispatcher)' <<< "$after_check" \
+    || fail "installer changed the host before refusing another installation (incus.service $service_state)"
+done
 
 # Root runs only an absolute, executable captured helper. Standalone trusted
 # callers leave an existing bridge to init.

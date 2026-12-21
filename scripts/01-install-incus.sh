@@ -181,20 +181,6 @@ else
   root_reason="the steps above install packages, edit group membership, and initialize Incus"
 fi
 require_root "$root_reason"
-# One Subyard installation per host. Root reads the projects this operator may
-# not reach yet and refuses before the first host change; the NetworkManager
-# guard below already writes host configuration, so a dormant daemon is not
-# socket-activated here and init's strict repeat after this stage decides.
-# Standalone callers without the captured helper leave the check to 'yard init'.
-if [ "$UPGRADE_ONLY" != 1 ] && [ -n "${SUBYARD_DISPATCHER_PATH:-}" ] && command -v incus >/dev/null 2>&1 \
-  && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet incus.service; then
-  case "$SUBYARD_DISPATCHER_PATH" in
-    /*) [ -x "$SUBYARD_DISPATCHER_PATH" ] ;;
-    *) false ;;
-  esac || die "the native installation check helper '$SUBYARD_DISPATCHER_PATH' is not an absolute executable path"
-  "$SUBYARD_DISPATCHER_PATH" _single-installation "$SUBYARD_HOME" "${SUBYARD_CONFIG_HOME:?}" "$operator_uid" >/dev/null \
-    || die "Incus was left unchanged"
-fi
 # Package installation can restart incusd too. Protect host networking before
 # any package/repository changes, then check and pin the selected yard bridge
 # after init (step 5).
@@ -202,6 +188,19 @@ if [ "$UPGRADE_ONLY" = 1 ]; then
   nm_unmanaged_guard_early
 else
   nm_unmanaged_guard_early "$NM_GUARD_CONF" "$INCUS_BRIDGE"
+fi
+# One Subyard installation per host. Root reads the projects this operator may
+# not reach yet, right after the guard that protects networking against the
+# daemon its inventory may start, and refuses before any package, group,
+# storage, bridge or socket change. Standalone callers without the captured
+# helper leave the check to 'yard init'.
+if [ "$UPGRADE_ONLY" != 1 ] && [ -n "${SUBYARD_DISPATCHER_PATH:-}" ] && command -v incus >/dev/null 2>&1; then
+  case "$SUBYARD_DISPATCHER_PATH" in
+    /*) [ -x "$SUBYARD_DISPATCHER_PATH" ] ;;
+    *) false ;;
+  esac || die "the native installation check helper '$SUBYARD_DISPATCHER_PATH' is not an absolute executable path"
+  "$SUBYARD_DISPATCHER_PATH" _single-installation "$SUBYARD_HOME" "${SUBYARD_CONFIG_HOME:?}" "$operator_uid" >/dev/null \
+    || die "Incus was left unchanged"
 fi
 
 # Elevated Incus commands use root's HOME. Older Subyard runs could preserve the
