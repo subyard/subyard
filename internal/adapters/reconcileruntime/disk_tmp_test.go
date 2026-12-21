@@ -3,7 +3,9 @@ package reconcileruntime
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,7 +84,7 @@ exec /usr/bin/timeout --kill-after=1 "${BOOT_BUDGET:-$duration}" "$@"`,
       *"-p Result"*) echo "${BOOT_RESULT:-success}" ;;
       *"-p LoadState"*) if [ -e "$FIXTURE_ROOT/etc/systemd/system/$2" ]; then echo loaded; else echo not-found; fi ;;
       *"-p TimeoutStartUSec"*|*"-p TimeoutStopUSec"*)
-        deadline=30s; [ "$2" != subyard-tmp-age.service ] || deadline=15min
+        deadline=30s; case "$2" in subyard-tmp-age*.service) deadline=15min ;; esac
         echo "${TIMEOUT_OVERRIDE:-$deadline}" ;;
       *"-p TimeoutStartFailureMode"*|*"-p TimeoutStopFailureMode"*) echo kill ;;
       *"-p ExecStart"*|*"-p ExecStop"*)
@@ -92,6 +94,7 @@ exec /usr/bin/timeout --kill-after=1 "${BOOT_BUDGET:-$duration}" "$@"`,
           subyard-tmp-boot.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp boot" ;;
           subyard-tmp-clean.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp clean" ;;
           subyard-tmp-age.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp-age" ;;
+          subyard-tmp-age-v2.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp-age-v2" ;;
           *) exit 90 ;;
         esac
         [ "${COMMAND_OVERRIDE:-0}" = 0 ] || command=/usr/bin/false
@@ -108,6 +111,7 @@ exec /usr/bin/timeout --kill-after=1 "${BOOT_BUDGET:-$duration}" "$@"`,
     done ;;
   is-active) [ "${INACTIVE:-}" != "$3" ] ;;
   daemon-reload|start) ;;
+  stop) printf '%s\n' "$*" >> "$FIXTURE_ROOT/stops" ;;
   *) exit 90 ;;
 esac`,
 	} {
@@ -155,7 +159,7 @@ func TestDiskTmpGuestPolicy(t *testing.T) {
 			t.Fatalf("boot cleanup %s blocked readiness: %v %s", result, err, output)
 		}
 	}
-	for _, environment := range []string{"OWNER=1:0", "OVERRIDE=1", "MOUNT_EXIT=0", "MOUNT_EXIT=1", "FILESYSTEM=unknown", "INACTIVE=subyard-tmp-age.timer", "COMMAND_OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity"} {
+	for _, environment := range []string{"OWNER=1:0", "OVERRIDE=1", "MOUNT_EXIT=0", "MOUNT_EXIT=1", "FILESYSTEM=unknown", "INACTIVE=subyard-tmp-age-v2.timer", "COMMAND_OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity"} {
 		if output, err := run("check", environment); err == nil {
 			t.Fatalf("unsafe check accepted %s: %s", environment, output)
 		}
@@ -419,7 +423,7 @@ func TestDiskTmpPolicyRollsBackToPublishedRelease(t *testing.T) {
 	// Units that are not installed are reported as such, not as overrides.
 	output, err := run("check")
 	findings := GuestDiskTmpFindings(output)
-	if err == nil || !slices.Contains(findings, "guest temporary policy unit is not loaded: subyard-tmp-age.service") ||
+	if err == nil || !slices.Contains(findings, "guest temporary policy unit is not loaded: subyard-tmp-age-v2.service") ||
 		strings.Contains(string(output), "overridden") || strings.Contains(string(output), "setting differs") || len(findings) > 8 {
 		t.Fatalf("published policy satisfied the ageing policy: %v: %s", err, output)
 	}
@@ -443,12 +447,94 @@ func TestDiskTmpPolicyRollsBackToPublishedRelease(t *testing.T) {
 	}
 }
 
+// Releases through 0.40.1 refuse changed ageing files, so v2 lives beside them:
+// an update retires exactly their content and a rollback reinstalls it.
+func TestDiskTmpAgeingV2RetiresAndRollsBackToPredecessor(t *testing.T) {
+	root, script, run := diskTmpFixture(t)
+	published := diskTmpFixtureScript(t, root, "testdata/v0.40.1-guest-disk-tmp.sh", "published.sh")
+	runPublished := func(mode string) {
+		t.Helper()
+		command := exec.Command("sh", published, mode)
+		command.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":/usr/bin:/bin", "FIXTURE_ROOT="+root)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("published %s: %v: %s", mode, err, output)
+		}
+	}
+	runPublished("apply")
+	retired := []string{"usr/local/lib/subyard-guest-tmp-age", "etc/systemd/system/subyard-tmp-age.service", "etc/systemd/system/subyard-tmp-age.timer"}
+	digest := regexp.MustCompile(`\b[0-9a-f]{64}\b`)
+	// The guest digests are those of the predecessor's own policy content.
+	source, err := os.ReadFile("../../../scripts/guest-disk-tmp.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extract := exec.Command("sh", "-c", `eval "$(sed -n '/^policy_content() {/,/^# Reports every independent/p' "$0")"
+for file do policy_content "$file" | sha256sum; done`, "testdata/v0.40.1-guest-disk-tmp.sh",
+		"/"+retired[0], "/"+retired[1], "/"+retired[2])
+	if output, err := extract.CombinedOutput(); err != nil || string(bytes.Join(digest.FindAll(output, -1), nil)) != string(bytes.Join(digest.FindAll(source, -1), nil)) {
+		t.Fatalf("retired digests differ from the predecessor: %v: %s", err, output)
+	}
+	// Fixture paths change the installed bytes: bind the retired digests to them.
+	body, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digests := digest.FindAll(body, -1)
+	if len(digests) != len(retired) {
+		t.Fatalf("retired digests: %d", len(digests))
+	}
+	for index, relative := range retired {
+		data, err := os.ReadFile(filepath.Join(root, relative))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = bytes.Replace(body, digests[index], []byte(fmt.Sprintf("%x", sha256.Sum256(data))), 1)
+	}
+	testkit.WriteFile(t, script, body, 0o700)
+	link := filepath.Join(root, "etc/systemd/system/timers.target.wants/subyard-tmp-age.timer")
+	for range 2 {
+		output, err := run("check")
+		if err == nil || !strings.Contains(string(output), "retired guest temporary policy file present: "+filepath.Join(root, retired[2])) ||
+			!strings.Contains(string(output), "retired guest temporary policy boot link present: subyard-tmp-age.timer") {
+			t.Fatalf("check with retired policy: %v: %s", err, output)
+		}
+		if output, err := run("apply"); err != nil {
+			t.Fatalf("apply: %v: %s", err, output)
+		}
+		for _, path := range append([]string{link}, retired...) {
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(root, path)
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("retired %s kept: %v", path, err)
+			}
+		}
+		if output, err := run("check"); err != nil {
+			t.Fatalf("check: %v: %s", err, output)
+		}
+		// Rollback: the predecessor reinstalls and re-enables its own ageing.
+		runPublished("apply")
+		runPublished("check")
+	}
+	if stops, err := os.ReadFile(filepath.Join(root, "stops")); err != nil || strings.Count(string(stops), "stop subyard-tmp-age.timer") != 2 {
+		t.Fatalf("retired timer stops: %q %v", stops, err)
+	}
+	timer := filepath.Join(root, retired[2])
+	testkit.WriteFile(t, timer, []byte("foreign\n"), 0o644)
+	if output, err := run("apply"); err == nil || !strings.Contains(string(output), "foreign or unsafe guest temporary policy file: "+timer) {
+		t.Fatalf("foreign retired timer accepted: %v: %s", err, output)
+	}
+	if data, _ := os.ReadFile(timer); string(data) != "foreign\n" {
+		t.Fatal("foreign retired timer changed")
+	}
+}
+
 func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
 	root, _, run := diskTmpFixture(t)
 	if output, err := run("apply"); err != nil {
 		t.Fatalf("apply: %v: %s", err, output)
 	}
-	output, err := run("check", "OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity", "INACTIVE=subyard-tmp-age.timer", "MOUNT_EXIT=0")
+	output, err := run("check", "OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity", "INACTIVE=subyard-tmp-age-v2.timer", "MOUNT_EXIT=0")
 	var failure *exec.ExitError
 	if !errors.As(err, &failure) || failure.ExitCode() != 1 {
 		t.Fatalf("check: %v %s", err, output)
@@ -456,10 +542,10 @@ func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
 	// Restore the guest paths before applying the production diagnostic bound.
 	findings := GuestDiskTmpFindings(bytes.ReplaceAll(output, []byte(root), nil))
 	for _, want := range []string{
-		"foreign guest temporary policy unit override: subyard-tmp-age.timer",
-		"guest temporary policy unit setting differs: subyard-tmp-age.service TimeoutStartUSec",
+		"foreign guest temporary policy unit override: subyard-tmp-age-v2.timer",
+		"guest temporary policy unit setting differs: subyard-tmp-age-v2.service TimeoutStartUSec",
 		"guest temporary policy unit setting differs: subyard-tmp-boot.service TimeoutStartUSec",
-		"guest temporary policy unit is not active: subyard-tmp-age.timer",
+		"guest temporary policy unit is not active: subyard-tmp-age-v2.timer",
 		"tmp is its own mount",
 	} {
 		if !slices.ContainsFunc(findings, func(finding string) bool { return strings.HasSuffix(finding, want) }) {
@@ -470,7 +556,7 @@ func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
 		t.Fatalf("host filter kept %d of %d findings:\n%s", len(findings), reported, output)
 	}
 	// A memory-backed root with another finding is not merely a pending reboot.
-	output, err = run("check", "FILESYSTEM=tmpfs", "INACTIVE=subyard-tmp-age.timer")
+	output, err = run("check", "FILESYSTEM=tmpfs", "INACTIVE=subyard-tmp-age-v2.timer")
 	if !errors.As(err, &failure) || failure.ExitCode() != 1 ||
 		!strings.Contains(string(output), "tmp is memory-backed and needs a yard restart") {
 		t.Fatalf("tmpfs with a finding: %v %s", err, output)
@@ -558,7 +644,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		t.Fatal(err)
 	}
 	age := func() ([]byte, error) {
-		command := exec.Command("sh", filepath.Join(root, "usr/local/lib/subyard-guest-tmp-age"))
+		command := exec.Command("sh", filepath.Join(root, "usr/local/lib/subyard-guest-tmp-age-v2"))
 		command.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":/usr/bin:/bin", "FIXTURE_ROOT="+root, "RUNTIME_DIRECTORY="+runtimeDirectory,
 			"LC_ALL=", "LANG=C.UTF-8")
 		return command.CombinedOutput()
@@ -593,6 +679,17 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		}
 		if _, err := os.Stat(filepath.Join(tmp, "stale/file")); err != nil {
 			t.Fatalf("ageing removed data with an unreadable process: %v", err)
+		}
+		// A zombie holds nothing; inside a user namespace its entries refuse root.
+		// Its command name may contain ") R (".
+		if err := os.Mkdir(filepath.Join(root, "proc/27"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(root, "proc/27/stat"), []byte("27 (sh) R (sh) Z 1 27 27 0 -1\n"), 0o644)
+		for _, entry := range []string{"proc/27/fd", "proc/27/ns"} {
+			if err := os.Mkdir(filepath.Join(root, entry), 0); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if output, err := age(); err != nil {

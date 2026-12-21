@@ -1171,7 +1171,7 @@ operation; a lock on the configured root or an ordinary open file descriptor
 does not provide that protection. Fresh or locked data is preserved. Vendor
 tmpfiles rules and the vendor clean timer remain unchanged.
 
-A separate hourly `subyard-tmp-age.timer` ages generic `/tmp` content; its first
+A separate `subyard-tmp-age-v2.timer` ages generic `/tmp` content every six hours; its first
 run is 15 minutes after boot or installation, so installation itself removes
 nothing. It invokes `systemd-tmpfiles --clean` with an explicit
 `/etc/subyard-guest-tmp-age.conf`: an entry is eligible when it is older than two
@@ -1180,7 +1180,7 @@ change time). Before each run it reads the working directory, root, executable,
 open descriptors and file mappings of every process, and the socket table of every
 network namespace, and excludes each top-level `/tmp` entry they reference, comparing bytes in the C locale with every byte outside
 `[A-Za-z0-9._-]` widened to a `?` glob. It refuses to run without that view: when a
-process other than one exiting during the scan cannot be read. tmpfiles itself
+process other than one exiting during the scan, or a zombie, cannot be read. tmpfiles itself
 keeps flocked files and directories, bound sockets and mounts; the policy also keeps
 the opt-in disposable tree, every exclusion and directory under `/tmp` the
 installed tmpfiles configuration declares, and the vendor exclusions: current-boot
@@ -1189,7 +1189,7 @@ the X socket directories.
 A path another mount namespace maps from `/tmp` under a different name is not seen;
 it is kept only while it stays fresh. On storage mounted `noatime`, reading a file
 does not keep it fresh. The run has a 15-minute deadline at idle I/O
-priority; an interrupted run resumes on the next hour. Service runtime directories
+priority; an interrupted run resumes on the next run. Service runtime directories
 should normally use systemd `RuntimeDirectory=` instead. Cleanup refuses symlink, foreign-owned,
 incorrect-mode or mounted traversal roots, including a bind mount at the opt-in
 root. A transitional live tmpfs `/tmp` also refuses whole-root cleanup until the
@@ -1197,15 +1197,19 @@ requested restart activates disk backing. `/var/tmp`, `/srv`, credentials,
 workspaces and operation-owned producer scratch are outside blanket cleanup.
 
 To roll back cleanup, disable `subyard-tmp-boot.service`,
-`subyard-tmp-shutdown.service`, `subyard-tmp-clean.timer` and `subyard-tmp-age.timer`
+`subyard-tmp-shutdown.service`, `subyard-tmp-clean.timer` and `subyard-tmp-age-v2.timer`
 inside the selected guest, then stop the timers and shutdown service. The latter
 reports a deliberate refusal when manually stopped; active temporary files remain
 intact. After verifying exact policy content, root ownership and modes, remove only
-those four unit files, `subyard-tmp-clean.service`, `subyard-tmp-age.service`,
-`/usr/local/lib/subyard-guest-tmp`, `/usr/local/lib/subyard-guest-tmp-age`,
+those four unit files, `subyard-tmp-clean.service`, `subyard-tmp-age-v2.service`,
+`/usr/local/lib/subyard-guest-tmp`, `/usr/local/lib/subyard-guest-tmp-age-v2`,
 `/etc/subyard-guest-tmpfiles.conf` and `/etc/subyard-guest-tmp-age.conf`, then reload
 the manager. A release rollback to 0.32.x keeps the ageing timer running: that
-release neither refuses nor manages its files, which are removed as above. Keep
+release neither refuses nor manages its files, which are removed as above.
+Releases 0.33.0 to 0.40.1 refuse changed content in their hourly `subyard-tmp-age` helper,
+service and timer, so the v2 policy uses new names. Apply stops that timer and removes those
+files and the timer's boot link only when they hold exactly that content; a rollback to such a
+release reinstalls and re-enables them beside the v2 timer, and the next update retires them again. Keep
 the disk policy's `tmp.mount` mask unless separately reverting disk backing. Repeating initialization restores cleanup without clearing live
 data. Foreign policy files or unit overrides are preserved and refused.
 Route-consumer ownership conflicts identify the affected yard, validated native instance
