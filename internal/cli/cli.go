@@ -1814,6 +1814,12 @@ func (cli *CLI) runProjectState(
 	arguments []string,
 	ownerEndpoint bool,
 ) int {
+	// Refuse malformed abort IDs before opening the store can repair legacy state.
+	if ownerEndpoint && len(arguments) == 2 && arguments[0] == "abort" &&
+		arguments[1] != "" && !domain.SafeID(arguments[1]) {
+		cli.errorf("abort owner project identity: invalid project reservation operation ID")
+		return 1
+	}
 	if ownerEndpoint && len(arguments) > 0 && arguments[0] == "check-role" {
 		if len(arguments) != 1 {
 			cli.errorf("internal: _project-state check-role takes no arguments")

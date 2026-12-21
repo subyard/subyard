@@ -637,6 +637,25 @@ func TestCanonicalProjectSelectorKeepsProjectPrefix(t *testing.T) {
 }
 
 // Own the registry-only matrix separately from the remote process/transfer fixture.
+func TestOwnerProjectAbortRefusesInvalidIDBeforeStoreOpen(t *testing.T) {
+	fixture := newFixture(t)
+	var stderr bytes.Buffer
+	program := fixture.New(Options{Stderr: &stderr})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.Context.Paths.StateDir = testkit.TempDir(t)
+
+	if code := program.runProjectState(context.Background(), loaded, []string{"abort", "once/child"}, true); code != 1 ||
+		!strings.Contains(stderr.String(), "invalid project reservation operation ID") {
+		t.Errorf("abort exit %d: %s", code, &stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(loaded.Context.Paths.StateDir, ".lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused abort opened the project store: %v", err)
+	}
+}
+
 func TestOwnerProjectStateConvergesWithoutLosingLocalSource(t *testing.T) {
 	for _, yard := range []string{"default", "inner"} {
 		t.Run(yard, func(t *testing.T) {

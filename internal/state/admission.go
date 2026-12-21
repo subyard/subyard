@@ -18,6 +18,7 @@ import (
 var ErrAdmissionPending = errors.New("project admission is already in progress")
 
 var errReservationNotRegular = errors.New("project reservation is not a regular file")
+var errInvalidReservationOperationID = errors.New("invalid project reservation operation ID")
 
 const reservationTTL = 6 * time.Hour
 
@@ -229,6 +230,9 @@ func (store *FileStore) FinalizeOperation(
 	operationID string,
 	record domain.ProjectRecord,
 ) error {
+	if !domain.SafeID(operationID) {
+		return errInvalidReservationOperationID
+	}
 	if err := record.Validate(record.ProjectID); err != nil {
 		return err
 	}
@@ -258,6 +262,9 @@ func (store *FileStore) FinalizeOperation(
 func (store *FileStore) AbortAdmission(ctx context.Context, operationID string) error {
 	if operationID == "" {
 		return nil
+	}
+	if !domain.SafeID(operationID) {
+		return errInvalidReservationOperationID
 	}
 	lock, err := store.lock(ctx, true)
 	if err != nil {
@@ -314,7 +321,7 @@ func (store *FileStore) reservationPath(operationID string) string {
 
 func (store *FileStore) writeReservation(reservation ProjectReservation) error {
 	if !domain.SafeID(reservation.OperationID) {
-		return errors.New("invalid project reservation operation ID")
+		return errInvalidReservationOperationID
 	}
 	if err := os.MkdirAll(store.reservationDirectory(), 0o700); err != nil {
 		return err
@@ -344,7 +351,7 @@ func (store *FileStore) writeReservation(reservation ProjectReservation) error {
 
 func (store *FileStore) readReservation(operationID string) (ProjectReservation, error) {
 	if !domain.SafeID(operationID) {
-		return ProjectReservation{}, errors.New("invalid project reservation operation ID")
+		return ProjectReservation{}, errInvalidReservationOperationID
 	}
 	path := store.reservationPath(operationID)
 	// A reservation is private state: a final symlink or special file is never read through.
@@ -370,6 +377,9 @@ func (store *FileStore) readReservation(operationID string) (ProjectReservation,
 }
 
 func (store *FileStore) removeReservation(operationID string) error {
+	if !domain.SafeID(operationID) {
+		return errInvalidReservationOperationID
+	}
 	path := store.reservationPath(operationID)
 	if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
 		return nil

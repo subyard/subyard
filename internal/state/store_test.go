@@ -267,6 +267,23 @@ func TestFileStoreDeleteIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestAbortAdmissionRefusesInvalidOperationID(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	record := fixtureRecord("once")
+	if err := store.Put(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+
+	err := store.AbortAdmission(ctx, "once/child")
+	if err == nil || !strings.Contains(err.Error(), "invalid project reservation operation ID") {
+		t.Errorf("abort with invalid operation ID: %v", err)
+	}
+	if _, err := os.Stat(store.path(record.ProjectID)); err != nil {
+		t.Fatalf("registration did not survive refused abort: %v", err)
+	}
+}
+
 func TestProjectAdmissionUsesCanonicalNamesAndIndependentSyncCopies(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
