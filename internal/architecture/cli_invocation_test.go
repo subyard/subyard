@@ -75,7 +75,7 @@ func typedCLI(t *testing.T) (*token.FileSet, map[*ast.File]string, *types.Info, 
 		names[parsed] = filepath.Base(path)
 		files = append(files, parsed)
 	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	config := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
 		export, ok := exports[path]
 		if !ok || export == "" {

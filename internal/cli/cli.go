@@ -3383,8 +3383,8 @@ func (cli *CLI) audit(commandName string, arguments []string, yard, remote strin
 	cli.writeAudit(home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
 }
 
-// A refused uninstall records only the surviving installation. Its audit
-// neither shares the operation's admission nor queues behind an owner writer.
+// A refusal uses ordinary writer admission without waiting. Pending recovery
+// pins the removal inventory, including the audit log.
 func (cli *CLI) auditFullTeardownRefusal(ctx context.Context, home string, arguments []string, yard string) {
 	if ctx.Err() != nil {
 		return
@@ -3409,7 +3409,7 @@ func (cli *CLI) auditFullTeardownRefusal(ctx context.Context, home string, argum
 			if err != nil {
 				return nil, false, err
 			}
-			if err := uninstall.Admit(home, []uninstall.Tree{root}, epoch, true, true); err != nil {
+			if err := uninstall.Admit(home, []uninstall.Tree{root}, epoch, false, true); err != nil {
 				unlock()
 				return nil, false, err
 			}

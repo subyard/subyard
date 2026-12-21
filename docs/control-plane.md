@@ -1728,6 +1728,7 @@ that history and `yard logs --audit [-n N]` reads the current command audit file
 1 MiB rotations without loading yard configuration or Incus. Help does not append to the
 command audit. Standalone read-only queries also leave the command audit untouched. A reader
 invoked by a resource handler can still contribute records to the resource operation’s audit.
+A refused full uninstall is recorded only while no uninstall is pending.
 Each `yard rpc --stdio` owner also
 appends one record per failed request (time, request and operation ID, method, code and the full
 local error text) to the private `$SUBYARD_HOME/logs/rpc-errors.log`, keeping one previous
