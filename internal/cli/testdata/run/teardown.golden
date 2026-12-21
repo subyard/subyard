@@ -5,10 +5,7 @@ Usage: yard teardown [--keep-data | --reset-config | --full] [--yes]
   --reset-config  remove selected local settings after cleanup; suppress previous nonlocal yard fallback
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --help
 
 === teardown
 exit: 1

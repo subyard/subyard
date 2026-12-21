@@ -26,12 +26,7 @@ Profile consumer: qa-secrets (* zone).
 Profile consumer: qa-pool (* zone).
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- keys --help
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === keys list
 exit: 1

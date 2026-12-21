@@ -6,12 +6,7 @@ Inspect or complete migrations and runtime readiness for the installed current r
 After success, offer provisioning for selected profiles that need it.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --help
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === migrate --bogus
 exit: 2

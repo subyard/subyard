@@ -10,10 +10,7 @@ Run on the yard owner host. Unlock asks for the key passphrase in the terminal.
 Expiry and lock prevent new authentication; existing SSH connections are not disconnected.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- ssh-agent --help
 
 === ssh-agent status
 exit: 0

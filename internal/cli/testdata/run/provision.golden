@@ -9,10 +9,7 @@ Existing profiles are preserved. Profiles without an install hook only reconcile
 Without a profile, install the selected toolchains without changing profile selection. --list lists available install hooks.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- provision --help
 
 === provision -l
 exit: 0

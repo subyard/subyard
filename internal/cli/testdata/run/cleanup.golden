@@ -6,10 +6,7 @@ Default --soft clears only explicitly declared disposable profile caches in the 
 --hard independently backs up registered projects, deletes and recreates the selected environment, then restores projects and registrations. Other guest data is discarded. An interruption retains the backup and recovery checkpoint.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- cleanup --help
 
 === cleanup --bogus
 exit: 2

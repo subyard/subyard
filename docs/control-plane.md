@@ -1725,7 +1725,8 @@ attempt ID, operation ID, direction, bounded phase events, verified source/targe
 available, and a safe terminal status/code. It retains the newest 30 attempts and never copies hook
 output, error text, environment values, or journal JSON. Local `yard logs --updates [-n N]` reads
 that history and `yard logs --audit [-n N]` reads the current command audit file plus five retained
-1 MiB rotations without loading yard configuration or Incus. Each `yard rpc --stdio` owner also
+1 MiB rotations without loading yard configuration or Incus. Help does not append to the
+command audit. Each `yard rpc --stdio` owner also
 appends one record per failed request (time, request and operation ID, method, code and the full
 local error text) to the private `$SUBYARD_HOME/logs/rpc-errors.log`, keeping one previous
 256 KiB generation; `yard logs --rpc [-n N]` shows the newest records. Records are best effort:

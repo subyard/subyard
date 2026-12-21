@@ -4,12 +4,7 @@ exit: 0
 Usage: yard update [--check [--json]] [--version VERSION] [--offline] [--rollback] [--force]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- update --help
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === update --check
 exit: 1

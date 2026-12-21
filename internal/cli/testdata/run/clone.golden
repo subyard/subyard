@@ -4,10 +4,7 @@ exit: 0
 Usage: yard clone <url> [name]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- clone --help
 
 === clone
 exit: 2

@@ -19,10 +19,7 @@ Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-l
   CODING_TOOL_GIT_APPROVAL defaults to off; set prompt to enable managed commit and push prompts after yard init
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config --help
 
 === config fields
 exit: 0

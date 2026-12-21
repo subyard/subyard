@@ -4,10 +4,7 @@ exit: 0
 Usage: yard integration enable|disable <id> | status [id] [--json]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- integration --help
 
 === integration status
 exit: 0

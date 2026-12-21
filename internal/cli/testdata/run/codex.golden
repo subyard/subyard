@@ -8,10 +8,7 @@ Run on the GNU/Linux desktop controller. --check previews without writing or ope
 Prepare SSH and host trust separately; this command never registers, repairs or starts a yard.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- codex --help
 
 === codex export --check
 exit: 1

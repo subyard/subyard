@@ -163,6 +163,7 @@ type engine struct {
 // while it executes is in callResources. A child copies both; the pointers
 // and maps it shares or clones are decided per role in child.
 type callState struct {
+	suppressAudit bool
 	// A direct update follow-up may repair only this already active release.
 	releaseRepairTarget  releasetransition.ReleaseID
 	serviceExpectedOwner string
@@ -2841,7 +2842,9 @@ func (cli *CLI) operationOrchestrator(
 		}
 	}
 	auditSink := cli.options.Audit
-	if auditSink == nil && !cli.noAudit() {
+	if cli.suppressAudit {
+		auditSink = nil
+	} else if auditSink == nil && !cli.noAudit() {
 		home := cli.env["SUBYARD_HOME"]
 		if home == "" {
 			home = loaded.Context.Paths.DataHome
@@ -3369,6 +3372,9 @@ func (cli *CLI) auditHome() string {
 }
 
 func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+	if cli.suppressAudit {
+		return
+	}
 	home := cli.auditHome()
 	cli.writeAudit(home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
 }

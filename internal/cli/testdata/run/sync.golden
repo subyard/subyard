@@ -4,10 +4,7 @@ exit: 0
 Usage: yard sync [path]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- sync --help
 
 === sync --bogus
 exit: 2

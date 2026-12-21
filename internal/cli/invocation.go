@@ -85,6 +85,7 @@ func (cli *CLI) run(ctx context.Context) (exit int) {
 	// gate sets exempt where it dispatches, and the gate sets the rest below.
 	cli.gateAdmitted = nil
 	cli.updateProgress = cli.options.Stdout
+	cli.suppressAudit = false
 	inv, code, done := cli.grammarStage(ctx)
 	if done {
 		return code
@@ -204,6 +205,41 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 		inv.yard, inv.explicit, inv.args = selected, true, arguments
 	}
 	inv.request = classify(inv.definition, inv.core, inv.args, inv.explicit)
+	cli.suppressAudit = inv.request.Help || family == command.FamilyHelp
+	if inv.profileResource && !inv.core {
+		resourceRequest, err := grammar.ParseResource(inv.args)
+		cli.suppressAudit = err == nil && resourceRequest.Help
+	}
+	switch family {
+	case command.FamilyShell:
+		// Options after the separator belong to the guest command.
+		_, _, _, help, err := parseShellArguments(inv.args)
+		cli.suppressAudit = err == nil && help
+	case command.FamilySSHAgent:
+		request, err := parseSSHAgentArguments(inv.args)
+		cli.suppressAudit = cli.suppressAudit || err == nil && request.help
+	case command.FamilyHost:
+		cli.suppressAudit = cli.suppressAudit || len(grammar.WithoutConsent(inv.args)) == 0
+	case command.FamilyConfig:
+		arguments := grammar.ConfigVerbs(inv.args)
+		cli.suppressAudit = cli.suppressAudit || len(arguments) == 0 ||
+			slices.Equal(arguments, []string{"sync", "help"})
+	case command.FamilyKeys:
+		cli.suppressAudit = cli.suppressAudit || inv.definition.Arg0 == "" && len(grammar.WithoutConsent(inv.args)) == 0
+	case command.FamilyResource:
+		arguments := inv.args
+		if inv.yes {
+			arguments = arguments[1:]
+		}
+		if len(arguments) != 0 {
+			resourceRequest, err := grammar.ParseResource(arguments[1:])
+			cli.suppressAudit = err == nil && resourceRequest.Help
+		}
+	case command.FamilyRemote:
+		arguments := grammar.WithoutConsent(inv.args)
+		cli.suppressAudit = cli.suppressAudit || len(arguments) == 0 ||
+			len(arguments) == 1 && (arguments[0] == "list" || arguments[0] == "ls")
+	}
 	return 0, false
 }
 

@@ -22,8 +22,9 @@ var callAdmissionWriters = map[string][]string{
 	"invocation.go:gateStage":                                     {"gateAdmitted", "registeredInitMigrated"},
 	"invocation.go:grammarStage":                                  {"argvJSON"},
 	"invocation.go:internalEntry":                                 {"gateAdmitted"},
-	"invocation.go:run":                                           {"gateAdmitted", "localMetadataDiagnostics", "updateProgress"},
+	"invocation.go:run":                                           {"gateAdmitted", "localMetadataDiagnostics", "suppressAudit", "updateProgress"},
 	"invocation.go:scopeStage":                                    {"gateAdmitted"},
+	"invocation.go:selectServiceStage":                            {"suppressAudit"},
 	"registered_yard_migration.go:finishRegisteredInitMigrations": {"gateAdmitted", "profileOfferSuppressed"},
 	"teardown_full_apply.go:runFullTeardownRecovery":              {"fullTeardownRecovery"},
 }

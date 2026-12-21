@@ -12,10 +12,7 @@ Interactive init offers initial setup declared by selected profiles.
 Leave a setup field empty to skip; --yes and non-interactive runs leave profile settings unchanged.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- init --help
 
 === init
 exit: 1

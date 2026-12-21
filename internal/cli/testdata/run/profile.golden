@@ -9,10 +9,7 @@ Run setup on the owner host. --yes and non-interactive commands require an exist
 Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to status.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile --help
 
 === profile list
 exit: 0
