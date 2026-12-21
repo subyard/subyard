@@ -872,7 +872,7 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBootstrap) error {
 	execution, err := prepareLifecycleExecution(prepared.Definition, prepared.Arguments)
 	if err != nil {
-		return err
+		return domain.UsageError{Cause: err}
 	}
 	prepared.setGateSubject(releasegate.LifecycleSubject(prepared.Definition.Name))
 	prepared.policy = execution.policy(prepared.Definition, prepared.Loaded.Context)

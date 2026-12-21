@@ -91,7 +91,7 @@ var familyTraits = [familyCount]Traits{
 	FamilyInit:              {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
 	FamilyIntegration:       {Prepared: true, PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectVariant},
 	FamilyKeys:              {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectHost},
-	FamilyLifecycle:         {Prepared: true, Subject: SubjectVariant},
+	FamilyLifecycle:         {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectVariant},
 	FamilyList:              {NonRPC: nonRPCQuery},
 	FamilyLogs:              {NonRPC: nonRPCQuery},
 	FamilyMigrate:           {NonRPC: nonRPCInternal, Subject: SubjectElsewhere, GateElsewhere: "the release migration owns its release admission"},

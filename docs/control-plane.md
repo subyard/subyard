@@ -332,6 +332,8 @@ protected credential-payload commands keep their dedicated transport rather than
 stdin/stdout as a typed result. Its server-side plan is bounded and single-use; execution requires an
 explicit `confirmed=true`. The `operation-exact-plan-v1` capability adds `exact:true` to
 `operation.plan`. Its response contains `schema`, the owner `plan`, its `digest` and `expiresAt`.
+An unavailable Incus backend during command preparation yields `plan_failed`. Invalid
+lifecycle command arguments yield `invalid_params`.
 Exact execution requires that digest in the same RPC session, consumes the plan once and rejects
 expiry, mismatched bindings and replay. The binding covers the owner context, arguments, public
 plan and captured private assessment fingerprint. Request deadlines remain separate from the

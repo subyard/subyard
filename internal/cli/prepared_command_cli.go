@@ -68,6 +68,11 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 }
 
 func preparationRPCError(definition command.Definition, err error) error {
+	var usage domain.UsageError
+	if definition.Family == command.FamilyLifecycle && errors.As(err, &usage) {
+		return operationRPCError(rpc.CodeInvalidParams, err)
+	}
+
 	if errors.Is(err, errNetworkUsage) || errors.Is(err, errHostUsage) || errors.Is(err, errConfigUsage) {
 		return operationRPCError(rpc.CodeInvalidParams, err)
 	}

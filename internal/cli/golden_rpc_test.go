@@ -26,6 +26,8 @@ cleanup --hard
 init --configs
 init --profile ghost
 stop --force
+start --bogus
+stop --bogus
 config set --scope yard --local SSH_PORT 2224
 config apply --check
 remove --soft ghost

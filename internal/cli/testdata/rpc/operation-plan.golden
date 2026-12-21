@@ -53,10 +53,10 @@ plan_failed: inspect yard for profile runtimes: get server extensions: Get "http
 plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === start
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} start
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === status
 command_not_mutating: status
@@ -313,10 +313,10 @@ plan_failed: service_absent: owner=golden-host service=test-vms pool=; install o
 plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === stop
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} stop
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === teardown
 plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
@@ -763,7 +763,13 @@ plan_failed: inspect agent configuration: get server extensions: Get "http://uni
 plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === stop --force
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== start --bogus
+invalid_params: unknown option "--bogus"
+
+=== stop --bogus
+invalid_params: unknown option "--bogus"
 
 === config set --scope yard --local SSH_PORT 2224
 planned
