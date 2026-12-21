@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resourceendpoint"
@@ -57,7 +58,7 @@ func (bootstrap *profileBootstrap) stateBinding() string {
 	if bootstrap.ready != nil {
 		init = bootstrap.ready.legacyContinuation.binding()
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Profile, Command, Path, Profiles, Init, Native string
 		Before                                         config.PersistentFileSnapshot
 		Endpoint                                       *resourceendpoint.Plan

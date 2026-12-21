@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -16,7 +17,7 @@ func identityReleaseBinding(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return operationStateDigest(config.BindPersistentSnapshot(snapshot)), nil
+	return appoperation.StateDigest(config.BindPersistentSnapshot(snapshot)), nil
 }
 
 // admitDeveloperIdentity precedes every mutating dispatch, including commands

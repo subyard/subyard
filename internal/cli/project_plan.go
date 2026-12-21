@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -236,7 +237,7 @@ func (execution *projectExecution) sourceBinding() string {
 	if execution == nil {
 		return ""
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Source                                                    string
 		Digest                                                    string
 		Size                                                      int64
@@ -281,18 +282,18 @@ func (execution *projectExecution) otherOperationSteps(commandName string) []dom
 		}
 		metadata, _ := application.ProjectMetadata(execution.Record, execution.Loaded.Context.YardName)
 		return []domain.OperationStep{{ID: "project.bind.device", Target: target, Observed: deviceObserved, Desired: "bind source " + execution.Record.HostPath + " with shift enabled", Decision: deviceDecision, Preconditions: []string{"unchanged source directory identity and permissions", "exact source, target and shift device guard"}, Verify: "exact device source/path/shift is observed", Consequence: "attach the prepared host workspace bind device"},
-			{ID: "project.bind.metadata", Target: target, Observed: metadataObserved, Desired: "metadata " + operationStateDigest(string(metadata)), Decision: metadataDecision, Preconditions: []string{"unchanged project identity"}, DependsOn: []string{"project.bind.device"}, Verify: "exact project metadata is read back", Consequence: "register prepared bind project metadata"}}
+			{ID: "project.bind.metadata", Target: target, Observed: metadataObserved, Desired: "metadata " + appoperation.StateDigest(string(metadata)), Decision: metadataDecision, Preconditions: []string{"unchanged project identity"}, DependsOn: []string{"project.bind.device"}, Verify: "exact project metadata is read back", Consequence: "register prepared bind project metadata"}}
 	case "up", "down":
 		step.Target = execution.Loaded.Context.IncusProject + "/" + execution.Loaded.Context.YardInstanceName + ":project environment " + execution.Record.ProjectID
 		step.Observed = execution.environmentObserved
 		if power, _, structured := strings.Cut(step.Observed, "\t"); structured {
-			step.Observed = power + " native identity sha256:" + operationStateDigest(execution.environmentObserved)
+			step.Observed = power + " native identity sha256:" + appoperation.StateDigest(execution.environmentObserved)
 		}
 		if step.Observed == "" {
 			step.Observed = "owner preparation required"
 		}
 		manifest, _ := application.ProjectEnvironmentManifest(execution.Record, execution.Profile, execution.SecretPath != "")
-		step.Desired = "running with manifest " + operationStateDigest(string(manifest))
+		step.Desired = "running with manifest " + appoperation.StateDigest(string(manifest))
 		if commandName == "down" {
 			step.Desired = "stopped owned environment"
 		}

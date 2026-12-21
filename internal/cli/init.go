@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -1350,8 +1351,8 @@ func (cli *CLI) verifyInitReleaseReadiness(ctx context.Context, yard string) ([]
 	// Other yards' findings wait for their own repair; this init needs only
 	// its own yard converged in a clean completed release.
 	if gate, ok := cli.yardScopedGate(outcome, inspection); ok {
-		if state := gate.state(yard); !state.repairOnly() && !state.pending {
-			return gate.otherYardFindings(yard), nil
+		if state := gate.State(yard); !state.RepairOnly() && !state.Pending {
+			return gate.OtherYardFindings(yard), nil
 		}
 	}
 	// One text line: the release state, its first cause and next step.
@@ -1567,7 +1568,7 @@ func (execution *initExecution) checkHookProjects(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if operationStateDigest(records) != operationStateDigest(execution.hookProjects) {
+	if appoperation.StateDigest(records) != appoperation.StateDigest(execution.hookProjects) {
 		return fmt.Errorf("%w: captured project hook owner records changed", domain.ErrPlanStale)
 	}
 	return nil

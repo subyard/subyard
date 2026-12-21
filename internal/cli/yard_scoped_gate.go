@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/resource"
 )
@@ -26,41 +27,6 @@ import (
 // unmatched journal, pending migrations, host-owner drift or failure, target
 // collisions and ambiguous topology keep every mutation gated.
 
-// yardGateState is what the gate knows about one implicated yard.
-type yardGateState struct {
-	failed, drift, pending, config, unreachable bool
-	// messages are the yard's distinct causes in report order.
-	messages []string
-	retry    string
-}
-
-// repairOnly reports a yard that admits only its repair commands.
-func (state yardGateState) repairOnly() bool {
-	return state.failed || state.drift || state.config || state.unreachable
-}
-
-type yardGate struct {
-	yards map[string]*yardGateState
-	order []string
-	// everyYard is set when the default yard's own configuration is invalid:
-	// it underlies every yard, so each yard admits only its repair commands.
-	everyYard bool
-	// source is the refused installed-source prerequisite of a repair, when
-	// the caller observed it.
-	source *repairSourceRefusal
-}
-
-func (gate yardGate) state(yard string) yardGateState {
-	state := yardGateState{}
-	if found := gate.yards[yard]; found != nil {
-		state = *found
-	}
-	if gate.everyYard {
-		state.config = true
-	}
-	return state
-}
-
 // yardScopedOwners are the activation owners whose state is per yard.
 func (cli *CLI) yardScopedOwners() []string {
 	return cli.yardScopedOwnersFor(cli.profileRuntimeIDs())
@@ -72,8 +38,8 @@ func (*CLI) yardScopedOwnersFor(profileRuntimes []string) []string {
 
 // yardScopedGate classifies a refused gate. It succeeds only when every cause
 // is attributed to yards and the completed history is clean.
-func (cli *CLI) yardScopedGate(outcome *releasetransition.Outcome, inspection *releasetransition.Inspection) (yardGate, bool) {
-	gate := yardGate{yards: map[string]*yardGateState{}}
+func (cli *CLI) yardScopedGate(outcome *releasetransition.Outcome, inspection *releasetransition.Inspection) (releasegate.Gate, bool) {
+	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{}}
 	if outcome == nil || inspection == nil || inspection.Outcome != outcome || inspection.Resume != nil ||
 		outcome.ReachedGoal || outcome.Active == "" || outcome.Active != outcome.Target {
 		return gate, false
@@ -149,30 +115,30 @@ func (cli *CLI) yardScopedGate(outcome *releasetransition.Outcome, inspection *r
 	}
 	for _, items := range attribution {
 		for _, item := range items {
-			state := gate.yards[item.yard]
+			state := gate.Yards[item.yard]
 			if state == nil {
-				state = &yardGateState{}
-				gate.yards[item.yard] = state
-				gate.order = append(gate.order, item.yard)
+				state = &releasegate.YardState{}
+				gate.Yards[item.yard] = state
+				gate.Order = append(gate.Order, item.yard)
 			}
 			switch item.kind {
 			case releasetransition.YardFindingDrift:
-				state.drift = true
+				state.Drift = true
 			case releasetransition.YardFindingFailed:
-				state.failed = true
+				state.Failed = true
 			case releasetransition.YardFindingUnreachable:
-				state.unreachable = true
+				state.Unreachable = true
 			case releasetransition.YardFindingPending:
-				state.pending = true
+				state.Pending = true
 			case releasetransition.YardFindingConfig:
-				state.config = true
-				gate.everyYard = gate.everyYard || item.yard == "default"
+				state.Config = true
+				gate.EveryYard = gate.EveryYard || item.yard == "default"
 			}
 		}
 	}
-	slices.Sort(gate.order)
-	if index := slices.Index(gate.order, "default"); index > 0 {
-		gate.order = append([]string{"default"}, slices.Delete(gate.order, index, index+1)...)
+	slices.Sort(gate.Order)
+	if index := slices.Index(gate.Order, "default"); index > 0 {
+		gate.Order = append([]string{"default"}, slices.Delete(gate.Order, index, index+1)...)
 	}
 	// An aggregate blocker joins its yards' findings; each yard shows its own
 	// part. The text only groups messages for display, never for admission.
@@ -182,15 +148,15 @@ func (cli *CLI) yardScopedGate(outcome *releasetransition.Outcome, inspection *r
 			parts[index] = "yard " + parts[index]
 		}
 		for _, part := range parts {
-			for _, yard := range gate.order {
+			for _, yard := range gate.Order {
 				if strings.HasPrefix(part, "yard "+yard+":") || strings.HasPrefix(part, "yard "+yard+",") ||
 					strings.HasPrefix(part, "yard "+yard+" ") {
-					state := gate.yards[yard]
-					if !slices.Contains(state.messages, part) {
-						state.messages = append(state.messages, part)
+					state := gate.Yards[yard]
+					if !slices.Contains(state.Messages, part) {
+						state.Messages = append(state.Messages, part)
 					}
-					if state.retry == "" && strings.HasSuffix(blocker.Resource, ".pending-configuration") {
-						state.retry = blocker.Retry
+					if state.Retry == "" && strings.HasSuffix(blocker.Resource, ".pending-configuration") {
+						state.Retry = blocker.Retry
 					}
 					break
 				}
@@ -243,34 +209,6 @@ func (cli *CLI) completedHistoryClean(outcome releasetransition.Outcome) bool {
 	return err == nil && len(pending) == 0
 }
 
-// yardGateRefusal is the one text refusal of a yard that admits only repair.
-func yardGateRefusal(yard string, gate yardGate) string {
-	state := gate.state(yard)
-	if !state.repairOnly() && !state.pending {
-		// Only a host or shared setting is refused for another yard's sake.
-		for _, name := range gate.order {
-			if other := gate.state(name); other.pending {
-				return fmt.Sprintf("release gate: a host or shared setting reaches yard %s, whose pending configuration refuses it\nnext: %s, then repeat this setting",
-					name, gate.step(name, domain.Action{}))
-			}
-		}
-	}
-	cause := "the release is active and complete, but this yard needs attention"
-	if len(state.messages) != 0 {
-		cause = state.messages[0]
-		if extra := len(state.messages) - 1; extra > 0 {
-			cause += fmt.Sprintf(" (and %d more; yard migrate --check)", extra)
-		}
-	} else if state.drift && !gate.everyYard {
-		cause = "its release runtime is not repaired yet, for example after it was started past an update"
-	} else if gate.everyYard && yard != "default" {
-		cause = "the default yard's configuration is invalid; every yard admits only its repair commands"
-		yard = "default"
-	}
-	return fmt.Sprintf("release gate: yard %s needs repair: %s\nnext: %s\nuntil then only its repair commands run: %s",
-		yard, cause, gate.step(yard, domain.Action{}), yardRepairSetText())
-}
-
 // gateRequest is one invocation as the release gate decides it.
 type gateRequest struct {
 	yard, name      string
@@ -318,7 +256,7 @@ const (
 type gateAdmission struct {
 	kind    admissionKind
 	request gateRequest
-	gate    *yardGate
+	gate    *releasegate.Gate
 	history releaseHistoryToken
 	// sources binds the running tooling to the installed source of the
 	// completed release, for every repair but the bounded stop.
@@ -336,9 +274,9 @@ func (admission *gateAdmission) repair() bool {
 // command writes or acts on is its subject, decided before consent and again
 // in Execute. refusal is a yard-scoped refusal; scoped is false for a
 // host-wide one.
-func (cli *CLI) decideGate(ctx context.Context, request gateRequest, outcome *releasetransition.Outcome, inspection *releasetransition.Inspection) (*gateAdmission, yardGate, error, bool) {
+func (cli *CLI) decideGate(ctx context.Context, request gateRequest, outcome *releasetransition.Outcome, inspection *releasetransition.Inspection) (*gateAdmission, releasegate.Gate, error, bool) {
 	if cli.boundedStopRequest(request) && cli.unfinishedActivationStop(ctx, request.yard, outcome, inspection) {
-		return &gateAdmission{kind: admissionBounded, request: request}, yardGate{}, nil, false
+		return &gateAdmission{kind: admissionBounded, request: request}, releasegate.Gate{}, nil, false
 	}
 	gate, ok := cli.yardScopedGate(outcome, inspection)
 	if !ok {
@@ -346,13 +284,13 @@ func (cli *CLI) decideGate(ctx context.Context, request gateRequest, outcome *re
 	}
 	gate = cli.withSource(ctx, gate)
 	subject := cli.provisionalSubject(request)
-	subject.scope, subject.named, subject.acts = scopeSelected, nil, nil
-	verdict := gate.verdict(request.yard, subject)
-	if err := verdict.err(); err != nil {
+	subject.Scope, subject.Named, subject.Acts = releasegate.ScopeSelected, nil, nil
+	verdict := gate.Verdict(request.yard, subject)
+	if err := verdict.Err(); err != nil {
 		return nil, gate, err, true
 	}
 	kind := admissionOpen
-	if verdict.repair {
+	if verdict.Repair {
 		kind = admissionRepair
 	}
 	return &gateAdmission{kind: kind, request: request, gate: &gate}, gate, nil, true
@@ -361,28 +299,28 @@ func (cli *CLI) decideGate(ctx context.Context, request gateRequest, outcome *re
 // provisionalSubject is the subject handler identity and the handler's real
 // parser give before prepare. It is final for a non-prepared mutator; a
 // prepared command replaces it with the subject its prepare attaches.
-func (cli *CLI) provisionalSubject(request gateRequest) gateSubject {
+func (cli *CLI) provisionalSubject(request gateRequest) releasegate.Subject {
 	if request.profileResource {
-		subject := gateSubject{declared: true, pending: true}
+		subject := releasegate.Subject{Declared: true, Pending: true}
 		if invocation, err := grammar.ParseResource(request.arguments); err == nil && request.definition.Shutdown != "" && invocation.Verb == request.definition.Shutdown {
-			subject.member = memberResourceShutdown
+			subject.Member = releasegate.MemberResourceShutdown
 		}
 		return subject
 	}
-	if subject, ok := familySubject(request.family); ok {
+	if subject, ok := releasegate.FamilySubject(request.family); ok {
 		return subject
 	}
 	switch request.family {
 	case command.FamilyInit:
 		parsed, err := parseInitArguments(request.arguments)
 		if err != nil {
-			return gateSubject{declared: true, member: memberInit, unfit: err}
+			return releasegate.Subject{Declared: true, Member: releasegate.MemberInit, Unfit: err}
 		}
 		return initSubject(parsed)
 	case command.FamilyTeardown:
-		return gateSubject{declared: true, member: memberTeardown, pending: true}
+		return releasegate.Subject{Declared: true, Member: releasegate.MemberTeardown, Pending: true}
 	case command.FamilyLifecycle:
-		return lifecycleSubject(request.name)
+		return releasegate.LifecycleSubject(request.name)
 	case command.FamilyConfig:
 		// Authoring verbs read their requests with the handler's own parser.
 		if verbs := grammar.ConfigVerbs(request.arguments); len(verbs) != 0 && slices.Contains([]string{"set", "unset", "import", "edit"}, verbs[0]) {
@@ -390,21 +328,21 @@ func (cli *CLI) provisionalSubject(request gateRequest) gateSubject {
 				return configAuthoringSubject(request.yard, requests)
 			}
 		}
-		return gateSubject{declared: true, member: memberConfig}
+		return releasegate.Subject{Declared: true, Member: releasegate.MemberConfig}
 	case command.FamilyProfile:
 		parsed, err := grammar.ParseProfile(request.arguments)
 		if err != nil {
-			return gateSubject{declared: true, member: memberProfileDisable, unfit: err}
+			return releasegate.Subject{Declared: true, Member: releasegate.MemberProfileDisable, Unfit: err}
 		}
-		return verbSubject(parsed.Verb, memberProfileDisable)
+		return releasegate.VerbSubject(parsed.Verb, releasegate.MemberProfileDisable)
 	case command.FamilyIntegration:
 		parsed, err := grammar.ParseIntegration(request.arguments)
 		if err != nil {
-			return gateSubject{declared: true, member: memberIntegrationDisable, unfit: err}
+			return releasegate.Subject{Declared: true, Member: releasegate.MemberIntegrationDisable, Unfit: err}
 		}
-		return verbSubject(parsed.Verb, memberIntegrationDisable)
+		return releasegate.VerbSubject(parsed.Verb, releasegate.MemberIntegrationDisable)
 	}
-	return gateSubject{}
+	return releasegate.Subject{}
 }
 
 // admitGate is the one constructor of a gate admission. It reads the release
@@ -490,97 +428,34 @@ func (cli *CLI) readReleaseHistory() (*releaseHistoryToken, error) {
 // the same registry and catalog is not that source.
 type repairSourceBinding struct{ source, tooling string }
 
-// repairSourceRefusal names the one admission predicate a repair's installed
-// source failed. It stays a stale plan for callers that classify staleness.
-type repairSourceRefusal struct{ predicate, detail string }
-
-// sourceRefusalCauses is what each failed predicate means to the operator;
-// the finding's remedy is the command that makes it hold.
-var sourceRefusalCauses = map[string]string{
-	"release-options":      "no installed release can authorize a repair",
-	"store":                "the protected release store cannot be read",
-	"journal-absent":       "the installed release has no release journal",
-	"journal-not-complete": "the release transition is unfinished",
-	"tooling-dir":          "a repair behind the release gate runs only with the installed release's own tooling; run it with the installed yard command",
-	"pending-publication":  "finish the pending protected publication with its sealed owner before source repair",
-	"pending-archive":      "finish the pending protected archive publication with its sealed owner before source repair",
-	"recovery-history":     "the installed release history cannot authorize source repair",
-	"source-proof":         "the installed release source cannot be verified",
-	"proof-transaction":    "the installed release source belongs to another transaction",
-	"proof-artifact":       "the installed release source belongs to another artifact",
-}
-
-// public is the refusal's cause and its failed predicate, without a step.
-func (refusal repairSourceRefusal) public() string {
-	text := sourceRefusalCauses[refusal.predicate] + "; failed: " + refusal.predicate
-	if refusal.detail != "" {
-		text += " (" + refusal.detail + ")"
-	}
-	return text
-}
-
-func (refusal repairSourceRefusal) Error() string {
-	finding := refusal.finding()
-	text := domain.ErrPlanStale.Error() + ": " + refusal.public()
-	if action, _ := domain.NextStep([]domain.Finding{finding}, domain.Action{}, nil); action.Verb != domain.VerbNone {
-		text += "; next: " + domain.RenderAction(action)
-	}
-	return text
-}
-
-func (repairSourceRefusal) Unwrap() error { return domain.ErrPlanStale }
-
-func (refusal repairSourceRefusal) finding() domain.Finding {
-	return domain.Finding{Kind: domain.FindingSource, Predicate: refusal.predicate, Public: refusal.public()}
-}
-
-// sourceProofRefusal names the typed predicate of a refused source proof.
-func sourceProofRefusal(err error) repairSourceRefusal {
-	switch {
-	case errors.Is(err, releasetransition.ErrSourcePendingPublication):
-		return repairSourceRefusal{predicate: "pending-publication", detail: err.Error()}
-	case errors.Is(err, releasetransition.ErrSourcePendingArchive):
-		return repairSourceRefusal{predicate: "pending-archive", detail: err.Error()}
-	case errors.Is(err, releasetransition.ErrSourceRecoveryHistory):
-		return repairSourceRefusal{predicate: "recovery-history", detail: releasetransition.ErrSourceRecoveryHistory.Error()}
-	}
-	var diagnostic interface{ ActivationDiagnostic() (string, string) }
-	if errors.As(err, &diagnostic) {
-		if message, _ := diagnostic.ActivationDiagnostic(); message != "" {
-			return repairSourceRefusal{predicate: "source-proof", detail: message}
-		}
-	}
-	return repairSourceRefusal{predicate: "source-proof", detail: "installed release source proof failed verification"}
-}
-
 func (cli *CLI) repairSources(ctx context.Context) (*repairSourceBinding, error) {
 	options, available, err := cli.mutationGateReleaseOptions()
 	if err != nil || !available {
-		return nil, repairSourceRefusal{predicate: "release-options"}
+		return nil, releasegate.SourceRefusal{Predicate: "release-options"}
 	}
 	store, err := releasetransition.NewPOSIXV2Store(options.ConfigHome)
 	if err != nil {
-		return nil, repairSourceRefusal{predicate: "store"}
+		return nil, releasegate.SourceRefusal{Predicate: "store"}
 	}
 	snapshot, err := store.ReadCurrentJournal()
 	if err != nil || !snapshot.Exists {
-		return nil, repairSourceRefusal{predicate: "journal-absent"}
+		return nil, releasegate.SourceRefusal{Predicate: "journal-absent"}
 	}
 	journal, err := releasetransition.ParseJournal(snapshot.Payload)
 	if err != nil || journal.Checkpoint != releasetransition.JournalComplete {
-		return nil, repairSourceRefusal{predicate: "journal-not-complete"}
+		return nil, releasegate.SourceRefusal{Predicate: "journal-not-complete"}
 	}
 	bind := cli.sourceBinding
 	if bind == nil {
 		bind = cli.completedSourceBindings
 	}
 	source, tooling, err := bind(ctx, journal)
-	var refusal repairSourceRefusal
+	var refusal releasegate.SourceRefusal
 	if errors.As(err, &refusal) {
 		return nil, refusal
 	}
 	if err != nil {
-		return nil, sourceProofRefusal(err)
+		return nil, releasegate.SourceProofRefusal(err)
 	}
 	return &repairSourceBinding{source: source, tooling: tooling}, nil
 }
@@ -589,28 +464,28 @@ func (cli *CLI) repairSources(ctx context.Context) (*repairSourceBinding, error)
 func (cli *CLI) completedSourceBindings(ctx context.Context, journal releasetransition.JournalRecord) (string, string, error) {
 	options, available, err := cli.mutationGateReleaseOptions()
 	if err != nil || !available {
-		return "", "", repairSourceRefusal{predicate: "release-options"}
+		return "", "", releasegate.SourceRefusal{Predicate: "release-options"}
 	}
 	inspector := releaseruntime.NewSourceInspector(cli.options.RepositoryRoot, cli.options.Stderr)
 	defer inspector.Close()
 	want := filepath.Join(options.RuntimeRoot, "releases", string(journal.Goal.Target), "config")
 	dir, tooling, err := inspector.InspectSourceTooling(ctx, options.RuntimeRoot, cli.options.RepositoryRoot)
 	if err != nil {
-		return "", "", repairSourceRefusal{predicate: "tooling-dir", detail: "the running tooling is not a published release runtime; want " + want}
+		return "", "", releasegate.SourceRefusal{Predicate: "tooling-dir", Detail: "the running tooling is not a published release runtime; want " + want}
 	}
 	if dir != want {
-		return "", "", repairSourceRefusal{predicate: "tooling-dir", detail: "got " + dir + ", want " + want}
+		return "", "", releasegate.SourceRefusal{Predicate: "tooling-dir", Detail: "got " + dir + ", want " + want}
 	}
 	proof, err := cli.inspectConfigSourceAdmission(ctx, inspector)
 	switch {
 	case err != nil:
-		return "", "", sourceProofRefusal(err)
+		return "", "", releasegate.SourceProofRefusal(err)
 	case proof.Metadata.Journal == nil || proof.Metadata.Journal.Checkpoint != releasetransition.JournalComplete:
-		return "", "", repairSourceRefusal{predicate: "source-proof", detail: "the proof names no completed journal"}
+		return "", "", releasegate.SourceRefusal{Predicate: "source-proof", Detail: "the proof names no completed journal"}
 	case proof.Metadata.Journal.Transaction != journal.Transaction:
-		return "", "", repairSourceRefusal{predicate: "proof-transaction", detail: "proof " + string(proof.Metadata.Journal.Transaction) + ", journal " + string(journal.Transaction)}
+		return "", "", releasegate.SourceRefusal{Predicate: "proof-transaction", Detail: "proof " + string(proof.Metadata.Journal.Transaction) + ", journal " + string(journal.Transaction)}
 	case proof.Metadata.Journal.ArtifactDigest != journal.ArtifactDigest:
-		return "", "", repairSourceRefusal{predicate: "proof-artifact"}
+		return "", "", releasegate.SourceRefusal{Predicate: "proof-artifact"}
 	}
 	return proof.Binding, tooling, nil
 }
@@ -650,11 +525,11 @@ func (admission *gateAdmission) recheck(ctx context.Context, cli *CLI) error {
 			return fmt.Errorf("%w: the release changed after confirmation: %s", domain.ErrPlanStale, strings.TrimSpace(mutationGateRefusalText(outcome, inspection)))
 		}
 		if again.kind == admissionBounded {
-			gate = yardGate{}
+			gate = releasegate.Gate{}
 		}
 		admission.gate = &gate
 	} else {
-		admission.gate = &yardGate{}
+		admission.gate = &releasegate.Gate{}
 	}
 	if current, err = cli.readReleaseHistory(); err != nil {
 		return err
@@ -687,8 +562,8 @@ func (admission *gateAdmission) verifyAfterEffect(ctx context.Context, cli *CLI)
 		return nil
 	}
 	if gate, ok := cli.yardScopedGate(outcome, inspection); ok {
-		if state := gate.state(admission.request.yard); state.repairOnly() || state.pending {
-			fmt.Fprintf(cli.options.Stderr, "yard: yard %s still needs attention; next: %s\n", admission.request.yard, gate.step(admission.request.yard, admission.attempted()))
+		if state := gate.State(admission.request.yard); state.RepairOnly() || state.Pending {
+			fmt.Fprintf(cli.options.Stderr, "yard: yard %s still needs attention; next: %s\n", admission.request.yard, gate.Step(admission.request.yard, admission.attempted()))
 		}
 	}
 	return nil
@@ -735,10 +610,10 @@ func (cli *CLI) consumerRefreshAdmission(ctx context.Context, yard string, names
 	var refusals []error
 	repair := false
 	for _, name := range names {
-		if !gate.admits(attempted(name)) {
-			refusals = append(refusals, fmt.Errorf("%syard %s: next: %s", published, name, gate.step(name, attempted(name))))
+		if !gate.Admits(attempted(name)) {
+			refusals = append(refusals, fmt.Errorf("%syard %s: next: %s", published, name, gate.Step(name, attempted(name))))
 		}
-		repair = repair || gate.state(name).repairOnly()
+		repair = repair || gate.State(name).RepairOnly()
 	}
 	if err := domain.CollectRefusals(refusals...); err != nil {
 		return false, nil, err
@@ -772,23 +647,6 @@ func (cli *CLI) guardEffects(context.Context) error {
 	return nil
 }
 
-// otherYardFindings reports each other implicated yard once, with its step.
-func (gate yardGate) otherYardFindings(yard string) []releasetransition.Blocker {
-	var findings []releasetransition.Blocker
-	for _, name := range gate.order {
-		if name == yard {
-			continue
-		}
-		state := gate.state(name)
-		message := "yard " + name + " needs attention"
-		if len(state.messages) != 0 {
-			message = state.messages[0]
-		}
-		findings = append(findings, releasetransition.Blocker{Code: releasetransition.CodeDependencyUnavailable, Message: message, Retry: gate.step(name, domain.Action{})})
-	}
-	return findings
-}
-
 // skipInvalidYards keeps a multi-yard verb going when other yards' own
 // configuration cannot be loaded: those yards are skipped and reported. The
 // selected yard's, or any other, refusal stays the verb's error.
@@ -818,13 +676,13 @@ func (cli *CLI) skipInvalidYards(targets []configTarget, err error, loaded confi
 
 // statusYardGate classifies the local release for status when it is neither
 // ready nor unknown; only then is the release reported once for all yards.
-func (cli *CLI) statusYardGate(ctx context.Context, readiness *domain.ReleaseReadiness) (yardGate, bool) {
+func (cli *CLI) statusYardGate(ctx context.Context, readiness *domain.ReleaseReadiness) (releasegate.Gate, bool) {
 	if readiness == nil || readiness.Status == string(releasetransition.StatusReady) || readiness.Status == "unknown" {
-		return yardGate{}, false
+		return releasegate.Gate{}, false
 	}
 	outcome, inspection, err := cli.inspectMutationGateInspection(ctx, "default")
 	if err != nil || outcome == nil {
-		return yardGate{}, false
+		return releasegate.Gate{}, false
 	}
 	gate, ok := cli.yardScopedGate(outcome, inspection)
 	if ok {
@@ -833,39 +691,25 @@ func (cli *CLI) statusYardGate(ctx context.Context, readiness *domain.ReleaseRea
 	return gate, ok
 }
 
-// releaseLine states the release once; the protocol word ready is never used
-// for a non-ready status.
-func (gate yardGate) releaseLine() string {
-	names := gate.order
-	if gate.everyYard {
-		names = []string{"default"}
-	}
-	subject := "yard " + strings.Join(names, ", ")
-	if len(names) > 1 {
-		subject = "yards " + strings.Join(names, ", ")
-	}
-	return "release  active and complete; " + subject + " needs attention"
-}
-
 // printYardAttention prints one yard's findings under it, with its next step.
-func (cli *CLI) printYardAttention(gate yardGate, yard string) {
-	state := gate.state(yard)
-	if _, implicated := gate.yards[yard]; !implicated && !gate.everyYard {
+func (cli *CLI) printYardAttention(gate releasegate.Gate, yard string) {
+	state := gate.State(yard)
+	if _, implicated := gate.Yards[yard]; !implicated && !gate.EveryYard {
 		return
 	}
-	if gate.everyYard && yard != "default" {
+	if gate.EveryYard && yard != "default" {
 		fmt.Fprintln(cli.options.Stdout, "  attention the default yard's configuration is invalid; it underlies this yard")
-		fmt.Fprintf(cli.options.Stdout, "    next: %s\n", gate.step("default", domain.Action{}))
+		fmt.Fprintf(cli.options.Stdout, "    next: %s\n", gate.Step("default", domain.Action{}))
 		return
 	}
-	messages := state.messages
+	messages := state.Messages
 	if len(messages) == 0 {
 		messages = []string{"this yard needs attention"}
 	}
 	for _, message := range messages {
 		fmt.Fprintf(cli.options.Stdout, "  attention %s\n", message)
 	}
-	fmt.Fprintf(cli.options.Stdout, "    next: %s\n", gate.step(yard, domain.Action{}))
+	fmt.Fprintf(cli.options.Stdout, "    next: %s\n", gate.Step(yard, domain.Action{}))
 }
 
 // unfinishedActivationStop admits stopping one local yard while an activation

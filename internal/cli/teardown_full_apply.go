@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
@@ -78,7 +77,7 @@ func (cli *CLI) restoreFullTeardown(execution *fullTeardown) error {
 }
 
 func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *fullTeardown, diagnostics io.Writer) (result domain.AdapterResult, err error) {
-	result = domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: operation.OperationID, Status: "ok"}
+	result = domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: operation.OperationID, Status: "ok"}
 	if err = cli.prepareTeardownPrivileges(ctx, execution, diagnostics); err != nil {
 		return result, err
 	}
@@ -182,7 +181,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		if bindErr := execution.bindFullPlanContext(clone, values); bindErr != nil {
 			return bindErr
 		}
-		request := domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: operation.OperationID, Adapter: "teardown", Action: action, Arguments: []string{action, "--yes"}, Context: values}
+		request := domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: operation.OperationID, Adapter: "teardown", Action: action, Arguments: []string{action, "--yes"}, Context: values}
 		applied, stderr, runErr := orchestrator.RunAdapter(ctx, operation, request, nil)
 		writeAdapterDiagnostics(diagnostics, stderr)
 		if runErr != nil {

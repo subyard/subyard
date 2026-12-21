@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -23,9 +24,9 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 	behavior := coreBehavior(definition.Family)
 	code := 1
 	prefix := "prepare " + definition.Name
-	var failure *commandPreparationError
+	var failure *appoperation.PreparationError
 	if errors.As(err, &failure) {
-		switch failure.phase {
+		switch failure.Phase {
 		case "prepare":
 			code = behavior.prepareExit
 			if definition.Family == command.FamilyUpdate {
@@ -70,9 +71,9 @@ func preparationRPCError(definition command.Definition, err error) error {
 		return operationRPCError(rpc.CodeInvalidParams, err)
 	}
 	code := rpc.CodePlanFailed
-	var failure *commandPreparationError
+	var failure *appoperation.PreparationError
 	if errors.As(err, &failure) {
-		switch failure.phase {
+		switch failure.Phase {
 		case "project":
 			code = rpc.CodeInvalidParams
 		case "prepare":
@@ -201,7 +202,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		cli.printUpdateResult(prepared.release, err == nil && result.Status == "ok")
 	}
 	if err != nil {
-		var commitErr *commandCommitError
+		var commitErr *appoperation.CommitError
 		var hookFailure *application.ProjectHookFailure
 		if errors.As(err, &commitErr) {
 			cli.errorf("commit %s: %v", prepared.Definition.Name, err)

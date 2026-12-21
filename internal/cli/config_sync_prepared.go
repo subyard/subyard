@@ -9,9 +9,11 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
 type configSyncExecution struct {
@@ -76,7 +78,7 @@ func (prepared *preparedCommand) attachConfigSync(execution *configSyncExecution
 	cli, loaded := prepared.CLI, prepared.Loaded
 	execution.current = execution.approved
 	prepared.setGateSubject(execution.gateSubject())
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Native string
 		Steps  []domain.OperationStep
 	}{execution.approved.Digest, execution.steps()})
@@ -340,7 +342,7 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 	execution := &configSyncExecution{approved: native.preview, action: "config.sync.push", metadata: []domain.OperationStep{
 		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, native.candidate, "advance registered checkout to the approved configuration commit", native.createdCommit),
 		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.repairPermissions),
-		configSyncMetadata("upstream", "registered configuration upstream", "fingerprint:"+operationStateDigest(native.expectedRemote), "fingerprint:"+operationStateDigest(native.candidate), "push HEAD to exact upstream without force", native.pushRequired),
+		configSyncMetadata("upstream", "registered configuration upstream", "fingerprint:"+appoperation.StateDigest(native.expectedRemote), "fingerprint:"+appoperation.StateDigest(native.candidate), "push HEAD to exact upstream without force", native.pushRequired),
 	}}
 	if len(native.sshCleanupPaths) != 0 {
 		execution.metadata = append(execution.metadata, configSyncMetadata("legacy-ssh", "selected owner's versioned SSH settings",
@@ -424,7 +426,7 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 // gateSubject is what a sync writes: the yards its plan changes, and every
 // yard for a change it cannot place in one yard or a write to Git. Its
 // consumer refreshes act on their yards.
-func (execution *configSyncExecution) gateSubject() gateSubject {
+func (execution *configSyncExecution) gateSubject() releasegate.Subject {
 	paths := make([]string, 0, len(execution.approved.Changes))
 	for _, change := range execution.approved.Changes {
 		paths = append(paths, change.Path)
@@ -437,7 +439,7 @@ func (execution *configSyncExecution) gateSubject() gateSubject {
 	}
 	subject := configSyncSubject(paths, consumers)
 	if execution.action == "config.sync.push" {
-		subject.scope, subject.named = scopeEvery, nil
+		subject.Scope, subject.Named = releasegate.ScopeEvery, nil
 	}
 	return subject
 }
@@ -447,7 +449,7 @@ func (cli *CLI) configRegistrationGuard(loaded config.Loaded) (func(context.Cont
 	if err != nil {
 		return nil, err
 	}
-	binding := operationStateDigest(struct {
+	binding := appoperation.StateDigest(struct {
 		Record any
 		Exists bool
 	}{record, exists})
@@ -456,7 +458,7 @@ func (cli *CLI) configRegistrationGuard(loaded config.Loaded) (func(context.Cont
 		if err != nil {
 			return err
 		}
-		if binding != operationStateDigest(struct {
+		if binding != appoperation.StateDigest(struct {
 			Record any
 			Exists bool
 		}{current, present}) {
@@ -478,15 +480,15 @@ func (prepared *preparedCommand) prepareConfigConnect(ctx context.Context, argum
 	}
 	prepared.closeResource = func() error { native.cleanup(); return nil }
 	execution := &configSyncExecution{approved: native.preview, action: "config.sync.connect", metadata: []domain.OperationStep{
-		configSyncMetadata("checkout", "owner configuration checkout", "fingerprint:"+operationStateDigest(native.checkout), "fingerprint:"+operationStateDigest(struct{ Checkout, Commit string }{native.checkout, native.preview.SourceCommit}), "install or initialize the prepared private Git checkout", native.needsClone || native.initialCandidate != ""),
-		configSyncMetadata("registration", "owner configuration source registration", "captured source registration", "fingerprint:"+operationStateDigest(struct{ Origin, Checkout string }{native.origin, native.checkout}), "register the approved owner configuration source", native.needsRegister),
-		configSyncMetadata("upstream", "configuration source upstream", "native upstream baseline", "fingerprint:"+operationStateDigest(native.initialCommit), "push the initial approved configuration commit without force", native.initialPush),
+		configSyncMetadata("checkout", "owner configuration checkout", "fingerprint:"+appoperation.StateDigest(native.checkout), "fingerprint:"+appoperation.StateDigest(struct{ Checkout, Commit string }{native.checkout, native.preview.SourceCommit}), "install or initialize the prepared private Git checkout", native.needsClone || native.initialCandidate != ""),
+		configSyncMetadata("registration", "owner configuration source registration", "captured source registration", "fingerprint:"+appoperation.StateDigest(struct{ Origin, Checkout string }{native.origin, native.checkout}), "register the approved owner configuration source", native.needsRegister),
+		configSyncMetadata("upstream", "configuration source upstream", "native upstream baseline", "fingerprint:"+appoperation.StateDigest(native.initialCommit), "push the initial approved configuration commit without force", native.initialPush),
 	}}
 	guard, err := cli.configRegistrationGuard(loaded)
 	if err != nil {
 		return err
 	}
-	initialState := operationStateDigest(cli.inspectConfigGit(ctx, native.checkout))
+	initialState := appoperation.StateDigest(cli.inspectConfigGit(ctx, native.checkout))
 	execution.guard = func(ctx context.Context) error {
 		if err := guard(ctx); err != nil {
 			return err
@@ -495,7 +497,7 @@ func (prepared *preparedCommand) prepareConfigConnect(ctx context.Context, argum
 			if _, err := os.Lstat(native.checkout); !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("%w: configuration checkout appeared after preview", domain.ErrPlanStale)
 			}
-		} else if initialState != operationStateDigest(cli.inspectConfigGit(ctx, native.checkout)) {
+		} else if initialState != appoperation.StateDigest(cli.inspectConfigGit(ctx, native.checkout)) {
 			return fmt.Errorf("%w: configuration checkout changed after preview", domain.ErrPlanStale)
 		}
 		return nil

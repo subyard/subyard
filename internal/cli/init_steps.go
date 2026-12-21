@@ -9,6 +9,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -127,7 +128,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 						labels = append(labels, field.Label)
 					}
 				}
-				consequence = consequences[0] + "; fingerprint:" + operationStateDigest(consequences)
+				consequence = consequences[0] + "; fingerprint:" + appoperation.StateDigest(consequences)
 				if len(labels) != 0 {
 					consequence = boundedStepList(consequence+"; settings: ", labels, ", ", "settings")
 				}
@@ -298,7 +299,7 @@ func (execution *initExecution) stateBinding() string {
 			setups = append(setups, captured)
 		}
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Legacy    string
 		Bootstrap *registration
 		Selection *selection
@@ -375,7 +376,7 @@ func (execution *provisionExecution) stateBinding() string {
 	if execution.endpoint != nil {
 		saved = &endpoint{execution.endpoint.path, execution.endpoint.before, execution.endpoint.content, execution.endpoint.values, execution.endpoint.contracts}
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Profiles any
 		Power    bool
 		Endpoint *endpoint
@@ -558,7 +559,7 @@ func boundedStepFact(text, summary string, binding any) string {
 	if len(text) <= operationStepTextLimit {
 		return text
 	}
-	return summary + "; fingerprint:" + operationStateDigest(binding)
+	return summary + "; fingerprint:" + appoperation.StateDigest(binding)
 }
 
 // boundedStepList appends items joined by separator to prefix within the step

@@ -87,14 +87,7 @@ type vmIPv4Pinner interface {
 }
 
 // IncusReader is the required read-only Incus surface for reconciliation and reset.
-// Mutation capabilities remain separate Runtime dependencies or optional ports.
-type IncusReader interface {
-	ports.Incus
-	ports.InstanceInventory
-	ports.TeardownInventoryReader
-	ports.TeardownSharedInventoryReader
-	HostBridge(context.Context, string) (string, map[string]string, error)
-}
+type IncusReader = ports.IncusReader
 
 type Runtime struct {
 	// appliedIntegrationInspection inspects committed consumers for passive

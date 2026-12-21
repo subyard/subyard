@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -129,7 +130,7 @@ func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *initBoot
 		consequences = append(consequences, "clear "+path)
 	}
 	prepared.policy.Consequences = consequences
-	prepared.exactState = operationStateDigest([]any{loaded.Environment, paths, string(payload), string(roots)})
+	prepared.exactState = appoperation.StateDigest([]any{loaded.Environment, paths, string(payload), string(roots)})
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return "yard.cleanup.soft", domain.ActionDelta{Changed: len(paths) != 0, Consequences: consequences}, nil
 	}

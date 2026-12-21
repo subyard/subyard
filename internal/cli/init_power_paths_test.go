@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -245,8 +246,8 @@ func TestInitPathFactsKeepShortTextAndBindLongPaths(t *testing.T) {
 			legacy := legacyPrefix + "data " + yard.Paths.DataHome + "; config " + yard.Paths.ConfigHome + "; runtime " + grant.RuntimeRoot + legacySuffix
 			power := powerPrefix + strings.Join(write.Assignments, "; ") + powerSuffix
 			if scenario.long {
-				legacy = legacyPrefix + "data, config and runtime paths" + legacySuffix + "; fingerprint:" + operationStateDigest(grant)
-				power = powerPrefix + "SUBYARD_POWER_RECONCILER_PATH; SUBYARD_POWER_UNIT_PATH" + powerSuffix + "; fingerprint:" + operationStateDigest(write.Assignments)
+				legacy = legacyPrefix + "data, config and runtime paths" + legacySuffix + "; fingerprint:" + appoperation.StateDigest(grant)
+				power = powerPrefix + "SUBYARD_POWER_RECONCILER_PATH; SUBYARD_POWER_UNIT_PATH" + powerSuffix + "; fingerprint:" + appoperation.StateDigest(write.Assignments)
 			}
 			if step := steps[0]; step.ID != "init.legacy-continuation" || step.Desired != legacy {
 				t.Fatalf("legacy step = %#v", step)

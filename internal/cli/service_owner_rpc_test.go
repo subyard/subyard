@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -96,7 +97,7 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 	if response.Result.Status != "ok" || len(runner.Requests) != 1 || runner.Requests[0].Context["YARD_NAME"] != "fixture-runtime" || !strings.Contains(diagnostics.String(), selection.record.Generation) {
 		t.Fatal("framed status did not use published service context")
 	}
-	var exact exactOperationPlan
+	var exact appoperation.ExactPlan
 	if err := session.call(context.Background(), "operation.plan", "service-revoke", map[string]any{"command": "test-vms", "arguments": []string{"revoke", "--slot", "1", "--expect-owner", selection.record.Owner}, "exact": true, "stepSchema": 1}, &exact); err != nil {
 		t.Fatal(err)
 	}

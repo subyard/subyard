@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -22,7 +23,7 @@ import (
 func TestPreparedCommandRequiresConfirmationExecutesOnceAndClosesOnce(t *testing.T) {
 	executions := 0
 	closes := 0
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{},
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{},
 		CLI:  admitPreparedFixture(&CLI{}),
 		Plan: domain.OperationPlan{OperationID: "lifecycle", Command: "fixture", Effect: domain.CommandMutate, Confirmation: domain.ConfirmationPromptDefaultYes, Target: domain.TargetLocalController},
 		execute: func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error) {
@@ -66,7 +67,7 @@ func TestPreparedCommandRequiresConfirmationExecutesOnceAndClosesOnce(t *testing
 func TestPreparedCommandClosePreservesResourceError(t *testing.T) {
 	closeErr := errors.New("release cleanup failed")
 	calls := 0
-	prepared := &preparedCommand{CLI: admitPreparedFixture(&CLI{}), lifecycle: &preparedLifecycle{}, closeResource: func() error {
+	prepared := &preparedCommand{CLI: admitPreparedFixture(&CLI{}), lifecycle: &appoperation.Lifecycle{}, closeResource: func() error {
 		calls++
 		return closeErr
 	}}
@@ -174,7 +175,8 @@ func TestCoreCommandResolverIsCompleteAndRejectsUnknownInternalHandler(t *testin
 func authorizePreparedFixture(prepared *preparedCommand) {
 	prepared.Plan.Confirmed = true
 	prepared.seal()
-	prepared.lifecycle.phase = commandAuthorized
+	_, _ = prepared.lifecycle.Confirm(prepared.scope, func(plan domain.OperationPlan) (domain.OperationPlan, error) { return plan, nil },
+		func(plan domain.OperationPlan) { prepared.Plan = plan })
 }
 
 func TestPreparedAuthorityRejectsForgedAndTamperedPreview(t *testing.T) {
@@ -211,7 +213,7 @@ func TestPreparedAuthorityRejectsForgedAndTamperedPreview(t *testing.T) {
 }
 
 func authorityFixture(runs *int) *preparedCommand {
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(&CLI{}), Plan: domain.OperationPlan{
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(&CLI{}), Plan: domain.OperationPlan{
 		OperationID: "authority", Command: "fixture", Effect: domain.CommandMutate,
 		Confirmation: domain.ConfirmationPromptDefaultYes, Target: domain.TargetLocalController,
 		Consequences: []string{"bounded effect"},
@@ -278,7 +280,7 @@ func TestPreparedRemoteForwardingConsumesBeforePreparation(t *testing.T) {
 	prepared.Plan.Target = domain.TargetRemoteOwner
 	prepared.remoteArguments = func(arguments []string) ([]string, error) {
 		forwards++
-		if prepared.lifecycle.phase != commandConsumed {
+		if prepared.lifecycle.Phase() != appoperation.Consumed {
 			t.Fatal("forwarding started without consuming approval")
 		}
 		return nil, errors.New("fixture refuses before SSH")

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -402,7 +403,7 @@ func TestHostExactRPCPlanUsesNativeTransactionAndRejectsReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan := value.(exactOperationPlan)
+			plan := value.(appoperation.ExactPlan)
 			if plan.Plan.Assessment.Action != domain.ActionID("host."+verb) || len(plan.Plan.Steps) != 1 ||
 				plan.Plan.Steps[0].Decision != domain.StepApply || plan.Plan.ConfirmationRequest.Default != domain.ConfirmationDefaultYes ||
 				len(handler.plans["host-exact"].exactState) != 64 || plan.Plan.Confirmed {
@@ -474,7 +475,7 @@ func TestHostExactRPCRejectsChangedManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := value.(exactOperationPlan)
+	plan := value.(appoperation.ExactPlan)
 	// A manifest published after assessment requires new consent, even with an
 	// unchanged owner HostID and the same visible identity transition.
 	manifest, err := json.Marshal(configsync.Manifest{SchemaVersion: 2, Generation: 1, HostID: "owner-a",

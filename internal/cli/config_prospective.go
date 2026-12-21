@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -353,10 +354,10 @@ func (plan *configProspective) inspect(draft, locked bool) (binding, semantics s
 		}
 		directories = bound
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Files       map[string]config.PersistentFileSnapshot
 		Directories map[string]config.PersistentFileIdentity
-	}{inputs, directories}), operationStateDigest(contexts), nil
+	}{inputs, directories}), appoperation.StateDigest(contexts), nil
 }
 
 // Read-only sources follow the loader's reader contract, regardless of ownership

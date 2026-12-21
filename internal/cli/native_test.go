@@ -25,6 +25,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -4972,7 +4973,7 @@ func TestObserveProjectActionDetectsExportAndEnvironmentNoOps(t *testing.T) {
 			}
 			wantObserved := "missing"
 			if test.state != "missing" {
-				wantObserved = test.state + " native identity sha256:" + operationStateDigest(observation)
+				wantObserved = test.state + " native identity sha256:" + appoperation.StateDigest(observation)
 			}
 			if steps[0].Observed != wantObserved || strings.ContainsAny(steps[0].Observed, "\t\r\n") {
 				t.Fatal("public observation lost power/fingerprint or contains native control characters")

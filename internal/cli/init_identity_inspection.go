@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -154,7 +155,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		if err != nil {
 			return err
 		}
-		if operationStateDigest(current) != operationStateDigest(projects) {
+		if appoperation.StateDigest(current) != appoperation.StateDigest(projects) {
 			return domain.ErrPlanStale
 		}
 		currentRelease, err := identityReleaseBinding(runtime.Yard.Paths.ConfigHome)
@@ -182,7 +183,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		if err != nil {
 			return err
 		}
-		if stopped && operationStateDigest(observed) != operationStateDigest(instance) || observed.Config["volatile.uuid"] != uuid {
+		if stopped && appoperation.StateDigest(observed) != appoperation.StateDigest(instance) || observed.Config["volatile.uuid"] != uuid {
 			return domain.ErrPlanStale
 		}
 		if !stopped && (started == nil || !strings.EqualFold(observed.Status, "running") || identityInspectionInstanceBinding(observed) != identityInspectionInstanceBinding(*started)) {
@@ -196,7 +197,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 		return hookRuntime.CheckProjectHookPlan(ctx, true)
 	}
-	prepared.exactState = operationStateDigest([]string{inputs.binding(), operationStateDigest(instance), operationStateDigest(projects), source, release, operationStateDigest(config.BindPersistentSnapshot(hintBefore))})
+	prepared.exactState = appoperation.StateDigest([]string{inputs.binding(), appoperation.StateDigest(instance), appoperation.StateDigest(projects), source, release, appoperation.StateDigest(config.BindPersistentSnapshot(hintBefore))})
 	prepared.stepsComplete = true
 	prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
@@ -321,7 +322,7 @@ func startIdentityInspectionPower(ctx context.Context, power application.PowerSe
 	if err != nil {
 		return ports.InstanceInfo{}, err
 	}
-	if operationStateDigest(current) != operationStateDigest(before) || !strings.EqualFold(current.Status, "stopped") {
+	if appoperation.StateDigest(current) != appoperation.StateDigest(before) || !strings.EqualFold(current.Status, "stopped") {
 		return ports.InstanceInfo{}, domain.ErrPlanStale
 	}
 	expected := before
@@ -350,5 +351,5 @@ func startIdentityInspectionPower(ctx context.Context, power application.PowerSe
 }
 func identityInspectionInstanceBinding(instance ports.InstanceInfo) string {
 	instance.Status = ""
-	return operationStateDigest(instance.LifecycleBinding())
+	return appoperation.StateDigest(instance.LifecycleBinding())
 }

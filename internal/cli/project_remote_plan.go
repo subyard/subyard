@@ -15,8 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -106,8 +106,8 @@ func (cli *CLI) prepareOwnerProjectCopy(ctx context.Context, loaded config.Loade
 		project.Record.Profile = source.TargetProfile
 	}
 	project.approvedHookPaths = reconcileruntime.CaptureProjectHookPaths(ctx, cli.options.RepositoryRoot, loaded.Context, cli.projectDataPlane())
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: cli, Definition: definition, Loaded: loaded, Project: project,
-		exactState: operationStateDigest(struct {
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: definition, Loaded: loaded, Project: project,
+		exactState: appoperation.StateDigest(struct {
 			Source ProjectCopySourceDescriptor
 			Hooks  []string
 		}{source, project.approvedHookPaths})}
@@ -141,7 +141,7 @@ func (cli *CLI) beginOwnerProjectCopy(ctx context.Context, prepared *preparedCom
 	if err != nil {
 		return domain.AdapterResult{}, err
 	}
-	if operationStateDigest(fresh.Context) != operationStateDigest(project.Loaded.Context) {
+	if appoperation.StateDigest(fresh.Context) != appoperation.StateDigest(project.Loaded.Context) {
 		return domain.AdapterResult{}, fmt.Errorf("%w: owner yard context changed", domain.ErrPlanStale)
 	}
 	if err := requireProjectRole(fresh); err != nil {
@@ -166,7 +166,7 @@ func (cli *CLI) beginOwnerProjectCopy(ctx context.Context, prepared *preparedCom
 	copy.begun = true
 	// The retained native reservation belongs to ownerCopy, not the ordinary
 	// command commit/abort path: streaming has not happened yet.
-	return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok", Output: map[string]any{
+	return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok", Output: map[string]any{
 		"project": project.Record, "approvedHookPaths": project.approvedHookPaths,
 	}}, nil
 }
@@ -196,7 +196,7 @@ func (cli *CLI) finalizeOwnerProjectCopy(ctx context.Context, prepared *prepared
 		return domain.AdapterResult{}, err
 	}
 	copy.finalized, copy.reservation = true, nil
-	return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok", Output: map[string]any{"project": project.Record}}, nil
+	return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok", Output: map[string]any{"project": project.Record}}, nil
 }
 
 func (cli *CLI) abortOwnerProjectCopy(ctx context.Context, prepared *preparedCommand) error {
@@ -251,7 +251,7 @@ func (prepared *preparedCommand) prepareRemoteProjectCopy(ctx context.Context) (
 	if err := session.requireOperationSteps(); err != nil {
 		return err
 	}
-	var exact exactOperationPlan
+	var exact appoperation.ExactPlan
 	if err := session.call(ctx, rpc.MethodOperationPlan, cli.ensureOperationID(), struct {
 		Command    string                       `json:"command"`
 		Exact      bool                         `json:"exact"`
@@ -307,7 +307,7 @@ func (prepared *preparedCommand) prepareRemoteProjectCopy(ctx context.Context) (
 			yard.YardName = "default"
 		}
 		orchestrator.Runner = application.ProjectActionRunner{Data: cli.projectDataPlane(), Archive: cli.projectArchiver(), PreparedArchive: project.preparedArchive, Project: project.Record, Yard: yard, ApprovedHookPaths: admission.ApprovedHookPaths}
-		result, stderr, err := orchestrator.RunAdapter(ctx, projectTransferPlan(prepared.Plan), domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: exact.Plan.OperationID, Adapter: "project", Action: "sync"}, nil)
+		result, stderr, err := orchestrator.RunAdapter(ctx, projectTransferPlan(prepared.Plan), domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: exact.Plan.OperationID, Adapter: "project", Action: "sync"}, nil)
 		writeAdapterDiagnostics(diagnostics, stderr)
 		if err != nil || result.Status != "ok" {
 			return result, err

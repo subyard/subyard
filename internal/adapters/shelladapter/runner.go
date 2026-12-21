@@ -19,10 +19,11 @@ import (
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 const (
-	ProtocolSchema   = 1
+	ProtocolSchema   = domain.AdapterProtocolSchema
 	refusalExitCode  = 78
 	defaultMaxOutput = 1024 * 1024
 	defaultMaxSecret = 1024 * 1024
@@ -41,13 +42,7 @@ type Runner struct {
 	MaxSecret      int64
 }
 
-type Action struct {
-	Path     string
-	Direct   bool
-	Capture  bool
-	Refusals bool // A direct action can return a public refusal in its final stderr line.
-	Timeout  time.Duration
-}
+type Action = ports.AdapterAction
 
 func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, secret io.Reader) (domain.AdapterResult, string, error) {
 	action, err := runner.validate(request)

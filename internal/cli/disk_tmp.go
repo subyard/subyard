@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -131,7 +132,7 @@ func (cli *CLI) prepareDiskTmpRetry(ctx context.Context, prepared *preparedComma
 		return nil
 	}
 	oldSteps, oldAssess, execute := prepared.steps, prepared.assess, prepared.execute
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		State   string
 		Pending map[string]pendingDiskTmp
 	}{prepared.exactState, captured})

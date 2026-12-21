@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -310,36 +312,36 @@ type repairRow struct {
 // consent, a journal flipped during the confirmation refuses it as plan-stale
 // with no effect at all.
 func TestRepairSetTable(t *testing.T) {
-	rows := map[repairMember]repairRow{
-		memberInit:      {arguments: []string{"-Y", "named", "init"}},
-		memberInitReset: {arguments: []string{"-Y", "named", "init", "--reset"}},
-		memberTeardown: {arguments: []string{"-Y", "named", "teardown"}, prepare: func(_ *testing.T, harness *repairHarness) (func() int, []string) {
+	rows := map[releasegate.Member]repairRow{
+		releasegate.MemberInit:      {arguments: []string{"-Y", "named", "init"}},
+		releasegate.MemberInitReset: {arguments: []string{"-Y", "named", "init", "--reset"}},
+		releasegate.MemberTeardown: {arguments: []string{"-Y", "named", "teardown"}, prepare: func(_ *testing.T, harness *repairHarness) (func() int, []string) {
 			harness.scenario.fixture.cli.options.Incus.(*testkit.Incus).Reconcile.InstanceFound = true
 			return nil, nil
 		}},
-		memberStart: {arguments: []string{"-Y", "named", "start"}, underBarrier: true, prepare: func(t *testing.T, harness *repairHarness) (func() int, []string) {
+		releasegate.MemberStart: {arguments: []string{"-Y", "named", "start"}, underBarrier: true, prepare: func(t *testing.T, harness *repairHarness) (func() int, []string) {
 			harness.scenario.fixture.setPower(t, "named", "Stopped")
 			return nil, nil
 		}},
-		memberStop: {arguments: []string{"-Y", "named", "stop"}},
-		memberShell: {arguments: []string{"-Y", "named", "shell", "--", "true"}, prepare: func(t *testing.T, harness *repairHarness) (func() int, []string) {
+		releasegate.MemberStop: {arguments: []string{"-Y", "named", "stop"}},
+		releasegate.MemberShell: {arguments: []string{"-Y", "named", "shell", "--", "true"}, prepare: func(t *testing.T, harness *repairHarness) (func() int, []string) {
 			log, environment := harness.installIncusCLI(t)
 			return func() int { return len(mustReadConfigFixtureOrEmpty(log)) }, environment
 		}},
-		memberConfig:             {arguments: []string{"-Y", "named", "config", "set", "--scope", "yard", "--local", "SSH_PORT", "2230"}},
-		memberProfileDisable:     {arguments: []string{"-Y", "named", "profile", "disable", "owned"}},
-		memberIntegrationDisable: {arguments: []string{"-Y", "named", "integration", "disable", "codex"}},
-		memberResourceShutdown: {arguments: []string{"-Y", "named", "relay", "down"}, prepare: func(t *testing.T, harness *repairHarness) (func() int, []string) {
+		releasegate.MemberConfig:             {arguments: []string{"-Y", "named", "config", "set", "--scope", "yard", "--local", "SSH_PORT", "2230"}},
+		releasegate.MemberProfileDisable:     {arguments: []string{"-Y", "named", "profile", "disable", "owned"}},
+		releasegate.MemberIntegrationDisable: {arguments: []string{"-Y", "named", "integration", "disable", "codex"}},
+		releasegate.MemberResourceShutdown: {arguments: []string{"-Y", "named", "relay", "down"}, prepare: func(t *testing.T, harness *repairHarness) (func() int, []string) {
 			marker := harness.installRelay(t)
 			return func() int { return len(mustReadConfigFixtureOrEmpty(marker)) }, nil
 		}},
 	}
-	for _, member := range repairMembers {
+	for _, member := range releasegate.Members {
 		if _, ok := rows[member]; !ok {
 			t.Errorf("repair set member %q has no row", member)
 		}
 	}
-	for _, member := range repairMembers {
+	for _, member := range releasegate.Members {
 		row := rows[member]
 		setup := func(t *testing.T) (*repairHarness, func() int, []string) {
 			harness := newRepairHarness(t)
@@ -366,7 +368,7 @@ func TestRepairSetTable(t *testing.T) {
 			}
 		})
 		// Shell has no prepared execution: its admission is its only check.
-		if member == memberShell {
+		if member == releasegate.MemberShell {
 			continue
 		}
 		t.Run(member.String()+"/flipped", func(t *testing.T) {
@@ -961,8 +963,8 @@ func TestObservationMatrixAcrossYardScopedOwners(t *testing.T) {
 		if owner == "sample-runtime" && kind != "none" {
 			readiness := recordReadiness(t, scenario, inspect)
 			gate, ok := program.yardScopedGate(readiness.Inspection.Outcome, readiness.Inspection)
-			if !ok || !gate.state("default").drift || !gate.state("named").repairOnly() {
-				t.Fatalf("%s: gate ok=%t yards=%v", kind, ok, gate.yards)
+			if !ok || !gate.State("default").Drift || !gate.State("named").RepairOnly() {
+				t.Fatalf("%s: gate ok=%t yards=%v", kind, ok, gate.Yards)
 			}
 		}
 		return findings
@@ -1097,14 +1099,14 @@ func TestConfigWritesReachingEveryYardOrGit(t *testing.T) {
 			t.Fatalf("%v: %v", test.arguments, err)
 		}
 		subject := configAuthoringSubject("default", requests)
-		if got := subject.scope == scopeEvery; got != test.everyYard {
+		if got := subject.Scope == releasegate.ScopeEvery; got != test.everyYard {
 			t.Errorf("%v reaches every yard=%t, want %t", test.arguments, got, test.everyYard)
 		}
-		if got := subject.member == memberConfig && subject.unfit == nil; got != test.repairShape {
+		if got := subject.Member == releasegate.MemberConfig && subject.Unfit == nil; got != test.repairShape {
 			t.Errorf("%v repair member=%t, want %t", test.arguments, got, test.repairShape)
 		}
-		pending := yardGate{yards: map[string]*yardGateState{"named": {pending: true}}, order: []string{"named"}}
-		if refused := len(pending.verdict("default", subject).refusals) != 0; refused != test.everyYard {
+		pending := releasegate.Gate{Yards: map[string]*releasegate.YardState{"named": {Pending: true}}, Order: []string{"named"}}
+		if refused := len(pending.Verdict("default", subject).Refusals) != 0; refused != test.everyYard {
 			t.Errorf("%v beside a pending yard refused=%t", test.arguments, refused)
 		}
 	}
@@ -1225,7 +1227,7 @@ func filesUnder(t *testing.T, root string) []string {
 // written pending yard refuse it before publication, and a change it cannot
 // place in one yard reaches every yard.
 func TestConfigSyncIsGatedByTheYardsItWrites(t *testing.T) {
-	gate := yardGate{yards: map[string]*yardGateState{"named": {failed: true}, "drifted": {drift: true}, "pending": {pending: true}}, order: []string{"drifted", "named", "pending"}}
+	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"named": {Failed: true}, "drifted": {Drift: true}, "pending": {Pending: true}}, Order: []string{"drifted", "named", "pending"}}
 	for _, test := range []struct {
 		name      string
 		paths     []string
@@ -1240,9 +1242,9 @@ func TestConfigSyncIsGatedByTheYardsItWrites(t *testing.T) {
 		{"shared change", []string{"shared/config.env"}, nil, []string{"pending"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			verdict := gate.verdict("default", configSyncSubject(test.paths, test.consumers))
+			verdict := gate.Verdict("default", configSyncSubject(test.paths, test.consumers))
 			var refused []string
-			for _, refusal := range verdict.refusals {
+			for _, refusal := range verdict.Refusals {
 				for _, yard := range []string{"drifted", "named", "pending"} {
 					if strings.Contains(refusal.Error(), "yard "+yard) {
 						refused = append(refused, yard)
@@ -1250,7 +1252,7 @@ func TestConfigSyncIsGatedByTheYardsItWrites(t *testing.T) {
 				}
 			}
 			if !slices.Equal(refused, test.refused) {
-				t.Fatalf("refused %v, want %v: %v", refused, test.refused, verdict.err())
+				t.Fatalf("refused %v, want %v: %v", refused, test.refused, verdict.Err())
 			}
 		})
 	}
@@ -1379,7 +1381,7 @@ func (harness *repairHarness) rpcPlanExecute(t *testing.T, name string, argument
 	}
 	between()
 	executeParams := map[string]any{"confirmed": true}
-	if exact, ok := plan.(exactOperationPlan); ok {
+	if exact, ok := plan.(appoperation.ExactPlan); ok {
 		executeParams["digest"] = exact.Digest
 	}
 	payload, err := json.Marshal(executeParams)

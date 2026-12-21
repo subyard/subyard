@@ -17,8 +17,8 @@ import (
 	"syscall"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -148,7 +148,7 @@ func restoreCleanupState(root string, entries []cleanupStateEntry) error {
 	if err != nil {
 		return err
 	}
-	if operationStateDigest(actual) != operationStateDigest(entries) {
+	if appoperation.StateDigest(actual) != appoperation.StateDigest(entries) {
 		return errors.New("restored project registry differs from backup")
 	}
 	if len(entries) > 0 {
@@ -327,7 +327,7 @@ func cleanupConfigBinding(loaded config.Loaded) string {
 	for name, setting := range loaded.Settings {
 		values[name] = setting.EffectiveValue
 	}
-	return operationStateDigest([]any{loaded.Context, values})
+	return appoperation.StateDigest([]any{loaded.Context, values})
 }
 
 func cleanupSourceBinding(root string) (string, error) {
@@ -453,7 +453,7 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 				return errors.New("registered host bind destination differs")
 			}
 		}
-		journal = &hardCleanupJournal{Schema: 1, Token: token, Phase: "backup", Context: loaded.Context, Environment: loaded.Environment, ConfigBinding: cleanupConfigBinding(loaded), SourceBinding: source, State: entries, StateBinding: operationStateDigest(entries), Projects: projects, Native: plan, Provision: map[string]profile.ProvisionBinding{}}
+		journal = &hardCleanupJournal{Schema: 1, Token: token, Phase: "backup", Context: loaded.Context, Environment: loaded.Environment, ConfigBinding: cleanupConfigBinding(loaded), SourceBinding: source, State: entries, StateBinding: appoperation.StateDigest(entries), Projects: projects, Native: plan, Provision: map[string]profile.ProvisionBinding{}}
 		for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
 			pkg, err := profile.ResolvePackage(cli.options.RepositoryRoot, name)
 			if err != nil {
@@ -483,7 +483,7 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if operationStateDigest(entries) != journal.StateBinding {
+			if appoperation.StateDigest(entries) != journal.StateBinding {
 				return domain.ErrPlanStale
 			}
 			return native.CheckYardBackupSource(ctx, journal.Native)
@@ -498,7 +498,7 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 	}
 	consequences := []string{"stop selected yard; independently back up and verify complete registered project wrappers and registration", "delete selected environment and recreate it through the current lifecycle using its known configuration", "restore project bytes, Git data, file modes, symlinks, reservations and exact external binds; discard all other guest data", "retain independent backup and recovery checkpoint on interruption; rerun cleanup --hard with the same selected yard"}
 	prepared.policy.Consequences = consequences
-	prepared.exactState = operationStateDigest(journal)
+	prepared.exactState = appoperation.StateDigest(journal)
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return "yard.cleanup.hard", domain.ActionDelta{Changed: true, Consequences: consequences}, nil
 	}
@@ -944,7 +944,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 		if err != nil {
 			return err
 		}
-		if operationStateDigest(entries) != journal.StateBinding {
+		if appoperation.StateDigest(entries) != journal.StateBinding {
 			return errors.New("project registry changed during recreation; backup is retained")
 		}
 		if _, err := cli.cleanupGuest(ctx, loaded, "sync restored projects", ports.InstanceExecRequest{Command: []string{"sync", "-f", "/srv/workspaces"}}); err != nil {
@@ -1001,7 +1001,7 @@ func (cli *CLI) hardProvisionProfiles(ctx context.Context, loaded config.Loaded,
 			if action == "profile-check" {
 				arguments = []string{"--check", name}
 			}
-			result, output, err := runner.Run(ctx, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: journal.Token, Adapter: "provision", Action: action, Arguments: arguments, Context: contextValues, Input: map[string]any{"profileBinding": binding}}, nil)
+			result, output, err := runner.Run(ctx, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: journal.Token, Adapter: "provision", Action: action, Arguments: arguments, Context: contextValues, Input: map[string]any{"profileBinding": binding}}, nil)
 			if err != nil || result.Status != "ok" {
 				return fmt.Errorf("recreate profile %s: %w", name, errors.Join(err, errors.New("profile provision did not complete")))
 			}

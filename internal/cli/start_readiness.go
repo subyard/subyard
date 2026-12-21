@@ -5,15 +5,15 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/wiring"
 )
 
 func (cli *CLI) localAddresses() ([]netip.Addr, error) {
 	if cli.options.LocalAddresses != nil {
 		return cli.options.LocalAddresses()
 	}
-	return hostruntime.LocalAddresses()
+	return wiring.LocalAddresses()
 }
 
 func displayYardState(state string, startState domain.StartState) string {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -33,7 +34,7 @@ func TestPreparedKeysRetainsNativeMetadataAssessment(t *testing.T) {
 	input := &credentialInputProbe{reader: strings.NewReader("protected-value")}
 	program, loaded, definition, root := credentialCLIFixture(t, input, &testkit.Prompt{}, true)
 	writeCLICredentialRecord(t, root, "active")
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded, Definition: definition, Arguments: []string{"revoke", "cred-0123456789abcdef0123456789abcdef"}}
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Loaded: loaded, Definition: definition, Arguments: []string{"revoke", "cred-0123456789abcdef0123456789abcdef"}}
 	if err := prepared.prepareKeys(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}

@@ -11,9 +11,11 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
 
@@ -108,9 +110,9 @@ func (prepared *preparedCommand) prepareConfig(ctx context.Context, _ *initBoots
 		// Apply materializes; it writes no desired configuration. The other
 		// yards of --all-local are optional actions: one that needs repair or
 		// has pending findings is skipped and reported.
-		subject := gateSubject{declared: true, member: memberConfig}
+		subject := releasegate.Subject{Declared: true, Member: releasegate.MemberConfig}
 		for _, target := range targets {
-			subject.acts = append(subject.acts, yardAction{yard: target.Name, optional: true})
+			subject.Acts = append(subject.Acts, releasegate.YardAction{Yard: target.Name, Optional: true})
 		}
 		prepared.setGateSubject(subject)
 		targets = prepared.gateSkipped(targets, true)
@@ -275,21 +277,21 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 		target = string(request.scope) + " settings " + settingNames
 	}
 	step := domain.OperationStep{ID: "config." + action, Target: target,
-		Observed: "fingerprint:" + operationStateDigest(baseline), Desired: "fingerprint:" + operationStateDigest(desired),
+		Observed: "fingerprint:" + appoperation.StateDigest(baseline), Desired: "fingerprint:" + appoperation.StateDigest(desired),
 		Decision: domain.StepSkip, Preconditions: []string{"persistent setting scope, permissions and ownership are valid", "the authored target matches the captured baseline or desired content"},
 		Verify: "read the persistent target and compare the approved content fingerprint", Consequence: action + " " + settingNames + " in persistent " + string(request.scope) + " settings"}
 	if changed {
 		step.Decision = domain.StepApply
 	}
 	if len(requests) == 1 {
-		prepared.exactState = operationStateDigest(struct {
+		prepared.exactState = appoperation.StateDigest(struct {
 			Action, Name, Value, Scope, Path string
 			Before, Desired                  config.PersistentFileSnapshot
 			Dependencies, Semantics, Source  string
 			Captures                         []string
 		}{action, request.name, request.value, string(request.scope), path, baseline, desired, prospective.binding, prospective.semantics, request.sourceBinding, captureBindings})
 	} else {
-		prepared.exactState = operationStateDigest(struct {
+		prepared.exactState = appoperation.StateDigest(struct {
 			Action, Scope, Path             string
 			Names                           []string
 			Before, Desired                 config.PersistentFileSnapshot
@@ -544,7 +546,7 @@ func (cli *CLI) refreshConfigApply(ctx context.Context, execution *configApplyEx
 
 func (prepared *preparedCommand) attachConfigApply(execution *configApplyExecution) {
 	cli := prepared.CLI
-	prepared.exactState = operationStateDigest(execution.approved)
+	prepared.exactState = appoperation.StateDigest(execution.approved)
 	consequences := domain.OperationStepConsequences(execution.steps())
 	for _, assessment := range execution.approved {
 		if assessment.refusal != nil {
@@ -671,7 +673,7 @@ func (refusal configApplyRefusal) ActivationDiagnostic() (string, string) {
 // Only their public metadata joins the same consent and execution boundary.
 func (cli *CLI) runPreparedConfigMutation(ctx context.Context, loaded config.Loaded, arguments []string, assumeYes bool, capture func(*preparedCommand) error) int {
 	definition := nativeConfigCommandDefinition()
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: cli, Definition: definition, Loaded: loaded, Arguments: arguments}
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: definition, Loaded: loaded, Arguments: arguments}
 	prepared.policy = commandPolicy(definition, loaded.Context, arguments, nil)
 	defer prepared.Close()
 	if err := capture(prepared); err != nil {
@@ -703,13 +705,13 @@ func (prepared *preparedCommand) attachConfigFileDraft(request configAuthoringRe
 		}
 	}
 	step := domain.OperationStep{ID: "config." + request.action, Target: string(request.scope) + " file setting " + request.name,
-		Observed: "fingerprint:" + operationStateDigest(baseline), Desired: "fingerprint:" + operationStateDigest(desired), Decision: domain.StepSkip,
+		Observed: "fingerprint:" + appoperation.StateDigest(baseline), Desired: "fingerprint:" + appoperation.StateDigest(desired), Decision: domain.StepSkip,
 		Preconditions: []string{"the retained owner-local draft is validated", "persistent setting scope, permissions, ownership and captured target remain valid"},
 		Verify:        "read persistent file and compare its approved draft fingerprint", Consequence: fmt.Sprintf("replace persistent %s file setting %s", request.scope, request.name)}
 	if changed {
 		step.Decision = domain.StepApply
 	}
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Path, Action, Name, Scope string
 		Before, Desired           config.PersistentFileSnapshot
 		Dependencies, Semantics   string

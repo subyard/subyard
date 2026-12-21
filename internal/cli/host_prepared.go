@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -47,7 +47,7 @@ func (operation *hostOperation) stateDigest() string {
 		return operation.removal.StateDigest()
 	default:
 		if operation.authority != nil {
-			return operationStateDigest(struct{ Rename, Tooling, Admission string }{operation.rename.StateDigest(), operation.authority.tooling, operation.authority.admission.Binding})
+			return appoperation.StateDigest(struct{ Rename, Tooling, Admission string }{operation.rename.StateDigest(), operation.authority.tooling, operation.authority.admission.Binding})
 		}
 		return operation.rename.StateDigest()
 	}
@@ -291,7 +291,7 @@ func (prepared *preparedCommand) prepareHost(ctx context.Context, _ *initBootstr
 			return domain.AdapterResult{}, err
 		}
 		fmt.Fprintln(output, operation.result)
-		return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
+		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 	}
 	return nil
 }
@@ -382,7 +382,7 @@ func (operation *hostOperation) verify() error {
 			if err != nil {
 				return err
 			}
-			if operationStateDigest(snapshot) != operationStateDigest(operation.snapshot) {
+			if appoperation.StateDigest(snapshot) != appoperation.StateDigest(operation.snapshot) {
 				return errors.New("owner registration inventory verification failed")
 			}
 			return nil

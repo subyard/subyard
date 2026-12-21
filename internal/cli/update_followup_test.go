@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -252,7 +253,7 @@ func TestUpdateExactRPCPlanDoesNotAuthorizeFollowup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := value.(exactOperationPlan)
+	plan := value.(appoperation.ExactPlan)
 	params, _ = json.Marshal(map[string]any{"confirmed": true, "digest": plan.Digest})
 	_, err = handler.Handle(context.Background(), rpc.Call{Method: "operation.execute", OperationID: "pinned-update", Params: params}, nil)
 	var fault *rpc.Error

@@ -15,13 +15,13 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/networkruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerservice"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
@@ -558,7 +558,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			}
 		}
 		orchestrator.Runner = networkPolicyAdapter{service: service, plan: plan}
-		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "network", Action: "apply"}, nil)
+		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "network", Action: "apply"}, nil)
 		if !egressPlanned {
 			return result, err
 		}
@@ -588,14 +588,14 @@ func (adapter networkPolicyAdapter) Run(ctx context.Context, request domain.Adap
 	if err := adapter.service.Apply(ctx, adapter.plan); err != nil {
 		return domain.AdapterResult{}, "", err
 	}
-	return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
+	return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: request.OperationID, Status: "ok"}, "", nil
 }
 
 // networkGateSubject is what a network policy plan acts on: the yards it
 // stops or starts, its updated yards and every yard pending start, and the
 // endpoints of a link or unlink. Each is a required action; a yard the plan
 // restarts also refuses it while it has pending findings.
-func networkGateSubject(plan yardnetwork.Plan, endpoints []string) gateSubject {
+func networkGateSubject(plan yardnetwork.Plan, endpoints []string) releasegate.Subject {
 	restarted := map[string]bool{}
 	var order []string
 	add := func(name string) {
@@ -615,9 +615,9 @@ func networkGateSubject(plan yardnetwork.Plan, endpoints []string) gateSubject {
 	for _, name := range endpoints {
 		add(name)
 	}
-	subject := gateSubject{declared: true, host: true, pending: true}
+	subject := releasegate.Subject{Declared: true, Host: true, Pending: true}
 	for _, name := range order {
-		subject.acts = append(subject.acts, yardAction{yard: name, refusePending: restarted[name]})
+		subject.Acts = append(subject.Acts, releasegate.YardAction{Yard: name, RefusePending: restarted[name]})
 	}
 	return subject
 }

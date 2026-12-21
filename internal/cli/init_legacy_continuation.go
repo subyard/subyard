@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -143,7 +144,7 @@ func (cli *CLI) legacyContinuationSource(ctx context.Context, loaded config.Load
 	if proof.Metadata.Journal == nil || proof.Metadata.Journal.Checkpoint != releasetransition.JournalComplete {
 		return "", "", errors.New("finish the installed release transition before legacy continuation")
 	}
-	return operationStateDigest([]string{proof.Binding, tooling}), options.RuntimeRoot, nil
+	return appoperation.StateDigest([]string{proof.Binding, tooling}), options.RuntimeRoot, nil
 }
 
 func (cli *CLI) prepareLegacyContinuation(ctx context.Context, execution *initExecution, request initArguments) error {
@@ -312,7 +313,7 @@ func assessLegacyYard(ctx context.Context, runtime reconcileruntime.Runtime, hos
 	if err != nil {
 		return nil, err
 	}
-	native := operationStateDigest(struct {
+	native := appoperation.StateDigest(struct {
 		State     ports.ReconcileState
 		Resources []ports.TeardownResource
 		Projects  []domain.ProjectRecord
@@ -401,7 +402,7 @@ func (continuation *initLegacyContinuation) binding() string {
 	if continuation == nil {
 		return ""
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Adopt                          bool
 		AdoptionConfig, ProjectBefore  map[string]string
 		Grant                          domain.LegacyContinuation

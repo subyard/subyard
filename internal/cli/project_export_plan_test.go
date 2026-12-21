@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -34,7 +35,7 @@ func TestProjectExportRPCUsesExistingSingleUseTransferLifecycle(t *testing.T) {
 			program, prepared, facts := ownerProjectExportFixture(t)
 			now := time.Now()
 			exact := bindExactOperationPlan(prepared, now)
-			handler := &rpcHandler{cli: program, loaded: prepared.Loaded, plans: map[string]*preparedCommand{prepared.Plan.OperationID: prepared}, exactPlans: map[string]exactOperationPlan{prepared.Plan.OperationID: exact}, clock: func() time.Time { return now }}
+			handler := &rpcHandler{cli: program, loaded: prepared.Loaded, plans: map[string]*preparedCommand{prepared.Plan.OperationID: prepared}, exactPlans: map[string]appoperation.ExactPlan{prepared.Plan.OperationID: exact}, clock: func() time.Time { return now }}
 			t.Cleanup(handler.closePlans)
 			if outcome == "shrink" {
 				facts.guest = facts.baseline

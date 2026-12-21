@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -342,7 +343,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 				fake.Reconcile.Instance.Config["user.subyard.desired_power"] = "stopped"
 				fake.Reconcile.Instance.LocalConfig["user.subyard.desired_power"] = "stopped"
 			}
-			before := operationStateDigest(fake.Reconcile.Instance)
+			before := appoperation.StateDigest(fake.Reconcile.Instance)
 			var output bytes.Buffer
 			program.options.Stdout, program.options.Stderr = &output, &output
 			definition, _ := program.manifest.Lookup("init")
@@ -352,7 +353,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 					// the native fixture owns their actual installed adapters.
 					fake.Reconcile.HostPoolFound = false
 				}
-				prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.loaded, Arguments: []string{"--adopt"}}
+				prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.loaded, Arguments: []string{"--adopt"}}
 				prepared.policy = commandPolicy(definition, execution.loaded.Context, nil, nil)
 				if err := prepared.prepareInit(context.Background(), nil); err != nil {
 					t.Fatal(err)
@@ -421,7 +422,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 			if fake.Reconcile.ProjectConfig["user.subyard.installation"] != domain.AdoptedInstallation {
 				t.Fatal("registration lost")
 			}
-			if scenario != "partial-retry" && operationStateDigest(fake.Reconcile.Instance) != before {
+			if scenario != "partial-retry" && appoperation.StateDigest(fake.Reconcile.Instance) != before {
 				t.Fatal("init changed native identity or power in converged fixture")
 			}
 			if len(fake.PowerUpdates) != 0 {
@@ -762,7 +763,7 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 			if scenario == "inherited" {
 				delete(fake.Reconcile.Instance.LocalDevices, name)
 			}
-			before := operationStateDigest(fake.Reconcile.Instance)
+			before := appoperation.StateDigest(fake.Reconcile.Instance)
 			err = program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true})
 			// Registry integrity and inconsistent effective devices still refuse.
 			// An operator-owned broader state directory is not a refusal.
@@ -793,7 +794,7 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 			if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); err != nil {
 				t.Fatal(err)
 			}
-			if operationStateDigest(fake.Reconcile.Instance) != before || fake.writes != 1 {
+			if appoperation.StateDigest(fake.Reconcile.Instance) != before || fake.writes != 1 {
 				t.Fatal("bind adoption changed workload")
 			}
 		})
@@ -869,14 +870,14 @@ func TestYardAdoptionTakesExistingDevicesAsFound(t *testing.T) {
 			for device, values := range instance.LocalDevices {
 				instance.Devices[device] = maps.Clone(values)
 			}
-			before := operationStateDigest(*instance)
+			before := appoperation.StateDigest(*instance)
 			if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err != nil {
 				t.Fatal("existing device stopped adoption: ", err)
 			}
 			if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
 				t.Fatal("non-adopt continuation admitted the same device")
 			}
-			if operationStateDigest(*instance) != before || fake.writes != 0 || len(fake.ConfigUpdates) != 0 {
+			if appoperation.StateDigest(*instance) != before || fake.writes != 0 || len(fake.ConfigUpdates) != 0 {
 				t.Fatal("inspection changed native state")
 			}
 		})
@@ -1266,7 +1267,7 @@ func TestRegisteredMigrationReportsEverySimultaneousRefusal(t *testing.T) {
 		`yard adoption refuses unproven snapshots`,
 		`registered resource "sample-server": has foreign or inherited receipt`,
 	}
-	before := operationStateDigest(*instance)
+	before := appoperation.StateDigest(*instance)
 	first := ""
 	for run := range 20 {
 		_, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
@@ -1280,7 +1281,7 @@ func TestRegisteredMigrationReportsEverySimultaneousRefusal(t *testing.T) {
 			t.Fatalf("run %d\n got: %s\nwant: %s", run, err, strings.Join(want, "; "))
 		}
 	}
-	if operationStateDigest(*instance) != before || fake.writes != 0 {
+	if appoperation.StateDigest(*instance) != before || fake.writes != 0 {
 		t.Fatal("assessment mutated native state")
 	}
 }
@@ -1331,14 +1332,14 @@ func TestYardAdoptionAllowsAbsentSelectedTelemetry(t *testing.T) {
 	}
 	testkit.WriteFile(t, filepath.Join(runtime.RepositoryRoot, "config/profiles/telemetry/profile.conf"), []byte("YARD_CAPS=host-memory\n"), 0600)
 	runtime.Environment = append(runtime.Environment, "ENVIRONMENT_PROFILES=telemetry")
-	before := operationStateDigest(fake.Reconcile.Instance)
+	before := appoperation.StateDigest(fake.Reconcile.Instance)
 	if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
 		t.Fatal("continuation admitted unconverged telemetry")
 	}
-	if operationStateDigest(fake.Reconcile.Instance) != before || fake.writes != 0 {
+	if appoperation.StateDigest(fake.Reconcile.Instance) != before || fake.writes != 0 {
 		t.Fatal("telemetry adoption mutated workload")
 	}
 }
@@ -1366,11 +1367,11 @@ func TestYardAdoptionPreservesOnlyDeclaredRetiredKeys(t *testing.T) {
 	for _, key := range []string{"user.subyard.old_provision", "user.subyard.old_proxy", "user.subyard.deferred_publication.old-tool", "user.subyard.retired_integration.old-tool"} {
 		instance.LocalConfig[key], instance.Config[key] = "v1", "v1"
 	}
-	before := operationStateDigest(*instance)
+	before := appoperation.StateDigest(*instance)
 	if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if operationStateDigest(*instance) != before || fake.writes != 0 {
+	if appoperation.StateDigest(*instance) != before || fake.writes != 0 {
 		t.Fatal("adoption changed retained state")
 	}
 	for _, key := range []string{"user.subyard.removed_dashboard", "user.subyard.deferred_publication.removed-dashboard", "user.subyard.unrelated"} {

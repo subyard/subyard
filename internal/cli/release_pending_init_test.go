@@ -22,6 +22,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -751,7 +752,7 @@ func TestPreparedRepairPostInitBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			definition, _ := program.manifest.Lookup("migrate")
-			prepared := &preparedCommand{CLI: admitPreparedFixture(program), Loaded: loaded, Definition: definition, lifecycle: &preparedLifecycle{}, exactState: "release-state", stepsComplete: true, executeNoOp: true}
+			prepared := &preparedCommand{CLI: admitPreparedFixture(program), Loaded: loaded, Definition: definition, lifecycle: &appoperation.Lifecycle{}, exactState: "release-state", stepsComplete: true, executeNoOp: true}
 			prepared.steps = func() []domain.OperationStep {
 				return []domain.OperationStep{{ID: "release.activate", Target: "release", Observed: "drift", Desired: "ready", Decision: domain.StepApply, Verify: "readiness", Consequence: "repair active release"}}
 			}

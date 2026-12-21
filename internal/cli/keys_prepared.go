@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -41,7 +40,7 @@ func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstr
 	prepared.executeNoOp = true // Native closures recheck captured metadata even for skip.
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
 		orchestrator.Runner = credentialAdapter{prepared: native}
-		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "credential", Action: "execute"}, nil)
+		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "credential", Action: "execute"}, nil)
 		return result, err
 	}
 	return nil

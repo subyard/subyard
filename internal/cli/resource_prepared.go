@@ -10,9 +10,11 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
@@ -65,7 +67,7 @@ func resourceSettingsDigest(loaded config.Loaded) string {
 	for name, trace := range loaded.Settings {
 		settings[name] = trace.EffectiveValue
 	}
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Context  domain.Context
 		Settings map[string]string
 	}{loaded.Context, settings})
@@ -125,11 +127,11 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 	// reversible shutdown without persistent data or external effects, as for
 	// an orphaned ingress. Both facts are always recorded, so the decision in
 	// Execute holds whatever admission is of record there.
-	subject := gateSubject{declared: true, pending: true, member: memberResourceShutdown}
+	subject := releasegate.Subject{Declared: true, Pending: true, Member: releasegate.MemberResourceShutdown}
 	if runner.verb != runner.definition.Shutdown || runner.definition.Shutdown == "" {
-		subject.unfit = fmt.Errorf("only the declared shutdown of resource %s repairs a yard", runner.definition.Command)
+		subject.Unfit = fmt.Errorf("only the declared shutdown of resource %s repairs a yard", runner.definition.Command)
 	} else if err := validateOrphanShutdown(runner.definition, native.Assessment); err != nil {
-		subject.unfit = err
+		subject.Unfit = err
 	}
 	prepared.setGateSubject(subject)
 	handler, err := os.ReadFile(runner.definition.HandlerPath())
@@ -137,14 +139,14 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 		return err
 	}
 	execution := &resourceExecution{runner: runner, baseline: baseline, approved: native, current: native,
-		handlerDigest: operationStateDigest(handler), configDigest: resourceSettingsDigest(baseline)}
+		handlerDigest: appoperation.StateDigest(handler), configDigest: resourceSettingsDigest(baseline)}
 	assessment := execution.assessment()
 	execution.consequences = slices.Clone(assessment.Consequences)
 	execution.approvedSteps = domain.CloneOperationSteps(execution.steps())
 	runner.exact = execution
 	prepared.policy = commandPolicy(prepared.Definition, prepared.Loaded.Context, prepared.Arguments, nil)
 	prepared.policy.RemotePolicy = domain.RemoteOnOwner
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Binding, Handler, Configuration, Bootstrap string
 		Steps                                      []domain.OperationStep
 	}{native.Binding, execution.handlerDigest, execution.configDigest, runner.bootstrap.stateBinding(), execution.approvedSteps})
@@ -240,7 +242,7 @@ func (execution *resourceExecution) refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if operationStateDigest(handler) != execution.handlerDigest {
+	if appoperation.StateDigest(handler) != execution.handlerDigest {
 		return fmt.Errorf("%w: resource handler changed after preparation", domain.ErrPlanStale)
 	}
 	freshLoaded, err := config.Load(config.LoadOptions{Catalog: &runner.cli.catalog, RepositoryRoot: runner.cli.options.RepositoryRoot,

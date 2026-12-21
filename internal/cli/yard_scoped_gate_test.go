@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -193,8 +194,8 @@ func TestLostGuestAgentIsThatYardsFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate, ok := program.yardScopedGate(outcome, inspection)
-	if !ok || !gate.state("named").unreachable || gate.state("default").repairOnly() ||
-		gate.step("named", domain.Action{}) != "yard migrate" || gate.step("named", domain.Action{Verb: domain.VerbMigrate}) != "yard -Y named stop --force" || gate.step("named", domain.Action{Verb: domain.VerbStopForce, Yard: "named"}) != "yard -Y named start" {
+	if !ok || !gate.State("named").Unreachable || gate.State("default").RepairOnly() ||
+		gate.Step("named", domain.Action{}) != "yard migrate" || gate.Step("named", domain.Action{Verb: domain.VerbMigrate}) != "yard -Y named stop --force" || gate.Step("named", domain.Action{Verb: domain.VerbStopForce, Yard: "named"}) != "yard -Y named start" {
 		t.Fatalf("lost agent gate: ok=%t %#v", ok, gate)
 	}
 }
@@ -263,11 +264,11 @@ func TestAdmittedRepairRechecksReleaseAfterConsent(t *testing.T) {
 func TestShutdownVerbIsARepairCommandForCLIAndRPC(t *testing.T) {
 	scenario := newYardFailureScenario(t, true, true, "default", "named")
 	program, _, _, _ := scenario.fixture.program(t, nil, nil, func(nestedCall, io.Writer) int { return 0 })
-	gate := yardGate{yards: map[string]*yardGateState{"named": {failed: true}}, order: []string{"named"}}
+	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"named": {Failed: true}}, Order: []string{"named"}}
 	definition := resource.Definition{Command: "relay", Shutdown: "down"}
 	admits := func(verb string) bool {
-		verdict := gate.verdict("named", program.provisionalSubject(gateRequest{yard: "named", arguments: []string{verb}, definition: definition, profileResource: true}))
-		return verdict.err() == nil
+		verdict := gate.Verdict("named", program.provisionalSubject(gateRequest{yard: "named", arguments: []string{verb}, definition: definition, profileResource: true}))
+		return verdict.Err() == nil
 	}
 	if !admits("down") || admits("up") {
 		t.Fatal("the declared shutdown is not the candidate repair, or another verb is")
@@ -316,9 +317,9 @@ func TestLostAgentDuringUnfinishedActivationAdmitsStopAndResumes(t *testing.T) {
 func TestAggregateApplySkipsPendingAndInvalidYards(t *testing.T) {
 	scenario := newYardFailureScenario(t, true, true, "default", "named")
 	program, _, _, stderr := scenario.fixture.program(t, nil, nil, func(nestedCall, io.Writer) int { return 0 })
-	gate := yardGate{yards: map[string]*yardGateState{"named": {pending: true}}, order: []string{"named"}}
+	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"named": {Pending: true}}, Order: []string{"named"}}
 	prepared := &preparedCommand{CLI: program, gateRecord: &gateAdmission{kind: admissionOpen, request: gateRequest{yard: "default"}, gate: &gate}}
-	prepared.setGateSubject(gateSubject{declared: true, member: memberConfig, acts: []yardAction{{yard: "default", optional: true}, {yard: "named", optional: true}}})
+	prepared.setGateSubject(releasegate.Subject{Declared: true, Member: releasegate.MemberConfig, Acts: []releasegate.YardAction{{Yard: "default", Optional: true}, {Yard: "named", Optional: true}}})
 	targets := []configTarget{{Name: "default"}, {Name: "named"}}
 	if kept := prepared.gateSkipped(targets, true); len(kept) != 1 || kept[0].Name != "default" ||
 		!strings.Contains(stderr.String(), "skipped yard named") {

@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -34,7 +33,7 @@ func (adapter credentialAdapter) Run(
 		return domain.AdapterResult{}, "", err
 	}
 	return domain.AdapterResult{
-		Schema: shelladapter.ProtocolSchema, OperationID: request.OperationID, Status: "ok",
+		Schema: domain.AdapterProtocolSchema, OperationID: request.OperationID, Status: "ok",
 	}, "", nil
 }
 
@@ -206,7 +205,7 @@ func (cli *CLI) runKeys(
 	}
 	orchestrator.Runner = credentialAdapter{prepared: prepared}
 	result, _, err := orchestrator.RunAdapter(ctx, plan, domain.AdapterRequest{
-		Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID,
+		Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID,
 		Adapter: "credential", Action: "execute",
 	}, nil)
 	if err != nil {

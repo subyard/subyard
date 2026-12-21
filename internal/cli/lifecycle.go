@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -136,7 +136,7 @@ func (cli *CLI) observeLifecycleExecution(
 	if execution.observed != nil {
 		approved := *execution.observed
 		approved.Status = ""
-		if operationStateDigest(approved) != operationStateDigest(metadata) {
+		if appoperation.StateDigest(approved) != appoperation.StateDigest(metadata) {
 			return fmt.Errorf("%w: lifecycle target metadata changed", domain.ErrPlanStale)
 		}
 		if execution.action == "stop" && strings.EqualFold(execution.status, "stopped") && !strings.EqualFold(instance.Status, "stopped") {
@@ -257,7 +257,7 @@ func (cli *CLI) executeLifecycle(
 			if err != nil || len(ownerpublication.Deferred(instance)) == 0 {
 				return err
 			}
-			retryResult, _, retryErr := physical.Run(ctx, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Adapter: "lifecycle", Action: "start", Arguments: []string{"start", "--publication-retry-only"}, Context: contextValues}, nil)
+			retryResult, _, retryErr := physical.Run(ctx, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Adapter: "lifecycle", Action: "start", Arguments: []string{"start", "--publication-retry-only"}, Context: contextValues}, nil)
 			if retryErr != nil {
 				return retryErr
 			}
@@ -268,7 +268,7 @@ func (cli *CLI) executeLifecycle(
 		},
 	}
 	request := domain.AdapterRequest{
-		Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID,
+		Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID,
 		Adapter: "lifecycle", Action: execution.action, Arguments: arguments, Context: contextValues,
 	}
 	var result domain.AdapterResult
@@ -337,7 +337,7 @@ func (cli *CLI) lifecyclePowerService() (application.PowerService, error) {
 }
 
 func (execution *lifecycleExecution) binding() string {
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Action   string
 		Force    bool
 		Instance *ports.InstanceInfo

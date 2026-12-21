@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -274,7 +273,7 @@ func (cli *CLI) observeProvisionExecution(
 			return fmt.Errorf("%w: %v", domain.ErrPlanStale, err)
 		}
 		result, diagnostics, err := runner.Run(ctx, domain.AdapterRequest{
-			Schema: shelladapter.ProtocolSchema, OperationID: cli.operationID(),
+			Schema: domain.AdapterProtocolSchema, OperationID: cli.operationID(),
 			Adapter: "provision", Action: "profile-check",
 			Arguments: []string{"--check", profile}, Context: contextValues,
 			Input: map[string]any{"profileBinding": binding},
@@ -321,7 +320,7 @@ func (cli *CLI) executeProvision(
 	if len(execution.profiles) == 0 {
 		fmt.Fprintln(diagnostics, "  [ ok ] No profile provision hook selected")
 		return domain.AdapterResult{
-			Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Status: "ok",
+			Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok",
 			Output: map[string]any{"profiles": 0},
 		}, nil
 	}
@@ -366,7 +365,7 @@ func (cli *CLI) executeProvision(
 		AllowTemporaryStart: execution.approvedPowerCycle, Reporter: provisionReporter{output: diagnostics},
 	}
 	request := domain.AdapterRequest{
-		Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID,
+		Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID,
 		Adapter: "provision", Action: "apply", Context: contextValues,
 	}
 	result, stderr, err := orchestrator.RunAdapter(ctx, plan, request, nil)

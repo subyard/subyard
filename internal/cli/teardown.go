@@ -15,9 +15,9 @@ import (
 	"syscall"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -100,7 +100,7 @@ func (cli *CLI) prepareResetTeardownBaseline(ctx context.Context, loaded config.
 }
 
 func (baseline *resetTeardownBaseline) binding() string {
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Snapshot *teardownSnapshot
 		Network  *yardnetwork.RemovalPlan
 	}{baseline.execution.snapshot(), baseline.execution.networkRemoval()})
@@ -555,7 +555,7 @@ func (cli *CLI) executeTeardown(ctx context.Context, orchestrator *application.O
 // One driver owns all operation-wide preparation. The physical leaf never
 // re-enters public execution or acquires a second network/owner lock.
 func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, plan domain.OperationPlan, execution *teardownExecution, diagnostics io.Writer, before, after func() error, leaf func(string, map[string]string) error) (domain.AdapterResult, error) {
-	result := domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Status: "ok"}
+	result := domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok"}
 	// A release child immediately reinstalls this service. Retain the bridge and
 	// its bound guard so recreation does not manufacture another reboot.
 	execution.holdShared = execution.full || cli.releaseTransitionChild
@@ -717,13 +717,13 @@ func (cli *CLI) applyTeardownYard(
 		contextValues["SUBYARD_TEARDOWN_FULL"] = "1"
 	}
 	request := domain.AdapterRequest{
-		Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID,
+		Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID,
 		Adapter: "teardown", Action: "apply", Arguments: []string{"--yes"}, Context: contextValues,
 	}
 	var result domain.AdapterResult
 	var stderr string
 	if !execution.physicalChanged {
-		return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Status: "ok"}, cli.retireTornDownActivationPending(loaded)
+		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok"}, cli.retireTornDownActivationPending(loaded)
 	}
 	result, stderr, err = orchestrator.RunAdapter(ctx, plan, request, nil)
 	if err == nil && result.Status != "ok" {

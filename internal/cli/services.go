@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -468,7 +468,7 @@ func (cli *CLI) serviceRuntime(ctx context.Context, loaded config.Loaded, defini
 	for _, key := range []string{"user.subyard.installation", "user.subyard.adopted_uuid", "user.subyard.operator_uid", "user.subyard.data_home", "user.subyard.config_home", "user.subyard.yard_name", "user.subyard.instance_name", "user.subyard.bridge"} {
 		ownership[key] = project[key]
 	}
-	return uuid, operationStateDigest(ownership), nil
+	return uuid, appoperation.StateDigest(ownership), nil
 }
 
 func (selection *serviceSelection) step() domain.OperationStep {
@@ -519,7 +519,7 @@ func (cli *CLI) serviceRuntimeAbsent(ctx context.Context, loaded config.Loaded, 
 func (prepared *preparedCommand) prepareServiceUnregister(selection *serviceSelection) error {
 	prepared.stepsComplete = true
 	prepared.executeNoOp = true
-	prepared.exactState = operationStateDigest(selection.record)
+	prepared.exactState = appoperation.StateDigest(selection.record)
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return "service.unregister", domain.ActionDelta{Changed: true}, nil
 	}
@@ -543,7 +543,7 @@ func (prepared *preparedCommand) prepareServiceUnregister(selection *serviceSele
 		if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
+		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 	}
 	return nil
 }
@@ -659,7 +659,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	if request.action == "register" {
 		prepared.stepsComplete = true
 		prepared.executeNoOp = true
-		prepared.exactState = operationStateDigest(selection.record)
+		prepared.exactState = appoperation.StateDigest(selection.record)
 		prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 			return "service.register", domain.ActionDelta{Changed: true}, nil
 		}
@@ -695,7 +695,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 			if err := registry.Publish(selection.record, publication); err != nil {
 				return domain.AdapterResult{}, err
 			}
-			return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
+			return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 		}
 		return nil
 	}
@@ -705,7 +705,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 		if err != nil {
 			return err
 		}
-		resumeSource = operationStateDigest(source)
+		resumeSource = appoperation.StateDigest(source)
 	}
 	innerName := request.action
 	if innerName == "install" || innerName == "update" {
@@ -759,7 +759,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	prepared.initFacts = child.initFacts
 	prepared.stepsComplete = child.stepsComplete
 	prepared.executeNoOp = true
-	prepared.exactState = operationStateDigest(struct {
+	prepared.exactState = appoperation.StateDigest(struct {
 		Service      ownerservice.Registration
 		Lifecycle    string
 		ResumeSource string

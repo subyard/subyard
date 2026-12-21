@@ -21,10 +21,12 @@ import (
 	"text/tabwriter"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -1143,11 +1145,11 @@ func (cli *CLI) applyConfig(
 		return 1
 	}
 	definition := nativeConfigCommandDefinition()
-	prepared := &preparedCommand{lifecycle: &preparedLifecycle{}, CLI: cli, Definition: definition, Loaded: targets[0].Loaded, Arguments: []string{"apply"}}
+	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: definition, Loaded: targets[0].Loaded, Arguments: []string{"apply"}}
 	prepared.policy = commandPolicy(definition, prepared.Loaded.Context, prepared.Arguments, nil)
-	subject := gateSubject{declared: true, member: memberConfig}
+	subject := releasegate.Subject{Declared: true, Member: releasegate.MemberConfig}
 	for _, target := range targets {
-		subject.acts = append(subject.acts, yardAction{yard: target.Name})
+		subject.Acts = append(subject.Acts, releasegate.YardAction{Yard: target.Name})
 	}
 	prepared.setGateSubject(subject)
 	prepared.attachConfigApply(execution)

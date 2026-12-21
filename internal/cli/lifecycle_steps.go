@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -76,7 +77,7 @@ func checkTeardownSnapshot(before, after *teardownSnapshot) error {
 			return err
 		}
 	}
-	if operationStateDigest(before.Registered) != operationStateDigest(after.Registered) {
+	if appoperation.StateDigest(before.Registered) != appoperation.StateDigest(after.Registered) {
 		return fmt.Errorf("%w: registered teardown peers changed", domain.ErrPlanStale)
 	}
 	approved := make(map[string]string)
@@ -106,14 +107,14 @@ func checkTeardownSnapshot(before, after *teardownSnapshot) error {
 	if (!old.ProjectFound && new.ProjectFound) || (!old.HostNetworkFound && new.HostNetworkFound) || (!old.HostPoolFound && new.HostPoolFound) || (!old.VolumeFound && new.VolumeFound) || (!old.InstanceFound && new.InstanceFound) || (!old.ProfileFound && new.ProfileFound) {
 		return fmt.Errorf("%w: teardown scope expanded", domain.ErrPlanStale)
 	}
-	if old.ProjectFound && new.ProjectFound && operationStateDigest(old.ProjectConfig) != operationStateDigest(new.ProjectConfig) {
+	if old.ProjectFound && new.ProjectFound && appoperation.StateDigest(old.ProjectConfig) != appoperation.StateDigest(new.ProjectConfig) {
 		return fmt.Errorf("%w: teardown project ownership changed", domain.ErrPlanStale)
 	}
 	return nil
 }
 
 func (execution *teardownExecution) binding() string {
-	return operationStateDigest(struct {
+	return appoperation.StateDigest(struct {
 		Physical      *teardownSnapshot
 		Configuration *teardownConfigSnapshot
 		Owner         physicalOwner
