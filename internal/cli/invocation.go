@@ -296,8 +296,8 @@ func (cli *CLI) auditQuery(inv *invocation) bool {
 			return err == nil && cli.resources.VerbReadOnly(inv.resource.Command, request.Verb)
 		}
 	case command.FamilyClientProjects:
-		request, err := parseClientProjectsArguments(inv.args)
-		return err == nil && request.check
+		request, err := grammar.ParseClientProjects(inv.args)
+		return err == nil && request.Check
 	case command.FamilySSHAgent:
 		request, err := parseSSHAgentArguments(inv.args)
 		return err == nil && request.verb == "status"

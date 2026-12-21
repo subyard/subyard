@@ -8,6 +8,7 @@ package grammar
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -855,4 +856,40 @@ func ReplaceProjectSelector(name string, arguments []string, id string) []string
 		result = append(result, id)
 	}
 	return result
+}
+
+// ClientProjects exports the projects of a yard to a desktop client.
+type ClientProjects struct {
+	Open, Check bool
+	ConfigPath  string
+}
+
+func ParseClientProjects(arguments []string) (ClientProjects, error) {
+	var request ClientProjects
+	verb := ""
+	for index := 0; index < len(arguments); index++ {
+		switch argument := arguments[index]; argument {
+		case "--yes", "-y":
+		case "--check":
+			request.Check = true
+		case "--config":
+			index++
+			if index == len(arguments) || request.ConfigPath != "" || !filepath.IsAbs(arguments[index]) {
+				return request, errors.New("--config requires one absolute GUI configuration path")
+			}
+			request.ConfigPath = arguments[index]
+		case "export", "open":
+			if verb != "" {
+				return request, errors.New("choose exactly one action: export or open")
+			}
+			verb = argument
+			request.Open = argument == "open"
+		default:
+			return request, fmt.Errorf("unexpected argument %q; use export|open [--check] [--config PATH]", argument)
+		}
+	}
+	if verb == "" {
+		return request, errors.New("choose an action: export or open")
+	}
+	return request, nil
 }

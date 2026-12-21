@@ -23,6 +23,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -117,6 +118,11 @@ const ownerConnectTimeout = 3 * time.Second
 // OwnerSSH opens SSH transports to owner hosts.
 func (Native) OwnerSSH() ownerinventory.SSH {
 	return transport.OwnerSSH{Program: "ssh", ConnectTimeout: ownerConnectTimeout}
+}
+
+// YardSSH reaches a yard through its existing SSH alias.
+func (Native) YardSSH(environment []string) projects.YardSSH {
+	return transport.YardSSH{Env: environment}
 }
 
 // OpenOwnerSession starts an RPC session with the yard engine at a destination.

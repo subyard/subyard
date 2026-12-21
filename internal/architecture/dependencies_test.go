@@ -88,7 +88,6 @@ var cliAdapterImports = map[string][]string{
 	"check.go":                          {"hostruntime"},
 	"cleanup_hard.go":                   {"reconcileruntime"},
 	"client_integrations.go":            {"codexdesktop"},
-	"client_projects.go":                {"transport"},
 	"cli.go":                            {"hostruntime", "releaseruntime", "shelladapter", "statusruntime"},
 	"config_alias_repair.go":            {"releaseruntime"},
 	"config_apply_gate.go":              {"releaseruntime"},

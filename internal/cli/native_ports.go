@@ -8,6 +8,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -34,6 +35,8 @@ type NativePorts interface {
 	VSCode(program string, environment []string) ports.VSCode
 	RemoteControl(home, configHome, dataHome, publicKey string, environment []string, timeout time.Duration) ports.RemoteControl
 	OwnerSSH() ownerinventory.SSH
+	// YardSSH runs its SSH clients with environment.
+	YardSSH(environment []string) projects.YardSSH
 	// OpenOwnerSession starts an RPC session with the yard engine at a
 	// destination; its SSH process runs with environment from directory.
 	OpenOwnerSession(ctx context.Context, destination, yard string, environment []string, directory string) (owners.Session, error)
