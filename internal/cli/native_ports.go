@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"io"
 	"net/netip"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -32,6 +34,9 @@ type NativePorts interface {
 	// OpenOwnerSession starts an RPC session with the yard engine at a
 	// destination; its SSH process runs with environment from directory.
 	OpenOwnerSession(ctx context.Context, destination, yard string, environment []string, directory string) (owners.Session, error)
+	// SourceInspector verifies the published runtime at repositoryRoot;
+	// diagnostics receives the output of its candidate processes.
+	SourceInspector(repositoryRoot string, diagnostics io.Writer) hosts.SourceInspector
 	LocalAddresses() ([]netip.Addr, error)
 	CredentialMetadata(root string) ports.CredentialMetadataReader
 }

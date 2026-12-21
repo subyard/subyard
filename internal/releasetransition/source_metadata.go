@@ -23,6 +23,13 @@ var (
 	ErrSourcePendingArchive     = errors.New("protected archive publication is pending")
 )
 
+// SourceAdmission binds a read-only protected proof to exact installed assets
+// and links. It cannot execute a historical transaction or confer readiness.
+type SourceAdmission struct {
+	Metadata SourceMetadata
+	Binding  string
+}
+
 // SourceMetadata is read-only admission evidence, never a release authorization
 // or a claim that the original owner's operational resources remain ready.
 type SourceMetadata struct {

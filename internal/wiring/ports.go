@@ -6,6 +6,7 @@ package wiring
 
 import (
 	"context"
+	"io"
 	"net/netip"
 	"time"
 
@@ -13,8 +14,10 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/incusclient"
 	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
+	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -79,6 +82,11 @@ func (Native) RemoteControl(home, configHome, dataHome, publicKey string, enviro
 }
 
 var _ ports.RemoteControl = remotecontrol.Runtime{}
+
+// SourceInspector verifies the published runtime at repositoryRoot.
+func (Native) SourceInspector(repositoryRoot string, diagnostics io.Writer) hosts.SourceInspector {
+	return releaseruntime.NewSourceInspector(repositoryRoot, diagnostics)
+}
 
 // LocalAddresses are the addresses of the host's active interfaces.
 func (Native) LocalAddresses() ([]netip.Addr, error) {

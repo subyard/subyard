@@ -492,7 +492,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	}
 	inv.target = target
 	if inv.admission.ownerRecovery {
-		if err := cli.recoverLocalHostRename(inv.ctx, inv.target.loaded); err != nil {
+		if err := cli.hosts().RecoverLocalRename(inv.ctx, inv.target.loaded); err != nil {
 			cli.errorf("recover owner HostID rename: %v", err)
 			return 1, true
 		}

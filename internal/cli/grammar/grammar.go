@@ -455,6 +455,29 @@ func HostReadOnly(arguments []string) bool {
 	return len(arguments) == 0 || HelpRequested(arguments) || (len(arguments) == 1 && verbReads(command.FamilyHost, arguments[0]))
 }
 
+// Host is a change of owner host registrations or of the local owner's identity.
+type Host struct {
+	Verb, Target string
+	// SourceHostID names the preserved source subtree of a rename.
+	SourceHostID string
+}
+
+func ParseHost(arguments []string) (Host, error) {
+	var host Host
+	if len(arguments) == 4 && arguments[0] == "rename" && arguments[2] == "--source-host-id" {
+		host.SourceHostID = arguments[3]
+		arguments = arguments[:2]
+	}
+	if len(arguments) != 2 {
+		return host, errors.New("host expects add <owner-endpoint>, list, rename, remove or repair")
+	}
+	host.Verb, host.Target = arguments[0], arguments[1]
+	if !slices.Contains([]string{"add", "rename", "remove", "repair"}, host.Verb) {
+		return host, fmt.Errorf("unknown host subcommand %q", host.Verb)
+	}
+	return host, nil
+}
+
 // TestVMLogs is test-vms logs.
 func TestVMLogs(arguments []string) bool {
 	for _, argument := range arguments {
