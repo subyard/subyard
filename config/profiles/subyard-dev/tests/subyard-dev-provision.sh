@@ -38,6 +38,7 @@ cat > "$tmp/fake-bin/systemctl" <<'SH'
 #!/bin/sh
 case "$*" in
   daemon-reload|'enable --now subyard-dev-gocache-trim.timer'|'is-enabled --quiet subyard-dev-gocache-trim.timer'|'is-active --quiet subyard-dev-gocache-trim.timer') exit 0 ;;
+  'enable --now subyard-dev-cargo-trim.timer'|'is-enabled --quiet subyard-dev-cargo-trim.timer'|'is-active --quiet subyard-dev-cargo-trim.timer') exit 0 ;;
   'enable --now subyard-dev-run-roots-trim.timer'|'is-enabled --quiet subyard-dev-run-roots-trim.timer'|'is-active --quiet subyard-dev-run-roots-trim.timer') exit 0 ;;
   *) exit 99 ;;
 esac
@@ -152,7 +153,6 @@ common_env=(
   SUBYARD_DEV_HOME="$tmp/home"
   GOCACHE="$test_cache"
   GOMODCACHE="$test_mod_cache"
-  SUBYARD_CARGO_BUILD_ROOT="$tmp/cache/cargo-build/subyard"
   SUBYARD_NPM_PUBLIC_CACHE="$tmp/cache/npm-public"
   SUBYARD_DEV_SYSTEM_ROOT="$tmp/system"
   SUBYARD_DEV_EXPECT_CWD="$tmp/home"
@@ -197,6 +197,7 @@ run_hook
 
 # Missing or changed units/helper must be reported as drift.
 for artifact in etc/systemd/system/subyard-dev-gocache-trim.service etc/systemd/system/subyard-dev-gocache-trim.timer usr/local/lib/subyard-dev/trim-gocache.py \
+  etc/systemd/system/subyard-dev-cargo-trim.service etc/systemd/system/subyard-dev-cargo-trim.timer usr/local/lib/subyard-dev/trim-cargo-targets.py \
   etc/systemd/system/subyard-dev-run-roots-trim.service etc/systemd/system/subyard-dev-run-roots-trim.timer usr/local/lib/subyard-dev/test-run-temp.py; do
   cp "$tmp/system/$artifact" "$tmp/saved-artifact"
   printf 'drift\n' >> "$tmp/system/$artifact"
@@ -211,6 +212,12 @@ for artifact in etc/systemd/system/subyard-dev-gocache-trim.service etc/systemd/
 done
 grep -Fxq 'Persistent=true' "$tmp/system/etc/systemd/system/subyard-dev-gocache-trim.timer"
 grep -Fxq 'OnCalendar=*-*-* 00,06,12,18:00:00' "$tmp/system/etc/systemd/system/subyard-dev-gocache-trim.timer"
+cmp -s <(grep -v '^Description=' "$tmp/system/etc/systemd/system/subyard-dev-gocache-trim.timer") \
+  <(grep -v '^Description=' "$tmp/system/etc/systemd/system/subyard-dev-cargo-trim.timer") \
+  || fail "Cargo trim timer schedule differs from the Go trim timer"
+grep -Fxq 'ExecStart=/usr/bin/python3 /usr/local/lib/subyard-dev/trim-cargo-targets.py 30G "/srv/workspaces" "/srv/cache/cargo-build"' \
+  "$tmp/system/etc/systemd/system/subyard-dev-cargo-trim.service" && grep -Fxq 'IOSchedulingClass=idle' \
+  "$tmp/system/etc/systemd/system/subyard-dev-cargo-trim.service" || fail "Cargo trim service drifted"
 # The run-root timer runs the shared run-root helper's aged sweep; the profile ships its exact copy.
 cmp -s "$ROOT/dev/test-run-temp.py" "$ROOT/config/profiles/subyard-dev/test-run-temp.py" \
   || fail "config/profiles/subyard-dev/test-run-temp.py differs from dev/test-run-temp.py; copy it again"
@@ -223,6 +230,9 @@ status=0
 env "${common_env[@]}" SUBYARD_GOCACHE_LIMIT=invalid bash "$HOOK" --check >"$tmp/invalid.out" 2>&1 || status=$?
 [ "$status" -eq 2 ] || fail "invalid limit accepted"
 grep -Fq 'limit must be a positive integer' "$tmp/invalid.out"
+status=0
+env "${common_env[@]}" SUBYARD_CARGO_TARGET_LIMIT=30GB bash "$HOOK" --check >"$tmp/invalid.out" 2>&1 || status=$?
+[ "$status" -eq 2 ] && grep -Fq 'limit must be a positive integer' "$tmp/invalid.out" || fail "invalid Cargo limit accepted"
 
 # Ordinary Go preparation/checks neither create Rust homes nor install Rust.
 mv "$tmp/home/.cargo" "$tmp/saved-cargo"

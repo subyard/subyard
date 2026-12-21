@@ -25,9 +25,8 @@ printf 'subyard-dev_cleanup_stage=build-before\n'
 cleanup_cache_build
 go_identity="$(guest sha256sum /usr/bin/go)"
 guest sh -eu -c '
- install -d -m 0750 /srv/cache/go-build /srv/cache/cargo-build/subyard /srv/cache/npm-public /srv/cache/go-mod
+ install -d -m 0750 /srv/cache/go-build /srv/cache/npm-public /srv/cache/go-mod
  printf disposable >/srv/cache/go-build/fixture
- printf disposable >/srv/cache/cargo-build/subyard/fixture
  printf disposable >/srv/cache/npm-public/fixture
  printf installed-toolchain >/srv/cache/go-mod/fixture
 '
@@ -36,7 +35,6 @@ printf 'subyard-dev_cleanup_stage=soft-cleanup\n'
 yard cleanup --soft --yes
 guest sh -eu -c '
  test ! -e /srv/cache/go-build/fixture
- test ! -e /srv/cache/cargo-build/subyard/fixture
  test ! -e /srv/cache/npm-public/fixture
  test "$(cat /srv/cache/go-mod/fixture)" = installed-toolchain
 '
