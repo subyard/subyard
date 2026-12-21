@@ -82,7 +82,7 @@ exec /usr/bin/timeout --kill-after=1 "${BOOT_BUDGET:-$duration}" "$@"`,
       *"-p Result"*) echo "${BOOT_RESULT:-success}" ;;
       *"-p LoadState"*) if [ -e "$FIXTURE_ROOT/etc/systemd/system/$2" ]; then echo loaded; else echo not-found; fi ;;
       *"-p TimeoutStartUSec"*|*"-p TimeoutStopUSec"*)
-        deadline=30s; [ "$2" != subyard-tmp-age.service ] || deadline=15min
+        deadline=30s; case "$2" in subyard-tmp-age*.service) deadline=15min ;; esac
         echo "${TIMEOUT_OVERRIDE:-$deadline}" ;;
       *"-p TimeoutStartFailureMode"*|*"-p TimeoutStopFailureMode"*) echo kill ;;
       *"-p ExecStart"*|*"-p ExecStop"*)
@@ -92,6 +92,7 @@ exec /usr/bin/timeout --kill-after=1 "${BOOT_BUDGET:-$duration}" "$@"`,
           subyard-tmp-boot.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp boot" ;;
           subyard-tmp-clean.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp clean" ;;
           subyard-tmp-age.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp-age" ;;
+          subyard-tmp-age-v2.service:ExecStart) command="$FIXTURE_ROOT/usr/local/lib/subyard-guest-tmp-age-v2" ;;
           *) exit 90 ;;
         esac
         [ "${COMMAND_OVERRIDE:-0}" = 0 ] || command=/usr/bin/false
@@ -108,6 +109,7 @@ exec /usr/bin/timeout --kill-after=1 "${BOOT_BUDGET:-$duration}" "$@"`,
     done ;;
   is-active) [ "${INACTIVE:-}" != "$3" ] ;;
   daemon-reload|start) ;;
+  stop) printf '%s\n' "$*" >> "$FIXTURE_ROOT/stops" ;;
   *) exit 90 ;;
 esac`,
 	} {
@@ -155,7 +157,7 @@ func TestDiskTmpGuestPolicy(t *testing.T) {
 			t.Fatalf("boot cleanup %s blocked readiness: %v %s", result, err, output)
 		}
 	}
-	for _, environment := range []string{"OWNER=1:0", "OVERRIDE=1", "MOUNT_EXIT=0", "MOUNT_EXIT=1", "FILESYSTEM=unknown", "INACTIVE=subyard-tmp-age.timer", "COMMAND_OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity"} {
+	for _, environment := range []string{"OWNER=1:0", "OVERRIDE=1", "MOUNT_EXIT=0", "MOUNT_EXIT=1", "FILESYSTEM=unknown", "INACTIVE=subyard-tmp-age-v2.timer", "COMMAND_OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity"} {
 		if output, err := run("check", environment); err == nil {
 			t.Fatalf("unsafe check accepted %s: %s", environment, output)
 		}
@@ -419,7 +421,7 @@ func TestDiskTmpPolicyRollsBackToPublishedRelease(t *testing.T) {
 	// Units that are not installed are reported as such, not as overrides.
 	output, err := run("check")
 	findings := GuestDiskTmpFindings(output)
-	if err == nil || !slices.Contains(findings, "guest temporary policy unit is not loaded: subyard-tmp-age.service") ||
+	if err == nil || !slices.Contains(findings, "guest temporary policy unit is not loaded: subyard-tmp-age-v2.service") ||
 		strings.Contains(string(output), "overridden") || strings.Contains(string(output), "setting differs") || len(findings) > 8 {
 		t.Fatalf("published policy satisfied the ageing policy: %v: %s", err, output)
 	}
@@ -443,12 +445,76 @@ func TestDiskTmpPolicyRollsBackToPublishedRelease(t *testing.T) {
 	}
 }
 
+// Releases through 0.40.1 refuse changed ageing files, so v2 lives beside them:
+// an update unlinks their paths and a rollback reinstalls them.
+func TestDiskTmpAgeingV2RetiresAndRollsBackToPredecessor(t *testing.T) {
+	root, _, run := diskTmpFixture(t)
+	published := diskTmpFixtureScript(t, root, "testdata/v0.40.1-guest-disk-tmp.sh", "published.sh")
+	runPublished := func(mode string) {
+		t.Helper()
+		command := exec.Command("sh", published, mode)
+		command.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":/usr/bin:/bin", "FIXTURE_ROOT="+root)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("published %s: %v: %s", mode, err, output)
+		}
+	}
+	retired := []string{"usr/local/lib/subyard-guest-tmp-age", "etc/systemd/system/subyard-tmp-age.service",
+		"etc/systemd/system/subyard-tmp-age.timer", "etc/systemd/system/timers.target.wants/subyard-tmp-age.timer"}
+	for range 2 {
+		runPublished("apply")
+		output, err := run("check")
+		if err == nil || strings.Count(string(output), "retired guest temporary policy path present: ") != len(retired) {
+			t.Fatalf("check with retired policy: %v: %s", err, output)
+		}
+		if output, err := run("apply"); err != nil {
+			t.Fatalf("apply: %v: %s", err, output)
+		}
+		for _, relative := range retired {
+			if _, err := os.Lstat(filepath.Join(root, relative)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("retired %s kept: %v", relative, err)
+			}
+		}
+		if output, err := run("check"); err != nil {
+			t.Fatalf("check: %v: %s", err, output)
+		}
+		// Rollback: the predecessor reinstalls and re-enables its own ageing.
+		runPublished("apply")
+		runPublished("check")
+	}
+	if stops, err := os.ReadFile(filepath.Join(root, "stops")); err != nil || strings.Count(string(stops), "stop subyard-tmp-age.timer") != 2 {
+		t.Fatalf("retired timer stops: %q %v", stops, err)
+	}
+	// Any content is retired; a symlink is unlinked, never its target.
+	target := filepath.Join(root, "kept")
+	testkit.WriteFile(t, target, []byte("kept\n"), 0o644)
+	helper := filepath.Join(root, retired[0])
+	if err := os.Remove(helper); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, helper); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(root, retired[2]), []byte("edited\n"), 0o644)
+	if output, err := run("apply"); err != nil {
+		t.Fatalf("apply over edited retired paths: %v: %s", err, output)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "kept\n" {
+		t.Fatalf("symlink target changed: %q %v", data, err)
+	}
+	if err := os.Mkdir(filepath.Join(root, retired[1]), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := run("apply"); err == nil || !strings.Contains(string(output), "retired guest temporary policy path is not a file: ") {
+		t.Fatalf("retired directory accepted: %v: %s", err, output)
+	}
+}
+
 func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
 	root, _, run := diskTmpFixture(t)
 	if output, err := run("apply"); err != nil {
 		t.Fatalf("apply: %v: %s", err, output)
 	}
-	output, err := run("check", "OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity", "INACTIVE=subyard-tmp-age.timer", "MOUNT_EXIT=0")
+	output, err := run("check", "OVERRIDE=1", "TIMEOUT_OVERRIDE=infinity", "INACTIVE=subyard-tmp-age-v2.timer", "MOUNT_EXIT=0")
 	var failure *exec.ExitError
 	if !errors.As(err, &failure) || failure.ExitCode() != 1 {
 		t.Fatalf("check: %v %s", err, output)
@@ -456,10 +522,10 @@ func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
 	// Restore the guest paths before applying the production diagnostic bound.
 	findings := GuestDiskTmpFindings(bytes.ReplaceAll(output, []byte(root), nil))
 	for _, want := range []string{
-		"foreign guest temporary policy unit override: subyard-tmp-age.timer",
-		"guest temporary policy unit setting differs: subyard-tmp-age.service TimeoutStartUSec",
+		"foreign guest temporary policy unit override: subyard-tmp-age-v2.timer",
+		"guest temporary policy unit setting differs: subyard-tmp-age-v2.service TimeoutStartUSec",
 		"guest temporary policy unit setting differs: subyard-tmp-boot.service TimeoutStartUSec",
-		"guest temporary policy unit is not active: subyard-tmp-age.timer",
+		"guest temporary policy unit is not active: subyard-tmp-age-v2.timer",
 		"tmp is its own mount",
 	} {
 		if !slices.ContainsFunc(findings, func(finding string) bool { return strings.HasSuffix(finding, want) }) {
@@ -470,7 +536,7 @@ func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
 		t.Fatalf("host filter kept %d of %d findings:\n%s", len(findings), reported, output)
 	}
 	// A memory-backed root with another finding is not merely a pending reboot.
-	output, err = run("check", "FILESYSTEM=tmpfs", "INACTIVE=subyard-tmp-age.timer")
+	output, err = run("check", "FILESYSTEM=tmpfs", "INACTIVE=subyard-tmp-age-v2.timer")
 	if !errors.As(err, &failure) || failure.ExitCode() != 1 ||
 		!strings.Contains(string(output), "tmp is memory-backed and needs a yard restart") {
 		t.Fatalf("tmpfs with a finding: %v %s", err, output)
@@ -503,7 +569,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 	// Names are bytes whatever the service locale; non-ASCII bytes widen to "?".
 	weird, accented, invalid := "we ird*\n%b", "caf\u00e9", "a\xffb"
 	entries := []string{"stale/file", "stale-file", "cwd/file", "open/file", "open/sibling", weird + "/file", accented + "/file", invalid + "/file",
-		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "fresh/file", "subyard-disposable/old"}
+		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "task/file", "fresh/file", "subyard-disposable/old"}
 	for _, entry := range entries {
 		path := filepath.Join(tmp, entry)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -529,7 +595,8 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		"proc/20/cwd": filepath.Join(tmp, "cwd"), "proc/20/fd/3": filepath.Join(tmp, "open/file") + " (deleted)",
 		"proc/21/fd/4": filepath.Join(tmp, weird, "file"), "proc/21/fd/5": filepath.Join(tmp, invalid, "file"),
 		"proc/22/exe": "/usr/bin/true", "proc/22/cwd": filepath.Join(tmp, accented), "proc/self": "22",
-		"proc/25/ns/net": "net:[2]", "proc/24/ns/net": "net:[2]", "proc/26/ns/net": "net:[2]",
+		"proc/30/task/31/fd/3": filepath.Join(tmp, "task/file"),
+		"proc/25/ns/net":       "net:[2]", "proc/24/ns/net": "net:[2]", "proc/26/ns/net": "net:[2]",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, link)), 0o755); err != nil {
 			t.Fatal(err)
@@ -558,7 +625,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		t.Fatal(err)
 	}
 	age := func() ([]byte, error) {
-		command := exec.Command("sh", filepath.Join(root, "usr/local/lib/subyard-guest-tmp-age"))
+		command := exec.Command("sh", filepath.Join(root, "usr/local/lib/subyard-guest-tmp-age-v2"))
 		command.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":/usr/bin:/bin", "FIXTURE_ROOT="+root, "RUNTIME_DIRECTORY="+runtimeDirectory,
 			"LC_ALL=", "LANG=C.UTF-8")
 		return command.CombinedOutput()
@@ -594,6 +661,38 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		if _, err := os.Stat(filepath.Join(tmp, "stale/file")); err != nil {
 			t.Fatalf("ageing removed data with an unreadable process: %v", err)
 		}
+		// Inside a user namespace a zombie leader's entries refuse root. It holds
+		// nothing only without live threads, whose references its tasks show.
+		zombie := func(pid, threads string) {
+			if err := os.MkdirAll(filepath.Join(root, "proc", pid), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(root, "proc", pid, "status"), []byte("Name:\tState: S\nState:\tZ (zombie)\nThreads:\t"+threads+"\n"), 0o644)
+			for _, entry := range []string{"fd", "ns"} {
+				if err := os.Mkdir(filepath.Join(root, "proc", pid, entry), 0); err != nil && !errors.Is(err, os.ErrExist) {
+					t.Fatal(err)
+				}
+			}
+		}
+		zombie("27", "1")
+		zombie("28", "2")
+		if err := os.MkdirAll(filepath.Join(root, "proc/28/task/29/fd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(tmp, "task/file"), filepath.Join(root, "proc/28/task/29/fd/3")); err != nil {
+			t.Fatal(err)
+		}
+		if output, err := age(); err == nil || !strings.Contains(string(output), "cannot inspect process references") {
+			t.Fatalf("ageing with a zombie leader of live threads: %v %s", err, output)
+		}
+		if _, err := os.Stat(filepath.Join(tmp, "stale/file")); err != nil {
+			t.Fatalf("ageing removed data with a zombie leader of live threads: %v", err)
+		}
+		// Once its threads exited, the zombie leader holds nothing.
+		if err := os.RemoveAll(filepath.Join(root, "proc/28/task")); err != nil {
+			t.Fatal(err)
+		}
+		zombie("28", "1")
 	}
 	if output, err := age(); err != nil {
 		t.Fatalf("ageing: %v %s", err, output)
@@ -604,7 +703,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 		}
 	}
 	for _, entry := range []string{"cwd/file", "open/file", "open/sibling", weird + "/file", accented + "/file", invalid + "/file",
-		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "fresh/file", "subyard-disposable/old"} {
+		"mapped\nlibrary/lib.so", "podman-run-1/file", "vendor/old", "sockets/listen", "task/file", "fresh/file", "subyard-disposable/old"} {
 		if _, err := os.Lstat(filepath.Join(tmp, entry)); err != nil {
 			t.Errorf("referenced, fresh or separately owned entry removed: %q %v", entry, err)
 		}
@@ -616,7 +715,7 @@ exec /usr/bin/systemd-tmpfiles --clean "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "x " + tmp + "/a?b\nx " + tmp + "/caf??\nx " + tmp + "/cwd\nx " + tmp + "/mapped*\nx " + tmp + "/open\nx " + tmp + "/sockets*\nx " + tmp + "/we?ird???b\n" +
+	want := "x " + tmp + "/a?b\nx " + tmp + "/caf??\nx " + tmp + "/cwd\nx " + tmp + "/mapped*\nx " + tmp + "/open\nx " + tmp + "/sockets*\nx " + tmp + "/task\nx " + tmp + "/we?ird???b\n" +
 		"x " + tmp + "/podman-run-*\nX " + tmp + "/vendor\nx " + tmp + "/.X11-unix\n"
 	if string(exclusions) != want {
 		t.Fatalf("exclusions:\n got %q\nwant %q", exclusions, want)

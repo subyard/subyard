@@ -10,11 +10,18 @@ policy_files='/etc/subyard-guest-tmpfiles.conf
 /etc/systemd/system/subyard-tmp-clean.service
 /etc/systemd/system/subyard-tmp-clean.timer
 /etc/subyard-guest-tmp-age.conf
-/usr/local/lib/subyard-guest-tmp-age
+/usr/local/lib/subyard-guest-tmp-age-v2
+/etc/systemd/system/subyard-tmp-age-v2.service
+/etc/systemd/system/subyard-tmp-age-v2.timer'
+policy_units='subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.service subyard-tmp-clean.timer subyard-tmp-age-v2.service subyard-tmp-age-v2.timer'
+policy_links='subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.timer subyard-tmp-age-v2.timer'
+# Releases 0.33.0 to 0.40.1 refuse any other content at these paths, so the
+# v2 ageing policy lives beside them. Apply unlinks them; a rollback reinstalls
+# them and re-enables their timer.
+retired_paths='/usr/local/lib/subyard-guest-tmp-age
 /etc/systemd/system/subyard-tmp-age.service
-/etc/systemd/system/subyard-tmp-age.timer'
-policy_units='subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.service subyard-tmp-clean.timer subyard-tmp-age.service subyard-tmp-age.timer'
-policy_links='subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.timer subyard-tmp-age.timer'
+/etc/systemd/system/subyard-tmp-age.timer
+/etc/systemd/system/timers.target.wants/subyard-tmp-age.timer'
 
 # The host shows only these prefixed lines to the operator.
 refuse() { echo "guest-disk-tmp: $*" >&2; }
@@ -170,7 +177,7 @@ X /tmp/.XIM-unix
 X /tmp/.font-unix
 EOF
       ;;
-    /usr/local/lib/subyard-guest-tmp-age) cat <<'EOF'
+    /usr/local/lib/subyard-guest-tmp-age-v2) cat <<'EOF'
 #!/bin/sh
 # Subyard guest temporary ageing policy v1.
 set -eu
@@ -212,16 +219,27 @@ runtime=${RUNTIME_DIRECTORY:-}
 # tmpfiles ignores open files, working directories and mappings. Exclude each
 # top-level entry a live process references; without that view nothing ages.
 # Only a process that exits during the scan may fail to be read.
+# Threads may hold their own working directory and descriptors: read each
+# task too. Inside a user namespace even root cannot read the entries of a
+# zombie; only a zombie without live threads holds nothing.
+exited() {
+  [ -e "/proc/$1" ] || return 0
+  status=$(sed -n -e 's/^State:[[:space:]]*\([ZX]\).*/\1/p' -e 's/^Threads:[[:space:]]*\([0-9]*\)$/\1/p' \
+    "/proc/$1/status" 2>/dev/null) || return 1
+  [ "$status" = "Z
+1" ] || [ "$status" = "X
+1" ]
+}
 readlink /proc/1/cwd >/dev/null || fail 'cannot inspect process references'
 scan=0
-find /proc/ -mindepth 1 -maxdepth 3 -ignore_readdir_race -regextype posix-extended \
-  -regex '/proc/[0-9]+/(cwd|root|exe|fd/[0-9]+)' -lname '/tmp/*' -printf '%l\0' \
-  -o -regex '/proc/[0-9]+(/fd)?' -o -prune >"$runtime/links" 2>"$runtime/errors" || scan=1
+find /proc/ -mindepth 1 -maxdepth 5 -ignore_readdir_race -regextype posix-extended \
+  -regex '/proc/[0-9]+(/task/[0-9]+)?/(cwd|root|exe|fd/[0-9]+)' -lname '/tmp/*' -printf '%l\0' \
+  -o -regex '/proc/[0-9]+(/task(/[0-9]+(/fd)?)?|/fd)?' -o -prune >"$runtime/links" 2>"$runtime/errors" || scan=1
 # Mapping paths escape newlines, so an escape widens the rest of the name to "*".
-find /proc/ -mindepth 1 -maxdepth 2 -ignore_readdir_race -regextype posix-extended \
-  -regex '/proc/[0-9]+/maps' -exec sed -n \
+find /proc/ -mindepth 1 -maxdepth 4 -ignore_readdir_race -regextype posix-extended \
+  -regex '/proc/[0-9]+(/task/[0-9]+)?/maps' -exec sed -n \
   's|^[^ ]* [^ ]* [^ ]* [^ ]* [^ ]*  */tmp/\([^/][^/]*\).*|\1|; T; s/\\.*/*/; s/[^A-Za-z0-9._*-]/?/g; p' {} + \
-  -o -regex '/proc/[0-9]+' -o -prune >"$runtime/mapped" 2>>"$runtime/errors" || scan=1
+  -o -regex '/proc/[0-9]+(/task(/[0-9]+)?)?' -o -prune >"$runtime/mapped" 2>>"$runtime/errors" || scan=1
 # tmpfiles keeps only sockets bound in its own network namespace: read the
 # socket table of every namespace once, through any process still in it.
 find /proc/ -mindepth 1 -maxdepth 3 -ignore_readdir_race -regextype posix-extended \
@@ -240,8 +258,17 @@ while read -r namespace directory; do
 done <"$runtime/namespaces"
 if [ "$scan" != 0 ]; then
   [ -s "$runtime/errors" ] || fail 'cannot inspect process references'
-  ! grep -v -e 'No such file or directory' -e 'No such process' "$runtime/errors" >/dev/null \
-    || fail 'cannot inspect process references'
+  while IFS= read -r error; do
+    case "$error" in
+      *': No such file or directory'|*': No such process') continue ;;
+      *'/proc/'*': Permission denied')
+        pid=${error#*/proc/}
+        pid=${pid%%/*}
+        case "$pid" in ''|*[!0-9]*) ;; *) if exited "$pid"; then continue; fi ;; esac
+        ;;
+    esac
+    fail 'cannot inspect process references'
+  done <"$runtime/errors"
 fi
 # Every byte outside the plain alphabet becomes "?", a glob matching a superset
 # of the name: glob characters, specifiers and newlines only protect more.
@@ -261,30 +288,30 @@ sed -n -e 's|^\([xX]\)[[:space:]][[:space:]]*\(/tmp/[^[:space:]][^[:space:]]*\).
 exec systemd-tmpfiles --clean "$config" "$runtime/in-use.conf"
 EOF
       ;;
-    /etc/systemd/system/subyard-tmp-age.service) cat <<'EOF'
+    /etc/systemd/system/subyard-tmp-age-v2.service) cat <<'EOF'
 # Subyard guest temporary ageing policy v1.
 [Unit]
 Description=Age unused yard temporary data
 [Service]
 Type=oneshot
-RuntimeDirectory=subyard-guest-tmp-age
+RuntimeDirectory=subyard-guest-tmp-age-v2
 RuntimeDirectoryMode=0700
-ExecStart=/usr/local/lib/subyard-guest-tmp-age
+ExecStart=/usr/local/lib/subyard-guest-tmp-age-v2
 Nice=19
 IOSchedulingClass=idle
 TimeoutStartSec=15min
 TimeoutStartFailureMode=kill
 EOF
       ;;
-    /etc/systemd/system/subyard-tmp-age.timer) cat <<'EOF'
+    /etc/systemd/system/subyard-tmp-age-v2.timer) cat <<'EOF'
 # Subyard guest temporary ageing policy v1.
 [Unit]
-Description=Check unused yard temporary data hourly
+Description=Check unused yard temporary data every six hours
 [Timer]
 OnActiveSec=15min
 OnBootSec=15min
-OnUnitActiveSec=1h
-Unit=subyard-tmp-age.service
+OnUnitActiveSec=6h
+Unit=subyard-tmp-age-v2.service
 [Install]
 WantedBy=timers.target
 EOF
@@ -340,6 +367,14 @@ policy_guard() {
       refuse "guest temporary policy boot link missing: $unit"; guard_failed=1
     fi
   done
+  # Apply unlinks a retired path itself, never a symlink target.
+  for file in $retired_paths; do
+    if [ -L "$file" ] || [ -f "$file" ]; then
+      [ "$1" != check ] || { refuse "retired guest temporary policy path present: $file"; guard_failed=1; }
+    elif [ -e "$file" ]; then
+      refuse "retired guest temporary policy path is not a file: $file"; guard_failed=1
+    fi
+  done
   if [ -e /tmp/subyard-disposable ] || [ -L /tmp/subyard-disposable ]; then
     [ -d /tmp/subyard-disposable ] && [ ! -L /tmp/subyard-disposable ] \
       && [ "$(stat -c '%a:%u:%g' /tmp/subyard-disposable)" = 1777:0:0 ] \
@@ -386,16 +421,30 @@ check_units() {
   unit_command subyard-tmp-shutdown.service ExecStop '/usr/local/lib/subyard-guest-tmp shutdown' || units_failed=1
   unit_command subyard-tmp-boot.service ExecStart '/usr/local/lib/subyard-guest-tmp boot' || units_failed=1
   unit_command subyard-tmp-clean.service ExecStart '/usr/local/lib/subyard-guest-tmp clean' || units_failed=1
-  unit_command subyard-tmp-age.service ExecStart /usr/local/lib/subyard-guest-tmp-age || units_failed=1
+  unit_command subyard-tmp-age-v2.service ExecStart /usr/local/lib/subyard-guest-tmp-age-v2 || units_failed=1
   unit_setting subyard-tmp-shutdown.service TimeoutStopUSec 30s || units_failed=1
   unit_setting subyard-tmp-shutdown.service TimeoutStopFailureMode kill || units_failed=1
-  for unit in subyard-tmp-boot.service subyard-tmp-clean.service subyard-tmp-age.service; do
+  for unit in subyard-tmp-boot.service subyard-tmp-clean.service subyard-tmp-age-v2.service; do
     deadline=30s
-    [ "$unit" != subyard-tmp-age.service ] || deadline=15min
+    [ "$unit" != subyard-tmp-age-v2.service ] || deadline=15min
     unit_setting "$unit" TimeoutStartUSec "$deadline" || units_failed=1
     unit_setting "$unit" TimeoutStartFailureMode kill || units_failed=1
   done
   return "$units_failed"
+}
+
+# Runs after policy_guard accepted every retired path.
+retire_policy() {
+  if [ "$(systemctl show subyard-tmp-age.timer -p LoadState --value)" != not-found ]; then
+    systemctl stop subyard-tmp-age.timer
+  fi
+  retired=0
+  for file in $retired_paths; do
+    if [ -L "$file" ] || [ -e "$file" ]; then rm -f -- "$file"; retired=1; fi
+  done
+  [ "$retired" = 0 ] || systemctl daemon-reload
+  # A failed retired run must not keep the guest degraded.
+  systemctl reset-failed subyard-tmp-age.service subyard-tmp-age.timer 2>/dev/null || true
 }
 
 apply_policy() {
@@ -419,9 +468,10 @@ apply_policy() {
   [ -d /tmp/subyard-disposable ] && [ ! -L /tmp/subyard-disposable ] \
     && [ "$(stat -c '%a:%u:%g' /tmp/subyard-disposable)" = 1777:0:0 ]
   systemd-tmpfiles --create /etc/subyard-guest-tmpfiles.conf
-  systemctl enable subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.timer subyard-tmp-age.timer
+  systemctl enable subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.timer subyard-tmp-age-v2.timer
   # The ageing timer first runs 15 minutes after activation, never during apply.
-  systemctl start subyard-tmp-shutdown.service subyard-tmp-clean.timer subyard-tmp-age.timer
+  systemctl start subyard-tmp-shutdown.service subyard-tmp-clean.timer subyard-tmp-age-v2.timer
+  retire_policy
 }
 
 wait_boot() {
@@ -513,7 +563,7 @@ case "${1:-}" in
       || { refuse 'guest tmp.mount is not masked'; findings=1; }
     policy_guard check || findings=1
     check_units || findings=1
-    for unit in subyard-tmp-shutdown.service subyard-tmp-clean.timer subyard-tmp-age.timer; do
+    for unit in subyard-tmp-shutdown.service subyard-tmp-clean.timer subyard-tmp-age-v2.timer; do
       systemctl is-active --quiet "$unit" || { refuse "guest temporary policy unit is not active: $unit"; findings=1; }
     done
     memory=0

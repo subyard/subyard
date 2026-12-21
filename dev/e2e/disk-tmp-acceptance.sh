@@ -74,7 +74,7 @@ cleanup() {
           systemctl show -p SystemState
           systemctl show tmp.mount -p LoadState -p ActiveState -p SubState -p Result
           systemctl show subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.service \
-            subyard-tmp-age.service -p Id -p ActiveState -p SubState -p Result -p ExecMainStatus
+            subyard-tmp-age-v2.service -p Id -p ActiveState -p SubState -p Result -p ExecMainStatus
           if [ -f /var/lib/subyard-tmp-fixture/shutdown.json ]; then
             head -c 2048 /var/lib/subyard-tmp-fixture/shutdown.json
           fi
@@ -225,7 +225,7 @@ runtime_ageing() {
   # Generic /tmp ageing keeps entries live processes reference and fresh data.
   # Change times cannot be backdated, so a VM guest moves its own clock forward;
   # a container shares the kernel clock and proves only native unit execution.
-  guest systemctl is-active --quiet subyard-tmp-age.timer || die 'runtime ageing timer is not active'
+  guest systemctl is-active --quiet subyard-tmp-age-v2.timer || die 'runtime ageing timer is not active'
   guest sh -eu -c '
     for name in stale cwd open; do
       install -d -m 0755 "/tmp/.subyard-age-$name"
@@ -250,9 +250,9 @@ runtime_ageing() {
     ' _ "$shift_seconds"
   fi
   guest sh -eu -c 'echo fresh > /tmp/.subyard-age-fresh'
-  guest systemctl start subyard-tmp-age.service
+  guest systemctl start subyard-tmp-age-v2.service
   guest sh -eu -c '
-    [ "$(systemctl show subyard-tmp-age.service -p Result --value)" = success ]
+    [ "$(systemctl show subyard-tmp-age-v2.service -p Result --value)" = success ]
     test -f /tmp/.subyard-age-cwd/payload
     test -f /tmp/.subyard-age-open/payload
     test -f /tmp/.subyard-age-fresh
@@ -283,12 +283,12 @@ published_policy_transition() {
   for mode in assess apply check; do
     guest sh -s -- "$mode" < "$published" || die "published $mode refused the candidate policy"
   done
-  guest systemctl is-active --quiet subyard-tmp-age.timer || die 'published apply stopped runtime ageing'
+  guest systemctl is-active --quiet subyard-tmp-age-v2.timer || die 'published apply stopped runtime ageing'
   guest sh -eu -c '
-    systemctl disable --now subyard-tmp-age.timer
-    for file in /etc/systemd/system/subyard-tmp-age.service \
-      /etc/systemd/system/subyard-tmp-age.timer \
-      /etc/subyard-guest-tmp-age.conf /usr/local/lib/subyard-guest-tmp-age; do
+    systemctl disable --now subyard-tmp-age-v2.timer
+    for file in /etc/systemd/system/subyard-tmp-age-v2.service \
+      /etc/systemd/system/subyard-tmp-age-v2.timer \
+      /etc/subyard-guest-tmp-age.conf /usr/local/lib/subyard-guest-tmp-age-v2; do
       grep -q "Subyard guest temporary ageing policy v1" "$file"
       rm "$file"
     done
@@ -300,7 +300,25 @@ published_policy_transition() {
   [ "$rc" = 1 ] || die 'candidate accepted a guest without runtime ageing'
   yard init --yes
   disk_ready
-  guest systemctl is-active --quiet subyard-tmp-age.timer || die 'upgrade did not start runtime ageing'
+  guest systemctl is-active --quiet subyard-tmp-age-v2.timer || die 'upgrade did not start runtime ageing'
+  # Releases through 0.40.1 refuse changed ageing files: a rollback reinstalls
+  # them beside v2 and the next update unlinks them again.
+  predecessor="$ROOT/internal/adapters/reconcileruntime/testdata/v0.40.1-guest-disk-tmp.sh"
+  for mode in apply check; do
+    guest sh -s -- "$mode" < "$predecessor" || die "predecessor $mode refused the candidate policy"
+  done
+  guest systemctl is-active --quiet subyard-tmp-age.timer || die 'rollback did not restore the predecessor ageing timer'
+  yard init --yes
+  disk_ready
+  guest sh -eu -c '
+    systemctl is-active --quiet subyard-tmp-age-v2.timer
+    if systemctl is-active --quiet subyard-tmp-age.timer; then exit 1; fi
+    for file in /etc/systemd/system/timers.target.wants/subyard-tmp-age.timer \
+      /etc/systemd/system/subyard-tmp-age.service /etc/systemd/system/subyard-tmp-age.timer \
+      /usr/local/lib/subyard-guest-tmp-age; do
+      test ! -e "$file" && test ! -L "$file"
+    done
+  ' || die 'update did not retire the predecessor ageing policy'
   printf 'evidence: %s published_policy_transition=PASS\n' "$kind"
 }
 
@@ -580,8 +598,8 @@ guest_reboot_restored() {
 
 rollback_cleanup() {
   guest sh -eu -c '
-    systemctl disable subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.timer subyard-tmp-age.timer
-    systemctl stop subyard-tmp-clean.timer subyard-tmp-age.timer
+    systemctl disable subyard-tmp-shutdown.service subyard-tmp-boot.service subyard-tmp-clean.timer subyard-tmp-age-v2.timer
+    systemctl stop subyard-tmp-clean.timer subyard-tmp-age-v2.timer
     rc=0
     systemctl stop subyard-tmp-shutdown.service >/dev/null 2>&1 || rc=$?
     [ "$(systemctl show subyard-tmp-shutdown.service -p Result --value)" = exit-code ]
@@ -595,9 +613,9 @@ rollback_cleanup() {
       grep -q "Subyard guest temporary storage policy v1" "$file"
       rm "$file"
     done
-    for file in /etc/systemd/system/subyard-tmp-age.service \
-      /etc/systemd/system/subyard-tmp-age.timer \
-      /etc/subyard-guest-tmp-age.conf /usr/local/lib/subyard-guest-tmp-age; do
+    for file in /etc/systemd/system/subyard-tmp-age-v2.service \
+      /etc/systemd/system/subyard-tmp-age-v2.timer \
+      /etc/subyard-guest-tmp-age.conf /usr/local/lib/subyard-guest-tmp-age-v2; do
       test -f "$file" && test ! -L "$file"
       [ "$(stat -c %u:%g "$file")" = 0:0 ]
       grep -q "Subyard guest temporary ageing policy v1" "$file"
