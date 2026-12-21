@@ -15,12 +15,12 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
-	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/state"
 )
@@ -220,13 +220,6 @@ func projectCommandRequiresProjects(name string) bool {
 	}
 }
 
-func requireProjectRole(loaded config.Loaded) error {
-	if loaded.Environment["ALLOWS_PROJECTS"] == "false" {
-		return errors.New("selected yard role does not accept work projects")
-	}
-	return nil
-}
-
 // Capture the registration during preparation without creating locks or state.
 // Execute checks it again under the host mutation lock after confirmation.
 func (cli *CLI) captureProjectOwner(ctx context.Context, execution *projectExecution) error {
@@ -311,11 +304,11 @@ func (cli *CLI) recheckProjectRole(ctx context.Context, execution *projectExecut
 	if err != nil {
 		return fmt.Errorf("recheck project yard role: %w", err)
 	}
-	if err := requireProjectRole(fresh); err != nil {
+	if err := projects.RequireRole(fresh); err != nil {
 		return err
 	}
 	if execution.RequiresActiveTarget && execution.Record.Target != "" {
-		return validateProjectTarget(cli.options.RepositoryRoot, fresh, execution.Record.Target)
+		return projects.ValidateTarget(cli.options.RepositoryRoot, fresh, execution.Record.Target)
 	}
 	return nil
 }
@@ -381,10 +374,11 @@ func (cli *CLI) prepareProjectImport(
 	name string,
 	arguments []string,
 ) (*projectExecution, error) {
-	path, requestedTarget, targetYard, requestedName, err := parseProjectImportArguments(arguments)
+	request, err := grammar.ParseProjectImport(arguments)
 	if err != nil {
 		return nil, err
 	}
+	path, requestedTarget, targetYard, requestedName := request.Path, request.Target, request.Yard, request.Name
 	if name == "bind" && loaded.Context.AccessKind == domain.AccessRemote {
 		return nil, errors.New("bind is host-local - use sync or clone")
 	}
@@ -414,7 +408,7 @@ func (cli *CLI) prepareProjectImport(
 			"invalid project name %q; choose a safe name with --name", projectName,
 		)}
 	}
-	selected, err := cli.routeProjectSource(ctx, loaded.Context, hostPath, targetYard)
+	selected, err := cli.projects().RouteSource(ctx, loaded.Context, hostPath, targetYard)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +420,7 @@ func (cli *CLI) prepareProjectImport(
 		return nil, errors.New("bind is host-local - use sync or clone")
 	}
 	if requestedTarget != "" {
-		if err := validateProjectTarget(cli.options.RepositoryRoot, selectedLoaded, requestedTarget); err != nil {
+		if err := projects.ValidateTarget(cli.options.RepositoryRoot, selectedLoaded, requestedTarget); err != nil {
 			return nil, err
 		}
 	}
@@ -450,7 +444,7 @@ func (cli *CLI) prepareProjectImport(
 	if target == "" {
 		target = "yard"
 	}
-	if err := validateProjectTarget(cli.options.RepositoryRoot, selectedLoaded, target); err != nil {
+	if err := projects.ValidateTarget(cli.options.RepositoryRoot, selectedLoaded, target); err != nil {
 		if admission.Reservation != nil {
 			_ = store.AbortAdmission(ctx, admission.Reservation.OperationID)
 		}
@@ -475,7 +469,7 @@ func (cli *CLI) prepareProjectImport(
 		if target == "" {
 			target = "yard"
 		}
-		if err := validateProjectTarget(cli.options.RepositoryRoot, selectedLoaded, target); err != nil {
+		if err := projects.ValidateTarget(cli.options.RepositoryRoot, selectedLoaded, target); err != nil {
 			return nil, err
 		}
 	}
@@ -512,17 +506,18 @@ func (cli *CLI) prepareProjectClone(
 	loaded config.Loaded,
 	arguments []string,
 ) (*projectExecution, error) {
-	url, name, target, targetYard, explicitName, err := parseProjectCloneArguments(arguments)
+	request, err := grammar.ParseProjectClone(arguments)
 	if err != nil {
 		return nil, err
 	}
+	url, name, target, targetYard, explicitName := request.URL, request.Name, request.Target, request.Yard, request.ExplicitName
 	if name == "" {
 		name = strings.TrimSuffix(filepath.Base(url), ".git")
 	}
 	if !domain.SafeProjectName(name) {
 		return nil, domain.UsageError{Cause: fmt.Errorf("invalid project name %q; choose a safe name with --name", name)}
 	}
-	selected, err := cli.routeProjectSource(ctx, loaded.Context, url, targetYard)
+	selected, err := cli.projects().RouteSource(ctx, loaded.Context, url, targetYard)
 	if err != nil {
 		return nil, err
 	}
@@ -530,7 +525,7 @@ func (cli *CLI) prepareProjectClone(
 	if err != nil {
 		return nil, err
 	}
-	if err := validateProjectTarget(cli.options.RepositoryRoot, selectedLoaded, target); err != nil {
+	if err := projects.ValidateTarget(cli.options.RepositoryRoot, selectedLoaded, target); err != nil {
 		return nil, err
 	}
 	store, err := openProjectPreparationStore(ctx, selectedLoaded.Context)
@@ -578,7 +573,7 @@ func (cli *CLI) previewProjectAdmission(
 	workspaceNames ...string,
 ) (state.Admission, error) {
 	if loaded.Context.AccessKind != domain.AccessRemote {
-		if err := requireProjectRole(loaded); err != nil {
+		if err := projects.RequireRole(loaded); err != nil {
 			return state.Admission{}, err
 		}
 		if store == nil {
@@ -631,7 +626,7 @@ func (cli *CLI) prepareExistingProject(
 	explicit bool,
 	readOnly bool,
 ) (*projectExecution, error) {
-	selector, present, err := parseProjectSelector(name, arguments)
+	selector, present, err := grammar.ParseProjectSelector(name, arguments)
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +635,7 @@ func (cli *CLI) prepareExistingProject(
 	}
 	revalidate := name != "shell" && name != "info"
 	readOnlyProject := readOnly || name == "remove" || name == "up" || name == "down" || name == "export"
-	match, err := cli.resolveProjectForCommand(
+	match, err := cli.projects().ResolveForCommand(
 		ctx, loaded, selector, explicit, revalidate, true,
 	)
 	if err != nil {
@@ -651,7 +646,7 @@ func (cli *CLI) prepareExistingProject(
 		return nil, err
 	}
 	if name == "up" && match.Record.Target != "" {
-		if err := validateProjectTarget(cli.options.RepositoryRoot, selectedLoaded, match.Record.Target); err != nil {
+		if err := projects.ValidateTarget(cli.options.RepositoryRoot, selectedLoaded, match.Record.Target); err != nil {
 			return nil, err
 		}
 	}
@@ -690,15 +685,15 @@ func (cli *CLI) prepareExistingProject(
 	execution.recordBefore = &before
 	if name == "remove" {
 		execution.Commit = projectCommitDelete
-		execution.Environment["SUBYARD_PROJECT_REMOVE_SOFT"] = argumentValue(arguments, "--soft")
-		if argumentValue(arguments, "--purge") == "1" {
+		execution.Environment["SUBYARD_PROJECT_REMOVE_SOFT"] = grammar.HasArgument(arguments, "--soft")
+		if grammar.HasArgument(arguments, "--purge") == "1" {
 			fmt.Fprintln(cli.options.Stderr, "warning: --purge is deprecated; full removal is the default (--soft keeps the copy)")
 		}
 	}
 	if name == "up" {
-		execution.Environment["SUBYARD_PROJECT_REBUILD"] = argumentValue(arguments, "--rebuild")
+		execution.Environment["SUBYARD_PROJECT_REBUILD"] = grammar.HasArgument(arguments, "--rebuild")
 		if selectedLoaded.Context.AccessKind != domain.AccessRemote && match.Record.Target != "" && match.Record.Target != "yard" {
-			execution.Profile, execution.SecretPath, err = loadProjectEnvironmentProfile(
+			execution.Profile, execution.SecretPath, err = projects.LoadEnvironmentProfile(
 				cli.options.RepositoryRoot, match.Record.Target, selectedLoaded.Environment,
 			)
 			if err != nil {
@@ -710,121 +705,15 @@ func (cli *CLI) prepareExistingProject(
 	// Owner-forwarded commands receive a stable ID, never a controller-only host path.
 	if selectedLoaded.Context.AccessKind == domain.AccessRemote &&
 		(name == "shell" || name == "up" || name == "down" || name == "info" || name == "remove") {
-		execution.Arguments = replaceProjectSelector(name, arguments, match.Record.ProjectID)
+		execution.Arguments = grammar.ReplaceProjectSelector(name, arguments, match.Record.ProjectID)
 	}
 	return execution, nil
-}
-
-var projectEnvironmentControlKeys = map[string]struct{}{
-	"PROFILE_NAME": {}, "PROJECT_ENV_BASE_IMAGE": {}, "CACHES": {}, "DEVICES": {}, "OPTIONAL_FEATURES": {},
-	"IMAGE_DOCKERFILE": {}, "IMAGE_CONTEXT": {}, "IMAGE_TAG": {}, "ENV_MOUNTS": {},
-	"YARD_MOUNTS": {}, "YARD_CAPS": {}, "YARD_DEVICES": {},
-}
-
-func loadProjectEnvironmentProfile(
-	root string,
-	name string,
-	base map[string]string,
-) (application.ProjectEnvironmentProfile, string, error) {
-	if !domain.SafeName(name) {
-		return application.ProjectEnvironmentProfile{}, "", fmt.Errorf("invalid project profile %q", name)
-	}
-	pkg, err := profile.ResolvePackage(root, name)
-	if err != nil {
-		return application.ProjectEnvironmentProfile{}, "", err
-	}
-	if pkg.Config == nil {
-		return application.ProjectEnvironmentProfile{}, "", fmt.Errorf("unknown project profile %q", name)
-	}
-	declared, err := config.ProfileValues(pkg.Config, nil)
-	if err != nil {
-		return application.ProjectEnvironmentProfile{}, "", err
-	}
-	values, err := config.ProfileValues(pkg.Config, base)
-	if err != nil {
-		return application.ProjectEnvironmentProfile{}, "", err
-	}
-	public := make(map[string]string)
-	for key := range declared {
-		if _, control := projectEnvironmentControlKeys[key]; !control {
-			public[key] = values[key]
-		}
-	}
-	profile := application.ProjectEnvironmentProfile{
-		BaseImage: values["PROJECT_ENV_BASE_IMAGE"], Dockerfile: values["IMAGE_DOCKERFILE"],
-		Context: values["IMAGE_CONTEXT"], Image: values["IMAGE_TAG"],
-		Caches: strings.Fields(values["CACHES"]), Features: strings.Fields(values["OPTIONAL_FEATURES"]),
-		Devices: strings.Fields(values["DEVICES"]), Mounts: strings.Fields(values["ENV_MOUNTS"]),
-		Environment: public,
-	}
-	if profile.Dockerfile != "" && profile.Context == "" {
-		profile.Context = filepath.Dir(profile.Dockerfile)
-	}
-	secretsRoot := base["SUBYARD_CONFIG_SECRETS_DIR"]
-	if secretsRoot == "" {
-		return application.ProjectEnvironmentProfile{}, "",
-			errors.New("operator secret directory is required")
-	}
-	secret := filepath.Join(secretsRoot, "profiles", name, "profile.env")
-	info, statErr := os.Lstat(secret)
-	if errors.Is(statErr, os.ErrNotExist) {
-		secret = ""
-	} else if statErr != nil {
-		return application.ProjectEnvironmentProfile{}, "", statErr
-	} else if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return application.ProjectEnvironmentProfile{}, "", errors.New("profile.env must be a regular non-symlink file")
-	}
-	return profile, secret, nil
-}
-
-func argumentValue(arguments []string, wanted string) string {
-	for _, argument := range arguments {
-		if argument == wanted {
-			return "1"
-		}
-	}
-	return "0"
-}
-
-func (cli *CLI) resolveProjectForCommand(
-	ctx context.Context,
-	loaded config.Loaded,
-	selector string,
-	explicit bool,
-	force bool,
-	readOnly bool,
-) (state.Match, error) {
-	if !isExplicitProjectPath(selector) {
-		return cli.owners().ResolveProject(ctx, loaded, selector, explicit, force, readOnly)
-	}
-	if explicit {
-		selector = stripCurrentYardQualifier(selector, loaded.Context.YardName)
-		var store ports.ProjectStore
-		var err error
-		if readOnly || loaded.Context.AccessKind == domain.AccessRemote {
-			store, err = state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
-		} else {
-			store, err = state.OpenProjects(ctx, loaded.Context.Paths.StateDir)
-		}
-		if err != nil {
-			return state.Match{}, err
-		}
-		match, resolveErr := cli.resolveLocalProject(ctx, loaded.Context, store, selector)
-		if resolveErr == nil {
-			return match, nil
-		}
-		return state.Match{}, resolveErr
-	}
-	if readOnly {
-		return cli.resolveGlobalProjectReadOnly(ctx, loaded.Context, selector)
-	}
-	return cli.resolveGlobalProject(ctx, loaded.Context, selector)
 }
 
 func (cli *CLI) activateProjectContext(name string, loaded config.Loaded, requireProjects bool) (config.Loaded, error) {
 	if selected, ok := cli.ownerRoutes.Yards[name]; ok {
 		if requireProjects && selected.Context.AccessKind != domain.AccessRemote {
-			if err := requireProjectRole(selected); err != nil {
+			if err := projects.RequireRole(selected); err != nil {
 				return config.Loaded{}, err
 			}
 		}
@@ -838,7 +727,7 @@ func (cli *CLI) activateProjectContext(name string, loaded config.Loaded, requir
 	}
 	if name == loaded.Context.YardName {
 		if requireProjects && loaded.Context.AccessKind != domain.AccessRemote {
-			if err := requireProjectRole(loaded); err != nil {
+			if err := projects.RequireRole(loaded); err != nil {
 				return config.Loaded{}, err
 			}
 		}
@@ -849,7 +738,7 @@ func (cli *CLI) activateProjectContext(name string, loaded config.Loaded, requir
 		return config.Loaded{}, err
 	}
 	if requireProjects && selected.Context.AccessKind != domain.AccessRemote {
-		if err := requireProjectRole(selected); err != nil {
+		if err := projects.RequireRole(selected); err != nil {
 			return config.Loaded{}, err
 		}
 	}
@@ -1163,175 +1052,4 @@ func projectSnapshot(record domain.ProjectRecord, exists bool) map[string]string
 		"SUBYARD_PROJECT_DEVICE":    state.WorkspaceDeviceFor(record),
 		"SUBYARD_PROJECT_EXISTS":    existsValue,
 	}
-}
-
-func parseProjectImportArguments(arguments []string) (path, target, yard, name string, err error) {
-	path = "."
-	positional := false
-	for index := 0; index < len(arguments); index++ {
-		argument := arguments[index]
-		switch {
-		case argument == "-y" || argument == "--yes":
-		case argument == "--target":
-			index++
-			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
-				return "", "", "", "", domain.UsageError{Cause: errors.New("--target needs yard or a profile")}
-			}
-			target = arguments[index]
-		case strings.HasPrefix(argument, "--target="):
-			target = strings.TrimPrefix(argument, "--target=")
-		case argument == "--name":
-			index++
-			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
-				return "", "", "", "", domain.UsageError{Cause: errors.New("--name needs a project name")}
-			}
-			name = arguments[index]
-			if name == "" {
-				return "", "", "", "", domain.UsageError{Cause: errors.New("--name needs a project name")}
-			}
-		case strings.HasPrefix(argument, "--name="):
-			name = strings.TrimPrefix(argument, "--name=")
-			if name == "" {
-				return "", "", "", "", domain.UsageError{Cause: errors.New("--name needs a project name")}
-			}
-		case strings.HasPrefix(argument, "@") && len(argument) > 1:
-			yard = strings.TrimPrefix(argument, "@")
-		case strings.HasPrefix(argument, "-"):
-			return "", "", "", "", domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
-		default:
-			if positional {
-				return "", "", "", "", domain.UsageError{Cause: errors.New("only one project path may be selected")}
-			}
-			path, positional = argument, true
-		}
-	}
-	return path, target, yard, name, nil
-}
-
-func parseProjectCloneArguments(arguments []string) (
-	url, name, target, yard string, explicitName bool, err error,
-) {
-	target = "yard"
-	for index := 0; index < len(arguments); index++ {
-		argument := arguments[index]
-		switch {
-		case argument == "-y" || argument == "--yes":
-		case argument == "--target":
-			index++
-			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
-				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--target needs yard or a profile")}
-			}
-			target = arguments[index]
-		case strings.HasPrefix(argument, "--target="):
-			target = strings.TrimPrefix(argument, "--target=")
-		case argument == "--name":
-			index++
-			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
-				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--name needs a project name")}
-			}
-			name, explicitName = arguments[index], true
-			if name == "" {
-				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--name needs a project name")}
-			}
-		case strings.HasPrefix(argument, "--name="):
-			name, explicitName = strings.TrimPrefix(argument, "--name="), true
-			if name == "" {
-				return "", "", "", "", false, domain.UsageError{Cause: errors.New("--name needs a project name")}
-			}
-		case strings.HasPrefix(argument, "@") && len(argument) > 1:
-			yard = strings.TrimPrefix(argument, "@")
-		case strings.HasPrefix(argument, "-"):
-			return "", "", "", "", false, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
-		case url == "":
-			url = argument
-		case name == "":
-			name, explicitName = argument, true
-		default:
-			return "", "", "", "", false, domain.UsageError{Cause: errors.New("too many clone arguments")}
-		}
-	}
-	if url == "" {
-		return "", "", "", "", false, domain.UsageError{Cause: errors.New("clone needs a git URL")}
-	}
-	return url, name, target, yard, explicitName, nil
-}
-
-func parseProjectSelector(name string, arguments []string) (string, bool, error) {
-	selector := ""
-	for index := 0; index < len(arguments); index++ {
-		argument := arguments[index]
-		if argument == "--" {
-			break
-		}
-		switch argument {
-		case "-y", "--yes", "--soft", "--purge", "--root", "--rebuild":
-			continue
-		case "-h", "--help":
-			return "", false, nil
-		}
-		if strings.HasPrefix(argument, "-") {
-			return "", false, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
-		}
-		if selector != "" {
-			return "", false, domain.UsageError{Cause: errors.New("only one project may be selected")}
-		}
-		selector = argument
-	}
-	if selector == "" {
-		if name == "shell" {
-			return "", false, nil
-		}
-		selector = "."
-	}
-	return selector, true, nil
-}
-
-func replaceProjectSelector(name string, arguments []string, id string) []string {
-	result := append([]string(nil), arguments...)
-	for index, argument := range result {
-		if argument == "--" {
-			break
-		}
-		if argument == "-y" || argument == "--yes" || argument == "--root" || argument == "--rebuild" {
-			continue
-		}
-		if !strings.HasPrefix(argument, "-") {
-			result[index] = id
-			return result
-		}
-	}
-	if name != "shell" {
-		result = append(result, id)
-	}
-	return result
-}
-
-func validateProjectTarget(root string, loaded config.Loaded, target string) error {
-	if target == "yard" {
-		return nil
-	}
-	if !domain.SafeName(target) {
-		return fmt.Errorf("invalid project target %q", target)
-	}
-	// Remote plans validate selection and package availability on the owner.
-	// Inventory routes carry controller configuration, not owner profile state.
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		return nil
-	}
-	if !slices.Contains(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]), target) {
-		return fmt.Errorf("project target %q is not active on yard %q", target, loaded.Context.YardName)
-	}
-	pkg, err := profile.ResolvePackage(root, target)
-	if err != nil || pkg.Config == nil {
-		return fmt.Errorf("unknown project target %q", target)
-	}
-	return nil
-}
-
-func stripCurrentYardQualifier(selector, yard string) string {
-	prefix, rest, qualified := strings.Cut(selector, "/")
-	if qualified && prefix == yard && rest != "" {
-		return rest
-	}
-	return selector
 }

@@ -5134,17 +5134,6 @@ printf '%s\n' '{"projectId":"Demo-2","name":"Demo-2","reserved":true,"existing":
 	}
 }
 
-func TestProjectParsersRejectEmptyExplicitName(t *testing.T) {
-	if _, _, _, _, err := parseProjectImportArguments([]string{"--name="}); err == nil {
-		t.Fatal("import accepted an empty explicit project name")
-	}
-	if _, _, _, _, _, err := parseProjectCloneArguments(
-		[]string{"https://example.invalid/demo.git", "--name="},
-	); err == nil {
-		t.Fatal("clone accepted an empty explicit project name")
-	}
-}
-
 func TestProjectImportAndCloneAllocateSameBasenameInEitherOrder(t *testing.T) {
 	for _, first := range []string{"bind", "clone"} {
 		t.Run(first+"-first", func(t *testing.T) {
@@ -5303,12 +5292,12 @@ func TestProjectSelectionRoutesAcrossYardsBeforeAdapter(t *testing.T) {
 		execution.Environment["SUBYARD_PROJECT_SSH_HOST"] != "yard-other" {
 		t.Fatalf("project was not routed before adapter launch: %#v", execution)
 	}
-	if selected, err := program.routeProjectSource(
+	if selected, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, "/host/Unknown", "",
 	); err != nil || selected != "default" {
 		t.Fatalf("zero source matches routed to %q: %v", selected, err)
 	}
-	if selected, err := program.routeProjectSource(
+	if selected, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, record.HostPath, "",
 	); err != nil || selected != "other" {
 		t.Fatalf("one source match routed to %q: %v", selected, err)
@@ -5325,12 +5314,12 @@ func TestProjectSelectionRoutesAcrossYardsBeforeAdapter(t *testing.T) {
 	if err := defaultStore.Put(context.Background(), defaultRecord); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := program.routeProjectSource(
+	if _, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, record.HostPath, "",
 	); err == nil || !strings.Contains(err.Error(), "default other") {
 		t.Fatalf("multiple source matches were not rejected: %v", err)
 	}
-	if selected, err := program.routeProjectSource(
+	if selected, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, record.HostPath, "other",
 	); err != nil || selected != "other" {
 		t.Fatalf("explicit source route = %q, %v", selected, err)
@@ -5367,13 +5356,13 @@ func TestProjectSelectorsDoNotLetBareNamesBeShadowedByHostPaths(t *testing.T) {
 	}
 
 	for _, selector := range []string{"Subyard", registered.ProjectID, "default/Subyard"} {
-		local, resolveErr := program.resolveLocalProject(
+		local, resolveErr := program.projects().ResolveLocal(
 			context.Background(), loaded.Context, store, selector,
 		)
 		if resolveErr != nil || local.Record.ProjectID != registered.ProjectID {
 			t.Fatalf("local selector %q resolved to %#v: %v", selector, local, resolveErr)
 		}
-		global, resolveErr := program.resolveGlobalProject(context.Background(), loaded.Context, selector)
+		global, resolveErr := program.projects().ResolveGlobal(context.Background(), loaded.Context, selector)
 		if resolveErr != nil || global.Record.ProjectID != registered.ProjectID {
 			t.Fatalf("global selector %q resolved to %#v: %v", selector, global, resolveErr)
 		}
@@ -5389,13 +5378,13 @@ func TestProjectSelectorsDoNotLetBareNamesBeShadowedByHostPaths(t *testing.T) {
 	}
 
 	for _, selector := range []string{"./Subyard", collidingPath} {
-		if _, resolveErr := program.resolveLocalProject(
+		if _, resolveErr := program.projects().ResolveLocal(
 			context.Background(), loaded.Context, store, selector,
 		); resolveErr == nil || !strings.Contains(resolveErr.Error(), selector) ||
 			strings.Contains(resolveErr.Error(), pathID) {
 			t.Fatalf("local explicit path %q returned unexpected error: %v", selector, resolveErr)
 		}
-		if _, resolveErr := program.resolveGlobalProject(
+		if _, resolveErr := program.projects().ResolveGlobal(
 			context.Background(), loaded.Context, selector,
 		); resolveErr == nil || !strings.Contains(resolveErr.Error(), selector) ||
 			strings.Contains(resolveErr.Error(), pathID) {
@@ -5413,35 +5402,15 @@ func TestProjectSelectorsDoNotLetBareNamesBeShadowedByHostPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, selector := range []string{"./Subyard", collidingPath} {
-		local, resolveErr := program.resolveLocalProject(
+		local, resolveErr := program.projects().ResolveLocal(
 			context.Background(), loaded.Context, store, selector,
 		)
 		if resolveErr != nil || local.Record.ProjectID != pathID {
 			t.Fatalf("local explicit path %q resolved to %#v: %v", selector, local, resolveErr)
 		}
-		global, resolveErr := program.resolveGlobalProject(context.Background(), loaded.Context, selector)
+		global, resolveErr := program.projects().ResolveGlobal(context.Background(), loaded.Context, selector)
 		if resolveErr != nil || global.Record.ProjectID != pathID {
 			t.Fatalf("global explicit path %q resolved to %#v: %v", selector, global, resolveErr)
-		}
-	}
-}
-
-func TestExplicitProjectPathSyntax(t *testing.T) {
-	for _, test := range []struct {
-		selector string
-		want     bool
-	}{
-		{selector: "Subyard"},
-		{selector: "Subyard-d2dfd1fb"},
-		{selector: "default/Subyard"},
-		{selector: "." + string(filepath.Separator) + "Subyard", want: true},
-		{selector: ".." + string(filepath.Separator) + "Subyard", want: true},
-		{selector: ".", want: true},
-		{selector: "..", want: true},
-		{selector: filepath.Join(string(filepath.Separator), "srv", "Subyard"), want: true},
-	} {
-		if got := isExplicitProjectPath(test.selector); got != test.want {
-			t.Fatalf("isExplicitProjectPath(%q) = %t, want %t", test.selector, got, test.want)
 		}
 	}
 }

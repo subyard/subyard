@@ -17,6 +17,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -81,10 +82,10 @@ func (cli *CLI) prepareOwnerProjectCopy(ctx context.Context, loaded config.Loade
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return nil, errors.New("project copy plan requires the local owner")
 	}
-	if err := requireProjectRole(loaded); err != nil {
+	if err := projects.RequireRole(loaded); err != nil {
 		return nil, err
 	}
-	if err := validateProjectTarget(cli.options.RepositoryRoot, loaded, source.TargetProfile); err != nil {
+	if err := projects.ValidateTarget(cli.options.RepositoryRoot, loaded, source.TargetProfile); err != nil {
 		return nil, err
 	}
 	definition, ok := cli.manifest.Lookup("sync")
@@ -143,10 +144,10 @@ func (cli *CLI) beginOwnerProjectCopy(ctx context.Context, prepared *preparedCom
 	if appoperation.StateDigest(fresh.Context) != appoperation.StateDigest(project.Loaded.Context) {
 		return domain.AdapterResult{}, fmt.Errorf("%w: owner yard context changed", domain.ErrPlanStale)
 	}
-	if err := requireProjectRole(fresh); err != nil {
+	if err := projects.RequireRole(fresh); err != nil {
 		return domain.AdapterResult{}, err
 	}
-	if err := validateProjectTarget(cli.options.RepositoryRoot, fresh, copy.source.TargetProfile); err != nil {
+	if err := projects.ValidateTarget(cli.options.RepositoryRoot, fresh, copy.source.TargetProfile); err != nil {
 		return domain.AdapterResult{}, err
 	}
 	admission, err := project.Store.Admit(ctx, project.OperationID, copy.source.Source, domain.ProjectSync, copy.source.RequestedName, copy.source.ExplicitName, project.WorkspaceNames...)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -48,7 +49,7 @@ func TestProjectTargetAdmissionRequiresActiveProfileAndRetainsShutdown(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateProjectTarget(root, active, "sample"); err != nil {
+	if err := projects.ValidateTarget(root, active, "sample"); err != nil {
 		t.Fatal(err)
 	}
 	store, err := state.NewFileStore(stateDirectory)
@@ -97,7 +98,7 @@ func TestProjectAndPresetReadersRejectUnsafePackageSources(t *testing.T) {
 			if err := os.Symlink(path+"-original", path); err != nil {
 				t.Fatal(err)
 			}
-			if err := validateProjectTarget(root, loaded, "sample"); (err == nil) != (filename == "yard.env") {
+			if err := projects.ValidateTarget(root, loaded, "sample"); (err == nil) != (filename == "yard.env") {
 				t.Fatalf("project config admission with %s: %v", filename, err)
 			}
 			if _, _, err := program.loadInitContext("new-yard", true, []string{"--profile", "sample"}); err == nil {
