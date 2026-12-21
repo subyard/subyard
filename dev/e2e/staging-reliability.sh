@@ -1094,7 +1094,7 @@ init_upgrade_predecessor() {
 advance_published_broker() {
   local launcher="$1" release="$2" prior_uuid="$3" replacement log="$STATE_PARENT/published-broker-update.log"
   local -a statuses
-  if "$launcher" update --version "$release" --yes 2>&1 | tee "$log"; then
+  if p0_yard_update "$launcher" --version "$release" --yes 2>&1 | tee "$log"; then
     return 0
   else
     statuses=("${PIPESTATUS[@]}")
@@ -1109,7 +1109,7 @@ advance_published_broker() {
     || die 'published broker update did not reach its replacement'
   repair_predecessor_bridge || die 'published replacement bridge repair failed'
   # Resume the active release's journal before finishing the partial service install.
-  runtime_yard update --version "$release" --yes || die 'published broker update did not resume'
+  p0_yard_update runtime_yard --version "$release" --yes || die 'published broker update did not resume'
   runtime_yard service install test-vms --yard "$YARD" --yes || die 'published broker install did not finish'
   [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$replacement" ] \
     || die 'published broker recovery replaced the repaired runtime'
@@ -1271,7 +1271,7 @@ PYBASELINE
   # candidate engine asks the live work question itself.
   summary="$(env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
     python3 "$ROOT/dev/e2e/pty-answer.py" --transcript "$STATE_PARENT/live-work-declined.log" --live-work no -- \
-    "$baseline_owner" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
+    env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR "$baseline_owner" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
     || die 'update that kept the live broker failed'
   jq -e '.live_work_questions==1 and .exit_code==0' <<<"$summary" >/dev/null || {
     tail -n 80 "$STATE_PARENT/live-work-declined.log" >&2 || true
@@ -1284,8 +1284,8 @@ PYBASELINE
   service_event declined >/dev/null || die 'declined recreation is not in the service history'
   printf 'STAGING_LIVE_WORK_DECLINED={"asked":true,"broker_kept":true,"session_open":true}\n'
   # The next update recreates it; --yes answers the question.
-  env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-    "$SUBYARD_HOME/runtime/current/bin/yard" update --version "$P0_OWNER_VERSION" --offline --yes
+  YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
+    p0_yard_update "$SUBYARD_HOME/runtime/current/bin/yard" --version "$P0_OWNER_VERSION" --offline --yes
   service_event success >/dev/null || die 'recreation with --yes is not in the service history'
   # Candidate commands publish service events into each local yard.
   outer_exec cat /etc/subyard/host-errors.json | jq -e '
@@ -1341,7 +1341,7 @@ PYBASELINE
     printf 'STAGING_PUBLISHED_ROLLBACK={"release":"%s","skipped":"migration registry differs"}\n' "$rollback_release"
   else
     # Rollback to the published release updates the recreated broker in place.
-    runtime_yard update --rollback --yes
+    p0_yard_update runtime_yard --rollback --yes
     [ "$(runtime_yard --version)" = "yard $rollback_release" ] || die 'rollback did not restore the published release'
     [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$after_owner" ] \
       && verify_broker_installation \
@@ -1357,7 +1357,7 @@ PYBASELINE
     rolled_owner="$after_owner"
     summary="$(env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
       python3 "$ROOT/dev/e2e/pty-answer.py" --transcript "$STATE_PARENT/live-work-idle.log" --live-work forbid -- \
-      "$SUBYARD_HOME/runtime/current/bin/yard" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
+      env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR "$SUBYARD_HOME/runtime/current/bin/yard" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
       || die "forward update of the idle broker failed or asked about live work: $summary"
     jq -e '.answered>=1 and .live_work_questions==0' <<<"$summary" >/dev/null || die "idle forward update: $summary"
     service_event success idle >/dev/null || die 'idle recreation is not in the service history'
