@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -16,6 +15,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -31,20 +33,20 @@ func TestVerdictTable(t *testing.T) {
 	other := "other"
 	subjects := []struct {
 		name    string
-		subject gateSubject
+		subject releasegate.Subject
 	}{
-		{"undeclared", gateSubject{}},
-		{"selected writer", gateSubject{declared: true}},
-		{"selected writer kept by pending", gateSubject{declared: true, pending: true}},
+		{"undeclared", releasegate.Subject{}},
+		{"selected writer", releasegate.Subject{Declared: true}},
+		{"selected writer kept by pending", releasegate.Subject{Declared: true, Pending: true}},
 		{"plain init", initSubject(initArguments{mode: initReconcile})},
 		{"init --configs", initSubject(initArguments{mode: initConfigs})},
 		{"local yard setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "yard"}})},
 		{"local host setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "host"}})},
 		{"Git setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "yard", git: true}})},
-		{"link to another yard", gateSubject{declared: true, host: true, pending: true, acts: []yardAction{{yard: other}}}},
-		{"link from the selected yard", gateSubject{declared: true, host: true, pending: true, acts: []yardAction{{yard: "selected"}, {yard: other}}}},
-		{"policy change of another yard", gateSubject{declared: true, host: true, pending: true, acts: []yardAction{{yard: other, refusePending: true}}}},
-		{"apply --all-local", gateSubject{declared: true, member: memberConfig, acts: []yardAction{{yard: other, optional: true}}}},
+		{"link to another yard", releasegate.Subject{Declared: true, Host: true, Pending: true, Acts: []releasegate.YardAction{{Yard: other}}}},
+		{"link from the selected yard", releasegate.Subject{Declared: true, Host: true, Pending: true, Acts: []releasegate.YardAction{{Yard: "selected"}, {Yard: other}}}},
+		{"policy change of another yard", releasegate.Subject{Declared: true, Host: true, Pending: true, Acts: []releasegate.YardAction{{Yard: other, RefusePending: true}}}},
+		{"apply --all-local", releasegate.Subject{Declared: true, Member: releasegate.MemberConfig, Acts: []releasegate.YardAction{{Yard: other, Optional: true}}}},
 		{"sync writing another yard", configSyncSubject([]string{"yards/other/config.env"}, nil)},
 		{"sync refreshing another yard", configSyncSubject([]string{"yards/selected/config.env"}, []string{"other"})},
 	}
@@ -65,12 +67,12 @@ func TestVerdictTable(t *testing.T) {
 		"sync writing another yard":       {"ok", "refuse", "ok", "refuse", "refuse", "refuse", "repair", "refuse", "repair"},
 		"sync refreshing another yard":    {"ok", "refuse", "refuse", "refuse", "refuse", "refuse", "repair", "refuse", "refuse"},
 	}
-	state := func(code byte) *yardGateState {
+	state := func(code byte) *releasegate.YardState {
 		switch code {
 		case 'p':
-			return &yardGateState{pending: true}
+			return &releasegate.YardState{Pending: true}
 		case 'r':
-			return &yardGateState{failed: true}
+			return &releasegate.YardState{Failed: true}
 		}
 		return nil
 	}
@@ -80,50 +82,50 @@ func TestVerdictTable(t *testing.T) {
 			t.Fatalf("row %q has no complete expectation", row.name)
 		}
 		for index, column := range columns {
-			gate := yardGate{yards: map[string]*yardGateState{}}
+			gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{}}
 			for _, yard := range []struct {
 				name string
 				code byte
 			}{{"selected", column[0]}, {other, column[1]}} {
 				if found := state(yard.code); found != nil {
-					gate.yards[yard.name] = found
-					gate.order = append(gate.order, yard.name)
+					gate.Yards[yard.name] = found
+					gate.Order = append(gate.Order, yard.name)
 				}
 			}
-			sort.Strings(gate.order)
-			verdict := gate.verdict("selected", row.subject)
+			sort.Strings(gate.Order)
+			verdict := gate.Verdict("selected", row.subject)
 			got := "ok"
 			switch {
-			case len(verdict.refusals) != 0:
+			case len(verdict.Refusals) != 0:
 				got = "refuse"
-			case verdict.repair && len(verdict.skip) != 0:
+			case verdict.Repair && len(verdict.Skip) != 0:
 				got = "repair+skip"
-			case verdict.repair:
+			case verdict.Repair:
 				got = "repair"
-			case len(verdict.skip) != 0:
+			case len(verdict.Skip) != 0:
 				got = "skip"
 			}
 			if got != expected[index] {
-				t.Errorf("%s with %s: %s, want %s (%v)", row.name, column, got, expected[index], verdict.err())
+				t.Errorf("%s with %s: %s, want %s (%v)", row.name, column, got, expected[index], verdict.Err())
 			}
 		}
 	}
 	// Every kind of repair finding gates alike.
-	for _, finding := range []yardGateState{{drift: true}, {failed: true}, {config: true}, {unreachable: true}} {
-		gate := yardGate{yards: map[string]*yardGateState{"selected": &finding}, order: []string{"selected"}}
-		if verdict := gate.verdict("selected", initSubject(initArguments{mode: initReconcile})); !verdict.repair || verdict.err() != nil {
-			t.Errorf("finding %+v is not repaired by init: %v", finding, verdict.err())
+	for _, finding := range []releasegate.YardState{{Drift: true}, {Failed: true}, {Config: true}, {Unreachable: true}} {
+		gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"selected": &finding}, Order: []string{"selected"}}
+		if verdict := gate.Verdict("selected", initSubject(initArguments{mode: initReconcile})); !verdict.Repair || verdict.Err() != nil {
+			t.Errorf("finding %+v is not repaired by init: %v", finding, verdict.Err())
 		}
-		if verdict := gate.verdict("selected", gateSubject{declared: true}); verdict.err() == nil {
+		if verdict := gate.Verdict("selected", releasegate.Subject{Declared: true}); verdict.Err() == nil {
 			t.Errorf("finding %+v admits a non-repair", finding)
 		}
 	}
 	// Refusals come in a stable order: selected, written yards, then acted-on yards.
-	gate := yardGate{yards: map[string]*yardGateState{"selected": {failed: true}, "a": {pending: true}, "b": {failed: true}}, order: []string{"a", "b", "selected"}}
-	verdict := gate.verdict("selected", gateSubject{declared: true, scope: scopeNamed, named: []string{"a"}, acts: []yardAction{{yard: "b"}}})
-	if len(verdict.refusals) != 3 || !strings.Contains(verdict.refusals[0].Error(), "yard selected") ||
-		!strings.Contains(verdict.refusals[1].Error(), "yard a") || !strings.Contains(verdict.refusals[2].Error(), "yard b") {
-		t.Fatalf("refusal order: %v", verdict.err())
+	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"selected": {Failed: true}, "a": {Pending: true}, "b": {Failed: true}}, Order: []string{"a", "b", "selected"}}
+	verdict := gate.Verdict("selected", releasegate.Subject{Declared: true, Scope: releasegate.ScopeNamed, Named: []string{"a"}, Acts: []releasegate.YardAction{{Yard: "b"}}})
+	if len(verdict.Refusals) != 3 || !strings.Contains(verdict.Refusals[0].Error(), "yard selected") ||
+		!strings.Contains(verdict.Refusals[1].Error(), "yard a") || !strings.Contains(verdict.Refusals[2].Error(), "yard b") {
+		t.Fatalf("refusal order: %v", verdict.Err())
 	}
 }
 
@@ -179,8 +181,8 @@ func TestGoldenCommandTable(t *testing.T) {
 			}
 			if class != command.VerbRead && class != command.VerbWrite {
 				subject := program.provisionalSubject(gateRequest{family: definition.Family, name: definition.Name, arguments: base})
-				if subject.member.String() != class && !strings.HasPrefix(subject.member.String(), class+" ") {
-					t.Errorf("%s %s member %q, golden %q", definition.Name, verb, subject.member, class)
+				if subject.Member.String() != class && !strings.HasPrefix(subject.Member.String(), class+" ") {
+					t.Errorf("%s %s member %q, golden %q", definition.Name, verb, subject.Member, class)
 				}
 			}
 			// A value is never an option: each value-taking option followed by a
@@ -289,7 +291,7 @@ func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 func TestNonPreparedMutatorsAreTheHandlersWithoutPrepare(t *testing.T) {
 	for _, definition := range shippedManifest(t).Commands() {
 		traits := definition.Family.Traits()
-		_, declared := familySubject(definition.Family)
+		_, declared := releasegate.FamilySubject(definition.Family)
 		elsewhere := traits.Subject == command.SubjectElsewhere
 		if definition.Effect == command.EffectMutate && !traits.Prepared && !declared && !elsewhere {
 			t.Errorf("non-prepared mutator %s declares no gate subject", definition.Name)
@@ -411,7 +413,7 @@ func TestDifferentialAdmissionOracle(t *testing.T) {
 					t.Errorf("yard %s reached an effect but was admitted as read-only", strings.Join(arguments, " "))
 				}
 				for _, prepared := range bound {
-					if !prepared.gateSubject().declared {
+					if !prepared.gateSubject().Declared {
 						t.Errorf("yard %s ran prepared %s without a declared gate subject", strings.Join(arguments, " "), prepared.Definition.Family)
 					}
 				}

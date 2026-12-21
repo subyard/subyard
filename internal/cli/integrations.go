@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"reflect"
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
@@ -87,7 +89,7 @@ func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *init
 	if err != nil {
 		return err
 	}
-	prepared.setGateSubject(verbSubject(request.Verb, memberIntegrationDisable))
+	prepared.setGateSubject(releasegate.VerbSubject(request.Verb, releasegate.MemberIntegrationDisable))
 	if prepared.Loaded.Context.AccessKind == domain.AccessRemote {
 		return errors.New("remote integration requires an owner-built operation plan")
 	}

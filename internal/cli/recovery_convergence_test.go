@@ -10,6 +10,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
 // recoveryWorld is a fixture host: a yard gate, an installed-source
@@ -18,7 +19,7 @@ import (
 // renderers print, from any entry point, must reach readiness or a named
 // terminal step.
 type recoveryWorld struct {
-	yards     map[string]yardGateState
+	yards     map[string]releasegate.YardState
 	everyYard bool
 	source    string // a refused source predicate
 	files     string // "changed", "unreadable", "unowned-invalid" or "unassessed" in filesYard
@@ -30,26 +31,26 @@ func (world recoveryWorld) clone() recoveryWorld {
 	return world
 }
 
-func (world recoveryWorld) gate() yardGate {
-	gate := yardGate{yards: map[string]*yardGateState{}, everyYard: world.everyYard}
+func (world recoveryWorld) gate() releasegate.Gate {
+	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{}, EveryYard: world.everyYard}
 	for _, name := range slices.Sorted(maps.Keys(world.yards)) {
 		state := world.yards[name]
-		if state.failed || state.drift || state.pending || state.config || state.unreachable {
-			gate.yards[name] = &state
-			gate.order = append(gate.order, name)
+		if state.Failed || state.Drift || state.Pending || state.Config || state.Unreachable {
+			gate.Yards[name] = &state
+			gate.Order = append(gate.Order, name)
 		}
 	}
 	// Readiness sees the files yard through the one convergence check.
 	if !world.filesConverged() {
-		if _, found := gate.yards[world.filesYard]; !found {
-			gate.yards[world.filesYard] = &yardGateState{}
-			gate.order = append(gate.order, world.filesYard)
-			slices.Sort(gate.order)
+		if _, found := gate.Yards[world.filesYard]; !found {
+			gate.Yards[world.filesYard] = &releasegate.YardState{}
+			gate.Order = append(gate.Order, world.filesYard)
+			slices.Sort(gate.Order)
 		}
-		gate.yards[world.filesYard].drift = true
+		gate.Yards[world.filesYard].Drift = true
 	}
-	if world.source != "" && slices.ContainsFunc(gate.order, func(name string) bool { return gate.state(name).repairOnly() }) {
-		gate.source = &repairSourceRefusal{predicate: world.source}
+	if world.source != "" && slices.ContainsFunc(gate.Order, func(name string) bool { return gate.State(name).RepairOnly() }) {
+		gate.Source = &releasegate.SourceRefusal{Predicate: world.source}
 	}
 	return gate
 }
@@ -82,7 +83,7 @@ func (world *recoveryWorld) refresh() {
 }
 
 func (world recoveryWorld) ready() bool {
-	return len(world.gate().order) == 0
+	return len(world.gate().Order) == 0
 }
 
 // entry renders the one next step an entry point prints, through its
@@ -92,7 +93,7 @@ type recoveryEntry struct {
 	render    func(world recoveryWorld, attempted domain.Action) (string, string)
 }
 
-func gateEntry(render func(gate yardGate, yard string, attempted domain.Action) string) func(recoveryWorld, domain.Action) (string, string) {
+func gateEntry(render func(gate releasegate.Gate, yard string, attempted domain.Action) string) func(recoveryWorld, domain.Action) (string, string) {
 	return func(world recoveryWorld, attempted domain.Action) (string, string) {
 		gate := world.gate()
 		// A refused refresh of the files yard names its files and next step.
@@ -113,7 +114,7 @@ func gateEntry(render func(gate yardGate, yard string, attempted domain.Action) 
 				return world.filesYard, lastNext(lines[0])
 			}
 		}
-		yard := gate.order[0]
+		yard := gate.Order[0]
 		return yard, render(gate, yard, attempted)
 	}
 }
@@ -128,27 +129,37 @@ func lastNext(text string) string {
 }
 
 var recoveryEntries = map[string]recoveryEntry{
-	"status": {render: gateEntry(func(gate yardGate, yard string, _ domain.Action) string {
+	"status": {render: gateEntry(func(gate releasegate.Gate, yard string, _ domain.Action) string {
 		var output bytes.Buffer
 		(&CLI{options: Options{Stdout: &output}}).printYardAttention(gate, yard)
 		return lastNext(output.String())
 	})},
-	"refusal": {render: gateEntry(func(gate yardGate, yard string, _ domain.Action) string {
-		return lastNext(yardGateRefusal(yard, gate))
+	"refusal": {render: gateEntry(func(gate releasegate.Gate, yard string, _ domain.Action) string {
+		return lastNext(releasegate.RepairRefusal(yard, gate))
 	})},
-	"rpc": {render: gateEntry(func(gate yardGate, yard string, attempted domain.Action) string { return gate.step(yard, attempted) })},
+	"rpc": {render: gateEntry(func(gate releasegate.Gate, yard string, attempted domain.Action) string {
+		return gate.Step(yard, attempted)
+	})},
 	"init": {attempted: domain.Action{Verb: domain.VerbInit, Yard: "named"},
-		render: gateEntry(func(gate yardGate, yard string, attempted domain.Action) string { return gate.step(yard, attempted) })},
+		render: gateEntry(func(gate releasegate.Gate, yard string, attempted domain.Action) string {
+			return gate.Step(yard, attempted)
+		})},
 	"config apply": {attempted: domain.Action{Verb: domain.VerbConfigApply, Yard: "named"},
-		render: gateEntry(func(gate yardGate, yard string, attempted domain.Action) string { return gate.step(yard, attempted) })},
+		render: gateEntry(func(gate releasegate.Gate, yard string, attempted domain.Action) string {
+			return gate.Step(yard, attempted)
+		})},
 	"sync": {attempted: domain.Action{Verb: domain.VerbConfigApply, Yard: "default"},
-		render: gateEntry(func(gate yardGate, yard string, _ domain.Action) string {
-			return gate.step(yard, domain.Action{Verb: domain.VerbConfigApply, Yard: yard})
+		render: gateEntry(func(gate releasegate.Gate, yard string, _ domain.Action) string {
+			return gate.Step(yard, domain.Action{Verb: domain.VerbConfigApply, Yard: yard})
 		})},
 	"migrate": {attempted: domain.Action{Verb: domain.VerbMigrate},
-		render: gateEntry(func(gate yardGate, yard string, attempted domain.Action) string { return gate.step(yard, attempted) })},
+		render: gateEntry(func(gate releasegate.Gate, yard string, attempted domain.Action) string {
+			return gate.Step(yard, attempted)
+		})},
 	"migrate --check": {attempted: domain.Action{Verb: domain.VerbMigrateCheck},
-		render: gateEntry(func(gate yardGate, yard string, attempted domain.Action) string { return gate.step(yard, attempted) })},
+		render: gateEntry(func(gate releasegate.Gate, yard string, attempted domain.Action) string {
+			return gate.Step(yard, attempted)
+		})},
 }
 
 // parseStep reads the command of a printed step: a bare command, a command
@@ -181,7 +192,7 @@ func (world *recoveryWorld) operatorStep(text string) {
 	switch {
 	case strings.Contains(text, "correct the yard's configuration"):
 		for name, state := range world.yards {
-			state.config = false
+			state.Config = false
 			world.yards[name] = state
 		}
 		world.everyYard = false
@@ -204,22 +215,22 @@ func (world *recoveryWorld) apply(action domain.Action) {
 			world.source = ""
 		}
 	case domain.VerbStopForce:
-		state.unreachable, state.failed = false, true // stopped, not converged until started
+		state.Unreachable, state.Failed = false, true // stopped, not converged until started
 	case domain.VerbStart:
-		state.failed = false
+		state.Failed = false
 	case domain.VerbInit:
 		// Init plans for itself on a running, stopped or uninitialized yard.
-		state.failed, state.drift, state.pending = false, false, false
+		state.Failed, state.Drift, state.Pending = false, false, false
 		if action.Yard == world.filesYard {
 			world.refresh()
 		}
 	case domain.VerbConfigApply:
-		state.drift = false
+		state.Drift = false
 		if action.Yard == world.filesYard {
 			world.refresh()
 		}
 	case domain.VerbIntegrationStatus:
-		state.pending, state.retry = false, "" // the owner's resume finished
+		state.Pending, state.Retry = false, "" // the owner's resume finished
 	}
 	if action.Yard != "" {
 		world.yards[action.Yard] = state
@@ -228,25 +239,25 @@ func (world *recoveryWorld) apply(action domain.Action) {
 
 func TestRecoveryAdviceConvergesFromEveryEntryPoint(t *testing.T) {
 	worlds := map[string]recoveryWorld{
-		"completed successor with drift":          {yards: map[string]yardGateState{"default": {drift: true}, "named": {drift: true}}},
-		"failed peer":                             {yards: map[string]yardGateState{"named": {failed: true}}},
-		"default configuration invalid":           {yards: map[string]yardGateState{"default": {config: true}, "named": {drift: true}}, everyYard: true},
-		"unreachable guest agent":                 {yards: map[string]yardGateState{"named": {unreachable: true}}},
-		"pending owner retry":                     {yards: map[string]yardGateState{"named": {pending: true, retry: "run yard -Y named integration status"}}},
-		"pending owner retry in prose":            {yards: map[string]yardGateState{"named": {pending: true, retry: "restore the settings, then run yard -Y named integration status"}}},
-		"stopped uninitialized yard":              {yards: map[string]yardGateState{"named": {failed: true, drift: true}}},
-		"stopped mid-batch then drift":            {yards: map[string]yardGateState{"a": {drift: true}, "b": {failed: true}}},
-		"file changed after plan":                 {files: "changed", filesYard: "named", yards: map[string]yardGateState{}},
-		"unreadable peer file":                    {files: "unreadable", filesYard: "named", yards: map[string]yardGateState{}},
-		"unowned invalid peer file":               {files: "unowned-invalid", filesYard: "named", yards: map[string]yardGateState{}},
-		"unassessed peer file":                    {files: "unassessed", filesYard: "named", yards: map[string]yardGateState{}},
-		"ready":                                   {yards: map[string]yardGateState{}},
-		"wrong tooling":                           {yards: map[string]yardGateState{"named": {drift: true}}, source: "tooling-dir"},
-		"unreadable store":                        {yards: map[string]yardGateState{"named": {drift: true}}, source: "store"},
-		"pending owner retry outside the grammar": {yards: map[string]yardGateState{"named": {pending: true, retry: "run yard update for a fresh plan and confirmation"}}},
+		"completed successor with drift":          {yards: map[string]releasegate.YardState{"default": {Drift: true}, "named": {Drift: true}}},
+		"failed peer":                             {yards: map[string]releasegate.YardState{"named": {Failed: true}}},
+		"default configuration invalid":           {yards: map[string]releasegate.YardState{"default": {Config: true}, "named": {Drift: true}}, everyYard: true},
+		"unreachable guest agent":                 {yards: map[string]releasegate.YardState{"named": {Unreachable: true}}},
+		"pending owner retry":                     {yards: map[string]releasegate.YardState{"named": {Pending: true, Retry: "run yard -Y named integration status"}}},
+		"pending owner retry in prose":            {yards: map[string]releasegate.YardState{"named": {Pending: true, Retry: "restore the settings, then run yard -Y named integration status"}}},
+		"stopped uninitialized yard":              {yards: map[string]releasegate.YardState{"named": {Failed: true, Drift: true}}},
+		"stopped mid-batch then drift":            {yards: map[string]releasegate.YardState{"a": {Drift: true}, "b": {Failed: true}}},
+		"file changed after plan":                 {files: "changed", filesYard: "named", yards: map[string]releasegate.YardState{}},
+		"unreadable peer file":                    {files: "unreadable", filesYard: "named", yards: map[string]releasegate.YardState{}},
+		"unowned invalid peer file":               {files: "unowned-invalid", filesYard: "named", yards: map[string]releasegate.YardState{}},
+		"unassessed peer file":                    {files: "unassessed", filesYard: "named", yards: map[string]releasegate.YardState{}},
+		"ready":                                   {yards: map[string]releasegate.YardState{}},
+		"wrong tooling":                           {yards: map[string]releasegate.YardState{"named": {Drift: true}}, source: "tooling-dir"},
+		"unreadable store":                        {yards: map[string]releasegate.YardState{"named": {Drift: true}}, source: "store"},
+		"pending owner retry outside the grammar": {yards: map[string]releasegate.YardState{"named": {Pending: true, Retry: "run yard update for a fresh plan and confirmation"}}},
 	}
 	for _, predicate := range []string{"release-options", "journal-absent", "journal-not-complete", "pending-publication", "pending-archive", "recovery-history", "source-proof", "proof-transaction", "proof-artifact"} {
-		worlds["source "+predicate] = recoveryWorld{yards: map[string]yardGateState{"named": {drift: true}}, source: predicate}
+		worlds["source "+predicate] = recoveryWorld{yards: map[string]releasegate.YardState{"named": {Drift: true}}, source: predicate}
 	}
 	// Only these steps may leave the world unready: each names what the
 	// operator must do, and none is a command the gate would refuse.
@@ -292,7 +303,7 @@ func TestRecoveryAdviceConvergesFromEveryEntryPoint(t *testing.T) {
 					if operator {
 						world.operatorStep(text)
 					}
-					if !world.gate().admits(action) {
+					if !world.gate().Admits(action) {
 						t.Fatalf("advised %q is not admitted", text)
 					}
 					key := fmt.Sprintf("%#v|%#v", world, action)
@@ -321,16 +332,16 @@ func TestSourceRefusalNamesItsPredicateAndRemedy(t *testing.T) {
 		"journal-absent":      "yard update (",
 		"tooling-dir":         "run it with the installed yard command; failed: tooling-dir",
 	} {
-		gate := recoveryWorld{yards: map[string]yardGateState{"named": {drift: true}}, source: predicate}.gate()
-		refusal, step := yardGateRefusal("named", gate), gate.step("named", domain.Action{})
+		gate := recoveryWorld{yards: map[string]releasegate.YardState{"named": {Drift: true}}, source: predicate}.gate()
+		refusal, step := releasegate.RepairRefusal("named", gate), gate.Step("named", domain.Action{})
 		if !strings.Contains(step, want) || !strings.Contains(refusal, "next: "+step) || strings.Contains(step, "init") {
 			t.Fatalf("%s: refusal %q, step %q", predicate, refusal, step)
 		}
-		if gate.admits(domain.Action{Verb: domain.VerbInit, Yard: "named"}) || gate.admits(domain.Action{Verb: domain.VerbConfigApply, Yard: "named"}) {
+		if gate.Admits(domain.Action{Verb: domain.VerbInit, Yard: "named"}) || gate.Admits(domain.Action{Verb: domain.VerbConfigApply, Yard: "named"}) {
 			t.Fatalf("%s: a repair was admitted with a refused installed source", predicate)
 		}
 	}
-	if text := (repairSourceRefusal{predicate: "proof-artifact"}).Error(); !strings.Contains(text, "failed: proof-artifact; next: yard update") {
+	if text := (releasegate.SourceRefusal{Predicate: "proof-artifact"}).Error(); !strings.Contains(text, "failed: proof-artifact; next: yard update") {
 		t.Fatalf("refusal text %q", text)
 	}
 }

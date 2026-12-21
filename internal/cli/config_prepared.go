@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/application"
@@ -108,9 +110,9 @@ func (prepared *preparedCommand) prepareConfig(ctx context.Context, _ *initBoots
 		// Apply materializes; it writes no desired configuration. The other
 		// yards of --all-local are optional actions: one that needs repair or
 		// has pending findings is skipped and reported.
-		subject := gateSubject{declared: true, member: memberConfig}
+		subject := releasegate.Subject{Declared: true, Member: releasegate.MemberConfig}
 		for _, target := range targets {
-			subject.acts = append(subject.acts, yardAction{yard: target.Name, optional: true})
+			subject.Acts = append(subject.Acts, releasegate.YardAction{Yard: target.Name, Optional: true})
 		}
 		prepared.setGateSubject(subject)
 		targets = prepared.gateSkipped(targets, true)

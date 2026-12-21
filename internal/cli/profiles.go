@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
@@ -168,7 +170,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if err != nil {
 		return err
 	}
-	prepared.setGateSubject(verbSubject(request.Verb, memberProfileDisable))
+	prepared.setGateSubject(releasegate.VerbSubject(request.Verb, releasegate.MemberProfileDisable))
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return errors.New("profile commands require the owner host; setup uses a protected owner-local credential file")
 	}

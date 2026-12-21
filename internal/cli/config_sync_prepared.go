@@ -12,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
 type configSyncExecution struct {
@@ -424,7 +425,7 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 // gateSubject is what a sync writes: the yards its plan changes, and every
 // yard for a change it cannot place in one yard or a write to Git. Its
 // consumer refreshes act on their yards.
-func (execution *configSyncExecution) gateSubject() gateSubject {
+func (execution *configSyncExecution) gateSubject() releasegate.Subject {
 	paths := make([]string, 0, len(execution.approved.Changes))
 	for _, change := range execution.approved.Changes {
 		paths = append(paths, change.Path)
@@ -437,7 +438,7 @@ func (execution *configSyncExecution) gateSubject() gateSubject {
 	}
 	subject := configSyncSubject(paths, consumers)
 	if execution.action == "config.sync.push" {
-		subject.scope, subject.named = scopeEvery, nil
+		subject.Scope, subject.Named = releasegate.ScopeEvery, nil
 	}
 	return subject
 }

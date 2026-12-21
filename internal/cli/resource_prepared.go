@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"slices"
+
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/command"
@@ -125,11 +127,11 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 	// reversible shutdown without persistent data or external effects, as for
 	// an orphaned ingress. Both facts are always recorded, so the decision in
 	// Execute holds whatever admission is of record there.
-	subject := gateSubject{declared: true, pending: true, member: memberResourceShutdown}
+	subject := releasegate.Subject{Declared: true, Pending: true, Member: releasegate.MemberResourceShutdown}
 	if runner.verb != runner.definition.Shutdown || runner.definition.Shutdown == "" {
-		subject.unfit = fmt.Errorf("only the declared shutdown of resource %s repairs a yard", runner.definition.Command)
+		subject.Unfit = fmt.Errorf("only the declared shutdown of resource %s repairs a yard", runner.definition.Command)
 	} else if err := validateOrphanShutdown(runner.definition, native.Assessment); err != nil {
-		subject.unfit = err
+		subject.Unfit = err
 	}
 	prepared.setGateSubject(subject)
 	handler, err := os.ReadFile(runner.definition.HandlerPath())

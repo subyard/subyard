@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"net"
@@ -26,6 +25,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialmeta"
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
@@ -796,13 +798,13 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 	}
 	results := cli.allOwnerInventoriesForStatus(ctx, loaded)
 	releases := cli.summaryReleaseReadiness(ctx, loaded, results)
-	var localGate yardGate
+	var localGate releasegate.Gate
 	yardScoped := false
 	if len(releases) != 0 {
 		localGate, yardScoped = cli.statusYardGate(ctx, releases[0])
 	}
 	if yardScoped {
-		fmt.Fprintln(cli.options.Stdout, localGate.releaseLine())
+		fmt.Fprintln(cli.options.Stdout, localGate.ReleaseLine())
 	}
 	cli.printSummaryCredentialRotationHint(ctx, loaded)
 	code := 0
@@ -1040,7 +1042,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 	cli.printCredentialRotationHint(ctx, loaded, "  ")
 	readiness := cli.releaseReadiness(ctx)
 	if gate, ok := cli.statusYardGate(ctx, readiness); ok {
-		fmt.Fprintln(cli.options.Stdout, "  "+gate.releaseLine())
+		fmt.Fprintln(cli.options.Stdout, "  "+gate.ReleaseLine())
 		cli.printYardAttention(gate, loaded.Context.YardName)
 		cli.printNetworkManagerRebootReminder()
 		return 0

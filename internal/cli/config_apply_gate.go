@@ -309,8 +309,8 @@ func (cli *CLI) finishConfigApplyRepair(
 		return nil, err
 	}
 	if outcome != nil {
-		if gate, ok := cli.yardScopedGate(outcome, inspection); ok && !gate.state(permit.yard).repairOnly() {
-			return gate.otherYardFindings(permit.yard), nil
+		if gate, ok := cli.yardScopedGate(outcome, inspection); ok && !gate.State(permit.yard).RepairOnly() {
+			return gate.OtherYardFindings(permit.yard), nil
 		}
 	}
 	if outcome != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"github.com/Subyard/Subyard/internal/releasegate"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
@@ -206,7 +208,7 @@ type preparedCommand struct {
 	// admission is how this command passed the release gate; subject is what
 	// its prepare declared to the gate. Only the gate methods read them.
 	gateRecord   *gateAdmission
-	gateDeclared *gateSubject
+	gateDeclared *releasegate.Subject
 	// gatePlanned is the repair an RPC plan was made under, when execute
 	// re-admitted it.
 	gatePlanned *gateAdmission
@@ -750,7 +752,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 			return domain.AdapterResult{}, err
 		}
 	}
-	if admission != nil && admission.kind == admissionRead && planHasEffect(prepared.Plan) {
+	if admission != nil && admission.kind == admissionRead && releasegate.PlanHasEffect(prepared.Plan) {
 		return domain.AdapterResult{}, errors.New("this invocation was admitted as read-only and cannot run its effects; rerun it without read-only options")
 	}
 	return prepared.commitResult(ctx, func() (domain.AdapterResult, error) { return prepared.execute(ctx, orchestrator, diagnostics) })
@@ -941,7 +943,7 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 	if err != nil {
 		return err
 	}
-	prepared.setGateSubject(lifecycleSubject(prepared.Definition.Name))
+	prepared.setGateSubject(releasegate.LifecycleSubject(prepared.Definition.Name))
 	prepared.policy = execution.policy(prepared.Definition, prepared.Loaded.Context)
 	if err := prepared.CLI.observeLifecycleExecution(ctx, prepared.Loaded.Context, execution); err != nil {
 		return err
@@ -1175,7 +1177,7 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 	if err != nil {
 		return err
 	}
-	prepared.setGateSubject(gateSubject{declared: true, member: memberTeardown, pending: true})
+	prepared.setGateSubject(releasegate.Subject{Declared: true, Member: releasegate.MemberTeardown, Pending: true})
 	if execution.full {
 		if err := prepared.CLI.checkNativeTargets(prepared.Loaded, true, nil); err != nil {
 			return err

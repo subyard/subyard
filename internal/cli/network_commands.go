@@ -22,6 +22,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerservice"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
@@ -595,7 +596,7 @@ func (adapter networkPolicyAdapter) Run(ctx context.Context, request domain.Adap
 // stops or starts, its updated yards and every yard pending start, and the
 // endpoints of a link or unlink. Each is a required action; a yard the plan
 // restarts also refuses it while it has pending findings.
-func networkGateSubject(plan yardnetwork.Plan, endpoints []string) gateSubject {
+func networkGateSubject(plan yardnetwork.Plan, endpoints []string) releasegate.Subject {
 	restarted := map[string]bool{}
 	var order []string
 	add := func(name string) {
@@ -615,9 +616,9 @@ func networkGateSubject(plan yardnetwork.Plan, endpoints []string) gateSubject {
 	for _, name := range endpoints {
 		add(name)
 	}
-	subject := gateSubject{declared: true, host: true, pending: true}
+	subject := releasegate.Subject{Declared: true, Host: true, Pending: true}
 	for _, name := range order {
-		subject.acts = append(subject.acts, yardAction{yard: name, refusePending: restarted[name]})
+		subject.Acts = append(subject.Acts, releasegate.YardAction{Yard: name, RefusePending: restarted[name]})
 	}
 	return subject
 }

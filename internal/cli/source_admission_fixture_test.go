@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
@@ -617,13 +618,13 @@ func TestCompletedReleaseWithDriftAdmitsItsRepairs(t *testing.T) {
 	if _, err := program.repairSources(context.Background()); err != nil {
 		t.Fatalf("installed source refused: %v", err)
 	}
-	gate := program.withSource(context.Background(), yardGate{yards: map[string]*yardGateState{"default": {drift: true}}, order: []string{"default"}})
+	gate := program.withSource(context.Background(), releasegate.Gate{Yards: map[string]*releasegate.YardState{"default": {Drift: true}}, Order: []string{"default"}})
 	for _, action := range []domain.Action{{Verb: domain.VerbConfigApply, Yard: "default"}, {Verb: domain.VerbInit, Yard: "default"}} {
-		if gate.source != nil || !gate.admits(action) {
-			t.Fatalf("%s refused: next %s", domain.RenderAction(action), gate.step("default", domain.Action{}))
+		if gate.Source != nil || !gate.Admits(action) {
+			t.Fatalf("%s refused: next %s", domain.RenderAction(action), gate.Step("default", domain.Action{}))
 		}
 	}
-	if step := gate.step("default", domain.Action{}); step != "yard -Y default init" && step != "yard -Y default config apply" {
+	if step := gate.Step("default", domain.Action{}); step != "yard -Y default init" && step != "yard -Y default config apply" {
 		t.Fatalf("advice %q", step)
 	}
 }
