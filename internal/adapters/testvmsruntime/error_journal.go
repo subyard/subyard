@@ -77,7 +77,7 @@ func journalRecordFor(event BrokerEvent) (JournalRecord, bool) {
 	outcome := event.Outcome
 	switch event.Kind {
 	case "lease.stop_failed", "slot.quarantined", "recovery.failed", "vm.force_stop_planned",
-		"vm.force_stop_failed", "reaper.fatal", "incus.slow",
+		"vm.force_stop_failed", "reaper.fatal", "incus.slow", "base_builder.rebuild",
 		"guest.reset-restart-failed", "guest.reset-restart-refused":
 		if outcome == "" {
 			outcome = "error"

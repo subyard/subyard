@@ -366,6 +366,35 @@ func ownedQEMUProcess(proc, pid, uuid string) bool {
 	return false
 }
 
+// killOwnedQEMU ends the VM's QEMU process once an Incus force stop has not. Incus waits
+// without a bound for a QEMU whose monitor no longer answers, but completes the stop when
+// that process exits. The handle is taken before the UUID check, so a reused PID is never hit.
+func (runtime *Runtime) killOwnedQEMU(ctx context.Context, proc, runDir, vm string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	uuid, err := runtime.incus(ctx, "config", "get", vm, "volatile.uuid", "--project", runtime.Config.Project)
+	if err != nil {
+		return err
+	}
+	body, err := safefs.ReadRegular(filepath.Join(runDir, runtime.Config.Project+"_"+vm, "qemu.pid"), safefs.ReadOptions{MaxBytes: 32})
+	if err != nil {
+		return err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil || pid <= 1 {
+		return errors.New("invalid Incus qemu.pid")
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer process.Release()
+	if !ownedQEMUProcess(proc, strconv.Itoa(pid), strings.TrimSpace(uuid)) {
+		return errors.New("cannot verify QEMU PID against Incus UUID")
+	}
+	return process.Kill()
+}
+
 func (runtime *Runtime) bootQEMUProcess(ctx context.Context, vm string) string {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -398,6 +427,16 @@ func qemuBootSnapshot(ctx context.Context, proc, pid, uuid string, sleep func(co
 	state, _, _ = strings.Cut(state, "\n")
 	var out strings.Builder
 	fmt.Fprintln(&out, "State:", cmp.Or(strings.TrimSpace(state), "unreadable: process State unavailable"))
+	// A crashed QEMU stays in its state while the kernel hands its core to the host's handler.
+	_, dumping, _ := strings.Cut(string(status), "\nCoreDumping:")
+	dumping, _, _ = strings.Cut(dumping, "\n")
+	fmt.Fprintln(&out, "CoreDumping:", cmp.Or(strings.TrimSpace(dumping), "unreadable"))
+	pattern, _ := os.ReadFile(filepath.Join(proc, "sys/kernel/core_pattern"))
+	fmt.Fprintln(&out, "core_pattern:", cmp.Or(strings.TrimSpace(string(pattern)), "unreadable"))
+	cpuinfo, _ := os.ReadFile(filepath.Join(proc, "cpuinfo"))
+	_, model, _ := strings.Cut(string(cpuinfo), "\nmodel name\t: ")
+	model, _, _ = strings.Cut(model, "\n")
+	fmt.Fprintln(&out, "host CPU:", cmp.Or(strings.TrimSpace(model), "unreadable"))
 	tasks, err := os.Open(filepath.Join(dir, "task"))
 	var tids []string
 	if err == nil {

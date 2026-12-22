@@ -44,6 +44,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var validationFault string
 	var guestLogAttempts int
 	var rebootPolls int
+	// gracefulStop, when set, answers a graceful builder stop; an error leaves the VM running.
+	var gracefulStop func() error
 	const aptNetworkFixture = "Default routes (IPv4): default via 192.0.2.1\n" +
 		"Default routes (IPv6): (none reported)\nDNS resolver (/etc/resolv.conf):\n" +
 		"nameserver 192.0.2.53\nConfigured APT mirrors: 1\n" +
@@ -164,7 +166,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			}
 			wantRawQEMU := ""
 			if imageArchitecture() == "x86_64" {
-				wantRawQEMU = "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n\n[device \"qemu_gpu\"]\n"
+				wantRawQEMU = "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n\n[device \"qemu_gpu\"]\n\n[machine]\ndump-guest-core = \"off\"\n"
 			}
 			if properties()["raw.qemu.conf"] != wantRawQEMU {
 				return nil, nil, errors.New("builder sleep configuration does not match architecture")
@@ -185,7 +187,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return nil, nil, errors.New("base published without post-upgrade boot validation")
 			}
 			publications++
-			published := []string{fingerprint, refreshedFingerprint, retriedFingerprint}[publications-1]
+			published := []string{fingerprint, refreshedFingerprint, retriedFingerprint, strings.Repeat("1", 64), strings.Repeat("2", 64)}[publications-1]
 			images[published] = incusImage{Fingerprint: published, Architecture: imageArchitecture(), Type: "virtual-machine", Properties: properties()}
 		case strings.HasPrefix(command, "query /1.0/images/"):
 			selected := strings.TrimSuffix(strings.TrimPrefix(args[1], "/1.0/images/"), "?project=default")
@@ -293,6 +295,11 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return []byte("passwordauthentication no"), nil, nil
 			}
 		case strings.HasPrefix(command, "stop e2e-base-1 "):
+			if gracefulStop != nil && !slices.Contains(args, "--force") {
+				if err := gracefulStop(); err != nil {
+					return nil, nil, err
+				}
+			}
 			builderRunning = false
 			if recipeCompleted {
 				stoppedAfterRecipe = true
@@ -685,4 +692,84 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			t.Fatalf("expected a fresh base and cleared diagnostics, got %q, deferred=%q error=%q", retried.BaseFingerprint, status.BaseRefreshDeferred, status.LastBuildError)
 		}
 	})
+	for index, scenario := range []struct {
+		name  string
+		stuck []int // graceful stops, counted from one, that use their whole budget
+		stops int
+		fails bool
+	}{
+		{"before validation", []int{1}, 3, false},
+		{"before publication", []int{2}, 4, false},
+		{"in both builds", []int{1, 2}, 2, true},
+	} {
+		t.Run("builder that does not power off "+scenario.name, func(t *testing.T) {
+			clock, stops, guestLogs := now.Add(time.Duration(3+index)*time.Hour), 0, guestLogAttempts
+			rt := newRuntime()
+			rt.Now = func() time.Time { return clock }
+			rt.Sleep = func(ctx context.Context, delay time.Duration) error { clock = clock.Add(delay); return ctx.Err() }
+			drain := func() {
+				for len(building) > 0 {
+					<-building
+				}
+			}
+			drain()
+			gracefulStop = func() error {
+				drain()
+				stops++
+				if !slices.Contains(scenario.stuck, stops) {
+					return nil
+				}
+				clock = clock.Add(gracefulStopTimeout)
+				return &CommandError{Name: "incus", ExitCode: 1, Message: "Failed shutting down instance"}
+			}
+			defer func() { gracefulStop = nil }()
+			before, err := rt.eventRecorder().Export()
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeBuilds, beforePublications := builds, publications
+			started := clock
+			err = rt.RefreshBase(ctx, store, EnvironmentPair)
+			if (err != nil) != scenario.fails || stops != scenario.stops || builds-beforeBuilds != 2 ||
+				(publications == beforePublications) != scenario.fails {
+				t.Fatalf("err=%v stops=%d builds=%d publications=%d", err, stops, builds-beforeBuilds, publications-beforePublications)
+			}
+			if err != nil && (failureOutcome(err) != "timeout" || strings.Contains(err.Error(), "did not become ready") ||
+				!strings.Contains(err.Error(), "base builder power-off did not finish within 1m0s")) {
+				t.Fatalf("misleading power-off failure: %v", err)
+			}
+			// The guest is shutting down, so no time goes to waiting for its agent.
+			if guestLogAttempts-guestLogs != len(scenario.stuck) || clock.Sub(started) > time.Duration(len(scenario.stuck))*gracefulStopTimeout+10*time.Second {
+				t.Fatalf("waited for a stopping guest: %d log reads, %s", guestLogAttempts-guestLogs, clock.Sub(started))
+			}
+			after, exportErr := rt.eventRecorder().Export()
+			if exportErr != nil {
+				t.Fatal(exportErr)
+			}
+			incidents := slices.DeleteFunc(after.Incidents, func(incident IncidentArtifact) bool {
+				return slices.ContainsFunc(before.Incidents, func(old IncidentArtifact) bool { return old.IncidentID == incident.IncidentID })
+			})
+			if len(incidents) != len(scenario.stuck) {
+				t.Fatalf("%d incidents, want one per stuck builder", len(incidents))
+			}
+			for _, incident := range incidents {
+				if !strings.Contains(incident.Diagnostics["readiness"], builderPowerOffPhase) || incident.Diagnostics["boot_qemu_process"] == "" ||
+					incident.Diagnostics[builderEventsSection] != builderStopRecords {
+					t.Fatalf("incident lost the power-off evidence: %v", incident.Diagnostics)
+				}
+			}
+			rebuilds := 0
+			for _, event := range after.Events {
+				if event.Kind == "base_builder.rebuild" && !slices.ContainsFunc(before.Events, func(old BrokerEvent) bool { return old.EventID == event.EventID }) {
+					rebuilds++
+					if !slices.ContainsFunc(incidents, func(incident IncidentArtifact) bool { return incident.IncidentID == event.IncidentID }) || event.Outcome != "timeout" {
+						t.Fatalf("rebuild event does not name its incident: %+v", event)
+					}
+				}
+			}
+			if rebuilds != 1 {
+				t.Fatalf("%d rebuild events, want one", rebuilds)
+			}
+		})
+	}
 }

@@ -798,8 +798,12 @@ func (runtime *Runtime) stopRunningVM(ctx context.Context, vm string) error {
 		now = time.Now
 	}
 	started := now()
-	_, stopErr := runtime.incus(ctx, "stop", vm, "--project", runtime.Config.Project,
+	// Incus does not apply its timeout to the power-off request itself, so a QEMU that no
+	// longer answers would hold the client. The margin lets Incus report its own timeout.
+	stopCtx, cancelStop := context.WithTimeout(ctx, gracefulStopTimeout+15*time.Second)
+	_, stopErr := runtime.incus(stopCtx, "stop", vm, "--project", runtime.Config.Project,
 		"--timeout", "60")
+	cancelStop()
 	elapsed := now().Sub(started).Round(time.Second)
 	state, stateErr := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
 	if stateErr == nil && strings.TrimSpace(state) == "STOPPED" {

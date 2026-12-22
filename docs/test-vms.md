@@ -1617,8 +1617,10 @@ If a disposable guest remains `RUNNING` after recovery's 60-second graceful stop
 a fresh durable incident and force-stop event before refreshing the exact project, generation and
 lease-epoch markers. It then attempts the same native force stop and verifies `STOPPED` before
 deletion. Cancellation, unavailable state, changed
-ownership or evidence-write failure prevents escalation. Retained legacy guests and base-image
-builders use graceful stop. Incus or kernel failures can still delay recovery through its normal
+ownership or evidence-write failure prevents escalation. Retained legacy guests
+and base-image builders use graceful stop; discarding a failed builder uses the same bounded force
+stop. Incus waits without a bound for a QEMU whose monitor no longer answers, so if that stop does
+not end, the broker kills the builder's QEMU process after checking it against the instance UUID. Incus or kernel failures can still delay recovery through its normal
 retry schedule.
 
 The root reaper starts recovery immediately after the incident is durable. Failed rebuilds retry
@@ -1856,6 +1858,15 @@ incident keeps them. Like `builder_incident`, the section is visible to operator
 diagnostics only, never in an agent's incident archive. The records time who requested a stop,
 the QMP shutdown reason, the QEMU exit and the host cleanup, which the warning-level journal and a
 self-stopped VM's empty console do not keep. Each successful builder stop prints its duration.
+A builder VM that does not power off within the 60-second graceful stop fails with phase
+`builder-power-off`. The broker saves the builder incident, whose `boot_qemu_process` section holds
+the QEMU state, whether the kernel is dumping its core, the host's `core_pattern`, vCPU time and the
+host CPU model. It then records `base_builder.rebuild` with that incident, also in the pool error
+journal, discards the builder and builds the base once more. A second failure fails the build.
+QEMU 9.0 can crash when Incus sends `quit` while a guest is already powering off
+([fixed upstream](https://gitlab.com/qemu-project/qemu/-/commit/03f50d7ee756eecbd4481c3008b5e01e999729c7)).
+Where `core_pattern` pipes cores to a handler, the kernel keeps the dead QEMU until the dump ends,
+so x86_64 test VMs set `dump-guest-core = "off"`, which leaves guest memory out of it.
 Manual refresh has no allocation lease and uses the reserved incident identity `slot-000`, with
 zero generation/epoch and no lease attribution; it never creates a pool slot. Builder incidents
 retain the producing yard source and identify `resource_kind=base_builder` in diagnostics.
