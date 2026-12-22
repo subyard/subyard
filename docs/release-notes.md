@@ -1,6 +1,46 @@
 # Release notes
 
-## Unreleased
+## 0.41.0
+
+### Stuck updates with Claude or Codex
+
+- A yard with Claude or Codex that was stopped during an update from 0.37.0 or earlier to
+  0.38.0–0.40.1 could never finish it: after the yard started, `yard migrate` ended with
+  `release transition recovering: code=dependency-unavailable` on every retry. To recover, start the
+  yard, run `yard update --yes`, then `yard migrate --check`.
+
+### CLI exit codes and audit
+
+- Usage errors exit `2` and operation failures exit `1` in every command. Scripts that expect `1` for
+  bad arguments need a change.
+- Over RPC, usage errors are `invalid_params` and operation failures `plan_failed`, including `start`
+  and `stop` when Incus is unavailable. Remote refusals stay `invalid_params`.
+- Help and standalone queries such as `yard status` and `yard yards` write no command audit. A refused
+  `yard teardown --full` is recorded on a best-effort basis, only while no uninstall is pending and
+  the audit directory exists.
+- `yard update --version X --check` records no update history.
+
+### One installation per host
+
+- A first installation is refused when the host's Incus already holds projects of another Subyard
+  installation. The refusal names that installation and how to remove it. Existing installations
+  keep updating, also on a host that already has two.
+
+### Updates
+
+- `yard update` refuses before any change when `SUBYARD_KEYS_SYSTEMD_DIR`, `SUBYARD_KEYS_TOOLS_DIR` or
+  `SUBYARD_POWER_LIBEXEC_DIR` in its environment differs from the value the update will use.
+
+### Yard temporary files
+
+- Ageing of `/tmp` in container yards no longer stops while the yard has a zombie process. It now
+  runs every six hours instead of hourly.
+
+### Subyard development profile
+
+- `subyard-dev` trims the oldest idle Cargo build output under `/srv/workspaces` and
+  `/srv/cache/cargo-build` once Cargo targets exceed `SUBYARD_CARGO_TARGET_LIMIT` (`30G` by default).
+  Output changed in the last two hours or in use by Cargo is kept.
 
 ### Herdr
 
