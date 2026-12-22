@@ -182,12 +182,14 @@ machine_id() {
   return 1
 }
 yard herdr connect --yes > "$state/connect.log" 2>&1
-grep -Fq "$name: added Herdr machine" "$state/connect.log"
-connected=$(machine_id)
+grep -Fq "$name: added Herdr machine" "$state/connect.log" ||
+  fail 'connect did not add the yard'
+connected=$(machine_id) || fail 'the added machine did not connect'
 [ "$connected" = "$(guest_dev /usr/local/libexec/subyard/herdr-profile observe | jq -r .Core.ID)" ] ||
   fail 'the added machine is not the yard Core'
 yard herdr connect --check > "$state/connect-repeat.log" 2>&1
-grep -Fq "$name: unchanged: already Herdr machine" "$state/connect-repeat.log"
+grep -Fq "$name: unchanged: already Herdr machine" "$state/connect-repeat.log" ||
+  fail 'connect --check does not see the machine that connect added'
 unpublished || fail 'connect changed the yard ingress'
 
 stage 'verify up publishes once Tailscale is there: kick, key-only SSH and ClientAlive convergence'

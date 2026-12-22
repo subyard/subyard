@@ -74,12 +74,13 @@ func (row yardRow) selector() string { return row.YardRef.HostID + "/" + row.Yar
 // machine list and the yard is only observed over its SSH alias. The yard
 // command resolves yards, routes and SSH trust.
 type connector struct {
-	yard, home, socket, configHome string
-	check                          bool
-	disabled                       bool // The selected local yard has no herdr profile.
-	incus                          bool // This computer has Incus.
-	ssh                            string
-	stdout, stderr                 io.Writer
+	yard, home, configHome string
+	sockets                []string // Where Herdr Core of this computer can listen.
+	check                  bool
+	disabled               bool // The selected local yard has no herdr profile.
+	incus                  bool // This computer has Incus.
+	ssh                    string
+	stdout, stderr         io.Writer
 }
 
 type connectOptions struct{ all, check bool }
@@ -123,7 +124,7 @@ func connect(args []string) error {
 		return err
 	}
 	connector := connector{yard: os.Getenv("SUBYARD_DISPATCH_PATH"), home: home, configHome: os.Getenv("SUBYARD_CONFIG_HOME"), check: options.check, ssh: "ssh",
-		socket: fmt.Sprintf("/run/user/%d/herdr-core/default.sock", os.Getuid()), stdout: os.Stdout, stderr: os.Stderr}
+		sockets: localCoreSockets(home), stdout: os.Stdout, stderr: os.Stderr}
 	// Only the owner knows the profiles of a remote yard.
 	connector.disabled = os.Getenv("ACCESS_KIND") != "remote" && !slices.Contains(strings.Fields(os.Getenv("ENVIRONMENT_PROFILES")), "herdr")
 	_, incusErr := exec.LookPath("incus")
@@ -280,7 +281,7 @@ func (connector connector) connectYard(row yardRow, alias string) (string, error
 	}
 	// hc starts a stopped local Core, so --check does not ask it then.
 	hc, hcErr := findHC(connector.home)
-	known := hcErr == nil && (!connector.check || listening(connector.socket))
+	known := hcErr == nil && (!connector.check || slices.ContainsFunc(connector.sockets, listening))
 	var machines []machine
 	var listErr error
 	if known {
@@ -323,6 +324,20 @@ func (connector connector) connectYard(row yardRow, alias string) (string, error
 		return "", fmt.Errorf("add Herdr machine %s: %w", name, err)
 	}
 	return fmt.Sprintf("added Herdr machine %s through SSH alias %s", name, alias), nil
+}
+
+// localCoreSockets lists where hc starts a Core: in the runtime directory, or in
+// the state directory of a login without one. While Core runs at any of them, hc
+// connects to it or names the mismatch, and starts no other.
+func localCoreSockets(home string) []string {
+	sockets := []string{
+		fmt.Sprintf("/run/user/%d/herdr-core/default.sock", os.Getuid()),
+		filepath.Join(home, ".local", "state", "herdr-core", "default", "default.sock"),
+	}
+	if runtime := os.Getenv("XDG_RUNTIME_DIR"); runtime != "" {
+		sockets = append(sockets, filepath.Join(runtime, "herdr-core", "default.sock"))
+	}
+	return sockets
 }
 
 // listening reports a running local Core, whatever its protocol: only hc talks to it.

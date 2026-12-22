@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func newConnectFixture(t *testing.T, machines string, running bool) *connectFixt
 	root := testkit.TempDir(t)
 	fixture := &connectFixture{root: root}
 	fixture.connector = connector{yard: filepath.Join(root, "yard"), home: root, incus: true, ssh: filepath.Join(root, "ssh"),
-		socket: filepath.Join(root, "absent.sock"), stdout: &fixture.stdout, stderr: &fixture.stderr}
+		sockets: []string{filepath.Join(root, "absent.sock")}, stdout: &fixture.stdout, stderr: &fixture.stderr}
 	if err := os.MkdirAll(filepath.Join(root, ".local", "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,7 @@ case "$*" in *broken*) exit 1 ;; *' shell -- true') : > '`+root+`/trusted' ;; es
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { listener.Close() })
-		fixture.socket = path
+		fixture.sockets = append(fixture.sockets, path)
 	}
 	for name, value := range map[string]string{"PATH": "/usr/bin:/bin", "YARD_NAME": "default", "ACCESS_KIND": "local", "SSH_HOST": "yard", "ASSUME_YES": "1"} {
 		t.Setenv(name, value)
@@ -131,6 +132,40 @@ func TestConnectCheckDoesNotStartLocalCore(t *testing.T) {
 	fixture.write(t, ".local/bin/hc", "#!/bin/sh\n[ \"$1\" = --version ] && echo 'hc 0.1.23' && exit\nexit 9\n")
 	if err := fixture.connectSelected(); err != nil || !strings.Contains(fixture.stdout.String(), "existing machines are checked") {
 		t.Fatalf("err=%v stdout=%s", err, fixture.stdout.String())
+	}
+}
+
+// hc starts Core in the runtime directory, or in the state directory when the
+// login has none.
+func TestConnectCheckFindsLocalCoreOfAnyLogin(t *testing.T) {
+	for name, path := range map[string]string{
+		"runtime directory":    "run/herdr-core/default.sock",
+		"no runtime directory": ".local/state/herdr-core/default/default.sock",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newConnectFixture(t, `{"id":"yard-core","name":"mine","target":"yard","via":false}`, false)
+			fixture.check = true
+			// A socket path is limited to about 100 bytes.
+			home := testkit.SocketDir(t)
+			t.Setenv("XDG_RUNTIME_DIR", "")
+			if name == "runtime directory" {
+				t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+			}
+			// The computer that runs this test can have its own Core.
+			fixture.sockets = slices.DeleteFunc(localCoreSockets(home), func(path string) bool { return strings.HasPrefix(path, "/run/user/") })
+			socket := filepath.Join(home, path)
+			if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			if err := fixture.connectSelected(); err != nil || !strings.Contains(fixture.stdout.String(), "unchanged: already Herdr machine mine") {
+				t.Fatalf("err=%v stdout=%s", err, fixture.stdout.String())
+			}
+		})
 	}
 }
 
