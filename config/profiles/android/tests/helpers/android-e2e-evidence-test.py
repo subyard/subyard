@@ -707,6 +707,7 @@ controller_context = remote_source[context_start:remote_source.index('\n}\n', co
 with tempfile.TemporaryDirectory(prefix='android-controller-context-', dir='/tmp') as directory:
     script = ('''set -euo pipefail
 work="$1"; controller_home="$1/controller-home"
+mkdir "$work/host-bin" && ln -s "$(command -v bash)" "$work/host-bin/bash"
 android_candidate_command() { "$@"; }
 export YARD_RUNTIME_ROOT=/owner/runtime SUBYARD_REPOSITORY_ROOT=/owner/source YARD_ENGINE_PATH=/owner/engine
 ''' + controller_context + '''
@@ -714,6 +715,7 @@ controller_context bash -euc '
   [ "$SUBYARD_CONFIG_HOME" = "$1/controller-config" ]
   [ "$SUBYARD_HOME" = "$1/controller-data" ]
   [ "$INCUS_DIR" = "$1/controller-incus" ] && [ ! -e "$INCUS_DIR" ]
+  [ "$PATH" = "$1/client-bin:$1/host-bin" ]
   [ "$YARD_RUNTIME_ROOT" = "$SUBYARD_HOME/runtime" ]
   [ "$HOME" = "$1/controller-home" ]
   [ -z "${SUBYARD_REPOSITORY_ROOT:-}${YARD_ENGINE_PATH:-}" ]
