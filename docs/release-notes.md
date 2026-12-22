@@ -31,6 +31,13 @@
 - `yard update` refuses before any change when `SUBYARD_KEYS_SYSTEMD_DIR`, `SUBYARD_KEYS_TOOLS_DIR` or
   `SUBYARD_POWER_LIBEXEC_DIR` in its environment differs from the value the update will use.
 
+### Security updates
+
+- Built with Go 1.26.12, which fixes five vulnerabilities in the Go HTTP and multipart code that
+  Subyard uses: GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+- SSH keys of the obsolete DSA type (`ssh-dss`) are no longer recognized. OpenSSH disables them by
+  default.
+
 ### Yard temporary files
 
 - Ageing of `/tmp` in container yards no longer stops while the yard has a zombie process. It now
