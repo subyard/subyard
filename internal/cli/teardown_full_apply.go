@@ -86,17 +86,18 @@ func (cli *CLI) rebindRestartedInstances(ctx context.Context, saved *uninstall.R
 		return nil
 	}
 	incusPort, _ := cli.statusPorts()
+	var refusals []error
 	for index := range saved.Yards {
 		yard := &saved.Yards[index]
 		live, err := incusPort.TeardownInventory(ctx, yard.Context.IncusProject)
-		if err != nil {
-			return err
+		if err == nil {
+			err = yard.RebindInstances(live)
 		}
-		if err := yard.RebindInstances(live); err != nil {
-			return fmt.Errorf("yard %s: %w", yard.Context.YardName, err)
+		if err != nil {
+			refusals = append(refusals, fmt.Errorf("yard %s: %w", yard.Context.YardName, err))
 		}
 	}
-	return nil
+	return domain.CollectRefusals(refusals...)
 }
 
 func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *fullTeardown, diagnostics io.Writer) (result domain.AdapterResult, err error) {

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -84,7 +86,7 @@ func TestFullTeardownResumesAcrossHostReboot(t *testing.T) {
 		{name: "cleared without a reboot", boot: boot, cleared: true, refusal: "reboot this host, then run the same command again"},
 		{name: "same boot", boot: boot},
 		{name: "released plan", boot: ""},
-		{name: "released plan with a cleared /tmp", boot: "", cleared: true, refusal: "no recorded boot ID proves a host reboot"},
+		{name: "released plan with a cleared /tmp", boot: "", cleared: true, refusal: "no supported command continues this plan"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newFixture(t, withEnv("SUBYARD_OPERATION_ID=resume"))
@@ -261,10 +263,12 @@ func TestFullTeardownRecognizesYardsAfterHostReboot(t *testing.T) {
 		return run, published
 	}
 
+	live("first", "b", "f")
 	live("second", "b", "f")
-	if run, removals := resume(); run.Code == 0 || len(removals) != 0 || !strings.Contains(run.Stderr, "yard second: ") || !strings.Contains(run.Stderr, "more than a host reboot changes") {
-		t.Fatalf("another instance: exit=%d removals=%d stderr=%s", run.Code, len(removals), run.Stderr)
+	if run, removals := resume(); run.Code == 0 || len(removals) != 0 || !strings.Contains(run.Stderr, "yard first: ") || !strings.Contains(run.Stderr, "yard second: ") || !strings.Contains(run.Stderr, "more than a host reboot changes") {
+		t.Fatalf("other instances: exit=%d removals=%d stderr=%s", run.Code, len(removals), run.Stderr)
 	}
+	delete(incus.yards, "subyard-first")
 	if current, plan := saved(); current != digest("a") || plan.OwnerLockBoot != earlierBoot {
 		t.Fatal("a refused resume changed the saved plan")
 	}
@@ -272,10 +276,26 @@ func TestFullTeardownRecognizesYardsAfterHostReboot(t *testing.T) {
 	if run, removals := resume(); !slices.Equal(removals, []string{digest("b")}) {
 		t.Fatalf("restarted yard: exit=%d removals=%v stderr=%s", run.Code, removals, run.Stderr)
 	}
-	// The same boot stays strict, whatever changed.
-	live("second", "c", "e")
-	if run, _ := resume(); run.Code == 0 || !strings.Contains(run.Stderr, "teardown resource set or binding changed") {
-		t.Fatalf("same boot: exit=%d stderr=%s", run.Code, run.Stderr)
+	// The same boot stays strict, whatever changed, and offers a reboot only
+	// where the resume after it accepts the yard.
+	foreign := ports.TeardownResource{Kind: "volume", Name: "added", Binding: digest("d")}
+	for _, change := range []struct {
+		name    string
+		restart string
+		added   []ports.TeardownResource
+		reboot  bool
+	}{
+		{name: "another instance", restart: "f"},
+		{name: "restarted with an added volume", restart: "e", added: []ports.TeardownResource{foreign}},
+		{name: "restarted", restart: "e", reboot: true},
+	} {
+		live("second", "c", change.restart)
+		incus.yards["subyard-second"] = append(incus.yards["subyard-second"], change.added...)
+		run, _ := resume()
+		if run.Code == 0 || !strings.Contains(run.Stderr, "teardown resource set or binding changed") ||
+			strings.Contains(run.Stderr, "reboot this host, then run the same command again") != change.reboot {
+			t.Fatalf("same boot, %s: exit=%d stderr=%s", change.name, run.Code, run.Stderr)
+		}
 	}
 	current, next := saved()
 	if current != digest("b") {
@@ -287,5 +307,45 @@ func TestFullTeardownRecognizesYardsAfterHostReboot(t *testing.T) {
 	}
 	if run, removals := resume(); !slices.Equal(removals, []string{digest("c")}) {
 		t.Fatalf("second reboot: exit=%d removals=%v stderr=%s", run.Code, removals, run.Stderr)
+	}
+}
+
+// The first publication carries everything a resume after a reboot relies on.
+func TestFullTeardownRecordsBootAndInstancesBeforeRemoval(t *testing.T) {
+	boot := yardstate.BootID()
+	if boot == "" {
+		t.Skip("this host exposes no boot ID")
+	}
+	fixture := newFixture(t)
+	store, plan := interruptedFullUninstall(t, fixture, "", false)
+	if err := store.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	lock, unlock, err := uninstall.OwnerLock(t.Context(), fixture.DataHome, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	program := fixture.New(Options{AdapterRunner: &testkit.ScriptedAdapter{}})
+	program.ownerMutationLock = &lock
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("e", 64)
+	plan.Stage, plan.OwnerLock = uninstall.RecoveryPrepared, nil
+	plan.Yards = []uninstall.RecoveryYard{{Context: loaded.Context, Snapshot: &teardownSnapshot{
+		Resources: []ports.TeardownResource{{Kind: "instance", Name: "yard", Binding: strings.Repeat("a", 64), RestartBinding: digest}}}}}
+	execution := &fullTeardown{full: true, Assessed: true, RecoveryPlan: plan}
+	orchestrator := &application.Orchestrator{Runner: &testkit.ScriptedAdapter{}}
+	if _, err := program.executeFullTeardown(t.Context(), orchestrator, loaded, domain.OperationPlan{OperationID: "fresh"}, execution, io.Discard); err == nil {
+		t.Fatal("removal completed without an adapter")
+	}
+	saved, _, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.OwnerLockBoot != boot || saved.OwnerLock == nil || saved.Yards[0].RestartBindings["yard"] != digest {
+		t.Fatalf("saved boot=%q lock=%v instances=%v", saved.OwnerLockBoot, saved.OwnerLock, saved.Yards[0].RestartBindings)
 	}
 }

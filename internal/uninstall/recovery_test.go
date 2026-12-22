@@ -604,6 +604,29 @@ func TestRebindPublishesLockAndInstancesTogether(t *testing.T) {
 	}
 }
 
+// Only two known, different boots prove a reboot; each other case names its own
+// way forward.
+func TestOwnerLockExpiresOnlyBetweenKnownBoots(t *testing.T) {
+	previous := currentBoot
+	t.Cleanup(func() { currentBoot = previous })
+	missing := Tree{Path: filepath.Join(testkit.TempDir(t), "owner.lock"), Entries: []Entry{{Path: "."}}}
+	for _, test := range []struct{ name, saved, current, refusal string }{
+		{name: "rebooted", saved: "one", current: "two"},
+		{name: "same boot", saved: "one", current: "one", refusal: "reboot this host, then run the same command again"},
+		{name: "not recorded", current: "two", refusal: "no supported command continues this plan"},
+		{name: "unreadable now", saved: "one", refusal: "this host's boot ID is unreadable"},
+	} {
+		currentBoot = func() string { return test.current }
+		plan := RecoveryPlan{OwnerLock: &missing, OwnerLockBoot: test.saved}
+		if plan.OwnerLockExpired() != (test.refusal == "") {
+			t.Errorf("%s: expired=%t", test.name, plan.OwnerLockExpired())
+		}
+		if err := plan.CheckOwnerLock(); test.refusal == "" && err != nil || test.refusal != "" && (err == nil || !strings.Contains(err.Error(), test.refusal)) {
+			t.Errorf("%s: %v", test.name, err)
+		}
+	}
+}
+
 func TestRebindInstancesAcceptsOnlyApprovedInstances(t *testing.T) {
 	instance := func(name, binding, restart string) ports.TeardownResource {
 		return ports.TeardownResource{Kind: "instance", Name: name, Binding: binding, RestartBinding: restart}
@@ -625,6 +648,11 @@ func TestRebindInstancesAcceptsOnlyApprovedInstances(t *testing.T) {
 		if err := yard.RebindInstances(test.live); errors.Is(err, domain.ErrPlanStale) != test.stale {
 			t.Errorf("%s: %v", test.name, err)
 		}
+	}
+	yard := RecoveryYard{Snapshot: &TeardownSnapshot{Resources: []ports.TeardownResource{instance("yard", "old", "")}}}
+	err := yard.RebindInstances([]ports.TeardownResource{instance("yard", "new", "other"), instance("extra", "new", "same")})
+	if err == nil || !strings.Contains(err.Error(), "instance yard differs") || !strings.Contains(err.Error(), "instance extra was added") {
+		t.Errorf("not every changed instance is reported: %v", err)
 	}
 }
 
