@@ -45,7 +45,9 @@ type Runtime struct {
 	slotAccountRoot string
 	lookupUser      func(string) (*user.User, error)
 	allocation      *LeaseIdentity
-	agentLogOwner   string
+	// qemuRoot prefixes /proc and /run/incus; only host-free tests set it.
+	qemuRoot      string
+	agentLogOwner string
 	// agentLogClient routes this allocation's own records to its archive.
 	agentLogClient    string
 	memoryProbe       func() (MemoryCapacity, error)

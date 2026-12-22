@@ -369,49 +369,60 @@ func ownedQEMUProcess(proc, pid, uuid string) bool {
 // killOwnedQEMU ends the VM's QEMU process once an Incus force stop has not. Incus waits
 // without a bound for a QEMU whose monitor no longer answers, but completes the stop when
 // that process exits. The handle is taken before the UUID check, so a reused PID is never hit.
-func (runtime *Runtime) killOwnedQEMU(ctx context.Context, proc, runDir, vm string) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	uuid, err := runtime.incus(ctx, "config", "get", vm, "volatile.uuid", "--project", runtime.Config.Project)
+func (runtime *Runtime) killOwnedQEMU(vm, uuid string) error {
+	pid, err := runtime.qemuPID(vm)
 	if err != nil {
 		return err
-	}
-	body, err := safefs.ReadRegular(filepath.Join(runDir, runtime.Config.Project+"_"+vm, "qemu.pid"), safefs.ReadOptions{MaxBytes: 32})
-	if err != nil {
-		return err
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
-	if err != nil || pid <= 1 {
-		return errors.New("invalid Incus qemu.pid")
 	}
 	process, err := os.FindProcess(pid)
 	if err != nil {
 		return err
 	}
 	defer process.Release()
-	if !ownedQEMUProcess(proc, strconv.Itoa(pid), strings.TrimSpace(uuid)) {
+	if !ownedQEMUProcess(filepath.Join(runtime.qemuRoot, "/proc"), strconv.Itoa(pid), uuid) {
 		return errors.New("cannot verify QEMU PID against Incus UUID")
 	}
 	return process.Kill()
 }
 
+func (runtime *Runtime) instanceUUID(ctx context.Context, vm string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	uuid, err := runtime.incus(ctx, "config", "get", vm, "volatile.uuid", "--project", runtime.Config.Project)
+	return strings.TrimSpace(uuid), err
+}
+
+func (runtime *Runtime) qemuPID(vm string) (int, error) {
+	path := filepath.Join(runtime.qemuRoot, "/run/incus", runtime.Config.Project+"_"+vm, "qemu.pid")
+	body, err := safefs.ReadRegular(path, safefs.ReadOptions{MaxBytes: 32})
+	pid, parseErr := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil || parseErr != nil || pid <= 1 {
+		return 0, errors.New("missing or invalid Incus qemu.pid")
+	}
+	return pid, nil
+}
+
 func (runtime *Runtime) bootQEMUProcess(ctx context.Context, vm string) string {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	uuid, err := runtime.incus(ctx, "config", "get", vm, "volatile.uuid", "--project", runtime.Config.Project)
+	uuid, err := runtime.instanceUUID(ctx, vm)
 	if err != nil {
 		return "unreadable: Incus instance UUID: " + readinessProbeMetadata(err)
 	}
+	return runtime.qemuProcessSnapshot(ctx, vm, uuid)
+}
+
+func (runtime *Runtime) qemuProcessSnapshot(ctx context.Context, vm, uuid string) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	if deadline, _ := ctx.Deadline(); time.Until(deadline) <= time.Second {
 		return "unreadable: insufficient time for two CPU samples"
 	}
-	pidFile := filepath.Join("/run/incus", runtime.Config.Project+"_"+vm, "qemu.pid")
-	pid, err := safefs.ReadRegular(pidFile, safefs.ReadOptions{MaxBytes: 32})
-	number, parseErr := strconv.Atoi(strings.TrimSpace(string(pid)))
-	if err != nil || parseErr != nil || number <= 1 {
-		return "unreadable: missing or invalid Incus qemu.pid"
+	pid, err := runtime.qemuPID(vm)
+	if err != nil {
+		return "unreadable: " + err.Error()
 	}
-	return qemuBootSnapshot(ctx, "/proc", strconv.Itoa(number), strings.TrimSpace(uuid), runtime.Sleep)
+	return qemuBootSnapshot(ctx, filepath.Join(runtime.qemuRoot, "/proc"), strconv.Itoa(pid), uuid, runtime.Sleep)
 }
 
 func qemuBootSnapshot(ctx context.Context, proc, pid, uuid string, sleep func(context.Context, time.Duration) error) string {

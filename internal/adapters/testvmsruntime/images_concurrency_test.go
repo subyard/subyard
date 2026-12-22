@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,8 +45,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var validationFault string
 	var guestLogAttempts int
 	var rebootPolls int
-	// gracefulStop, when set, answers a graceful builder stop; an error leaves the VM running.
-	var gracefulStop func() error
+	// intercept, when set, sees every other command first and may answer it.
+	var intercept func(context.Context, string) (handled bool, output string, err error)
 	const aptNetworkFixture = "Default routes (IPv4): default via 192.0.2.1\n" +
 		"Default routes (IPv6): (none reported)\nDNS resolver (/etc/resolv.conf):\n" +
 		"nameserver 192.0.2.53\nConfigured APT mirrors: 1\n" +
@@ -81,6 +82,11 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		if intercept != nil {
+			if handled, output, err := intercept(callCtx, command); handled {
+				return []byte(output), nil, err
+			}
+		}
 		encode := func(value any) ([]byte, []byte, error) {
 			body, err := json.Marshal(value)
 			return body, nil, err
@@ -187,7 +193,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return nil, nil, errors.New("base published without post-upgrade boot validation")
 			}
 			publications++
-			published := []string{fingerprint, refreshedFingerprint, retriedFingerprint, strings.Repeat("1", 64), strings.Repeat("2", 64)}[publications-1]
+			published := []string{fingerprint, refreshedFingerprint, retriedFingerprint, strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64), strings.Repeat("5", 64)}[publications-1]
 			images[published] = incusImage{Fingerprint: published, Architecture: imageArchitecture(), Type: "virtual-machine", Properties: properties()}
 		case strings.HasPrefix(command, "query /1.0/images/"):
 			selected := strings.TrimSuffix(strings.TrimPrefix(args[1], "/1.0/images/"), "?project=default")
@@ -295,11 +301,6 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return []byte("passwordauthentication no"), nil, nil
 			}
 		case strings.HasPrefix(command, "stop e2e-base-1 "):
-			if gracefulStop != nil && !slices.Contains(args, "--force") {
-				if err := gracefulStop(); err != nil {
-					return nil, nil, err
-				}
-			}
 			builderRunning = false
 			if recipeCompleted {
 				stoppedAfterRecipe = true
@@ -692,6 +693,11 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			t.Fatalf("expected a fresh base and cleared diagnostics, got %q, deferred=%q error=%q", retried.BaseFingerprint, status.BaseRefreshDeferred, status.LastBuildError)
 		}
 	})
+	drainRecipeRuns := func() {
+		for len(building) > 0 {
+			<-building
+		}
+	}
 	for index, scenario := range []struct {
 		name  string
 		stuck []int // graceful stops, counted from one, that use their whole budget
@@ -707,22 +713,20 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			rt := newRuntime()
 			rt.Now = func() time.Time { return clock }
 			rt.Sleep = func(ctx context.Context, delay time.Duration) error { clock = clock.Add(delay); return ctx.Err() }
-			drain := func() {
-				for len(building) > 0 {
-					<-building
+			drainRecipeRuns()
+			intercept = func(_ context.Context, command string) (bool, string, error) {
+				if !strings.HasPrefix(command, "stop e2e-base-1 ") || strings.Contains(command, "--force") {
+					return false, "", nil
 				}
-			}
-			drain()
-			gracefulStop = func() error {
-				drain()
+				drainRecipeRuns()
 				stops++
 				if !slices.Contains(scenario.stuck, stops) {
-					return nil
+					return false, "", nil
 				}
 				clock = clock.Add(gracefulStopTimeout)
-				return &CommandError{Name: "incus", ExitCode: 1, Message: "Failed shutting down instance"}
+				return true, "", &CommandError{Name: "incus", ExitCode: 1, Message: "Failed shutting down instance"}
 			}
-			defer func() { gracefulStop = nil }()
+			defer func() { intercept = nil }()
 			before, err := rt.eventRecorder().Export()
 			if err != nil {
 				t.Fatal(err)
@@ -769,6 +773,163 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			}
 			if rebuilds != 1 {
 				t.Fatalf("%d rebuild events, want one", rebuilds)
+			}
+		})
+	}
+	// A child process stands for a QEMU whose monitor is dead: Incus ends the VM's stop, and
+	// answers reads that need QEMU, only once that process is gone.
+	for index, scenario := range []struct {
+		name string
+		// silent: QEMU was dead before Incus began the stop, so Incus cannot read the VM either.
+		silent bool
+		// exits: QEMU ends on its own after the force stop used its budget, before the kill.
+		exits  bool
+		reaped bool
+	}{
+		{name: "after the stop began"},
+		{name: "before the stop began", silent: true},
+		{name: "and exits before the kill", exits: true},
+		{name: "found by the reaper", reaped: true},
+	} {
+		t.Run("builder with a dead QEMU monitor "+scenario.name, func(t *testing.T) {
+			drainRecipeRuns()
+			process := exec.Command("sleep", "600")
+			if err := process.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() { _ = process.Wait(); close(exited) }()
+			defer func() { _ = process.Process.Kill(); <-exited }()
+			// Only a missing kill uses the bound, once.
+			giveUp, cancelWait := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancelWait()
+			awaitExit := func() {
+				select {
+				case <-exited:
+				case <-giveUp.Done():
+				}
+			}
+			scenarioCPU := "CPU " + scenario.name
+			root, pid := testkit.TempDir(t), fmt.Sprint(process.Process.Pid)
+			pidFile := filepath.Join(root, "run/incus", project+"_e2e-base-1", "qemu.pid")
+			for path, body := range map[string]string{
+				filepath.Join(root, "proc", pid, "cmdline"): "qemu-system-x86_64\x00-uuid\x00" + bootSnapshotUUID + "\x00",
+				filepath.Join(root, "proc", pid, "stat"):    bootSnapshotStat(pid, "qemu-system-x86", 1),
+				filepath.Join(root, "proc/cpuinfo"):         "processor\t: 0\nmodel name\t: " + scenarioCPU + "\n",
+				pidFile:                                     pid,
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, path, []byte(body), 0o600)
+			}
+			clock := now.Add(time.Duration(10+index) * time.Hour)
+			rt := newRuntime()
+			rt.qemuRoot = root
+			rt.Now = func() time.Time { return clock }
+			if scenario.reaped {
+				validationFault = "tools"
+				err := rt.RefreshBase(ctx, store, EnvironmentPair)
+				validationFault = ""
+				if err == nil {
+					t.Fatal("invalid base published")
+				}
+			}
+			// The force stop starts Incus's second wait for QEMU; the kill ends it.
+			hung, dead := scenario.reaped, scenario.reaped
+			var forced time.Time
+			rt.Sleep = func(ctx context.Context, delay time.Duration) error {
+				if !forced.IsZero() && clock.Sub(forced) >= forceStopBudget {
+					awaitExit()
+				}
+				clock = clock.Add(delay)
+				return ctx.Err()
+			}
+			bounded := func(ctx context.Context, command string, limit time.Duration) {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > limit {
+					t.Errorf("unbounded call for an unresponsive VM: %s", command)
+				}
+			}
+			intercept = func(callCtx context.Context, command string) (bool, string, error) {
+				drainRecipeRuns()
+				if dead && scenario.silent && strings.HasPrefix(command, "project list ") {
+					awaitExit() // The first command after the kill.
+				}
+				select {
+				case <-exited:
+					if dead {
+						dead, builderRunning = false, false
+					}
+				default:
+				}
+				stop, force := strings.HasPrefix(command, "stop e2e-base-1 "), strings.Contains(command, "--force")
+				reads := !stop && (strings.Contains(command, "e2e-base-1") || strings.HasPrefix(command, "list --project "))
+				if dead && reads {
+					limit := 10 * time.Second
+					if strings.HasPrefix(command, "exec ") {
+						limit = 25 * time.Second // The guest log read.
+					}
+					bounded(callCtx, command, limit)
+				}
+				switch {
+				case stop && !force && !hung:
+					hung, dead = true, true
+					bounded(callCtx, command, gracefulStopTimeout+15*time.Second)
+					if scenario.silent {
+						clock = clock.Add(gracefulStopTimeout + 15*time.Second)
+						return true, "", context.DeadlineExceeded
+					}
+					clock = clock.Add(gracefulStopTimeout)
+					return true, "", &CommandError{Name: "incus", ExitCode: 1, Message: "Failed shutting down instance"}
+				case dead && scenario.silent && reads:
+					return true, "", context.DeadlineExceeded
+				case strings.HasPrefix(command, "config get e2e-base-1 volatile.uuid "):
+					if scenario.exits && dead && !forced.IsZero() {
+						if err := os.Remove(pidFile); err != nil {
+							t.Error(err)
+						}
+						_ = process.Process.Kill()
+						awaitExit()
+					}
+					return true, bootSnapshotUUID, nil
+				case dead && stop && force:
+					bounded(callCtx, command, 30*time.Second)
+					forced = clock
+					return true, "", context.DeadlineExceeded
+				case dead && !forced.IsZero() && strings.HasPrefix(command, "operation list "):
+					return true, `[{"id":"stopping","class":"task","description":"Stopping instance","status_code":103,"resources":{"instances":["/1.0/instances/e2e-base-1"]}}]`, nil
+				case scenario.reaped && strings.HasPrefix(command, "delete e2e-base-1 "):
+					if deadline, ok := callCtx.Deadline(); ok && time.Until(deadline) < 2*forceStopBudget {
+						t.Errorf("the reaper leaves %s for both stop waits", time.Until(deadline))
+					}
+				}
+				return false, "", nil
+			}
+			defer func() { intercept = nil }()
+			beforeBuilds, beforePublications, beforeDeletions := builds, publications, deletions
+			if scenario.reaped {
+				if err := rt.ReapImages(context.Background(), store); err != nil {
+					t.Fatal(err)
+				}
+				if registry, err := rt.imageRegistry(); err != nil || registry.Build != nil || deletions != beforeDeletions+1 {
+					t.Fatalf("reaper kept the builder: %+v %v", registry.Build, err)
+				}
+				return
+			}
+			if err := rt.RefreshBase(context.Background(), store, EnvironmentPair); err != nil {
+				t.Fatal(err)
+			}
+			if builds != beforeBuilds+2 || publications != beforePublications+1 || vmExists {
+				t.Fatalf("builds=%d publications=%d builder left=%v", builds-beforeBuilds, publications-beforePublications, vmExists)
+			}
+			batch, err := rt.eventRecorder().Export()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(batch.Incidents, func(incident IncidentArtifact) bool {
+				return strings.Contains(incident.Diagnostics["boot_qemu_process"], scenarioCPU)
+			}) {
+				t.Fatal("incident lost the QEMU process evidence")
 			}
 		})
 	}

@@ -3,7 +3,6 @@ package testvmsruntime
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,8 +97,8 @@ func TestKillOwnedQEMURequiresTheInstanceUUID(t *testing.T) {
 			uuid = "00000000-0000-0000-0000-000000000000"
 		}
 		for path, body := range map[string]string{
-			"proc/" + pid + "/cmdline":        "/opt/incus/bin/qemu-system-x86_64\x00-uuid\x00" + uuid + "\x00",
-			"run/builder_e2e-base-1/qemu.pid": pid + "\n",
+			"proc/" + pid + "/cmdline":              "/opt/incus/bin/qemu-system-x86_64\x00-uuid\x00" + uuid + "\x00",
+			"run/incus/builder_e2e-base-1/qemu.pid": pid + "\n",
 		} {
 			path = filepath.Join(root, path)
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -107,10 +106,8 @@ func TestKillOwnedQEMURequiresTheInstanceUUID(t *testing.T) {
 			}
 			testkit.WriteFile(t, path, []byte(body), 0o600)
 		}
-		runtime := Runtime{Config: Config{Incus: "incus", Project: "builder"}, Runner: &fakeRunner{handler: func(string, []string, []string, io.Reader) ([]byte, []byte, error) {
-			return []byte(bootSnapshotUUID + "\n"), nil, nil
-		}}}
-		err := runtime.killOwnedQEMU(context.Background(), filepath.Join(root, "proc"), filepath.Join(root, "run"), "e2e-base-1")
+		runtime := Runtime{Config: Config{Project: "builder"}, qemuRoot: root}
+		err := runtime.killOwnedQEMU("e2e-base-1", bootSnapshotUUID)
 		if (err == nil) != owned {
 			t.Errorf("owned=%v: %v", owned, err)
 		}

@@ -805,7 +805,10 @@ func (runtime *Runtime) stopRunningVM(ctx context.Context, vm string) error {
 		"--timeout", "60")
 	cancelStop()
 	elapsed := now().Sub(started).Round(time.Second)
-	state, stateErr := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
+	// Incus reads a VM's state from QEMU without a timeout too, unless its stop has begun.
+	stateCtx, cancelState := context.WithTimeout(ctx, 5*time.Second)
+	state, stateErr := instanceColumn(stateCtx, runtime.incus, runtime.Config.Project, vm, "s")
+	cancelState()
 	if stateErr == nil && strings.TrimSpace(state) == "STOPPED" {
 		return nil
 	}
@@ -848,7 +851,7 @@ func (runtime *Runtime) stopRunningVM(ctx context.Context, vm string) error {
 		stopErr = errors.Join(stopErr, fmt.Errorf("%s log tail for %s:\n%s", args[0], vm, value))
 	}
 	if timedOut {
-		return &stopTimeoutError{err: stopErr}
+		return &stopTimeoutError{err: stopErr, unanswered: stateErr != nil}
 	}
 	return stopErr
 }
@@ -981,7 +984,11 @@ const gracefulStopTimeout = 60 * time.Second
 
 // stopTimeoutError marks a graceful stop or a force-stop wait that used its whole budget;
 // the text is unchanged.
-type stopTimeoutError struct{ err error }
+type stopTimeoutError struct {
+	err error
+	// unanswered: Incus could not read the VM's state afterwards.
+	unanswered bool
+}
 
 func (err *stopTimeoutError) Error() string { return err.err.Error() }
 func (err *stopTimeoutError) Unwrap() error { return err.err }

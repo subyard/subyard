@@ -537,7 +537,7 @@ func (rt *Runtime) buildBaseOnce(ctx context.Context, store LeaseStore, grant Le
 	cfg.StateDir = filepath.Join(rt.Config.StateDir, "builder")
 	cfg.Image = source
 	cfg.AgentPublicKey = ""
-	builder := &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep}
+	builder := &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep, qemuRoot: rt.qemuRoot}
 	buildRAM, buildDisk := environmentCommitment(spec, budgetBytes(rt.Config.VMOverhead, config.DefaultTestVMOverhead))
 	// Keep room for builder root plus publication/unpacked image cache.
 	buildDisk *= 3
@@ -732,6 +732,8 @@ sha256sum -c manifest.sha256 >/dev/null`)
 	}
 	guard.console.end()
 	powerOff := func() error {
+		// Read before the stop: Incus cannot answer for a VM whose QEMU no longer does.
+		uuid, _ := builder.instanceUUID(ctx, vm)
 		started := rt.Now()
 		err := builder.stopBuilder(ctx, vm)
 		var timeout *stopTimeoutError
@@ -741,7 +743,13 @@ sha256sum -c manifest.sha256 >/dev/null`)
 		failure := &readinessFailure{Label: "base builder power-off", Project: cfg.Project, VM: vm, Phase: builderPowerOffPhase,
 			Budget: gracefulStopTimeout, StartedAt: started, ObservedAt: rt.Now(), LastProbe: readinessProbeMetadata(err), Expired: true}
 		if !cfg.systemContainer() {
-			failure.bootDiagnostics = map[string]string{"boot_qemu_process": builder.bootQEMUProcess(ctx, vm)}
+			failure.bootDiagnostics = map[string]string{"boot_qemu_process": builder.qemuProcessSnapshot(ctx, vm, uuid)}
+			if timeout.unanswered {
+				// Every later read and the cleanup would block on this QEMU as well.
+				if killErr := builder.killOwnedQEMU(vm, uuid); killErr != nil {
+					err = errors.Join(err, fmt.Errorf("kill unresponsive QEMU: %w", killErr))
+				}
+			}
 		}
 		registry.Build.Failure = failure
 		return errors.Join(err, failure)
@@ -956,16 +964,19 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		return err
 	}
 	cfg := builder.Config
-	exists, err := builder.projectPresence(ctx)
+	// Incus blocks a read of a VM whose QEMU does not answer; these reads must not hold the image lock.
+	readCtx, cancelReads := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelReads()
+	exists, err := builder.projectPresence(readCtx)
 	if err != nil {
 		return err
 	}
 	instanceAbsent := !exists
 	if exists {
-		if err := builder.requireProjectMarker(ctx); err != nil {
+		if err := builder.requireProjectMarker(readCtx); err != nil {
 			return err
 		}
-		owner, err := builder.incus(ctx, "project", "get", build.Project, "user.subyard.base_owner")
+		owner, err := builder.incus(readCtx, "project", "get", build.Project, "user.subyard.base_owner")
 		if err != nil {
 			return err
 		}
@@ -975,7 +986,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		// Incus publish creates a server-side task that can outlive a killed
 		// client. The task has no source resource until publication completes,
 		// so only the dedicated, marker-owned builder project scopes it safely.
-		operations, err := builder.builderOperations(ctx)
+		operations, err := builder.builderOperations(readCtx)
 		if err != nil {
 			return err
 		}
@@ -984,11 +995,11 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 				return errors.New("builder image publication still in progress")
 			}
 		}
-		names, err := builder.projectInstances(ctx)
+		names, err := builder.projectInstances(readCtx)
 		if err != nil {
 			return err
 		}
-		if err := verifyBuilderInstances(ctx, builder, registry, names); err != nil {
+		if err := verifyBuilderInstances(readCtx, builder, registry, names); err != nil {
 			return err
 		}
 		if len(names) == 0 {
@@ -1017,11 +1028,14 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			err := builder.awaitForcedStop(ctx, name, deadline)
 			var timeout *stopTimeoutError
 			if errors.As(err, &timeout) && !cfg.systemContainer() {
-				killErr := builder.killOwnedQEMU(ctx, "/proc", "/run/incus", name)
+				uuid, killErr := builder.instanceUUID(ctx, name)
 				if killErr == nil {
-					err = builder.awaitForcedStop(ctx, name, builder.clock()().Add(forceStopBudget))
+					killErr = builder.killOwnedQEMU(name, uuid)
 				}
-				err = errors.Join(err, killErr)
+				// QEMU can exit on its own before the kill, so the state decides, not the kill's result.
+				if err = builder.awaitForcedStop(ctx, name, builder.clock()().Add(forceStopBudget)); err != nil {
+					err = errors.Join(err, killErr)
+				}
 			}
 			if err != nil {
 				return errors.Join(stopErr, err, errors.New("builder did not stop"))
@@ -1286,8 +1300,6 @@ func (rt *Runtime) ReapImages(ctx context.Context, store LeaseStore) error {
 		return err
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	registry, err := rt.imageRegistry()
 	if err != nil {
 		return err
@@ -1296,10 +1308,16 @@ func (rt *Runtime) ReapImages(ctx context.Context, store LeaseStore) error {
 		if rt.Now().Before(registry.RetryAfter) {
 			return nil
 		}
-		if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
+		// A builder that Incus cannot stop needs both stop waits; any other cleanup ends early.
+		cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 30*time.Second+2*forceStopBudget)
+		err := rt.cleanupImageBuild(cleanupCtx, store, &registry)
+		cancelCleanup()
+		if err != nil {
 			return rt.deferBuilderCleanup(&registry, err)
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	return rt.pruneImages(ctx, store, &registry, false)
 }
 
@@ -1315,7 +1333,7 @@ func (rt *Runtime) builderRuntime(build *BaseBuild) (*Runtime, error) {
 	spec.Count = 1
 	cfg := rt.Config.withEnvironment(spec)
 	cfg.Project, cfg.Prefix = build.Project, "e2e-base"
-	return &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep}, nil
+	return &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep, qemuRoot: rt.qemuRoot}, nil
 }
 
 func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *ImageRegistry, names []string) error {

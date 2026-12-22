@@ -1620,7 +1620,8 @@ deletion. Cancellation, unavailable state, changed
 ownership or evidence-write failure prevents escalation. Retained legacy guests
 and base-image builders use graceful stop; discarding a failed builder uses the same bounded force
 stop. Incus waits without a bound for a QEMU whose monitor no longer answers, so if that stop does
-not end, the broker kills the builder's QEMU process after checking it against the instance UUID. Incus or kernel failures can still delay recovery through its normal
+not end within 60 seconds, the broker, its reaper included, kills the builder's QEMU process after
+checking it against the instance UUID. Incus or kernel failures can still delay recovery through its normal
 retry schedule.
 
 The root reaper starts recovery immediately after the incident is durable. Failed rebuilds retry
@@ -1661,7 +1662,8 @@ dev/agent-e2e.sh --errors [--slot 1] [-n 50] [--json]
 
 The broker records a journal entry for a failed or slow (30 seconds or more) release step,
 quarantine, failed recovery, planned or failed force stop, a fatal reaper pass, a failed or
-refused guest-reset restart and a slow or timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
+refused guest-reset restart, a base rebuild after a builder did not power off
+(`base_builder.rebuild`) and a slow or timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
 state transition, `step` (`fence-and-stop`, `delete-allocation`, `readiness`, `recovery`),
 `outcome` (`error`, `timeout`, `slow`), Incus `operation`, duration, recovery attempt and
 `incident_id`. It never carries lease attribution, lease or client IDs, error text or guest output;
@@ -1863,6 +1865,10 @@ A builder VM that does not power off within the 60-second graceful stop fails wi
 the QEMU state, whether the kernel is dumping its core, the host's `core_pattern`, vCPU time and the
 host CPU model. It then records `base_builder.rebuild` with that incident, also in the pool error
 journal, discards the builder and builds the base once more. A second failure fails the build.
+If QEMU stops answering before Incus begins the stop, Incus cannot read the VM either; the broker
+then ends that QEMU as soon as it has its process state. If the broker itself is interrupted at that
+point, later cleanup cannot verify the VM: each attempt fails within seconds and is retried until
+that QEMU exits.
 QEMU 9.0 can crash when Incus sends `quit` while a guest is already powering off
 ([fixed upstream](https://gitlab.com/qemu-project/qemu/-/commit/03f50d7ee756eecbd4481c3008b5e01e999729c7)).
 Where `core_pattern` pipes cores to a handler, the kernel keeps the dead QEMU until the dump ends,
