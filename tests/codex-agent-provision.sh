@@ -80,8 +80,12 @@ cat > "$fake_bin/bwrap" <<'BWRAP'
 [ -f "$CODEX_TEST_BWRAP_READY" ] || exit 1
 case "$*" in
   --version) printf 'bubblewrap 0.11.0\n' ;;
-  '--unshare-user --unshare-net --ro-bind / / --chdir / -- /bin/true')
-    [ "${CODEX_TEST_BWRAP_PROBE_FAIL:-0}" = 0 ] ;;
+  # A bind of / covers mounts that can go away during the probe.
+  *'--ro-bind / /'*)
+    printf 'bwrap: Unable to apply mount flags: remount "/newroot/run/user/1000": Invalid argument\n' >&2; exit 1 ;;
+  '--unshare-user --unshare-net '*' -- /usr/bin/true')
+    [ "${CODEX_TEST_BWRAP_PROBE_FAIL:-0}" = 0 ] \
+      || { printf 'bwrap: setting up uid map: Permission denied\n' >&2; exit 1; } ;;
   *) exit 2 ;;
 esac
 BWRAP
@@ -187,7 +191,8 @@ run_hook "$root" >/dev/null
 if CODEX_TEST_BWRAP_PROBE_FAIL=1 check_as_dev "$root" >/dev/null 2>"$tmp/bwrap.err"; then
   fail "bubblewrap version passed readiness with a broken sandbox"
 fi
-grep -Fq 'bubblewrap could not create the developer sandbox' "$tmp/bwrap.err"
+grep -Fq 'could not create the developer sandbox: bwrap: setting up uid map: Permission denied;' "$tmp/bwrap.err" \
+  || fail "the check did not report bubblewrap's own error"
 rm "$CODEX_TEST_BWRAP_READY"
 rm "$requirements"
 if run_hook "$root" CODEX_TEST_APT_FAIL=1 >/dev/null 2>&1; then
