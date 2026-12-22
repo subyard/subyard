@@ -703,7 +703,9 @@ if [ "\$can_run_as_dev" = 1 ]; then
   # Bind only /usr: with / bwrap remounts every mount in the yard and fails when an unrelated
   # one goes away meanwhile, such as /run/user/UID ten seconds after the developer's last logout.
   bwrap_path="\$(command -v bwrap || true)"
-  if ! bwrap_error="\$(run_as_dev "\${bwrap_path:-bwrap}" --unshare-user --unshare-net --ro-bind /usr /usr --ro-bind /lib /lib \
+  if [ -z "\$bwrap_path" ]; then
+    refuse "bubblewrap is not installed; run yard init"
+  elif ! bwrap_error="\$(run_as_dev "\$bwrap_path" --unshare-user --unshare-net --ro-bind /usr /usr --ro-bind /lib /lib \
     --ro-bind-try /lib64 /lib64 --chdir / -- /usr/bin/true 2>&1 >/dev/null)"; then
     bwrap_error="\${bwrap_error//[^[:print:]]/ }"
     refuse "bubblewrap could not create the developer sandbox: \${bwrap_error:0:300}; check yard user namespace permissions"

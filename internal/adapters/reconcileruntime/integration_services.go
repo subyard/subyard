@@ -80,7 +80,9 @@ fi
 ) || ccusage_status=$?
 if [ "$ccusage_status" != 0 ]; then mode=observe; fi
 bubblewrap_status=0
-bash -c "$3" subyard "$mode" "$4" "$5" "$6" "$7" "$8" || bubblewrap_status=$?
+# The policy's probe remounts every mount it sees. In a private mount namespace none goes away
+# meanwhile, such as /run/user/UID after a logout. The policy text stays the yard's boot loader.
+unshare --mount --propagation private bash -c "$3" subyard "$mode" "$4" "$5" "$6" "$7" "$8" || bubblewrap_status=$?
 [ "$ccusage_status" = 0 ] && [ "$bubblewrap_status" = 0 ]
 `, "subyard", mode, runtime.environmentDefault("ALLOWS_CODING_TOOLS", "true"), bubblewrapPolicy, setting, runtime.devUser(), claude, string(runtime.Yard.YardKind), bubblewrap}})
 	if err != nil || result.ExitCode != 0 {

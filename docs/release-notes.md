@@ -11,9 +11,9 @@
 
 ### Codex sandbox check
 
-- The Codex readiness check no longer fails `yard init`, updates or repairs when an unrelated mount in
-  the yard, such as `/run/user/1000` after a logout, goes away during it. A refusal now shows
-  Bubblewrap's own error.
+- The Codex readiness check and the Bubblewrap policy step no longer fail `yard init`, updates or
+  repairs when an unrelated mount in the yard, such as `/run/user/1000` after a logout, goes away
+  during them. A Codex readiness refusal now shows Bubblewrap's own error.
 - After a rollback to 0.40.1 or older, `/usr/local/bin/codex-policy-check` stays at the new version. Run
   `yard init` in each affected yard to restore the older check.
 

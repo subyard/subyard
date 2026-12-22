@@ -3,6 +3,9 @@ package reconcileruntime
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -85,5 +88,31 @@ func TestBubblewrapPolicyRefusalDiagnosticIsBounded(t *testing.T) {
 func TestBubblewrapRefusalPrefixMatchesThePolicyProgram(t *testing.T) {
 	if !strings.Contains(bubblewrapPolicy, "printf '"+bubblewrapRefusalPrefix+"%s.") {
 		t.Fatal("policy program refusal format changed")
+	}
+}
+
+func TestBubblewrapPolicyRunsInPrivateMountNamespace(t *testing.T) {
+	policy := bubblewrapPolicy
+	t.Cleanup(func() { bubblewrapPolicy = policy })
+	// The policy installs its own text as the boot loader, so it must arrive unchanged.
+	bubblewrapPolicy = `printf '%s\n' "$FIXTURE_NAMESPACE" "$*"; printf '%s' "$BASH_EXECUTION_STRING"; exit 7`
+	incus := &testkit.Incus{ExecSteps: []testkit.IncusExecStep{{}}}
+	runtime := Runtime{Executor: incus, Yard: domain.Context{DevUser: "dev", YardKind: domain.YardContainer}}
+	if _, _, err := runtime.integrationServices(context.Background(), "observe"); err != nil {
+		t.Fatal(err)
+	}
+	bin := testkit.TempDir(t)
+	testkit.WriteFile(t, filepath.Join(bin, "unshare"), []byte("#!/bin/sh\n"+
+		"[ \"$1 $2 $3\" = '--mount --propagation private' ] || exit 90\nshift 3\nFIXTURE_NAMESPACE=private exec \"$@\"\n"), 0755)
+	argv := incus.ExecCalls[0].Request.Command
+	command := exec.Command(argv[0], argv[1:]...)
+	command.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FIXTURE_NAMESPACE=shared")
+	output, err := command.Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("policy failure was not returned: %v", err)
+	}
+	if want := "changed=0\nprivate\nobserve on dev 0 container 0\n" + bubblewrapPolicy; string(output) != want {
+		t.Fatalf("policy ran as %q, want %q", output, want)
 	}
 }
