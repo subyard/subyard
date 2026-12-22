@@ -20,6 +20,14 @@
   the audit directory exists.
 - `yard update --version X --check` records no update history.
 
+### Full uninstall after a host reboot
+
+- After an interrupted `yard teardown --full` and a host reboot, running the same command again now
+  completes the removal. An uninstall started by 0.40.1 or older is not covered: it did not record
+  the host boot.
+- The resume still refuses if the reboot changed the device numbers of the host's disks, which can
+  happen on btrfs or ZFS.
+
 ### One installation per host
 
 - A first installation is refused when the host's Incus already holds projects of another Subyard
