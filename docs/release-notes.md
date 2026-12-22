@@ -9,7 +9,8 @@
   `--check` shows the plan. Existing machines are never replaced.
 - The first `yard herdr up` no longer needs Tailscale: without it, Herdr runs unpublished and `connect`
   reaches it. Installed Tailscale must still be connected.
-- `yard herdr down` names a connected Herdr client that starts Core again.
+- `yard herdr down` names a connected Herdr client that starts Core again. In a yard with the profile
+  disabled, such a client holds up only that yard, not the release activation of the others.
 
 ## 0.40.1
 

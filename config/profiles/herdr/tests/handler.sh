@@ -28,7 +28,7 @@ case "$1" in
       ssh-keygen) printf '256 SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC host (ED25519)\n' ;;
       cat) printf '%s\n' "${HERDR_TEST_ACTUAL:-$HERDR_TEST_DIGEST}" ;;
       cmp) cat >/dev/null ;;
-      install) ;;
+      install) [ "${HERDR_TEST_INSTALL:-ok}" = ok ] ;;
       test)
         if [[ "$2 $3" == '-x /usr/local/libexec/subyard/projects-changed.d/herdr' ]]; then
           [ "${HERDR_TEST_HOOK:-ready}" = ready ]
@@ -572,8 +572,21 @@ if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
     jq -e --arg desired "$deselected" '.state == "current" and .actual == $desired' >/dev/null
   # A client that brings Core back fails the takedown, which records nothing, so the next init repeats it.
   : > "$HERDR_TEST_CALLS"
+  export SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE=00112233445566778899aabbccddeeff YARD_NAME=demo
+  typed="subyard-profile-runtime-diagnostic-v1 $SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE apply yard-local"
   if HERDR_TEST_CLIENT="$test_root/client" HERDR_TEST_CORE=stopped "$handler" _runtime apply fixture "$empty" "$deselected" > "$test_root/deselect-client.out" 2>&1; then exit 1; fi
   grep -Fq 'Herdr Core was started again; a connected Herdr client' "$test_root/deselect-client.out"
+  grep -Fq "hc machine rm, then run 'yard -Y demo init'" "$test_root/deselect-client.out"
+  # It concerns only this yard, so a release activation continues without it.
+  jq -e '.runtime.failure_scope == "yard"' "$test_root/fixture/config/profiles/herdr/profile.json" >/dev/null
+  [ "$(grep -Fxc "$typed" "$test_root/deselect-client.out")" = 1 ]
+  if HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime apply fixture "$empty" "$deselected" > "$test_root/deselect-stop.out" 2>&1; then exit 1; fi
+  [ "$(grep -Fxc "$typed" "$test_root/deselect-stop.out")" = 1 ]
+  # A Core that cannot be observed, or any failure of a selected Herdr, still stops the activation.
+  if HERDR_TEST_CORE=down "$handler" _runtime apply fixture "$empty" "$deselected" > "$test_root/blocking.out" 2>&1; then exit 1; fi
+  if ENVIRONMENT_PROFILES=herdr HERDR_TEST_ACTUAL=stale HERDR_TEST_INSTALL=fail "$handler" _runtime apply fixture "$empty" "$HERDR_TEST_DIGEST" >> "$test_root/blocking.out" 2>&1; then exit 1; fi
+  if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=fixture "$handler" down >> "$test_root/blocking.out" 2>&1; then exit 1; fi
+  if grep -Fq yard-local "$test_root/blocking.out"; then exit 1; fi
   if grep -Fq herdr-profile.sha256 "$HERDR_TEST_CALLS"; then exit 1; fi
   : > "$HERDR_TEST_CALLS"
   HERDR_TEST_CORE=stopped HERDR_TEST_DISCOVERY=loaded "$handler" _runtime apply fixture "$empty" "$deselected" >/dev/null 2>&1

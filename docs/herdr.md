@@ -157,7 +157,10 @@ fails and names the fix, and `yard stop` refuses because of its open SSH connect
 Close Herdr Desktop or remove the machine with `hc machine rm` first. A guest reboot loses running processes. Kept panes can return as shells.
 
 When `yard init` applies a profile selection without `herdr`, it takes Herdr down
-as `yard herdr down` does. The installed files remain. Select Herdr again and run
+as `yard herdr down` does, and a connected client fails it the same way. `yard migrate`
+and `yard update` then still finish the release and the other yards, but exit with status 1
+and name this yard and its `yard init`.
+The installed files remain. Select Herdr again and run
 `yard herdr up` to start it.
 
 When plain `yard init` applies a `DEV_USER` rename, it stops Core and checkout

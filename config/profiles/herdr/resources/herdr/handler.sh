@@ -98,7 +98,20 @@ downed() {
 }
 # Closed ingress does not stop a machine added with connect: its client starts
 # Core again within a second over the yard's own SSH access.
-reconnected='a connected Herdr client can start Core again; close Herdr Desktop there or remove the machine with hc machine rm, then retry'
+reconnected='a connected Herdr client can start Core again; close Herdr Desktop there or remove the machine with hc machine rm, then'
+# Refuses a teardown because Core runs. In a deselected yard that Core concerns
+# only the yard, whose init repeats the teardown: the typed record lets a release
+# activation continue with its other yards. A Core that cannot be observed, and
+# any other failure, reports nothing and stops the activation.
+core_kept() { # <reason> <deselected>
+  local core
+  [ -n "$2" ] || die "$1; $reconnected retry"
+  if [[ "${SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE:-}" =~ ^[0-9a-f]{32}$ ]] &&
+    core=$(observe 2>/dev/null) && jq -e 'type == "object"' <<< "$core" >/dev/null 2>&1; then
+    printf '\nsubyard-profile-runtime-diagnostic-v1 %s apply yard-local\n' "$SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE" >&2
+  fi
+  die "$1; $reconnected run '${PROG:-yard} -Y ${YARD_NAME:-default} init'"
+}
 # Close ingress first, so no client can start Core again while it stops. A
 # deselected Herdr, which no command can repair, leaves foreign ingress alone.
 teardown() {
@@ -113,13 +126,13 @@ teardown() {
   fi
   disable_units
   if yexec test -x "$helper"; then
-    as_dev "$helper" stop || die "Herdr ingress is closed, but Core shutdown could not be verified; $reconnected"
+    as_dev "$helper" stop || core_kept 'Herdr ingress is closed, but Core shutdown could not be verified' "$deselected"
   fi
   result=$(observe) || die 'Herdr ingress is closed, but Core status could not be verified'
-  if [ "$result" != null ]; then die "Herdr Core is still running or was started by another client; $reconnected"; fi
+  if [ "$result" != null ]; then core_kept 'Herdr Core is still running or was started by another client' "$deselected"; fi
   if [ -z "$deselected" ] || guest_ssh owned; then guest_ssh remove; fi
   sleep 3
-  if result=$(observe) && [ "$result" != null ]; then die "Herdr Core was started again; $reconnected"; fi
+  if result=$(observe) && [ "$result" != null ]; then core_kept 'Herdr Core was started again' "$deselected"; fi
 }
 core_release() {
   local arch digest
