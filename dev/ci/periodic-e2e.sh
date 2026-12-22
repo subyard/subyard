@@ -200,8 +200,8 @@ free_disk() {
     /usr/local/share/boost /opt/mssql-tools /usr/lib/mono /usr/lib/llvm-16 /usr/lib/llvm-17 \
     /usr/lib/llvm-18 /etc/skel/.rustup /etc/skel/.cargo /home/packer
   df -h /
-  # What is left, for the next trim.
-  sudo -n du -xh -d 3 / 2>/dev/null | sort -h | tail -n 30
+  # What is left, for the next trim. du fails when a file goes away during its walk.
+  { sudo -n du -xh -d 3 / 2>/dev/null || true; } | sort -h | tail -n 30
 }
 
 drop_docker() {
