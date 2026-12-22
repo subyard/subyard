@@ -4,10 +4,7 @@ exit: 0
 Usage: yard test-vms [--owner ID] [--pool ID] <logs [-n N] [-f] [--slot N] | status [--json] | refresh subyard-pair|android-test [--image debian-13|ubuntu-24.04|ubuntu-26.04] | revoke --slot N | recover --slot N | retire-legacy --slot N>
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- test-vms --help
 
 === test-vms status
 exit: 1
@@ -30,15 +27,12 @@ exit: 0
 --- stdout
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- test-vms logs
 
 === test-vms refresh
-exit: 1
+exit: 2
 --- stdout
 --- stderr
-yard: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+yard: refresh requires subyard-pair or android-test
 --- effects
 --- audit

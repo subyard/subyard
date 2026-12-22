@@ -62,11 +62,23 @@ func (sink OperationLog) WriteAudit(_ context.Context, event domain.OperationEve
 }
 
 func WriteInvocation(invocation Invocation) error {
+	return writeInvocation(context.Background(), invocation, false)
+}
+
+// TryWriteInvocation appends an invocation without waiting for the log lock.
+func TryWriteInvocation(ctx context.Context, invocation Invocation) error {
+	return writeInvocation(ctx, invocation, true)
+}
+
+func writeInvocation(ctx context.Context, invocation Invocation, nonblocking bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if invocation.Home == "" {
 		return nil
 	}
 	if invocation.BeforeWrite != nil {
-		release, write, err := invocation.BeforeWrite(context.Background())
+		release, write, err := invocation.BeforeWrite(ctx)
 		if err != nil {
 			return err
 		}
@@ -79,17 +91,36 @@ func WriteInvocation(invocation Invocation) error {
 	if err := safefs.AdmitDir(directory, 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
+	if nonblocking {
+		info, err := os.Lstat(directory)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("audit directory is unavailable: %s", directory)
+		}
+	} else if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
 	}
 	if err := os.Chmod(directory, 0o700); err != nil {
 		return err
 	}
-	lock, err := safefs.Lock(context.Background(), filepath.Join(directory, ".yard.lock"), false, 0)
+	lock, err := safefs.OpenLock(filepath.Join(directory, ".yard.lock"), 0o600)
 	if err != nil {
 		return err
 	}
 	defer lock.Release()
+	if nonblocking {
+		err = lock.TryAcquireExclusive()
+	} else {
+		err = lock.Acquire(ctx, false, 0)
+	}
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	path := filepath.Join(directory, "yard.log")
 	maximum := invocation.Maximum
 	if maximum <= 0 {

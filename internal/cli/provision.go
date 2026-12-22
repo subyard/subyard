@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,11 +43,7 @@ func (reporter provisionReporter) ProfileCompleted(name string) {
 	fmt.Fprintf(reporter.output, "  [ ok ] provisioned %s\n", name)
 }
 
-func (cli *CLI) prepareProvisionExecution(
-	loaded config.Loaded,
-	arguments []string,
-	project *projectExecution,
-) (*provisionExecution, error) {
+func parseProvisionArguments(arguments []string) (string, bool, error) {
 	want := ""
 	list := false
 	for _, argument := range arguments {
@@ -55,22 +52,35 @@ func (cli *CLI) prepareProvisionExecution(
 		case "-l", "--list":
 			list = true
 		case "-h", "--help":
-			return nil, errors.New("help is not an executable provision operation")
+			return "", false, errors.New("help is not an executable provision operation")
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return nil, fmt.Errorf("unknown option %q", argument)
+				return "", false, fmt.Errorf("unknown option %q", argument)
 			}
 			if want != "" {
-				return nil, errors.New("provision accepts at most one profile")
+				return "", false, errors.New("provision accepts at most one profile")
 			}
 			if !domain.SafeName(argument) {
-				return nil, fmt.Errorf("invalid profile %q", argument)
+				return "", false, fmt.Errorf("invalid profile %q", argument)
 			}
 			want = argument
 		}
 	}
 	if list && want != "" {
-		return nil, errors.New("--list does not accept a profile")
+		return "", false, errors.New("--list does not accept a profile")
+	}
+
+	return want, list, nil
+}
+
+func (cli *CLI) prepareProvisionExecution(
+	loaded config.Loaded,
+	arguments []string,
+	project *projectExecution,
+) (*provisionExecution, error) {
+	want, list, err := parseProvisionArguments(arguments)
+	if err != nil {
+		return nil, domain.UsageError{Cause: err}
 	}
 
 	available, err := provisionableProfiles(cli.options.RepositoryRoot)
@@ -110,8 +120,11 @@ func (cli *CLI) prepareProvisionExecution(
 		if !byName[name] {
 			if want != "" {
 				_, err := profile.ResolvePackage(cli.options.RepositoryRoot, name)
+				if errors.Is(err, os.ErrNotExist) {
+					return nil, domain.UsageError{Cause: fmt.Errorf("unknown environment profile %q", name)}
+				}
 				if err != nil {
-					return nil, fmt.Errorf("unknown environment profile %q", name)
+					return nil, err
 				}
 			}
 			continue

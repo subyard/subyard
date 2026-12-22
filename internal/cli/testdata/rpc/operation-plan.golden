@@ -53,10 +53,10 @@ plan_failed: inspect yard for profile runtimes: get server extensions: Get "http
 plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === start
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} start
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === status
 command_not_mutating: status
@@ -94,10 +94,10 @@ command_not_mutating: usage
 interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === keys trust
-plan_failed: keys trust needs @peer
+invalid_params: keys trust needs @peer
 
 === keys untrust
-plan_failed: keys untrust needs @peer
+invalid_params: keys untrust needs @peer
 
 === keys add
 interactive_or_payload_command: credentials require dedicated owner-local transport
@@ -127,28 +127,28 @@ plan_failed: host credential ledger is not initialized — run: yard init
 interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === keys rollback
-plan_failed: keys rollback needs a credential ID and revision ID
+invalid_params: keys rollback needs a credential ID and revision ID
 
 === keys revoke
-plan_failed: revoke needs a valid credential ID
+invalid_params: revoke needs a valid credential ID
 
 === keys delete
-plan_failed: delete needs a valid credential ID
+invalid_params: delete needs a valid credential ID
 
 === keys resolve
 interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === keys move
-plan_failed: keys move needs a credential ID and @peer
+invalid_params: keys move needs a credential ID and @peer
 
 === {"exact":true} keys
 interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === {"exact":true} keys trust
-plan_failed: keys trust needs @peer
+invalid_params: keys trust needs @peer
 
 === {"exact":true} keys untrust
-plan_failed: keys untrust needs @peer
+invalid_params: keys untrust needs @peer
 
 === {"exact":true} keys add
 interactive_or_payload_command: credentials require dedicated owner-local transport
@@ -178,19 +178,19 @@ plan_failed: host credential ledger is not initialized — run: yard init
 interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === {"exact":true} keys rollback
-plan_failed: keys rollback needs a credential ID and revision ID
+invalid_params: keys rollback needs a credential ID and revision ID
 
 === {"exact":true} keys revoke
-plan_failed: revoke needs a valid credential ID
+invalid_params: revoke needs a valid credential ID
 
 === {"exact":true} keys delete
-plan_failed: delete needs a valid credential ID
+invalid_params: delete needs a valid credential ID
 
 === {"exact":true} keys resolve
 interactive_or_payload_command: credentials require dedicated owner-local transport
 
 === {"exact":true} keys move
-plan_failed: keys move needs a credential ID and @peer
+invalid_params: keys move needs a credential ID and @peer
 
 === ssh-agent
 interactive_or_payload_command: ssh-agent
@@ -229,49 +229,49 @@ plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOC
 plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === service
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === service register
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === service install
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === service start
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === service stop
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === service update
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === service remove
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === {"exact":true} service
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === {"exact":true} service register
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === {"exact":true} service install
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === {"exact":true} service start
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === {"exact":true} service stop
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === {"exact":true} service update
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === {"exact":true} service remove
-plan_failed: service requires register|install|start|stop|update|remove and a service ID
+invalid_params: service requires register|install|start|stop|update|remove and a service ID
 
 === test-vms
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: unknown test-vms command ""
 
 === test-vms logs
 plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
@@ -280,19 +280,19 @@ plan_failed: service_absent: owner=golden-host service=test-vms pool=; install o
 plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === test-vms refresh
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: refresh requires subyard-pair or android-test
 
 === test-vms revoke
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: revoke requires --slot N
 
 === test-vms recover
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: recover requires --slot N
 
 === test-vms retire-legacy
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: retire-legacy requires --slot N
 
 === {"exact":true} test-vms
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: unknown test-vms command ""
 
 === {"exact":true} test-vms logs
 plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
@@ -301,22 +301,22 @@ plan_failed: service_absent: owner=golden-host service=test-vms pool=; install o
 plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
 
 === {"exact":true} test-vms refresh
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: refresh requires subyard-pair or android-test
 
 === {"exact":true} test-vms revoke
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: revoke requires --slot N
 
 === {"exact":true} test-vms recover
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: recover requires --slot N
 
 === {"exact":true} test-vms retire-legacy
-plan_failed: service_absent: owner=golden-host service=test-vms pool=; install or register the service on this owner
+invalid_params: retire-legacy requires --slot N
 
 === stop
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === {"exact":true} stop
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === teardown
 plan_failed: inspect teardown target: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
@@ -349,10 +349,10 @@ command_not_mutating: list
 command_not_mutating: list
 
 === code
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === {"exact":true} code
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === codex
 interactive_or_payload_command: codex
@@ -373,28 +373,28 @@ interactive_or_payload_command: codex
 interactive_or_payload_command: codex
 
 === export
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === {"exact":true} export
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === remove
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === {"exact":true} remove
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === up
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === {"exact":true} up
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === down
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === {"exact":true} down
-invalid_params: project path "." is not in yard default
+plan_failed: project path "." is not in yard default
 
 === info
 command_not_mutating: info
@@ -511,52 +511,52 @@ exact_plan_required: integration requires operation-exact-plan-v1
 exact_plan_required: integration requires operation-exact-plan-v1
 
 === {"exact":true} integration
-plan_failed: usage: integration enable|disable <id> | status [id] [--json]
+invalid_params: usage: integration enable|disable <id> | status [id] [--json]
 
 === {"exact":true} integration enable
-plan_failed: usage: integration enable|disable <id> | status [id] [--json]
+invalid_params: usage: integration enable|disable <id> | status [id] [--json]
 
 === {"exact":true} integration disable
-plan_failed: usage: integration enable|disable <id> | status [id] [--json]
+invalid_params: usage: integration enable|disable <id> | status [id] [--json]
 
 === {"exact":true} integration status
 command_not_mutating: read-only commands do not require an operation plan
 
 === profile
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === profile list
 command_not_mutating: read-only commands do not require an operation plan
 
 === profile enable
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === profile disable
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === profile setup
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === profile status
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile list
 command_not_mutating: read-only commands do not require an operation plan
 
 === {"exact":true} profile enable
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile disable
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile setup
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile status
-plan_failed: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
 
 === config
 interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
@@ -742,7 +742,7 @@ command_not_found: _keys-init
 plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 
 === update --version --check
-plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
+invalid_params: --version needs a value; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
 
 === update --rollback
 plan_failed: release transition operator-action-required: code=rollback-incompatible active= previous=none target=unknown transaction=none; the active release is unavailable for rollback; next: restore the active release, then run yard update --rollback; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
@@ -763,7 +763,26 @@ plan_failed: inspect agent configuration: get server extensions: Get "http://uni
 plan_failed: inspect yard for profile runtimes: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 
 === stop --force
-invalid_params: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== start --bogus
+invalid_params: unknown option "--bogus"
+
+=== stop --bogus
+invalid_params: unknown option "--bogus"
+
+=== provision --bogus
+invalid_params: unknown option "--bogus"
+
+=== provision github
+plan_failed: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== clone https://example.invalid/repo.git
+plan_failed: inspect clone source revision: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+git source probe failed
+
+=== teardown --bogus
+invalid_params: unknown teardown argument "--bogus"
 
 === config set --scope yard --local SSH_PORT 2224
 planned
@@ -772,7 +791,7 @@ planned
 interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
 
 === remove --soft ghost
-invalid_params: project "ghost" was not found
+plan_failed: project "ghost" was not found
 
 === frobnicate
 command_not_found: frobnicate

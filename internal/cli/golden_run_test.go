@@ -78,6 +78,7 @@ space
 space --refresh
 [incus] space --refresh
 cleanup --help
+cleanup --bogus
 cleanup
 cleanup --soft
 cleanup --hard
@@ -96,6 +97,7 @@ keys --help
 keys list
 keys status
 keys bogus
+keys sync --bogus
 keys add
 ssh-agent --help
 ssh-agent status
@@ -109,6 +111,7 @@ shell --root
 provision --help
 provision -l
 provision ghost
+provision github
 provision
 [incus] provision --yes
 service --help
@@ -130,11 +133,13 @@ teardown --help
 teardown
 teardown --keep-data
 teardown --reset-config
-# C2-QUIRK: --full is found again by raw argument checks that disable the audit and the state refresh.
 teardown --full
 teardown --keep-data --full
+[existing-audit] teardown --full
+[existing-audit] teardown --keep-data --full
 [incus] teardown --yes
 sync --help
+sync --bogus
 sync
 [incus] sync --yes
 bind --help
@@ -149,8 +154,12 @@ code ghost
 codex --help
 codex export --check
 codex open
-# C2-QUIRK: --check as the value of --config is no check for the parser, but skips the audit.
 codex export --config --check
+codex export --config
+codex export --config /one --config /two
+codex export open
+codex bogus
+codex
 [incus] codex export --check
 export --help
 export ghost
@@ -180,7 +189,6 @@ update --help
 update --check
 update --check --json
 update --version 9.9.9 --check
-# C2-QUIRK: --check as the value of --version is no check for admission, but skips update history.
 update --version --check
 update --version 9.9.9
 update --rollback
@@ -188,11 +196,13 @@ update --offline
 update --force
 update
 migrate --help
+migrate --bogus
 migrate --check
 migrate --check --json
 migrate
 version
 version --help
+version --bogus
 integration --help
 integration status
 integration status --json

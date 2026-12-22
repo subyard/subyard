@@ -4,13 +4,10 @@ exit: 0
 Usage: yard clone <url> [name]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- clone --help
 
 === clone
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare clone: clone needs a git URL
@@ -18,7 +15,7 @@ yard: prepare clone: clone needs a git URL
 --- audit
 
 === clone https://example.invalid/repo.git
-exit: 2
+exit: 1
 --- stdout
 --- stderr
 yard: prepare clone: inspect clone source revision: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory

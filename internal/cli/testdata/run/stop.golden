@@ -4,13 +4,10 @@ exit: 0
 Usage: yard stop [--force]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop --help
 
 === stop
-exit: 2
+exit: 1
 --- stdout
 --- stderr
 yard: prepare stop: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
@@ -21,7 +18,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop
 
 === stop --force
-exit: 2
+exit: 1
 --- stdout
 --- stderr
 yard: prepare stop: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory

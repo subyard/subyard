@@ -2238,8 +2238,8 @@ func (runtime *Runtime) parse(arguments []string) (options, bool, error) {
 		switch arguments[index] {
 		case "--channel", "--version", "--runtime-root":
 			index++
-			if index >= len(arguments) {
-				return result, false, fmt.Errorf("%s needs a value", arguments[index-1])
+			if index >= len(arguments) || strings.HasPrefix(arguments[index], "-") {
+				return result, false, domain.UsageError{Cause: fmt.Errorf("%s needs a value", arguments[index-1])}
 			}
 			switch arguments[index-1] {
 			case "--channel":
@@ -2265,17 +2265,17 @@ func (runtime *Runtime) parse(arguments []string) (options, bool, error) {
 		case "-h", "--help":
 			return result, true, nil
 		default:
-			return result, false, fmt.Errorf("unknown option %q", arguments[index])
+			return result, false, domain.UsageError{Cause: fmt.Errorf("unknown option %q", arguments[index])}
 		}
 	}
 	if result.json && !result.check {
-		return result, false, errors.New("--json requires --check")
+		return result, false, domain.UsageError{Cause: errors.New("--json requires --check")}
 	}
 	if result.channel != "stable" {
-		return result, false, fmt.Errorf("unsupported channel %q", result.channel)
+		return result, false, domain.UsageError{Cause: fmt.Errorf("unsupported channel %q", result.channel)}
 	}
 	if result.rollback && (result.offline || result.check || result.force || result.version != "") {
-		return result, false, errors.New("--rollback cannot be combined with update options")
+		return result, false, domain.UsageError{Cause: errors.New("--rollback cannot be combined with update options")}
 	}
 	validatedRoot, err := validateReleaseRoot(result.root, "runtime root")
 	if err != nil {

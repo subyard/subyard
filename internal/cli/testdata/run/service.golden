@@ -4,10 +4,7 @@ exit: 0
 Usage: yard service <register|install|start|stop|update|remove> ID [--owner ID] [--pool ID] [--yard NAME] [--yes]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- service --help
 
 === service register svc
 exit: 1
@@ -18,7 +15,7 @@ yard: infrastructure service "svc" is not declared by a shipped profile
 --- audit
 
 === service bogus
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: service requires register|install|start|stop|update|remove and a service ID

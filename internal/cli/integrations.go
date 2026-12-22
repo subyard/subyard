@@ -87,7 +87,7 @@ func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *init
 	cli := prepared.CLI
 	request, err := grammar.ParseIntegration(prepared.Arguments)
 	if err != nil {
-		return err
+		return domain.UsageError{Cause: err}
 	}
 	prepared.setGateSubject(releasegate.VerbSubject(request.Verb, releasegate.MemberIntegrationDisable))
 	if prepared.Loaded.Context.AccessKind == domain.AccessRemote {

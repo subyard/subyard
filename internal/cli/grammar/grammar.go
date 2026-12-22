@@ -100,10 +100,8 @@ type Request struct {
 	CleanupHard bool
 	// Full is teardown --full. C2-QUIRK: the bare token decides, as before.
 	Full bool
-	// CheckToken is a bare --check token anywhere in the arguments. C2-QUIRK:
-	// for update it differs from the reader classification, which skips
-	// option values (update --version --check is no reader but suppresses
-	// publication and terminal history).
+	// CheckToken is a bare --check token anywhere in the arguments.
+	// Update admission uses UpdateCheck to identify a valid check flag.
 	CheckToken bool
 	// HostLogs reads host update, audit or RPC history.
 	HostLogs bool
@@ -180,7 +178,7 @@ func Classify(definition command.Definition, arguments []string, explicit bool, 
 	case command.FamilyCleanup:
 		request.CleanupHard = slices.Contains(arguments, "--hard")
 	case command.FamilyTeardown:
-		request.Full = slices.Contains(arguments, "--full")
+		request.Full = TeardownFull(arguments)
 	}
 	request.Shared = SharedChange(definition.Family, arguments)
 	request.Early, request.EarlyArgs = early(definition, arguments, explicit, request.Help)
@@ -195,7 +193,7 @@ func SharedChange(family command.Family, arguments []string) bool {
 	case command.FamilyUpdate, command.FamilyCurrentMigration, command.FamilyHost, command.FamilyConfig:
 		return true
 	case command.FamilyTeardown:
-		return slices.Contains(arguments, "--full")
+		return TeardownFull(arguments)
 	}
 	return false
 }
@@ -281,6 +279,11 @@ func Attempt(family command.Family, name string, arguments []string) domain.Verb
 		}
 	}
 	return domain.VerbNone
+}
+
+// TeardownFull reports a request to remove the whole installation.
+func TeardownFull(arguments []string) bool {
+	return slices.Contains(arguments, "--full")
 }
 
 // CheckToken reports a bare --check token anywhere in the arguments.
@@ -537,8 +540,6 @@ func KeysProtected(arguments []string) bool {
 	switch arguments[0] {
 	case "add", "rotate":
 		return true
-	case "import":
-		return !slices.Contains(arguments[1:], "--dry-run")
 	case "resolve":
 		return slices.Contains(arguments[1:], "--rotate")
 	default:

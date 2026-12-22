@@ -687,8 +687,10 @@ func TestRemovedProfileEnableRefusesBeforeEffects(t *testing.T) {
 			}
 			before := mustReadConfigFixture(t, path)
 			want := `profile "removed-profile" was removed and cannot be enabled`
+			wantExit := 1
 			if id == "unknown-profile" {
 				want = `profile "unknown-profile" does not declare a scoped owner service`
+				wantExit = 2
 			}
 			prepared, err := prepareScopedProfile(t, cli, "enable", id)
 			if prepared != nil {
@@ -698,7 +700,7 @@ func TestRemovedProfileEnableRefusesBeforeEffects(t *testing.T) {
 				t.Fatalf("enable error=%v, want %q", err, want)
 			}
 			cli.options.Arguments = []string{"profile", "enable", id, "--yes"}
-			if code := cli.Run(context.Background()); code != 1 || !strings.Contains(output.String(), want) {
+			if code := cli.Run(context.Background()); code != wantExit || !strings.Contains(output.String(), want) {
 				t.Fatalf("enable code=%d output=%s", code, output)
 			}
 			if !bytes.Equal(before, mustReadConfigFixture(t, path)) || len(incus.ExecCalls) != 0 {

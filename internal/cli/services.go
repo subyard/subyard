@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -40,11 +41,11 @@ func serviceOptions(arguments []string) (serviceArguments, []string, error) {
 		if slices.Contains([]string{"--owner", "--pool", "--yard", "--expect-owner"}, argument) {
 			index++
 			if index == len(arguments) {
-				return request, nil, fmt.Errorf("%s requires a value", argument)
+				return request, nil, domain.UsageError{Cause: fmt.Errorf("%s requires a value", argument)}
 			}
 			value := arguments[index]
 			if argument != "--owner" && argument != "--expect-owner" && !domain.SafeName(value) || (argument == "--owner" || argument == "--expect-owner") && !domain.SafeID(value) {
-				return request, nil, fmt.Errorf("invalid %s selector", argument)
+				return request, nil, domain.UsageError{Cause: fmt.Errorf("invalid %s selector", argument)}
 			}
 			var field *string
 			switch argument {
@@ -58,7 +59,7 @@ func serviceOptions(arguments []string) (serviceArguments, []string, error) {
 				field = &request.expectedOwner
 			}
 			if *field != "" {
-				return request, nil, fmt.Errorf("%s may be specified only once", argument)
+				return request, nil, domain.UsageError{Cause: fmt.Errorf("%s may be specified only once", argument)}
 			}
 			*field = value
 			continue
@@ -75,11 +76,11 @@ func parseServiceArguments(arguments []string) (serviceArguments, error) {
 	}
 	rest = slices.DeleteFunc(rest, func(value string) bool { return value == "--yes" || value == "-y" })
 	if len(rest) != 2 || !slices.Contains([]string{"register", "install", "start", "stop", "update", "remove"}, rest[0]) || !domain.SafeName(rest[1]) {
-		return request, errors.New("service requires register|install|start|stop|update|remove and a service ID")
+		return request, domain.UsageError{Cause: errors.New("service requires register|install|start|stop|update|remove and a service ID")}
 	}
 	request.action, request.id = rest[0], rest[1]
 	if request.action != "register" && request.action != "install" && request.yard != "" {
-		return request, errors.New("--yard is supported only by service register or install")
+		return request, domain.UsageError{Cause: errors.New("--yard is supported only by service register or install")}
 	}
 	return request, nil
 }
@@ -283,9 +284,18 @@ func (cli *CLI) resolveServiceBinding(id string, arguments []string, requirePubl
 
 // Resolve the installation owner before inspecting any selected workspace.
 func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.Definition, arguments []string) (string, []string, error) {
-	options, _, err := serviceOptions(arguments)
+	options, native, err := serviceOptions(arguments)
 	if err != nil {
 		return "", nil, err
+	}
+	if definition.Family == command.FamilyService {
+		if _, err := parseServiceArguments(arguments); err != nil {
+			return "", nil, err
+		}
+	} else if definition.Family == command.FamilyTestVMs && !grammar.TestVMLogs(native) {
+		if _, err := parseTestVMArguments(native); err != nil {
+			return "", nil, domain.UsageError{Cause: err}
+		}
 	}
 	home, _, owner, err := cli.servicePaths()
 	if err != nil {
@@ -337,7 +347,7 @@ func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.
 		}
 		if request.action == "register" {
 			if request.yard == "" {
-				return "", nil, errors.New("service register requires --yard NAME")
+				return "", nil, domain.UsageError{Cause: errors.New("service register requires --yard NAME")}
 			}
 			return request.yard, forwarded, nil
 		}
@@ -432,6 +442,11 @@ func (cli *CLI) resolveServiceContext(yard string, arguments []string) (config.L
 }
 
 func (cli *CLI) reportServiceError(jsonOutput bool, err error) int {
+	var usage domain.UsageError
+	if errors.As(err, &usage) {
+		cli.errorf("%v", err)
+		return 2
+	}
 	var failure *ownerservice.ResolutionError
 	if jsonOutput && errors.As(err, &failure) {
 		_ = json.NewEncoder(cli.options.Stdout).Encode(struct {

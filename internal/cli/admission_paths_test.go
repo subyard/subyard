@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,8 +277,21 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 	environment = append(environment,
 		"YARD_RUNTIME_ROOT=relative-admission-probe",
 		"SUBYARD_YARD=admission-missing",
+		"SUBYARD_NO_AUDIT=",
 	)
 	home := filepath.Join(root, "full-owner")
+	auditContent := "existing command audit\n"
+	auditLog := fixture.Write(filepath.Join(home, "logs", "yard.log"), auditContent)
+	tree, err := uninstall.CapturePrivate(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTree := func(t *testing.T) {
+		t.Helper()
+		if err := tree.Check(); err != nil {
+			t.Fatalf("refusal changed the saved data home: %v", err)
+		}
+	}
 	pending := home + ".uninstall"
 	if err := os.Rename(testkit.TempDir(t), pending); err != nil {
 		t.Fatal(err)
@@ -288,6 +302,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 	blocker := filepath.Join(root, "not-a-directory")
 	testkit.WriteFile(t, blocker, []byte("file\n"), 0o600)
 	resume := "yard: full uninstall recovery at " + pending + ": "
+	repository := root
 	var prompt *testkit.Prompt
 	run := func(t *testing.T, arguments []string, extra ...string) (int, string, string) {
 		t.Helper()
@@ -299,6 +314,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 			Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr,
 			Incus: lifecycleIncus(), AdapterRunner: &testkit.ScriptedAdapter{}, Prompt: prompt,
 		})
+		program.options.RepositoryRoot = repository
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		code := program.Run(ctx)
@@ -306,6 +322,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 	}
 	// The resumed store reports exactly what the internal resume entrypoint reports.
 	_, _, direct := run(t, []string{"_uninstall-resume", pending}, "SUBYARD_HOME="+home)
+	checkTree(t)
 	if !strings.HasPrefix(direct, resume) {
 		t.Fatalf("resume diagnostic=%q", direct)
 	}
@@ -319,6 +336,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 		Incus: lifecycleIncus(), AdapterRunner: &testkit.ScriptedAdapter{}, Prompt: &testkit.Prompt{},
 	})
 	resumed.Run(context.Background())
+	checkTree(t)
 	if resumed.gateAdmitted == nil || resumed.gateAdmitted.kind != admissionExempt {
 		t.Fatalf("resume admission=%+v, want exempt", resumed.gateAdmitted)
 	}
@@ -331,7 +349,9 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 	}{
 		{"remote", []string{"-Y", "owner/yard", "teardown", "--full"}, []string{"SUBYARD_HOME=" + home}, 2,
 			"yard: --full must run locally on the owner host; remote selectors do not authorize host uninstall\n"},
-		{"remote-invalid", []string{"-Y", "owner/yard", "teardown", "--full", "--keep-data"}, nil, 2,
+		{"remote-invalid", []string{"-Y", "owner/yard", "teardown", "--full", "--keep-data"}, []string{"SUBYARD_HOME=" + home}, 2,
+			"yard: --full cannot be combined with --keep-data\n"},
+		{"incompatible-scope", []string{"teardown", "--keep-data", "--full"}, []string{"SUBYARD_HOME=" + home}, 2,
 			"yard: --full cannot be combined with --keep-data\n"},
 		{"pending", []string{"teardown", "--full"}, []string{"SUBYARD_HOME=" + home}, 1, direct},
 		// Consent reaches the resume as --yes, from the normalized global -y or ASSUME_YES.
@@ -342,6 +362,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
+			defer checkTree(t)
 			code, stdout, stderr := run(t, test.arguments, test.extra...)
 			if code != test.code || stderr != test.stderr || stdout != "" {
 				t.Fatalf("exit=%d want %d\nstderr=%q\n  want %q\nstdout=%q", code, test.code, stderr, test.stderr, stdout)
@@ -356,7 +377,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 		Installation: uninstall.Installation{Schema: 1, OperatorUID: uint32(os.Getuid()),
 			DataHome: home, ConfigHome: filepath.Join(root, "state"),
 			RuntimeRoot: filepath.Join(root, "runtime"), CacheRoot: filepath.Join(root, "cache")},
-		Trees: []uninstall.Tree{{Path: pending}},
+		Trees: []uninstall.Tree{tree, {Path: pending}},
 	}
 	body, err := json.Marshal(original)
 	if err != nil {
@@ -380,6 +401,7 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 		{"environment", []string{"teardown", "--full"}, []string{"ASSUME_YES=1"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			defer checkTree(t)
 			code, _, stderr := run(t, test.arguments, append(test.extra, "SUBYARD_HOME="+home)...)
 			want, prompts := "yard: operation declined\n", 1
 			if test.consent {
@@ -393,6 +415,28 @@ func TestRunAdmissionTeardownFull(t *testing.T) {
 			}
 		})
 	}
+	t.Run("installed data home", func(t *testing.T) {
+		defer checkTree(t)
+		repository = filepath.Join(original.Installation.RuntimeRoot, "releases", "test-release")
+		manifest, err := json.Marshal(original.Installation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(original.Installation.RuntimeRoot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(original.Installation.RuntimeRoot, uninstall.ManifestName), manifest, 0600)
+		code, _, stderr := run(t, []string{"teardown", "--full"}, "SUBYARD_NO_AUDIT=")
+		if code != 1 || len(prompt.Requests) != 1 || !strings.Contains(stderr, "operation declined") {
+			t.Fatalf("exit=%d prompts=%d stderr=%q", code, len(prompt.Requests), stderr)
+		}
+		if records := mustReadConfigFixture(t, auditLog); !bytes.Equal(records, []byte(auditContent)) {
+			t.Error("declined recovery changed the existing audit log")
+		}
+		if _, err := os.Lstat(filepath.Join(home, "logs", ".yard.lock")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("declined recovery touched the audit lock: %v", err)
+		}
+	})
 }
 
 // TestRunAdmissionSelectorPaths characterizes paths whose admission depends on the yard

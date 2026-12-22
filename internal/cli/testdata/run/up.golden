@@ -4,10 +4,7 @@ exit: 0
 Usage: yard up [project]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- up --help
 
 === up ghost
 exit: 1

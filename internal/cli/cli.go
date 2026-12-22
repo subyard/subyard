@@ -163,6 +163,7 @@ type engine struct {
 // while it executes is in callResources. A child copies both; the pointers
 // and maps it shares or clones are decided per role in child.
 type callState struct {
+	suppressAudit bool
 	// A direct update follow-up may repair only this already active release.
 	releaseRepairTarget  releasetransition.ReleaseID
 	serviceExpectedOwner string
@@ -1867,17 +1868,21 @@ func (cli *CLI) runProjectState(
 		cli.errorf("project state %s: %v", action, err)
 		return 1
 	}
+	usage := func(err error) int {
+		cli.errorf("project state %s: %v", action, err)
+		return 2
+	}
 	switch action {
 	case "validate":
 		if len(arguments) != 0 {
-			return fail(errors.New("validate takes no arguments"))
+			return usage(errors.New("validate takes no arguments"))
 		}
 		if err := service.Validate(ctx); err != nil {
 			return fail(err)
 		}
 	case "ids":
 		if len(arguments) != 0 {
-			return fail(errors.New("ids takes no arguments"))
+			return usage(errors.New("ids takes no arguments"))
 		}
 		records, err := store.List(ctx)
 		if err != nil {
@@ -1888,14 +1893,14 @@ func (cli *CLI) runProjectState(
 		}
 	case "validate-file":
 		if len(arguments) != 2 {
-			return fail(errors.New("validate-file needs path and expected ID"))
+			return usage(errors.New("validate-file needs path and expected ID"))
 		}
 		if err := store.ValidateFile(arguments[0], arguments[1]); err != nil {
 			return fail(err)
 		}
 	case "project-id":
 		if len(arguments) != 1 {
-			return fail(errors.New("project-id needs a path"))
+			return usage(errors.New("project-id needs a path"))
 		}
 		path := arguments[0]
 		if !filepath.IsAbs(path) && cli.options.WorkingDir != "" {
@@ -1924,12 +1929,12 @@ func (cli *CLI) runProjectState(
 		fmt.Fprintln(cli.options.Stdout, matches[0].ProjectID)
 	case "yard-path":
 		if len(arguments) != 1 || !domain.SafeID(arguments[0]) {
-			return fail(errors.New("yard-path needs a valid project ID"))
+			return usage(errors.New("yard-path needs a valid project ID"))
 		}
 		fmt.Fprintln(cli.options.Stdout, state.YardPath(arguments[0]))
 	case "device":
 		if len(arguments) != 1 || !domain.SafeID(arguments[0]) {
-			return fail(errors.New("device needs a valid project ID"))
+			return usage(errors.New("device needs a valid project ID"))
 		}
 		record, err := store.Get(ctx, arguments[0])
 		if err != nil {
@@ -1942,7 +1947,7 @@ func (cli *CLI) runProjectState(
 		}
 	case "resolve-local", "resolve-local-soft":
 		if len(arguments) != 1 {
-			return fail(errors.New("resolve-local needs a selector"))
+			return usage(errors.New("resolve-local needs a selector"))
 		}
 		match, err := cli.resolveLocalProject(ctx, yard, store, arguments[0])
 		if err != nil {
@@ -1954,7 +1959,7 @@ func (cli *CLI) runProjectState(
 		fmt.Fprintln(cli.options.Stdout, match.Record.ProjectID)
 	case "resolve-global":
 		if len(arguments) != 1 {
-			return fail(errors.New("resolve-global needs a selector"))
+			return usage(errors.New("resolve-global needs a selector"))
 		}
 		match, err := cli.resolveGlobalProject(ctx, yard, arguments[0])
 		if err != nil {
@@ -1963,7 +1968,7 @@ func (cli *CLI) runProjectState(
 		fmt.Fprintf(cli.options.Stdout, "%s\t%s\n", match.Yard, match.Record.ProjectID)
 	case "route-sync":
 		if len(arguments) != 2 {
-			return fail(errors.New("route-sync needs a canonical source and target yard"))
+			return usage(errors.New("route-sync needs a canonical source and target yard"))
 		}
 		target, err := cli.routeProjectSource(ctx, yard, arguments[0], arguments[1])
 		if err != nil {
@@ -1982,7 +1987,7 @@ func (cli *CLI) runProjectState(
 		}
 	case "get":
 		if len(arguments) != 2 {
-			return fail(errors.New("get needs ID and field"))
+			return usage(errors.New("get needs ID and field"))
 		}
 		record, err := store.Get(ctx, arguments[0])
 		if err != nil {
@@ -1995,14 +2000,14 @@ func (cli *CLI) runProjectState(
 		fmt.Fprintln(cli.options.Stdout, value)
 	case "remove":
 		if len(arguments) != 1 {
-			return fail(errors.New("remove needs ID"))
+			return usage(errors.New("remove needs ID"))
 		}
 		if err := store.Delete(ctx, arguments[0]); err != nil {
 			return fail(err)
 		}
 	case "write":
 		if len(arguments) != 6 {
-			return fail(errors.New("write needs ID, name, host path, yard path, mode and SSH host"))
+			return usage(errors.New("write needs ID, name, host path, yard path, mode and SSH host"))
 		}
 		if err := service.Write(ctx, arguments[0], arguments[1], arguments[2], arguments[3],
 			domain.ProjectMode(arguments[4]), arguments[5], time.Now().UTC().Format(time.RFC3339)); err != nil {
@@ -2010,21 +2015,21 @@ func (cli *CLI) runProjectState(
 		}
 	case "set":
 		if len(arguments) != 3 {
-			return fail(errors.New("set needs ID, field and value"))
+			return usage(errors.New("set needs ID, field and value"))
 		}
 		if err := service.Set(ctx, arguments[0], arguments[1], arguments[2]); err != nil {
 			return fail(err)
 		}
 	case "upsert-yard":
 		if len(arguments) != 5 {
-			return fail(errors.New("upsert-yard needs ID, name, mode, target and SSH host"))
+			return usage(errors.New("upsert-yard needs ID, name, mode, target and SSH host"))
 		}
 		if err := service.UpsertYard(ctx, arguments[0], arguments[1], domain.ProjectMode(arguments[2]),
 			arguments[3], arguments[4]); err != nil {
 			return fail(err)
 		}
 	default:
-		return fail(fmt.Errorf("unknown action %q", action))
+		return usage(fmt.Errorf("unknown action %q", action))
 	}
 	return 0
 }
@@ -2859,7 +2864,9 @@ func (cli *CLI) operationOrchestrator(
 		}
 	}
 	auditSink := cli.options.Audit
-	if auditSink == nil && !cli.noAudit() {
+	if cli.suppressAudit {
+		auditSink = nil
+	} else if auditSink == nil && !cli.noAudit() {
 		home := cli.env["SUBYARD_HOME"]
 		if home == "" {
 			home = loaded.Context.Paths.DataHome
@@ -3161,6 +3168,10 @@ func (cli *CLI) globalQuery(arguments []string) (int, bool) {
 			fmt.Fprintf(cli.options.Stdout, "Usage: %s version\n\nShow the installed Subyard version.\n", cli.options.Program)
 			return 0, true
 		}
+		if len(arguments) > 1 {
+			cli.errorf("unexpected version argument %q", arguments[1])
+			return 2, true
+		}
 		fmt.Fprintf(cli.options.Stdout, "%s %s\n", cli.options.Program, Version)
 		return 0, true
 	case "--command-manifest":
@@ -3370,7 +3381,7 @@ func (cli *CLI) runExternal(ctx context.Context, program string, arguments []str
 	return 0
 }
 
-func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+func (cli *CLI) auditHome() string {
 	home := cli.env["SUBYARD_HOME"]
 	if home == "" {
 		operatorHome := cli.env["SUBYARD_OPERATOR_HOME"]
@@ -3379,10 +3390,57 @@ func (cli *CLI) audit(commandName string, arguments []string, yard, remote strin
 		}
 		home = filepath.Join(operatorHome, ".subyard")
 	}
+	return home
+}
+
+func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+	if cli.suppressAudit {
+		return
+	}
+	home := cli.auditHome()
+	cli.writeAudit(home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
+}
+
+// A refusal uses ordinary writer admission without waiting. Pending recovery
+// pins the removal inventory, including the audit log.
+func (cli *CLI) auditFullTeardownRefusal(ctx context.Context, home string, arguments []string, yard string) {
+	if ctx.Err() != nil {
+		return
+	}
+	root, err := uninstall.CaptureRoot(home)
+	if err != nil || len(root.Entries) == 0 {
+		return
+	}
+	epoch, err := uninstall.ReadOwnerEpoch(home)
+	if err != nil {
+		return
+	}
+	operationID := cli.operationID()
+	if operationID == "" {
+		operationID = newOperationID()
+	}
+	_ = audit.TryWriteInvocation(ctx, audit.Invocation{
+		Home: home, Command: "teardown", Arguments: arguments, WorkingDir: cli.options.WorkingDir,
+		Yard: yard, Maximum: audit.MaximumFrom(cli.env["SUBYARD_AUDIT_MAX_BYTES"]), OperationID: operationID,
+		BeforeWrite: func(ctx context.Context) (func(), bool, error) {
+			_, unlock, err := uninstall.TryOwnerLock(ctx, home)
+			if err != nil {
+				return nil, false, err
+			}
+			if err := uninstall.Admit(home, []uninstall.Tree{root}, epoch, false, true); err != nil {
+				unlock()
+				return nil, false, err
+			}
+			return unlock, true, nil
+		},
+	})
+}
+
+func (cli *CLI) writeAudit(home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
 	_ = audit.WriteInvocation(audit.Invocation{
 		Home: home, Command: commandName, Arguments: arguments, WorkingDir: cli.options.WorkingDir,
 		Yard: yard, Remote: remote, Maximum: audit.MaximumFrom(cli.env["SUBYARD_AUDIT_MAX_BYTES"]),
-		OperationID: cli.operationID(), BeforeWrite: cli.auditWriteAdmission(home),
+		OperationID: cli.operationID(), BeforeWrite: admit,
 	})
 }
 

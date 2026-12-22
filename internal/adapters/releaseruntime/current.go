@@ -311,7 +311,13 @@ func (runtime *Runtime) PrepareCurrentTransition(ctx context.Context, arguments 
 	return prepared, nil
 }
 
-func (runtime *Runtime) parseCurrent(arguments []string) (currentOptions, error) {
+// CurrentMigrationDisplay identifies a valid help or check invocation.
+func CurrentMigrationDisplay(arguments []string) (help, check bool) {
+	parsed, err := parseCurrentArguments(arguments)
+	return err == nil && parsed.help, err == nil && parsed.check
+}
+
+func parseCurrentArguments(arguments []string) (currentOptions, error) {
 	parsed := currentOptions{}
 	for _, argument := range arguments {
 		switch argument {
@@ -323,21 +329,28 @@ func (runtime *Runtime) parseCurrent(arguments []string) (currentOptions, error)
 		case "--help", "-h":
 			parsed.help = true
 		default:
-			return parsed, fmt.Errorf("unknown option %q", argument)
+			return parsed, domain.UsageError{Cause: fmt.Errorf("unknown option %q", argument)}
 		}
 	}
 	if parsed.help {
 		return parsed, nil
 	}
 	if parsed.json && !parsed.check {
-		return parsed, errors.New("--json requires --check")
+		return parsed, domain.UsageError{Cause: errors.New("--json requires --check")}
+	}
+	return parsed, nil
+}
+
+func (runtime *Runtime) parseCurrent(arguments []string) (currentOptions, error) {
+	parsed, err := parseCurrentArguments(arguments)
+	if err != nil || parsed.help {
+		return parsed, err
 	}
 	home := runtime.config.Inputs.value("SUBYARD_HOME", runtime.config.Context)
 	if home == "" {
 		home = filepath.Join(runtime.config.Inputs.value("HOME", runtime.config.Context), ".subyard")
 	}
 	root := first(runtime.config.Inputs.value("YARD_RUNTIME_ROOT", runtime.config.Context), filepath.Join(home, "runtime"))
-	var err error
 	parsed.root, err = validateReleaseRoot(root, "runtime root")
 	return parsed, err
 }

@@ -4,10 +4,7 @@ exit: 0
 Usage: yard host add <owner-endpoint> | list | rename <new-host-id> [--source-host-id <old-host-id>] | remove <host-id> | repair <host-id> [--yes]
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- host --help
 
 === host list
 exit: 0
@@ -16,10 +13,8 @@ HOST ID                  OWNER ENDPOINT
 --- stderr
 --- effects
 file $DATA created dir
-file $DATA/logs created dir
 file $DATA/owner-inventory created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- host list
 
 === host add
 exit: 2

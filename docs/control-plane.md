@@ -298,6 +298,8 @@ hook, including deselected profiles with installed services. The Orca profile ow
 drop-in and durable refresh marker; repeated grants do not restart an already-current service. See [temporary SSH access](ssh-agent.md) for the public command contract
 and the distinction between expiring signatures and already authenticated SSH sessions.
 
+The CLI uses exit status 2 for usage errors and 1 for operation failures.
+
 ### RPC
 
 `yard rpc --stdio` is the only machine protocol. Each frame is a four-byte big-endian length
@@ -330,6 +332,8 @@ protected credential-payload commands keep their dedicated transport rather than
 stdin/stdout as a typed result. Its server-side plan is bounded and single-use; execution requires an
 explicit `confirmed=true`. The `operation-exact-plan-v1` capability adds `exact:true` to
 `operation.plan`. Its response contains `schema`, the owner `plan`, its `digest` and `expiresAt`.
+An unavailable Incus backend during command preparation yields `plan_failed`. Invalid
+lifecycle command arguments yield `invalid_params`.
 Exact execution requires that digest in the same RPC session, consumes the plan once and rejects
 expiry, mismatched bindings and replay. The binding covers the owner context, arguments, public
 plan and captured private assessment fingerprint. Request deadlines remain separate from the
@@ -930,7 +934,8 @@ Remote CLI updates use the same owner-side flow. An RPC execution, including an
 exact pinned plan, authorizes only its stored plan and never extends consent to
 the follow-up. It returns `transition_required` with the active release, pending
 readiness and remaining plan; the controller must request and authorize a fresh
-operation plan. `update --check --json` remains read-only.
+operation plan. `update --check` is read-only, including with `--version VERSION`
+and `--json`. It does not activate a release or create an update-history attempt.
 
 Activation plans explain each affected yard's optional selection from that yard's loaded resolver
 snapshot, including inherited host Git selection and local empty overrides. Read-only component
@@ -1736,7 +1741,11 @@ attempt ID, operation ID, direction, bounded phase events, verified source/targe
 available, and a safe terminal status/code. It retains the newest 30 attempts and never copies hook
 output, error text, environment values, or journal JSON. Local `yard logs --updates [-n N]` reads
 that history and `yard logs --audit [-n N]` reads the current command audit file plus five retained
-1 MiB rotations without loading yard configuration or Incus. Each `yard rpc --stdio` owner also
+1 MiB rotations without loading yard configuration or Incus. Help does not append to the
+command audit. Standalone read-only queries also leave the command audit untouched. A reader
+invoked by a resource handler can still contribute records to the resource operation’s audit.
+A refused full uninstall is recorded only while no uninstall is pending.
+Each `yard rpc --stdio` owner also
 appends one record per failed request (time, request and operation ID, method, code and the full
 local error text) to the private `$SUBYARD_HOME/logs/rpc-errors.log`, keeping one previous
 256 KiB generation; `yard logs --rpc [-n N]` shows the newest records. Records are best effort:

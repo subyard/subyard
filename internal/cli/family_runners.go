@@ -43,6 +43,10 @@ func (cli *CLI) runFamily(inv *invocation, loaded config.Loaded, projectRun *pro
 	case command.FamilySpace:
 		return cli.runSpace(ctx, loaded, explicit, commandArguments), true
 	case command.FamilyInfo:
+		if len(commandArguments) != 0 {
+			cli.errorf("_info takes no arguments")
+			return 2, true
+		}
 		return cli.runOwnerInfo(ctx, loaded), true
 	case command.FamilyYards:
 		return cli.runYards(ctx, loaded, commandArguments), true

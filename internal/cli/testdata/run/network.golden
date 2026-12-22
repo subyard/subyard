@@ -28,10 +28,7 @@ exit: 1
 --- stderr
 yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status
 
 === network status --json
 exit: 1
@@ -39,10 +36,7 @@ exit: 1
 --- stderr
 yard: prepare network: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status --json
 
 === network link a b
 exit: 1
@@ -72,6 +66,4 @@ exit: 1
 --- stderr
 yard: prepare network: get default project network policy: project not found
 --- effects
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- network status

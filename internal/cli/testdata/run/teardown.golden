@@ -5,10 +5,7 @@ Usage: yard teardown [--keep-data | --reset-config | --full] [--yes]
   --reset-config  remove selected local settings after cleanup; suppress previous nonlocal yard fallback
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --help
 
 === teardown
 exit: 1
@@ -58,6 +55,24 @@ exit: 2
 yard: --full cannot be combined with --keep-data
 --- effects
 --- audit
+
+=== [existing-audit] teardown --full
+exit: 1
+--- stdout
+--- stderr
+yard: prepare teardown action: get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+--- effects
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --full
+
+=== [existing-audit] teardown --keep-data --full
+exit: 2
+--- stdout
+--- stderr
+yard: --full cannot be combined with --keep-data
+--- effects
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- teardown --keep-data --full
 
 === [incus] teardown --yes
 exit: 1

@@ -168,7 +168,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	cli, loaded := prepared.CLI, prepared.Loaded
 	request, err := grammar.ParseProfile(prepared.Arguments)
 	if err != nil {
-		return err
+		return domain.UsageError{Cause: err}
 	}
 	prepared.setGateSubject(releasegate.VerbSubject(request.Verb, releasegate.MemberProfileDisable))
 	if loaded.Context.AccessKind != domain.AccessLocal {
@@ -211,7 +211,10 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	}
 	index := slices.IndexFunc(definitions, func(d profile.Definition) bool { return d.Name == request.ID })
 	removed := index < 0 && loaded.Catalog.RetiredProfile(request.ID)
-	if (!removed && (index < 0 || definitions[index].OwnerService == "")) || (removed && request.Verb != "status" && request.Verb != "disable") {
+	if index < 0 && !removed {
+		return domain.UsageError{Cause: fmt.Errorf("profile %q does not declare a scoped owner service", request.ID)}
+	}
+	if (!removed && definitions[index].OwnerService == "") || (removed && request.Verb != "status" && request.Verb != "disable") {
 		return fmt.Errorf("profile %q does not declare a scoped owner service", request.ID)
 	}
 	definition := profile.Definition{Name: request.ID, Disabled: true}

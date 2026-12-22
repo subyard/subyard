@@ -155,6 +155,18 @@ func publicKeysCommandName(arguments []string) string {
 	return name
 }
 
+func keysQuery(arguments []string) bool {
+	return credentialruntime.PublicQuery(arguments)
+}
+
+func keysProtected(arguments []string) bool {
+	arguments = grammar.WithoutConsent(arguments)
+	if len(arguments) > 0 && arguments[0] == "import" {
+		return !credentialruntime.ImportPreview(arguments[1:])
+	}
+	return grammar.KeysProtected(arguments)
+}
+
 func keysAssumeYes(arguments []string) bool {
 	for _, argument := range arguments {
 		if argument == "-y" || argument == "--yes" {
@@ -170,7 +182,7 @@ func (cli *CLI) runKeys(
 	definition command.Definition,
 	arguments []string,
 ) int {
-	if grammar.KeysExact(definition, arguments) || definition.Name == "keys" && grammar.KeysProtected(arguments) {
+	if grammar.KeysExact(definition, arguments) || definition.Name == "keys" && keysProtected(arguments) {
 		return cli.runPreparedKeys(ctx, loaded, definition, arguments)
 	}
 	runtime, err := cli.credentialRuntime(loaded)
@@ -181,6 +193,10 @@ func (cli *CLI) runKeys(
 	prepared, err := runtime.Prepare(ctx, definition.Arg0, grammar.WithoutConsent(arguments))
 	if err != nil {
 		cli.errorf("keys: %v", err)
+		var usage domain.UsageError
+		if errors.As(err, &usage) {
+			return 2
+		}
 		return 1
 	}
 	assumeYes := definition.Visibility != command.VisibilityPublic ||
@@ -210,6 +226,10 @@ func (cli *CLI) runKeys(
 	}, nil)
 	if err != nil {
 		cli.errorf("%s: %v", name, err)
+		var usage domain.UsageError
+		if errors.As(err, &usage) {
+			return 2
+		}
 		return 1
 	}
 	if result.Status != "ok" {
@@ -220,7 +240,7 @@ func (cli *CLI) runKeys(
 }
 
 func (cli *CLI) runRemoteKeys(ctx context.Context, loaded config.Loaded, definition command.Definition, arguments []string) int {
-	if grammar.KeysProtected(arguments) {
+	if keysProtected(arguments) {
 		cli.errorf("keys: protected credential input requires the owner host; run this command on the owner")
 		return 1
 	}

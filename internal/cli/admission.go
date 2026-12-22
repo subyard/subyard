@@ -268,7 +268,8 @@ func (cli *CLI) admitTeardownGate(ctx context.Context, yard string, arguments []
 // admitTeardownInvocation is teardown pre-admission, before service selection: argument
 // validation, local-only full uninstall, resume of a pending full uninstall store and the
 // reset-config registration fallback. When done is true, Run returns code without dispatch.
-func (cli *CLI) admitTeardownInvocation(ctx context.Context, definition command.Definition, core bool, yard string, arguments []string) (code int, done bool) {
+func (cli *CLI) admitTeardownInvocation(inv *invocation) (code int, done bool) {
+	ctx, definition, core, yard, arguments := inv.ctx, inv.definition, inv.core, inv.yard, inv.args
 	if !core || definition.Family != command.FamilyTeardown || grammar.HelpRequested(arguments) {
 		return 0, false
 	}
@@ -288,6 +289,7 @@ func (cli *CLI) admitTeardownInvocation(ctx context.Context, definition command.
 				home = own.DataHome
 			}
 		}
+		inv.fullTeardownHome = home
 		directory := home + ".uninstall"
 		if _, statErr := os.Lstat(directory); statErr == nil {
 			retry := []string{directory}

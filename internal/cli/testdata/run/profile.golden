@@ -9,10 +9,7 @@ Run setup on the owner host. --yes and non-interactive commands require an exist
 Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to status.
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile --help
 
 === profile list
 exit: 0
@@ -44,10 +41,7 @@ Environment profiles (shipped defaults,  scope, :0):
   overridden: unset (command scope, environment:0)
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile list
 
 === profile list --json
 exit: 0
@@ -55,24 +49,18 @@ exit: 0
 {"schemaVersion":1,"yardName":"default","selection":{"value":"","requested":[],"effective":["github","test-vms-client","user-dotfiles","user-skills"],"present":false,"provenance":[{"scope":"default","role":"shipped defaults","status":"unset"},{"scope":"shared","role":"Git scalar settings","status":"unset"},{"scope":"host","role":"Git scalar settings","status":"unset"},{"scope":"yard","role":"Git scalar settings","status":"unset"},{"scope":"shared","role":"scalar settings","status":"unset"},{"scope":"host","role":"scalar settings","status":"unset"},{"scope":"yard","role":"scalar settings","status":"unset"},{"scope":"command","role":"command override","status":"unset"}]},"profiles":[{"name":"amnezia","hasYardPreset":true,"selected":false,"requested":false,"effective":false,"reason":"role-restricted","sourceGroup":"shipped defaults","provisionable":true,"provisionScope":"dedicated","eligible":false,"eligibility":"dedicated-role-required","convergence":"unknown","diagnostic":"role-restricted","resources":["awg","vpn-admin","xray"]},{"name":"android","hasYardPreset":false,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":true,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"unknown","diagnostic":"not-selected","resources":["emu"]},{"name":"default","hasYardPreset":false,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"not-applicable","resources":[]},{"name":"git-fetch","hasYardPreset":false,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"not-applicable","resources":[]},{"name":"github","hasYardPreset":false,"descriptorVersion":1,"selected":true,"requested":false,"effective":true,"reason":"declared-default","sourceGroup":"shipped defaults","provisionable":true,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"unknown","diagnostic":"yard-unavailable","resources":[]},{"name":"herdr","hasYardPreset":false,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"not-applicable","resources":["herdr"]},{"name":"hermes","hasYardPreset":true,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":true,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"unknown","diagnostic":"not-selected","resources":["dashboard"]},{"name":"openclaw","hasYardPreset":false,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":true,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"unknown","diagnostic":"not-selected","resources":["qa-pool","staging"]},{"name":"orca","hasYardPreset":false,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"not-applicable","resources":["orca"]},{"name":"subyard-dev","hasYardPreset":false,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":true,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"unknown","diagnostic":"not-selected","resources":[]},{"name":"telemetry","hasYardPreset":false,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"selection-absent","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"not-applicable","resources":[]},{"name":"test-vms","hasYardPreset":true,"descriptorVersion":1,"selected":false,"requested":false,"effective":false,"reason":"role-restricted","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":false,"eligibility":"lifecycle-only","convergence":"not-applicable","resources":[]},{"name":"test-vms-client","hasYardPreset":false,"descriptorVersion":1,"selected":true,"requested":false,"effective":true,"reason":"declared-default","sourceGroup":"shipped defaults","provisionable":true,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"unknown","diagnostic":"yard-unavailable","resources":[]},{"name":"user-dotfiles","hasYardPreset":false,"descriptorVersion":1,"selected":true,"requested":false,"effective":true,"reason":"declared-default","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"not-applicable","resources":[]},{"name":"user-skills","hasYardPreset":false,"descriptorVersion":1,"selected":true,"requested":false,"effective":true,"reason":"declared-default","sourceGroup":"shipped defaults","provisionable":false,"provisionScope":"shared","eligible":true,"eligibility":"allowed","convergence":"not-applicable","resources":[]}],"source":{"Scope":"","Role":"","Path":"","Line":0,"Value":"","Status":"unset","Detail":""},"overridden":[{"Scope":"default","Role":"shipped defaults","Path":"$ROOT/config","Line":0,"Value":"","Status":"unset","Detail":""},{"Scope":"shared","Role":"Git scalar settings","Path":"$CONFIG/.sync/settings/overrides/shared/config.env","Line":0,"Value":"","Status":"unset","Detail":""},{"Scope":"host","Role":"Git scalar settings","Path":"$CONFIG/.sync/settings/config.env","Line":0,"Value":"","Status":"unset","Detail":""},{"Scope":"yard","Role":"Git scalar settings","Path":"$CONFIG/.sync/settings/yards/default/config.env","Line":0,"Value":"","Status":"unset","Detail":""},{"Scope":"shared","Role":"scalar settings","Path":"$CONFIG/overrides/shared/config.env","Line":0,"Value":"","Status":"unset","Detail":""},{"Scope":"host","Role":"scalar settings","Path":"$CONFIG/config.env","Line":0,"Value":"","Status":"unset","Detail":""},{"Scope":"yard","Role":"scalar settings","Path":"$CONFIG/yards/default/config.env","Line":0,"Value":"","Status":"unset","Detail":""},{"Scope":"command","Role":"command override","Path":"environment","Line":0,"Value":"","Status":"unset","Detail":""}]}
 --- stderr
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile list --json
 
 === profile status ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile status ghost
 
 === profile enable ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service
@@ -83,7 +71,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile enable ghost
 
 === profile disable ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service
@@ -94,7 +82,7 @@ file $DATA/logs created dir
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- profile disable ghost
 
 === profile setup ghost
-exit: 1
+exit: 2
 --- stdout
 --- stderr
 yard: prepare profile: profile "ghost" does not declare a scoped owner service

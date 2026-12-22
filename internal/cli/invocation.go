@@ -44,6 +44,7 @@ type invocation struct {
 	// identityRecovery: this init resumes a pending developer identity transition.
 	identityRecovery bool
 	ownerDataHome    string
+	fullTeardownHome string
 	target           invocationTarget
 	// cleanups run in reverse order when the invocation completes.
 	cleanups []func()
@@ -77,22 +78,35 @@ func invocationStages() []invocationStage {
 	}
 }
 
-func (cli *CLI) run(ctx context.Context) int {
+func (cli *CLI) run(ctx context.Context) (exit int) {
 	cli.localMetadataDiagnostics = !cli.releaseTransitionChild
 	cli.configResources, cli.configResourcesRoot = nil, ""
 	// No admission until a path decides one: each path before the release
 	// gate sets exempt where it dispatches, and the gate sets the rest below.
 	cli.gateAdmitted = nil
 	cli.updateProgress = cli.options.Stdout
+	cli.suppressAudit = false
 	inv, code, done := cli.grammarStage(ctx)
 	if done {
 		return code
 	}
+	auditRefusal := !cli.noAudit() && inv.core && inv.definition.Family == command.FamilyTeardown &&
+		!grammar.HelpRequested(inv.args)
+	defer func() {
+		if exit != 0 && auditRefusal && grammar.TeardownFull(inv.args) {
+			cli.auditFullTeardownRefusal(ctx, firstNonempty(inv.fullTeardownHome, cli.auditHome()), inv.args, inv.yard)
+		}
+	}()
+
 	defer func() {
 		for index := len(inv.cleanups) - 1; index >= 0; index-- {
 			inv.cleanups[index]()
 		}
 	}()
+	if code, done := cli.admitTeardownInvocation(inv); done {
+		return code
+	}
+
 	for _, stage := range invocationStages() {
 		if code, done := stage(cli, inv); done {
 			return code
@@ -137,9 +151,6 @@ func (cli *CLI) grammarStage(ctx context.Context) (*invocation, int, bool) {
 		inv.args = append([]string{"--yes"}, inv.args...)
 	}
 	inv.definition, inv.core = cli.manifest.Lookup(inv.name)
-	if code, done := cli.admitTeardownInvocation(ctx, inv.definition, inv.core, inv.yard, inv.args); done {
-		return nil, code, true
-	}
 	inv.resource, inv.profileResource = cli.resources.Lookup(inv.name)
 	if !inv.core && !inv.profileResource {
 		cli.errorf("unknown command %q\nTry %q.", inv.name, cli.options.Program+" --help")
@@ -177,6 +188,12 @@ func (cli *CLI) internalEntry(ctx context.Context, remaining []string) (int, boo
 // selectServiceStage selects the owner service an owner service command addresses.
 func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 	family := inv.definition.Family
+	if inv.core && family == command.FamilyInit && !grammar.HelpRequested(inv.args) {
+		if _, err := parseInitArguments(inv.args); err != nil {
+			cli.errorf("init compatibility migrations: %v", err)
+			return 2, true
+		}
+	}
 	// A migration child addresses its exact yard; registration may not exist yet.
 	if inv.core && !cli.releaseTransitionChild && (family == command.FamilyService || family == command.FamilyTestVMs && !grammar.TestVMLogs(inv.args)) && !grammar.HelpRequested(inv.args) {
 		selected, arguments, selectionErr := cli.selectServiceInvocation(inv.ctx, inv.definition, inv.args)
@@ -186,6 +203,40 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 		inv.yard, inv.explicit, inv.args = selected, true, arguments
 	}
 	inv.request = classify(inv.definition, inv.core, inv.args, inv.explicit)
+	cli.suppressAudit = inv.request.Help || family == command.FamilyHelp
+	if inv.profileResource && !inv.core {
+		resourceRequest, err := grammar.ParseResource(inv.args)
+		cli.suppressAudit = err == nil && resourceRequest.Help
+	}
+	switch family {
+	case command.FamilyShell:
+		// Options after the separator belong to the guest command.
+		_, _, _, help, err := parseShellArguments(inv.args)
+		cli.suppressAudit = err == nil && help
+	case command.FamilySSHAgent:
+		request, err := parseSSHAgentArguments(inv.args)
+		cli.suppressAudit = cli.suppressAudit || err == nil && request.help
+	case command.FamilyHost:
+		cli.suppressAudit = cli.suppressAudit || len(grammar.WithoutConsent(inv.args)) == 0
+	case command.FamilyConfig:
+		arguments := grammar.ConfigVerbs(inv.args)
+		cli.suppressAudit = cli.suppressAudit || len(arguments) == 0 ||
+			slices.Equal(arguments, []string{"sync", "help"})
+	case command.FamilyKeys:
+		arguments := grammar.WithoutConsent(inv.args)
+		cli.suppressAudit = inv.definition.Arg0 == "" && (len(arguments) == 0 || grammar.HelpRequested(arguments[:1]))
+	case command.FamilyResource:
+		arguments := inv.args
+		if inv.yes {
+			arguments = arguments[1:]
+		}
+		if len(arguments) != 0 {
+			resourceRequest, err := grammar.ParseResource(arguments[1:])
+			cli.suppressAudit = err == nil && resourceRequest.Help
+		}
+	case command.FamilyRemote:
+		cli.suppressAudit = cli.suppressAudit || application.RemoteListing(inv.args)
+	}
 	return 0, false
 }
 
@@ -193,6 +244,11 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 // every mutation: developer identity, pending hard cleanup and yard rename.
 func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 	inv.admission = cli.admission(inv.definition, inv.core, inv.resource, inv.profileResource, inv.request)
+	// Resource handlers can run readers as part of a larger operation. Keep
+	// those records in the owning operation's audit trail.
+	if cli.env["SUBYARD_RESOURCE_MODE"] == "" && cli.auditQuery(inv) {
+		cli.suppressAudit = true
+	}
 	readOnly, request := inv.admission.readOnly, inv.request
 	// A full uninstall binds the data home: it starts no refresh that could
 	// write there.
@@ -224,6 +280,56 @@ func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 		return code, true
 	}
 	return 0, false
+}
+
+// auditQuery identifies standalone readers. Release admission also exempts
+// some bounded writers, so its read-only verdict alone is not sufficient.
+func (cli *CLI) auditQuery(inv *invocation) bool {
+	switch inv.definition.Family {
+	case command.FamilyShell:
+		return false
+	case command.FamilyNone:
+		if inv.profileResource {
+			request, err := grammar.ParseResource(inv.args)
+			return err == nil && cli.resources.VerbReadOnly(inv.resource.Command, request.Verb)
+		}
+	case command.FamilyClientProjects:
+		request, err := parseClientProjectsArguments(inv.args)
+		return err == nil && request.check
+	case command.FamilySSHAgent:
+		request, err := parseSSHAgentArguments(inv.args)
+		return err == nil && request.verb == "status"
+	case command.FamilyCurrentMigration:
+		_, check := currentMigrationDisplay(inv.args)
+		return check
+	case command.FamilyProvision:
+		_, list, err := parseProvisionArguments(inv.args)
+		return err == nil && list
+	case command.FamilyKeys:
+		return inv.definition.Arg0 == "" && keysQuery(inv.args)
+	case command.FamilyTestVMs:
+		if inv.request.TestVMLogs {
+			_, err := parseTestVMLogArguments(inv.args)
+			return err == nil
+		}
+		_, native, err := serviceOptions(inv.args)
+		if err != nil {
+			return false
+		}
+		request, err := parseTestVMArguments(native)
+		return err == nil && request.action == "status"
+	case command.FamilyResource:
+		arguments := inv.args
+		if inv.yes {
+			arguments = arguments[1:]
+		}
+		if len(arguments) != 0 {
+			request, err := grammar.ParseResource(arguments[1:])
+			definition, found := cli.resources.Lookup(arguments[0])
+			return found && err == nil && cli.resources.VerbReadOnly(definition.Command, request.Verb)
+		}
+	}
+	return inv.admission.readOnly
 }
 
 // earlyStage completes the dispatches that precede the release gate; each
@@ -271,7 +377,6 @@ func (cli *CLI) earlyStage(inv *invocation) (int, bool) {
 	case grammar.EarlyInstallationCheck:
 		return cli.runInstallationCheck(ctx, inv.explicit, arguments), true
 	case grammar.EarlyHelp:
-		cli.auditStage(inv, arguments, yard, "")
 		cli.usage()
 		return 0, true
 	case grammar.EarlyRPC:
@@ -484,6 +589,11 @@ func (cli *CLI) resolveTarget(inv *invocation) (invocationTarget, int, bool) {
 		*loaded, err = cli.loadContext(inv.yard)
 	}
 	if err != nil {
+		var usage domain.UsageError
+		if errors.As(err, &usage) {
+			cli.errorf("%s: %v", inv.name, err)
+			return target, 2, true
+		}
 		cli.reportTargetRefusal(inv, err)
 		return target, 2, true
 	}
@@ -598,11 +708,19 @@ func (cli *CLI) scopeStage(inv *invocation) (int, bool) {
 	arguments, err := cli.chooseTeardownScope(inv.target.loaded.Context, inv.args)
 	if err != nil {
 		cli.errorf("teardown: %v", err)
+		if errors.Is(err, domain.ErrOperationDeclined) {
+			return 1, true
+		}
 		return 2, true
 	}
 	inv.args = arguments
 	inv.request = classify(inv.definition, inv.core, inv.args, inv.explicit)
 	if inv.request.Full {
+		if inv.fullTeardownHome == "" {
+			inv.fullTeardownHome = inv.target.loaded.Context.Paths.DataHome
+		}
+		// The uninstall owns the audit directory among the trees it removes.
+		// Only the refusal path writes, if the original generation survives.
 		cli.setNoAudit()
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
 	} else if !cli.releaseTransitionChild {
@@ -696,6 +814,10 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		)
 		if err != nil {
 			cli.errorf("prepare %s: %v", inv.name, err)
+			var usage domain.UsageError
+			if errors.As(err, &usage) {
+				return 2
+			}
 			return 1
 		}
 	}
@@ -794,15 +916,14 @@ func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYe
 		Loaded: loaded, Definition: definition, Arguments: inv.args,
 		ExplicitYard: inv.explicit, ReadOnly: readOnly, Bootstrap: inv.target.bootstrap, InteractiveSetup: true,
 		OnResolved: func(resolved config.Loaded, arguments []string) {
-			if !(definition.Family == command.FamilyClientProjects && grammar.CheckToken(arguments)) {
-				cli.auditStage(inv, arguments, inv.yard, remoteEndpoint(resolved.Context))
-			}
+			cli.auditStage(inv, arguments, inv.yard, remoteEndpoint(resolved.Context))
 		},
 	})
-	// C2-QUIRK: publication and update history follow the bare --check token.
+	// Check forms do not publish state or record an update attempt.
 	check := inv.request.CheckToken
 	if prepareErr != nil {
-		if definition.Family == command.FamilyUpdate && !check && !inv.request.Help {
+		var usage domain.UsageError
+		if definition.Family == command.FamilyUpdate && !check && !inv.request.Help && !errors.As(prepareErr, &usage) {
 			operationID := cli.ensureOperationID()
 			status, code := "failure", "preparation_failed"
 			if errors.Is(prepareErr, context.Canceled) || errors.Is(prepareErr, context.DeadlineExceeded) {

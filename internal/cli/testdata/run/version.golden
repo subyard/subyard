@@ -31,3 +31,11 @@ Show the installed Subyard version.
 --- stderr
 --- effects
 --- audit
+
+=== version --bogus
+exit: 2
+--- stdout
+--- stderr
+yard: unexpected version argument "--bogus"
+--- effects
+--- audit

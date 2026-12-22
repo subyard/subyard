@@ -6,12 +6,18 @@ Inspect or complete migrations and runtime readiness for the installed current r
 After success, offer provisioning for selected profiles that need it.
 --- stderr
 --- effects
+--- audit
+
+=== migrate --bogus
+exit: 2
+--- stdout
+--- stderr
+yard: prepare migrate: unknown option "--bogus"
+--- effects
 file $DATA created dir
 file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --help
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --bogus
 
 === migrate --check
 exit: 1
@@ -19,10 +25,7 @@ exit: 1
 --- stderr
 yard: prepare migrate: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --check
 
 === migrate --check --json
 exit: 1
@@ -30,10 +33,7 @@ exit: 1
 --- stderr
 yard: prepare migrate: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer
 --- effects
-file $DATA created dir
-file $DATA/logs created dir
 --- audit
-TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- migrate --check --json
 
 === migrate
 exit: 1
