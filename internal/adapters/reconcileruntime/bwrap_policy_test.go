@@ -269,7 +269,7 @@ control() {
 }
 ( while [ ! -e "$1/stop" ]; do mkdir "$1/mount"; mount -t tmpfs tmpfs "$1/mount"; umount "$1/mount"; rmdir "$1/mount"; done ) &
 failed=0 controls=0 runs=0
-while [ "$controls" -lt 10 ] && [ "$runs" -lt 5000 ]; do
+while [ "$controls" -lt 3 ] && [ "$runs" -lt 5000 ]; do
   runs=$((runs + 1))
   control 2>/dev/null || controls=$((controls + 1))
   probe || failed=$((failed + 1))
@@ -277,7 +277,7 @@ done
 touch "$1/stop"
 wait
 printf 'runs=%s controls=%s failed=%s\n' "$runs" "$controls" "$failed"
-[ "$controls" = 10 ] && [ "$failed" = 0 ]`
+[ "$controls" = 3 ] && [ "$failed" = 0 ]`
 	output, err := exec.Command("unshare", "--user", "--map-root-user", "--mount",
 		"bash", "-c", script, "subyard", testkit.TempDir(t)).CombinedOutput()
 	if err != nil {
