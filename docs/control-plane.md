@@ -722,9 +722,11 @@ and whose recorded `AGENT_<id>_*` settings are absent or name a shipped release 
 newer release installed, is dropped from the view with those settings. The installed-view
 repair keeps its inventory records, and pending init lists it in the installed
 `CODING_TOOL_INTEGRATIONS` value, so `yard init` retires them after confirmation. A custom integration's
-record names no release source, so it stays installed evidence until init removes it. Init-owned values without an installed record, including profile-owned
-settings, remain desired in both approving and resuming processes. Repairs by their owning runtimes
-use ordinary plan steps; these values are not listed as pending init. Unavailable unrecorded
+record names no release source, so it stays installed evidence until init removes it. When a recorded
+shipped hook moves to the active release's copy, its recorded command and check follow that release's
+declaration; [Applying changes](configuration.md#applying-changes) gives the operator exception.
+Init-owned values without an installed record, including profile-owned settings,
+remain desired in both approving and resuming processes. Repairs by their owning runtimes use ordinary plan steps; these values are not listed as pending init. Unavailable unrecorded
 desired inputs retain their ordinary failures. Test-yard route inspection retains its ordinary
 desired configuration loading.
 

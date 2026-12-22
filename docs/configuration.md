@@ -1272,6 +1272,11 @@ remain pending after successful init. See [Release migrations](control-plane.md#
 A retained shipped provisioning path follows the active release only when the current value is
 that release's own copy; operator paths stay exact. A path captured through a process handle
 follows that release's copy of the same shipped file even while another value awaits init.
+When a recorded shipped hook moves to the active release this way, the integration's `AGENT_<id>_COMMAND`
+and `AGENT_<id>_CHECK` take the values that release declares, or none. A recorded value stays only
+when the current configuration sets the same value and its current hook is that shipped file.
+A recorded value with a different one pending also takes the declared value until `yard init`:
+the record does not show whether it was an earlier default or an operator override.
 `yard profile enable` and `yard profile disable` record only the owner-service profile they apply.
 Release repair restores the recorded installed profile selection; pending desired selection belongs to
 ordinary init. Corrupt installed artifacts and unsafe configuration retain their existing guards.
