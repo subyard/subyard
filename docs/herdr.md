@@ -32,7 +32,9 @@ or removes a machine: it refuses when the name connects elsewhere, or when the m
 was added for a Core that has since been recreated, and names the `hc` command that
 resolves it. When the name is not a valid Herdr machine name, it shows the `hc machine
 add` command for a name of your choice. The first SSH connection to a yard can ask to
-trust its key; `--check` refuses an unknown key instead.
+trust its key; `--check` refuses an unknown key instead. With a `HOST/YARD` selector,
+`--check` can store this computer's route to the owner, as `shell` and other session
+commands do.
 
 `--all` connects every yard that `yard yards` lists and prints one line per yard. A
 failed yard does not stop the others, but the command exits with status 1. VM yards
