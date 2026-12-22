@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -170,6 +171,125 @@ func TestResourceBootstrapPersistsEndpointAndLoadsItForNextCommand(t *testing.T)
 	}
 	if !strings.Contains(status.String(), "127.0.0.1:16768") || !strings.Contains(status.String(), "saved") {
 		t.Fatalf("status omitted saved endpoint: %s", status.String())
+	}
+}
+
+func TestResourceBootstrapRunsWithoutOptionalEndpoint(t *testing.T) {
+	const present = `{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.1.2"]}}`
+	for _, test := range []struct {
+		name, policy, tailscale string
+		mode                    os.FileMode
+		code                    int
+		endpoint                string
+	}{
+		{"absent", " optional", "", 0, 0, "none"},
+		{"absent but required", "", "", 0, 1, ""},
+		{"connected", " optional", "echo '" + present + "'", 0o700, 0, "assigned"},
+		{"connected and required", "", "echo '" + present + "'", 0o700, 0, "unset"},
+		// A provider that is there but does not work is never skipped.
+		{"failing", " optional", "exit 1", 0o700, 1, ""},
+		{"stopped", " optional", `echo '{"BackendState":"Stopped"}'`, 0o700, 1, ""},
+		{"invalid status", " optional", "echo '{'", 0o700, 1, ""},
+		{"not executable", " optional", "exit 0", 0o600, 1, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _ := newBootstrapCommandFixture(t)
+			resources := filepath.Join(fixture.Root, "config", "profiles", "fixture", "resources")
+			descriptor, handler := filepath.Join(resources, "demo.res"), filepath.Join(resources, "demo", "handler.sh")
+			content, err := os.ReadFile(descriptor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCLIFile(t, descriptor, string(content)+"ENDPOINT_DEFAULTS=\"tailscale-self 6768"+test.policy+"\"\n", 0o600)
+			if content, err = os.ReadFile(handler); err != nil {
+				t.Fatal(err)
+			}
+			report := "set -eu\n[ \"${SUBYARD_RESOURCE_MODE:-}\" != apply ] || printf '%s' \"${SUBYARD_RESOURCE_ENDPOINT:-unset}\" >\"$SUBYARD_REPOSITORY_ROOT/endpoint.log\"\n"
+			writeCLIFile(t, handler, strings.Replace(string(content), "set -eu\n", report, 1), 0o700)
+			// Only these tools exist, so the test computer's own Tailscale does not count.
+			bin := testkit.TempDir(t)
+			for _, tool := range []string{"sh", "wc"} {
+				path, err := exec.LookPath(tool)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testkit.WriteFile(t, filepath.Join(bin, "ss"), []byte("#!/bin/sh\n"), 0o700)
+			if test.tailscale != "" {
+				testkit.WriteFile(t, filepath.Join(bin, "tailscale"), []byte("#!/bin/sh\n"+test.tailscale+"\n"), test.mode)
+			}
+			var stdout, stderr bytes.Buffer
+			run := func(arguments ...string) int {
+				program := fixture.New(Options{Arguments: arguments, WorkingDir: fixture.Root, Stdout: &stdout, Stderr: &stderr, InitPlatform: newInitPlatformFixture()})
+				program.baseEnv["PATH"] = bin
+				return program.Run(context.Background())
+			}
+			if code := run("demo", "run", "--yes"); code != test.code {
+				t.Fatalf("code=%d stderr=%s", code, stderr.String())
+			}
+			reported, _ := os.ReadFile(filepath.Join(fixture.Root, "endpoint.log"))
+			if string(reported) != test.endpoint {
+				t.Fatalf("handler endpoint=%q", reported)
+			}
+			_, _, saved, err := resourceendpoint.ReadSaved(filepath.Join(fixture.Root, "data", "resource-endpoints"), "default", nil, "fixture.demo")
+			if err != nil || saved != (test.tailscale != "" && test.code == 0) {
+				t.Fatalf("saved=%v err=%v", saved, err)
+			}
+			if test.endpoint != "none" {
+				return
+			}
+			if code := run("demo", "status"); code != 0 || !strings.Contains(stdout.String(), "Endpoint: none (optional); demo run selects one") {
+				t.Fatalf("status code=%d output=%s", code, stdout.String())
+			}
+		})
+	}
+}
+
+// The status probes and the resource commands tell a handler the same about an
+// optional endpoint, so they cannot disagree on whether it is a fault.
+func TestStatusProbesReceiveOptionalEndpointState(t *testing.T) {
+	for _, test := range []struct{ policy, settings, want string }{
+		{" optional", "", "none"},
+		{" optional", "DEMO_HOST_PORT=16768\n", "none"},
+		{" optional", "DEMO_ADVERTISE_HOST=127.0.0.1\nDEMO_HOST_PORT=16768\n", "assigned"},
+		{"", "", "unset"},
+	} {
+		fixture, _ := newBootstrapCommandFixture(t)
+		resources := filepath.Join(fixture.Root, "config", "profiles", "fixture", "resources")
+		descriptor := filepath.Join(resources, "demo.res")
+		content, err := os.ReadFile(descriptor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeCLIFile(t, descriptor, string(content)+"ENDPOINT_DEFAULTS=\"tailscale-self 6768"+test.policy+"\"\nREADINESS=v1\n", 0o600)
+		writeCLIFile(t, filepath.Join(resources, "demo", "handler.sh"), `#!/bin/sh
+printf '%s=%s\n' "$1" "${SUBYARD_RESOURCE_ENDPOINT:-unset}" >>"$SUBYARD_REPOSITORY_ROOT/endpoint.log"
+[ "$1" != readiness ] || echo '{"state":"ready"}'
+`, 0o700)
+		writeCLIFile(t, filepath.Join(fixture.Root, "config", "host.env"), "ENVIRONMENT_PROFILES=fixture\n"+test.settings, 0o600)
+		program := fixture.New(Options{Incus: &testkit.Incus{}})
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts, err := program.localStatusFacts(loaded, nil).ReadStatusFacts(context.Background(), loaded.Context, true)
+		if err != nil || len(facts.Shared) != 1 || facts.Shared[0].State != "up" {
+			t.Fatalf("status=%+v err=%v", facts.Shared, err)
+		}
+		definition, _ := program.resources.Lookup("demo")
+		command := "unset"
+		for _, entry := range program.resourceEnvironment(loaded, definition, "", "", "") {
+			if value, ok := strings.CutPrefix(entry, "SUBYARD_RESOURCE_ENDPOINT="); ok {
+				command = value
+			}
+		}
+		probes, _ := os.ReadFile(filepath.Join(fixture.Root, "endpoint.log"))
+		if string(probes) != "is-up="+test.want+"\nreadiness="+test.want+"\n" || command != test.want {
+			t.Errorf("policy=%q settings=%q: probes=%q command=%q", test.policy, test.settings, probes, command)
+		}
 	}
 }
 

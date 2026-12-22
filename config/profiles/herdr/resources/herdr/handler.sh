@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Share a container yard's Herdr Core over tailnet SSH.
-# Usage: yard herdr <up|status|is-up|pair|sync|update|restart|logs|down>
+# Run a container yard's Herdr Core for this computer's Herdr Desktop and tailnet clients.
+# Usage: yard herdr <up|connect|status|is-up|pair|sync|update|restart|logs|down>
+#   connect [--all] [--check]  Add yards to Herdr Desktop on this computer
 #   pair --key PUBKEY [--name LABEL] | --from-host [--all | FINGERPRINT...] | --list | --revoke FINGERPRINT
 #   sync [--restore]  Reconcile project spaces, optionally restoring closed ones
 #   update [--force]  Upgrade or restore the pinned release
@@ -33,6 +34,15 @@ library="$root/scripts/lib/checkout-discovery"
 library_files=(checkouts.py discovery.py inventory.py)
 native="$profile/bin/herdr-profile"
 [ -x "$native" ] || native="$root/.build/profiles/herdr/bin/herdr-profile"
+# connect runs on the computer with Herdr Desktop, not on the yard's owner. The
+# yard is reached through its SSH alias, so the owner's session wire is unused.
+if [ "${1:-}" = connect ]; then
+  [ -x "$native" ] || die 'Herdr profile helper is missing from the built runtime'
+  case "${SUBYARD_RESOURCE_MODE:-}" in
+    prepare|apply) exec "$native" connect "$SUBYARD_RESOURCE_MODE" "${@:2}" ;;
+    *) die 'unsupported Herdr execution mode' ;;
+  esac
+fi
 yexec() { incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- "$@"; }
 as_dev() { yexec runuser -u "$DEV_USER" -- "$@"; }
 guest_ssh() { cat "$root/scripts/lib/sshd.sh" "$profile/guest-ssh.sh" | yexec sh -eu -s -- "$1" "$DEV_USER"; }
@@ -86,6 +96,22 @@ downed() {
   owned_route || route=$?
   [ "$route" = 1 ] && [ "$(observe 2>/dev/null)" = null ] && ! enabled && ! discovery_enabled && ! guest_ssh owned
 }
+# Closed ingress does not stop a machine added with connect: its client starts
+# Core again within a second over the yard's own SSH access.
+reconnected='a connected Herdr client can start Core again; close Herdr Desktop there or remove the machine with hc machine rm, then'
+# Refuses a teardown because Core runs. In a deselected yard that Core concerns
+# only the yard, whose init repeats the teardown: the typed record lets a release
+# activation continue with its other yards. A Core that cannot be observed, and
+# any other failure, reports nothing and stops the activation.
+core_kept() { # <reason> <deselected>
+  local core
+  [ -n "$2" ] || die "$1; $reconnected retry"
+  if [[ "${SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE:-}" =~ ^[0-9a-f]{32}$ ]] &&
+    core=$(observe 2>/dev/null) && jq -e 'type == "object"' <<< "$core" >/dev/null 2>&1; then
+    printf '\nsubyard-profile-runtime-diagnostic-v1 %s apply yard-local\n' "$SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE" >&2
+  fi
+  die "$1; $reconnected run '${PROG:-yard} -Y ${YARD_NAME:-default} init'"
+}
 # Close ingress first, so no client can start Core again while it stops. A
 # deselected Herdr, which no command can repair, leaves foreign ingress alone.
 teardown() {
@@ -100,11 +126,13 @@ teardown() {
   fi
   disable_units
   if yexec test -x "$helper"; then
-    as_dev "$helper" stop || die 'Herdr ingress is closed, but Core shutdown could not be verified'
+    as_dev "$helper" stop || core_kept 'Herdr ingress is closed, but Core shutdown could not be verified' "$deselected"
   fi
   result=$(observe) || die 'Herdr ingress is closed, but Core status could not be verified'
-  if [ "$result" != null ]; then die 'Herdr Core is still running or was started by another client'; fi
+  if [ "$result" != null ]; then core_kept 'Herdr Core is still running or was started by another client' "$deselected"; fi
   if [ -z "$deselected" ] || guest_ssh owned; then guest_ssh remove; fi
+  sleep 3
+  if result=$(observe) && [ "$result" != null ]; then core_kept 'Herdr Core was started again' "$deselected"; fi
 }
 core_release() {
   local arch digest
@@ -263,7 +291,7 @@ readiness() {
   discovery_scheduled >/dev/null 2>&1 || finding discovery-timer 'Checkout discovery timer is inactive' 'herdr up'
   { yexec test -x "$project_hook" && yexec cmp -s - "$project_hook" < "$here/projects-changed.sh"; } >/dev/null 2>&1 ||
     finding project-hook 'Herdr project hook is missing or stale' 'herdr up'
-  ( route_ready ) >/dev/null 2>&1 || finding route 'Herdr SSH route is unpublished or unreachable' 'herdr up'
+  ( route_settled ) >/dev/null 2>&1 || finding route 'Herdr SSH route is unpublished or unreachable' 'herdr up'
   if [ "$core" != null ] && [ "$core" != unavailable ]; then
     clean=$(jq -r '.CleanStart // empty' <<< "$core" 2>/dev/null) || clean=''
     [ "$clean" != absent ] || finding clean-start 'Herdr Core runs without the clean startup marker' 'herdr restart'
@@ -361,7 +389,10 @@ runtime() {
 
 usage() {
   cat <<EOF
-Usage: ${PROG:-yard} herdr <up|status|is-up|pair|sync|update|restart|logs|down>
+Usage: ${PROG:-yard} herdr <up|connect|status|is-up|pair|sync|update|restart|logs|down>
+  up                Start Core, and publish it to the tailnet when the owner host uses Tailscale
+  connect [--all] [--check]
+                    Add the selected yard, or every yard, to Herdr Desktop on this computer
   pair --key PUBKEY [--name LABEL] | --list | --revoke FINGERPRINT
   pair --from-host [--all | FINGERPRINT...]
                     Preview or pair keys from the host account's authorized_keys
@@ -400,9 +431,14 @@ assessment() {
       return ;;
     up)
       allowed
-      if yard_running && route_ready && up_ready; then ready=true; fi
-      desired='core ready, kick enabled and proxy published'
-      consequence='install or refresh Herdr Core and publish its tailnet proxy with password and keyboard-interactive SSH disabled' ;;
+      if yard_running && route_settled && up_ready; then ready=true; fi
+      if route_expected; then
+        desired='core ready, kick enabled and proxy published'
+        consequence='install or refresh Herdr Core and publish its tailnet proxy with password and keyboard-interactive SSH disabled'
+      else
+        desired='core ready and kick enabled without a tailnet proxy'
+        consequence='install or refresh Herdr Core without a tailnet proxy, because the owner host has no Tailscale'
+      fi ;;
     update)
       allowed
       svc_require_yard_running
@@ -465,10 +501,12 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         svc_require_yard_running
         sync_failed=0
         up
-        guest_ssh ensure
-        if ! route_ready; then ensure_route; fi
+        if route_expected; then
+          guest_ssh ensure
+          if ! route_ready; then ensure_route; fi
+        fi
         [ "$sync_failed" = 0 ] || die 'Herdr is up, but project sync failed; see the error above, then run yard herdr sync' ;;
-      is-up) yard_running && running && route_ready ;;
+      is-up) yard_running && running && route_settled ;;
       status)
         if ! yard_running; then printf 'Herdr: yard is stopped or unavailable\n'; exit; fi
         if ! yexec test -x "$helper"; then printf 'Herdr: not installed\n'; exit; fi
@@ -476,8 +514,10 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         if route_ready 2>/dev/null; then
           printf 'SSH endpoint: %s@%s:%s\n' "$DEV_USER" "$HERDR_ADVERTISE_HOST" "$HERDR_HOST_PORT"
           machine_instructions
-        else
+        elif route_expected; then
           printf 'SSH endpoint: unpublished or unavailable\n'
+        else
+          printf 'SSH endpoint: not published; yard herdr connect needs none\n'
         fi
         as_dev env "SUBYARD_HERDR_MINIMUM=$HERDR_VERSION" "$helper" status ;;
       sync) allowed; svc_require_yard_running; as_dev "$helper" sync "$@" ;;
@@ -501,10 +541,11 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         old=$(core_pid) || die 'Herdr Core must be running to restart'
         as_dev "$login" server restart --fresh
         wait_core "$old" ;;
-      down) teardown ;;
+      down)
+        teardown ;;
     esac ;;
   '')
     if [ "$action" = readiness ]; then readiness; exit; fi
-    [ "$action" = is-up ] && yard_running && running && route_ready ;;
+    [ "$action" = is-up ] && yard_running && running && route_settled ;;
   *) die 'unsupported Herdr execution mode' ;;
 esac

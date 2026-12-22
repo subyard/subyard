@@ -2790,7 +2790,7 @@ SHUTDOWN=<verb>
 STARTUP=bringup                   # optional first-start activation after provisioning
 PROXY="..."                       # optional typed owner-host proxy contract
 DASHBOARD="http HOST_SETTING PORT_SETTING /path" # optional browser endpoint metadata
-ENDPOINT_DEFAULTS="tailscale-self 6768" # optional automatic owner endpoint policy
+ENDPOINT_DEFAULTS="tailscale-self 6768 [optional]" # optional automatic owner endpoint policy
 BOOTSTRAP=profile                 # optional profile selection and init on bring-up
 CONTROLLER_SESSION="view"         # optional session verbs run on the controller for remote yards
 CONTEXT_ENV="SAMPLE_RUN_CONTEXT"   # optional inherited nonsecret metadata for resource apply
@@ -2813,12 +2813,14 @@ At least one action is required, and the `BRINGUP` and `SHUTDOWN` verbs must be 
 `CONTROLLER_SESSION` opts declared session verbs into controller-local execution when a
 remote yard is selected. Other verbs retain owner routing. The controller validates the
 registered owner SSH trust and supplies the handler with a private structured transport
-description in `SUBYARD_RESOURCE_SESSION_TRANSPORT`. The reserved
+description in `SUBYARD_RESOURCE_SESSION_TRANSPORT`: a JSON argument list whose last word is the
+owner's shell command. The reserved
 `yard RESOURCE --session-wire VERB` invocation is accepted only on the selected owner for a
 declared controller session and launches the handler in `wire` mode with
 `SUBYARD_RESOURCE_VERB`. The profile owns its wire protocol and resource authentication; core owns
-route selection, SSH trust, session environment and cancellation. GUI environment variables
-remain on the controller. Controller routing is rejected for non-session actions.
+route selection, SSH trust, session environment and cancellation. A declared session receives the
+operator's `SSH_AUTH_SOCK` for a local yard too; other actions and the `wire` side do not. GUI
+environment variables remain on the controller. Controller routing is rejected for non-session actions.
 
 `CONTEXT_ENV` explicitly allows up to 16 unique uppercase environment names (at most 64 characters
 each) into that resource's apply process. Without a declaration, existing environment filtering
@@ -2837,7 +2839,13 @@ select the profile, reconcile the yard, then apply the resource under one typed 
 Its bring-up action must use `bootstrap-change` with recoverable mutation metadata.
 `ENDPOINT_DEFAULTS` requires a proxy contract and supplies its host/port setting names through
 that contract. The engine previews and atomically records owner-local endpoint assignments;
-read-only configuration/status calls never allocate a port. See the shipped `.res` files for complete examples.
+read-only configuration/status calls never allocate a port. By default bring-up fails without an
+endpoint. With the `optional` word it runs without one when no host is configured or saved and the
+owner has no `tailscale` command; nothing is saved, and a later bring-up selects an endpoint once
+Tailscale is there. Tailscale that is installed but stopped, logged out or failing still fails
+bring-up. The handler of an optional endpoint always receives `SUBYARD_RESOURCE_ENDPOINT`, also in the
+`is-up` and `readiness` probes of status: `assigned` when both endpoint settings have a value,
+otherwise `none`, which is not a fault even once Tailscale is there. See the shipped `.res` files for complete examples.
 `DASHBOARD` is explicit because a TCP proxy does not imply HTTP. Detailed status publishes its URL
 only while the resource's `is-up` probe succeeds and the referenced host and port settings are
 valid. For an owner IPv4 ingress `PROXY`, detailed status likewise shows the published

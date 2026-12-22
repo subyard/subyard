@@ -43,6 +43,9 @@ type Definition struct {
 type EndpointDefaults struct {
 	HostMode      string
 	PreferredPort int
+	// Optional lets bring-up run without an endpoint on an owner that has no
+	// provider for HostMode. A provider that fails is still a refusal.
+	Optional bool `json:",omitempty"`
 }
 
 // DashboardContract describes an HTTP endpoint that is useful to a person.
@@ -143,6 +146,23 @@ func (contract ProxyContract) OwnershipValue(device map[string]string) string {
 }
 
 func (definition Definition) HandlerPath() string { return definition.path }
+
+// EndpointAssigned reports whether both endpoint settings have a value.
+func (definition Definition) EndpointAssigned(settings map[string]string) bool {
+	return settings[definition.Proxy.AdvertiseHostSetting] != "" && settings[definition.Proxy.HostPortSetting] != ""
+}
+
+// SetEndpointState tells the handler of an optional endpoint in its environment
+// whether the endpoint is assigned. Every caller that runs a verb uses it.
+func (definition Definition) SetEndpointState(environment map[string]string) {
+	if definition.Endpoint == nil || !definition.Endpoint.Optional {
+		return
+	}
+	environment["SUBYARD_RESOURCE_ENDPOINT"] = "none"
+	if definition.EndpointAssigned(environment) {
+		environment["SUBYARD_RESOURCE_ENDPOINT"] = "assigned"
+	}
+}
 
 func (definition Definition) RemotePolicy(verb string) domain.RemotePolicy {
 	if slices.Contains(definition.ControllerSessions, verb) {
@@ -573,14 +593,15 @@ func parseEndpointDefaults(record, path string) (*EndpointDefaults, error) {
 		return nil, nil
 	}
 	fields := strings.Fields(record)
-	if len(fields) != 2 || fields[0] != "tailscale-self" {
+	optional := len(fields) == 3 && fields[2] == "optional"
+	if len(fields) != 2 && !optional || fields[0] != "tailscale-self" {
 		return nil, fmt.Errorf("invalid ENDPOINT_DEFAULTS record %q in %s", record, path)
 	}
 	port, err := strconv.Atoi(fields[1])
 	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != fields[1] {
 		return nil, fmt.Errorf("invalid ENDPOINT_DEFAULTS record %q in %s", record, path)
 	}
-	return &EndpointDefaults{HostMode: fields[0], PreferredPort: port}, nil
+	return &EndpointDefaults{HostMode: fields[0], PreferredPort: port, Optional: optional}, nil
 }
 
 func parseBootstrap(record, path string) (bool, error) {

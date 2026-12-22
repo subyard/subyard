@@ -839,6 +839,42 @@ func TestRemoteControllerSessionUsesTrustedOwnerWireAndLocalEnvironment(t *testi
 	}
 }
 
+func TestOnlyControllerSessionsReceiveTheOperatorAgent(t *testing.T) {
+	for _, test := range []struct {
+		name, declaration, want string
+		arguments               []string
+	}{
+		{"controller session", "CONTROLLER_SESSION=view\n", "/fixture/agent", []string{"demo", "view", "--yes"}},
+		{"plain session", "", "unset", []string{"demo", "view", "--yes"}},
+		{"other action", "CONTROLLER_SESSION=view\n", "unset", []string{"demo", "run", "--yes"}},
+		{"wire side", "CONTROLLER_SESSION=view\n", "unset", []string{"demo", "--session-wire", "view"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, _ := newResourceCommandFixture(t)
+			resources := filepath.Join(fixture.Root, "config", "profiles", "fixture", "resources")
+			descriptor, err := os.ReadFile(filepath.Join(resources, "demo.res"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCLIFile(t, filepath.Join(resources, "demo.res"), string(descriptor)+test.declaration, 0o600)
+			handler, err := os.ReadFile(filepath.Join(resources, "demo", "handler.sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := `case "${SUBYARD_RESOURCE_MODE:-}" in apply|wire) printf '%s' "${SSH_AUTH_SOCK:-unset}" >"$SUBYARD_REPOSITORY_ROOT/agent.log" ;; esac`
+			writeCLIFile(t, filepath.Join(resources, "demo", "handler.sh"), strings.Replace(string(handler), "set -eu\n", "set -eu\n"+report+"\n", 1), 0o700)
+			var stderr bytes.Buffer
+			program := fixture.New(Options{Arguments: test.arguments, Stderr: &stderr,
+				Environment: append(fixture.Environment, "SSH_AUTH_SOCK=/fixture/agent")})
+			code := program.Run(context.Background())
+			agent, err := os.ReadFile(filepath.Join(fixture.Root, "agent.log"))
+			if err != nil || string(agent) != test.want {
+				t.Fatalf("code=%d agent=%q err=%v stderr=%s", code, agent, err, stderr.String())
+			}
+		})
+	}
+}
+
 func TestResourceWireIsOptInAndKeepsProtocolStdout(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		fixture, _ := newResourceCommandFixture(t)

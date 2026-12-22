@@ -101,6 +101,22 @@ endpoint() {
   printf '%s\n' "$address"
 }
 
+tailnet_installed() { command -v tailscale >/dev/null 2>&1; }
+
+# The tailnet endpoint is optional. It is expected once a route is published or
+# saved, or while the yard has an endpoint and the owner has Tailscale, which
+# then has to work: a stopped one is a fault, not an absent route.
+route_expected() {
+  local state
+  if [ "${SUBYARD_RESOURCE_ENDPOINT:-assigned}" = assigned ] && tailnet_installed; then return 0; fi
+  # An unreadable route of a running yard is a fault, not an absent route.
+  state=$(route_state 2>/dev/null) || { yard_running; return; }
+  jq -e '.live != null or .effective != null or .receipt != "" or .saved != ""' <<< "$state" >/dev/null
+}
+
+# Succeeds when Herdr's tailnet route is as it should be, published or not.
+route_settled() { ! route_expected || route_ready; }
+
 route_shape() {
   jq -cn --arg listen "tcp:$1:$HERDR_HOST_PORT" --arg connect "$connect" \
     '{type:"proxy",bind:"host",listen:$listen,connect:$connect}'

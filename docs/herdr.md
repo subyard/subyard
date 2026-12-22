@@ -1,10 +1,55 @@
 # Herdr
 
-Herdr Core runs in a container yard. Desktop and mobile clients connect to it
-through SSH over the yard owner's tailnet. The client machine needs the official
-Herdr app and access to the tailnet. The yard runs Core without the desktop app.
+Herdr Core runs in a container yard, without the desktop app. Herdr Desktop on a
+Linux computer with Subyard connects over the yard's own SSH access, for a local
+yard and for one added with `yard remote add`. Phones and computers without
+Subyard connect through SSH over the yard owner's tailnet.
 
 ## Enable and connect
+
+```sh
+yard herdr up
+yard herdr connect
+```
+
+Run `connect` on the computer with Herdr Desktop, also for a yard on a server:
+
+```sh
+yard -Y HOST/YARD herdr up
+yard -Y HOST/YARD herdr connect
+yard herdr connect --all
+```
+
+`connect` adds the yard to Herdr Desktop as the machine `<host-id>-<yard>`,
+lowercased, such as `owner-host-default`. The connection needs neither Tailscale nor
+pairing: the machine uses the yard's SSH alias, and no key is copied. The yard must run and its
+Herdr Core must be started with `up`; `connect` never starts Core in the yard. `hc`
+starts Herdr Core on this computer when it is stopped.
+
+`--check` shows what would change without changing anything. A yard whose Core is
+already a machine, under any name or route, stays as it is. `connect` never replaces
+or removes a machine: it refuses when the name connects elsewhere, or when the machine
+was added for a Core that has since been recreated, and names the `hc` command that
+resolves it. When the name is not a valid Herdr machine name, it shows the `hc machine
+add` command for a name of your choice. The first SSH connection to a yard can ask to
+trust its key; `--check` refuses an unknown key instead. With a `HOST/YARD` selector,
+`--check` can store this computer's route to the owner, as `shell` and other session
+commands do.
+
+`--all` connects every yard that `yard yards` lists and prints one line per yard. A
+failed yard does not stop the others, but the command exits with status 1. VM yards
+and yards that are not created are skipped, and so is the default yard of a computer
+without Incus that only controls remote yards.
+
+## Phones and computers without Subyard
+
+These clients need the official Herdr app and access to the owner's tailnet. When the
+owner host has Tailscale, `yard herdr up` also publishes Herdr's SSH endpoint there.
+Without Tailscale, `up` starts Core only and `status` shows the endpoint as not
+published, which is not a fault. After installing and connecting Tailscale, run
+`yard init` and `up` again to publish it. Tailscale that is installed must be
+connected: otherwise `up` fails, and `status` reports a published endpoint as
+unavailable.
 
 The guest OpenSSH server must allow public-key authentication and use the
 development user's `.ssh/authorized_keys`. `up` installs a global Herdr drop-in
@@ -18,7 +63,6 @@ VM and nested E2E yards. Alternate OpenSSH configs set through `SSHD_OPTS` are
 outside the supported setup.
 
 ```sh
-yard herdr up
 yard herdr pair --key 'ssh-ed25519 AAAA...' --name laptop
 ```
 
@@ -108,10 +152,15 @@ remaining settings. It stops the whole Core,
 including running programs. Project layout, authorization lines and the project
 groups file are retained.
 A local Herdr command or a separately authorized SSH connection can start Core
-again. A guest reboot loses running processes. Kept panes can return as shells.
+again. That includes a machine added with `connect`: while it is connected, `down`
+fails and names the fix, and `yard stop` refuses because of its open SSH connection.
+Close Herdr Desktop or remove the machine with `hc machine rm` first. A guest reboot loses running processes. Kept panes can return as shells.
 
 When `yard init` applies a profile selection without `herdr`, it takes Herdr down
-as `yard herdr down` does. The installed files remain. Select Herdr again and run
+as `yard herdr down` does, and a connected client fails it the same way. `yard migrate`
+and `yard update` then still finish the release and the other yards, but exit with status 1
+and name this yard and its `yard init`.
+The installed files remain. Select Herdr again and run
 `yard herdr up` to start it.
 
 When plain `yard init` applies a `DEV_USER` rename, it stops Core and checkout

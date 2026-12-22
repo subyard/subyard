@@ -28,7 +28,7 @@ case "$1" in
       ssh-keygen) printf '256 SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC host (ED25519)\n' ;;
       cat) printf '%s\n' "${HERDR_TEST_ACTUAL:-$HERDR_TEST_DIGEST}" ;;
       cmp) cat >/dev/null ;;
-      install) ;;
+      install) [ "${HERDR_TEST_INSTALL:-ok}" = ok ] ;;
       test)
         if [[ "$2 $3" == '-x /usr/local/libexec/subyard/projects-changed.d/herdr' ]]; then
           [ "${HERDR_TEST_HOOK:-ready}" = ready ]
@@ -109,7 +109,7 @@ case "$1" in
             if [ "${HERDR_TEST_STICK_PID:-no}" = no ]; then printf '43\n' > "$HERDR_TEST_PID_PATH"; fi ;;
           */herdr-profile:observe)
             if [ "${HERDR_TEST_CORE:-up}" = down ]; then exit 1; fi
-            if [ "${HERDR_TEST_CORE:-up}" = stopped ]; then printf 'null\n'; exit 0; fi
+            if [ "${HERDR_TEST_CORE:-up}" = stopped ] && [ ! -e "${HERDR_TEST_CLIENT:-/nonexistent}" ]; then printf 'null\n'; exit 0; fi
             printf '{"PID":%s,"Live":2,"Version":"%s","CleanStart":"%s"}\n' "$(cat "$HERDR_TEST_PID_PATH")" "${HERDR_TEST_VERSION:-0.1.21}" "${HERDR_TEST_CLEAN:-yes}" ;;
           */herdr-profile:stop)
             printf 'stop Core\n' >> "$HERDR_TEST_CALLS"
@@ -157,7 +157,8 @@ printf '#!/bin/sh\nprintf "100.100.100.100\\n"\n' > "$test_root/bin/tailscale"
 printf '#!/bin/sh\nprintf "100.100.100.100 STREAM fixture.ts.net\\n"\n' > "$test_root/bin/getent"
 printf '#!/bin/sh\nprintf "1: tailscale0 inet 100.100.100.100/32 scope global\\n"\n' > "$test_root/bin/ip"
 printf '#!/bin/sh\nexit 0\n' > "$test_root/bin/ss"
-printf '#!/bin/sh\nexit 0\n' > "$test_root/bin/sleep"
+# A connected client starts Core again a moment after it stops.
+printf '#!/bin/sh\n[ -z "${HERDR_TEST_CLIENT:-}" ] || : > "$HERDR_TEST_CLIENT"\n' > "$test_root/bin/sleep"
 printf '#!/bin/sh\nprintf "Fixture-Host.\\n"\n' > "$test_root/bin/hostname"
 chmod 0755 "$test_root/bin/"* "$test_root/fixture/config/profiles/herdr/bin/herdr-profile"
 
@@ -202,6 +203,26 @@ HERDR_TEST_LISTENER=down "$handler" up | jq -e '.changed == true' >/dev/null
 HERDR_TEST_DROPIN=missing "$handler" up | jq -e '.changed == true' >/dev/null
 if HERDR_TEST_LISTENER=down "$handler" pair --key fixture >/dev/null 2>&1; then exit 1; fi
 if HERDR_TEST_DROPIN=missing "$handler" pair --key fixture >/dev/null 2>&1; then exit 1; fi
+
+(
+  # Without Tailscale and a published route Herdr runs unpublished; only pairing needs the endpoint.
+  export HERDR_TEST_ROUTE='{}' HERDR_TEST_DROPIN=missing HERDR_TEST_LISTENER=down
+  "$handler" up | jq -e '.changed' >/dev/null
+  export SUBYARD_RESOURCE_ENDPOINT=none HERDR_ADVERTISE_HOST='' HERDR_HOST_PORT=''
+  "$handler" up | jq -e '.changed == false' >/dev/null
+  HERDR_TEST_TIMER=inactive "$handler" up | jq -e '.changed and (.consequences[0] | contains("without a tailnet proxy"))' >/dev/null
+  env -u SUBYARD_RESOURCE_MODE "$handler" is-up
+  [ "$(env -u SUBYARD_RESOURCE_MODE "$handler" readiness)" = '{"state":"ready"}' ]
+  if result=$("$handler" pair --key fixture 2>&1); then exit 1; fi
+  [[ "$result" == *'no tailnet endpoint'*'yard herdr connect'* ]]
+  export SUBYARD_RESOURCE_MODE=apply SUBYARD_OPERATION_ID=fixture
+  : > "$HERDR_TEST_CALLS"
+  SUBYARD_RESOURCE_ACTION=up "$handler" up >/dev/null
+  if grep -Eq '^(install SSH drop-in|config device )' "$HERDR_TEST_CALLS"; then exit 1; fi
+  [ ! -e "$HERDR_TEST_DROPIN_PATH" ]
+  result=$(SUBYARD_RESOURCE_ACTION=status "$handler" status)
+  [[ "$result" == *'SSH endpoint: not published'* ]]
+)
 
 # yard status asks readiness: silent JSON findings, each with a declared repair.
 herdr_verbs=$(sed -n 's/^ACTION="[^ ]* \([^ ]*\) .*/\1/p' "$profile/resources/herdr.res" | sort -u)
@@ -549,6 +570,26 @@ if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
   : > "$HERDR_TEST_CALLS"
   HERDR_TEST_CORE=stopped HERDR_TEST_DISCOVERY=loaded "$handler" _runtime apply fixture "$empty" "$deselected" 2>/dev/null |
     jq -e --arg desired "$deselected" '.state == "current" and .actual == $desired' >/dev/null
+  # A client that brings Core back fails the takedown, which records nothing, so the next init repeats it.
+  : > "$HERDR_TEST_CALLS"
+  export SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE=00112233445566778899aabbccddeeff YARD_NAME=demo
+  typed="subyard-profile-runtime-diagnostic-v1 $SUBYARD_PROFILE_RUNTIME_DIAGNOSTIC_NONCE apply yard-local"
+  if HERDR_TEST_CLIENT="$test_root/client" HERDR_TEST_CORE=stopped "$handler" _runtime apply fixture "$empty" "$deselected" > "$test_root/deselect-client.out" 2>&1; then exit 1; fi
+  grep -Fq 'Herdr Core was started again; a connected Herdr client' "$test_root/deselect-client.out"
+  grep -Fq "hc machine rm, then run 'yard -Y demo init'" "$test_root/deselect-client.out"
+  # It concerns only this yard, so a release activation continues without it.
+  jq -e '.runtime.failure_scope == "yard"' "$test_root/fixture/config/profiles/herdr/profile.json" >/dev/null
+  [ "$(grep -Fxc "$typed" "$test_root/deselect-client.out")" = 1 ]
+  if HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime apply fixture "$empty" "$deselected" > "$test_root/deselect-stop.out" 2>&1; then exit 1; fi
+  [ "$(grep -Fxc "$typed" "$test_root/deselect-stop.out")" = 1 ]
+  # A Core that cannot be observed, or any failure of a selected Herdr, still stops the activation.
+  if HERDR_TEST_CORE=down "$handler" _runtime apply fixture "$empty" "$deselected" > "$test_root/blocking.out" 2>&1; then exit 1; fi
+  if ENVIRONMENT_PROFILES=herdr HERDR_TEST_ACTUAL=stale HERDR_TEST_INSTALL=fail "$handler" _runtime apply fixture "$empty" "$HERDR_TEST_DIGEST" >> "$test_root/blocking.out" 2>&1; then exit 1; fi
+  if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=fixture "$handler" down >> "$test_root/blocking.out" 2>&1; then exit 1; fi
+  if grep -Fq yard-local "$test_root/blocking.out"; then exit 1; fi
+  if grep -Fq herdr-profile.sha256 "$HERDR_TEST_CALLS"; then exit 1; fi
+  : > "$HERDR_TEST_CALLS"
+  HERDR_TEST_CORE=stopped HERDR_TEST_DISCOVERY=loaded "$handler" _runtime apply fixture "$empty" "$deselected" >/dev/null 2>&1
   # Ingress closes before Core stops; nothing is enabled or started.
   grep -o -e '^config device remove .*' -e 'systemctl \(disable\|stop\|enable\|start\) .*' -e '^stop Core$' -e '^remove SSH drop-in$' \
     "$HERDR_TEST_CALLS" > "$test_root/deselect-units"

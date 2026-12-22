@@ -394,6 +394,7 @@ func (cli *CLI) resourceEnvironment(
 	if path == "" {
 		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
+	definition.SetEndpointState(values)
 	values["PATH"] = path
 	values["LANG"] = "C.UTF-8"
 	values["LC_ALL"] = "C.UTF-8"
@@ -526,6 +527,12 @@ func (runner *resourceApplyRunner) Run(
 		command.Env = runner.cli.resourceApplyEnvironment(
 			runner.loaded, runner.definition, runner.localAction, request.OperationID, runner.effect,
 		)
+		// A controller session acts for the operator on this computer, whichever
+		// yard is selected. The wire side runs on the owner and gets no agent.
+		if agent, ok := runner.cli.baseEnv["SSH_AUTH_SOCK"]; ok && runner.effect == domain.ActionSession &&
+			slices.Contains(runner.definition.ControllerSessions, runner.verb) {
+			command.Env = environmentList(environmentMap(command.Env), map[string]string{"SSH_AUTH_SOCK": agent})
+		}
 		if runner.verify != nil {
 			steps, err := json.Marshal(runner.verify.current.Steps)
 			if err != nil {

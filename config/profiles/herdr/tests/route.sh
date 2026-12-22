@@ -38,3 +38,23 @@ config device remove fixture $device --project fixture
 config unset fixture $receipt --project fixture
 EOF
 cmp "$test_root/calls" "$test_root/expected"
+
+# The endpoint is optional: without Tailscale nothing is expected until a route exists.
+expected() { ( "$@"; route_expected ); }
+no_tailnet() { tailnet_installed() { return 1; }; }
+stopped_tailnet() { tailscale() { return 1; }; }
+unpublished() { incus() { printf '{"devices":{},"config":{}}\n'; }; }
+published_without_receipt() { incus() { jq -cn --argjson shape "$shape" '{devices:{"herdr-ssh":$shape},config:{}}'; }; }
+unreadable() { incus() { return 1; }; }
+yard_running() { [ "${running:-yes}" = yes ]; }
+( unpublished; no_tailnet; if route_expected; then exit 1; fi; route_settled; if (route_ready) 2>/dev/null; then exit 1; fi )
+( unpublished; if route_expected; then :; else exit 1; fi; if (route_settled) 2>/dev/null; then exit 1; fi )
+( unpublished; stopped_tailnet; route_expected; if (route_settled) 2>/dev/null; then exit 1; fi )
+( unpublished; SUBYARD_RESOURCE_ENDPOINT=none; if route_expected; then exit 1; fi )
+( published_without_receipt; no_tailnet; route_expected )
+( unreadable; no_tailnet; route_expected; running=no; if route_expected; then exit 1; fi )
+# A published route stays expected, so a stopped Tailscale is still reported.
+saved=''
+expected no_tailnet
+expected stopped_tailnet
+if ( stopped_tailnet; route_settled ) 2>/dev/null; then exit 1; fi

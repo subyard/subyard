@@ -34,6 +34,15 @@ parse_pair() {
   svc_usage_error 'use pair --key PUBKEY [--name LABEL], --from-host [--all | SHA256:FINGERPRINT...], --list or --revoke FINGERPRINT'
 }
 
+# Paired clients reach the yard only through the tailnet endpoint.
+ingress_refusal() {
+  if route_expected; then
+    printf 'Herdr SSH ingress is not ready. Run yard herdr up.\n'
+  else
+    printf 'Herdr has no tailnet endpoint. Connect the owner host to Tailscale and run yard herdr up, or use yard herdr connect on a computer with Herdr Desktop and Subyard.\n'
+  fi
+}
+
 owner_fingerprint() {
   ssh-keygen -E sha256 -lf "$SUBYARD_HOME/ssh/id_ed25519.pub" | awk 'NR == 1 {print $2}'
 }
@@ -74,7 +83,7 @@ host_pair_report() {
     if ! yard_running; then
       refusals+=("yard is not running — start it: $(yard_cmd_hint) start")
     elif [ "${pair_selection[0]}" != list ] && ! route_ready; then
-      refusals+=('Herdr SSH ingress is not ready. Run yard herdr up.')
+      refusals+=("$(ingress_refusal)")
     fi
   fi
   owner=$(owner_fingerprint 2>/dev/null) || owner=''
@@ -153,7 +162,7 @@ pair_assessment() {
   allowed
   svc_require_yard_running
   if [ "$pair_operation" = add ]; then
-    route_ready || die 'Herdr SSH ingress is not ready. Run yard herdr up.'
+    route_ready || die "$(ingress_refusal)"
   fi
   if [ "$pair_operation" = list ]; then
     local_action=pair-list
@@ -188,7 +197,7 @@ pair_apply() {
   case "$SUBYARD_RESOURCE_ACTION:$pair_operation" in
     pair-list:list) key_operation apply list; return ;;
     pair-add:add|pair-existing:add)
-      route_ready || die 'Herdr SSH ingress is not ready. Run yard herdr up.'
+      route_ready || die "$(ingress_refusal)"
       if [ "$SUBYARD_RESOURCE_ACTION" = pair-existing ]; then
         key_operation apply existing >/dev/null
       else
