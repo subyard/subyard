@@ -706,7 +706,7 @@ func (runtime *Runtime) stopRetainedWithEvidence(ctx context.Context) (stopEvide
 			switch {
 			case runtime.recoverySlot != nil:
 				stopCtx, cancelStop := context.WithTimeout(ctx, 65*time.Second)
-				stopErr = runtime.stopRunningVM(stopCtx, vm)
+				stopErr = runtime.stopRunningVM(stopCtx, vm, gracefulStopTimeout)
 				cancelStop()
 				if stopErr != nil {
 					stopErr = runtime.forceStopRecoveryVM(ctx, vm, stopErr)
@@ -715,7 +715,7 @@ func (runtime *Runtime) stopRetainedWithEvidence(ctx context.Context) (stopEvide
 				// Forwarding is fenced and the disposable disk will be deleted.
 				_, _, stopErr = runtime.forceStopDisposableVM(ctx, vm)
 			default:
-				stopErr = runtime.stopRunningVM(ctx, vm)
+				stopErr = runtime.stopRunningVM(ctx, vm, gracefulStopTimeout)
 			}
 			if stopErr != nil {
 				return evidence, errors.Join(keyCleanupErr, stopErr)
@@ -792,28 +792,28 @@ func (runtime *Runtime) recordStopOutcome(
 	}
 }
 
-func (runtime *Runtime) stopRunningVM(ctx context.Context, vm string) error {
+func (runtime *Runtime) stopRunningVM(ctx context.Context, vm string, budget time.Duration) error {
 	now := runtime.Now
 	if now == nil {
 		now = time.Now
 	}
 	started := now()
 	_, stopErr := runtime.incus(ctx, "stop", vm, "--project", runtime.Config.Project,
-		"--timeout", "60")
+		"--timeout", strconv.Itoa(int(budget.Seconds())))
 	elapsed := now().Sub(started).Round(time.Second)
 	state, stateErr := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
 	if stateErr == nil && strings.TrimSpace(state) == "STOPPED" {
 		return nil
 	}
-	timedOut := elapsed >= gracefulStopTimeout
+	timedOut := elapsed >= budget
 	if stateErr != nil {
 		stopErr = errors.Join(stopErr, stateErr)
 	} else {
 		stopErr = errors.Join(stopErr,
 			fmt.Errorf("%s remained in state %q after stop", vm, strings.TrimSpace(state)))
 	}
-	// The elapsed time separates an expired 60-second graceful shutdown from a fast refusal.
-	stopErr = errors.Join(stopErr, fmt.Errorf("%s graceful stop (timeout 60s) returned after %s", vm, elapsed))
+	// The elapsed time separates an expired graceful shutdown from a fast refusal.
+	stopErr = errors.Join(stopErr, fmt.Errorf("%s graceful stop (timeout %.0fs) returned after %s", vm, budget.Seconds(), elapsed))
 	// Native logs remain available when the guest agent is already shutting down.
 	// Keep both tails small enough for the existing 8 KiB broker event error.
 	for _, args := range [][]string{

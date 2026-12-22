@@ -1545,7 +1545,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     elapsed = time.monotonic() - started
     assert result.returncode == 0 and elapsed < 5, (elapsed, result.stderr)
     assert sorted(path.name for path in (lane / "hosted-logs").iterdir()) == [
-        "broker-state.log", "events-scope.txt", "service-events.json", "yard-events.json"]
+        "broker-state.log", "drained-incidents.log", "events-scope.txt", "service-events.json", "yard-events.json"]
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     # An interrupted batch names its started check in running.tsv, and the export keeps its log.
     lane, bin_dir = broker_lane(directory)

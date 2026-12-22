@@ -79,6 +79,12 @@
 - `yard herdr down` names a connected Herdr client that starts Core again. In a yard with the profile
   disabled, such a client holds up only that yard, not the release activation of the others.
 
+### Test VMs
+
+- A base image build whose builder VM hangs while powering off no longer blocks the pool. After two
+  minutes the broker stops that VM, keeps an incident and builds the image once more. Such a build
+  takes about twice as long, and the pool error journal lists it as `base_builder.rebuild`.
+
 ## 0.40.1
 
 ### Guest reboot on Incus 6.0

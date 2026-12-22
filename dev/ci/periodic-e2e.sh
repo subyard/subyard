@@ -438,6 +438,11 @@ keep_diagnostics() {
     sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s \
     < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "${output}broker-state.log" 2>&1 &
   readers+=("$!")
+  # The one-minute host sink empties the broker spool, often before this snapshot.
+  timeout -k 5s "$BROKER_STATE_SECONDS" bash "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" \
+    --drained "${SUBYARD_HOME:-$HOME/.subyard}/logs/test-vms-broker-incidents" \
+    > "${output}drained-incidents.log" 2>&1 &
+  readers+=("$!")
   wait "${readers[@]}" || true
 }
 

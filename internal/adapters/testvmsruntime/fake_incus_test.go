@@ -236,7 +236,11 @@ func (fake *fakeIncus) instance(project *fakeIncusProject, args []string) (strin
 		vm.status = "RUNNING"
 		return "", nil
 	case "stop":
-		if incusArg(args, "--timeout") == "60" {
+		budget := "60"
+		if name == "e2e-base-1" {
+			budget = "120"
+		}
+		if incusArg(args, "--timeout") == budget {
 			if vm.ignoreACPI {
 				return "", fmt.Errorf("instance %s ignored ACPI shutdown", name)
 			}

@@ -23,6 +23,8 @@ fixture="$TMP/root"
 mkdir -p "$fixture/proc/4242" "$fixture/sys/module/kvm_intel/parameters" "$fixture/opt/incus/share/qemu" "$fixture/usr/share/OVMF"
 { cpuinfo 'INTEL(R) XEON(R) PLATINUM 8573C' 'fpu vme de pse hypervisor' 0
   cpuinfo 'Second CPU' 'second-cpu-flags' 1; } > "$fixture/proc/cpuinfo"
+mkdir -p "$fixture/proc/sys/kernel"
+printf '|/usr/share/handler %%p\n' > "$fixture/proc/sys/kernel/core_pattern"
 printf 'Y\n' > "$fixture/sys/module/kvm_intel/parameters/nested"
 printf 'code\n' > "$fixture/opt/incus/share/qemu/OVMF_CODE.4MB.fd"
 printf 'vars\n' > "$fixture/opt/incus/share/qemu/OVMF_VARS.4MB.fd"
@@ -71,6 +73,7 @@ cpu-facts host=lease flags: fpu vme de pse hypervisor
 cpu-facts host=lease vmx_flags: vnmi ept vpid
 cpu-facts host=lease bugs: spectre_v1
 cpu-facts host=lease kvm_intel_nested: Y
+cpu-facts host=lease core_pattern: |/usr/share/handler %p
 cpu-facts host=lease incus_packages: incus=1:6.0.7-debian13-202611270623 incus-base=1:6.0.7-debian13-202611270623
 cpu-facts host=lease firmware: sha256:${code_sum:0:32} /opt/incus/share/qemu/OVMF_CODE.4MB.fd
 cpu-facts host=lease firmware: sha256:${debian_sum:0:32} /usr/share/OVMF/OVMF_CODE_4M.fd

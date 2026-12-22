@@ -495,7 +495,31 @@ func (rt *Runtime) usableStaleBase(ctx context.Context, owner string, candidates
 	return nil, nil
 }
 
-func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseGrant, registry *ImageRegistry, recipe string) (result BaseImage, buildErr error) {
+// buildBase builds a base image. A builder VM that does not power off is a QEMU or guest
+// fault, not a fault of the build: once its incident is durable, the builder is discarded
+// and the base is built once more. The event keeps the first failure visible. A builder QEMU
+// that may still run holds its VM, so nothing is discarded or rebuilt then.
+func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseGrant, registry *ImageRegistry, recipe string) (BaseImage, error) {
+	result, err := rt.buildBaseOnce(ctx, store, grant, registry, recipe)
+	var failure *readinessFailure
+	if !errors.As(err, &failure) || failure.Phase != builderPowerOffPhase || ctx.Err() != nil ||
+		errors.Is(err, errBuilderQEMURemains) || registry.Build == nil || registry.Build.IncidentID == "" {
+		return result, err
+	}
+	slot := registry.Build.IncidentSlot
+	if _, recordErr := rt.eventRecorder().Record(BrokerEvent{Kind: "base_builder.rebuild", SlotID: slot.SlotID,
+		ResourceGeneration: slot.ResourceGeneration, LeaseEpoch: slot.LeaseEpoch, Operation: "stop", Outcome: "timeout",
+		IncidentID: registry.Build.IncidentID, Error: failure.Error()}); recordErr != nil {
+		return result, errors.Join(err, fmt.Errorf("persist builder rebuild event: %w", recordErr))
+	}
+	fmt.Fprintf(rt.Stdout, "  [warn] %s; incident %s; discarding the builder and building once more\n", failure, registry.Build.IncidentID)
+	if cleanupErr := rt.cleanupImageBuild(ctx, store, registry); cleanupErr != nil {
+		return result, errors.Join(err, cleanupErr)
+	}
+	return rt.buildBaseOnce(ctx, store, grant, registry, recipe)
+}
+
+func (rt *Runtime) buildBaseOnce(ctx context.Context, store LeaseStore, grant LeaseGrant, registry *ImageRegistry, recipe string) (result BaseImage, buildErr error) {
 	upstream, source, err := rt.upstreamImage(ctx, environmentImageType(grant.Environment.Name))
 	if err != nil {
 		return result, err
@@ -514,7 +538,7 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 	cfg.StateDir = filepath.Join(rt.Config.StateDir, "builder")
 	cfg.Image = source
 	cfg.AgentPublicKey = ""
-	builder := &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep}
+	builder := &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep, qemuRoot: rt.qemuRoot}
 	buildRAM, buildDisk := environmentCommitment(spec, budgetBytes(rt.Config.VMOverhead, config.DefaultTestVMOverhead))
 	// Keep room for builder root plus publication/unpacked image cache.
 	buildDisk *= 3
@@ -643,6 +667,13 @@ ssh_pwauth: false
 			return result, errors.New("builder source fingerprint unavailable")
 		}
 	}
+	// Read before the first start: Incus answers for a started VM only through its QEMU.
+	var uuid string
+	if !cfg.systemContainer() {
+		if uuid, err = builder.instanceUUID(ctx, vm); err != nil {
+			fmt.Fprintf(rt.Stderr, "  [warn] builder UUID unavailable; a hung QEMU cannot be ended: %s\n", readinessProbeMetadata(err))
+		}
+	}
 	// Runs before the evidence defer above, so the builder and slot incidents store the records;
 	// the error text, and so the broker event and quarantine reason, only point at them.
 	events := builder.watchVMEvents(ctx, vm)
@@ -708,6 +739,53 @@ sha256sum -c manifest.sha256 >/dev/null`)
 		return result, err
 	}
 	guard.console.end()
+	powerOff := func() error {
+		// Incus blocks every read of a VM whose QEMU hangs, so only the process tells hung from slow.
+		// Its handle is taken before the stop, which removes qemu.pid.
+		qemu, qemuErr := builder.ownedQEMU(vm, uuid)
+		if qemuErr == nil {
+			defer qemu.Release()
+		}
+		gone := func() bool { return cfg.systemContainer() || qemuErr == nil && builder.qemuGone(qemu) }
+		started := rt.Now()
+		// The margin over Incus's own timeout is for the state and log reads that follow it.
+		const limit = builderPowerOffTimeout + 30*time.Second
+		stopCtx, cancelStop := context.WithTimeout(ctx, limit)
+		err := builder.stopRunningVM(stopCtx, vm, builderPowerOffTimeout)
+		cancelStop()
+		cut := rt.Now().Sub(started) >= limit && ctx.Err() == nil
+		var timeout *stopTimeoutError
+		timedOut := errors.As(err, &timeout)
+		if err != nil && cut && gone() {
+			// The bound above may only have cut a slow answer about a builder that did stop.
+			state, stateErr := instanceColumn(ctx, builder.incus, cfg.Project, vm, "s")
+			err = errors.Join(err, stateErr)
+			if stateErr == nil && strings.TrimSpace(state) == "STOPPED" {
+				err = nil
+			}
+		}
+		if err == nil {
+			// The duration shows the distance from the budget.
+			fmt.Fprintf(rt.Stdout, "  [ ok ] stopped %s after %s\n", vm, rt.Now().Sub(started).Round(time.Second))
+			return nil
+		}
+		if !timedOut && !cut {
+			return err
+		}
+		failure := &readinessFailure{Label: "base builder power-off", Project: cfg.Project, VM: vm, Phase: builderPowerOffPhase,
+			Budget: builderPowerOffTimeout, StartedAt: started, ObservedAt: rt.Now(), LastProbe: readinessProbeMetadata(err), Expired: true}
+		registry.Build.Failure = failure
+		if !cfg.systemContainer() {
+			failure.bootDiagnostics = map[string]string{"boot_qemu_process": builder.qemuProcessSnapshot(ctx, vm, uuid)}
+			if qemuErr == nil {
+				qemuErr = builder.endQEMU(ctx, qemu)
+			}
+			if qemuErr != nil {
+				err = errors.Join(err, fmt.Errorf("%w: %w", errBuilderQEMURemains, qemuErr))
+			}
+		}
+		return errors.Join(err, failure)
+	}
 	// Validate a fresh boot of the upgraded OS before publishing it. A failure
 	// leaves the previous selection and existing allocation pins untouched.
 	registry.Build.Failure.Phase = "post-upgrade-boot"
@@ -715,7 +793,7 @@ sha256sum -c manifest.sha256 >/dev/null`)
 	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 		return result, err
 	}
-	if err := builder.stopBuilder(ctx, vm); err != nil {
+	if err := powerOff(); err != nil {
 		return result, err
 	}
 	if err := builder.startVM(ctx, vm); err != nil {
@@ -778,7 +856,7 @@ sync`
 	if _, err := builder.guest(ctx, vm, nil, "sh", "-c", sanitize); err != nil {
 		return result, err
 	}
-	if err := builder.stopBuilder(ctx, vm); err != nil {
+	if err := powerOff(); err != nil {
 		return result, err
 	}
 	if _, err := builder.incus(ctx, "publish", vm, "--project", cfg.Project,
@@ -817,16 +895,6 @@ sync`
 	}
 	registry.Bases = registry.Bases[:len(registry.Bases)-1] // Caller publishes current selection.
 	return result, nil
-}
-
-// stopBuilder reports each graceful stop's duration: its distance from the 60-second budget.
-func (runtime *Runtime) stopBuilder(ctx context.Context, vm string) error {
-	started := runtime.Now()
-	if err := runtime.stopRunningVM(ctx, vm); err != nil {
-		return err
-	}
-	fmt.Fprintf(runtime.Stdout, "  [ ok ] stopped %s after %s\n", vm, runtime.Now().Sub(started).Round(time.Second))
-	return nil
 }
 
 func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending LeaseGrant, ram, disk uint64, registry *ImageRegistry) error {
@@ -1269,7 +1337,7 @@ func (rt *Runtime) builderRuntime(build *BaseBuild) (*Runtime, error) {
 	spec.Count = 1
 	cfg := rt.Config.withEnvironment(spec)
 	cfg.Project, cfg.Prefix = build.Project, "e2e-base"
-	return &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep}, nil
+	return &Runtime{Config: cfg, Runner: rt.Runner, Stdout: rt.Stdout, Stderr: rt.Stderr, Now: rt.Now, Sleep: rt.Sleep, qemuRoot: rt.qemuRoot}, nil
 }
 
 func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *ImageRegistry, names []string) error {
@@ -1377,7 +1445,7 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 	diagnostics := map[string]string{"builder_inventory": "verified_absent"}
 	if !instanceAbsent {
 		diagnostics = builder.recoveryDiagnostics(nativeCtx, build.Failure.VM)
-		builder.captureBuilderGuestLogs(ctx, build.Failure.VM, waitForAgent && !build.Failure.stoppedDuringBoot(), diagnostics)
+		builder.captureBuilderGuestLogs(ctx, build.Failure.VM, waitForAgent && !build.Failure.stoppedDuringBoot() && build.Failure.Phase != builderPowerOffPhase, diagnostics)
 	}
 	var install *guestToolchainError
 	if errors.As(buildErr, &install) {

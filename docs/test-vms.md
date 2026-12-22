@@ -1659,7 +1659,8 @@ dev/agent-e2e.sh --errors [--slot 1] [-n 50] [--json]
 
 The broker records a journal entry for a failed or slow (30 seconds or more) release step,
 quarantine, failed recovery, planned or failed force stop, a fatal reaper pass, a failed or
-refused guest-reset restart and a slow or timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
+refused guest-reset restart, a base rebuild after a builder did not power off
+(`base_builder.rebuild`) and a slow or timed-out Incus call. Each entry has only typed fields: time, slot, resource generation, lease epoch,
 state transition, `step` (`fence-and-stop`, `delete-allocation`, `readiness`, `recovery`),
 `outcome` (`error`, `timeout`, `slow`), Incus `operation`, duration, recovery attempt and
 `incident_id`. It never carries lease attribution, lease or client IDs, error text or guest output;
@@ -1856,6 +1857,22 @@ incident keeps them. Like `builder_incident`, the section is visible to operator
 diagnostics only, never in an agent's incident archive. The records time who requested a stop,
 the QMP shutdown reason, the QEMU exit and the host cleanup, which the warning-level journal and a
 self-stopped VM's empty console do not keep. Each successful builder stop prints its duration.
+A builder VM has 120 seconds to power off, longer than other VMs because waiting costs less than a
+rebuild. One that does not fails with phase `builder-power-off`. Incus can block every read of a VM
+whose QEMU hangs, so the broker does not ask it: it records the QEMU state, then kills that process
+and waits until it is gone. It only signals a process whose command line carries the instance UUID
+read before the VM's first start. The builder incident keeps that state in `boot_qemu_process`:
+whether the kernel is dumping QEMU's core, the host's `core_pattern`, vCPU time and the host CPU
+model. The broker then records `base_builder.rebuild` with that incident, also in the pool error
+journal, discards the builder and builds the base once more. A second failure, or a QEMU that is not
+confirmed gone, fails the build.
+If the broker is interrupted between the hang and the kill, later cleanup waits until that QEMU exits
+or Incus is restarted in the yard.
+A system-container builder gets the same 120 seconds and one rebuild, without the QEMU steps.
+QEMU 9.0 can crash when Incus sends `quit` while a guest is already powering off
+([fixed upstream](https://gitlab.com/qemu-project/qemu/-/commit/03f50d7ee756eecbd4481c3008b5e01e999729c7)).
+Where `core_pattern` pipes cores to a handler, the kernel keeps the dead QEMU until the dump ends,
+so x86_64 test VMs set `dump-guest-core = "off"`, which leaves guest memory out of it.
 Manual refresh has no allocation lease and uses the reserved incident identity `slot-000`, with
 zero generation/epoch and no lease attribution; it never creates a pool slot. Builder incidents
 retain the producing yard source and identify `resource_kind=base_builder` in diagnostics.

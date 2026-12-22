@@ -29,11 +29,14 @@ const provisionedGuestCount = 2
 // QEMU. The keyless qemu_gpu section removes the emulated display, as on VM
 // yards: after device shutdown at power-off, guest framebuffer console writes
 // hit the reset virtio-gpu queue, and the resulting warning storm keeps the
-// guest from powering off. Other architectures retain Incus's default
+// guest from powering off. dump-guest-core keeps guest memory out of a QEMU core
+// dump: QEMU 9.0 can crash on the "quit" Incus sends while a guest powers
+// off, and a host that pipes cores to a handler holds the dying process, and so the
+// VM's stop, until all guest memory is dumped. Other architectures retain Incus's default
 // low-level restriction.
 func vmLowLevelPolicy(architecture string) (lowlevel, rawQEMU string) {
 	if architecture == "x86_64" {
-		return "allow", "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n\n[device \"qemu_gpu\"]\n"
+		return "allow", "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n\n[device \"qemu_gpu\"]\n\n[machine]\ndump-guest-core = \"off\"\n"
 	}
 	return "", ""
 }
@@ -42,7 +45,9 @@ type Runtime struct {
 	slotAccountRoot string
 	lookupUser      func(string) (*user.User, error)
 	allocation      *LeaseIdentity
-	agentLogOwner   string
+	// qemuRoot prefixes /proc and /run/incus; only host-free tests set it.
+	qemuRoot      string
+	agentLogOwner string
 	// agentLogClient routes this allocation's own records to its archive.
 	agentLogClient    string
 	memoryProbe       func() (MemoryCapacity, error)
@@ -1193,12 +1198,21 @@ func (failure *readinessFailure) stoppedDuringBoot() bool {
 	return strings.HasPrefix(failure.LastProbe, "error_kind=vm_stopped ")
 }
 
+// builderPowerOffPhase marks a builder that did not power off within builderPowerOffTimeout.
+const builderPowerOffPhase = "builder-power-off"
+
+// builderPowerOffTimeout is longer than other graceful stops: waiting costs less than a rebuild.
+const builderPowerOffTimeout = 2 * time.Minute
+
 func (failure *readinessFailure) Error() string {
 	if failure.LastProbe == "error_kind=not_observed" {
 		return failure.Label + "; readiness outcome unavailable"
 	}
 	if failure.stoppedDuringBoot() {
 		return fmt.Sprintf("%s: VM stopped during boot; last readiness probe: %s", failure.Label, failure.LastProbe)
+	}
+	if failure.Phase == builderPowerOffPhase {
+		return fmt.Sprintf("%s did not finish within %s; stop outcome: %s", failure.Label, failure.Budget, failure.LastProbe)
 	}
 	return fmt.Sprintf("%s did not become ready within %s; last readiness probe: %s",
 		failure.Label, failure.Budget, failure.LastProbe)
