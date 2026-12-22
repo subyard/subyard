@@ -195,7 +195,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return nil, nil, errors.New("base published without post-upgrade boot validation")
 			}
 			publications++
-			published := []string{fingerprint, refreshedFingerprint, retriedFingerprint, strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64), strings.Repeat("5", 64)}[publications-1]
+			published := []string{fingerprint, refreshedFingerprint, retriedFingerprint, strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64), strings.Repeat("5", 64), strings.Repeat("6", 64), strings.Repeat("7", 64)}[publications-1]
 			images[published] = incusImage{Fingerprint: published, Architecture: imageArchitecture(), Type: "virtual-machine", Properties: properties()}
 		case strings.HasPrefix(command, "query /1.0/images/"):
 			selected := strings.TrimSuffix(strings.TrimPrefix(args[1], "/1.0/images/"), "?project=default")
@@ -709,8 +709,10 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		fails bool
 		// silent: the QEMU hangs before the stop, so Incus answers no command for the VM either.
 		silent bool
-		// slow: every stop works, but its state read is cut by the bound around the stop.
-		slow bool
+		// slow: every stop works after this time, but its state read is cut by the bound around the stop.
+		slow time.Duration
+		// exits: the QEMU exits as the bound expires, and Incus still reports RUNNING for a while.
+		exits bool
 		// foreign: the process in qemu.pid carries another instance's UUID.
 		foreign bool
 	}{
@@ -719,7 +721,9 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		{name: "in both builds", stuck: []int{1, 2}, stops: 2, fails: true},
 		{name: "and silences Incus before validation", stuck: []int{1}, stops: 3, silent: true},
 		{name: "and silences Incus before publication", stuck: []int{2}, stops: 4, silent: true},
-		{name: "only according to a slow Incus", stops: 2, slow: true},
+		{name: "only according to a slow Incus", stops: 2, slow: 110 * time.Second},
+		{name: "only according to a slow Incus after a late stop", stops: 2, slow: 125 * time.Second},
+		{name: "until the bound expires", stuck: []int{1}, stops: 3, silent: true, exits: true},
 		{name: "and has a foreign QEMU", stuck: []int{1}, stops: 1, fails: true, foreign: true},
 		{name: "and has a foreign QEMU and a silent Incus", stuck: []int{1}, stops: 1, fails: true, foreign: true, silent: true},
 	} {
@@ -759,7 +763,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			rt := newRuntime()
 			rt.qemuRoot = root
 			rt.Now = func() time.Time { return clock }
-			hung, published, cutReads, sampled := false, false, 0, 0
+			hung, published, cutReads, staleReads, sampled := false, false, 0, 0, 0
 			rt.Sleep = func(ctx context.Context, delay time.Duration) error {
 				if hung && alive() {
 					sampled++ // Between the two CPU samples of the process snapshot.
@@ -802,11 +806,15 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 							t.Error("the stop of a hung VM has no bound")
 						}
 						clock = clock.Add(builderPowerOffTimeout + 30*time.Second)
+						if scenario.exits {
+							end()
+							staleReads = 2 // After the stop, and once more without the bound.
+						}
 						return true, "", &CommandError{Name: "incus", ExitCode: -1, Message: "signal: killed"}
 					}
 					end()
-					if scenario.slow {
-						clock, cutReads = clock.Add(110*time.Second), cutReads+1
+					if scenario.slow > 0 {
+						clock, cutReads = clock.Add(scenario.slow), cutReads+1
 					}
 				case hung && (stop || strings.HasPrefix(command, "delete ")):
 					t.Errorf("%q while the QEMU still runs", command)
@@ -815,9 +823,12 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 						t.Errorf("%q blocks on the hung QEMU", command)
 					}
 					return true, "", context.DeadlineExceeded
+				case staleReads > 0 && strings.HasPrefix(command, "list e2e-base-1 "):
+					staleReads--
+					return true, "e2e-base-1,RUNNING", nil
 				case cutReads > 0 && strings.HasPrefix(command, "list e2e-base-1 "):
 					cutReads--
-					clock = clock.Add(40 * time.Second)
+					clock = clock.Add(builderPowerOffTimeout + 30*time.Second - scenario.slow)
 					return true, "", &CommandError{Name: "incus", ExitCode: -1, Message: "signal: killed"}
 				}
 				return false, "", nil
@@ -828,7 +839,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantBuilds, wantRebuilds := 2, 1
-			if scenario.slow || scenario.foreign {
+			if scenario.slow > 0 || scenario.foreign {
 				wantBuilds, wantRebuilds = 1, 0
 			}
 			beforeBuilds, beforePublications := builds, publications
@@ -846,7 +857,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				if !alive() || !vmExists || !errors.Is(err, errBuilderQEMURemains) {
 					t.Fatalf("touched a QEMU that is not the builder's: alive=%v builder=%v err=%v", alive(), vmExists, err)
 				}
-			} else if alive() || sampled < len(scenario.stuck) {
+			} else if alive() || !scenario.exits && sampled < len(scenario.stuck) {
 				t.Fatalf("QEMU left=%v, process sampled %d times before its end", alive(), sampled)
 			}
 			after, exportErr := rt.eventRecorder().Export()
@@ -872,7 +883,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return // The capture itself needs Incus; cleanup requires it later.
 			}
 			budget := builderPowerOffTimeout
-			if scenario.silent || scenario.slow {
+			if scenario.silent || scenario.slow > 0 {
 				budget += 30 * time.Second
 			}
 			// The guest is shutting down, so no time goes to waiting for its agent.
@@ -884,7 +895,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			}
 			for _, incident := range incidents {
 				if !strings.Contains(incident.Diagnostics["readiness"], builderPowerOffPhase) ||
-					strings.Contains(incident.Diagnostics["boot_qemu_process"], "State:") == scenario.foreign ||
+					strings.Contains(incident.Diagnostics["boot_qemu_process"], "State:") == (scenario.foreign || scenario.exits) ||
 					incident.Diagnostics[builderEventsSection] != builderStopRecords {
 					t.Fatalf("incident lost the power-off evidence: %v", incident.Diagnostics)
 				}

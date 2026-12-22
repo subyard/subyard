@@ -756,13 +756,13 @@ sha256sum -c manifest.sha256 >/dev/null`)
 		cut := rt.Now().Sub(started) >= limit && ctx.Err() == nil
 		var timeout *stopTimeoutError
 		timedOut := errors.As(err, &timeout)
-		if err != nil && !timedOut && cut && gone() {
-			// The VM stopped in time; only the bound above cut a slow answer.
+		if err != nil && cut && gone() {
+			// The bound above may only have cut a slow answer about a builder that did stop.
 			state, stateErr := instanceColumn(ctx, builder.incus, cfg.Project, vm, "s")
-			if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
-				return errors.Join(err, stateErr)
+			err = errors.Join(err, stateErr)
+			if stateErr == nil && strings.TrimSpace(state) == "STOPPED" {
+				err = nil
 			}
-			err = nil
 		}
 		if err == nil {
 			// The duration shows the distance from the budget.

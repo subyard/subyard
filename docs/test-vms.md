@@ -1868,6 +1868,7 @@ journal, discards the builder and builds the base once more. A second failure, o
 confirmed gone, fails the build.
 If the broker is interrupted between the hang and the kill, later cleanup waits until that QEMU exits
 or Incus is restarted in the yard.
+A system-container builder gets the same 120 seconds and one rebuild, without the QEMU steps.
 QEMU 9.0 can crash when Incus sends `quit` while a guest is already powering off
 ([fixed upstream](https://gitlab.com/qemu-project/qemu/-/commit/03f50d7ee756eecbd4481c3008b5e01e999729c7)).
 Where `core_pattern` pipes cores to a handler, the kernel keeps the dead QEMU until the dump ends,
