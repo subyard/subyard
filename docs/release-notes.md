@@ -35,6 +35,8 @@
 
 - Built with Go 1.26.12, which fixes five vulnerabilities in the Go HTTP and multipart code that
   Subyard uses: GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+- SSH keys of the obsolete DSA type (`ssh-dss`) are no longer recognized. OpenSSH disables them by
+  default.
 
 ### Yard temporary files
 
