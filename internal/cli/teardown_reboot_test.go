@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -307,6 +309,118 @@ func TestFullTeardownRecognizesYardsAfterHostReboot(t *testing.T) {
 	}
 	if run, removals := resume(); !slices.Equal(removals, []string{digest("c")}) {
 		t.Fatalf("second reboot: exit=%d removals=%v stderr=%s", run.Code, removals, run.Stderr)
+	}
+}
+
+// Each yard is removed with its own settings, whichever yard runs the command.
+func TestFullTeardownAdmitsSettingsOfEveryYard(t *testing.T) {
+	const script = `#!/bin/bash
+case "$1" in
+  prepare-lock) ;;
+  check-sessions) printf '%s %s/%s\n' "$YARD_NAME" "${SRV_VOLUME_TYPE-}" "${ROOT_DISK_SIZE-}" >> "$HOST_BASE/checked" ;;
+  *) exit 1 ;; # the interruption
+esac
+`
+	for _, order := range [][]string{{"plain", "block"}, {"block", "plain"}} {
+		for _, resumed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s first/resumed=%t", order[0], resumed), func(t *testing.T) {
+				fixture := newFixture(t, withEnv("SUBYARD_OPERATION_ID=resume"))
+				store, plan := interruptedFullUninstall(t, fixture, "", false)
+				if err := store.Remove(); err != nil {
+					t.Fatal(err)
+				}
+				incus := yardInventory{Incus: lifecycleIncus(), yards: map[string][]ports.TeardownResource{}}
+				policy := allowTestNetworkPolicy()
+				program := fixture.New(Options{Incus: incus, NetworkPolicy: policy})
+				program.effectiveUID = func() int { return 0 }
+				loaded, err := program.loadContext("default")
+				if err != nil {
+					t.Fatal(err)
+				}
+				base := testkit.TempDir(t)
+				execution := &fullTeardown{full: true, Assessed: true}
+				var targets []config.Loaded
+				for _, name := range order {
+					target := loaded
+					target.Environment = maps.Clone(loaded.Environment)
+					target.Environment["HOST_BASE"], target.Context.Paths.HostBase = base, base
+					target.Context.YardName, target.Context.YardInstanceName, target.Context.IncusProject = name, "yard-"+name, "subyard-"+name
+					target.Environment["UNKNOWN_KEY"] = "never a setting"
+					if name == "block" {
+						target.Environment["SRV_VOLUME_TYPE"] = "block"
+					} else {
+						target.Environment["ROOT_DISK_SIZE"] = "10GiB"
+					}
+					targets = append(targets, target)
+					execution.selectYard(target)
+				}
+				for _, target := range targets {
+					if err := program.observeTeardownYard(t.Context(), target, execution, false); err != nil {
+						t.Fatal(err)
+					}
+					removal, err := policy.PrepareRemoval(t.Context(), networkYard(target.Context))
+					if err != nil {
+						t.Fatal(err)
+					}
+					execution.activeYard.Network = &removal
+				}
+				path := filepath.Join(fixture.Root, "scripts", "teardown-physical.sh")
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, path, []byte(script), 0700)
+				source, err := uninstall.Capture(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan.Stage, plan.OwnerLock, plan.AssetsReady = uninstall.RecoveryPrepared, nil, false
+				plan.SourceRoot, plan.SourceAssets, plan.Yards = fixture.Root, []uninstall.Tree{source}, execution.Yards
+				if resumed {
+					if err := os.Mkdir(store.Directory, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.Save(plan, nil); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.RemoveAll(fixture.ConfigHome); err != nil {
+						t.Fatal(err)
+					}
+					stderr := &strings.Builder{}
+					retry := fixture.New(Options{Arguments: []string{"teardown", "--full", "--yes"}, Incus: incus, NetworkPolicy: policy, Stdout: io.Discard, Stderr: stderr})
+					retry.effectiveUID = program.effectiveUID
+					if code := retry.Run(t.Context()); code == 0 || !strings.Contains(stderr.String(), "exit status 1") {
+						t.Fatalf("exit=%d stderr=%s", code, stderr)
+					}
+				} else {
+					lock, unlock, err := uninstall.OwnerLock(t.Context(), fixture.DataHome, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer unlock()
+					program.ownerMutationLock = &lock
+					execution.RecoveryPlan = plan
+					orchestrator := program.operationOrchestrator("resume", targets[0], nil, nil)
+					operation, err := orchestrator.PlanAction(t.Context(), targets[0].Context, "teardown", domain.RemoteOnController, "yard.teardown.full", domain.ActionDelta{Changed: true, Consequences: []string{"remove every yard"}}, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := program.executeFullTeardown(t.Context(), orchestrator, targets[0], operation, execution, io.Discard); err == nil || !strings.Contains(err.Error(), "exit status 1") {
+						t.Fatal(err)
+					}
+					for _, key := range []string{"UNKNOWN_KEY", "SRV_VOLUME_SIZE"} {
+						_, _, err := orchestrator.Runner.Run(t.Context(), domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: "resume",
+							Adapter: "teardown", Action: "check-sessions", Context: map[string]string{key: "value"}}, nil)
+						if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q is not allowed", key)) {
+							t.Errorf("a key of no yard was admitted: %v", err)
+						}
+					}
+				}
+				want := map[string]string{"plain": "plain /10GiB\n", "block": "block block/\n"}
+				if checked, err := os.ReadFile(filepath.Join(base, "checked")); err != nil || string(checked) != want[order[0]]+want[order[1]] {
+					t.Fatalf("checked yards %q: %v", checked, err)
+				}
+			})
+		}
 	}
 }
 

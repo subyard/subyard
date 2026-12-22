@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -212,7 +213,14 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	}
 
 	definition, _ := clone.manifest.Lookup("teardown")
-	orchestrator.Runner = clone.operationOrchestrator(operation.OperationID, current, nil, &definition).Runner
+	// One runner serves every yard, so it admits the settings of each of them.
+	admitted := current
+	admitted.Environment = map[string]string{}
+	maps.Copy(admitted.Environment, current.Environment)
+	for _, yard := range saved.Yards {
+		maps.Copy(admitted.Environment, yard.Environment)
+	}
+	orchestrator.Runner = clone.operationOrchestrator(operation.OperationID, admitted, nil, &definition).Runner
 	leaf := func(action string, values map[string]string) error {
 		if bindErr := execution.bindFullPlanContext(clone, values); bindErr != nil {
 			return bindErr
