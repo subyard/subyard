@@ -204,6 +204,8 @@ then provide the frozen public candidate bundle and SHA-256 to
 `config/profiles/github/tests/e2e/release-activation.sh --slot N` as described in the VM guide.
 The candidate identity comes from its verified frozen metadata; the predecessor uses the
 `0.28.0` direct TSV pin, with GitHub selected in the live yard and off in the named yard.
+Periodic E2E schedules `profile:github/release-activation` on Debian 13; name it in a dispatch to
+run it on another image.
 This focused lane does not replace release publication or external GitHub-account acceptance.
 
 Logical matrices belong to their unit or local integration owner. Physical E2E keeps
@@ -1055,7 +1057,6 @@ and image. Rows without fixture notes show the declared entry point and argument
 | `profile:android/share-vm` | Default | runner (ubuntu-24.04) | 1 (`android-test`) | `bash config/profiles/android/tests/e2e/acceptance.sh --lane share-vm` |
 | `profile:android/recovery` | Default | runner (ubuntu-24.04) | 1 (`android-test`) | `bash config/profiles/android/tests/e2e/acceptance.sh --lane recovery` |
 | `profile:github/installed-worker` | 120 min | vm | 2 | Installed worker with synthetic credentials and real SSH/SOPS sync |
-| `profile:github/release-activation` | 120 min | vm | 1 | Published predecessor, candidate and synthetic successor |
 | `profile:test-vms/service-container` | 120 min | runner (ubuntu-24.04), vm (debian-13), vm (ubuntu-26.04) | 1 (`android-test`) | Service registration with a held nested lease |
 <!-- END generated dispatch-checks -->
 

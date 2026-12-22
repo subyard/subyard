@@ -74,7 +74,6 @@
     "periodic:operator-extras-upgrade": "KVM device attachment on the published baseline and detach on the candidate",
     "periodic:broker-storage-contract": "Real storage adapter and a firmware-only nested VM",
     "profile:github/installed-worker": "Installed worker with synthetic credentials and real SSH/SOPS sync",
-    "profile:github/release-activation": "Published predecessor, candidate and synthetic successor",
     "profile:test-vms/service-container": "Service registration with a held nested lease"
   }
 }
