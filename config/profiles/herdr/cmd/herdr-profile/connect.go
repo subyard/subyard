@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/transport"
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -73,11 +74,12 @@ func (row yardRow) selector() string { return row.YardRef.HostID + "/" + row.Yar
 // machine list and the yard is only observed over its SSH alias. The yard
 // command resolves yards, routes and SSH trust.
 type connector struct {
-	yard, home, socket string
-	check              bool
-	disabled           bool // The selected local yard has no herdr profile.
-	ssh                string
-	stdout, stderr     io.Writer
+	yard, home, socket, configHome string
+	check                          bool
+	disabled                       bool // The selected local yard has no herdr profile.
+	incus                          bool // This computer has Incus.
+	ssh                            string
+	stdout, stderr                 io.Writer
 }
 
 type connectOptions struct{ all, check bool }
@@ -120,10 +122,12 @@ func connect(args []string) error {
 	if err != nil {
 		return err
 	}
-	connector := connector{yard: os.Getenv("SUBYARD_DISPATCH_PATH"), home: home, check: options.check, ssh: "ssh",
+	connector := connector{yard: os.Getenv("SUBYARD_DISPATCH_PATH"), home: home, configHome: os.Getenv("SUBYARD_CONFIG_HOME"), check: options.check, ssh: "ssh",
 		socket: fmt.Sprintf("/run/user/%d/herdr-core/default.sock", os.Getuid()), stdout: os.Stdout, stderr: os.Stderr}
 	// Only the owner knows the profiles of a remote yard.
 	connector.disabled = os.Getenv("ACCESS_KIND") != "remote" && !slices.Contains(strings.Fields(os.Getenv("ENVIRONMENT_PROFILES")), "herdr")
+	_, incusErr := exec.LookPath("incus")
+	connector.incus = incusErr == nil
 	if options.all {
 		return connector.connectAll()
 	}
@@ -160,7 +164,7 @@ func (connector connector) connectAll() error {
 		failed++
 	}
 	for _, row := range rows {
-		if reason := row.notConnectable(); reason != "" {
+		if reason := connector.notConnectable(row); reason != "" {
 			fmt.Fprintf(connector.stdout, "%s: skipped: %s\n", row.selector(), reason)
 			continue
 		}
@@ -183,7 +187,7 @@ func (connector connector) connectAll() error {
 
 // notConnectable names a listed yard that has nothing to connect to. Every
 // computer lists its default yard, also one that only controls remote yards.
-func (row yardRow) notConnectable() string {
+func (connector connector) notConnectable(row yardRow) string {
 	switch {
 	case row.Role != "":
 		return "infrastructure service yard"
@@ -191,8 +195,21 @@ func (row yardRow) notConnectable() string {
 		return "Herdr supports container yards only"
 	case row.State == "NOT_CREATED":
 		return "yard is not created"
+	case connector.absent(row):
+		return "this computer has no Incus and no yard of its own"
 	}
 	return ""
+}
+
+// absent recognizes the default yard of a computer that has none. A yard that
+// was ever set up here has an identity record: such a yard, or one whose Incus
+// is only broken, is not absent.
+func (connector connector) absent(row yardRow) bool {
+	if row.AccessKind != "local" || row.State != "UNKNOWN" || connector.incus {
+		return false
+	}
+	id, err := config.ReadYardID(connector.configHome, row.YardRef.YardName)
+	return err == nil && id == ""
 }
 
 func (connector connector) connectSelected() error {
@@ -246,12 +263,17 @@ func (connector connector) connectYard(row yardRow, alias string) (string, error
 	if connector.disabled {
 		profileErr = fmt.Errorf("the herdr profile is disabled in this yard; yard -Y %s herdr up enables it and starts Herdr", row.selector())
 	}
-	if reason := row.notConnectable(); reason != "" {
+	if reason := connector.notConnectable(row); reason != "" {
+		if connector.absent(row) {
+			return "", errors.New(reason + "; select a yard with -Y HOST/YARD, or use --all")
+		}
 		return "", domain.CollectRefusals(errors.New(reason), profileErr)
 	}
 	var core *coreStatus
 	var coreErr error
-	if row.State != "RUNNING" {
+	if row.State == "UNKNOWN" {
+		coreErr = fmt.Errorf("the yard's state is unknown, because Incus on its owner does not answer; see yard -Y %s status", row.selector())
+	} else if row.State != "RUNNING" {
 		coreErr = fmt.Errorf("the yard is %s; run yard -Y %s start", row.State, row.selector())
 	} else if !connector.disabled {
 		core, coreErr = connector.yardCore(row, alias)

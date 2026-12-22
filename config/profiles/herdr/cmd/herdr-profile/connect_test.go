@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -44,7 +45,7 @@ func newConnectFixture(t *testing.T, machines string, running bool) *connectFixt
 	t.Helper()
 	root := testkit.TempDir(t)
 	fixture := &connectFixture{root: root}
-	fixture.connector = connector{yard: filepath.Join(root, "yard"), home: root, ssh: filepath.Join(root, "ssh"),
+	fixture.connector = connector{yard: filepath.Join(root, "yard"), home: root, incus: true, ssh: filepath.Join(root, "ssh"),
 		socket: filepath.Join(root, "absent.sock"), stdout: &fixture.stdout, stderr: &fixture.stderr}
 	if err := os.MkdirAll(filepath.Join(root, ".local", "bin"), 0o700); err != nil {
 		t.Fatal(err)
@@ -141,6 +142,7 @@ func TestConnectCollectsRefusals(t *testing.T) {
 		"incomplete":    {`echo yard; echo '{"PID":42}'`, "RUNNING", "incomplete Herdr Core status"},
 		"unreachable":   {"echo refused >&2; exit 255", "RUNNING", "observe the yard's Herdr Core over SSH: refused"},
 		"another host":  {"echo owner-host; exit 78", "RUNNING", `reaches "owner-host" instead of the yard`},
+		"unknown state": {"exit 9", "UNKNOWN", "the yard's state is unknown, because Incus on its owner does not answer; see yard -Y long"},
 		"stopped yard":  {"exit 9", "STOPPED", "the yard is STOPPED; run yard -Y long"},
 		"disabled":      {"exit 9", "STOPPED", "the herdr profile is disabled in this yard; yard -Y long"},
 	} {
@@ -274,5 +276,46 @@ func TestConnectAllContinuesPastFailures(t *testing.T) {
 	fixture.write(t, "yards-rc", "1")
 	if err := fixture.connectAll(); err == nil || fixture.calls() != "yard -Y Owner/default herdr connect\n" {
 		t.Fatalf("err=%v calls=%q", err, fixture.calls())
+	}
+}
+
+// Every computer lists its default yard, also one that only controls remote
+// yards. Only one without Incus and without a yard's identity record surely
+// has no yard; any other unknown state stays a failure.
+func TestConnectAllSkipsLocalYardThatCannotExist(t *testing.T) {
+	for name, test := range map[string]struct {
+		incus, recorded bool
+	}{
+		"controller only":       {false, false},
+		"Incus does not answer": {true, false},
+		"Incus was removed":     {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newConnectFixture(t, ``, true)
+			fixture.configHome, fixture.incus = filepath.Join(fixture.root, "config"), test.incus
+			remote := strings.NewReplacer("Owner", "server", `"local"`, `"remote"`).Replace(yardRows)
+			fixture.write(t, "yards", "["+strings.Replace(yardRows, "RUNNING", "UNKNOWN", 1)+","+remote+"]")
+			if test.recorded {
+				path := config.YardIdentityPath(fixture.configHome, "default")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, path, []byte(`{"schema":1,"id":"01234567-89ab-4cde-8f01-23456789abcd"}`), 0o600)
+			}
+			err := fixture.connectAll()
+			calls := "yard -Y server/default herdr connect\n"
+			skipped := !test.incus && !test.recorded
+			if !skipped {
+				calls = "yard -Y Owner/default herdr connect\n" + calls
+			}
+			if err != nil || fixture.calls() != calls || skipped != strings.Contains(fixture.stdout.String(), "Owner/default: skipped: this computer has no Incus and no yard of its own") {
+				t.Fatalf("err=%v calls=%q stdout=%s", err, fixture.calls(), fixture.stdout.String())
+			}
+			// Only a yard that exists can be started or get the profile.
+			fixture.disabled = true
+			if err := fixture.connectSelected(); err == nil || skipped != strings.HasSuffix(err.Error(), "no yard of its own; select a yard with -Y HOST/YARD, or use --all") {
+				t.Fatalf("selected: %v", err)
+			}
+		})
 	}
 }

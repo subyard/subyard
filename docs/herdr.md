@@ -36,7 +36,8 @@ trust its key; `--check` refuses an unknown key instead.
 
 `--all` connects every yard that `yard yards` lists and prints one line per yard. A
 failed yard does not stop the others, but the command exits with status 1. VM yards
-and yards that are not created are skipped.
+and yards that are not created are skipped, and so is the default yard of a computer
+without Incus that only controls remote yards.
 
 ## Phones and computers without Subyard
 
