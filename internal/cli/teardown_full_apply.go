@@ -71,8 +71,12 @@ func (cli *CLI) restoreFullTeardown(execution *fullTeardown) error {
 		return err
 	}
 	execution.RecoveryPlan, execution.RecoveryBinding, execution.resumed = saved, &binding, true
-	cli.ownerMutationLockExpected = saved.OwnerLock
-
+	if err := saved.CheckOwnerLock(); err != nil {
+		return err
+	}
+	if !saved.OwnerLockExpired() {
+		cli.ownerMutationLockExpected = saved.OwnerLock
+	}
 	return nil
 }
 
@@ -99,7 +103,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	saved := &execution.RecoveryPlan
 	binding := execution.RecoveryBinding
 	if !execution.resumed {
-		saved.OwnerLock = cli.ownerMutationLock
+		saved.BindOwnerLock(cli.ownerMutationLock)
 		// Capture this goal once under the stable owner barrier, before first publication.
 		saved.EpochBefore, err = uninstall.ReadOwnerEpoch(saved.Installation.DataHome)
 		if err != nil {
@@ -125,7 +129,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		if cli.ownerMutationLock == nil || saved.OwnerLock.Path != cli.ownerMutationLock.Path {
 			return result, errors.New("saved owner mutation lock is unavailable")
 		}
-		if err = uninstall.CheckOwnerLockIdentity(*saved.OwnerLock); err != nil {
+		if err = saved.CheckOwnerLock(); err != nil {
 			return result, err
 		}
 	}
@@ -138,6 +142,13 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 			return result, publishErr
 		}
 		*binding = original
+	}
+	if saved.OwnerLockExpired() {
+		rebound, bindErr := store.RebindOwnerLock(saved, *binding, *cli.ownerMutationLock)
+		if bindErr != nil {
+			return result, bindErr
+		}
+		*binding = rebound
 	}
 	checkpoint := func() error {
 		next, saveErr := store.Save(*saved, binding)

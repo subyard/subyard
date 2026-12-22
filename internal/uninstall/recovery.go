@@ -20,6 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 type RecoveryStage string
@@ -81,8 +82,11 @@ type RecoveryPlan struct {
 	AssetsReady         bool
 	Shared              []ports.TeardownResource
 	OwnerLock           *Tree
-	EpochBefore         uint64
-	ProfileChecks       []RecoveryProfileCheck
+	// OwnerLockBoot is the host boot in which OwnerLock was held. Plans of
+	// v0.40.1 and older lack it; engines that do not know it refuse the plan.
+	OwnerLockBoot string `json:",omitempty"`
+	EpochBefore   uint64
+	ProfileChecks []RecoveryProfileCheck
 }
 
 type RecoveryStore struct {
@@ -292,6 +296,79 @@ func (store RecoveryStore) Save(plan RecoveryPlan, expected *Tree) (Tree, error)
 		return Tree{}, err
 	}
 	return Capture(path)
+}
+
+// currentBoot is a fixture seam for a host reboot.
+var currentBoot = yardstate.BootID
+
+// BindOwnerLock records the held owner lock and the host boot it is held in.
+func (plan *RecoveryPlan) BindOwnerLock(lock *Tree) {
+	plan.OwnerLock, plan.OwnerLockBoot = lock, currentBoot()
+}
+
+// OwnerLockExpired reports that the host rebooted since the plan recorded its
+// owner lock: no process that could hold the recorded inode survived. A boot
+// ID missing on either side proves nothing, so the recorded lock still binds.
+func (plan RecoveryPlan) OwnerLockExpired() bool {
+	boot := currentBoot()
+	return plan.OwnerLock != nil && plan.OwnerLockBoot != "" && boot != "" && plan.OwnerLockBoot != boot
+}
+
+// CheckOwnerLock refuses a replaced or missing lock that still binds the plan
+// and names the way forward.
+func (plan RecoveryPlan) CheckOwnerLock() error {
+	if plan.OwnerLock == nil || plan.OwnerLockExpired() {
+		return nil
+	}
+	err := CheckOwnerLockIdentity(*plan.OwnerLock)
+	if err == nil {
+		return nil
+	}
+	reason := "cannot be verified"
+	var source *config.SourceError
+	if errors.As(err, &source) {
+		reason = source.Reason
+	}
+	advice := "an earlier removal of this boot may still hold the original lock; reboot this host, then run the same command again"
+	if plan.OwnerLockBoot == "" || currentBoot() == "" {
+		advice = "an earlier removal may still hold the original lock, and no recorded boot ID proves a host reboot since; retain the saved plan"
+	}
+	return config.OwnerMetadataError(plan.OwnerLock.Path, "saved owner lock", reason+"; "+advice, "", err)
+}
+
+// RebindOwnerLock moves a plan with an expired owner lock to the lock held now,
+// before its first removal step. The reboot may have cleared the epoch with the
+// lock: an absent one is restored first, so an interruption repeats this step.
+// Sidecars of the earlier boot were never published and name its lock.
+func (store RecoveryStore) RebindOwnerLock(plan *RecoveryPlan, binding, lock Tree) (Tree, error) {
+	if filepath.Base(binding.Path) != "plan.json" {
+		return Tree{}, errors.New("owner lock requires a published uninstall recovery plan")
+	}
+	home := plan.Installation.DataHome
+	epoch, err := ReadOwnerEpoch(home)
+	if err != nil {
+		return Tree{}, err
+	}
+	advanced := plan.Stage == RecoveryFilesRemoved && epoch == plan.EpochBefore+1
+	if epoch != plan.EpochBefore && !advanced {
+		if err := classify("restore-epoch", publishEpoch(OwnerEpochPath(home), 0, plan.EpochBefore, store.UID)); err != nil {
+			return Tree{}, err
+		}
+	}
+	for _, name := range []string{".plan-next", ".refined-plan-next"} {
+		stale, err := CaptureRoot(filepath.Join(store.Directory, name))
+		if err != nil {
+			return Tree{}, err
+		}
+		if err := stale.Remove(); err != nil {
+			return Tree{}, err
+		}
+	}
+	if err := CheckOwnerLockIdentity(lock); err != nil {
+		return Tree{}, err
+	}
+	plan.BindOwnerLock(&lock)
+	return store.Save(*plan, &binding)
 }
 
 // ErrNoRecoveryStore indicates that no saved uninstall is available to resume.

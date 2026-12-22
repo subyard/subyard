@@ -115,8 +115,9 @@ func publishPlan(path string, uid uint32, body []byte, expected *Tree) error {
 	return publishAt(parent, ".plan-next", name)
 }
 
-func advanceEpoch(path string, before, after uint64, uid uint32) error {
-	if uint32(os.Getuid()) != uid || after != before+1 {
+// publishEpoch atomically replaces the before epoch, zero when absent, by after.
+func publishEpoch(path string, before, after uint64, uid uint32) error {
+	if uint32(os.Getuid()) != uid {
 		return guardRefusal("invalid owner epoch advancement")
 	}
 	parent, name, err := pinParent(path)

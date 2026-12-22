@@ -511,6 +511,21 @@ func InterruptRecoveryStoreRemoval(directory string, in *interrupt.Injector) fun
 	return func() { statAt = previous }
 }
 
+// InterruptObservations routes every observation through in and runs the host in
+// boot. The returned function restores both seams.
+func InterruptObservations(boot string, in *interrupt.Injector) func() {
+	previous, previousBoot := statAt, currentBoot
+	currentBoot = func() string { return boot }
+	statAt = func(fd int, name, relative string) (Entry, error) {
+		// The coordination files are named by a digest of the fixture's own root.
+		if err := in.Hit("stat", name[strings.Index(name, ".lock")+1:]); err != nil {
+			return Entry{}, err
+		}
+		return previous(fd, name, relative)
+	}
+	return func() { statAt, currentBoot = previous, previousBoot }
+}
+
 // An entry that appears after the first pass refuses before the plan is unlinked.
 func TestStoreRemovalFinalPassRefusesUnexpectedEntry(t *testing.T) {
 	store, _ := CompletedRecoveryStoreFixture(t)

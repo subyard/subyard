@@ -381,7 +381,7 @@ func AdvanceOwnerEpoch(dataHome string, before, after uint64) error {
 	if current != before {
 		return fmt.Errorf("owner installation epoch changed outside the approved cleanup; observed epoch=%d, required epoch=%d", current, before)
 	}
-	return classify("advance-epoch", advanceEpoch(OwnerEpochPath(dataHome), before, after, uint32(os.Getuid())))
+	return classify("advance-epoch", publishEpoch(OwnerEpochPath(dataHome), before, after, uint32(os.Getuid())))
 }
 
 func CheckOwnerLockIdentity(expected Tree) error {
