@@ -113,3 +113,90 @@ func TestTeardownResourceContainment(t *testing.T) {
 		t.Fatal("new volume approved for physical deletion")
 	}
 }
+
+// A restart binding survives exactly what Incus rewrites when an instance stops
+// or starts or the host boots; the binding itself still sees every change.
+func TestTeardownInventoryRecognizesARestartedInstance(t *testing.T) {
+	server, err := testkit.NewIncusServer(testkit.TempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	server.SetProject("project-a", map[string]any{"name": "project-a", "config": map[string]string{"features.profiles": "false", "features.storage.volumes": "false"}})
+	read := func(t *testing.T, change func(instance map[string]any, config map[string]string)) ports.TeardownResource {
+		t.Helper()
+		config := map[string]string{
+			"boot.autostart": "false", "volatile.uuid": "uuid-a", "volatile.uuid.generation": "uuid-a", "volatile.base_image": "image-a",
+			"volatile.idmap.base": "0", "volatile.idmap.current": "[map]", "volatile.idmap.next": "[map]", "volatile.last_state.idmap": "[]",
+			"volatile.eth0.hwaddr": "00:16:3e:00:00:01", "volatile.eth0.host_name": "vethrunning", "volatile.last_state.power": "RUNNING",
+		}
+		instance := map[string]any{"name": "yard", "type": "container", "status": "Running", "created_at": "2026-10-03T12:00:00.123456789Z",
+			"config": config, "devices": map[string]any{"root": map[string]string{"type": "disk", "path": "/"}}, "profiles": []string{"default"},
+			"expanded_devices": map[string]any{"root": map[string]string{"type": "disk", "path": "/"}, "eth0": map[string]string{"type": "nic", "network": "bridge"}}}
+		if change != nil {
+			change(instance, config)
+		}
+		server.SetInstance("project-a", "yard", instance)
+		resources, err := New(server.SocketPath).TeardownInventory(t.Context(), "project-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, resource := range resources {
+			if resource.Kind == "instance" {
+				return resource
+			}
+		}
+		t.Fatal("instance is missing from the inventory")
+		return ports.TeardownResource{}
+	}
+	set := func(values ...string) func(map[string]any, map[string]string) {
+		return func(_ map[string]any, config map[string]string) {
+			for index := 0; index < len(values); index += 2 {
+				if values[index+1] == "" {
+					delete(config, values[index])
+				} else {
+					config[values[index]] = values[index+1]
+				}
+			}
+		}
+	}
+	approved := read(t, nil)
+	for name, change := range map[string]func(map[string]any, map[string]string){
+		"stopped":                   set("volatile.eth0.host_name", "", "volatile.last_state.power", "STOPPED", "volatile.last_state.ready", "false"),
+		"stopped by the host":       set("volatile.eth0.host_name", ""),
+		"started again":             set("volatile.eth0.host_name", "vethother"),
+		"marked ready by the guest": set("volatile.last_state.ready", "true"),
+		"restarted VM": set("volatile.last_state.agent", "Started", "volatile.last_state.agent.once", "true",
+			"volatile.vm.needs_reset", "true", "volatile.vm.rtc_adjustment", "3", "volatile.vm.rtc_offset", "1"),
+	} {
+		if live := read(t, change); live.Binding == approved.Binding || live.RestartBinding != approved.RestartBinding {
+			t.Errorf("%s: changed binding=%t, recognized=%t", name, live.Binding != approved.Binding, live.RestartBinding == approved.RestartBinding)
+		}
+	}
+	for name, change := range map[string]func(map[string]any, map[string]string){
+		"UUID":            set("volatile.uuid", "uuid-b"),
+		"generation":      set("volatile.uuid.generation", "uuid-b"),
+		"image":           set("volatile.base_image", "image-b"),
+		"MAC address":     set("volatile.eth0.hwaddr", "00:16:3e:00:00:02"),
+		"root ID map":     set("volatile.last_state.idmap", "[map]"),
+		"current ID map":  set("volatile.idmap.current", "[other]"),
+		"unknown state":   set("volatile.last_state.other", "1"),
+		"other host name": set("volatile.eth1.host_name", "vethrunning"),
+		"disk host name":  set("volatile.root.host_name", "vethrunning"),
+		"owner setting":   set("user.subyard.name", "other"),
+		"creation time": func(instance map[string]any, _ map[string]string) {
+			instance["created_at"] = "2026-10-03T12:00:01Z"
+		},
+		"device": func(instance map[string]any, _ map[string]string) {
+			instance["devices"] = map[string]any{"root": map[string]string{"type": "disk", "path": "/", "size": "1GiB"}}
+		},
+		"profile": func(instance map[string]any, _ map[string]string) { instance["profiles"] = []string{"other"} },
+	} {
+		if live := read(t, change); live.Binding == approved.Binding || live.RestartBinding == approved.RestartBinding {
+			t.Errorf("changed %s was taken for a restart", name)
+		}
+	}
+	if payload, err := json.Marshal(approved); err != nil || strings.Contains(string(payload), approved.RestartBinding) {
+		t.Fatalf("restart binding entered the guard inventory: %v", err)
+	}
+}

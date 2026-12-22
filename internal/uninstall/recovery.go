@@ -50,6 +50,9 @@ type RecoveryYard struct {
 	Environment map[string]string
 	Snapshot    *TeardownSnapshot
 	Network     *yardnetwork.RemovalPlan
+	// RestartBindings holds the RestartBinding of each instance by name. It
+	// recognizes the same instance after a host reboot and nowhere else.
+	RestartBindings map[string]string `json:",omitempty"`
 }
 
 type RecoveryService struct {
@@ -304,6 +307,45 @@ var currentBoot = yardstate.BootID
 // BindOwnerLock records the held owner lock and the host boot it is held in.
 func (plan *RecoveryPlan) BindOwnerLock(lock *Tree) {
 	plan.OwnerLock, plan.OwnerLockBoot = lock, currentBoot()
+}
+
+// BindInstances records what recognizes the approved instances after a reboot.
+func (plan *RecoveryPlan) BindInstances() {
+	for index := range plan.Yards {
+		yard := &plan.Yards[index]
+		yard.RestartBindings = map[string]string{}
+		for _, resource := range yard.Snapshot.Resources {
+			if resource.RestartBinding != "" {
+				yard.RestartBindings[resource.Name] = resource.RestartBinding
+			}
+		}
+	}
+}
+
+// RebindInstances moves the approved bindings of a yard's remaining instances
+// to their live ones. Each live instance must be the approved one but for the
+// keys Incus rewrites on a restart. Use it only once the owner lock expired.
+func (yard *RecoveryYard) RebindInstances(live []ports.TeardownResource) error {
+	for _, current := range live {
+		if current.Kind != "instance" {
+			continue
+		}
+		index := slices.IndexFunc(yard.Snapshot.Resources, func(approved ports.TeardownResource) bool {
+			return approved.Kind == current.Kind && approved.Name == current.Name
+		})
+		if index < 0 {
+			return fmt.Errorf("%w: instance %s was added after the full uninstall was approved", domain.ErrPlanStale, current.Name)
+		}
+		approved := &yard.Snapshot.Resources[index]
+		if approved.Binding == current.Binding {
+			continue
+		}
+		if restart := yard.RestartBindings[current.Name]; restart == "" || restart != current.RestartBinding {
+			return fmt.Errorf("%w: instance %s differs from the approved one by more than a host reboot changes", domain.ErrPlanStale, current.Name)
+		}
+		approved.Binding = current.Binding
+	}
+	return nil
 }
 
 // OwnerLockExpired reports that the host rebooted since the plan recorded its

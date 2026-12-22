@@ -1829,12 +1829,15 @@ local `teardown --full` also detects this saved plan when its original data root
 A plan saved by v0.30.0 or older (recovery schema 1) is refused without changes: resume it with
 its retained launcher as above, or, if that launcher is gone or fails, install v0.32.0, the last
 release that resumes it, and run `yard _uninstall-resume /exact/data-root.uninstall`.
-The plan records the host boot its owner lock was held in. After a reboot, which may clear `/tmp`,
-retry works the same way: it takes the lock again and records it before removing anything. If the
-lock was replaced or removed without a reboot, retry refuses, because an earlier removal may still
-hold the original; reboot the host and run the same command. Plans saved by v0.40.1 or older record
-no boot, so retry refuses them once their lock is gone, also after a reboot. Releases that do not
-know the boot record refuse a plan that has it.
+The plan records the host boot its owner lock was held in. After a reboot, which may clear `/tmp`
+and stops or starts yards, the same command still resumes it: it takes the lock again, checks that
+every remaining yard is the approved one, and saves both before removing anything. Only the state
+Incus rewrites when an instance stops or starts, such as its last power state and host interface
+name, may differ; a yard changed in any other way is refused. If the lock was replaced or removed
+without a reboot, retry refuses, because an earlier removal may still hold the original; reboot the
+host and run the same command. Plans saved by v0.40.1 or older record no boot, so retry refuses
+them once their lock is gone, also after a reboot. Releases that do not know the boot record refuse
+a plan that has it.
 The recovery directory disappears only after verified cleanup. Stable, secret-free account
 coordination locks and atomic nonsecret epoch files under `/tmp/subyard-owner-locks-<uid>` and the shared host-network lock under
 `/run/lock/subyard-network` remain: removing an active lock inode would let queued operations

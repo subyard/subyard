@@ -80,6 +80,25 @@ func (cli *CLI) restoreFullTeardown(execution *fullTeardown) error {
 	return nil
 }
 
+// rebindRestartedInstances accepts the yards of a plan whose host rebooted.
+func (cli *CLI) rebindRestartedInstances(ctx context.Context, saved *uninstall.RecoveryPlan) error {
+	if saved.Stage != uninstall.RecoveryPrepared && saved.Stage != uninstall.RecoveryProducersStopped {
+		return nil
+	}
+	incusPort, _ := cli.statusPorts()
+	for index := range saved.Yards {
+		yard := &saved.Yards[index]
+		live, err := incusPort.TeardownInventory(ctx, yard.Context.IncusProject)
+		if err != nil {
+			return err
+		}
+		if err := yard.RebindInstances(live); err != nil {
+			return fmt.Errorf("yard %s: %w", yard.Context.YardName, err)
+		}
+	}
+	return nil
+}
+
 func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *fullTeardown, diagnostics io.Writer) (result domain.AdapterResult, err error) {
 	result = domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: operation.OperationID, Status: "ok"}
 	if err = cli.prepareTeardownPrivileges(ctx, execution, diagnostics); err != nil {
@@ -104,6 +123,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	binding := execution.RecoveryBinding
 	if !execution.resumed {
 		saved.BindOwnerLock(cli.ownerMutationLock)
+		saved.BindInstances()
 		// Capture this goal once under the stable owner barrier, before first publication.
 		saved.EpochBefore, err = uninstall.ReadOwnerEpoch(saved.Installation.DataHome)
 		if err != nil {
@@ -144,6 +164,10 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		*binding = original
 	}
 	if saved.OwnerLockExpired() {
+		// One publication carries the new lock and the restarted instances.
+		if err = cli.rebindRestartedInstances(ctx, saved); err != nil {
+			return result, err
+		}
 		rebound, bindErr := store.RebindOwnerLock(saved, *binding, *cli.ownerMutationLock)
 		if bindErr != nil {
 			return result, bindErr

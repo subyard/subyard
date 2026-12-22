@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/testkit/interrupt"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 func recoveryFixture(t *testing.T) (RecoveryStore, RecoveryPlan) {
@@ -524,6 +525,107 @@ func InterruptObservations(boot string, in *interrupt.Injector) func() {
 		return previous(fd, name, relative)
 	}
 	return func() { statAt, currentBoot = previous, previousBoot }
+}
+
+// The new lock and the restarted instances reach the plan in one publication:
+// a reboot at any point of it leaves all of the old plan or all of the new one,
+// and another boot, with the instances changed again, resumes from either.
+func TestRebindPublishesLockAndInstancesTogether(t *testing.T) {
+	digest := func(letter string) string { return strings.Repeat(letter, 64) }
+	interrupted := errors.New("interrupted")
+	t.Cleanup(func() { currentBoot = yardstate.BootID })
+	for cut, done := 1, false; !done; cut++ {
+		store, plan := CompletedRecoveryStoreFixture(t)
+		home := plan.Installation.DataHome
+		_, binding, err := store.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := func() Tree {
+			t.Helper()
+			if err := os.Remove(OwnerLockPath(home)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			lock, unlock, err := OwnerLock(t.Context(), home, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			return lock
+		}
+		currentBoot = func() string { return "boot-0" }
+		lock := held()
+		plan.Stage = RecoveryProducersStopped
+		plan.Yards = []RecoveryYard{{Context: domain.Context{AccessKind: domain.AccessLocal, Paths: domain.RuntimePaths{DataHome: home, ConfigHome: plan.Installation.ConfigHome}},
+			Snapshot: &TeardownSnapshot{Resources: []ports.TeardownResource{{Kind: "instance", Name: "yard", Binding: digest("0"), RestartBinding: digest("e")}}}}}
+		plan.BindOwnerLock(&lock)
+		plan.BindInstances()
+		if _, err := store.Save(plan, &binding); err != nil {
+			t.Fatal(err)
+		}
+		rebind := func(boot string) error {
+			currentBoot = func() string { return "boot-" + boot }
+			saved, binding, err := store.Read()
+			if err != nil {
+				return err
+			}
+			if err := saved.Yards[0].RebindInstances([]ports.TeardownResource{{Kind: "instance", Name: "yard", Binding: digest(boot), RestartBinding: digest("e")}}); err != nil {
+				return err
+			}
+			_, err = store.RebindOwnerLock(&saved, binding, held())
+			return err
+		}
+		seen := 0
+		statAt = func(fd int, name, relative string) (Entry, error) {
+			if seen++; seen == cut {
+				return Entry{}, interrupted
+			}
+			return factAt(fd, name, relative)
+		}
+		err = rebind("1")
+		statAt = factAt
+		done = err == nil
+		saved, _, readErr := store.Read()
+		if readErr != nil {
+			t.Fatalf("cut %d: %v", cut, readErr)
+		}
+		if state := saved.OwnerLockBoot + "/" + saved.Yards[0].Snapshot.Resources[0].Binding; state != "boot-0/"+digest("0") && state != "boot-1/"+digest("1") || done && saved.OwnerLockBoot != "boot-1" {
+			t.Fatalf("cut %d (%v) left a mixed plan: %s", cut, err, state)
+		}
+		if err := rebind("2"); err != nil {
+			t.Fatalf("cut %d: the next boot does not resume: %v", cut, err)
+		}
+		if saved, _, err := store.Read(); err != nil || saved.OwnerLockBoot != "boot-2" || saved.Yards[0].Snapshot.Resources[0].Binding != digest("2") {
+			t.Fatalf("cut %d: next boot saved another plan: %v", cut, err)
+		}
+		if cut > 200 {
+			t.Fatal("publication never completed")
+		}
+	}
+}
+
+func TestRebindInstancesAcceptsOnlyApprovedInstances(t *testing.T) {
+	instance := func(name, binding, restart string) ports.TeardownResource {
+		return ports.TeardownResource{Kind: "instance", Name: name, Binding: binding, RestartBinding: restart}
+	}
+	for _, test := range []struct {
+		name  string
+		saved map[string]string
+		live  []ports.TeardownResource
+		stale bool
+	}{
+		{name: "removed", saved: map[string]string{"yard": "same"}},
+		{name: "unchanged", live: []ports.TeardownResource{instance("yard", "old", "other")}},
+		{name: "restarted", saved: map[string]string{"yard": "same"}, live: []ports.TeardownResource{instance("yard", "new", "same")}},
+		{name: "changed", saved: map[string]string{"yard": "same"}, live: []ports.TeardownResource{instance("yard", "new", "other")}, stale: true},
+		{name: "added", saved: map[string]string{"yard": "same"}, live: []ports.TeardownResource{instance("other", "new", "same")}, stale: true},
+		{name: "never recorded", live: []ports.TeardownResource{instance("yard", "new", "")}, stale: true},
+	} {
+		yard := RecoveryYard{Snapshot: &TeardownSnapshot{Resources: []ports.TeardownResource{instance("yard", "old", "")}}, RestartBindings: test.saved}
+		if err := yard.RebindInstances(test.live); errors.Is(err, domain.ErrPlanStale) != test.stale {
+			t.Errorf("%s: %v", test.name, err)
+		}
+	}
 }
 
 // An entry that appears after the first pass refuses before the plan is unlinked.

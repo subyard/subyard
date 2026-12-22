@@ -6,10 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardstate"
@@ -59,7 +62,7 @@ func interruptedFullUninstall(t *testing.T, fixture *cliFixture, boot string, cl
 	return store, plan
 }
 
-func removeFilesStep(apply func()) testkit.AdapterStep {
+func adapterStep(apply func()) testkit.AdapterStep {
 	return testkit.AdapterStep{Result: domain.AdapterResult{Schema: 1, OperationID: "resume", Status: "ok"},
 		Apply: func(domain.AdapterRequest) { apply() }}
 }
@@ -96,7 +99,7 @@ func TestFullTeardownResumesAcrossHostReboot(t *testing.T) {
 			}
 			var removing uninstall.RecoveryPlan
 			var bound error
-			runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{removeFilesStep(func() {
+			runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{adapterStep(func() {
 				// The privileged helper reads the lock from the published plan.
 				removing, _, bound = store.Read()
 				if bound == nil {
@@ -175,5 +178,114 @@ func TestConcurrentFullTeardownResumesAfterRebootRunOnce(t *testing.T) {
 	after, _ := json.Marshal(saved.Trees)
 	if string(before) != string(after) {
 		t.Fatal("approved targets changed")
+	}
+}
+
+type yardInventory struct {
+	*testkit.Incus
+	yards map[string][]ports.TeardownResource
+}
+
+func (fake yardInventory) TeardownInventory(_ context.Context, project string) ([]ports.TeardownResource, error) {
+	return fake.yards[project], nil
+}
+
+// A reboot stops or restarts the yards that an interruption left behind. The
+// resume accepts them only as the approved ones, and publishes their live
+// bindings with the new lock before anything is removed.
+func TestFullTeardownRecognizesYardsAfterHostReboot(t *testing.T) {
+	boot := yardstate.BootID()
+	if boot == "" {
+		t.Skip("this host exposes no boot ID")
+	}
+	digest := func(letter string) string { return strings.Repeat(letter, 64) }
+	fixture := newFixture(t, withEnv("SUBYARD_OPERATION_ID=resume"))
+	store, plan := interruptedFullUninstall(t, fixture, earlierBoot, true)
+	incus := yardInventory{Incus: lifecycleIncus(), yards: map[string][]ports.TeardownResource{}}
+	policy := allowTestNetworkPolicy()
+	program := fixture.New(Options{Incus: incus, NetworkPolicy: policy})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := func(yard, binding, restart string) {
+		incus.yards["subyard-"+yard] = []ports.TeardownResource{{Kind: "instance", Name: "yard-" + yard, Binding: digest(binding), RestartBinding: digest(restart)}}
+	}
+	approved := &fullTeardown{full: true, Assessed: true}
+	targets := []config.Loaded{loaded, loaded}
+	for index, name := range []string{"first", "second"} {
+		target := &targets[index].Context
+		target.YardName, target.YardInstanceName, target.IncusProject = name, "yard-"+name, "subyard-"+name
+		approved.selectYard(targets[index])
+		live(name, "a", "e")
+	}
+	for _, target := range targets {
+		if err := program.observeTeardownYard(t.Context(), target, approved, false); err != nil {
+			t.Fatal(err)
+		}
+		removal, err := policy.PrepareRemoval(t.Context(), networkYard(target.Context))
+		if err != nil {
+			t.Fatal(err)
+		}
+		approved.activeYard.Network = &removal
+	}
+	plan.Stage, plan.Yards = uninstall.RecoveryProducersStopped, approved.Yards
+	delete(incus.yards, "subyard-first") // removed before the interruption
+	plan.BindInstances()
+	_, binding, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding, err = store.Save(plan, &binding); err != nil {
+		t.Fatal(err)
+	}
+	saved := func() (string, uninstall.RecoveryPlan) {
+		t.Helper()
+		current, tree, err := store.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding = tree
+		return current.Yards[1].Snapshot.Resources[0].Binding, current
+	}
+	resume := func() (fixtureRun, []string) {
+		var published []string
+		runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{adapterStep(func() {
+			current, plan := saved()
+			if plan.OwnerLockBoot != boot || uninstall.CheckOwnerLockIdentity(*plan.OwnerLock) != nil {
+				t.Error("removal started before the new owner lock was published")
+			}
+			published = append(published, current)
+		})}} // the next step is the interruption
+		run := fixture.Run(Options{AdapterRunner: runner, Incus: incus, NetworkPolicy: policy}, "teardown", "--full", "--yes")
+		return run, published
+	}
+
+	live("second", "b", "f")
+	if run, removals := resume(); run.Code == 0 || len(removals) != 0 || !strings.Contains(run.Stderr, "yard second: ") || !strings.Contains(run.Stderr, "more than a host reboot changes") {
+		t.Fatalf("another instance: exit=%d removals=%d stderr=%s", run.Code, len(removals), run.Stderr)
+	}
+	if current, plan := saved(); current != digest("a") || plan.OwnerLockBoot != earlierBoot {
+		t.Fatal("a refused resume changed the saved plan")
+	}
+	live("second", "b", "e")
+	if run, removals := resume(); !slices.Equal(removals, []string{digest("b")}) {
+		t.Fatalf("restarted yard: exit=%d removals=%v stderr=%s", run.Code, removals, run.Stderr)
+	}
+	// The same boot stays strict, whatever changed.
+	live("second", "c", "e")
+	if run, _ := resume(); run.Code == 0 || !strings.Contains(run.Stderr, "teardown resource set or binding changed") {
+		t.Fatalf("same boot: exit=%d stderr=%s", run.Code, run.Stderr)
+	}
+	current, next := saved()
+	if current != digest("b") {
+		t.Fatal("the same boot accepted a changed yard")
+	}
+	next.OwnerLockBoot = earlierBoot
+	if _, err := store.Save(next, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if run, removals := resume(); !slices.Equal(removals, []string{digest("c")}) {
+		t.Fatalf("second reboot: exit=%d removals=%v stderr=%s", run.Code, removals, run.Stderr)
 	}
 }

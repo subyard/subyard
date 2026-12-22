@@ -1866,8 +1866,10 @@ creates no allocation recovery transition. An unpersisted cleanup receipt leaves
 
 The targeted `full-uninstall` P0 lane uses the existing 8 GiB singleton allocation (`android-test`)
 for its ordinary Linux fixture and holds one disposable lease across candidate packaging and
-supported installation, selected-yard preservation, explicit full removal, fresh-process retry,
-a delayed sink tick longer than one minute, guest reboot and repeated verification:
+supported installation, selected-yard preservation, explicit full removal interrupted before its
+first yard and resumed after a guest reboot, a second interruption at config deletion retried by a
+fresh process in the same boot, a delayed sink tick longer than one minute, another guest reboot
+and repeated verification:
 
 ```sh
 dev/e2e/p0-acceptance.sh --slot "$slot" --lane full-uninstall
