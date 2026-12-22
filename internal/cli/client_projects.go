@@ -246,6 +246,8 @@ func (cli *CLI) selectedClientProjects(ctx context.Context, base config.Loaded, 
 	for _, candidate := range inventory.Yards {
 		if candidate.Name == yardName {
 			yard, found = candidate, true
+			// The owner's periodic check changes no path or route the export publishes.
+			yard.Readiness = nil
 			break
 		}
 	}

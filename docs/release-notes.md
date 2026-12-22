@@ -17,6 +17,11 @@
 - After a rollback to 0.40.1 or older, `/usr/local/bin/codex-policy-check` stays at the new version. Run
   `yard init` in each affected yard to restore the older check.
 
+### Codex Desktop export
+
+- `yard codex export` and `yard codex open` for a yard on another host no longer fail with
+  `operation plan is stale` when that host's periodic yard check runs during the command.
+
 ### CLI exit codes and audit
 
 - Usage errors exit `2` and operation failures exit `1` in every command. Scripts that expect `1` for

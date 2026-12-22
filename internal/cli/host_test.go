@@ -87,12 +87,12 @@ cat "$SSH_RPC_RESPONSE"
 	return bin, trust
 }
 
-func writeHostRPCFixture(t *testing.T, path string, inventory any) {
+func writeHostRPCFixture(t *testing.T, path string, inventory any, capabilities ...string) {
 	t.Helper()
 	var framed bytes.Buffer
 	codec := rpc.NewCodec(bytes.NewReader(nil), &framed)
 	for _, response := range []rpc.Response{
-		{Version: rpc.ProtocolVersion, Type: "response", ID: "negotiate", Result: map[string]any{"capabilities": []string{ownerinventory.Capability}}},
+		{Version: rpc.ProtocolVersion, Type: "response", ID: "negotiate", Result: map[string]any{"capabilities": append([]string{ownerinventory.Capability}, capabilities...)}},
 		{Version: rpc.ProtocolVersion, Type: "response", ID: "inventory", Result: inventory},
 	} {
 		if err := codec.Write(response); err != nil {
