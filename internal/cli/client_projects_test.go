@@ -128,7 +128,7 @@ func TestClientProjectsOpenAndRetryAfterUnchangedExport(t *testing.T) {
 }
 
 func TestClientProjectsRemoteFreshAndFailClosed(t *testing.T) {
-	for _, scenario := range []string{"canonical", "legacy", "unreachable", "identity", "missing-route", "probe", "ambiguous", "drift"} {
+	for _, scenario := range []string{"canonical", "legacy", "unreachable", "identity", "missing-route", "probe", "ambiguous", "drift", "rechecked"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := clientProjectsFixture(t)
 			environment := fixture.Environment
@@ -203,11 +203,17 @@ func TestClientProjectsRemoteFreshAndFailClosed(t *testing.T) {
 					if scenario == "drift" {
 						writeHostRPCFixture(t, filepath.Join(bin, "response"), inventoryResult("remote-owner", "default", "Changed").inventory)
 					}
+					if scenario == "rechecked" {
+						// The owner's periodic check lands between the plan and its execution.
+						checked := time.Unix(1, 0).UTC()
+						live.Yards[0].Readiness = &domain.OwnerYardReadiness{Freshness: domain.ReadinessCurrent, ObservedAt: &checked, Digest: strings.Repeat("a", 64)}
+						writeHostRPCFixture(t, filepath.Join(bin, "response"), live, rpc.CapabilityYardReadinessV1)
+					}
 					return clientprojects.Plan{Target: "/synthetic/config", Changed: true, Apply: func(context.Context) error { applies++; return nil }}, nil
 				},
 			})
 			code := program.Run(context.Background())
-			wantOK := scenario == "canonical" || scenario == "legacy"
+			wantOK := scenario == "canonical" || scenario == "legacy" || scenario == "rechecked"
 			wantPrepared := 0
 			if wantOK || scenario == "drift" {
 				wantPrepared = 1
