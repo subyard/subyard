@@ -713,6 +713,7 @@ export YARD_RUNTIME_ROOT=/owner/runtime SUBYARD_REPOSITORY_ROOT=/owner/source YA
 controller_context bash -euc '
   [ "$SUBYARD_CONFIG_HOME" = "$1/controller-config" ]
   [ "$SUBYARD_HOME" = "$1/controller-data" ]
+  [ "$INCUS_DIR" = "$1/controller-incus" ] && [ ! -e "$INCUS_DIR" ]
   [ "$YARD_RUNTIME_ROOT" = "$SUBYARD_HOME/runtime" ]
   [ "$HOME" = "$1/controller-home" ]
   [ -z "${SUBYARD_REPOSITORY_ROOT:-}${YARD_ENGINE_PATH:-}" ]

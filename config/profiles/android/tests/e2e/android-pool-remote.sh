@@ -118,8 +118,11 @@ trap 'exit 130' INT TERM
 
 controller_home="$work/controller-home"
 controller_bin="$YARD_BIN"
+# A remote controller is another machine: it must not see the owner's Incus, whose
+# projects make a second installation on this host a refusal.
 controller_context() {
   android_candidate_command env -u SUBYARD_REPOSITORY_ROOT -u YARD_ENGINE_PATH \
+    -u INCUS_SOCKET -u SUBYARD_INCUS_SOCKET INCUS_DIR="$work/controller-incus" \
     HOME="$controller_home" SUBYARD_OPERATOR_HOME="$controller_home" XDG_CONFIG_HOME="$controller_home/.config" \
     SUBYARD_KEYS_SYSTEMD_DIR="$controller_home/.config/systemd/user" \
     PATH="$work/client-bin:$PATH" SUBYARD_CONFIG_HOME="$work/controller-config" \
