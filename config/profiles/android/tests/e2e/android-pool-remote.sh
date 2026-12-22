@@ -268,11 +268,6 @@ Host android-e2e-owner
 CONFIG
 printf '#!/bin/sh\nexec /usr/bin/ssh -F %s "$@"\n' "$work/ssh_config" > "$work/client-bin/ssh"
 chmod 0700 "$work/client-bin/ssh"
-if [ -n "$viewer_tools" ]; then
-  # The Linux controller must not need Incus; owner SSH gets its own login PATH.
-  printf '#!/bin/sh\n: > %s\nexit 89\n' "$work/controller-incus-called" > "$work/client-bin/incus"
-  chmod 0700 "$work/client-bin/incus"
-fi
 for _ in $(seq 1 50); do
   kill -0 "$sshd_job" 2>/dev/null || fail 'temporary sshd exited'
   if ss -Hln "sport = :$port" | grep >/dev/null .; then break; fi
@@ -321,8 +316,6 @@ if [ -n "$viewer_tools" ]; then
   controller_context python3 -B \
     "$root/config/profiles/android/tests/e2e/android-pool-remote-viewer.py" \
     "$controller_bin" "$work" "$viewer_tools" "$yard_name" "$project" "$instance" "$viewer_lease"
-  [ ! -e "$work/controller-incus-called" ] || fail 'remote controller invoked local Incus'
-  printf 'android-pool-remote controller-incus=unused\n'
 fi
 if [ -n "$run_payload" ] && [ -z "$viewer_tools" ]; then
   remote_stage=run

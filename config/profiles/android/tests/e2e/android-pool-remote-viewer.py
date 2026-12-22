@@ -279,7 +279,8 @@ def main():
     yard_bin, work, tools, owner_yard, project, instance, lease = sys.argv[1:]
     work, tools = Path(work), Path(tools)
     require(not lease or not Path(lease).exists(), 'attached lease path must exist only inside the selected yard')
-    incus = ['/usr/bin/incus']
+    # The controller environment hides Incus; these fixture calls inspect the owner's.
+    incus = ['env', '-u', 'INCUS_DIR', '/usr/bin/incus']
     if not os.access('/var/lib/incus/unix.socket', os.W_OK):
         incus = ['sudo', '-n', *incus]
 
