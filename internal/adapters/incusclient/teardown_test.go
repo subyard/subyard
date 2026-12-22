@@ -167,7 +167,7 @@ func TestTeardownInventoryRecognizesARestartedInstance(t *testing.T) {
 		"started again":             set("volatile.eth0.host_name", "vethother"),
 		"marked ready by the guest": set("volatile.last_state.ready", "true"),
 		"restarted VM": set("volatile.last_state.agent", "Started", "volatile.last_state.agent.once", "true",
-			"volatile.vm.needs_reset", "true", "volatile.vm.rtc_adjustment", "3", "volatile.vm.rtc_offset", "1"),
+			"volatile.vm.needs_reset", "true", "volatile.vm.hotplug.memory", "{}", "volatile.vm.rtc_adjustment", "3", "volatile.vm.rtc_offset", "1"),
 	} {
 		if live := read(t, change); live.Binding == approved.Binding || live.RestartBinding != approved.RestartBinding {
 			t.Errorf("%s: changed binding=%t, recognized=%t", name, live.Binding != approved.Binding, live.RestartBinding == approved.RestartBinding)

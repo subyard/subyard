@@ -77,6 +77,7 @@ var teardownRestartKeys = []string{
 	"volatile.last_state.agent",      // VM agent connected or not
 	"volatile.last_state.agent.once", // VM agent seen since the last start
 	"volatile.vm.needs_reset",        // cleared at start
+	"volatile.vm.hotplug.memory",     // memory added to the running VM, cleared at start
 	"volatile.vm.rtc_adjustment",     // start folds the guest clock offset into it
 	"volatile.vm.rtc_offset",         // cleared at start, follows the guest clock
 }
