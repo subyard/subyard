@@ -6,11 +6,13 @@
 # identities. All output, journals and errors included, passes the broker's own redaction of SSH
 # keys, secret-named fields and private keys, since failure reasons can quote command lines.
 # SUBYARD_CI_BROKER_REDACTOR exists only so host-free tests can use a freshly built engine.
+# With --drained DIR it runs on the runner and prints only the incidents that the host sink, which
+# empties the spool every minute, already moved to DIR. The broker redacted them when it wrote them.
 set -uo pipefail
 
 section() { printf '\n== %s\n' "$*"; }
 newest() {
-  find "$state/spool/$1" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 12
+  find "$1" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 12
 }
 
 incidents="$(cat <<'PY'
@@ -113,6 +115,12 @@ for line in sys.stdin:
 PY
 )"
 
+if [ "${1:-}" = --drained ]; then
+  section 'newest incidents drained to the host'
+  newest "${2:?incident directory}" | python3 -I -c "$incidents" | tail -c 1048576
+  exit
+fi
+
 collect() {
   local state="${SUBYARD_CI_BROKER_STATE:-/var/lib/subyard/test-vms}" configured
   # SUBYARD_CI_BROKER_STATE exists only so host-free tests can use a fixture state directory.
@@ -168,7 +176,7 @@ if isinstance(images, dict):
 PY
 
   section 'newest spooled broker events'
-  newest events | while read -r _ path; do
+  newest "$state/spool/events" | while read -r _ path; do
     printf -- '-- %s\n' "${path##*/}"
     head -c 8192 -- "$path"
     printf '\n'
@@ -176,7 +184,7 @@ PY
   # A whole-file byte cap cut the VM state, QMP and console evidence that explains a stop.
   # Print the readiness and per-VM native evidence first, each field with its own tail cap.
   section 'newest spooled broker incidents'
-  newest incidents | python3 -I -c "$incidents"
+  newest "$state/spool/incidents" | python3 -I -c "$incidents"
 
   # Each read is bounded on its own, so a hung daemon costs one section, not the rest.
   section 'Incus and broker journal'

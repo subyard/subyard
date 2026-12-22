@@ -165,6 +165,10 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
                                builder_incus_events="QEMU exit event")
             (state / "spool/incidents/pair.json").write_text(json.dumps({"incident_id": "pair", "diagnostics": diagnostics}))
             logs, artifact = fixture / "logs", fixture / "artifact"
+            drained = fixture / "home/logs/test-vms-broker-incidents"
+            drained.mkdir(parents=True)
+            (drained / "0009.json").write_text(json.dumps({"incident_id": "drained", "diagnostics": {
+                "boot_qemu_process": "CoreDumping: 1"}}))
             fake_sudo = tools / "sudo"
             fake_sudo.write_text("""#!/bin/bash
 [ "$#" = 9 ] && [ "$*" = '-n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s' ] || exit 99
@@ -180,11 +184,12 @@ exec "$@"
                 UNSCOPED_EVENTS='fixture has no event mark'
                 keep_diagnostics
             """, "broker-state-test", str(root / "dev/ci/periodic-e2e.sh"), str(logs)],
-                env=env, capture_output=True, check=True)
+                env=dict(env, SUBYARD_HOME=str(fixture / "home")), capture_output=True, check=True)
             subprocess.run([sys.executable, "-B", str(root / "dev/ci/release-vm.py"), "--diagnostics",
                             "--output", str(fixture / "acceptance"), "--logs", str(logs), "--destination", str(artifact),
                             "--check", "vm:p0-dependencies", "--status", "failure"], capture_output=True, check=True)
             uploaded = (artifact / "runner/fixture-broker-state.log").read_text()
+            assert "boot_qemu_process:\nCoreDumping: 1\n" in (artifact / "runner/fixture-drained-incidents.log").read_text()
             for value in ("boot console tail", "boot QEMU tail", "QEMU exit event"):
                 assert value in uploaded, (value, uploaded)
                 assert uploaded.index(value) < uploaded.index("vm_2_state:"), uploaded

@@ -46,6 +46,10 @@ for module in kvm_intel kvm_amd; do
   [ ! -r "$parameter" ] || fact "$label" "${module}_nested" "$(head -c 16 "$parameter")"
 done
 
+# A handler here holds a crashed QEMU, and so its VM's stop, until the core is dumped.
+[ ! -r "$root/proc/sys/kernel/core_pattern" ] \
+  || fact "$label" core_pattern "$(head -c 256 "$root/proc/sys/kernel/core_pattern")"
+
 command -v incus >/dev/null 2>&1 || { fact "$label" incus 'not installed'; exit 0; }
 # Upstream rebuilds keep one version string; the package names the bundled QEMU and OVMF build.
 fact "$label" incus_packages "$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}=${Version}\n' 'incus*' \
