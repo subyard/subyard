@@ -29,6 +29,8 @@
   happen on btrfs or ZFS.
 - `yard teardown --full` no longer refuses with `adapter context key ... is not allowed` when yards
   have different settings, such as a VM yard with a block `/srv` volume beside a container yard.
+  If 0.40.1 or older already refused this way, `yard update` and the installer refuse too. Do not
+  reboot the host; [finish the uninstall from the 0.41.0 archive](configuration.md#finishing-a-full-uninstall-that-blocks-updates).
 
 ### One installation per host
 

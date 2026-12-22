@@ -1846,6 +1846,46 @@ bypass serialization. Queued mutations and late audit/cache writers recheck thei
 installation generation before writing. Test runs alone relocate these files with
 `SUBYARD_OWNER_LOCK_ROOT`; installations never set it.
 
+### Finishing a full uninstall that blocks updates
+
+A saved uninstall plan blocks `yard update` and the installer. If the installed release cannot finish
+it, for example because 0.40.1 or older refused with `adapter context key ... is not allowed`, run a
+newer release from its unpacked archive. Do this before rebooting the host: those releases did not
+record the host boot in the plan. Run it as the same user, with any custom `SUBYARD_*` and `YARD_*`
+paths still set; for a custom data root, replace the last path:
+
+```sh
+(
+set -eu
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) echo "unsupported architecture" >&2; exit 1 ;;
+esac
+bundle="subyard-0.41.0-linux-$arch.tar.gz"
+url="https://github.com/Subyard/Subyard/releases/download/v0.41.0"
+dir="$(mktemp -d "$HOME/subyard-uninstall.XXXXXX")"
+cd "$dir"
+curl -fsSLO "$url/$bundle"
+curl -fsSLO "$url/$bundle.sha256"
+sha256sum -c "$bundle.sha256"
+mkdir runtime
+tar -xzf "$bundle" -C runtime
+(cd runtime && sha256sum -c --quiet runtime-files.sha256)
+"$dir/runtime/bin/yard" _uninstall-resume "$HOME/.subyard.uninstall"
+)
+```
+
+It checks the saved plan against the host and asks before removing anything. If it stops with
+`installation artifact changed after confirmation`, an earlier `yard update` added files to the
+download cache. Move that cache aside and run the block again:
+
+```sh
+mv "$HOME/.subyard/releases" "$HOME/subyard-old-downloads"
+```
+
+Afterwards the unpacked archive and the moved cache can be deleted.
+
 ### Adopting an existing yard
 
 After completing the supported release transition, run `yard init --adopt`
