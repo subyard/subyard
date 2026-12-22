@@ -164,7 +164,7 @@ while True:
 os.killpg(int(pathlib.Path(sys.argv[2]).read_text()),signal.SIGKILL)
 PY_INTERRUPT
   wait "$wrapper" 2>/dev/null || true
-  incus project show "subyard-full-$token" >/dev/null || fail 'interruption came after the first yard removal'
+  incus config show yard --project "subyard-full-$token" >/dev/null || fail 'interruption came after the first yard removal'
 }
 interrupt_full_removal() {
   local runner="$1" data_root="$2" config_root="$3" launcher="$4" prefix="$5" wrapper caller
