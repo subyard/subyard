@@ -16,7 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ownerinventory"
+	"github.com/Subyard/Subyard/internal/shellquote"
 )
 
 const guestHelper = "/usr/local/libexec/subyard/herdr-profile"
@@ -61,7 +64,7 @@ type yardRow struct {
 		HostID   string `json:"hostId"`
 		YardName string `json:"yardName"`
 	} `json:"yardRef"`
-	AccessKind, YardKind, YardInstanceName, State, Role, OwnerEndpoint string
+	AccessKind, YardKind, YardInstanceName, State, Role string
 }
 
 func (row yardRow) selector() string { return row.YardRef.HostID + "/" + row.YardRef.YardName }
@@ -197,15 +200,18 @@ func (connector connector) connectSelected() error {
 	if err != nil {
 		return err
 	}
-	name, owner := os.Getenv("YARD_NAME"), ""
+	name, host := os.Getenv("YARD_NAME"), ""
 	if os.Getenv("ACCESS_KIND") == "remote" {
-		name, owner = os.Getenv("OWNER_YARD_NAME"), os.Getenv("OWNER_ENDPOINT")
+		name = os.Getenv("OWNER_YARD_NAME")
+		if host, err = ownerHostID(); err != nil {
+			return fmt.Errorf("identify the owner of the selected yard: %w", err)
+		}
 	}
 	if name == "" {
 		name = "default"
 	}
 	for _, row := range rows {
-		if row.YardRef.YardName == name && (owner == "" && row.AccessKind == "local" || owner != "" && row.OwnerEndpoint == owner) {
+		if row.YardRef.YardName == name && (host == "" && row.AccessKind == "local" || row.YardRef.HostID == host) {
 			result, err := connector.connectYard(row, os.Getenv("SSH_HOST"))
 			if err != nil {
 				return fmt.Errorf("%s: %w", row.selector(), err)
@@ -215,6 +221,22 @@ func (connector connector) connectSelected() error {
 		}
 	}
 	return errors.New("the selected yard is not in the current yard list; see yard yards")
+}
+
+// ownerHostID asks the owner of the selected remote yard who it is, over the
+// route that yard selected and trusts. The yard list names the owner's address
+// only for some registrations, and one owner can have several addresses.
+func ownerHostID() (string, error) {
+	var owner []string
+	if err := json.Unmarshal([]byte(os.Getenv("SUBYARD_RESOURCE_SESSION_TRANSPORT")), &owner); err != nil || len(owner) < 2 {
+		return "", errors.New("the owner transport is unavailable")
+	}
+	// The last word is the remote command.
+	owner[len(owner)-1] = shellquote.Word("exec yard rpc --stdio")
+	client := ownerinventory.Client{Transport: transport.Process{Program: owner[0], Arguments: owner[1:],
+		Env: command(context.Background(), nil, owner[0]).Env, Timeout: 20 * time.Second}}
+	inventory, err := client.Fetch(context.Background(), "")
+	return inventory.HostID, err
 }
 
 // connectYard compares the yard's Core with this computer's machines and adds
@@ -318,8 +340,8 @@ func (connector connector) yardCore(row yardRow, alias string) (*coreStatus, err
 		return nil, fmt.Errorf("SSH alias %s reaches %q instead of the yard", alias, host)
 	case errors.As(err, &exit) && exit.ExitCode() == 78:
 		return nil, errors.New("Herdr is not installed in the yard; " + up)
-	case err != nil && strings.Contains(err.Error(), "Could not resolve hostname "+alias) && row.OwnerEndpoint != "":
-		return nil, fmt.Errorf("this computer has no route into the yard; run yard remote add NAME %s --yard %s", row.OwnerEndpoint, row.YardRef.YardName)
+	case err != nil && strings.Contains(err.Error(), "Could not resolve hostname "+alias) && row.AccessKind == "remote":
+		return nil, fmt.Errorf("this computer has no route into the yard; run yard remote add NAME %s --yard %s", os.Getenv("OWNER_ENDPOINT"), row.YardRef.YardName)
 	case err != nil:
 		return nil, fmt.Errorf("observe the yard's Herdr Core over SSH: %w", err)
 	}
@@ -328,7 +350,7 @@ func (connector connector) yardCore(row yardRow, alias string) (*coreStatus, err
 		return nil, errors.New("the yard returned an invalid Herdr Core status")
 	}
 	if core == nil {
-		if row.OwnerEndpoint != "" {
+		if row.AccessKind == "remote" {
 			return nil, errors.New("Herdr Core is stopped in the yard, or its herdr profile is disabled; " + up)
 		}
 		return nil, errors.New("Herdr Core is stopped in the yard; " + up)

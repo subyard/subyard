@@ -7,7 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ownerinventory"
+	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -188,25 +192,60 @@ func TestConnectLeavesKeyTrustToYard(t *testing.T) {
 	}
 }
 
-func TestConnectSelectsRemoteYardByOwner(t *testing.T) {
-	fixture := newConnectFixture(t, ``, true)
-	remote := strings.NewReplacer("Owner", "server", `"local"`, `"remote","ownerEndpoint":"server-ssh"`).Replace(yardRows)
-	fixture.write(t, "yards", "["+yardRows+","+remote+"]")
-	for name, value := range map[string]string{"YARD_NAME": "alias", "ACCESS_KIND": "remote", "OWNER_ENDPOINT": "server-ssh", "OWNER_YARD_NAME": "", "SSH_HOST": "yard-server"} {
-		t.Setenv(name, value)
+// ownerReply is the answer of an owner's yard rpc --stdio.
+func ownerReply(t *testing.T, hostID string) string {
+	t.Helper()
+	var reply bytes.Buffer
+	codec := rpc.NewCodec(bytes.NewReader(nil), &reply)
+	for _, response := range []rpc.Response{
+		{Version: rpc.ProtocolVersion, Type: "response", ID: "negotiate", Result: map[string]any{"capabilities": []string{ownerinventory.Capability}}},
+		{Version: rpc.ProtocolVersion, Type: "response", ID: "inventory", Result: domain.OwnerInventory{Schema: domain.OwnerInventorySchema, HostID: hostID, ObservedAt: time.Now()}},
+	} {
+		if err := codec.Write(response); err != nil {
+			t.Fatal(err)
+		}
 	}
-	hostname := "#!/bin/sh\necho 'ssh: Could not resolve hostname yard-server: Name or service not known' >&2; exit 255\n"
-	reachable, err := os.ReadFile(fixture.ssh)
-	if err != nil {
-		t.Fatal(err)
+	return reply.String()
+}
+
+// The list names an owner's address only for a stored owner connection, which
+// yard remote add does not create, and an owner can have several addresses.
+func TestConnectSelectsRemoteYardByIdentity(t *testing.T) {
+	remote := func(host string) string {
+		return strings.NewReplacer("Owner", host, `"local"`, `"remote"`).Replace(yardRows)
 	}
-	fixture.write(t, "ssh", hostname)
-	if err := fixture.connectSelected(); err == nil || !strings.Contains(err.Error(), "yard remote add NAME server-ssh --yard default") {
-		t.Fatalf("missing route: %v", err)
+	newFixture := func(t *testing.T) *connectFixture {
+		fixture := newConnectFixture(t, ``, true)
+		fixture.write(t, "yards", "["+yardRows+","+remote("other")+","+remote("server")+"]")
+		fixture.write(t, "owner-reply", ownerReply(t, "server"))
+		fixture.write(t, "owner", `#!/bin/sh
+[ -z "${YARD_NAME:-}" ] && [ "$1 $2" = "server-ssh --" ] && [ "$5" = "'exec yard rpc --stdio'" ] && cat '`+fixture.root+`/owner-reply'
+`)
+		for name, value := range map[string]string{"YARD_NAME": "alias", "ACCESS_KIND": "remote", "OWNER_ENDPOINT": "server-ssh", "OWNER_YARD_NAME": "", "SSH_HOST": "yard-server",
+			"SUBYARD_RESOURCE_SESSION_TRANSPORT": `["` + filepath.Join(fixture.root, "owner") + `","server-ssh","--","bash","-lc","wire"]`} {
+			t.Setenv(name, value)
+		}
+		return fixture
 	}
-	fixture.write(t, "ssh", string(reachable))
-	if err := fixture.connectSelected(); err != nil || fixture.calls() != "hc machine add yard-server --name server-default --json\n" {
-		t.Fatalf("err=%v calls=%q", err, fixture.calls())
+	t.Run("connected", func(t *testing.T) {
+		fixture := newFixture(t)
+		if err := fixture.connectSelected(); err != nil || fixture.calls() != "hc machine add yard-server --name server-default --json\n" {
+			t.Fatalf("err=%v calls=%q", err, fixture.calls())
+		}
+	})
+	for name, test := range map[string]struct{ file, content, want string }{
+		"missing route": {"ssh", "#!/bin/sh\necho 'ssh: Could not resolve hostname yard-server: Name or service not known' >&2; exit 255\n", "yard remote add NAME server-ssh --yard default"},
+		"stopped Core":  {"ssh", "#!/bin/sh\necho yard; echo null\n", "or its herdr profile is disabled"},
+		"silent owner":  {"owner", "#!/bin/sh\necho unreachable >&2; exit 255\n", "identify the owner of the selected yard"},
+		"unlisted yard": {"yards", "[" + yardRows + "," + remote("other") + "]", "not in the current yard list"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newFixture(t)
+			fixture.write(t, test.file, test.content)
+			if err := fixture.connectSelected(); err == nil || !strings.Contains(err.Error(), test.want) || fixture.calls() != "" {
+				t.Fatalf("err=%v calls=%q", err, fixture.calls())
+			}
+		})
 	}
 }
 

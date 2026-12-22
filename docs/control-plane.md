@@ -2802,7 +2802,8 @@ At least one action is required, and the `BRINGUP` and `SHUTDOWN` verbs must be 
 `CONTROLLER_SESSION` opts declared session verbs into controller-local execution when a
 remote yard is selected. Other verbs retain owner routing. The controller validates the
 registered owner SSH trust and supplies the handler with a private structured transport
-description in `SUBYARD_RESOURCE_SESSION_TRANSPORT`. The reserved
+description in `SUBYARD_RESOURCE_SESSION_TRANSPORT`: a JSON argument list whose last word is the
+owner's shell command. The reserved
 `yard RESOURCE --session-wire VERB` invocation is accepted only on the selected owner for a
 declared controller session and launches the handler in `wire` mode with
 `SUBYARD_RESOURCE_VERB`. The profile owns its wire protocol and resource authentication; core owns
