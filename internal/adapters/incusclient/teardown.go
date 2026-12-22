@@ -114,7 +114,17 @@ func (client *Client) TeardownInventory(ctx context.Context, project string) ([]
 		if snapshots == nil {
 			snapshots = []string{}
 		}
-		if err := add("instance", instance.Name, "", map[string]any{"name": instance.Name, "type": instance.Type, "created_at": instance.CreatedAt.UTC().Format(time.RFC3339Nano), "config": instance.Config, "devices": instance.Devices, "profiles": instance.Profiles, "snapshots": snapshots}); err != nil {
+		observed := map[string]any{"name": instance.Name, "type": instance.Type, "created_at": instance.CreatedAt.UTC().Format(time.RFC3339Nano), "config": instance.Config, "devices": instance.Devices, "profiles": instance.Profiles, "snapshots": snapshots}
+		if err := add("instance", instance.Name, "", observed); err != nil {
+			return nil, err
+		}
+		var networkDevices []string
+		for name, device := range instance.ExpandedDevices {
+			if device["type"] == "nic" {
+				networkDevices = append(networkDevices, name)
+			}
+		}
+		if result[len(result)-1].RestartBinding, err = ports.TeardownRestartBinding(observed, instance.Config, networkDevices); err != nil {
 			return nil, err
 		}
 		result[len(result)-1].SnapshotCount = len(snapshots)

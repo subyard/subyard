@@ -145,6 +145,27 @@ PY_PROCESSES
   ! operator_env grep -Eq '^Include subyard(-[^ ]+)?\.config$' "$home/.ssh/config" || fail 'managed SSH Includes remain'
   printf 'ok: approved artifacts absent; foreign workload, shared pool, user service, host project, SSH and shell controls preserved\n'
 }
+# Kill an approved removal once its producers are stopped and before it removes
+# a yard. The controller reboots next; apply resumes from the saved plan.
+interrupt_before_yards() {
+  local wrapper
+  # shellcheck disable=SC2016 # The operator's shell expands its own arguments.
+  operator_env bash -c 'printf "%s\n" "$$" > "$1"; shift; exec setsid "$@"' _ "$state/interrupt.pid" "$state/bin/yard" teardown --full --yes > "$state/interrupt.log" 2>&1 &
+  wrapper=$!
+  sudo -n python3 - "$state/data.uninstall/plan.json" "$state/interrupt.pid" <<'PY_INTERRUPT'
+import json,os,pathlib,signal,sys,time
+deadline=time.monotonic()+600
+while True:
+ try:
+  if json.loads(pathlib.Path(sys.argv[1]).read_bytes())["Stage"]=="producers-stopped":break
+ except FileNotFoundError:pass
+ if time.monotonic()>deadline:raise SystemExit("removal never stopped its producers")
+ time.sleep(0.01)
+os.killpg(int(pathlib.Path(sys.argv[2]).read_text()),signal.SIGKILL)
+PY_INTERRUPT
+  wait "$wrapper" 2>/dev/null || true
+  incus config show yard --project "subyard-full-$token" >/dev/null || fail 'interruption came after the first yard removal'
+}
 interrupt_full_removal() {
   local runner="$1" data_root="$2" config_root="$3" launcher="$4" prefix="$5" wrapper caller
   # Watch native config-directory loss and kill the original caller. Its
@@ -225,7 +246,7 @@ case "$mode" in
     sudo -n chmod 0750 "$state"
     sudo -n install -d -o dev -g dev -m 0700 "$state/release"
     sudo -n install -d -o root -g root -m 0755 "$state/host-helper"
-    for file in direct-only.log bootstrap-only.log decline.log active-refusal.log active-ssh.log full.log retry-preview.log retry.log phase baseline-pool baseline-network; do
+    for file in direct-only.log bootstrap-only.log decline.log active-refusal.log active-ssh.log interrupt.log full.log retry-preview.log retry.log phase baseline-pool baseline-network; do
       sudo -n install -o dev -g dev -m 0600 /dev/null "$state/$file"
     done
     incus profile device get default root pool --project default > "$state/baseline-pool"
@@ -516,8 +537,15 @@ PY_CAPTURE
     sudo -n kill "$(cat "$state/ssh.pid")"; wait "$session_pid" 2>/dev/null || true
     printf 'prepared\n' > "$state/phase"
     ;;
+  interrupt)
+    assert_fixture
+    interrupt_before_yards
+    printf 'interrupted\n' > "$state/phase"
+    ;;
   apply)
     assert_fixture
+    # Resumes after the reboot; its own interruption is retried in the same boot.
+    sudo -n test -f "$state/data.uninstall/plan.json" || fail 'reboot lost the saved plan'
     interrupt_full_removal operator_env "$state/data" "$state/config" "$state/bin/yard" ''
     verify_absence
     printf 'applied\n' > "$state/phase"
@@ -559,5 +587,5 @@ PY_CAPTURE
     sudo -n rm -f -- "/etc/sudoers.d/$marker"
     sudo -n rm -rf -- "$state"
     ;;
-  *) fail 'use preflight, prepare, apply, verify, reboot-verify or cleanup' ;;
+  *) fail 'use preflight, prepare, interrupt, apply, verify, reboot-verify or cleanup' ;;
 esac

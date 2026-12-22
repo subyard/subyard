@@ -109,6 +109,80 @@ func TestStoreRemovalResumesAtEveryInterruption(t *testing.T) {
 	}
 }
 
+// Every run is another host boot with an empty /tmp: a reboot at any point of
+// moving the plan to the new owner lock leaves a plan the next boot resumes.
+func TestRebootResumesAtEveryInterruption(t *testing.T) {
+	t.Setenv("PATH", testkit.TempDir(t))
+	type state struct {
+		store uninstall.RecoveryStore
+		home  string
+		boot  *int
+	}
+	interrupt.Sweep(t, interrupt.Case[state]{
+		Setup: func(t *testing.T) state {
+			store, plan := uninstall.CompletedRecoveryStoreFixture(t)
+			home, boot := plan.Installation.DataHome, 0
+			lock, unlock, err := uninstall.OwnerLock(t.Context(), home, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			_, binding, err := store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.OwnerLock, plan.OwnerLockBoot, plan.EpochBefore = &lock, "boot-0", 3
+			if _, err := store.Save(plan, &binding); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(store.Directory, ".plan-next"), []byte(`{"Schema":2,"Installation"`), 0600)
+			return state{store, home, &boot}
+		},
+		Run: func(t *testing.T, s state, in *interrupt.Injector) interrupt.Outcome {
+			if _, err := os.Lstat(filepath.Join(s.store.Directory, "plan.json")); err == nil {
+				*s.boot++
+				for _, path := range []string{uninstall.OwnerLockPath(s.home), uninstall.OwnerEpochPath(s.home), uninstall.OwnerEpochPath(s.home) + "-next"} {
+					if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+				}
+			}
+			var diagnostics bytes.Buffer
+			root := filepath.Dir(s.home)
+			program, err := cli.New(cli.Options{
+				RepositoryRoot: "../..", WorkingDir: root, Stdout: &diagnostics, Stderr: &diagnostics,
+				Environment: []string{"HOME=" + root},
+				Arguments:   []string{"_uninstall-resume", s.store.Directory, "--yes"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer uninstall.InterruptObservations(fmt.Sprintf("boot-%d", *s.boot), in)()
+			return interrupt.Outcome{Code: program.Run(t.Context()), Output: diagnostics.String()}
+		},
+		Signature: func(t *testing.T, s state) any {
+			return interrupt.Tree(t, filepath.Dir(s.home))
+		},
+		Completed: func(t *testing.T, s state, o interrupt.Outcome) {
+			if epoch, err := uninstall.ReadOwnerEpoch(s.home); o.Code != 0 || err != nil || epoch != 4 {
+				t.Fatalf("exit=%d epoch=%d (%v) output=%s", o.Code, epoch, err, o.Output)
+			}
+		},
+		Interrupted: func(t *testing.T, s state, p interrupt.Point, o interrupt.Outcome) {
+			if o.Code == 0 {
+				t.Fatalf("%s: interruption reported success: %s", p, o.Output)
+			}
+		},
+		Resumed: func(t *testing.T, s state, p interrupt.Point, o interrupt.Outcome) {
+			// Only the last cut, after the plan itself was removed, has nothing to resume.
+			if o.Code != 0 && !strings.Contains(o.Output, "No saved full uninstall plan") {
+				t.Fatalf("%s: exit=%d output=%s", p, o.Code, o.Output)
+			}
+		},
+		MinPoints: 52,
+	})
+}
+
 // The CLI renders the schema-1 refusal's own next step and leaves the store as found.
 func TestResumeRefusesSchemaOnePlanWithItsNextStep(t *testing.T) {
 	t.Setenv("PATH", testkit.TempDir(t))

@@ -20,6 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 type RecoveryStage string
@@ -49,6 +50,9 @@ type RecoveryYard struct {
 	Environment map[string]string
 	Snapshot    *TeardownSnapshot
 	Network     *yardnetwork.RemovalPlan
+	// RestartBindings holds the RestartBinding of each instance by name. It
+	// recognizes the same instance after a host reboot and nowhere else.
+	RestartBindings map[string]string `json:",omitempty"`
 }
 
 type RecoveryService struct {
@@ -81,8 +85,11 @@ type RecoveryPlan struct {
 	AssetsReady         bool
 	Shared              []ports.TeardownResource
 	OwnerLock           *Tree
-	EpochBefore         uint64
-	ProfileChecks       []RecoveryProfileCheck
+	// OwnerLockBoot is the host boot in which OwnerLock was held. Releases that
+	// did not record it saved plans without it, and refuse a plan that has it.
+	OwnerLockBoot string `json:",omitempty"`
+	EpochBefore   uint64
+	ProfileChecks []RecoveryProfileCheck
 }
 
 type RecoveryStore struct {
@@ -294,6 +301,128 @@ func (store RecoveryStore) Save(plan RecoveryPlan, expected *Tree) (Tree, error)
 	return Capture(path)
 }
 
+// currentBoot is a fixture seam for a host reboot.
+var currentBoot = yardstate.BootID
+
+// BindOwnerLock records the held owner lock and the host boot it is held in.
+func (plan *RecoveryPlan) BindOwnerLock(lock *Tree) {
+	plan.OwnerLock, plan.OwnerLockBoot = lock, currentBoot()
+}
+
+// BindInstances records what recognizes the approved instances after a reboot.
+func (plan *RecoveryPlan) BindInstances() {
+	for index := range plan.Yards {
+		yard := &plan.Yards[index]
+		yard.RestartBindings = map[string]string{}
+		for _, resource := range yard.Snapshot.Resources {
+			if resource.RestartBinding != "" {
+				yard.RestartBindings[resource.Name] = resource.RestartBinding
+			}
+		}
+	}
+}
+
+// RebindInstances moves the approved bindings of a yard's remaining instances
+// to their live ones. Each live instance must be the approved one but for the
+// keys Incus rewrites on a restart. Use it only once the owner lock expired.
+func (yard *RecoveryYard) RebindInstances(live []ports.TeardownResource) error {
+	var refusals []error
+	for _, current := range live {
+		if current.Kind != "instance" {
+			continue
+		}
+		index := slices.IndexFunc(yard.Snapshot.Resources, func(approved ports.TeardownResource) bool {
+			return approved.Kind == current.Kind && approved.Name == current.Name
+		})
+		if index < 0 {
+			refusals = append(refusals, fmt.Errorf("%w: instance %s was added after the full uninstall was approved", domain.ErrPlanStale, current.Name))
+			continue
+		}
+		approved := &yard.Snapshot.Resources[index]
+		if approved.Binding == current.Binding {
+			continue
+		}
+		if restart := yard.RestartBindings[current.Name]; restart == "" || restart != current.RestartBinding {
+			refusals = append(refusals, fmt.Errorf("%w: instance %s differs from the approved one by more than a host reboot changes", domain.ErrPlanStale, current.Name))
+			continue
+		}
+		approved.Binding = current.Binding
+	}
+	return domain.CollectRefusals(refusals...)
+}
+
+// ExpiresWithBoot reports that a reboot of this host will let the plan take a
+// new owner lock and accept restarted instances.
+func (plan RecoveryPlan) ExpiresWithBoot() bool {
+	return plan.OwnerLockBoot != "" && currentBoot() != ""
+}
+
+// OwnerLockExpired reports that the host rebooted since the plan recorded its
+// owner lock: no process that could hold the recorded inode survived. A boot
+// ID missing on either side proves nothing, so the recorded lock still binds.
+func (plan RecoveryPlan) OwnerLockExpired() bool {
+	return plan.OwnerLock != nil && plan.ExpiresWithBoot() && plan.OwnerLockBoot != currentBoot()
+}
+
+// CheckOwnerLock refuses a replaced or missing lock that still binds the plan
+// and names the way forward.
+func (plan RecoveryPlan) CheckOwnerLock() error {
+	if plan.OwnerLock == nil || plan.OwnerLockExpired() {
+		return nil
+	}
+	err := CheckOwnerLockIdentity(*plan.OwnerLock)
+	if err == nil {
+		return nil
+	}
+	reason := "cannot be verified"
+	var source *config.SourceError
+	if errors.As(err, &source) {
+		reason = source.Reason
+	}
+	advice := "an earlier removal of this boot may still hold the original lock; reboot this host, then run the same command again"
+	if plan.OwnerLockBoot == "" {
+		advice = "an earlier removal may still hold the original lock, and the release that saved this plan did not record the host boot, so a reboot cannot be proven; no supported command continues this plan"
+	} else if !plan.ExpiresWithBoot() {
+		advice = "an earlier removal may still hold the original lock, and this host's boot ID is unreadable, so a reboot cannot be proven; make /proc/sys/kernel/random/boot_id readable, then run the same command again"
+	}
+	return config.OwnerMetadataError(plan.OwnerLock.Path, "saved owner lock", reason+"; "+advice, "", err)
+}
+
+// RebindOwnerLock moves a plan with an expired owner lock to the lock held now,
+// before its first removal step. The reboot may have cleared the epoch with the
+// lock: an absent one is restored first, so an interruption repeats this step.
+// Sidecars of the earlier boot were never published and name its lock.
+func (store RecoveryStore) RebindOwnerLock(plan *RecoveryPlan, binding, lock Tree) (Tree, error) {
+	if filepath.Base(binding.Path) != "plan.json" {
+		return Tree{}, errors.New("owner lock requires a published uninstall recovery plan")
+	}
+	home := plan.Installation.DataHome
+	epoch, err := ReadOwnerEpoch(home)
+	if err != nil {
+		return Tree{}, err
+	}
+	advanced := plan.Stage == RecoveryFilesRemoved && epoch == plan.EpochBefore+1
+	if epoch != plan.EpochBefore && !advanced {
+		if err := classify("restore-epoch", publishEpoch(OwnerEpochPath(home), 0, plan.EpochBefore, store.UID)); err != nil {
+			return Tree{}, err
+		}
+	}
+	for _, name := range []string{".plan-next", ".refined-plan-next"} {
+		stale, err := CaptureRoot(filepath.Join(store.Directory, name))
+		if err != nil {
+			return Tree{}, err
+		}
+		if err := stale.Remove(); err != nil {
+			return Tree{}, err
+		}
+	}
+	if err := CheckOwnerLockIdentity(lock); err != nil {
+		return Tree{}, err
+	}
+	plan.BindOwnerLock(&lock)
+	return store.Save(*plan, &binding)
+}
+
 // ErrNoRecoveryStore indicates that no saved uninstall is available to resume.
 var ErrNoRecoveryStore = errors.New("no saved full uninstall plan")
 
@@ -303,7 +432,7 @@ type EmptyRecoveryCleanupError struct{ error }
 func (err EmptyRecoveryCleanupError) Unwrap() error { return err.error }
 
 // ReadForResume reads the saved plan or reports ErrNoRecoveryStore after an
-// absent store or successful cleanup of an empty one.
+// absent store or successful cleanup of one that never held a plan.
 func (store RecoveryStore) ReadForResume(ctx context.Context) (RecoveryPlan, error) {
 	binding, err := store.readBinding()
 	if errors.Is(err, os.ErrNotExist) {
@@ -312,8 +441,8 @@ func (store RecoveryStore) ReadForResume(ctx context.Context) (RecoveryPlan, err
 	if err != nil {
 		return RecoveryPlan{}, err
 	}
-	if len(binding.Entries) == 0 {
-		removed, err := store.removeIfEmpty(ctx)
+	if len(binding.Entries) == 0 || store.unwritten(binding) {
+		removed, err := store.removeUnpublished(ctx, binding)
 		if err != nil {
 			return RecoveryPlan{}, EmptyRecoveryCleanupError{err}
 		}
@@ -423,11 +552,19 @@ func (store RecoveryStore) ReadBody(binding Tree) ([]byte, error) {
 	return body, nil
 }
 
-// removeIfEmpty clears the residue before the first plan publication or after
-// the final plan unlink. An active publisher holds the installation owner lock.
+// unwritten reports the sidecar of a first publication that a power loss left
+// without content.
+func (store RecoveryStore) unwritten(binding Tree) bool {
+	entry := binding.Entries[0]
+	return filepath.Base(binding.Path) == ".plan-next" && entry.Mode&syscall.S_IFMT == syscall.S_IFREG && entry.UID == store.UID && entry.Size == 0
+}
+
+// removeUnpublished clears the residue before the first plan publication or
+// after the final plan unlink: an empty store, or one with only an unwritten
+// sidecar. Neither authorized a removal that is still pending. An active publisher holds the installation owner lock.
 // As in safefs, the host is the trust boundary. Parent-directory writers can
 // replace names and are outside the contract of the final identity check.
-func (store RecoveryStore) removeIfEmpty(ctx context.Context) (bool, error) {
+func (store RecoveryStore) removeUnpublished(ctx context.Context, pending Tree) (bool, error) {
 	home, ok := strings.CutSuffix(store.Directory, ".uninstall")
 	if !ok {
 		return false, nil
@@ -450,8 +587,17 @@ func (store RecoveryStore) removeIfEmpty(ctx context.Context) (bool, error) {
 		}
 		directory := os.NewFile(uintptr(fd), store.Directory)
 		defer directory.Close()
-		if _, err := directory.Readdirnames(1); !errors.Is(err, io.EOF) {
+		names, err := directory.Readdirnames(2)
+		if err != nil && !errors.Is(err, io.EOF) {
 			return err
+		}
+		approved := []Entry{entry}
+		if len(pending.Entries) == 1 && slices.Equal(names, []string{filepath.Base(pending.Path)}) {
+			sidecar := pending.Entries[0]
+			sidecar.Path = names[0]
+			approved = append(approved, sidecar)
+		} else if len(names) != 0 {
+			return nil
 		}
 		_, unlock, err := TryOwnerLock(ctx, home)
 		if errors.Is(err, syscall.EWOULDBLOCK) {
@@ -461,7 +607,7 @@ func (store RecoveryStore) removeIfEmpty(ctx context.Context) (bool, error) {
 			return err
 		}
 		defer unlock()
-		if err := removeEntries(parent, name, []Entry{entry}, true, nil, false, nil); err != nil {
+		if err := removeEntries(parent, name, approved, true, nil, false, nil); err != nil {
 			return err
 		}
 		removed = true

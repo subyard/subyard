@@ -1829,12 +1829,62 @@ local `teardown --full` also detects this saved plan when its original data root
 A plan saved by v0.30.0 or older (recovery schema 1) is refused without changes: resume it with
 its retained launcher as above, or, if that launcher is gone or fails, install v0.32.0, the last
 release that resumes it, and run `yard _uninstall-resume /exact/data-root.uninstall`.
+The plan records the host boot its owner lock was held in. After a reboot, which may clear `/tmp`
+and stops or starts yards, the same command still resumes it: it takes the lock again, checks that
+every remaining yard is the approved one, and saves both before removing anything. Only the state
+Incus rewrites when an instance stops or starts, such as its last power state and host interface
+name, may differ; a yard changed in any other way is refused. Without a reboot, retry refuses a yard
+that was started or stopped since the plan was saved, and a lock that was replaced or removed, because
+an earlier removal may still hold the original. In both cases reboot the host and run the same command
+again. A plan saved by a release that did not record the boot is refused once its lock is gone, also
+after a reboot, and no supported command continues it. Such releases refuse a plan that has the record.
+If a power loss left only an empty plan file, nothing was removed and retry starts a new uninstall.
 The recovery directory disappears only after verified cleanup. Stable, secret-free account
 coordination locks and atomic nonsecret epoch files under `/tmp/subyard-owner-locks-<uid>` and the shared host-network lock under
 `/run/lock/subyard-network` remain: removing an active lock inode would let queued operations
 bypass serialization. Queued mutations and late audit/cache writers recheck their original
 installation generation before writing. Test runs alone relocate these files with
 `SUBYARD_OWNER_LOCK_ROOT`; installations never set it.
+
+### Finishing a full uninstall that blocks updates
+
+A saved uninstall plan blocks `yard update` and the installer. If the installed release cannot finish
+it, for example because 0.40.1 or older refused with `adapter context key ... is not allowed`, run a
+newer release from its unpacked archive. Do this before rebooting the host: those releases did not
+record the host boot in the plan. Run it as the same user, with any custom `SUBYARD_*` and `YARD_*`
+paths still set; for a custom data root, replace the last path:
+
+```sh
+(
+set -eu
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) echo "unsupported architecture" >&2; exit 1 ;;
+esac
+bundle="subyard-0.41.0-linux-$arch.tar.gz"
+url="https://github.com/Subyard/Subyard/releases/download/v0.41.0"
+dir="$(mktemp -d "$HOME/subyard-uninstall.XXXXXX")"
+cd "$dir"
+curl -fsSLO "$url/$bundle"
+curl -fsSLO "$url/$bundle.sha256"
+sha256sum -c "$bundle.sha256"
+mkdir runtime
+tar -xzf "$bundle" -C runtime
+(cd runtime && sha256sum -c --quiet runtime-files.sha256)
+"$dir/runtime/bin/yard" _uninstall-resume "$HOME/.subyard.uninstall"
+)
+```
+
+It checks the saved plan against the host and asks before removing anything. If it stops with
+`installation artifact changed after confirmation`, an earlier `yard update` added files to the
+download cache. Move that cache aside and run the block again:
+
+```sh
+mv "$HOME/.subyard/releases" "$HOME/subyard-old-downloads"
+```
+
+Afterwards the unpacked archive and the moved cache can be deleted.
 
 ### Adopting an existing yard
 

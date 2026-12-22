@@ -28,6 +28,18 @@
   the audit directory exists.
 - `yard update --version X --check` records no update history.
 
+### Full uninstall
+
+- After an interrupted `yard teardown --full` and a host reboot, running the same command again now
+  completes the removal. An uninstall started by 0.40.1 or older is not covered: it did not record
+  the host boot.
+- The resume still refuses if the reboot changed the device numbers of the host's disks, which can
+  happen on btrfs or ZFS.
+- `yard teardown --full` no longer refuses with `adapter context key ... is not allowed` when yards
+  have different settings, such as a VM yard with a block `/srv` volume beside a container yard.
+  If 0.40.1 or older already refused this way, `yard update` and the installer refuse too. Do not
+  reboot the host; [finish the uninstall from the 0.41.0 archive](configuration.md#finishing-a-full-uninstall-that-blocks-updates).
+
 ### One installation per host
 
 - A first installation is refused when the host's Incus already holds projects of another Subyard

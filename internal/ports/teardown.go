@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -65,6 +66,37 @@ func TeardownBinding(kind string, observed map[string]any) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
+// teardownRestartKeys are the instance keys Incus itself rewrites whenever an
+// instance stops or starts or the host boots. They describe the last run; the
+// UUID, creation time and everything else that identifies an instance or its
+// contents is not listed. Keys that change only with the host's own setup
+// (idmap, vsock ID, NUMA nodes, SELinux context) are not listed either.
+var teardownRestartKeys = []string{
+	"volatile.last_state.power",      // set at start and stop; a host shutdown restores the running value
+	"volatile.last_state.ready",      // removed when the daemon starts, false at stop
+	"volatile.last_state.agent",      // VM agent connected or not
+	"volatile.last_state.agent.once", // VM agent seen since the last start
+	"volatile.vm.needs_reset",        // cleared at start
+	"volatile.vm.hotplug.memory",     // memory added to the running VM, cleared at start
+	"volatile.vm.rtc_adjustment",     // start folds the guest clock offset into it
+	"volatile.vm.rtc_offset",         // cleared at start, follows the guest clock
+}
+
+// TeardownRestartBinding is the instance binding without the keys a restart
+// rewrites, including the host interface name of each of its network devices.
+func TeardownRestartBinding(observed map[string]any, config map[string]string, networkDevices []string) (string, error) {
+	stable := maps.Clone(config)
+	for _, key := range teardownRestartKeys {
+		delete(stable, key)
+	}
+	for _, device := range networkDevices {
+		delete(stable, "volatile."+device+".host_name")
+	}
+	observed = maps.Clone(observed)
+	observed["config"] = stable
+	return TeardownBinding("instance", observed)
+}
+
 // TeardownInventoryReader provides read-only identities at the physical owner.
 // It is optional so generic Incus consumers need not implement deletion policy.
 type TeardownInventoryReader interface {
@@ -81,6 +113,9 @@ type TeardownResource struct {
 	UsedBy        []string                   `json:"usedBy,omitempty"`
 	Bindings      []string                   `json:"bindings,omitempty"`
 	Owner         *InstallationResourceOwner `json:"owner,omitempty"`
+	// RestartBinding is an instance's TeardownRestartBinding. Only a full
+	// uninstall saves it, outside the resource.
+	RestartBinding string `json:"-"`
 }
 
 type InstallationResourceOwner struct {

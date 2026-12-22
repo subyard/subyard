@@ -227,6 +227,48 @@ func TestRecoveryStoreRepairsOnlyProvenStores(t *testing.T) {
 			})
 		}
 	}
+	for _, row := range []struct {
+		name, body, plan string
+		runtime          bool
+		cleared          bool
+	}{
+		{name: "alone", cleared: true},
+		{name: "with content", body: `{"Schema":2`},
+		{name: "beside a runtime", runtime: true},
+		{name: "beside a plan", plan: "not a plan"},
+	} {
+		t.Run("unwritten-next-"+row.name, func(t *testing.T) {
+			store := RecoveryStore{Directory: filepath.Join(testkit.TempDir(t), "data.uninstall"), UID: uint32(os.Getuid())}
+			if err := os.Mkdir(store.Directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(".plan-next", []byte(row.body), 0600)(t, store.Directory)
+			if row.plan != "" {
+				write("plan.json", []byte(row.plan), 0600)(t, store.Directory)
+			}
+			if row.runtime {
+				if err := os.Mkdir(filepath.Join(store.Directory, "runtime"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := store.Read(); err == nil {
+				t.Fatal("unwritten plan was read")
+			}
+			_, unlock, err := OwnerLock(t.Context(), strings.TrimSuffix(store.Directory, ".uninstall"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.ReadForResume(t.Context())
+			unlock()
+			if err == nil || errors.Is(err, ErrNoRecoveryStore) || !lexists(filepath.Join(store.Directory, ".plan-next")) {
+				t.Fatalf("a store being published was cleared: %v", err)
+			}
+			_, err = store.ReadForResume(t.Context())
+			if errors.Is(err, ErrNoRecoveryStore) != row.cleared || lexists(filepath.Join(store.Directory, ".plan-next")) == row.cleared || lexists(store.Directory) == row.cleared {
+				t.Fatalf("cleared=%t: %v", !lexists(store.Directory), err)
+			}
+		})
+	}
 	empty := RecoveryStore{Directory: filepath.Join(testkit.TempDir(t), "data.uninstall"), UID: uint32(os.Getuid())}
 	if err := os.Mkdir(empty.Directory, 0755); err != nil || os.Chmod(empty.Directory, 0755) != nil {
 		t.Fatal("prepare empty store", err)

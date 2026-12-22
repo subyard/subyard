@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,9 +72,33 @@ func (cli *CLI) restoreFullTeardown(execution *fullTeardown) error {
 		return err
 	}
 	execution.RecoveryPlan, execution.RecoveryBinding, execution.resumed = saved, &binding, true
-	cli.ownerMutationLockExpected = saved.OwnerLock
-
+	if err := saved.CheckOwnerLock(); err != nil {
+		return err
+	}
+	if !saved.OwnerLockExpired() {
+		cli.ownerMutationLockExpected = saved.OwnerLock
+	}
 	return nil
+}
+
+// rebindRestartedInstances accepts the yards of a plan whose host rebooted.
+func (cli *CLI) rebindRestartedInstances(ctx context.Context, saved *uninstall.RecoveryPlan) error {
+	if saved.Stage != uninstall.RecoveryPrepared && saved.Stage != uninstall.RecoveryProducersStopped {
+		return nil
+	}
+	incusPort, _ := cli.statusPorts()
+	var refusals []error
+	for index := range saved.Yards {
+		yard := &saved.Yards[index]
+		live, err := incusPort.TeardownInventory(ctx, yard.Context.IncusProject)
+		if err == nil {
+			err = yard.RebindInstances(live)
+		}
+		if err != nil {
+			refusals = append(refusals, fmt.Errorf("yard %s: %w", yard.Context.YardName, err))
+		}
+	}
+	return domain.CollectRefusals(refusals...)
 }
 
 func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *fullTeardown, diagnostics io.Writer) (result domain.AdapterResult, err error) {
@@ -99,7 +124,8 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	saved := &execution.RecoveryPlan
 	binding := execution.RecoveryBinding
 	if !execution.resumed {
-		saved.OwnerLock = cli.ownerMutationLock
+		saved.BindOwnerLock(cli.ownerMutationLock)
+		saved.BindInstances()
 		// Capture this goal once under the stable owner barrier, before first publication.
 		saved.EpochBefore, err = uninstall.ReadOwnerEpoch(saved.Installation.DataHome)
 		if err != nil {
@@ -125,7 +151,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		if cli.ownerMutationLock == nil || saved.OwnerLock.Path != cli.ownerMutationLock.Path {
 			return result, errors.New("saved owner mutation lock is unavailable")
 		}
-		if err = uninstall.CheckOwnerLockIdentity(*saved.OwnerLock); err != nil {
+		if err = saved.CheckOwnerLock(); err != nil {
 			return result, err
 		}
 	}
@@ -138,6 +164,17 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 			return result, publishErr
 		}
 		*binding = original
+	}
+	if saved.OwnerLockExpired() {
+		// One publication carries the new lock and the restarted instances.
+		if err = cli.rebindRestartedInstances(ctx, saved); err != nil {
+			return result, err
+		}
+		rebound, bindErr := store.RebindOwnerLock(saved, *binding, *cli.ownerMutationLock)
+		if bindErr != nil {
+			return result, bindErr
+		}
+		*binding = rebound
 	}
 	checkpoint := func() error {
 		next, saveErr := store.Save(*saved, binding)
@@ -176,7 +213,14 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	}
 
 	definition, _ := clone.manifest.Lookup("teardown")
-	orchestrator.Runner = clone.operationOrchestrator(operation.OperationID, current, nil, &definition).Runner
+	// One runner serves every yard, so it admits the settings of each of them.
+	admitted := current
+	admitted.Environment = map[string]string{}
+	maps.Copy(admitted.Environment, current.Environment)
+	for _, yard := range saved.Yards {
+		maps.Copy(admitted.Environment, yard.Environment)
+	}
+	orchestrator.Runner = clone.operationOrchestrator(operation.OperationID, admitted, nil, &definition).Runner
 	leaf := func(action string, values map[string]string) error {
 		if bindErr := execution.bindFullPlanContext(clone, values); bindErr != nil {
 			return bindErr

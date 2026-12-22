@@ -1348,7 +1348,7 @@ full_uninstall_vm() {
  if [ "$mode" != cleanup ]; then
    local logs="$STATE_ROOT/evidence/full-uninstall-$LEASE_RUN/$mode" file
    install -d -m 0700 "$logs"
-   for file in direct-only.log bootstrap-only.log active-refusal.log active-ssh.log full.log retry-preview.log retry.log phase released-install.log released-full.log released-retry-preview.log released-retry.log; do
+   for file in direct-only.log bootstrap-only.log active-refusal.log active-ssh.log interrupt.log full.log retry-preview.log retry.log phase released-install.log released-full.log released-retry-preview.log released-retry.log; do
      guest 1 sh -c 'state=$1; marker=$2; file=$3; [ ! -d "$state" ] || { [ ! -L "$state" ] && [ "$(cat "$state/.marker")" = "$marker" ] && { [ ! -f "$state/$file" ] || cat "$state/$file"; }; }' \
        _ "/var/tmp/subyard-full-uninstall-$TOKEN" "subyard-full-uninstall-$TOKEN" "$file" > "$logs/$file" || rc=3
      chmod 0600 "$logs/$file"
@@ -1456,6 +1456,8 @@ case "$P0_LANE" in
     run_phase full-uninstall-platform run_vm 1 fixture-platform
     run_phase full-uninstall-preflight full_uninstall_vm preflight
     run_phase full-uninstall-prepare full_uninstall_vm prepare
+    run_phase full-uninstall-interrupt full_uninstall_vm interrupt
+    run_phase full-uninstall-resume-reboot full_uninstall_reboot
     run_phase full-uninstall-apply full_uninstall_vm apply
     run_phase full-uninstall-delayed full_uninstall_vm verify
     run_phase full-uninstall-reboot full_uninstall_reboot

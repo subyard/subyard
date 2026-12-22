@@ -408,6 +408,9 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 	}
 	if execution.snapshot() != nil {
 		if err := checkTeardownSnapshot(execution.snapshot(), snapshot); err != nil {
+			if execution.staleUntilReboot(snapshot) {
+				return fmt.Errorf("%w; yard %s was only started or stopped since the plan was saved; reboot this host, then run the same command again", err, loaded.Context.YardName)
+			}
 			return err
 		}
 	} else {

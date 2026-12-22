@@ -113,6 +113,18 @@ func checkTeardownSnapshot(before, after *teardownSnapshot) error {
 	return nil
 }
 
+// staleUntilReboot reports that a stale yard differs from the approved one only
+// by what a resume accepts after a host reboot.
+func (execution *teardownExecution) staleUntilReboot(live *teardownSnapshot) bool {
+	if !execution.full || !execution.RecoveryPlan.ExpiresWithBoot() {
+		return false
+	}
+	restarted, approved := *execution.activeYard, *execution.snapshot()
+	approved.Resources = slices.Clone(approved.Resources)
+	restarted.Snapshot = &approved
+	return restarted.RebindInstances(live.Resources) == nil && checkTeardownSnapshot(&approved, live) == nil
+}
+
 func (execution *teardownExecution) binding() string {
 	return appoperation.StateDigest(struct {
 		Physical      *teardownSnapshot
