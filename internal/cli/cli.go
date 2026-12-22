@@ -1814,6 +1814,12 @@ func (cli *CLI) runProjectState(
 	arguments []string,
 	ownerEndpoint bool,
 ) int {
+	// Refuse malformed abort IDs before opening the store can repair legacy state.
+	if ownerEndpoint && len(arguments) == 2 && arguments[0] == "abort" &&
+		arguments[1] != "" && !domain.SafeID(arguments[1]) {
+		cli.errorf("abort owner project identity: invalid project reservation operation ID")
+		return 1
+	}
 	if ownerEndpoint && len(arguments) > 0 && arguments[0] == "check-role" {
 		if len(arguments) != 1 {
 			cli.errorf("internal: _project-state check-role takes no arguments")
@@ -2341,8 +2347,20 @@ func (cli *CLI) resolveProjectInStores(
 		}
 	}
 	if len(matches) > 1 {
-		return state.Match{}, fmt.Errorf("%w: project path %q is registered in multiple yards",
-			state.ErrAmbiguous, selector)
+		yard := matches[0].Yard
+		names := make([]string, 0, len(matches))
+		for _, match := range matches {
+			if match.Yard != yard {
+				return state.Match{}, fmt.Errorf("%w: project path %q is registered in multiple yards",
+					state.ErrAmbiguous, selector)
+			}
+			names = append(names, yard+"/"+match.Record.Name)
+		}
+		sort.Strings(names)
+		return state.Match{}, fmt.Errorf(
+			"%w: project path %q has multiple copies in yard %q; select by name: %s",
+			state.ErrAmbiguous, selector, yard, strings.Join(names, ", "),
+		)
 	}
 	if len(matches) == 0 {
 		return state.Match{}, fmt.Errorf("project path %q is not in any yard", selector)
