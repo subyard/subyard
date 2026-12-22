@@ -660,7 +660,7 @@ func TestStopRunningVMAcceptsConcurrentSuccessfulStop(t *testing.T) {
 		}
 	}}
 	runtime := &Runtime{Config: cfg, Runner: runner}
-	if err := runtime.stopRunningVM(context.Background(), "e2e-vm-1"); err != nil {
+	if err := runtime.stopRunningVM(context.Background(), "e2e-vm-1", gracefulStopTimeout); err != nil {
 		t.Fatalf("concurrent successful stop was rejected: %v", err)
 	}
 }
@@ -700,7 +700,7 @@ func TestStopRunningVMFailureIncludesLogTails(t *testing.T) {
 				}
 			}}
 			runtime := &Runtime{Config: cfg, Runner: runner}
-			err := runtime.stopRunningVM(context.Background(), "e2e-vm-1")
+			err := runtime.stopRunningVM(context.Background(), "e2e-vm-1", gracefulStopTimeout)
 			if scenario == "success" {
 				if err != nil || len(runner.calls) != 2 {
 					t.Fatalf("successful stop: error=%v calls=%v", err, runner.calls)

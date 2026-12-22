@@ -2,13 +2,13 @@ package testvmsruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -84,39 +84,60 @@ func TestQEMUBootSnapshotUnreadable(t *testing.T) {
 	}
 }
 
-func TestKillOwnedQEMURequiresTheInstanceUUID(t *testing.T) {
-	for _, owned := range []bool{false, true} {
-		process := exec.Command("sleep", "60")
-		if err := process.Start(); err != nil {
-			t.Fatal(err)
+// startFixtureQEMU runs a child whose command line is a QEMU's, with its pid file under root.
+func startFixtureQEMU(t *testing.T, root, project, uuid string) *exec.Cmd {
+	t.Helper()
+	child := exec.Command("/bin/sh")
+	child.Args = []string{"/opt/incus/bin/qemu-system-x86_64", "-c", "read forever", "-uuid", uuid}
+	if _, err := child.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Start returns while the kernel still sets the command line up.
+	for deadline := time.Now().Add(10 * time.Second); !ownedQEMUProcess("/proc", strconv.Itoa(child.Process.Pid), uuid); {
+		if time.Now().After(deadline) {
+			t.Fatal("fixture QEMU has no command line")
 		}
-		pid := strconv.Itoa(process.Process.Pid)
-		root := testkit.TempDir(t)
-		uuid := bootSnapshotUUID
-		if !owned {
-			uuid = "00000000-0000-0000-0000-000000000000"
+		time.Sleep(time.Millisecond)
+	}
+	pidFile := filepath.Join(root, "run/incus", project+"_e2e-base-1", "qemu.pid")
+	if err := os.MkdirAll(filepath.Dir(pidFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, pidFile, []byte(strconv.Itoa(child.Process.Pid)+"\n"), 0o600)
+	if err := os.Symlink("/proc", filepath.Join(root, "proc")); err != nil && !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	return child
+}
+
+func TestEndQEMURequiresTheInstanceUUID(t *testing.T) {
+	root := testkit.TempDir(t)
+	runtime := Runtime{Config: Config{Project: "builder"}, qemuRoot: root}
+	child := startFixtureQEMU(t, root, "builder", bootSnapshotUUID)
+	defer child.Wait()
+	defer child.Process.Kill()
+	for _, uuid := range []string{"", "00000000-0000-0000-0000-000000000000"} {
+		if _, err := runtime.ownedQEMU("e2e-base-1", uuid); err == nil {
+			t.Errorf("opened a QEMU for UUID %q", uuid)
 		}
-		for path, body := range map[string]string{
-			"proc/" + pid + "/cmdline":              "/opt/incus/bin/qemu-system-x86_64\x00-uuid\x00" + uuid + "\x00",
-			"run/incus/builder_e2e-base-1/qemu.pid": pid + "\n",
-		} {
-			path = filepath.Join(root, path)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			testkit.WriteFile(t, path, []byte(body), 0o600)
-		}
-		runtime := Runtime{Config: Config{Project: "builder"}, qemuRoot: root}
-		err := runtime.killOwnedQEMU("e2e-base-1", bootSnapshotUUID)
-		if (err == nil) != owned {
-			t.Errorf("owned=%v: %v", owned, err)
-		}
-		if !owned {
-			if err := process.Process.Signal(syscall.Signal(0)); err != nil {
-				t.Errorf("killed a process of another instance: %v", err)
-			}
-			_ = process.Process.Kill()
-		}
-		_ = process.Wait()
+	}
+	qemu, err := runtime.ownedQEMU("e2e-base-1", bootSnapshotUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer qemu.Release()
+	if runtime.qemuGone(qemu) {
+		t.Fatal("a running QEMU counts as gone")
+	}
+	// The child is not reaped yet, as when Incus is slow to collect its QEMU.
+	if err := runtime.endQEMU(context.Background(), qemu); err != nil {
+		t.Fatal(err)
+	}
+	_ = child.Wait()
+	if !runtime.qemuGone(qemu) || runtime.endQEMU(context.Background(), qemu) != nil {
+		t.Fatal("an exited QEMU does not count as gone")
 	}
 }

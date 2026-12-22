@@ -102,7 +102,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 					continue
 				}
 				_, _ = call("stop", vm, "--force", "--project", project)
-				if err := child.stopRunningVM(cleanupCtx, vm); err != nil {
+				if err := child.stopRunningVM(cleanupCtx, vm, gracefulStopTimeout); err != nil {
 					t.Error(err)
 					continue
 				}
@@ -213,7 +213,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	slot, err := storeSlot(store, grant.SlotID)
 	must(err)
 	slot.State = SlotRecovering
-	gracefulErr := rt.stopRunningVM(ctx, vm)
+	gracefulErr := rt.stopRunningVM(ctx, vm, gracefulStopTimeout)
 	if gracefulErr == nil {
 		t.Fatal("firmware fixture unexpectedly stopped gracefully; stalled-stop reproduction incomplete")
 	}

@@ -497,12 +497,13 @@ func (rt *Runtime) usableStaleBase(ctx context.Context, owner string, candidates
 
 // buildBase builds a base image. A builder VM that does not power off is a QEMU or guest
 // fault, not a fault of the build: once its incident is durable, the builder is discarded
-// and the base is built once more. The event keeps the first failure visible.
+// and the base is built once more. The event keeps the first failure visible. A builder QEMU
+// that may still run holds its VM, so nothing is discarded or rebuilt then.
 func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseGrant, registry *ImageRegistry, recipe string) (BaseImage, error) {
 	result, err := rt.buildBaseOnce(ctx, store, grant, registry, recipe)
 	var failure *readinessFailure
 	if !errors.As(err, &failure) || failure.Phase != builderPowerOffPhase || ctx.Err() != nil ||
-		registry.Build == nil || registry.Build.IncidentID == "" {
+		errors.Is(err, errBuilderQEMURemains) || registry.Build == nil || registry.Build.IncidentID == "" {
 		return result, err
 	}
 	slot := registry.Build.IncidentSlot
@@ -666,6 +667,13 @@ ssh_pwauth: false
 			return result, errors.New("builder source fingerprint unavailable")
 		}
 	}
+	// Read before the first start: Incus answers for a started VM only through its QEMU.
+	var uuid string
+	if !cfg.systemContainer() {
+		if uuid, err = builder.instanceUUID(ctx, vm); err != nil {
+			fmt.Fprintf(rt.Stderr, "  [warn] builder UUID unavailable; a hung QEMU cannot be ended: %s\n", readinessProbeMetadata(err))
+		}
+	}
 	// Runs before the evidence defer above, so the builder and slot incidents store the records;
 	// the error text, and so the broker event and quarantine reason, only point at them.
 	events := builder.watchVMEvents(ctx, vm)
@@ -732,26 +740,50 @@ sha256sum -c manifest.sha256 >/dev/null`)
 	}
 	guard.console.end()
 	powerOff := func() error {
-		// Read before the stop: Incus cannot answer for a VM whose QEMU no longer does.
-		uuid, _ := builder.instanceUUID(ctx, vm)
+		// Incus blocks every read of a VM whose QEMU hangs, so only the process tells hung from slow.
+		// Its handle is taken before the stop, which removes qemu.pid.
+		qemu, qemuErr := builder.ownedQEMU(vm, uuid)
+		if qemuErr == nil {
+			defer qemu.Release()
+		}
+		gone := func() bool { return cfg.systemContainer() || qemuErr == nil && builder.qemuGone(qemu) }
 		started := rt.Now()
-		err := builder.stopBuilder(ctx, vm)
+		// The margin over Incus's own timeout is for the state and log reads that follow it.
+		const limit = builderPowerOffTimeout + 30*time.Second
+		stopCtx, cancelStop := context.WithTimeout(ctx, limit)
+		err := builder.stopRunningVM(stopCtx, vm, builderPowerOffTimeout)
+		cancelStop()
+		cut := rt.Now().Sub(started) >= limit && ctx.Err() == nil
 		var timeout *stopTimeoutError
-		if !errors.As(err, &timeout) {
+		timedOut := errors.As(err, &timeout)
+		if err != nil && !timedOut && cut && gone() {
+			// The VM stopped in time; only the bound above cut a slow answer.
+			state, stateErr := instanceColumn(ctx, builder.incus, cfg.Project, vm, "s")
+			if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
+				return errors.Join(err, stateErr)
+			}
+			err = nil
+		}
+		if err == nil {
+			// The duration shows the distance from the budget.
+			fmt.Fprintf(rt.Stdout, "  [ ok ] stopped %s after %s\n", vm, rt.Now().Sub(started).Round(time.Second))
+			return nil
+		}
+		if !timedOut && !cut {
 			return err
 		}
 		failure := &readinessFailure{Label: "base builder power-off", Project: cfg.Project, VM: vm, Phase: builderPowerOffPhase,
-			Budget: gracefulStopTimeout, StartedAt: started, ObservedAt: rt.Now(), LastProbe: readinessProbeMetadata(err), Expired: true}
+			Budget: builderPowerOffTimeout, StartedAt: started, ObservedAt: rt.Now(), LastProbe: readinessProbeMetadata(err), Expired: true}
+		registry.Build.Failure = failure
 		if !cfg.systemContainer() {
 			failure.bootDiagnostics = map[string]string{"boot_qemu_process": builder.qemuProcessSnapshot(ctx, vm, uuid)}
-			if timeout.unanswered {
-				// Every later read and the cleanup would block on this QEMU as well.
-				if killErr := builder.killOwnedQEMU(vm, uuid); killErr != nil {
-					err = errors.Join(err, fmt.Errorf("kill unresponsive QEMU: %w", killErr))
-				}
+			if qemuErr == nil {
+				qemuErr = builder.endQEMU(ctx, qemu)
+			}
+			if qemuErr != nil {
+				err = errors.Join(err, fmt.Errorf("%w: %w", errBuilderQEMURemains, qemuErr))
 			}
 		}
-		registry.Build.Failure = failure
 		return errors.Join(err, failure)
 	}
 	// Validate a fresh boot of the upgraded OS before publishing it. A failure
@@ -865,16 +897,6 @@ sync`
 	return result, nil
 }
 
-// stopBuilder reports each graceful stop's duration: its distance from the 60-second budget.
-func (runtime *Runtime) stopBuilder(ctx context.Context, vm string) error {
-	started := runtime.Now()
-	if err := runtime.stopRunningVM(ctx, vm); err != nil {
-		return err
-	}
-	fmt.Fprintf(runtime.Stdout, "  [ ok ] stopped %s after %s\n", vm, runtime.Now().Sub(started).Round(time.Second))
-	return nil
-}
-
 func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending LeaseGrant, ram, disk uint64, registry *ImageRegistry) error {
 	return store.withLock(true, func(pool *LeasePool) error {
 		memory, err := rt.readMemoryCapacity()
@@ -964,19 +986,16 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		return err
 	}
 	cfg := builder.Config
-	// Incus blocks a read of a VM whose QEMU does not answer; these reads must not hold the image lock.
-	readCtx, cancelReads := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelReads()
-	exists, err := builder.projectPresence(readCtx)
+	exists, err := builder.projectPresence(ctx)
 	if err != nil {
 		return err
 	}
 	instanceAbsent := !exists
 	if exists {
-		if err := builder.requireProjectMarker(readCtx); err != nil {
+		if err := builder.requireProjectMarker(ctx); err != nil {
 			return err
 		}
-		owner, err := builder.incus(readCtx, "project", "get", build.Project, "user.subyard.base_owner")
+		owner, err := builder.incus(ctx, "project", "get", build.Project, "user.subyard.base_owner")
 		if err != nil {
 			return err
 		}
@@ -986,7 +1005,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		// Incus publish creates a server-side task that can outlive a killed
 		// client. The task has no source resource until publication completes,
 		// so only the dedicated, marker-owned builder project scopes it safely.
-		operations, err := builder.builderOperations(readCtx)
+		operations, err := builder.builderOperations(ctx)
 		if err != nil {
 			return err
 		}
@@ -995,11 +1014,11 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 				return errors.New("builder image publication still in progress")
 			}
 		}
-		names, err := builder.projectInstances(readCtx)
+		names, err := builder.projectInstances(ctx)
 		if err != nil {
 			return err
 		}
-		if err := verifyBuilderInstances(readCtx, builder, registry, names); err != nil {
+		if err := verifyBuilderInstances(ctx, builder, registry, names); err != nil {
 			return err
 		}
 		if len(names) == 0 {
@@ -1021,24 +1040,13 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			}
 		}
 		for _, name := range names {
-			deadline := builder.clock()().Add(forceStopBudget)
-			stopCtx, cancelStop := context.WithTimeout(ctx, 30*time.Second)
-			_, stopErr := builder.incus(stopCtx, "stop", name, "--force", "--project", cfg.Project)
-			cancelStop()
-			err := builder.awaitForcedStop(ctx, name, deadline)
-			var timeout *stopTimeoutError
-			if errors.As(err, &timeout) && !cfg.systemContainer() {
-				uuid, killErr := builder.instanceUUID(ctx, name)
-				if killErr == nil {
-					killErr = builder.killOwnedQEMU(name, uuid)
-				}
-				// QEMU can exit on its own before the kill, so the state decides, not the kill's result.
-				if err = builder.awaitForcedStop(ctx, name, builder.clock()().Add(forceStopBudget)); err != nil {
-					err = errors.Join(err, killErr)
-				}
+			_, stopErr := builder.incus(ctx, "stop", name, "--force", "--project", cfg.Project)
+			state, stateErr := instanceColumn(ctx, builder.incus, cfg.Project, name, "s")
+			if stateErr != nil {
+				return errors.Join(stopErr, stateErr)
 			}
-			if err != nil {
-				return errors.Join(stopErr, err, errors.New("builder did not stop"))
+			if strings.TrimSpace(state) != "STOPPED" {
+				return errors.Join(stopErr, errors.New("builder did not stop"))
 			}
 
 			if _, err := builder.incus(ctx, "delete", name, "--project", cfg.Project); err != nil {
@@ -1300,6 +1308,8 @@ func (rt *Runtime) ReapImages(ctx context.Context, store LeaseStore) error {
 		return err
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	registry, err := rt.imageRegistry()
 	if err != nil {
 		return err
@@ -1308,16 +1318,10 @@ func (rt *Runtime) ReapImages(ctx context.Context, store LeaseStore) error {
 		if rt.Now().Before(registry.RetryAfter) {
 			return nil
 		}
-		// A builder that Incus cannot stop needs both stop waits; any other cleanup ends early.
-		cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 30*time.Second+2*forceStopBudget)
-		err := rt.cleanupImageBuild(cleanupCtx, store, &registry)
-		cancelCleanup()
-		if err != nil {
+		if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
 			return rt.deferBuilderCleanup(&registry, err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	return rt.pruneImages(ctx, store, &registry, false)
 }
 

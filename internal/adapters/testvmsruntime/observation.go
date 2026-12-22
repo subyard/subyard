@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -366,28 +367,53 @@ func ownedQEMUProcess(proc, pid, uuid string) bool {
 	return false
 }
 
-// killOwnedQEMU ends the VM's QEMU process once an Incus force stop has not. Incus waits
-// without a bound for a QEMU whose monitor no longer answers, but completes the stop when
-// that process exits. The handle is taken before the UUID check, so a reused PID is never hit.
-func (runtime *Runtime) killOwnedQEMU(vm, uuid string) error {
+var errBuilderQEMURemains = errors.New("builder QEMU is not confirmed gone")
+
+// ownedQEMU opens the VM's QEMU process. The handle is taken before the UUID check, so a
+// reused PID is never signalled.
+func (runtime *Runtime) ownedQEMU(vm, uuid string) (*os.Process, error) {
 	pid, err := runtime.qemuPID(vm)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	process, err := os.FindProcess(pid)
 	if err != nil {
+		return nil, err
+	}
+	if !ownedQEMUProcess(filepath.Join(runtime.qemuRoot, "/proc"), strconv.Itoa(pid), uuid) {
+		return nil, errors.Join(errors.New("cannot verify QEMU PID against Incus UUID"), process.Release())
+	}
+	return process, nil
+}
+
+// qemuGone also accepts a process that its parent has not reaped yet: its command line is empty.
+func (runtime *Runtime) qemuGone(process *os.Process) bool {
+	if errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+		return true
+	}
+	cmdline, err := os.ReadFile(filepath.Join(runtime.qemuRoot, "/proc", strconv.Itoa(process.Pid), "cmdline"))
+	return err == nil && len(cmdline) == 0
+}
+
+// endQEMU kills a QEMU that did not stop in time and waits for the process itself: Incus
+// completes the VM's stop once that process exits.
+func (runtime *Runtime) endQEMU(ctx context.Context, process *os.Process) error {
+	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
-	defer process.Release()
-	if !ownedQEMUProcess(filepath.Join(runtime.qemuRoot, "/proc"), strconv.Itoa(pid), uuid) {
-		return errors.New("cannot verify QEMU PID against Incus UUID")
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for !runtime.qemuGone(process) {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("QEMU still runs after SIGKILL: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	return process.Kill()
+	return nil
 }
 
 func (runtime *Runtime) instanceUUID(ctx context.Context, vm string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	uuid, err := runtime.incus(ctx, "config", "get", vm, "volatile.uuid", "--project", runtime.Config.Project)
 	return strings.TrimSpace(uuid), err
 }

@@ -1198,8 +1198,11 @@ func (failure *readinessFailure) stoppedDuringBoot() bool {
 	return strings.HasPrefix(failure.LastProbe, "error_kind=vm_stopped ")
 }
 
-// builderPowerOffPhase marks a builder that did not power off within the graceful stop budget.
+// builderPowerOffPhase marks a builder that did not power off within builderPowerOffTimeout.
 const builderPowerOffPhase = "builder-power-off"
+
+// builderPowerOffTimeout is longer than other graceful stops: waiting costs less than a rebuild.
+const builderPowerOffTimeout = 2 * time.Minute
 
 func (failure *readinessFailure) Error() string {
 	if failure.LastProbe == "error_kind=not_observed" {
