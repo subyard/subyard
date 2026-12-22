@@ -118,6 +118,8 @@ teardown() {
   result=$(observe) || die 'Herdr ingress is closed, but Core status could not be verified'
   if [ "$result" != null ]; then die "Herdr Core is still running or was started by another client; $reconnected"; fi
   if [ -z "$deselected" ] || guest_ssh owned; then guest_ssh remove; fi
+  sleep 3
+  if result=$(observe) && [ "$result" != null ]; then die "Herdr Core was started again; $reconnected"; fi
 }
 core_release() {
   local arch digest
@@ -527,11 +529,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         as_dev "$login" server restart --fresh
         wait_core "$old" ;;
       down)
-        teardown
-        sleep 3
-        if result=$(observe) && [ "$result" != null ]; then
-          die "Herdr Core was started again; $reconnected"
-        fi ;;
+        teardown ;;
     esac ;;
   '')
     if [ "$action" = readiness ]; then readiness; exit; fi

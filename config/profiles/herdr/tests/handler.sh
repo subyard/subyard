@@ -109,7 +109,7 @@ case "$1" in
             if [ "${HERDR_TEST_STICK_PID:-no}" = no ]; then printf '43\n' > "$HERDR_TEST_PID_PATH"; fi ;;
           */herdr-profile:observe)
             if [ "${HERDR_TEST_CORE:-up}" = down ]; then exit 1; fi
-            if [ "${HERDR_TEST_CORE:-up}" = stopped ]; then printf 'null\n'; exit 0; fi
+            if [ "${HERDR_TEST_CORE:-up}" = stopped ] && [ ! -e "${HERDR_TEST_CLIENT:-/nonexistent}" ]; then printf 'null\n'; exit 0; fi
             printf '{"PID":%s,"Live":2,"Version":"%s","CleanStart":"%s"}\n' "$(cat "$HERDR_TEST_PID_PATH")" "${HERDR_TEST_VERSION:-0.1.21}" "${HERDR_TEST_CLEAN:-yes}" ;;
           */herdr-profile:stop)
             printf 'stop Core\n' >> "$HERDR_TEST_CALLS"
@@ -157,7 +157,8 @@ printf '#!/bin/sh\nprintf "100.100.100.100\\n"\n' > "$test_root/bin/tailscale"
 printf '#!/bin/sh\nprintf "100.100.100.100 STREAM fixture.ts.net\\n"\n' > "$test_root/bin/getent"
 printf '#!/bin/sh\nprintf "1: tailscale0 inet 100.100.100.100/32 scope global\\n"\n' > "$test_root/bin/ip"
 printf '#!/bin/sh\nexit 0\n' > "$test_root/bin/ss"
-printf '#!/bin/sh\nexit 0\n' > "$test_root/bin/sleep"
+# A connected client starts Core again a moment after it stops.
+printf '#!/bin/sh\n[ -z "${HERDR_TEST_CLIENT:-}" ] || : > "$HERDR_TEST_CLIENT"\n' > "$test_root/bin/sleep"
 printf '#!/bin/sh\nprintf "Fixture-Host.\\n"\n' > "$test_root/bin/hostname"
 chmod 0755 "$test_root/bin/"* "$test_root/fixture/config/profiles/herdr/bin/herdr-profile"
 
@@ -569,6 +570,13 @@ if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
   : > "$HERDR_TEST_CALLS"
   HERDR_TEST_CORE=stopped HERDR_TEST_DISCOVERY=loaded "$handler" _runtime apply fixture "$empty" "$deselected" 2>/dev/null |
     jq -e --arg desired "$deselected" '.state == "current" and .actual == $desired' >/dev/null
+  # A client that brings Core back fails the takedown, which records nothing, so the next init repeats it.
+  : > "$HERDR_TEST_CALLS"
+  if HERDR_TEST_CLIENT="$test_root/client" HERDR_TEST_CORE=stopped "$handler" _runtime apply fixture "$empty" "$deselected" > "$test_root/deselect-client.out" 2>&1; then exit 1; fi
+  grep -Fq 'Herdr Core was started again; a connected Herdr client' "$test_root/deselect-client.out"
+  if grep -Fq herdr-profile.sha256 "$HERDR_TEST_CALLS"; then exit 1; fi
+  : > "$HERDR_TEST_CALLS"
+  HERDR_TEST_CORE=stopped HERDR_TEST_DISCOVERY=loaded "$handler" _runtime apply fixture "$empty" "$deselected" >/dev/null 2>&1
   # Ingress closes before Core stops; nothing is enabled or started.
   grep -o -e '^config device remove .*' -e 'systemctl \(disable\|stop\|enable\|start\) .*' -e '^stop Core$' -e '^remove SSH drop-in$' \
     "$HERDR_TEST_CALLS" > "$test_root/deselect-units"
