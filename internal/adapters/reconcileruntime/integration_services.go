@@ -17,6 +17,13 @@ import (
 //go:embed bwrap_policy.sh
 var bubblewrapPolicy string
 
+// bubblewrapLoader is the boot loader that the policy program installs in a yard.
+// Releases 0.31.0 through 0.40.1 accept only this exact text, so changing it needs a
+// declared rollback boundary.
+//
+//go:embed bwrap_loader.sh
+var bubblewrapLoader string
+
 var errBubblewrapSelection = errors.New("BWRAP_APPARMOR=off requires deselecting Codex; keep BWRAP_APPARMOR=on or remove codex from CODING_TOOL_INTEGRATIONS")
 
 // ValidateBubblewrapSelection rejects a selection incompatible with Codex's
@@ -80,9 +87,9 @@ fi
 ) || ccusage_status=$?
 if [ "$ccusage_status" != 0 ]; then mode=observe; fi
 bubblewrap_status=0
-bash -c "$3" subyard "$mode" "$4" "$5" "$6" "$7" "$8" || bubblewrap_status=$?
+bash -c "$3" subyard "$mode" "$4" "$5" "$6" "$7" "$8" "$9" || bubblewrap_status=$?
 [ "$ccusage_status" = 0 ] && [ "$bubblewrap_status" = 0 ]
-`, "subyard", mode, runtime.environmentDefault("ALLOWS_CODING_TOOLS", "true"), bubblewrapPolicy, setting, runtime.devUser(), claude, string(runtime.Yard.YardKind), bubblewrap}})
+`, "subyard", mode, runtime.environmentDefault("ALLOWS_CODING_TOOLS", "true"), bubblewrapPolicy, setting, runtime.devUser(), claude, string(runtime.Yard.YardKind), bubblewrap, bubblewrapLoader}})
 	if err != nil || result.ExitCode != 0 {
 		yard := runtime.Yard.YardName
 		if yard == "" {

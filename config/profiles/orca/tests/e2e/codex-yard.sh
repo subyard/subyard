@@ -32,7 +32,8 @@ if guest_root test -f /var/lib/subyard/bwrap-apparmor-ownership; then
   yard init --yes >/dev/null || die 'yard init did not repair the partial Bubblewrap policy'
   guest_root grep -Fxq 'bwrap (enforce)' "$profiles" || die 'yard init omitted the Bubblewrap attachment'
   guest_root runuser -u dev -- /usr/bin/bwrap --unshare-user --unshare-net \
-    --ro-bind / / --chdir / -- /bin/true || die 'repaired Bubblewrap policy failed the namespace probe'
+    --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 --chdir / -- /usr/bin/true \
+    || die 'repaired Bubblewrap policy failed the namespace probe'
 fi
 
 # The narrow lane rechecks approvals without repeating independently owned delivery/drift checks.

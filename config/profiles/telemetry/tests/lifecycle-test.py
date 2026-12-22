@@ -221,8 +221,12 @@ class LifecycleTest(unittest.TestCase):
                 runtime.manager(guest.COLLECTOR)
 
     def test_stock_lxc_dropin_is_the_one_the_host_bwrap_policy_accepts(self):
-        policy = (Path(guest.__file__).parents[3]/'internal/adapters/reconcileruntime/bwrap_policy.sh').read_text()
-        function = 'stock_container_dropin() {'+policy.split('stock_container_dropin() {', 1)[1].split('\n}', 1)[0]+'\n}\n'
+        # Setup checks the drop-in with the policy program, boot with the loader it installs.
+        functions = {'stock_container_dropin() {'+(Path(guest.__file__).parents[3]/'internal/adapters/reconcileruntime'/source)
+                     .read_text().split('stock_container_dropin() {', 1)[1].split('\n}', 1)[0]+'\n}\n'
+                     for source in ('bwrap_policy.sh', 'bwrap_loader.sh')}
+        self.assertEqual(len(functions), 1, 'setup and boot accept different drop-ins')
+        function = functions.pop()
         # Map the guest file to a private fixture. Keep the product's Bash and Awk predicates.
         script = function + '''
 test_path=/run/systemd/system/service.d/zzz-lxc-service.conf

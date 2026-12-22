@@ -3,6 +3,7 @@ package reconcileruntime
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -85,5 +86,27 @@ func TestBubblewrapPolicyRefusalDiagnosticIsBounded(t *testing.T) {
 func TestBubblewrapRefusalPrefixMatchesThePolicyProgram(t *testing.T) {
 	if !strings.Contains(bubblewrapPolicy, "printf '"+bubblewrapRefusalPrefix+"%s.") {
 		t.Fatal("policy program refusal format changed")
+	}
+}
+
+func TestIntegrationServicesPassPolicyAndLoader(t *testing.T) {
+	policy, loader := bubblewrapPolicy, bubblewrapLoader
+	t.Cleanup(func() { bubblewrapPolicy, bubblewrapLoader = policy, loader })
+	// The guest compares the loader byte for byte, so its final newline must arrive too.
+	bubblewrapPolicy = `printf '%s\n' "$*"; exit 7`
+	bubblewrapLoader = "loader 'text'\n"
+	incus := &testkit.Incus{ExecSteps: []testkit.IncusExecStep{{}}}
+	runtime := Runtime{Executor: incus, Yard: domain.Context{DevUser: "dev", YardKind: domain.YardContainer}}
+	if _, _, err := runtime.integrationServices(context.Background(), "observe"); err != nil {
+		t.Fatal(err)
+	}
+	argv := incus.ExecCalls[0].Request.Command
+	output, err := exec.Command(argv[0], argv[1:]...).Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("policy failure was not returned: %v", err)
+	}
+	if want := "changed=0\nobserve on dev 0 container 0 " + bubblewrapLoader + "\n"; string(output) != want {
+		t.Fatalf("policy ran as %q, want %q", output, want)
 	}
 }

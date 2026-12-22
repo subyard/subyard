@@ -124,6 +124,16 @@
         "~/.local/bin/codex",
         "~/.local/share/claude"
       ]
+    },
+    {
+      "component": "agents",
+      "throughVersion": "0.40.1",
+      "reason": "The Codex readiness check that probes the Bubblewrap sandbox with /usr only survives rollback.",
+      "recovery": "Run yard init in each affected yard to restore the target release's check. Preserve operator-owned content.",
+      "sourceDigest": "589e2b3d40e593048c444c136f421a43e23073d208dedef81205c71435f20ed9",
+      "files": [
+        "/usr/local/bin/codex-policy-check"
+      ]
     }
   ]
 }

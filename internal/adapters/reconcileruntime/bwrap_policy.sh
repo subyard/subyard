@@ -7,6 +7,8 @@ dev_user=${3:-}
 need_socat=${4:-0}
 kind=${5:-}
 need_bwrap=${6:-0}
+# The text of bwrap_loader.sh, installed as the boot loader. This program is never installed.
+loader=${7:-}
 policy_parent=/opt/subyard
 policy=$policy_parent/bwrap-apparmor
 record_parent=/var/lib/subyard
@@ -128,7 +130,7 @@ check_record() {
 
 check_loader() {
   [ -f "$policy/load" ] && root_path "$policy/load" 755 || return 1
-  [ "$mode" = boot ] || cmp -s "$policy/load" <(printf '%s' "$BASH_EXECUTION_STRING") ||
+  [ "$mode" = boot ] || cmp -s "$policy/load" <(printf '%s' "$loader") ||
     # Keep previously shipped loaders verifiable for repair and opt-out.
     case "$(sha256sum < "$policy/load")" in
       '67af6296afdba16d3511438b80184e5deefe1dfc9bab2d632def0b268a3b1e30  -' | \
@@ -186,8 +188,10 @@ check_live() {
 }
 
 probe() {
-  runuser -u "$dev_user" -- /usr/bin/bwrap --unshare-user --unshare-net \
-    --ro-bind / / --chdir / -- /bin/true
+  # Bind only system directories: with / bwrap remounts every mount in the yard and fails when
+  # an unrelated one goes away meanwhile, such as /run/user/UID after a logout.
+  runuser -u "$dev_user" -- /usr/bin/bwrap --unshare-user --unshare-net --ro-bind /usr /usr \
+    --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 --chdir / -- /usr/bin/true
 }
 
 restricted() {
@@ -465,7 +469,7 @@ check_refusals
 if probe >/dev/null 2>&1; then exit 0; fi
 mkdir -m 0755 -- "$stage/policy"
 for name in "${names[@]}"; do install -m 0644 "$stage/$name" "$stage/policy/$name"; done
-printf '%s' "$BASH_EXECUTION_STRING" | install -m 0755 /dev/stdin "$stage/policy/load"
+printf '%s' "${loader:?}" | install -m 0755 /dev/stdin "$stage/policy/load"
 receipt_stage="$(mktemp "$record_parent/.bwrap-apparmor-ownership.XXXXXX")"
 (cd "$stage/policy" && sha256sum "${names[@]}") > "$receipt_stage"
 chmod 0644 "$receipt_stage"

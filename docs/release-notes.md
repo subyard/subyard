@@ -9,6 +9,14 @@
   `release transition recovering: code=dependency-unavailable` on every retry. To recover, start the
   yard, run `yard update --yes`, then `yard migrate --check`.
 
+### Codex sandbox check
+
+- The Codex readiness check and the Bubblewrap policy step no longer fail `yard init`, updates or
+  repairs when an unrelated mount in the yard, such as `/run/user/1000` after a logout, goes away
+  during them. A Codex readiness refusal now shows Bubblewrap's own error.
+- After a rollback to 0.40.1 or older, `/usr/local/bin/codex-policy-check` stays at the new version. Run
+  `yard init` in each affected yard to restore the older check.
+
 ### CLI exit codes and audit
 
 - Usage errors exit `2` and operation failures exit `1` in every command. Scripts that expect `1` for
