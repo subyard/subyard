@@ -147,6 +147,23 @@ func (contract ProxyContract) OwnershipValue(device map[string]string) string {
 
 func (definition Definition) HandlerPath() string { return definition.path }
 
+// EndpointAssigned reports whether both endpoint settings have a value.
+func (definition Definition) EndpointAssigned(settings map[string]string) bool {
+	return settings[definition.Proxy.AdvertiseHostSetting] != "" && settings[definition.Proxy.HostPortSetting] != ""
+}
+
+// SetEndpointState tells the handler of an optional endpoint in its environment
+// whether the endpoint is assigned. Every caller that runs a verb uses it.
+func (definition Definition) SetEndpointState(environment map[string]string) {
+	if definition.Endpoint == nil || !definition.Endpoint.Optional {
+		return
+	}
+	environment["SUBYARD_RESOURCE_ENDPOINT"] = "none"
+	if definition.EndpointAssigned(environment) {
+		environment["SUBYARD_RESOURCE_ENDPOINT"] = "assigned"
+	}
+}
+
 func (definition Definition) RemotePolicy(verb string) domain.RemotePolicy {
 	if slices.Contains(definition.ControllerSessions, verb) {
 		return domain.RemoteOnController

@@ -248,6 +248,51 @@ func TestResourceBootstrapRunsWithoutOptionalEndpoint(t *testing.T) {
 	}
 }
 
+// The status probes and the resource commands tell a handler the same about an
+// optional endpoint, so they cannot disagree on whether it is a fault.
+func TestStatusProbesReceiveOptionalEndpointState(t *testing.T) {
+	for _, test := range []struct{ policy, settings, want string }{
+		{" optional", "", "none"},
+		{" optional", "DEMO_HOST_PORT=16768\n", "none"},
+		{" optional", "DEMO_ADVERTISE_HOST=127.0.0.1\nDEMO_HOST_PORT=16768\n", "assigned"},
+		{"", "", "unset"},
+	} {
+		fixture, _ := newBootstrapCommandFixture(t)
+		resources := filepath.Join(fixture.Root, "config", "profiles", "fixture", "resources")
+		descriptor := filepath.Join(resources, "demo.res")
+		content, err := os.ReadFile(descriptor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeCLIFile(t, descriptor, string(content)+"ENDPOINT_DEFAULTS=\"tailscale-self 6768"+test.policy+"\"\nREADINESS=v1\n", 0o600)
+		writeCLIFile(t, filepath.Join(resources, "demo", "handler.sh"), `#!/bin/sh
+printf '%s=%s\n' "$1" "${SUBYARD_RESOURCE_ENDPOINT:-unset}" >>"$SUBYARD_REPOSITORY_ROOT/endpoint.log"
+[ "$1" != readiness ] || echo '{"state":"ready"}'
+`, 0o700)
+		writeCLIFile(t, filepath.Join(fixture.Root, "config", "host.env"), "ENVIRONMENT_PROFILES=fixture\n"+test.settings, 0o600)
+		program := fixture.New(Options{Incus: &testkit.Incus{}})
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts, err := program.localStatusFacts(loaded, nil).ReadStatusFacts(context.Background(), loaded.Context, true)
+		if err != nil || len(facts.Shared) != 1 || facts.Shared[0].State != "up" {
+			t.Fatalf("status=%+v err=%v", facts.Shared, err)
+		}
+		definition, _ := program.resources.Lookup("demo")
+		command := "unset"
+		for _, entry := range program.resourceEnvironment(loaded, definition, "", "", "") {
+			if value, ok := strings.CutPrefix(entry, "SUBYARD_RESOURCE_ENDPOINT="); ok {
+				command = value
+			}
+		}
+		probes, _ := os.ReadFile(filepath.Join(fixture.Root, "endpoint.log"))
+		if string(probes) != "is-up="+test.want+"\nreadiness="+test.want+"\n" || command != test.want {
+			t.Errorf("policy=%q settings=%q: probes=%q command=%q", test.policy, test.settings, probes, command)
+		}
+	}
+}
+
 func TestResourceBootstrapPreservesProfilesAndInitializesAfterConsent(t *testing.T) {
 	fixture, applyLog := newBootstrapCommandFixture(t)
 	root := fixture.Root

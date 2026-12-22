@@ -28,15 +28,10 @@ var (
 	errNoEndpointProvider = errors.New(noEndpointAddress)
 )
 
-// resourceEndpointAssigned reports whether the resource has both endpoint settings.
-func resourceEndpointAssigned(loaded config.Loaded, definition resource.Definition) bool {
-	return loaded.Environment[definition.Proxy.AdvertiseHostSetting] != "" && loaded.Environment[definition.Proxy.HostPortSetting] != ""
-}
-
 func (cli *CLI) printResourceEndpoint(loaded config.Loaded, definition resource.Definition) {
 	host := loaded.Environment[definition.Proxy.AdvertiseHostSetting]
 	port := loaded.Environment[definition.Proxy.HostPortSetting]
-	if !resourceEndpointAssigned(loaded, definition) {
+	if !definition.EndpointAssigned(loaded.Environment) {
 		if definition.Endpoint.Optional {
 			fmt.Fprintf(cli.options.Stdout, "Endpoint: none (optional); %s %s selects one when the owner has Tailscale\n", definition.Command, definition.BringUp)
 			return

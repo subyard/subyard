@@ -2832,8 +2832,9 @@ read-only configuration/status calls never allocate a port. By default bring-up 
 endpoint. With the `optional` word it runs without one when no host is configured or saved and the
 owner has no `tailscale` command; nothing is saved, and a later bring-up selects an endpoint once
 Tailscale is there. Tailscale that is installed but stopped, logged out or failing still fails
-bring-up. The handler of an optional endpoint always receives `SUBYARD_RESOURCE_ENDPOINT`: `assigned`
-when both endpoint settings have a value, otherwise `none`. See the shipped `.res` files for complete examples.
+bring-up. The handler of an optional endpoint always receives `SUBYARD_RESOURCE_ENDPOINT`, also in the
+`is-up` and `readiness` probes of status: `assigned` when both endpoint settings have a value,
+otherwise `none`, which is not a fault even once Tailscale is there. See the shipped `.res` files for complete examples.
 `DASHBOARD` is explicit because a TCP proxy does not imply HTTP. Detailed status publishes its URL
 only while the resource's `is-up` probe succeeds and the referenced host and port settings are
 valid. For an owner IPv4 ingress `PROXY`, detailed status likewise shows the published

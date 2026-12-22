@@ -571,6 +571,17 @@ func ageHuman(age time.Duration) string {
 	}
 }
 
+// probeEnvironment is the environment of a selected resource's silent verbs.
+func (runtime Runtime) probeEnvironment(definition resource.Definition) []string {
+	values := maps.Clone(runtime.Environment)
+	if values == nil {
+		values = map[string]string{}
+	}
+	values["SUBYARD_PROFILE_SELECTED"] = "1"
+	definition.SetEndpointState(values)
+	return environment(values)
+}
+
 func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domain.SharedResourceStatus {
 	result := make([]domain.SharedResourceStatus, 0, len(runtime.Resources))
 	program := runtime.program()
@@ -585,7 +596,7 @@ func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domai
 		if running {
 			probeCtx, cancel := context.WithTimeout(ctx, timeout)
 			probe := exec.CommandContext(probeCtx, definition.HandlerPath(), "is-up")
-			probe.Env = append(environment(runtime.Environment), "SUBYARD_PROFILE_SELECTED=1")
+			probe.Env = runtime.probeEnvironment(definition)
 			err := probe.Run()
 			timedOut := probeCtx.Err() != nil
 			cancel()
@@ -653,7 +664,7 @@ func (runtime Runtime) readinessRecord(ctx context.Context, definition resource.
 	err := ctx.Err()
 	if err == nil {
 		probe := exec.CommandContext(ctx, definition.HandlerPath(), "readiness")
-		probe.Env = append(environment(runtime.Environment), "SUBYARD_PROFILE_SELECTED=1")
+		probe.Env = runtime.probeEnvironment(definition)
 		probe.Stdout = &stdout
 		err = runBounded(probe)
 	}

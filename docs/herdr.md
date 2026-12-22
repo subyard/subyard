@@ -43,9 +43,10 @@ and yards that are not created are skipped.
 These clients need the official Herdr app and access to the owner's tailnet. When the
 owner host has Tailscale, `yard herdr up` also publishes Herdr's SSH endpoint there.
 Without Tailscale, `up` starts Core only and `status` shows the endpoint as not
-published. After installing and connecting Tailscale, run `yard init` and `up` again.
-Tailscale that is installed must be connected: otherwise `up` fails, and `status`
-reports the endpoint as unavailable.
+published, which is not a fault. After installing and connecting Tailscale, run
+`yard init` and `up` again to publish it. Tailscale that is installed must be
+connected: otherwise `up` fails, and `status` reports a published endpoint as
+unavailable.
 
 The guest OpenSSH server must allow public-key authentication and use the
 development user's `.ssh/authorized_keys`. `up` installs a global Herdr drop-in

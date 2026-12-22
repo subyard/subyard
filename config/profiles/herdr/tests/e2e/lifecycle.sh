@@ -205,6 +205,13 @@ sudo -n install -o root -g root -m 0755 "$state/tailscale-broken" /usr/local/bin
 if yard herdr up --yes > "$state/up-broken-tailnet.log" 2>&1; then fail 'up skipped a broken Tailscale'; fi
 grep -Fq 'cannot discover owner Tailscale address' "$state/up-broken-tailnet.log"
 sudo -n install -o root -g root -m 0755 "$state/tailscale" /usr/local/bin/tailscale
+# Until up selects an endpoint, Herdr stays unpublished by intent in every view.
+yard status --refresh > "$state/status-tailscale.log"
+grep -Eq '^ +herdr +herdr +up ' "$state/status-tailscale.log" || fail 'yard status shows the unpublished Herdr as down'
+! grep -Eq '^ +herdr +[a-z0-9-]+ +drift ' "$state/status-tailscale.log" || fail 'yard status shows the unpublished Herdr as drifted'
+yard herdr is-up
+yard herdr status > "$state/herdr-status-tailscale.log"
+grep -Fq 'SSH endpoint: not published' "$state/herdr-status-tailscale.log"
 printf 'HERDR_ADVERTISE_HOST=%s\nHERDR_HOST_PORT=%s\n' "$address" "$port" >> "$state/config/yards/$name/config.env"
 # A new owner address also moves the web preview, which init repairs before other commands run.
 yard init --yes > "$state/tailnet-init.log" 2>&1
