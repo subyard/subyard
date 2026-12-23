@@ -1145,3 +1145,32 @@ func writeFixture(t *testing.T, path, content string) {
 	}
 	testkit.WriteFile(t, path, []byte(content), 0o600)
 }
+
+// Repeated loads report the same source of an unreadable asset directory.
+func TestUnreadableAssetsAreReportedInAFixedOrder(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := testkit.TempDir(t)
+	configHome := filepath.Join(home, "config")
+	if err := os.MkdirAll(filepath.Join(configHome, "yards", "beta", "overrides"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(configHome, "yards", "beta", "config.env"), []byte("SSH_PORT=2232\n"), 0o600)
+	// A file in place of the directory fails every lookup below it.
+	testkit.WriteFile(t, filepath.Join(configHome, "yards", "beta", "overrides", "agents"), nil, 0o600)
+	first := ""
+	for range 20 {
+		_, err := Load(LoadOptions{RepositoryRoot: root, OperatorHome: home, YardName: "beta",
+			Environment: map[string]string{"HOME": home, "SUBYARD_CONFIG_HOME": configHome}})
+		if err == nil {
+			t.Fatal("unreadable assets were accepted")
+		}
+		if first == "" {
+			first = err.Error()
+		} else if err.Error() != first {
+			t.Fatalf("refusals differ:\n%v\n%s", err, first)
+		}
+	}
+}

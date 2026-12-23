@@ -1152,7 +1152,7 @@ func TestConfigSetLocalBatchRefusals(t *testing.T) {
 		{name: "bad pair and dependency refusal", scope: "yard", hostLink: true,
 			assignments: []string{"GIT_USER_NAME", "", "UNKNOWN_SETTING", "1"}, code: 2, refusals: []string{unknownSetting, hardLinks}},
 		{name: "sibling discovery failure and default collision", scope: "host", namedConfig: "# sibling\n", badSibling: true,
-			assignments: []string{"SSH_PORT", "2390", "WEB_PREVIEW_HOST_PORT", "2390"}, code: 1, refusals: []string{portCollision, unavailable}},
+			assignments: []string{"SSH_PORT", "2390", "WEB_PREVIEW_HOST_PORT", "2390"}, code: 1, refusals: []string{portCollision, "yard reset ownership marker is malformed or has unsafe permissions"}},
 		{name: "malformed profile and known profile placement", scope: "yard", dedicated: true,
 			assignments: []string{"ENVIRONMENT_PROFILES", "fixture bad,name", "SSH_PORT", "2390"}, code: 2,
 			refusals: []string{"invalid name value", `profile "fixture" requires its dedicated named-yard preset`}, forbidden: []string{"bad,name"}},

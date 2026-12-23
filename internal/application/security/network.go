@@ -37,9 +37,11 @@ type Egress struct {
 // NetworkAudit audits the host network policy as it applies to Yard.
 type NetworkAudit struct {
 	Yard domain.Context
-	// Contexts are the registered local yards.
-	Contexts func() ([]domain.Context, error)
+	// Contexts are the registered local yards, and apart those that could not
+	// be read.
+	Contexts func() ([]domain.Context, []yardnetwork.UnreadYard, error)
 	// Policy is the host network policy of yards; nil without one.
+	// It reports: broken stable yard IDs leave out only their yards.
 	Policy func(yards []domain.Context) *yardnetwork.Service
 	// Sources adds the services that the settings of yards declare.
 	Sources func(policy *yardnetwork.Service, yards []domain.Context)
@@ -49,18 +51,27 @@ type NetworkAudit struct {
 // this yard, observed as yard network status observes it: isolation,
 // convergence of the policy and the host egress rules, and the host and LAN
 // services the saved policy allows the yard. It collects every failure it
-// can determine; one that needs a failed read is skipped. It keeps its host
-// egress check in egress, when given.
+// can determine; one that needs a failed read is skipped. A registered yard
+// that could not be read fails the audit beside the findings of the others.
+// It keeps its host egress check in egress, when given.
 func (audit NetworkAudit) Findings(ctx context.Context, egress *Egress) (failures, warnings []string) {
 	if audit.Yard.AccessKind != domain.AccessLocal {
 		return nil, nil
 	}
 	var refusals []error
-	// As yard network status, the audit needs every registered yard.
-	contexts, err := audit.Contexts()
+	contexts, unread, err := audit.Contexts()
 	if err != nil {
 		return []string{"yard network policy could not be checked: " + err.Error()}, nil
 	}
+	notChecked := yardnetwork.UnreadRefusals(unread, yardnetwork.NotChecked)
+	// The status leaves out more yards, such as one with a broken binding.
+	defer func() {
+		var incomplete []string
+		for _, refusal := range notChecked {
+			incomplete = append(incomplete, "network policy: "+refusal.Error())
+		}
+		failures = append(incomplete, failures...)
+	}()
 	service := audit.Policy(contexts)
 	if service == nil {
 		return refusalMessages(refusals), nil
@@ -96,18 +107,19 @@ func (audit NetworkAudit) Findings(ctx context.Context, egress *Egress) (failure
 	if err != nil {
 		return refusalMessages(refusals), warnings
 	}
-	status, err := service.StatusOf(ctx, stored, yards)
+	status, err := service.StatusOf(ctx, stored, yards, unread...)
 	if err != nil {
 		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
 		return refusalMessages(refusals), warnings
 	}
+	notChecked = status.Unread
 	// A disable that has not applied yet still isolates: not converged, and
 	// its service exceptions still apply.
 	active := status.Isolation || status.AppliedIsolation
 	if !active {
 		warnings = append(warnings, "yard network isolation is off: Subyard does not restrict this yard's access to the host, the LAN, the tailnet and other yards")
 	}
-	if !status.Converged {
+	if !status.Converged && (len(notChecked) == 0 || status.Drifted) {
 		reason := errors.New("yard network policy is not converged; run yard network reconcile")
 		if status.Diagnostic != "" {
 			reason = errors.New("yard network policy is not converged: " + status.Diagnostic)

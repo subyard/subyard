@@ -92,6 +92,10 @@ func preparationRPCError(definition command.Definition, err error) error {
 func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedCommand, assumeYes bool) int {
 	if prepared.displayOnly != nil {
 		prepared.displayOnly()
+		if prepared.displayErr != nil {
+			cli.errorf("%s: %v", prepared.Definition.Name, prepared.displayErr)
+			return 1
+		}
 		return 0
 	}
 	if len(prepared.Plan.Steps) != 0 {

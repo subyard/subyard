@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,32 +135,33 @@ func LocalYardRegistered(configHome, name string) (bool, error) {
 // YardIDRecords maps each yard with a readable identity record to its ID.
 // Unreadable records are left out; LocalYardIDs reports them.
 func YardIDRecords(configHome string) map[string]string {
-	ids, _ := yardIDRecords(configHome)
+	ids, _, _ := yardIDRecords(configHome)
 	return ids
 }
 
-func yardIDRecords(configHome string) (map[string]string, []error) {
-	ids := map[string]string{}
+// yardIDRecords returns the readable IDs and the refusal of each other
+// record by yard name. It fails when it cannot list the yards.
+func yardIDRecords(configHome string) (map[string]string, map[string]error, error) {
+	ids, unread := map[string]string{}, map[string]error{}
 	entries, err := os.ReadDir(filepath.Join(configHome, "yards"))
 	if errors.Is(err, os.ErrNotExist) {
-		return ids, nil
+		return ids, unread, nil
 	}
 	if err != nil {
-		return ids, []error{err}
+		return ids, unread, err
 	}
-	var refusals []error
 	for _, entry := range entries {
 		if !entry.IsDir() || !domain.SafeName(entry.Name()) {
 			continue
 		}
 		id, err := ReadYardID(configHome, entry.Name())
 		if err != nil {
-			refusals = append(refusals, err)
+			unread[entry.Name()] = err
 		} else if id != "" {
 			ids[entry.Name()] = id
 		}
 	}
-	return ids, refusals
+	return ids, unread, nil
 }
 
 // YardIDShared reports whether another yard records the same ID as name.
@@ -175,7 +177,8 @@ func YardIDShared(records map[string]string, name, id string) bool {
 // LocalYardIDs maps each yard with an identity record to its ID. It refuses an
 // unreadable record and an ID that several yards record.
 func LocalYardIDs(configHome string) (map[string]string, error) {
-	ids, refusals := yardIDRecords(configHome)
+	ids, unread, err := yardIDRecords(configHome)
+	refusals := append(slices.Collect(maps.Values(unread)), err)
 	names := make([]string, 0, len(ids))
 	for name := range ids {
 		names = append(names, name)
@@ -190,6 +193,38 @@ func LocalYardIDs(configHome string) (map[string]string, error) {
 		owners[ids[name]] = name
 	}
 	return ids, domain.CollectRefusals(refusals...)
+}
+
+// UnreadYardID is a yard whose stable ID is unknown.
+type UnreadYardID struct {
+	Name string
+	// ID is the recorded ID when other yards record it too.
+	ID  string
+	Err error
+}
+
+// ReportYardIDs is LocalYardIDs for a report that goes on without the yards
+// whose record is unreadable or whose ID another yard records too: it returns
+// those apart, by name, and leaves every one of them out of the map.
+func ReportYardIDs(configHome string) (map[string]string, []UnreadYardID, error) {
+	ids, broken, err := yardIDRecords(configHome)
+	if err != nil {
+		return nil, nil, err
+	}
+	var unread []UnreadYardID
+	known := map[string]string{}
+	for name, id := range ids {
+		if YardIDShared(ids, name, id) {
+			unread = append(unread, UnreadYardID{Name: name, ID: id, Err: publicReason("another yard records the same stable yard ID (next: run yard migrate to give each its own)")})
+		} else {
+			known[name] = id
+		}
+	}
+	for name, err := range broken {
+		unread = append(unread, UnreadYardID{Name: name, Err: err})
+	}
+	slices.SortFunc(unread, func(a, b UnreadYardID) int { return strings.Compare(a.Name, b.Name) })
+	return known, unread, nil
 }
 
 // ResolveYardSelector maps a yard selector of the stable ID form to the one

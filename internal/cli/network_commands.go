@@ -122,6 +122,65 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 	return service
 }
 
+// reportYardContexts returns the registered local yards for a report that
+// goes on without those it cannot read, each with its reason and next step.
+func (cli *CLI) reportYardContexts(current config.Loaded) ([]domain.Context, []yardnetwork.UnreadYard, error) {
+	contexts, unread, err := cli.readYardContexts(current, false)
+	for index, yard := range unread {
+		unread[index] = unreadYard(current.Context.Paths.ConfigHome, yard.Name, yard.Err)
+	}
+	if err != nil {
+		return nil, nil, domain.CollectOrderedRefusals(append(yardnetwork.UnreadRefusals(unread, yardnetwork.NotChecked), err)...)
+	}
+	return contexts, unread, nil
+}
+
+// unreadYard renders why a yard could not be read without setting values. A
+// cause that may hold one stays out; yard check --host shows it.
+func unreadYard(configHome, name string, cause error) yardnetwork.UnreadYard {
+	diagnostic := config.Diagnose(configHome, cause)
+	next := slices.Clone(diagnostic.Next)
+	if diagnostic.Unclassified {
+		next = append(next, "run yard check --host for the full reason")
+	}
+	message := diagnostic.Message("its registration is invalid or unavailable")
+	if len(next) != 0 {
+		message += " (next: " + strings.Join(next, "; ") + ")"
+	}
+	return yardnetwork.UnreadYard{Name: name, Err: errors.New(message), Cause: cause.Error()}
+}
+
+// reportNetworkService is networkService for a report: an unreadable or
+// shared stable ID leaves out its yards instead of failing the policy read.
+// Its writes still need every ID.
+func (cli *CLI) reportNetworkService(yards []domain.Context) *yardnetwork.Service {
+	service := cli.networkService(yards)
+	if service == nil || len(yards) == 0 {
+		return service
+	}
+	keyed, ok := service.Host.(yardnetwork.IDKeyedHost)
+	if !ok {
+		return service
+	}
+	configHome := yards[0].Paths.ConfigHome
+	keyed.IDs = func() (map[string]string, error) {
+		ids, _, err := config.ReportYardIDs(configHome)
+		return ids, err
+	}
+	service.Host = keyed
+	service.UnreadIDs = func() ([]yardnetwork.UnreadYard, error) {
+		_, records, err := config.ReportYardIDs(configHome)
+		var unread []yardnetwork.UnreadYard
+		for _, record := range records {
+			yard := unreadYard(configHome, record.Name, record.Err)
+			yard.Cause += record.ID
+			unread = append(unread, yard)
+		}
+		return unread, err
+	}
+	return service
+}
+
 // declarationSources lets the service resolve the pairs and services that
 // profiles declare: network commands save them, and status and the security
 // audit report those not saved yet.
@@ -340,11 +399,21 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	if jsonOutput && args[0] != "status" {
 		return networkArgumentError("--json is supported only by network status")
 	}
-	contexts, err := prepared.CLI.powerYardContexts(prepared.Loaded)
+	// Status checks the yards it can read; a change needs them all.
+	var contexts []domain.Context
+	var unread []yardnetwork.UnreadYard
+	var err error
+	networkService := prepared.CLI.networkService
+	if args[0] == "status" {
+		contexts, unread, err = prepared.CLI.reportYardContexts(prepared.Loaded)
+		networkService = prepared.CLI.reportNetworkService
+	} else {
+		contexts, err = prepared.CLI.powerYardContexts(prepared.Loaded)
+	}
 	if err != nil {
 		return err
 	}
-	service := prepared.CLI.networkService(contexts)
+	service := networkService(contexts)
 	if service == nil {
 		return errors.New("Incus network policy adapter is unavailable")
 	}
@@ -367,17 +436,26 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return service.CheckEgress(ctx, prepared.Loaded.Context.IncusBridge)
 	}
 	if args[0] == "status" {
-		status, err := service.Status(ctx, yards)
+		status, err := service.Status(ctx, yards, unread...)
 		if err != nil {
-			return err
+			return domain.CollectOrderedRefusals(append(yardnetwork.UnreadRefusals(unread, yardnetwork.NotChecked), err)...)
 		}
 		if driftErr := egressDrift(ctx); driftErr != nil {
 			// Without isolation a foreign bridge port is a finding, not drift.
 			var finding *yardnetwork.BridgePortError
 			if !errors.As(driftErr, &finding) || driftErr != error(finding) || status.Isolation || status.AppliedIsolation {
-				status.Converged = false
+				status.Converged, status.Drifted = false, true
 			}
 			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
+		}
+		converged := strconv.FormatBool(status.Converged)
+		if len(status.Unread) != 0 {
+			if !status.Drifted {
+				converged = "unknown"
+			}
+			notChecked := domain.CollectOrderedRefusals(status.Unread...).Error()
+			status.Diagnostic = strings.TrimSuffix(notChecked+"; "+status.Diagnostic, "; ")
+			prepared.displayErr = errors.New("status is incomplete: repair the yards that could not be checked")
 		}
 		prepared.displayOnly = func() {
 			if jsonOutput {
@@ -385,7 +463,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 				return
 			}
 			p := status.Policy
-			fmt.Fprintf(prepared.CLI.options.Stdout, "Isolation: desired=%t applied=%t; converged=%t (revision %d/%d)\n", p.Isolation, p.AppliedIsolation, status.Converged, p.AppliedRevision, p.Revision)
+			fmt.Fprintf(prepared.CLI.options.Stdout, "Isolation: desired=%t applied=%t; converged=%s (revision %d/%d)\n", p.Isolation, p.AppliedIsolation, converged, p.AppliedRevision, p.Revision)
 			if status.Diagnostic != "" {
 				fmt.Fprintln(prepared.CLI.options.Stdout, "Diagnostic: "+status.Diagnostic)
 			}

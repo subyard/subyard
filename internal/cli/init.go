@@ -508,13 +508,31 @@ func (cli *CLI) powerYardContexts(current config.Loaded) ([]domain.Context, erro
 	return cli.powerYardContextsLocked(current, false)
 }
 
+// powerYardContextsLocked returns every registered local yard and refuses,
+// naming each yard that does not load, when it cannot: what plans or applies
+// a change needs the complete set. Only reports use reportYardContexts.
 func (cli *CLI) powerYardContextsLocked(current config.Loaded, locked bool) ([]domain.Context, error) {
-	names, err := config.YardNames(
-		current.Context.Paths.ConfigHome,
-	)
-	if err != nil {
+	contexts, unread, err := cli.readYardContexts(current, locked)
+	refusals := yardnetwork.UnreadRefusals(unread, func(names []string, cause error) error {
+		for index, name := range names {
+			names[index] = strconv.Quote(name)
+		}
+		return fmt.Errorf("load power context %s: %w", strings.Join(names, ", "), cause)
+	})
+	if err := domain.CollectOrderedRefusals(append(refusals, err)...); err != nil {
 		return nil, err
 	}
+	return contexts, nil
+}
+
+// readYardContexts returns the registered local yards that load and, apart,
+// each registered yard that does not. The error says that some registrations
+// could not be listed.
+func (cli *CLI) readYardContexts(current config.Loaded, locked bool) ([]domain.Context, []yardnetwork.UnreadYard, error) {
+	configHome := current.Context.Paths.ConfigHome
+	// A broken registration keeps its name here, and loading it says why.
+	names, namesErr := config.LocalBatchYardNames(configHome)
+	var unread []yardnetwork.UnreadYard
 	operatorHome := current.Context.Paths.OperatorHome
 	result := make([]domain.Context, 0, len(names))
 	for _, name := range names {
@@ -534,13 +552,14 @@ func (cli *CLI) powerYardContextsLocked(current config.Loaded, locked bool) ([]d
 			ConfigLocked:   locked,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("load power context %q: %w", name, err)
+			unread = append(unread, yardnetwork.UnreadYard{Name: name, Err: err})
+			continue
 		}
 		if loaded.Context.AccessKind != domain.AccessRemote {
 			result = append(result, loaded.Context)
 		}
 	}
-	return result, nil
+	return result, unread, namesErr
 }
 
 func (execution *initExecution) prepareStages(ctx context.Context, stages []application.ReconcileStage) error {

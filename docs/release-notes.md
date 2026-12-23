@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Network status beside a broken yard
+
+- `yard network status` and `yard security` no longer stop at a yard whose registration does not
+  load or differs from its saved network binding, or whose stable ID is unreadable or shared. They
+  check the other yards, name each broken one with its reason and next step, and exit 1. Status then
+  prints `converged=unknown`, or `false` when another yard drifted; JSON prints
+  `"converged": false`. Network changes still refuse until every yard can be read, and now name
+  every yard that does not load.
+
 ### Android emulator pool size
 
 - `EMULATOR_POOL_SIZE` is now a setting of the Android profile, from 1 to 32 slots, by default 2. Apply

@@ -238,3 +238,16 @@ func TestSecurityRecordListsEachFailure(t *testing.T) {
 		t.Fatal("security finding IDs are not stable per failure")
 	}
 }
+
+// A cause too long beside its next step is recorded without the next step.
+func TestSecurityReasonKeepsALongCause(t *testing.T) {
+	cause := "network policy: yard gamma could not be checked: " + strings.Repeat("c", 180)
+	for message, want := range map[string]string{
+		cause + " (next: correct the named source)": cause,
+		"short cause (next: repair it)":             "short cause (next: repair it)",
+	} {
+		if findings := securityFindings([]string{message}); findings[0].Reason != want || findings[0].ID != securityFindingID(message) {
+			t.Errorf("finding = %+v, want %q", findings[0], want)
+		}
+	}
+}

@@ -197,6 +197,7 @@ type preparedCommand struct {
 	preview          func()
 	readiness        func() // configuration state rendered with the plan
 	displayOnly      func()
+	displayErr       error // fails the command after displayOnly
 	printResult      func(domain.AdapterResult)
 	remoteArguments  func([]string) ([]string, error)
 	executeNoOp      bool
