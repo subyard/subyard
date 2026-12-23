@@ -213,8 +213,8 @@ func TestChangesRefuseBesideUnreadableYards(t *testing.T) {
 	}
 }
 
-// With a policy keyed by stable ID, a bad identity record leaves out only the
-// yards it concerns; a change still needs every record.
+// A bad identity record leaves out only the yards it concerns, whether the
+// policy names yards by stable ID or by name; a change still needs every record.
 func TestNetworkReportsLeaveOutYardsWithoutAUsableStableID(t *testing.T) {
 	ids := map[string]string{"default": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a01", "alpha": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a02",
 		"beta": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a03", "gamma": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a04"}
@@ -229,13 +229,17 @@ func TestNetworkReportsLeaveOutYardsWithoutAUsableStableID(t *testing.T) {
 		name    string
 		prepare func(*cliFixture)
 		drifted bool
-		broken  string
+		broken  []string
 		refused string
 	}{
 		{name: "none"},
-		{name: "garbage", prepare: func(fixture *cliFixture) { record(fixture, "beta", "beta") }, broken: "yard beta " + garbage, refused: "invalid record"},
+		{name: "garbage", prepare: func(fixture *cliFixture) { record(fixture, "beta", "beta") }, broken: []string{"yard beta " + garbage}, refused: "invalid record"},
 		{name: "shared beside a drifted yard", prepare: func(fixture *cliFixture) { record(fixture, "gamma", ids["beta"]) }, drifted: true,
-			broken: shared, refused: "yards beta and gamma share one stable yard ID"},
+			broken: []string{shared}, refused: "yards beta and gamma share one stable yard ID"},
+		{name: "two shared IDs", prepare: func(fixture *cliFixture) {
+			record(fixture, "gamma", ids["beta"])
+			record(fixture, "alpha", ids["default"])
+		}, broken: []string{strings.Replace(shared, "beta, gamma", "default, alpha", 1), shared}, refused: "share one stable yard ID"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture, host, options := brokenYardsFixture(t)
@@ -249,38 +253,40 @@ func TestNetworkReportsLeaveOutYardsWithoutAUsableStableID(t *testing.T) {
 			if test.prepare != nil {
 				test.prepare(fixture)
 			}
-			if run := fixture.Run(options, "network", "status"); run.Code != 0 {
-				t.Errorf("a policy keyed by name needed the records: %s%s", run.Stdout, run.Stderr)
-			}
-			policy := host.Stored.Policy
-			policy.Schema, policy.Links = yardnetwork.SchemaIDKeyed, []yardnetwork.Link{{A: ids["alpha"], B: ids["beta"]}}
-			policy.Bindings = slices.Clone(policy.Bindings)
-			for index := range policy.Bindings {
-				policy.Bindings[index].Yard.Name = ids[policy.Bindings[index].Yard.Name]
-			}
-			host.Stored.Policy = policy
 			if test.drifted {
 				host.Snapshot.Yards[1].ProjectConfig["restricted.networks.access"] = "foreign"
 			}
-			status, audit := fixture.Run(options, "network", "status"), fixture.Run(options, "security", "--quiet")
-			if test.broken == "" {
-				if status.Code != 0 || !strings.Contains(status.Stdout, "converged=true") || audit.Code != 0 {
-					t.Error("reports beside readable records failed")
-				}
-				return
+			converged, code, drift := "converged=true", 0, 0
+			if len(test.broken) != 0 {
+				converged, code = "converged=unknown", 1
 			}
-			converged, drift := "converged=unknown", 0
 			if test.drifted {
 				converged, drift = "converged=false", 1
 			}
-			for _, output := range []string{status.Stdout, audit.Stderr} {
-				if strings.Count(output, test.broken) != 1 || strings.Count(output, "could not be checked:") != 1 ||
-					strings.Count(output, "the network settings of yard alpha are not converged") != drift {
-					t.Errorf("report = %s", output)
+			for _, keyed := range []string{"name", "ID"} {
+				if keyed == "ID" {
+					policy := host.Stored.Policy
+					policy.Schema, policy.Links = yardnetwork.SchemaIDKeyed, []yardnetwork.Link{{A: ids["alpha"], B: ids["beta"]}}
+					policy.Bindings = slices.Clone(policy.Bindings)
+					for index := range policy.Bindings {
+						policy.Bindings[index].Yard.Name = ids[policy.Bindings[index].Yard.Name]
+					}
+					host.Stored.Policy = policy
+				}
+				status, audit := fixture.Run(options, "network", "status"), fixture.Run(options, "security", "--quiet")
+				if status.Code != code || audit.Code != code || !strings.Contains(status.Stdout, converged) {
+					t.Errorf("policy keyed by %s: status exit=%d %s, security exit=%d", keyed, status.Code, status.Stdout, audit.Code)
+				}
+				for _, output := range []string{status.Stdout, audit.Stderr} {
+					if strings.Count(output, "could not be checked:") != len(test.broken) ||
+						slices.ContainsFunc(test.broken, func(broken string) bool { return strings.Count(output, broken) != 1 }) ||
+						strings.Count(output, "the network settings of yard alpha are not converged") != drift {
+						t.Errorf("policy keyed by %s: report = %s", keyed, output)
+					}
 				}
 			}
-			if status.Code != 1 || audit.Code != 1 || !strings.Contains(status.Stdout, converged) {
-				t.Error("an incomplete report passed")
+			if test.refused == "" {
+				return
 			}
 			for _, change := range []string{"link default alpha", "isolation off", "reconcile"} {
 				run := fixture.Run(options, append([]string{"network"}, strings.Fields(change+" --yes")...)...)

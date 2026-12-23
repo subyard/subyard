@@ -220,10 +220,11 @@ func (s Service) inspectReadable(ctx context.Context, policy Policy, yards []Yar
 			return Snapshot{}, unread, fmt.Errorf("read stable yard IDs for the network policy: %w", err)
 		}
 	}
+	// Every policy write needs all IDs, also while the policy names no yard by ID.
+	for _, yard := range unreadIDs {
+		leaveOut(yard)
+	}
 	if policy.Schema == SchemaIDKeyed && len(unreadIDs) != 0 {
-		for _, yard := range unreadIDs {
-			leaveOut(yard)
-		}
 		// An ID that maps to no yard may be one of theirs.
 		for _, key := range policyKeys(policy) {
 			if domain.YardIDShape(key) && !slices.ContainsFunc(yards, func(y Yard) bool { return y.Name == key }) {
@@ -259,15 +260,7 @@ func (s Service) inspectReadable(ctx context.Context, policy Policy, yards []Yar
 		if leftOut(yard.Name) {
 			continue
 		}
-		// A name-keyed policy needs an ID only for an ACL labelled with one.
-		if label := yard.ACL.Config[aclYardLabel]; yard.ACL.Exists && label != yard.Name && domain.YardIDShape(label) {
-			for _, unknown := range unreadIDs {
-				if unknown.Name == yard.Name {
-					leaveOut(unknown)
-				}
-			}
-		}
-		if s.ContractSource != nil && !leftOut(yard.Name) {
+		if s.ContractSource != nil {
 			if yard.IngressContracts, err = s.ContractSource(yard.Yard); err != nil {
 				leaveOut(UnreadYard{Name: yard.Name, Err: fmt.Errorf("resolve its resource contracts: %w", err)})
 			}

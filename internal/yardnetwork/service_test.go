@@ -843,10 +843,10 @@ func TestStatusLeavesOutOnlyTheYardsItCannotRead(t *testing.T) {
 				return nil, false, errors.New("broken profile")
 			}
 		}, drifted: true, notChecked: "yard b could not be checked: broken settings", diagnostic: "resolve network pairs for yard c: broken profile"},
-		{name: "an ACL labelled with its unknown ID", prepare: func(h *memoryHost, s *Service, _ []Yard) {
-			acl := &h.Snapshot.Yards[1].ACL
-			acl.Config = maps.Clone(acl.Config)
-			acl.Config["user.subyard.yard"] = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+		{name: "binding differs from its instance", prepare: func(h *memoryHost, _ *Service, yards []Yard) {
+			yards[1].Network, h.Snapshot.Yards[1].Network = "otherbr0", "otherbr0"
+		}, notChecked: "yard b could not be checked: its registration differs from its saved network binding, instance yard-b in project subyard-b on bridge incusbr0 (next: restore these settings)"},
+		{name: "unknown ID beside a policy keyed by name", prepare: func(_ *memoryHost, s *Service, _ []Yard) {
 			s.UnreadIDs = func() ([]UnreadYard, error) { return unreadB, nil }
 		}, notChecked: "yard b could not be checked: broken settings"},
 		{name: "a pair to its unknown ID stays saved", prepare: func(h *memoryHost, s *Service, _ []Yard) {

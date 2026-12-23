@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -81,13 +82,25 @@ func (h *Host) WritePolicy(_ context.Context, old yardnetwork.StoredPolicy, p ya
 	return h.Stored, nil
 }
 
-func (h *Host) InspectNetwork(context.Context, []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
+// InspectNetwork lists the requested yards and, as Incus does, each yard with
+// an instance; it refuses a request that contradicts the instance.
+func (h *Host) InspectNetwork(_ context.Context, yards []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
 	h.Inspections++
 	if h.FailInspect != nil {
 		return yardnetwork.Snapshot{}, h.FailInspect
 	}
 	snapshot := Clone(h.Snapshot)
 	snapshot.Instances = h.Snapshot.Instances
+	for _, yard := range yards {
+		if slices.ContainsFunc(snapshot.Yards, func(o yardnetwork.ObservedYard) bool {
+			return o.InstanceFound && o.Name == yard.Name && o.Yard != yard
+		}) {
+			return yardnetwork.Snapshot{}, fmt.Errorf("managed network metadata for yard %q conflicts", yard.Name)
+		}
+	}
+	snapshot.Yards = slices.DeleteFunc(snapshot.Yards, func(o yardnetwork.ObservedYard) bool {
+		return !o.InstanceFound && !slices.Contains(yards, o.Yard)
+	})
 	return snapshot, nil
 }
 

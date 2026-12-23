@@ -2437,10 +2437,10 @@ the settings of the other yards only when an installed resource defines owner IP
 as the shipped Amnezia profile does; it then refuses while a yard with a saved binding or an instance
 cannot be read. Boot starts use the ingress the policy last applied and read no yard settings.
 
-When the saved policy names yards by stable ID, a yard whose `identity.json` is unreadable, and every
-yard that records the same ID as another, is left out of the two reports in the same way; its links
-are printed with the saved ID. Changes and managed starts still refuse until each record is valid and
-unique.
+A yard whose `identity.json` is unreadable, and every yard that records the same stable ID as another,
+is left out of the two reports in the same way, also while the saved policy names yards by name;
+links that the policy keys by stable ID are then printed with that ID. Changes to the
+policy and starts of a stopped isolated yard refuse until each record is valid and unique.
 
 `internal/yardnetwork` owns the policy, read-only planning, stale-state rejection and
 recovery. The default Incus project's `user.subyard.network_policy` key stores versioned
