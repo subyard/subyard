@@ -9,6 +9,8 @@ import (
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -51,6 +53,9 @@ type NativePorts interface {
 	SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants
 	// Terminal runs host programs on the operator's streams.
 	Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal
+	SecurityChecker(security.Contract) ports.SecurityChecker
+	// YardStateWorker runs the detached yard state refresh with environment.
+	YardStateWorker(environment []string) readiness.Worker
 	LocalAddresses() ([]netip.Addr, error)
 	CredentialMetadata(root string) ports.CredentialMetadataReader
 }

@@ -99,20 +99,20 @@ func TestSecurityAuditsTheYardNetworkPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
+	failures, warnings := program.networkAudit(loaded).Findings(context.Background(), nil)
 	if len(failures) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "isolation is off") {
 		t.Fatalf("isolation off: failures=%q warnings=%q", failures, warnings)
 	}
 	// An interrupted disable is off but not converged.
 	host.policy.AppliedIsolation = true
-	failures, warnings = program.networkSecurityFindings(context.Background(), loaded)
+	failures, warnings = program.networkAudit(loaded).Findings(context.Background(), nil)
 	if len(failures) != 1 || !strings.Contains(failures[0], "not converged") || len(warnings) != 0 {
 		t.Fatalf("interrupted disable: failures=%q warnings=%q", failures, warnings)
 	}
 	host.policy.AppliedIsolation = false
 	host.policy.Isolation = true
 	host.policy.Services = []yardnetwork.HostService{{From: "default", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
-	failures, warnings = program.networkSecurityFindings(context.Background(), loaded)
+	failures, warnings = program.networkAudit(loaded).Findings(context.Background(), nil)
 	// The selected profiles no longer declare the saved service: as in yard
 	// network status, the audit names the unsaved declaration.
 	if len(failures) != 1 || !strings.Contains(failures[0], "not converged") || !strings.Contains(failures[0], yardnetwork.ErrServicesNotSaved.Error()) ||
@@ -149,12 +149,12 @@ func TestSecurityNamesOnlyThisYardsHostFirewallCommand(t *testing.T) {
 	yard.Network = "incusbr0"
 	host.policy.Bindings = []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10"}, {Yard: other, IPv4: "10.80.0.20"}}
 	host.policy.Services = []yardnetwork.HostService{{From: "other", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
-	_, warnings := program.networkSecurityFindings(context.Background(), loaded)
+	_, warnings := program.networkAudit(loaded).Findings(context.Background(), nil)
 	if slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, "ufw allow") }) {
 		t.Fatalf("the audit named another yard's UFW command: %q", warnings)
 	}
 	host.policy.Services = append(host.policy.Services, yardnetwork.HostService{From: yard.Name, Protocol: "tcp", Port: 5433, Destination: "gateway", Profile: "db"})
-	_, warnings = program.networkSecurityFindings(context.Background(), loaded)
+	_, warnings = program.networkAudit(loaded).Findings(context.Background(), nil)
 	rules := slices.DeleteFunc(slices.Clone(warnings), func(warning string) bool { return !strings.Contains(warning, "ufw allow") })
 	if len(rules) != 1 || !strings.Contains(rules[0], "from 10.80.0.10 to 10.80.0.1 port 5433") {
 		t.Fatalf("UFW commands = %q", rules)
@@ -176,7 +176,7 @@ func TestSecurityFailsOnAnUnreadableNetworkPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failures, _ := program.networkSecurityFindings(context.Background(), loaded)
+	failures, _ := program.networkAudit(loaded).Findings(context.Background(), nil)
 	if len(failures) != 1 || !strings.Contains(failures[0], "could not be read") {
 		t.Fatalf("failures = %q", failures)
 	}
@@ -243,7 +243,7 @@ func TestSecurityGradesHostEgress(t *testing.T) {
 			yard := networkYard(loaded.Context)
 			yard.Network = "incusbr0"
 			host.policy.Bindings = []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10"}}
-			failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
+			failures, warnings := program.networkAudit(loaded).Findings(context.Background(), nil)
 			egressFailures := slices.DeleteFunc(slices.Clone(failures), func(failure string) bool { return !strings.HasPrefix(failure, "host egress rules: ") })
 			if (test.fail == "") != (len(egressFailures) == 0) ||
 				(test.warn != "") != slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, test.warn) && test.warn != "" }) {
@@ -285,7 +285,7 @@ func TestSecurityReadsTheNetworkPolicyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program.networkSecurityFindings(context.Background(), loaded)
+	program.networkAudit(loaded).Findings(context.Background(), nil)
 	if host.reads != 1 {
 		t.Fatalf("the audit read the policy %d times", host.reads)
 	}
@@ -308,7 +308,7 @@ func TestSecurityNamesServicesOfAnInterruptedDisable(t *testing.T) {
 	yard.Network = "incusbr0"
 	host.policy.Bindings = []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10"}}
 	host.policy.Services = []yardnetwork.HostService{{From: yard.Name, Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
-	failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
+	failures, warnings := program.networkAudit(loaded).Findings(context.Background(), nil)
 	if !slices.ContainsFunc(failures, func(failure string) bool { return strings.Contains(failure, "not converged") }) ||
 		!slices.ContainsFunc(warnings, func(warning string) bool {
 			return strings.Contains(warning, "allows this yard to reach tcp/5432 at gateway")
@@ -331,7 +331,7 @@ func TestSecurityFailsLikeNetworkStatusOnAnUnloadableYard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
+	failures, warnings := program.networkAudit(loaded).Findings(context.Background(), nil)
 	if len(failures) != 1 || !strings.Contains(failures[0], `load power context "broken"`) || len(warnings) != 0 || host.reads != 0 {
 		t.Fatalf("failures=%q warnings=%q reads=%d", failures, warnings, host.reads)
 	}

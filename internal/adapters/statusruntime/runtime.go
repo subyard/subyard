@@ -73,6 +73,13 @@ func (runtime Runtime) ReadStatusFacts(
 	return result, nil
 }
 
+// WithRecords is the runtime of one read that renders recorded readiness and
+// reports each record it observes.
+func (runtime Runtime) WithRecords(recorded func(string) (yardstate.Record, bool), observe func(yardstate.Record)) ports.StatusFactsReader {
+	runtime.Recorded, runtime.Observe = recorded, observe
+	return runtime
+}
+
 // ReadStateRecords runs only the probes that yield state records: the
 // security check and each running resource's readiness.
 func (runtime Runtime) ReadStateRecords(ctx context.Context, running bool) []yardstate.Record {

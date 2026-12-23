@@ -20,11 +20,15 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
+	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
+	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -123,6 +127,20 @@ func (Native) SSHAgentGrants(yard domain.Context, dispatcher string, environment
 // Terminal runs host programs on the operator's streams.
 func (Native) Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal {
 	return transport.Terminal{Env: environment, Directory: directory, Stdin: stdin, Stdout: stdout, Stderr: stderr}
+}
+
+// SecurityChecker checks the security contract of a yard.
+func (Native) SecurityChecker(contract security.Contract) ports.SecurityChecker {
+	return securityruntime.Runtime{
+		RepositoryRoot: contract.RepositoryRoot, Environment: contract.Environment,
+		Yard: contract.Yard, Incus: contract.Incus, Stdout: contract.Stdout, Stderr: contract.Stderr,
+		ProxyContracts: contract.ProxyContracts, Network: contract.Network,
+	}
+}
+
+// YardStateWorker runs the detached yard state refresh with environment.
+func (Native) YardStateWorker(environment []string) readiness.Worker {
+	return statusruntime.YardStateWorker{Environment: environment}
 }
 
 // LocalAddresses are the addresses of the host's active interfaces.

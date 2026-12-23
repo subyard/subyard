@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -170,11 +171,13 @@ func (cli *CLI) internalEntry(ctx context.Context, remaining []string) (int, boo
 		return 2, true
 	case name == "_installation":
 		return cli.runInstallation(ctx, remaining[1:]), true
-	case name == yardStateRefreshCommand && len(remaining) == 1:
-		return cli.runYardStateRefresh(ctx, ""), true
-	case name == yardStateRefreshCommand && len(remaining) == 3 && remaining[1] == "--changed" &&
-		(remaining[2] == yardStateHostChange || domain.YardIDShape(remaining[2])):
-		return cli.runYardStateRefresh(ctx, remaining[2]), true
+	case name == readiness.RefreshCommand && len(remaining) == 1:
+		cli.readiness().Refresh(ctx, "")
+		return 0, true
+	case name == readiness.RefreshCommand && len(remaining) == 3 && remaining[1] == "--changed" &&
+		(remaining[2] == readiness.HostChange || domain.YardIDShape(remaining[2])):
+		cli.readiness().Refresh(ctx, remaining[2])
+		return 0, true
 	case name == "_uninstall-resume":
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt} // the recovery owns its admission
 		code, noStore := cli.runFullTeardownRecovery(ctx, remaining[1:])
@@ -256,7 +259,7 @@ func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 	// write there.
 	fullUninstall := request.Full
 	if !request.Help && inv.admission.early != grammar.EarlyRPC && !fullUninstall {
-		cli.yardStateDispatch = &yardStateDispatch{readOnly: readOnly, host: request.Shared}
+		cli.yardStateDispatch = &readiness.Dispatch{ReadOnly: readOnly, Host: request.Shared}
 	}
 	// Schema validation only reads configuration and reports its own root refusals.
 	if !readOnly && inv.definition.Family != command.FamilyReleaseTransition && inv.admission.early != grammar.EarlyConfigValidate {
@@ -500,7 +503,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	}
 	inv.target.context = inv.target.loaded.Context
 	if cli.yardStateDispatch != nil {
-		cli.yardStateDispatch.yard = &inv.target.context
+		cli.yardStateDispatch.Yard = &inv.target.context
 	}
 	return 0, false
 }

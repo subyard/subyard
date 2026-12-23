@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -430,8 +431,8 @@ func TestYardStatusReportsHostEgressDrift(t *testing.T) {
 	var audited bytes.Buffer
 	program, loaded := networkProgram()
 	program.options.Stdout = &audited
-	var egress egressAudit
-	program.auditNetworkSecurity(context.Background(), loaded, &egress)
+	var egress security.Egress
+	program.networkAudit(loaded).Findings(context.Background(), &egress)
 	program.printEgressDrift(context.Background(), loaded, "  ", &egress)
 	if reads != 1 || strings.Count(audited.String(), "host egress rules drift") != 1 {
 		t.Fatalf("audit and status line read the rules %d times: %q", reads, audited.String())

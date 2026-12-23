@@ -285,7 +285,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	if saved.Stage == uninstall.RecoveryYardsRemoved {
 		// No yard state refresh runs or arms a timer while the data home goes;
 		// a rerun after an interruption here stops the timers again.
-		finishYardState, retireErr := clone.retireYardStateRefresh(ctx, saved.Installation.DataHome)
+		finishYardState, retireErr := clone.readiness().Retire(ctx, saved.Installation.DataHome)
 		if retireErr != nil {
 			return result, retireErr
 		}

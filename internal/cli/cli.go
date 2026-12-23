@@ -34,6 +34,8 @@ import (
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/clientprojects"
@@ -173,7 +175,7 @@ type callState struct {
 	serviceRemote        *config.Loaded
 	serviceSelection     *serviceSelection
 
-	yardStateDispatch *yardStateDispatch
+	yardStateDispatch *readiness.Dispatch
 
 	registeredInitMigrated bool
 	updateProgress         io.Writer
@@ -554,7 +556,9 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 
 func (cli *CLI) Run(ctx context.Context) int {
 	code := cli.run(ctx)
-	cli.afterDispatchYardState(ctx)
+	if cli.yardStateDispatch != nil && !cli.releaseTransitionChild {
+		cli.readiness().AfterDispatch(ctx, *cli.yardStateDispatch)
+	}
 	return code
 }
 
@@ -639,7 +643,7 @@ func (cli *CLI) statusPorts() (ports.IncusReader, ports.InstanceExecutor) {
 // localStatusFacts reads status for this controller: repair hints carry the
 // yard selector. An owner answering a remote status keeps bare hints, since
 // its yard name need not select that yard on the controller.
-func (cli *CLI) localStatusFacts(loaded config.Loaded, egress *egressAudit) ports.StatusFactsReader {
+func (cli *CLI) localStatusFacts(loaded config.Loaded, egress *security.Egress) ports.StatusFactsReader {
 	return cli.auditedStatusFacts(loaded, cli.yardHint(loaded.Context), egress)
 }
 
@@ -649,7 +653,7 @@ func (cli *CLI) statusFacts(loaded config.Loaded, program string) ports.StatusFa
 
 // auditedStatusFacts also keeps the security audit's host egress check in
 // egress, when given, for the read's egress drift line.
-func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress *egressAudit) ports.StatusFactsReader {
+func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress *security.Egress) ports.StatusFactsReader {
 	if cli.options.StatusFacts != nil {
 		return cli.options.StatusFacts
 	}
@@ -670,7 +674,7 @@ func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress 
 	incusPort, executor := cli.statusPorts()
 	return statusruntime.Runtime{
 		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: program,
-		Incus: incusPort, Executor: executor, Security: cli.auditedSecurityChecker(loaded, io.Discard, io.Discard, egress),
+		Incus: incusPort, Executor: executor, Security: cli.securityChecker(loaded, io.Discard, io.Discard, egress),
 	}
 }
 
@@ -833,22 +837,13 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 // only; neither is a failure. A remote host reports its own drift in its own
 // status. A security audit earlier in the same status read may have checked
 // the rules already; audited holds that.
-func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string, audited *egressAudit) {
-	var err error
-	if audited != nil && audited.checked {
-		err = audited.err
-	} else {
-		service := cli.networkService([]domain.Context{loaded.Context})
-		if service == nil || service.Egress == nil {
-			return
-		}
-		err = service.CheckEgress(ctx, loaded.Context.IncusBridge)
+func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string, audited *security.Egress) {
+	foreign, drift := cli.networkAudit(loaded).EgressDrift(ctx, audited)
+	if foreign != nil {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  %v\n", indent, foreign)
 	}
-	if finding := (*yardnetwork.BridgePortError)(nil); errors.As(err, &finding) {
-		fmt.Fprintf(cli.options.Stdout, "%snetwork  %v\n", indent, finding)
-	}
-	if errors.Is(err, yardnetwork.ErrEgressNotConverged) || errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
-		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, err)
+	if drift != nil {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, drift)
 	}
 }
 
@@ -902,8 +897,8 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 		return 1
 	}
 	incusPort, executor := cli.statusPorts()
-	var egress egressAudit
-	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded, &egress), refresh)
+	var egress security.Egress
+	facts, recordYardState := cli.readiness().Observe(ctx, loaded.Context, cli.localStatusFacts(loaded, &egress), refresh)
 	service := application.StatusService{
 		Incus: incusPort, Executor: executor, Store: store, Facts: facts,
 		LocalAddresses: cli.localAddresses,
@@ -3157,10 +3152,8 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
-		if store, ok := handler.cli.yardStateStore(); ok && yardStateStoreExists(store) {
-			// Execute recorded the change under the barrier; refresh in the background.
-			handler.cli.requestYardStateRefresh(store, "")
-		}
+		// Execute recorded the change under the barrier; refresh in the background.
+		handler.cli.readiness().RefreshRecorded()
 		if err != nil {
 			var pending *activationRepairRequiredError
 			if errors.As(err, &pending) {
@@ -3217,7 +3210,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, &rpc.Error{Code: rpc.CodePlanBindingInvalid, Message: "project copy digest does not match the stored plan"}
 		}
 		result, err := copy.prepared.CLI.projects().FinalizeOwnerTransfer(ctx, copy.prepared.Project, copy.prepared.Plan.OperationID)
-		handler.yardStateChanged(ctx, copy.prepared.Loaded.Context)
+		handler.cli.readiness().Record(ctx, copy.prepared.Loaded.Context)
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeProjectCopyFailed, err)
 		}
@@ -3240,7 +3233,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		err := prepared.Close()
 		if call.Method == rpc.MethodProjectCopyAbort {
-			handler.yardStateChanged(ctx, prepared.Loaded.Context)
+			handler.cli.readiness().Record(ctx, prepared.Loaded.Context)
 		}
 		if err != nil {
 			return nil, operationRPCError(rpc.CodePlanCleanupFailed, err)

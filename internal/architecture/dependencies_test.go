@@ -146,7 +146,6 @@ var cliAdapterImports = map[string][]string{
 	"release_transition.go":             {"hostruntime", "reconcileruntime", "releaseruntime"},
 	"resource_bootstrap.go":             {"reconcileruntime"},
 	"resource_ingress.go":               {"hostruntime"},
-	"security.go":                       {"securityruntime"},
 	"service_recreation.go":             {"reconcileruntime"},
 	"space.go":                          {"statusruntime"},
 	"ssh_trust.go":                      {"remotecontrol", "transport"},
@@ -159,7 +158,6 @@ var cliAdapterImports = map[string][]string{
 	"update.go":                         {"hostruntime", "releaseruntime"},
 	"update_path.go":                    {"releaseruntime"},
 	"yard_scoped_gate.go":               {"releaseruntime"},
-	"yard_state.go":                     {"statusruntime"},
 }
 
 func TestCLIAdapterImportsOnlyShrink(t *testing.T) {

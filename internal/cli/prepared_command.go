@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
@@ -576,7 +577,9 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 		// Runs before unlock: the change is recorded under the barrier it made.
 		// A full uninstall and its recovery bind the data home and write none.
 		if !recovery {
-			defer prepared.CLI.bumpYardStateHeld(yardStateChangeTarget(prepared.Loaded.Context, grammar.SharedChange(prepared.Definition.Family, prepared.Arguments)))
+			target := readiness.ChangeTarget(prepared.Loaded.Context, grammar.SharedChange(prepared.Definition.Family, prepared.Arguments))
+			engine := prepared.CLI
+			defer func() { engine.readiness().BumpHeld(target) }()
 		}
 		// The binding gate decision: under the barrier every journal writer
 		// holds, before any effect.
