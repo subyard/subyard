@@ -125,6 +125,7 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 					case strings.Contains(command, "journalctl -k -b -1"):
 						return []byte("kernel: previous boot line\n"), nil, nil
 					case strings.Contains(command, "dpkg --force-confdef --force-confold --configure -a"):
+						testkit.CheckGuestProgramSize(t, "guest package repair", args[len(args)-1])
 						commands = append(commands, "repair")
 						repairs++
 					}

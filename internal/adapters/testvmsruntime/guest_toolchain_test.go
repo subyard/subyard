@@ -52,6 +52,7 @@ func TestProvisionPairRechecksToolchainAfterProbeDisconnect(t *testing.T) {
 					}
 					return nil, nil, nil
 				case slices.Contains(command, guestToolchainInstall):
+					testkit.CheckGuestProgramSize(t, "guest toolchain install", command[len(command)-1])
 					lockedChecks++
 					return nil, nil, nil // The reconnected guest already has the toolchain.
 				case strings.HasSuffix(joined, "passwd --status dev"):

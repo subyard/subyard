@@ -289,6 +289,7 @@ func TestRuntimeUsesTheSameMeasurementCommandForSyncAndAsyncRefresh(t *testing.T
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if payload, err := os.ReadFile(commandPath); err == nil {
+			testkit.CheckGuestProgramSize(t, "asynchronous space measurement", string(payload))
 			if got, want := string(payload), executor.calls[0].Command[2]; got != want {
 				t.Fatalf("async measurement command = %q, want %q", got, want)
 			}

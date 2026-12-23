@@ -47,6 +47,13 @@ func newBaseRotationFixture(t *testing.T) *baseRotationFixture {
 		if name != "incus" {
 			return f.incus.run(name, args, env, input)
 		}
+		if args[0] == "exec" {
+			for i, arg := range args[:len(args)-1] {
+				if arg == "-c" {
+					testkit.CheckGuestProgramSize(t, "base builder", args[i+1])
+				}
+			}
+		}
 		out, err := f.buildCommand(args)
 		return []byte(out), nil, err
 	}
