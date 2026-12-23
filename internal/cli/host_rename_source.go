@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -42,7 +44,15 @@ func (cli *CLI) runRegisteredHostRename(ctx context.Context, yard string, args [
 	}
 	rename, err := cli.hosts().PrepareSourceRename(ctx, home, values, request.Target, request.SourceHostID)
 	if err != nil {
-		cli.errorf("%v", err)
+		var failure *hosts.SourceRenameError
+		switch {
+		case !errors.As(err, &failure):
+			cli.errorf("%v", err)
+		case failure.Recovery:
+			cli.errorf("host rename recovery: %v", failure.Cause)
+		default:
+			cli.errorf("host rename: %v", failure.Cause)
+		}
 		return 1, true
 	}
 	defer rename.Close()

@@ -24,6 +24,7 @@ import (
 	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
@@ -352,6 +353,25 @@ func TestRegisteredHostRenameRefusals(t *testing.T) {
 			writeConfigCommandFile(t, filepath.Join(home, "release-transition/v2/journal.json"), "{invalid\n")
 		})},
 	})
+}
+
+// An owner-metadata cause prints as its local diagnostic after the prefix of
+// the phase it stopped.
+func TestRegisteredHostRenameKeepsThePhaseOfMetadataRefusals(t *testing.T) {
+	program, _, home, _, environment := pendingSourceRenameFixture(t, false)
+	fixture := &cliFixture{t: t, Root: program.options.RepositoryRoot, ConfigHome: home, WorkingDir: program.options.RepositoryRoot,
+		Home: environmentValue(environment, "HOME"), DataHome: environmentValue(environment, "SUBYARD_HOME"), Environment: environment}
+	journal := configsync.HostIDRenameTransactionPath(home)
+	broken := func(path, content string) func(*Options) {
+		return func(*Options) { writeConfigCommandFile(t, path, content) }
+	}
+	refusal{name: "journal", args: "host rename owner-b", want: `host rename recovery: protected configuration metadata: invalid JSON metadata; source="$CONFIG/.sync/host-id-rename.json"`, prepare: broken(journal, "{invalid\n")}.expect(t, fixture, Options{})
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
+	}
+	refusal{name: "host ID", args: "host rename owner-b", want: `host rename: owner host ID: invalid owner host ID (expected a safe native identifier); source="$CONFIG/host-id"`, prepare: broken(configsync.HostIDPath(home), "not valid\n")}.expect(t, fixture, Options{})
+	writeConfigCommandFile(t, configsync.HostIDPath(home), "owner-a\n")
+	refusal{name: "epoch", args: "host rename owner-b", want: fmt.Sprintf("host rename: owner coordination epoch: invalid owner coordination epoch (expected canonical unsigned integer and newline); source=%q", uninstall.OwnerEpochPath(fixture.DataHome)), prepare: broken(uninstall.OwnerEpochPath(fixture.DataHome), "not a number\n")}.expect(t, fixture, Options{})
 }
 
 // markerFailure cannot relabel the yard's Incus markers.

@@ -30,17 +30,29 @@ type SourceRename struct {
 	authority *RenameAuthority
 }
 
+// SourceRenameError is a failed phase of PrepareSourceRename: the recovery of
+// an interrupted rename or the preparation of a new one. The caller names the
+// phase, because an owner-local cause replaces any text wrapped around it.
+type SourceRenameError struct {
+	Recovery bool
+	Cause    error
+}
+
+func (failure *SourceRenameError) Error() string { return failure.Cause.Error() }
+func (failure *SourceRenameError) Unwrap() error { return failure.Cause }
+
 // PrepareSourceRename finishes an interrupted rename to target or plans a new
 // one. values is the source environment, home its configuration home. The
-// caller closes a returned rename.
+// caller closes a returned rename. An error is a SourceRenameError or already a
+// complete message.
 func (service Service) PrepareSourceRename(ctx context.Context, home string, values map[string]string, target, sourceID string) (rename *SourceRename, err error) {
 	recovery, pendingRecovery, err := configsync.AssessHostIDRenameRecovery(home)
 	if err != nil {
-		return nil, fmt.Errorf("host rename recovery: %w", err)
+		return nil, &SourceRenameError{Recovery: true, Cause: err}
 	}
 	authority, err := service.ObserveRenameAuthority(ctx, home)
 	if err != nil {
-		return nil, fmt.Errorf("host rename: %w", err)
+		return nil, &SourceRenameError{Cause: err}
 	}
 	defer func() {
 		if err != nil {
@@ -62,14 +74,14 @@ func (service Service) PrepareSourceRename(ctx context.Context, home string, val
 	}
 	rename = &SourceRename{service: service, store: store, authority: authority}
 	if err := GuardLocalRename(store, target); err != nil {
-		return nil, fmt.Errorf("host rename: %w", err)
+		return nil, &SourceRenameError{Cause: err}
 	}
 	if pendingRecovery {
 		if recovery.Target != target {
 			return nil, errors.New("host rename recovery targets a different identity; resume the original rename first")
 		}
 		if err := service.RecoverRename(ctx, recovery, store, authority); err != nil {
-			return nil, fmt.Errorf("host rename recovery: %w", err)
+			return nil, &SourceRenameError{Recovery: true, Cause: err}
 		}
 		current, pending, err := configsync.ResolveHostID(home, nil)
 		if err != nil || pending || current != target {
@@ -79,7 +91,7 @@ func (service Service) PrepareSourceRename(ctx context.Context, home string, val
 		return rename, nil
 	}
 	if err := rename.plan(home, values, target, sourceID); err != nil {
-		return nil, fmt.Errorf("host rename: %w", err)
+		return nil, &SourceRenameError{Cause: err}
 	}
 	return rename, nil
 }
