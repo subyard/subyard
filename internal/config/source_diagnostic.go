@@ -398,6 +398,13 @@ type KnownCause struct {
 	Text, Next string
 }
 
+// publicReason is a refusal of fixed text, without values, that Diagnose
+// renders as it is.
+type publicReason string
+
+func (reason publicReason) Error() string                  { return string(reason) }
+func (reason publicReason) PublicConfigDiagnostic() string { return string(reason) }
+
 // Diagnose classifies each independent cause of err. It renders only source
 // diagnostics, retired-template guidance, typed refusals and known causes,
 // never other text.

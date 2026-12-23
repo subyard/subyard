@@ -41,6 +41,7 @@ type NetworkAudit struct {
 	// be read.
 	Contexts func() ([]domain.Context, []yardnetwork.UnreadYard, error)
 	// Policy is the host network policy of yards; nil without one.
+	// It reports: broken stable yard IDs leave out only their yards.
 	Policy func(yards []domain.Context) *yardnetwork.Service
 	// Sources adds the services that the settings of yards declare.
 	Sources func(policy *yardnetwork.Service, yards []domain.Context)
@@ -67,7 +68,7 @@ func (audit NetworkAudit) Findings(ctx context.Context, egress *Egress) (failure
 	defer func() {
 		var incomplete []string
 		for _, refusal := range notChecked {
-			incomplete = append(incomplete, "yard network policy check is incomplete: "+refusal.Error())
+			incomplete = append(incomplete, "network policy: "+refusal.Error())
 		}
 		failures = append(incomplete, failures...)
 	}()

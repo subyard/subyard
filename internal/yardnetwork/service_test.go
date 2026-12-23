@@ -811,7 +811,7 @@ func TestStatusLeavesOutOnlyTheYardsItCannotRead(t *testing.T) {
 		{name: "contracts", prepare: func(_ *memoryHost, s *Service, _ []Yard) { s.ContractSource = contractsFail },
 			notChecked: "yard b could not be checked: resolve its resource contracts: broken settings"},
 		{name: "binding", prepare: func(_ *memoryHost, _ *Service, yards []Yard) { yards[1].Network = "otherbr0" },
-			notChecked: "yard b could not be checked: its registration differs from its saved network binding, instance yard-b in project subyard-b on bridge incusbr0; restore these settings"},
+			notChecked: "yard b could not be checked: its registration differs from its saved network binding, instance yard-b in project subyard-b on bridge incusbr0 (next: restore these settings)"},
 		{name: "a pair to it stays saved", unread: unreadB, prepare: func(h *memoryHost, s *Service, _ []Yard) {
 			// Without a binding or an instance only its registration names b.
 			h.Snapshot.Yards = append(h.Snapshot.Yards[:1:1], h.Snapshot.Yards[2])
@@ -824,6 +824,44 @@ func TestStatusLeavesOutOnlyTheYardsItCannotRead(t *testing.T) {
 			s.PairSource = func(y Yard) ([]Pair, bool, error) {
 				if y.Name == "a" {
 					return p.Pairs, true, nil
+				}
+				return nil, true, nil
+			}
+		}, notChecked: "yard b could not be checked: broken settings"},
+		{name: "a pair to it stays saved beside a failed declaration", unread: unreadB, prepare: func(h *memoryHost, s *Service, _ []Yard) {
+			h.Snapshot.Yards = append(h.Snapshot.Yards[:1:1], h.Snapshot.Yards[2])
+			p := h.Stored.Policy
+			p.Bindings = append(p.Bindings[:1:1], p.Bindings[2])
+			p.Pairs = []Pair{{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "pool"}}
+			if _, err := h.WritePolicy(ctx, h.Stored, p); err != nil {
+				t.Fatal(err)
+			}
+			s.PairSource = func(y Yard) ([]Pair, bool, error) {
+				if y.Name == "a" {
+					return p.Pairs, true, nil
+				}
+				return nil, false, errors.New("broken profile")
+			}
+		}, drifted: true, notChecked: "yard b could not be checked: broken settings", diagnostic: "resolve network pairs for yard c: broken profile"},
+		{name: "an ACL labelled with its unknown ID", prepare: func(h *memoryHost, s *Service, _ []Yard) {
+			acl := &h.Snapshot.Yards[1].ACL
+			acl.Config = maps.Clone(acl.Config)
+			acl.Config["user.subyard.yard"] = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+			s.UnreadIDs = func() ([]UnreadYard, error) { return unreadB, nil }
+		}, notChecked: "yard b could not be checked: broken settings"},
+		{name: "a pair to its unknown ID stays saved", prepare: func(h *memoryHost, s *Service, _ []Yard) {
+			const id = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+			p := h.Stored.Policy
+			p.Schema = SchemaIDKeyed
+			p.Bindings = slices.Clone(p.Bindings)
+			p.Bindings[1].Yard.Name = id
+			p.Pairs = []Pair{{From: "a", To: id, Protocol: "tcp", Port: 22, Profile: "pool"}}
+			h.Stored.Policy = p
+			s.Host = IDKeyedHost{Host: h, IDs: func() (map[string]string, error) { return nil, nil }}
+			s.UnreadIDs = func() ([]UnreadYard, error) { return unreadB, nil }
+			s.PairSource = func(y Yard) ([]Pair, bool, error) {
+				if y.Name == "a" {
+					return []Pair{{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "pool"}}, true, nil
 				}
 				return nil, true, nil
 			}

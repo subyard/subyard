@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -110,13 +111,25 @@ type Snapshot struct {
 	// DeclaredServices maps each yard whose profiles a service source
 	// resolved to the host and LAN services they declare.
 	DeclaredServices map[string][]HostService `json:",omitempty"`
-	// Unread names the yards a status leaves out because their registration or
-	// saved binding could not be read. Only StatusOf sets it: a plan that
-	// applies anything never leaves a yard out.
+	// Unread names the yards a status left out of Yards because it could not
+	// read their registration, stable ID or saved binding. Only StatusOf sets
+	// it: a plan that applies anything never leaves a yard out.
 	Unread map[string]bool `json:"-"`
 	// Instances counts the Incus instances in every project. It stays out of
 	// plan fingerprints: instances outside the policy come and go.
 	Instances int `json:"-"`
+}
+
+// knownYards names the yards of this host, those a status left out included.
+func (snapshot Snapshot) knownYards() map[string]bool {
+	known := maps.Clone(snapshot.Unread)
+	if known == nil {
+		known = map[string]bool{}
+	}
+	for _, y := range snapshot.Yards {
+		known[y.Name] = true
+	}
+	return known
 }
 
 type Locker interface {

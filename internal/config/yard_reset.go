@@ -37,7 +37,7 @@ func YardFallbackReset(configHome, name string) (bool, error) {
 		return false, nil
 	}
 	if marker.Identity.Mode&0o022 != 0 || !bytes.Equal(marker.Content, []byte(yardResetMarkerContent)) {
-		return false, errors.New("yard reset ownership marker is malformed or has unsafe permissions")
+		return false, publicReason("yard reset ownership marker is malformed or has unsafe permissions")
 	}
 	return true, nil
 }

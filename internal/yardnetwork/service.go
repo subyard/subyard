@@ -49,6 +49,9 @@ type Service struct {
 	// Egress reads the applied host egress rules; a start of a yard under
 	// active isolation refuses without it.
 	Egress EgressHost
+	// UnreadIDs are the yards whose stable ID is unknown, for a report whose
+	// Host leaves them out of its IDs. Only StatusOf consults it.
+	UnreadIDs func() ([]UnreadYard, error)
 	// DefaultOn lets the network-policy stage of yard init turn isolation on
 	// for a new host: one without a saved policy or any Incus instance.
 	DefaultOn bool
@@ -74,6 +77,8 @@ type Status struct {
 type UnreadYard struct {
 	Name string
 	Err  error
+	// Cause tells apart causes whose Err reads alike.
+	Cause string
 }
 
 // UnreadRefusals returns one refusal per cause that names every yard it
@@ -91,16 +96,16 @@ func UnreadRefusals(unread []UnreadYard, refusal func(names []string, cause erro
 	})
 	var refusals []error
 	for len(unread) != 0 {
-		cause := unread[0].Err
+		first := unread[0]
 		var names []string
 		unread = slices.DeleteFunc(unread, func(yard UnreadYard) bool {
-			same := yard.Err.Error() == cause.Error()
+			same := yard.Err.Error() == first.Err.Error() && yard.Cause == first.Cause
 			if same {
 				names = append(names, yard.Name)
 			}
 			return same
 		})
-		refusals = append(refusals, refusal(names, cause))
+		refusals = append(refusals, refusal(names, first.Err))
 	}
 	return refusals
 }
@@ -156,6 +161,7 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 	snapshot, unread, err := s.inspectReadable(ctx, stored.Policy, yards, unread)
 	var plan Plan
 	if err == nil {
+		s.PairSource = s.keepUnnamedPairs(stored.Policy, snapshot.Unread)
 		plan, err = s.prepareFrom(stored, snapshot, Change{})
 	}
 	notChecked := UnreadRefusals(unread, NotChecked)
@@ -194,48 +200,102 @@ func (plan Plan) updatedYards() []string {
 	return names
 }
 
-// inspectReadable observes the yards a status can check and marks the others
-// in the snapshot: the unread ones, a yard registered differently from its
-// saved binding, and one whose resource contracts do not resolve. Plans that
-// apply anything use inspectNetwork, which refuses each of these.
+// inspectReadable observes the yards a status can check and leaves the others
+// out of the snapshot: the unread ones, a yard registered differently from its
+// saved binding, and one whose stable ID or resource contracts do not resolve.
+// Plans that apply anything use inspectNetwork, which refuses each of these.
 func (s Service) inspectReadable(ctx context.Context, policy Policy, yards []Yard, unread []UnreadYard) (Snapshot, []UnreadYard, error) {
 	broken := map[string]bool{}
+	leaveOut := func(yard UnreadYard) {
+		broken[yard.Name] = true
+		unread = append(unread, yard)
+	}
 	for _, yard := range unread {
 		broken[yard.Name] = true
 	}
-	leaveOut := func(name string, err error) {
-		broken[name] = true
-		unread = append(unread, UnreadYard{Name: name, Err: err})
-	}
-	for _, b := range policy.Bindings {
-		if !broken[b.Yard.Name] && slices.ContainsFunc(yards, func(y Yard) bool { return y.Name == b.Yard.Name && y != b.Yard }) {
-			leaveOut(b.Yard.Name, fmt.Errorf("its registration differs from its saved network binding, instance %s in project %s on bridge %s; restore these settings",
-				b.Yard.Instance, b.Yard.Project, b.Yard.Network))
+	var unreadIDs []UnreadYard
+	if s.UnreadIDs != nil {
+		var err error
+		if unreadIDs, err = s.UnreadIDs(); err != nil {
+			return Snapshot{}, unread, fmt.Errorf("read stable yard IDs for the network policy: %w", err)
 		}
 	}
-	yards = slices.DeleteFunc(slices.Clone(yards), func(y Yard) bool { return broken[y.Name] })
-	policy.Bindings = slices.DeleteFunc(slices.Clone(policy.Bindings), func(b Binding) bool { return broken[b.Yard.Name] })
+	if policy.Schema == SchemaIDKeyed && len(unreadIDs) != 0 {
+		for _, yard := range unreadIDs {
+			leaveOut(yard)
+		}
+		// An ID that maps to no yard may be one of theirs.
+		for _, key := range policyKeys(policy) {
+			if domain.YardIDShape(key) && !slices.ContainsFunc(yards, func(y Yard) bool { return y.Name == key }) {
+				broken[key] = true
+			}
+		}
+	}
+	bindings := map[string]Yard{}
+	for _, b := range policy.Bindings {
+		bindings[b.Yard.Name] = b.Yard
+	}
+	yards = slices.DeleteFunc(slices.Clone(yards), func(y Yard) bool {
+		saved, bound := bindings[y.Name]
+		if !bound || saved == y {
+			return false
+		}
+		leaveOut(UnreadYard{Name: y.Name, Err: fmt.Errorf("its registration differs from its saved network binding, instance %s in project %s on bridge %s (next: restore these settings)",
+			saved.Instance, saved.Project, saved.Network)})
+		return true
+	})
 	yards, err := mergeYards(yards, policy)
 	if err != nil {
 		return Snapshot{}, unread, err
 	}
-	snapshot, err := s.Host.InspectNetwork(ctx, yards)
+	leftOut := func(name string) bool { return broken[name] }
+	// A saved identity of a left out yard may conflict with its instance.
+	snapshot, err := s.Host.InspectNetwork(ctx, slices.DeleteFunc(yards, func(y Yard) bool { return leftOut(y.Name) }))
 	if err != nil {
 		return Snapshot{}, unread, err
 	}
-	if s.ContractSource != nil {
-		for i := range snapshot.Yards {
-			yard := &snapshot.Yards[i]
-			if broken[yard.Name] {
-				continue
+	for i := range snapshot.Yards {
+		yard := &snapshot.Yards[i]
+		if leftOut(yard.Name) {
+			continue
+		}
+		// A name-keyed policy needs an ID only for an ACL labelled with one.
+		if label := yard.ACL.Config[aclYardLabel]; yard.ACL.Exists && label != yard.Name && domain.YardIDShape(label) {
+			for _, unknown := range unreadIDs {
+				if unknown.Name == yard.Name {
+					leaveOut(unknown)
+				}
 			}
+		}
+		if s.ContractSource != nil && !leftOut(yard.Name) {
 			if yard.IngressContracts, err = s.ContractSource(yard.Yard); err != nil {
-				leaveOut(yard.Name, fmt.Errorf("resolve its resource contracts: %w", err))
+				leaveOut(UnreadYard{Name: yard.Name, Err: fmt.Errorf("resolve its resource contracts: %w", err)})
 			}
 		}
 	}
+	// The host also lists the instances of yards it was not asked for.
+	snapshot.Yards = slices.DeleteFunc(snapshot.Yards, func(y ObservedYard) bool { return leftOut(y.Name) })
 	snapshot.Unread = broken
 	return snapshot, unread, nil
+}
+
+// keepUnnamedPairs has a report compare no pair to a yard whose stable ID is
+// unknown: the saved pair may name it by an ID that maps to no yard.
+func (s Service) keepUnnamedPairs(policy Policy, unread map[string]bool) func(Yard) ([]Pair, bool, error) {
+	source := s.PairSource
+	if source == nil || policy.Schema != SchemaIDKeyed || !slices.ContainsFunc(slices.Collect(maps.Keys(unread)), domain.YardIDShape) {
+		return source
+	}
+	return func(y Yard) ([]Pair, bool, error) {
+		pairs, found, err := source(y)
+		pairs = slices.DeleteFunc(slices.Clone(pairs), func(pair Pair) bool { return unread[pair.To] })
+		for _, pair := range policy.Pairs {
+			if pair.From == y.Name && pair.Profile != "" && unread[pair.To] {
+				pairs = append(pairs, pair)
+			}
+		}
+		return pairs, found, err
+	}
 }
 
 // unsavedDeclarations reports the declarations that resolved in snapshot and
@@ -243,13 +303,7 @@ func (s Service) inspectReadable(ctx context.Context, policy Policy, yards []Yar
 func unsavedDeclarations(policy Policy, snapshot Snapshot) []string {
 	var findings []string
 	declared := policy
-	known := map[string]bool{}
-	for _, y := range snapshot.Yards {
-		known[y.Name] = true
-	}
-	for name := range snapshot.Unread {
-		known[name] = true
-	}
+	known := snapshot.knownYards()
 	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredPairs)) {
 		// As the planner does, pairs to a yard this host no longer has are not saved.
 		pairs := slices.DeleteFunc(slices.Clone(snapshot.DeclaredPairs[name]), func(pair Pair) bool { return !known[pair.To] })
@@ -299,9 +353,6 @@ func (s Service) prepareFrom(stored StoredPolicy, snapshot Snapshot, change Chan
 	if s.PairSource != nil {
 		snapshot.DeclaredPairs = map[string][]Pair{}
 		for _, observed := range snapshot.Yards {
-			if snapshot.Unread[observed.Name] {
-				continue
-			}
 			pairs, found, resolveErr := s.PairSource(observed.Yard)
 			if resolveErr != nil {
 				resolveErrs = append(resolveErrs, fmt.Errorf("resolve network pairs for yard %s: %w", observed.Name, resolveErr))
@@ -313,9 +364,6 @@ func (s Service) prepareFrom(stored StoredPolicy, snapshot Snapshot, change Chan
 	if s.ServiceSource != nil {
 		snapshot.DeclaredServices = map[string][]HostService{}
 		for _, observed := range snapshot.Yards {
-			if snapshot.Unread[observed.Name] {
-				continue
-			}
 			services, found, resolveErr := s.ServiceSource(observed.Yard)
 			if resolveErr != nil {
 				resolveErrs = append(resolveErrs, fmt.Errorf("resolve network services for yard %s: %w", observed.Name, resolveErr))

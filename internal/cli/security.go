@@ -68,7 +68,7 @@ func (cli *CLI) networkAudit(loaded config.Loaded) security.NetworkAudit {
 	return security.NetworkAudit{
 		Yard:     loaded.Context,
 		Contexts: func() ([]domain.Context, []yardnetwork.UnreadYard, error) { return cli.reportYardContexts(loaded) },
-		Policy:   cli.networkService,
+		Policy:   cli.reportNetworkService,
 		Sources:  cli.declarationSources,
 	}
 }

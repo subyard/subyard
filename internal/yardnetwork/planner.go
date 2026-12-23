@@ -76,13 +76,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		captured.Yards[i].InstanceInfo = captured.Yards[i].InstanceInfo.LifecycleBinding()
 	}
 	plan := Plan{Before: stored, Change: change, Snapshot: captured}
-	known := map[string]bool{}
+	known := snapshot.knownYards()
 	for _, y := range snapshot.Yards {
-		known[y.Name] = true
 		plan.Yards = append(plan.Yards, y.Yard)
-	}
-	for name := range snapshot.Unread {
-		known[name] = true
 	}
 	for _, link := range []*Link{change.Link, change.Unlink} {
 		if link != nil && (!known[link.A] || !known[link.B]) {
@@ -175,7 +171,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		}
 		for _, y := range snapshot.Yards {
 			b, exists := bindings[y.Name]
-			if !exists || snapshot.Unread[y.Name] {
+			if !exists {
 				continue
 			}
 			removing := slices.Contains(p.Removing, y.Name)
@@ -378,9 +374,6 @@ func planBindings(p *Policy, s Snapshot) error {
 		reserved[b.Yard.Network][b.IPv4] = true
 	}
 	for _, y := range s.Yards {
-		if s.Unread[y.Name] {
-			continue
-		}
 		removing := slices.Contains(p.Removing, y.Name)
 		if p.Isolation && !removing && y.ProjectConfig["features.networks"] == "true" {
 			return fmt.Errorf("yard %s must use the default project's managed bridge namespace", y.Name)

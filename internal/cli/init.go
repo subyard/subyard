@@ -513,33 +513,25 @@ func (cli *CLI) powerYardContexts(current config.Loaded) ([]domain.Context, erro
 // a change needs the complete set. Only reports use reportYardContexts.
 func (cli *CLI) powerYardContextsLocked(current config.Loaded, locked bool) ([]domain.Context, error) {
 	contexts, unread, err := cli.readYardContexts(current, locked)
-	if err != nil {
+	refusals := yardnetwork.UnreadRefusals(unread, func(names []string, cause error) error {
+		for index, name := range names {
+			names[index] = strconv.Quote(name)
+		}
+		return fmt.Errorf("load power context %s: %w", strings.Join(names, ", "), cause)
+	})
+	if err := domain.CollectOrderedRefusals(append(refusals, err)...); err != nil {
 		return nil, err
-	}
-	if len(unread) != 0 {
-		return nil, domain.CollectOrderedRefusals(yardnetwork.UnreadRefusals(unread, func(names []string, cause error) error {
-			for index, name := range names {
-				names[index] = strconv.Quote(name)
-			}
-			return fmt.Errorf("load power context %s: %w", strings.Join(names, ", "), cause)
-		})...)
 	}
 	return contexts, nil
 }
 
 // readYardContexts returns the registered local yards that load and, apart,
-// each registered yard that does not. It fails when it cannot tell which
-// yards are registered.
+// each registered yard that does not. The error says that some registrations
+// could not be listed.
 func (cli *CLI) readYardContexts(current config.Loaded, locked bool) ([]domain.Context, []yardnetwork.UnreadYard, error) {
 	configHome := current.Context.Paths.ConfigHome
-	names, namesErr := config.YardNames(configHome)
-	if namesErr != nil {
-		// A broken registration keeps its name, and loading it says why.
-		var err error
-		if names, err = config.LocalBatchYardNames(configHome); err != nil {
-			return nil, nil, err
-		}
-	}
+	// A broken registration keeps its name here, and loading it says why.
+	names, namesErr := config.LocalBatchYardNames(configHome)
 	var unread []yardnetwork.UnreadYard
 	operatorHome := current.Context.Paths.OperatorHome
 	result := make([]domain.Context, 0, len(names))
@@ -567,10 +559,7 @@ func (cli *CLI) readYardContexts(current config.Loaded, locked bool) ([]domain.C
 			result = append(result, loaded.Context)
 		}
 	}
-	if namesErr != nil && len(unread) == 0 {
-		return nil, nil, namesErr
-	}
-	return result, unread, nil
+	return result, unread, namesErr
 }
 
 func (execution *initExecution) prepareStages(ctx context.Context, stages []application.ReconcileStage) error {

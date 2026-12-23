@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -66,7 +68,7 @@ func TestNetworkReportsCheckTheOtherYardsBesideBrokenOnes(t *testing.T) {
 		twice     = "both yards/beta/config.env and yards/beta.env exist. Merge their settings into one file and remove the other"
 		beta      = "yard beta could not be checked: " + twice + " (next: merge the named files into one, then run config validate)"
 		gamma     = "yard gamma could not be checked: yards/gamma/config.env:1: SSH_PORT (local scalar settings): invalid port value; must be in range 1..65535 (next: correct the named configuration source, then run config validate)"
-		binding   = "yard beta could not be checked: its registration differs from its saved network binding, instance yard-beta in project subyard-beta on bridge incusbr0; restore these settings"
+		binding   = "yard beta could not be checked: its registration differs from its saved network binding, instance yard-beta in project subyard-beta on bridge incusbr0 (next: restore these settings)"
 		drift     = "the network settings of yard alpha are not converged; repair the yards that could not be checked, then run yard network reconcile"
 		loadBeta  = `load power context "beta": ` + twice
 		loadGamma = `load power context "gamma": $CONFIG/yards/gamma/config.env:1: SSH_PORT (scalar settings): invalid port value; must be in range 1..65535`
@@ -133,7 +135,7 @@ func TestNetworkReportsCheckTheOtherYardsBesideBrokenOnes(t *testing.T) {
 			run = fixture.Run(options, "security", "--quiet")
 			stderr = ""
 			for _, broken := range test.broken {
-				stderr += "  [fail] yard network policy check is incomplete: " + broken + "\n"
+				stderr += "  [fail] network policy: " + broken + "\n"
 			}
 			if test.drifted {
 				stderr += "  [fail] yard network policy is not converged: " + drift + "\n"
@@ -208,5 +210,123 @@ func TestChangesRefuseBesideUnreadableYards(t *testing.T) {
 	refused("public ingress", err)
 	if len(host.Events) != 0 {
 		t.Errorf("the host changed: %v", host.Events)
+	}
+}
+
+// With a policy keyed by stable ID, a bad identity record leaves out only the
+// yards it concerns; a change still needs every record.
+func TestNetworkReportsLeaveOutYardsWithoutAUsableStableID(t *testing.T) {
+	ids := map[string]string{"default": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a01", "alpha": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a02",
+		"beta": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a03", "gamma": "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a04"}
+	record := func(fixture *cliFixture, name, id string) {
+		fixture.Write(config.YardIdentityPath(fixture.ConfigHome, name), `{"schema":1,"id":"`+id+`"}`+"\n")
+	}
+	const (
+		garbage = "could not be checked: yards/beta/identity.json (local yard identity record): invalid record (next: "
+		shared  = "yards beta, gamma could not be checked: another yard records the same stable yard ID (next: run yard migrate to give each its own)"
+	)
+	for _, test := range []struct {
+		name    string
+		prepare func(*cliFixture)
+		drifted bool
+		broken  string
+		refused string
+	}{
+		{name: "none"},
+		{name: "garbage", prepare: func(fixture *cliFixture) { record(fixture, "beta", "beta") }, broken: "yard beta " + garbage, refused: "invalid record"},
+		{name: "shared beside a drifted yard", prepare: func(fixture *cliFixture) { record(fixture, "gamma", ids["beta"]) }, drifted: true,
+			broken: shared, refused: "yards beta and gamma share one stable yard ID"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, host, options := brokenYardsFixture(t)
+			for name, id := range ids {
+				record(fixture, name, id)
+			}
+			if run := fixture.Run(options, "network", "link", "alpha", "beta", "--yes"); run.Code != 0 {
+				t.Fatalf("link: %s", run.Stderr)
+			}
+			host.Events = nil
+			if test.prepare != nil {
+				test.prepare(fixture)
+			}
+			if run := fixture.Run(options, "network", "status"); run.Code != 0 {
+				t.Errorf("a policy keyed by name needed the records: %s%s", run.Stdout, run.Stderr)
+			}
+			policy := host.Stored.Policy
+			policy.Schema, policy.Links = yardnetwork.SchemaIDKeyed, []yardnetwork.Link{{A: ids["alpha"], B: ids["beta"]}}
+			policy.Bindings = slices.Clone(policy.Bindings)
+			for index := range policy.Bindings {
+				policy.Bindings[index].Yard.Name = ids[policy.Bindings[index].Yard.Name]
+			}
+			host.Stored.Policy = policy
+			if test.drifted {
+				host.Snapshot.Yards[1].ProjectConfig["restricted.networks.access"] = "foreign"
+			}
+			status, audit := fixture.Run(options, "network", "status"), fixture.Run(options, "security", "--quiet")
+			if test.broken == "" {
+				if status.Code != 0 || !strings.Contains(status.Stdout, "converged=true") || audit.Code != 0 {
+					t.Error("reports beside readable records failed")
+				}
+				return
+			}
+			converged, drift := "converged=unknown", 0
+			if test.drifted {
+				converged, drift = "converged=false", 1
+			}
+			for _, output := range []string{status.Stdout, audit.Stderr} {
+				if strings.Count(output, test.broken) != 1 || strings.Count(output, "could not be checked:") != 1 ||
+					strings.Count(output, "the network settings of yard alpha are not converged") != drift {
+					t.Errorf("report = %s", output)
+				}
+			}
+			if status.Code != 1 || audit.Code != 1 || !strings.Contains(status.Stdout, converged) {
+				t.Error("an incomplete report passed")
+			}
+			for _, change := range []string{"link default alpha", "isolation off", "reconcile"} {
+				run := fixture.Run(options, append([]string{"network"}, strings.Fields(change+" --yes")...)...)
+				if run.Code == 0 || !strings.Contains(run.Stderr, test.refused) {
+					t.Errorf("%s: exit=%d stderr=%q", change, run.Code, run.Stderr)
+				}
+			}
+			if len(host.Events) != 0 {
+				t.Errorf("the host changed: %v", host.Events)
+			}
+		})
+	}
+}
+
+// Causes that read alike without their details stay apart, and a fixed reason
+// is shown.
+func TestNetworkReportsKeepDifferentCausesApart(t *testing.T) {
+	fixture, _, options := brokenYardsFixture(t)
+	fixture.Write(config.YardResetMarkerPath(fixture.ConfigHome, "beta"), "foreign\n")
+	run := fixture.Run(options, "network", "status")
+	if run.Code != 1 || !strings.Contains(run.Stdout, "yard beta could not be checked: yard reset ownership marker is malformed or has unsafe permissions") {
+		t.Errorf("exit=%d stdout=%q", run.Code, run.Stdout)
+	}
+	first, second := unreadYard(fixture.ConfigHome, "beta", errors.New("secret one")), unreadYard(fixture.ConfigHome, "gamma", errors.New("secret two"))
+	refusals := yardnetwork.UnreadRefusals([]yardnetwork.UnreadYard{first, second}, yardnetwork.NotChecked)
+	if len(refusals) != 2 || strings.Contains(errors.Join(refusals...).Error(), "secret") {
+		t.Errorf("refusals = %v", refusals)
+	}
+}
+
+// An unreadable list of registrations is refused beside the yards that do not load.
+func TestUnlistedRegistrationsAreRefusedBesideUnreadableYards(t *testing.T) {
+	fixture, _, options := brokenYardsFixture(t)
+	program := fixture.New(options)
+	loaded, err := program.loadContext("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "gamma", "config.env"), "SSH_PORT=none\n")
+	fixture.Write(filepath.Join(fixture.ConfigHome, config.GitSettingsRelativePath, "yards"), "")
+	_, listErr := config.LocalBatchYardNames(fixture.ConfigHome)
+	_, changeErr := program.powerYardContextsLocked(loaded, false)
+	_, _, reportErr := program.reportYardContexts(loaded)
+	for _, err := range []error{changeErr, reportErr} {
+		if listErr == nil || err == nil || !strings.Contains(err.Error(), listErr.Error()) || !strings.Contains(err.Error(), "yards/gamma/config.env:1") {
+			t.Errorf("refusal = %v, want %v too", err, listErr)
+		}
 	}
 }
