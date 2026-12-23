@@ -124,9 +124,7 @@ func (prepared *preparedCommand) prepareRemoteProjectExport(ctx context.Context)
 	}
 	prepared.useOwnerPlan(remote.Exact.Plan)
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		result, report, err := remote.Run(ctx)
-		writeAdapterDiagnostics(diagnostics, report)
-		return result, err
+		return remote.Run(ctx, func(report string) { writeAdapterDiagnostics(diagnostics, report) })
 	}
 	return nil
 }

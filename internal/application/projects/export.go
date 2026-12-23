@@ -347,21 +347,21 @@ func (service Service) PrepareRemoteExport(ctx context.Context, project *Executi
 }
 
 // Run compares the retained source with the owner's project and publishes the
-// patch. The second result reports the outcome.
-func (remote *RemoteExport) Run(ctx context.Context) (result domain.AdapterResult, report string, runErr error) {
+// patch. report receives the outcome before the temporary draft is cleaned up.
+func (remote *RemoteExport) Run(ctx context.Context, report func(diagnostics string)) (result domain.AdapterResult, runErr error) {
 	service, project, session, descriptor := remote.service, remote.project, remote.session, remote.descriptor
 	if err := service.CheckSource(ctx, project); err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	if err := project.ControllerExport.Check(); err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	response, err := session.Execute(ctx, remote.Exact)
 	if err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	if response.Result.Status != "ok" {
-		return domain.AdapterResult{}, "", errors.New("owner export authorization response mismatch")
+		return domain.AdapterResult{}, errors.New("owner export authorization response mismatch")
 	}
 	identity, _ := response.Result.Output["temporaryIdentity"].(string)
 	var draft *application.ProjectExportDraft
@@ -369,15 +369,15 @@ func (remote *RemoteExport) Run(ctx context.Context) (result domain.AdapterResul
 	if identity != "" {
 		encoded, err := json.Marshal(response.Result.Output["project"])
 		if err != nil {
-			return domain.AdapterResult{}, "", err
+			return domain.AdapterResult{}, err
 		}
 		var ownerRecord domain.ProjectRecord
 		if err := json.Unmarshal(encoded, &ownerRecord); err != nil {
-			return domain.AdapterResult{}, "", err
+			return domain.AdapterResult{}, err
 		}
 		observed, _ := response.Result.Output["observedTree"].(string)
 		if ownerRecord != project.Record || !validExportDigest(observed) {
-			return domain.AdapterResult{}, "", errors.New("owner authorized a different export project")
+			return domain.AdapterResult{}, errors.New("owner authorized a different export project")
 		}
 		yard := project.Loaded.Context
 		yard.YardName = yard.OwnerYardName
@@ -387,24 +387,26 @@ func (remote *RemoteExport) Run(ctx context.Context) (result domain.AdapterResul
 		runner = application.ProjectActionRunner{Data: service.Data(), Archive: service.Archiver(), PreparedArchive: project.PreparedArchive, Exports: project.ControllerExport, Yard: yard, Project: ownerRecord, ExportObservedTree: observed, ExportSourceTree: descriptor.SourceTree, VerifyPrepared: true}
 		draft, err = runner.PrepareExport(ctx, remote.Exact.Plan.OperationID, identity)
 		if err != nil {
-			return domain.AdapterResult{}, "", err
+			return domain.AdapterResult{}, err
 		}
 		defer func() { runErr = errors.Join(runErr, draft.Close()) }()
 	}
 	if err := session.FinalizeProject(ctx, remote.Exact, &response); err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	if response.Result.OperationID != remote.Exact.Plan.OperationID || response.Result.Status != "ok" {
-		return domain.AdapterResult{}, "", errors.New("owner export verification response mismatch")
+		return domain.AdapterResult{}, errors.New("owner export verification response mismatch")
 	}
 	result = domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: remote.Exact.Plan.OperationID, Status: "ok", Output: map[string]any{"projectId": project.Record.ProjectID, "yardPath": project.Record.YardPath}}
 	if draft == nil || !draft.Changed {
-		return result, fmt.Sprintf("no changes in the yard (%s)\n", project.Record.Name), nil
+		report(fmt.Sprintf("no changes in the yard (%s)\n", project.Record.Name))
+		return result, nil
 	}
 	path, err := runner.PublishExport(ctx, draft)
 	if err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	result.Output["patch"] = path
-	return result, fmt.Sprintf("exported %s\npatch: %s\n", project.Record.Name, path), nil
+	report(fmt.Sprintf("exported %s\npatch: %s\n", project.Record.Name, path))
+	return result, nil
 }
