@@ -7,7 +7,6 @@ package sessions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -31,20 +30,29 @@ type Terminal interface {
 type Service struct {
 	Incus    func() ports.IncusReader
 	Terminal Terminal
-	// YardCommand is the yard command that addresses a yard, for repair hints.
-	YardCommand func(domain.Context) string
-	// UsageRepair is the repair a forwarding controller names for its operator.
-	UsageRepair string
 }
+
+// Refusals of a session. Their text is the caller's: it names the command.
+var (
+	ErrNotRunning    = errors.New("instance is stopped")
+	ErrNoUsageTool   = errors.New("usage tool is absent")
+	ErrNoProjectPath = errors.New("project directory is unknown")
+)
+
+// InstanceError is a yard instance that could not be read.
+type InstanceError struct{ Cause error }
+
+func (err *InstanceError) Error() string { return err.Cause.Error() }
+func (err *InstanceError) Unwrap() error { return err.Cause }
 
 // Logs admits a journal session.
 func (service Service) Logs(ctx context.Context, yard domain.Context, journal []string) ([]string, error) {
 	instance, err := service.Incus().Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 	if err != nil {
-		return nil, fmt.Errorf("instance %q is unavailable: %w", yard.YardInstanceName, err)
+		return nil, &InstanceError{Cause: err}
 	}
 	if !strings.EqualFold(instance.Status, "running") {
-		return nil, errors.New("yard is not running")
+		return nil, ErrNotRunning
 	}
 	arguments := []string{"exec", yard.YardInstanceName, "--project", yard.IncusProject, "--"}
 	return append(arguments, journal...), nil
@@ -53,15 +61,11 @@ func (service Service) Logs(ctx context.Context, yard domain.Context, journal []
 // Usage admits a ccusage report.
 func (service Service) Usage(ctx context.Context, yard domain.Context, report []string) ([]string, error) {
 	if !service.Running(ctx, yard) {
-		return nil, errors.New("yard is not running")
+		return nil, ErrNotRunning
 	}
 	if _, err := service.Terminal.Output(ctx, IncusClient, "exec", yard.YardInstanceName, "--project", yard.IncusProject,
 		"--", "sh", "-eu", "-c", "[ -f /usr/local/bin/ccusage ] && [ ! -L /usr/local/bin/ccusage ] && [ -x /usr/local/bin/ccusage ]"); err != nil {
-		hint := service.UsageRepair
-		if hint == "" {
-			hint = service.YardCommand(yard) + " init"
-		}
-		return nil, fmt.Errorf("/usr/local/bin/ccusage is missing or not executable; repair with: %s", hint)
+		return nil, ErrNoUsageTool
 	}
 	return usageArguments(yard, report), nil
 }
@@ -92,12 +96,12 @@ func (service Service) Shell(ctx context.Context, yard domain.Context, shell She
 	directory := "/home/" + yard.DevUser
 	if shell.Selector != "" {
 		if shell.Path == "" {
-			return nil, fmt.Errorf("project %q has no yard path", shell.Selector)
+			return nil, ErrNoProjectPath
 		}
 		directory = shell.Path
 	}
 	if !service.Running(ctx, yard) {
-		return nil, fmt.Errorf("yard is not running - start it: %s start", service.YardCommand(yard))
+		return nil, ErrNotRunning
 	}
 	return shellArguments(yard, shell.Root, directory, shell.Command), nil
 }
