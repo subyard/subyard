@@ -155,7 +155,8 @@ Read by task; links are relative to this skill.
   - planned leased-VM checks for owned lanes with no Periodic E2E entry.
     `python3 dev/ci/plan-periodic-checks.py` lists both default checks and checks marked `manual`
     that must be named in a dispatch. A new release lane needs an entry in `CI_HOSTED_CHECKS` in
-    `dev/release-acceptance.py`: release acceptance counts only hosted and CI-prepared results;
+    `dev/release-acceptance.py`; published-upgrade lanes follow the baseline pins instead.
+    Release acceptance counts only hosted and CI-prepared results;
   - required review.
 - A member's approving review of the current head shows in
   `gh pr view NUMBER --json headRefOid,latestReviews`. After consent, update the statistics, then

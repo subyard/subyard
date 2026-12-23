@@ -16,19 +16,7 @@
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance"], "id": "vm:p0-yard-maintenance"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "disabled-components"], "id": "vm:disabled-components"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/anchor"], "id": "vm:published-upgrade/anchor"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.31.0"], "id": "vm:published-upgrade/0.31.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.32.0"], "id": "vm:published-upgrade/0.32.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.33.0"], "id": "vm:published-upgrade/0.33.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.34.0"], "id": "vm:published-upgrade/0.34.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.35.0"], "id": "vm:published-upgrade/0.35.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.36.0"], "id": "vm:published-upgrade/0.36.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.37.0"], "id": "vm:published-upgrade/0.37.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.38.0"], "id": "vm:published-upgrade/0.38.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.39.0"], "id": "vm:published-upgrade/0.39.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.39.1"], "id": "vm:published-upgrade/0.39.1"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.40.0"], "id": "vm:published-upgrade/0.40.0"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.40.1"], "id": "vm:published-upgrade/0.40.1"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.41.0"], "id": "vm:published-upgrade/0.41.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/VERSION"], "id": "vm:published-upgrade/VERSION"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/container"], "id": "vm:integration-selection/container"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/default"], "id": "vm:integration-selection/default"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/special"], "id": "vm:integration-selection/special"}
@@ -76,19 +64,7 @@
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "yard-maintenance"], "id": "p0-yard-maintenance", "timeout_seconds": 7200}
 {"command": ["bash", "dev/e2e/disabled-components-release.sh"], "id": "disabled-components", "timeout_seconds": 5400}
 {"command": ["bash", "dev/e2e/published-upgrade.sh", "anchor", "claude opencode pi"], "id": "published-upgrade/anchor", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.31.0", "all"], "id": "published-upgrade/0.31.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.32.0", "all"], "id": "published-upgrade/0.32.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.33.0", "all"], "id": "published-upgrade/0.33.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.34.0", "all"], "id": "published-upgrade/0.34.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.35.0", "all"], "id": "published-upgrade/0.35.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.36.0", "all"], "id": "published-upgrade/0.36.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.37.0", "all"], "id": "published-upgrade/0.37.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.38.0", "all"], "id": "published-upgrade/0.38.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.39.0", "all"], "id": "published-upgrade/0.39.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.39.1", "all"], "id": "published-upgrade/0.39.1", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.40.0", "all"], "id": "published-upgrade/0.40.0", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.40.1", "all"], "id": "published-upgrade/0.40.1", "lease": {}, "timeout_seconds": 3600}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.41.0", "all"], "id": "published-upgrade/0.41.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "VERSION", "all"], "id": "published-upgrade/VERSION", "lease": {}, "timeout_seconds": 3600}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "container"], "id": "integration-selection/container", "lease": {}, "timeout_seconds": 3000}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "default"], "id": "integration-selection/default", "lease": {}, "timeout_seconds": 1200}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "special"], "id": "integration-selection/special", "lease": {}, "timeout_seconds": 2400}
@@ -137,18 +113,6 @@
 {"id": "vm:p0-release-smoke/ubuntu-24.04", "job": "nested"}
 {"id": "vm:p0-release-smoke/ubuntu-26.04", "job": "nested"}
 {"id": "vm:p0-yard-maintenance", "job": "check"}
-{"id": "vm:published-upgrade/0.31.0", "job": "check"}
-{"id": "vm:published-upgrade/0.32.0", "job": "check"}
-{"id": "vm:published-upgrade/0.33.0", "job": "check"}
-{"id": "vm:published-upgrade/0.34.0", "job": "check"}
-{"id": "vm:published-upgrade/0.35.0", "job": "check"}
-{"id": "vm:published-upgrade/0.36.0", "job": "check"}
-{"id": "vm:published-upgrade/0.37.0", "job": "check"}
-{"id": "vm:published-upgrade/0.38.0", "job": "check"}
-{"id": "vm:published-upgrade/0.39.0", "job": "check"}
-{"id": "vm:published-upgrade/0.39.1", "job": "check"}
-{"id": "vm:published-upgrade/0.40.0", "job": "check"}
-{"id": "vm:published-upgrade/0.40.1", "job": "check"}
-{"id": "vm:published-upgrade/0.41.0", "job": "check"}
+{"id": "vm:published-upgrade/VERSION", "job": "check"}
 {"id": "vm:published-upgrade/anchor", "job": "check"}
 {"id": "vm:staging-reliability", "job": "check"}
