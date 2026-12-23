@@ -998,12 +998,12 @@ class Worker:
             cancel_approval(self.root, self.approvals / (name + '.json'))
         self.state.update(status=self.outcome or 'failed', pending_approvals=[],
                           cause=self.redact(self.cause or {'source': 'unknown'}))
-        # The terminal event precedes the result, which is what wait and readers observe.
+        # The terminal event and log entry precede the result, which is what wait and readers observe.
         with suppress(OSError, ValueError):
             self.record(self.state['status'], cause=self.state['cause'])
+        self.trace('decision', action='publish', status=self.state['status'], cause=self.state['cause'])
         publish_result(self.root, self.state, self.model, self.tokens,
                        round(time.time() - self.state['started_at'], 3), self.answers)
-        self.trace('decision', action='publish', status=self.state['status'], cause=self.state['cause'])
 
 
 def process_stat(pid):
@@ -1256,8 +1256,8 @@ def publish_failure(root, state, deadline=None):
     with lock:
         with suppress(OSError, ValueError):
             record_event(root, state['status'], cause=state.get('cause'))
+        trace(root, 'decision', action='publish', status=state['status'], cause=state.get('cause'))
         publish_result(root, state, state.get('model'))
-    trace(root, 'decision', action='publish', status=state['status'], cause=state.get('cause'))
     return True
 
 
