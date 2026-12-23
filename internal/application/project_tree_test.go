@@ -90,17 +90,3 @@ func TestProjectTreeReadOnlyObservationMatchesArchiveAndDetectsChanges(t *testin
 		t.Fatalf("change detected=%t err=%v", changed != observed, err)
 	}
 }
-
-func TestProjectTreeGuestProgramSizes(t *testing.T) {
-	for _, excludeGit := range []bool{false, true} {
-		stub := &projectDataStub{}
-		if _, err := ObserveProjectContentDigest(t.Context(), stub, domain.Context{}, "/srv/workspaces/example", excludeGit); err != nil {
-			t.Fatal(err)
-		}
-		if len(stub.requests) != 2 {
-			t.Fatalf("got %d project tree probes, want 2", len(stub.requests))
-		}
-		testkit.CheckGuestProgramSize(t, "project tree type probe", stub.requests[0].Command[2])
-		testkit.CheckGuestProgramSize(t, "project tree hash probe", stub.requests[1].Command[2])
-	}
-}

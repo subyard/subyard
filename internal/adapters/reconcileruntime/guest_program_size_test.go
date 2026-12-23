@@ -11,6 +11,31 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
+// Linux refuses a single argument longer than 128 KiB, counting its NUL.
+// The threshold leaves room to move a grown program to stdin or compress it
+// before the limit breaks setup.
+const (
+	guestArgumentLimit     = 128 * 1024
+	guestArgumentThreshold = guestArgumentLimit / 4 * 3
+)
+
+func checkGuestProgramSize(t *testing.T, command []string, positions ...int) {
+	t.Helper()
+	for _, index := range positions {
+		if index >= len(command) || command[index] == "" {
+			t.Fatalf("guest command has no program at argv[%d]", index)
+		}
+		size := len(command[index]) + 1
+		t.Logf("argv[%d]: %d bytes, %d%% of the limit", index, size, size*100/guestArgumentLimit)
+		if size > guestArgumentThreshold {
+			t.Errorf("guest program in argv[%d] is %d bytes, above the %d-byte threshold (Linux limit %d): send it or its embedded data on stdin, or compress it",
+				index, size, guestArgumentThreshold, guestArgumentLimit)
+		}
+	}
+}
+
+// TestGuestProgramSizes measures the programs assembled from embedded files,
+// as the production code passes them to the guest.
 func TestGuestProgramSizes(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err != nil {
@@ -31,7 +56,7 @@ func TestGuestProgramSizes(t *testing.T) {
 			if len(guest.ExecCalls) != 1 {
 				t.Fatalf("got %d guest calls, want 1", len(guest.ExecCalls))
 			}
-			testkit.CheckGuestCommandSize(t, guest.ExecCalls[0].Request.Command, append([]int{3}, extra...)...)
+			checkGuestProgramSize(t, guest.ExecCalls[0].Request.Command, append([]int{3}, extra...)...)
 		})
 	}
 	// The fake records the command and returns a transport error. The size
@@ -83,7 +108,7 @@ func TestGuestProgramSizes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			testkit.CheckGuestCommandSize(t, request.Command, 3)
+			checkGuestProgramSize(t, request.Command, 3)
 		})
 	}
 	t.Run("compare and write", func(t *testing.T) {
@@ -91,7 +116,7 @@ func TestGuestProgramSizes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		testkit.CheckGuestCommandSize(t, request.Command, 3)
+		checkGuestProgramSize(t, request.Command, 3)
 	})
 	check("raw token observation", func() {
 		_, _ = configmaterial.Observe(ctx, guest, runtime.Yard, []configmaterial.Desired{{Destination: "/home/dev/config"}})

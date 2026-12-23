@@ -103,11 +103,7 @@ func TestPublishHostErrorsWritesTheSnapshotIntoTheRunningYard(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(fixture.Root, hostErrorsProgram)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	source, err := os.ReadFile(filepath.Join(repositoryRoot(t), hostErrorsProgram))
-	if err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, filepath.Join(fixture.Root, hostErrorsProgram), source, 0o644)
+	testkit.WriteFile(t, filepath.Join(fixture.Root, hostErrorsProgram), []byte("# facts helper\n"), 0o644)
 	if err := (audit.RPCErrorLog{Home: home}).Append(context.Background(), audit.RPCError{
 		At: time.Now(), Yard: "work", Request: "r1", Method: rpc.MethodOperationPlan, Code: string(rpc.CodePlanFailed), Error: refusalSentinel,
 	}); err != nil {
@@ -124,9 +120,8 @@ func TestPublishHostErrorsWritesTheSnapshotIntoTheRunningYard(t *testing.T) {
 		t.Fatalf("exec calls=%#v", incus.ExecCalls)
 	}
 	call := incus.ExecCalls[0]
-	testkit.CheckGuestCommandSize(t, call.Request.Command, 3)
 	if call.Project != "subyard-work" || call.Name != "yard" || len(call.Request.Command) != 5 ||
-		call.Request.Command[3] != string(source) || call.Request.Command[4] != "host-errors-put" {
+		call.Request.Command[3] != "# facts helper\n" || call.Request.Command[4] != "host-errors-put" {
 		t.Fatalf("call=%#v", call)
 	}
 	if strings.Contains(string(call.Request.Stdin), refusalSentinel) {
