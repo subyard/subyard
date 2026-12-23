@@ -1,5 +1,5 @@
 ---
-name: subyard-private-sync
+name: private-sync
 description: "Manual only: run when the operator explicitly invokes it; never invoke on your own. Commit, rebase and push the private planning overlay in private/."
 disable-model-invocation: true
 ---

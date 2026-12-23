@@ -26,7 +26,7 @@ Read by task; links are relative to this skill.
 
 - **Tasks and instructions:** the optional private overlay `private/`, a separate gitignored
   repository; rules in `private/AGENTS.md`. Keep the main checkout's `private/` current and never
-  commit it; the operator syncs it with [subyard-private-sync](../subyard-private-sync/SKILL.md).
+  commit it; the operator syncs it with [private-sync](../private-sync/SKILL.md).
   Without an overlay or other instructions, ask the operator.
 - **Commits:** the coordinator commits and pushes the accepted candidate without asking.
 - **Checks:** [Choose checks by risk](#choose-checks-by-risk). **PR format:** [Pull requests](#pull-requests).
