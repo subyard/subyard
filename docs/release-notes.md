@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+### Encrypted-key tools
+
+- `yard init` and updates wait up to two minutes when a download of age or SOPS is refused or
+  interrupted, for example with HTTP 403 from GitHub, instead of failing after a few seconds.
+
 ## 0.41.0
 
 ### Stuck updates with Claude or Codex

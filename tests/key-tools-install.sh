@@ -44,6 +44,7 @@ while [ $# -gt 0 ]; do
     --speed-limit) speed="$2"; shift 2 ;;
     --speed-time) seconds="$2"; shift 2 ;;
     --continue-at) resume="$2"; shift 2 ;;
+    -w|--write-out) shift 2 ;;
     --max-time|--retry-max-time) exit 91 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
@@ -52,13 +53,22 @@ done
 [ "$speed:$seconds:$resume" = '1024:120:-' ]
 [ -n "$out" ] && [ -n "$url" ]
 printf '%s\n' "$url" >> "$KEY_TOOL_CURL_LOG"
+if [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" -le "${KEY_TOOL_REFUSALS:-0}" ]; then
+  printf '%s' "$KEY_TOOL_REFUSAL"
+  exit 22
+fi
+printf 200
 case "$url" in
   *age-v9.9.1-linux-amd64.tar.gz) cp "$KEY_TOOL_AGE_FIXTURE" "$out" ;;
   *sops-v8.8.2.linux.amd64) cp "$KEY_TOOL_SOPS_FIXTURE" "$out" ;;
   *) exit 22 ;;
 esac
 SH
-chmod +x "$TMP/bin/curl"
+cat > "$TMP/bin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$KEY_TOOL_SLEEP_LOG"
+SH
+chmod +x "$TMP/bin/curl" "$TMP/bin/sleep"
 
 # shellcheck source=tests/helpers/test-context.sh
 . "$ROOT/tests/helpers/test-context.sh"
@@ -73,6 +83,7 @@ export SUBYARD_SOPS_VERSION=8.8.2
 export SUBYARD_AGE_SHA256_AMD64="$age_sha"
 export SUBYARD_SOPS_SHA256_AMD64="$sops_sha"
 export KEY_TOOL_CURL_LOG="$TMP/curl.log"
+export KEY_TOOL_SLEEP_LOG="$TMP/sleep.log"
 export KEY_TOOL_AGE_FIXTURE="$TMP/fixture/age.tar.gz"
 export KEY_TOOL_SOPS_FIXTURE="$TMP/fixture/sops"
 
@@ -123,6 +134,28 @@ if SUBYARD_AGE_SHA256_AMD64="$wrong_pin" PATH="$TMP/bin:$PATH" bash "$ROOT/scrip
 if SUBYARD_AGE_SHA256_AMD64="$wrong_pin" PATH="$TMP/bin:$PATH" bash "$ROOT/scripts/install-key-tools.sh" --yes > "$TMP/same-version-pin.out" 2>&1; then fail 'unchecked same-version replacement installed'; fi
 [ "$(sha256sum "$receipt" | cut -d' ' -f1)" = "$receipt_before" ] || fail 'failed pin verification replaced trusted receipt'
 PATH="$TMP/bin:$PATH" bash "$ROOT/scripts/install-key-tools.sh" --check
+
+# NAME REFUSALS HTTP EXIT DOWNLOADS PAUSES: a passing refusal is waited out, a lasting one ends.
+while read -r name refusals http expected downloads pauses; do
+  : > "$KEY_TOOL_CURL_LOG"; : > "$KEY_TOOL_SLEEP_LOG"
+  status=0
+  KEY_TOOL_REFUSALS="$refusals" KEY_TOOL_REFUSAL="$http" SUBYARD_KEYS_TOOLS_DIR="$TMP/$name-tools" \
+    PATH="$TMP/bin:$PATH" bash "$ROOT/scripts/install-key-tools.sh" --yes > "$TMP/$name.out" 2>&1 || status=$?
+  [ "$status" = "$expected" ] || fail "$name: expected exit $expected, got $status"
+  [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = "$downloads" ] || fail "$name: unexpected download count"
+  [ "$(paste -sd, "$KEY_TOOL_SLEEP_LOG")" = "${pauses#none}" ] || fail "$name: unexpected pauses"
+  [ "$pauses" = none ] || grep -Fq "HTTP $http" "$TMP/$name.out" || fail "$name: the wait does not name its reason"
+  if [ "$expected" = 0 ]; then
+    [ -x "$TMP/$name-tools/bin/age" ] || fail "$name: age was not installed"
+  else
+    grep -Fq 'could not download age v9.9.1' "$TMP/$name.out" || fail "$name: failure diagnostic missing"
+    [ ! -e "$TMP/$name-tools/bin/age" ] || fail "$name: a failed download published a binary"
+  fi
+done <<'REFUSALS'
+passing 4 403 0 6 5,15,40,60
+lasting 5 403 1 5 5,15,40,60
+missing 5 404 1 1 none
+REFUSALS
 
 export SUBYARD_KEYS_TOOLS_DIR="$TMP/bad-tools"
 SUBYARD_AGE_SHA256_AMD64="$(printf '0%.0s' {1..64})"
