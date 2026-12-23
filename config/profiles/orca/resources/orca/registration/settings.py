@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from transport import RpcError, RuntimeRPC
+from transport import RpcError, RuntimeRPC, chat_history
 
 
 YOLO = "--dangerously-bypass-approvals-and-sandbox"
@@ -260,8 +260,7 @@ def _set_default_mode(rpc, session, before_send):
     for attempt in range(2):
         # The fenced write applies to the saved chat whether or not it is running.
         envelope = {"sessionId": session, "clientOperationId": f"{time.time_ns() // 1_000_000}-{uuid.uuid4().hex}",
-                    "expectedRuntimeFence": rpc.call("agentSession.history", {
-                        "sessionId": session, "direction": "tail"})["page"]["fence"],
+                    "expectedRuntimeFence": chat_history(rpc, session)["page"]["fence"],
                     "payloadFingerprint": hashlib.sha256(payload).hexdigest()}
         result = rpc.call("agentSession.setOption", {"envelope": envelope, **fields}, before_send=before_send)
         if result.get("ok") is True:

@@ -15,7 +15,7 @@ import time
 import uuid
 
 sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
-from transport import RuntimeRPC
+from transport import RuntimeRPC, chat_history
 
 
 def envelope(method, session, fields, fence=None):
@@ -69,8 +69,7 @@ def approval_checks(rpc, provider, worktree, sessions):
         sessions.append(session)
 
         def history():
-            return accepted(rpc.call('agentSession.history', {
-                'sessionId': session, 'direction': 'tail'}), 'approval-history')['page']
+            return accepted(chat_history(rpc, session), 'approval-history')['page']
 
         for index, (command, choice) in enumerate([
                 ('git commit --allow-empty -m denied', 'cancel'),
@@ -119,8 +118,7 @@ def approval_checks(rpc, provider, worktree, sessions):
             assert git('rev-parse', '--verify', 'HEAD') == before, 'chat executed Git before approval'
             # Every RPC opens a new connection. A fresh client must see the same pending card.
             reconnected = RuntimeRPC('/srv/agents/orca/config/orca/orca-runtime.json', timeout=30)
-            reread = accepted(reconnected.call('agentSession.history', {
-                'sessionId': session, 'direction': 'tail'}), 'reconnect-history')['page']
+            reread = accepted(chat_history(reconnected, session), 'reconnect-history')['page']
             assert any(item['itemId'] == prompt['itemId'] and
                        item['body'].get('resolution', {}).get('state') == 'pending'
                        for item in reread['items']), 'pending approval lost on reconnect'
@@ -193,8 +191,7 @@ def main():
                     # Reopen that chat as the native history UI does; send reacquires its child.
                     revealed = accepted(rpc.call('agentSession.reveal', {'sessionId': session}), 'reveal')
                     assert revealed.get('readable') is True, 'saved native chat is unreadable'
-                    history = accepted(rpc.call('agentSession.history', {
-                        'sessionId': session, 'direction': 'tail'}), 'history')
+                    history = accepted(chat_history(rpc, session), 'history')
                     assert history.get('providerSession', {}).get('id') == native_thread, 'saved native chat thread drift'
                     fence = history['page']['fence']
                 sessions.append(session)

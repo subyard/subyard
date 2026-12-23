@@ -165,3 +165,29 @@ class RuntimeRPC:
                            unknown=write and sent, timed_out=True) from None
         except OSError:
             raise RpcError("Orca runtime connection failed", unknown=write and sent) from None
+
+
+# Orca's own three tries at a consistent snapshot take milliseconds; this bounds a streaming turn.
+CHAT_HISTORY_WAIT = 10.0
+
+
+def chat_history(rpc, session, wait=CHAT_HISTORY_WAIT):
+    """Read the newest page of a chat, waiting while Orca cannot snapshot its journal.
+
+    Orca reads the journal optimistically and refuses with journalUnavailable, which it marks as
+    retryable, when the chat changed during each of its three tries, as it does while its agent
+    starts or runs a turn. No field announces a quiet journal, so an accepted read is the only
+    readiness signal. Any other refusal, or this one past the wait, is raised as Orca answered it.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return rpc.call("agentSession.history", {"sessionId": session, "direction": "tail"})
+        except RpcError as error:
+            refusal = (error.data or {}).get("refusal")
+            details = refusal.get("details") if isinstance(refusal, dict) else None
+            busy = (isinstance(details, dict) and refusal.get("code") == "agent_session_journal_unreadable"
+                    and details.get("reason") == "journalUnavailable")
+            if not busy or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.1)

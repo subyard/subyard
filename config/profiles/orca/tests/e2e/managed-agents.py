@@ -689,7 +689,7 @@ def chat_diagnostic(page, server):
 def chat(arguments):
     """Require a fresh native prompt for every Git operation in stock Orca's Claude chat."""
     sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
-    from transport import RuntimeRPC
+    from transport import RuntimeRPC, chat_history
     runtime = '/srv/agents/orca/config/orca/orca-runtime.json'
     rpc = RuntimeRPC(runtime, timeout=30)
     workspace = Path(arguments.workspace).resolve()
@@ -722,8 +722,7 @@ def chat(arguments):
         created = True
 
         def history():
-            return accepted(rpc.call('agentSession.history', {
-                'sessionId': session, 'direction': 'tail'}), 'history')['page']
+            return accepted(chat_history(rpc, session), 'history')['page']
 
         # A rule added for the session must not suppress the next prompt.
         for index, (command, choice) in enumerate([
@@ -781,8 +780,7 @@ def chat(arguments):
                 assert found and set(found.values()) == {RUNTIME}, 'Orca chat ran another Claude executable'
             turn = (page.get('latestTurn') or {}).get('itemId')
             reconnected = RuntimeRPC(runtime, timeout=30)
-            reread = accepted(reconnected.call('agentSession.history', {
-                'sessionId': session, 'direction': 'tail'}), 'reconnect-history')['page']
+            reread = accepted(chat_history(reconnected, session), 'reconnect-history')['page']
             fields = {'itemId': prompt['itemId'], 'expectedRevision': prompt['revision'], 'optionId': choice}
             accepted(reconnected.call('agentSession.respondToApproval', {
                 **fields, 'envelope': envelope('agentSession.respondTo:approval', session, fields,
@@ -818,13 +816,12 @@ SAVED_CHATS = Path('/tmp/subyard-saved-chats.json')
 def saved_chat(arguments):
     """Save Claude chats under Orca's stock Claude flag, then check them after the reset."""
     sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
-    from transport import RuntimeRPC
+    from transport import RuntimeRPC, chat_history
     rpc = RuntimeRPC('/srv/agents/orca/config/orca/orca-runtime.json', timeout=30)
     workspace = Path(arguments.workspace).resolve()
 
     def page(session):
-        return accepted(rpc.call('agentSession.history', {'sessionId': session, 'direction': 'tail'}),
-                        'history')['page']
+        return accepted(chat_history(rpc, session), 'history')['page']
 
     def send(session, text):
         body = {'kind': 'message', 'role': 'user', 'blocks': [{'type': 'text', 'text': text}]}
