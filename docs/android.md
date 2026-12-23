@@ -1,6 +1,6 @@
 # Android emulator leases
 
-The Android profile supplies a shared pool with two slots by default. A slot starts only for a
+The Android profile supplies a shared pool with two slots by default ([Pool size](#pool-size)). A slot starts only for a
 lease and returns to the pool after its emulator, compositor, ADB server and connections have
 stopped. Each allocation starts with fresh Android userdata and no snapshots. Existing personal
 AVDs are neither imported into the pool nor removed.
@@ -167,7 +167,7 @@ android-broker run --device phone --api 35 -- ./run-device-tests.sh
 android-broker run --device tablet --api 36 --wait 120 -- bash
 ```
 
-The defaults are `EMULATOR_SHARING=shared`, `EMULATOR_POOL_SIZE=2`, `EMULATOR_DEVICE=phone`,
+The defaults are `EMULATOR_SHARING=shared`, `EMULATOR_DEVICE=phone`,
 `ANDROID_API=36`, `ANDROID_VARIANT=google_apis` and `ANDROID_ABI=x86_64` in the Android profile.
 `status` reports the configured defaults. `catalog` reports phone/tablet presets, Android 14/15/16
 (API 34/35/36), available Google APIs/Play Store image revisions and local cache presence. Unsupported
@@ -220,6 +220,31 @@ Renewal also stops when the requesting parent session exits or changes identity.
 wrapper stops its renewal thread; the remaining command or detached ADB relay cannot renew it.
 The server checks expiry every five seconds, independently of the renewal cadence, and removes
 disposable userdata after stopping runtime and network helpers. Shared images and SDK caches remain.
+
+### Pool size
+
+`EMULATOR_POOL_SIZE` is a typed Android setting for the number of slots: a whole number from 1 to
+32, by default 2. Set it for one yard and apply it while the pool is idle:
+
+```sh
+yard -Y NAME config set EMULATOR_POOL_SIZE 3 --scope yard
+yard -Y NAME provision android
+yard -Y NAME emu status
+```
+
+`yard init` does not resize the pool; it ends with the `provision` command to run. Every slot is
+still admitted by free memory, and each configured slot adds 2 GiB to the free disk space the pool
+requires.
+Provisioning compares the setting with the installed configuration, the slots of the running pool
+and their accounts, and repairs any difference, including a `size` edited by hand in
+`/etc/subyard-android.json`. A release update keeps the setting.
+
+Resizing restarts the pool service, so provisioning refuses it while a slot is occupied, names the
+slots and changes nothing in the pool. Let sessions finish, release the leases or run
+`yard -Y NAME emu revoke --slot ID`, then repeat the command.
+Shrinking removes the highest-numbered slots. Android userdata lives only as long as its lease, so
+an idle slot has none to delete. The `subyard-android-NNN` system accounts of removed slots
+stay, cached images are kept, and later growth reuses the accounts.
 
 ### Gradle and connected tests
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Android emulator pool size
+
+- `EMULATOR_POOL_SIZE` is now a setting of the Android profile, from 1 to 32 slots, by default 2. Apply
+  it with `yard -Y NAME config set EMULATOR_POOL_SIZE 3 --scope yard` and `yard -Y NAME provision android`
+  while no emulator is leased. See [Pool size](android.md#pool-size).
+
 ### Encrypted-key tools
 
 - `yard init` and updates wait up to two minutes when a download of age or SOPS is refused or
