@@ -1,12 +1,15 @@
 package testvmsruntime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -526,6 +529,47 @@ func TestLeaseStoreCorruptStateRecoveryKeepsOtherSlotsQuarantined(t *testing.T) 
 	backups, err := filepath.Glob(path + ".corrupt-*")
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("corrupt-state backups = %v, %v", backups, err)
+	}
+}
+
+func TestRecoverSlotRebuildsCorruptPoolBeforeRecovery(t *testing.T) {
+	store := LeaseStore{Path: filepath.Join(testkit.TempDir(t), "leases.json"), SlotCount: 2}
+	testkit.WriteFile(t, store.Path, []byte("{broken"), 0o600)
+	var recovered []string
+	runtime := &Runtime{
+		Config: fixtureConfig(t),
+		Runner: &fakeRunner{handler: func(string, []string, []string, io.Reader) ([]byte, []byte, error) {
+			return nil, nil, nil
+		}},
+		Stdout: io.Discard,
+		Stderr: io.Discard,
+		finishRecovery: func(_ context.Context, _ LeaseStore, slot LeaseSlot) error {
+			if slot.State != SlotRecovering || !slot.LegacyRetained {
+				t.Errorf("rebuilt slot = %#v", slot)
+			}
+			recovered = append(recovered, slot.SlotID)
+			return nil
+		},
+	}
+	if err := runtime.RecoverSlot(context.Background(), store, "slot-002"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(recovered, []string{"slot-002"}) {
+		t.Fatalf("recovered slots = %v", recovered)
+	}
+	pool, err := store.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pool.Slots) != 2 || pool.Slots[0].State != SlotQuarantined || !pool.Slots[0].LegacyRetained {
+		t.Fatalf("rebuilt pool = %#v", pool.Slots)
+	}
+	backups, err := filepath.Glob(store.Path + ".corrupt-*")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("corrupt-state backups = %v, %v", backups, err)
+	}
+	if payload, err := os.ReadFile(backups[0]); err != nil || string(payload) != "{broken" {
+		t.Fatalf("corrupt-state backup = %q, %v", payload, err)
 	}
 }
 

@@ -1504,6 +1504,34 @@ func TestConfigSyncConsumerRefreshIsAConsumerRepair(t *testing.T) {
 	}
 }
 
+// A consumer refresh that changes release history is reported, not accepted as
+// a completed repair.
+func TestConsumerRefreshRefusesHistoryChangedByTheRepair(t *testing.T) {
+	harness := newRepairHarnessWith(t, func(scenario yardFailureScenario, _ string) {
+		testkit.WriteFile(t, scenario.runtime.state("default"), []byte(strings.Repeat("d", 64)), 0o600)
+	})
+	program, _, _, _ := harness.scenario.fixture.program(t, nil, nil, func(nestedCall, io.Writer) int { return 0 })
+	owner, unlock, err := uninstall.OwnerLock(context.Background(), program.env["SUBYARD_HOME"], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unlock)
+	program.ownerMutationLock = &owner
+	program.sourceBinding = harness.bindSources
+	inProcess, finish, err := program.consumerRefreshAdmission(context.Background(), "default", []string{"default"})
+	if err != nil || !inProcess {
+		t.Fatalf("consumer repair: inProcess=%t err=%v", inProcess, err)
+	}
+	if err := finish(); err != nil {
+		t.Fatalf("unchanged release history: %v", err)
+	}
+	journal := harness.scenario.fixture.journalPath
+	testkit.WriteFile(t, journal, append(mustReadConfigFixture(t, journal), '\n'), 0o600)
+	if err := finish(); err == nil || !strings.Contains(err.Error(), "the repair changed release history") {
+		t.Fatalf("changed release history: %v", err)
+	}
+}
+
 // A shell into a yard that needs repair diagnoses it with any tooling: it is
 // not bound to the installed release's source.
 func TestShellIntoARepairOnlyYardNeedsNoInstalledTooling(t *testing.T) {
