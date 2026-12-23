@@ -335,6 +335,9 @@ converged runtime; no global rollback of every package/service is promised. Pair
 never automatic on enable or persisted in audit/config/RPC. Destructive purge is
 separate/deferred.
 
+The `uid:uid` owner and group of files installed for agents is a contract; see
+[agent file ownership](../control-plane.md#agent-file-ownership).
+
 Status uses one domain query for requested/effective sets, dependency reasons, provenance, and
 observed readiness, distinguishing unset/empty/unknown. Reads never mutate or disclose auth.
 Existing init preserves inheritance and canonicalizes only explicit local legacy selection,

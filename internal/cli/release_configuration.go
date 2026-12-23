@@ -312,9 +312,6 @@ func (source *releaseConfiguration) runtime(runtime reconcileruntime.Runtime) re
 	return runtime
 }
 
-// Every registered activation owner exposes the same constructor-supplied
-// context source, including owners that do not currently need yard settings.
-
 // uninitializedLocked is releaseYardUninitialized for a caller that holds the
 // mutex. It reads only the instance, never the guest; a failed read leaves the
 // decision to the owners' own observation.

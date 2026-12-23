@@ -2848,6 +2848,7 @@ class HostedInventory(unittest.TestCase):
         }
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
+        self.assertEqual({type(m.CI_HOSTED_CHECKS), type(m.CI_HOSTED_RUNNER)}, {frozenset})
         # The published-upgrade lanes follow the baseline pins; every other lane is counted here.
         self.assertEqual(len(current - m.declarations.baseline_lanes(root).keys()), 43)
         self.assertTrue(added <= current)

@@ -3459,8 +3459,9 @@ validated configuration diagnostics when config status requests them.
 
 A runtime may declare a positive integer `format` for its installed state. A runtime without one,
 including every runtime up to v0.30, has format 1. A release that changes that format declares a new
-one, and `prepares_rollback_to` names the one earlier format its handler converts state back to.
-Such a handler also accepts `rollback-observe` and `rollback-apply OPERATION_ID ACTUAL_SHA256
+one and a [rollback boundary](#declared-rollback-boundaries). Only the published telemetry runtime of
+0.31.0–0.36.0 declares `prepares_rollback_to` instead, which names the one earlier format its handler
+converts state back to; update and rollback keep supporting it. Such a handler also accepts `rollback-observe` and `rollback-apply OPERATION_ID ACTUAL_SHA256
 DESIRED_SHA256`. Both follow the output, assessment and verification contract of `observe` and
 `apply`, reported against the prepared format. `rollback-apply` need not be atomic, but it must be
 rerunnable from any state it can leave, and both `rollback-observe` and the active release's `observe`
@@ -3535,6 +3536,8 @@ native observation and a fresh fingerprint CAS before desired authoring. Failed
 application retains the previous inputs. Neither projection nor capture suppresses
 source, ownership, missing-file or native runtime readiness checks, and unfinished
 release transitions retain their complete desired activation contract.
+
+<a id="agent-file-ownership"></a>
 
 Files that Subyard installs for agents in a yard keep owner and group `uid:uid`: both are the
 developer's numeric UID, even when the primary group has another GID. This is a contract.

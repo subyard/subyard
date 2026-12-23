@@ -464,7 +464,7 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:p0-full",
     # Release smoke on the three VM images; the image IDs derive from p0-release-smoke.
     "p0-release-smoke", "vm:p0-release-smoke/ubuntu-24.04", "vm:p0-release-smoke/ubuntu-26.04",
-}) | declarations.baseline_lanes(ROOT).keys()
+}) | frozenset(declarations.baseline_lanes(ROOT))
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so their KVM guests are not nested inside a leased VM and the
 # job runs on any hosted CPU. The share lane needs an emulator UI that accepts input, which a VM
@@ -506,13 +506,13 @@ def hosted_checks(root, version, inventory):
     node = source_definition(root, "dev/release-acceptance.py", "CI_HOSTED_CHECKS")
     if node is None:
         return []
-    value, lanes = getattr(node, "value", None), set()
+    value, lanes = getattr(node, "value", None), frozenset()
     match value:
-        case ast.BinOp(left=literal, op=ast.BitOr(), right=ast.Call(func=ast.Attribute(value=ast.Call(
+        case ast.BinOp(left=literal, op=ast.BitOr(), right=ast.Call(func=ast.Name(id="frozenset"), args=[ast.Call(
                 func=ast.Attribute(value=ast.Name(id="declarations"), attr="baseline_lanes"),
-                args=[ast.Name(id="ROOT")], keywords=[]), attr="keys"), args=[], keywords=[])):
+                args=[ast.Name(id="ROOT")], keywords=[])], keywords=[])):
             # The candidate adds the lanes of its own pins; older candidates list every lane.
-            value, lanes = literal, declarations.baseline_lanes(root).keys()
+            value, lanes = literal, frozenset(declarations.baseline_lanes(root))
     match value:
         case ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set(elts=items)], keywords=[]) if all(
                 isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
