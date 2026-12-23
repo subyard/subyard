@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Stopping a stopped yard
+
+- `yard stop` of a yard that is already stopped but recorded as running, such as one Incus left
+  stopped at a guest reboot, now records it as stopped. Before, the host guest-reset watcher or the
+  next boot could start it again. The command asks nothing and says that the yard was already stopped.
+
 ### Encrypted-key tools
 
 - `yard init` and updates wait up to two minutes when a download of age or SOPS is refused or

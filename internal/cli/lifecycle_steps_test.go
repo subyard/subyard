@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
@@ -47,32 +50,125 @@ func TestStopCapturedNoOpRejectsNewWork(t *testing.T) {
 }
 
 // A stop of a yard that is already stopped while it should run, as Incus leaves one at a lost
-// guest reboot, still records desired=stopped so nothing starts it again.
-func TestStopOfAStoppedYardCommitsDesiredStopped(t *testing.T) {
-	program, loaded, _, _ := credentialCLIFixture(t, strings.NewReader(""), &testkit.Prompt{}, false)
-	yard := loaded.Context
-	key := yard.IncusProject + "/" + yard.YardInstanceName
-	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{key: {
-		Name: yard.YardInstanceName, Project: yard.IncusProject, Status: "Stopped", Config: map[string]string{
-			"user.subyard.managed": "true", "user.subyard.initialized": "true",
-			"user.subyard.desired_power": string(domain.PowerRunning), "user.subyard.name": yard.YardName,
-			"user.subyard.bridge": "incusbr0", "boot.autostart": "false",
-		},
-	}}}
-	program.options.Incus = incus
-	execution, err := prepareLifecycleExecution(command.Definition{Name: "stop", Family: command.FamilyLifecycle}, nil)
-	if err != nil {
-		t.Fatal(err)
+// guest reboot, records desired=stopped so nothing starts it again. It asks nothing and does
+// not claim a stop; a yard already recorded as stopped keeps its no-op.
+func TestStopOfAStoppedYardRecordsDesiredStopped(t *testing.T) {
+	const skipped = `  [skip] power: incus/subyard/instance/yard
+    observed: stopped
+    desired: stopped
+    guard: captured instance configuration and ownership remain unchanged
+    verify: instance stopped before desired power commit
+`
+	const recorded = `  [apply] desired-power: incus/subyard/instance/yard
+    observed: running
+    desired: stopped
+    guard: the instance is still stopped
+    verify: instance stopped before desired power commit
+  [ ok ] yard was already stopped; recorded as stopped (desired=stopped)
+`
+	for _, test := range []struct {
+		name, desired string
+		arguments     []string
+		stdout        string
+	}{
+		{"should run", "running", nil, skipped + recorded},
+		{"should run, forced", "running", []string{"--force"}, skipped + recorded},
+		{"recorded as stopped", "stopped", nil, skipped},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newFixture(t)
+			incus := lifecycleIncus()
+			incus.Instances["subyard/yard"].Config["user.subyard.desired_power"] = test.desired
+			runner, prompt := &testkit.ScriptedAdapter{}, &testkit.Prompt{}
+			var stdout, stderr bytes.Buffer
+			program := fixture.New(Options{
+				RepositoryRoot: fixture.Root, Program: "yard", Arguments: append([]string{"stop"}, test.arguments...),
+				Environment: append(fixture.Environment, "SUBYARD_OPERATION_ID=operation-stop"),
+				WorkingDir:  fixture.Root, Stdout: &stdout, Stderr: &stderr, AdapterRunner: runner, Prompt: prompt, Incus: incus,
+			})
+			if code := program.Run(context.Background()); code != 0 {
+				t.Fatalf("stop failed: code=%d stderr=%q", code, stderr.String())
+			}
+			if desired := incus.Instances["subyard/yard"].Config["user.subyard.desired_power"]; desired != "stopped" {
+				t.Fatalf("stop of a stopped yard left desired power %q", desired)
+			}
+			if len(prompt.Requests) != 0 || len(runner.Requests) != 0 {
+				t.Fatalf("stop prompted or ran an adapter: prompts=%#v requests=%#v", prompt.Requests, runner.Requests)
+			}
+			if want := "Operation plan: operation-stop\n" + test.stdout; stdout.String() != want || stderr.Len() != 0 {
+				t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+			}
+		})
 	}
-	if err := program.yardLifecycle(config.Loaded{Context: yard}).Observe(context.Background(), execution); err != nil {
-		t.Fatal(err)
+}
+
+// The exact RPC plan, which also serves remote controllers, records the stop the same way; a yard that the guest-reset watcher started meanwhile refuses and keeps desired=running.
+func TestRPCStopOfAStoppedYardRefusesARestartedYard(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		fixture := newFixture(t)
+		incus := lifecycleIncus()
+		incus.Instances["subyard/yard"].Config["user.subyard.desired_power"] = "running"
+		program := fixture.New(Options{RepositoryRoot: fixture.Root, Program: "yard", Environment: fixture.Environment,
+			WorkingDir: fixture.Root, Stderr: io.Discard, AdapterRunner: &testkit.ScriptedAdapter{}, Incus: incus})
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
+		call := func(method, params string) (any, error) {
+			return handler.Handle(context.Background(), rpc.Call{ID: "stop", OperationID: "operation-stop-rpc", Method: method,
+				Params: json.RawMessage(params)}, func(string, any) (uint64, error) { return 1, nil })
+		}
+		planned, err := call("operation.plan", `{"command":"stop","arguments":[],"exact":true,"stepSchema":1}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exact := planned.(appoperation.ExactPlan)
+		if err := appoperation.ValidateOwnerPlan(exact, "operation-stop-rpc", "stop"); err != nil {
+			t.Fatal(err)
+		}
+		plan := exact.Plan
+		if plan.Assessment.Action != "yard.stop-record" || !plan.Assessment.Changed || plan.Confirmation != domain.ConfirmationNever {
+			t.Fatalf("plan=%#v", plan)
+		}
+		if restarted {
+			instance := incus.Instances["subyard/yard"]
+			instance.Status = "Running"
+			incus.Instances["subyard/yard"] = instance
+		}
+		_, err = call("operation.execute", `{"confirmed":true,"digest":"`+exact.Digest+`"}`)
+		desired := incus.Instances["subyard/yard"].Config["user.subyard.desired_power"]
+		if (err != nil) != restarted || desired != map[bool]string{false: "stopped", true: "running"}[restarted] {
+			t.Fatalf("restarted=%v: err=%v desired=%q", restarted, err, desired)
+		}
 	}
-	plan := domain.OperationPlan{OperationID: "operation-stop"}
-	if _, err := program.yardLifecycle(loaded).ChangePower(context.Background(), execution, program.lifecycleRun(execution.Action, nil, plan, io.Discard)); err != nil {
-		t.Fatal(err)
+}
+
+// A yard that stops by itself after its stop was planned still records the stop.
+func TestStopRecordsAYardThatStoppedAfterThePlan(t *testing.T) {
+	fixture := newFixture(t)
+	incus := lifecycleIncus()
+	instance := incus.Instances["subyard/yard"]
+	instance.Status = "Running"
+	instance.Config["user.subyard.desired_power"] = "running"
+	incus.Instances["subyard/yard"] = instance
+	runner := &testkit.ScriptedAdapter{}
+	var stderr bytes.Buffer
+	program := fixture.New(Options{
+		InitPlatform: newInitPlatformFixture(), RepositoryRoot: fixture.Root, Program: "yard", Arguments: []string{"stop"},
+		Environment: append(fixture.Environment, "SUBYARD_OPERATION_ID=operation-stop"), WorkingDir: fixture.Root,
+		Stderr: &stderr, AdapterRunner: runner, Incus: incus,
+		Prompt: &callbackPrompt{callback: func() {
+			instance := incus.Instances["subyard/yard"]
+			instance.Status = "Stopped"
+			incus.Instances["subyard/yard"] = instance
+		}},
+	})
+	if code := program.Run(context.Background()); code != 0 {
+		t.Fatalf("stop failed: code=%d stderr=%q", code, stderr.String())
 	}
-	if desired := incus.Instances[key].Config["user.subyard.desired_power"]; desired != "stopped" {
-		t.Fatalf("stop of a stopped yard left desired power %q", desired)
+	if desired := incus.Instances["subyard/yard"].Config["user.subyard.desired_power"]; desired != "stopped" || len(runner.Requests) != 0 {
+		t.Fatalf("desired=%q requests=%#v", desired, runner.Requests)
 	}
 }
 

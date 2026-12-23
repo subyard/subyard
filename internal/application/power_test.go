@@ -256,10 +256,13 @@ func TestLifecycleRunnerCommitsOnlyAfterPhysicalSuccess(t *testing.T) {
 }
 
 // A stop commits desired power under the host power lock: when the guest-reset watcher
-// started the yard while the stop waited for the lock, the stop commits nothing.
+// started the yard while the stop waited for the lock, the stop commits nothing. The same
+// holds for a stop that found the yard already stopped and runs no physical adapter.
 func TestLifecycleStopCommitsUnderThePowerLock(t *testing.T) {
 	yard := domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard"}
-	for _, restarted := range []bool{false, true} {
+	for _, test := range []struct{ restarted, already bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		restarted := test.restarted
+		physical := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{{Result: domain.AdapterResult{Schema: 1, OperationID: "operation-lifecycle", Status: "ok"}}}}
 		incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard/yard": {
 			Name: "yard", Project: "subyard", Status: "Stopped", Config: map[string]string{
 				"user.subyard.managed": "true", "user.subyard.initialized": "true",
@@ -270,7 +273,7 @@ func TestLifecycleStopCommitsUnderThePowerLock(t *testing.T) {
 		held := false
 		runner := LifecycleRunner{
 			Power: PowerService{Instances: incus, Config: incus}, Yard: yard,
-			Physical: &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{{Result: domain.AdapterResult{Schema: 1, OperationID: "operation-lifecycle", Status: "ok"}}}},
+			Physical: physical, AlreadyStopped: test.already,
 			StopCommitLock: func(context.Context) (func(), error) {
 				if restarted {
 					instance := incus.Instances["subyard/yard"]
@@ -285,7 +288,10 @@ func TestLifecycleStopCommitsUnderThePowerLock(t *testing.T) {
 		_, _, err := runner.Run(context.Background(), request, nil)
 		desired := incus.Instances["subyard/yard"].Config["user.subyard.desired_power"]
 		if (err != nil) != restarted || held || desired != map[bool]string{false: "stopped", true: "running"}[restarted] {
-			t.Fatalf("restarted=%v: err=%v held=%v desired=%q", restarted, err, held, desired)
+			t.Fatalf("%+v: err=%v held=%v desired=%q", test, err, held, desired)
+		}
+		if ran := len(physical.Requests) != 0; ran == test.already {
+			t.Fatalf("%+v: physical adapter ran=%v", test, ran)
 		}
 	}
 }

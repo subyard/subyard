@@ -91,11 +91,28 @@ func (execution *Execution) ActionPlan(
 	if execution.Force {
 		action = "yard.stop-force"
 	}
-	delta := domain.ActionDelta{Changed: execution.Changed}
+	if execution.plansRecord() {
+		action = "yard.stop-record"
+	}
+	delta := domain.ActionDelta{Changed: execution.Changed || execution.recordsStop()}
 	if delta.Changed {
 		delta.Consequences = execution.Policy(definition, yard).Consequences
 	}
 	return action, delta, nil
+}
+
+// recordsStop: the yard to stop is already stopped, such as one Incus left stopped at a
+// guest reboot, but its desired power would start it again. Only the record changes.
+func (execution *Execution) recordsStop() bool {
+	return execution.Action == "stop" && execution.Observed != nil && strings.EqualFold(execution.status, "stopped") &&
+		execution.Observed.Config["user.subyard.managed"] == "true" &&
+		execution.Observed.Config["user.subyard.desired_power"] == string(domain.PowerRunning)
+}
+
+// plansRecord: the yard was already stopped when the plan captured it. A yard that stops
+// after its stop was planned keeps the planned action.
+func (execution *Execution) plansRecord() bool {
+	return execution.recordsStop() && strings.EqualFold(execution.Observed.Status, "stopped")
 }
 
 func (execution *Execution) Binding() string {
@@ -120,6 +137,11 @@ func (execution *Execution) Steps(yard domain.Context) []domain.OperationStep {
 	}
 	target := "incus/" + yard.IncusProject + "/instance/" + yard.YardInstanceName
 	steps := []domain.OperationStep{{ID: "power", Target: target, Observed: strings.ToLower(execution.status), Desired: desired, Decision: decision, Preconditions: []string{"captured instance configuration and ownership remain unchanged"}, Verify: "instance " + desired + " before desired power commit", Consequence: execution.Action + " yard instance"}}
+	if execution.plansRecord() {
+		steps = append(steps, domain.OperationStep{ID: "desired-power", Target: target, Observed: string(domain.PowerRunning),
+			Desired: desired, Decision: domain.StepApply, Preconditions: []string{"the instance is still stopped"},
+			Verify: "instance stopped before desired power commit", Consequence: "record the already stopped yard as stopped"})
+	}
 	// Consequences belong to the captured plan, including when its conditional
 	// power work has already converged before execution.
 	if execution.Action == "start" && !strings.EqualFold(execution.Observed.Status, "running") && execution.Observed.Config["user.subyard.disk_tmp"] == "" {
