@@ -32,9 +32,8 @@ import (
 // CLI only through its options and run it, so they hold wherever the refusal
 // is decided.
 
-// refusal is one invocation and the diagnostic it ends with. A usage row
-// pins only the message: its exit code is any failure. Other rows exit 1
-// unless code names another one.
+// refusal is one invocation and the diagnostic it ends with. A usage row exits
+// 2; other rows exit 1 unless code names another one.
 type refusal struct {
 	name  string
 	args  string
@@ -60,8 +59,12 @@ func (row refusal) expect(t *testing.T, fixture *cliFixture, options Options) {
 	if got = strings.TrimSuffix(strings.TrimPrefix(got, "yard: "), "\n"); got != row.want {
 		t.Errorf("diagnostic:\n got %s\nwant %s", got, row.want)
 	}
-	if run.Code == 0 || !row.usage && run.Code != max(row.code, 1) {
-		t.Errorf("exit = %d", run.Code)
+	want := max(row.code, 1)
+	if row.usage {
+		want = 2
+	}
+	if run.Code != want {
+		t.Errorf("exit = %d, want %d", run.Code, want)
 	}
 }
 
@@ -139,7 +142,7 @@ func TestProjectStateRefusals(t *testing.T) {
 		{args: "_state route-sync one", want: "project state route-sync: route-sync needs a canonical source and target yard", usage: true},
 		{name: "route-sync", args: "_state route-sync " + filepath.Join(fixture.Root, "src", "spread") + " ghost", want: `project state route-sync: unknown yard "ghost"`},
 		{args: "_state get once", want: "project state get: get needs ID and field", usage: true},
-		{args: "_state get once bogus", want: `project state get: unknown project state field "bogus"`, usage: true},
+		{args: "_state get once bogus", want: `project state get: unknown project state field "bogus"`, code: 1},
 		{args: "_state remove", want: "project state remove: remove needs ID", usage: true},
 		{args: "_state write once", want: "project state write: write needs ID, name, host path, yard path, mode and SSH host", usage: true},
 		{args: "_state set once", want: "project state set: set needs ID, field and value", usage: true},
@@ -147,20 +150,20 @@ func TestProjectStateRefusals(t *testing.T) {
 		{args: "_project-state check-role extra", want: "internal: _project-state check-role takes no arguments", usage: true},
 		{args: "_project-state bogus", want: "internal: _project-state expects preview, reserve, finalize, abort, upsert, remove or unregister", usage: true},
 		{args: "_project-state preview", want: "internal: _project-state preview needs <source> <mode> <name> <explicit>", usage: true},
-		{args: "_project-state preview /src/x bogus x 0", want: `preview owner project identity: invalid project mode "bogus"`, usage: true},
+		{args: "_project-state preview /src/x bogus x 0", want: `preview owner project identity: invalid project mode "bogus"`, code: 1},
 		{args: "_project-state reserve", want: "internal: _project-state reserve needs <operation> <source> <mode> <name> <explicit>", usage: true},
-		{args: "_project-state reserve op /src/x bogus x 0", want: `reserve owner project identity: invalid project mode "bogus"`, usage: true},
+		{args: "_project-state reserve op /src/x bogus x 0", want: `reserve owner project identity: invalid project mode "bogus"`, code: 1},
 		{args: "_project-state finalize", want: "internal: _project-state finalize needs <operation> <id> <name> <mode> <target> <source> <imported-at> <identity-version>", usage: true},
 		{args: "_project-state finalize op id name sync yard /src/x now two", want: "internal: invalid project identity version", usage: true},
 		{args: "_project-state finalize op id id sync yard /src/x 2026-01-02T03:04:05Z 2", want: "finalize owner project identity: open $CONFIG/projects/.reservations/op.json: no such file or directory"},
 		{args: "_project-state abort", want: "internal: _project-state abort needs <operation>", usage: true},
 		{args: "_project-state upsert", want: "internal: _project-state upsert needs <id> <name> <mode> <target> [<source> <imported-at> <identity-version>]", usage: true},
 		{args: "_project-state upsert id id sync yard /src/x now two", want: "internal: invalid project identity version", usage: true},
-		{args: "_project-state upsert id id bogus yard", want: `converge owner project state: invalid project mode "bogus"`, usage: true},
+		{args: "_project-state upsert id id bogus yard", want: `converge owner project state: invalid project mode "bogus"`, code: 1},
 		{args: "_project-state remove", want: "internal: _project-state remove needs <id> <source-key>", usage: true},
 		{args: "_project-state remove once other-key", want: "remove owner project state: valid project source key is required"},
 		{args: "_project-state unregister", want: "internal: _project-state unregister needs <id>", usage: true},
-		{args: "_project-state unregister ../id", want: `converge owner project state: invalid project ID "../id"`, usage: true},
+		{args: "_project-state unregister ../id", want: `converge owner project state: invalid project ID "../id"`, code: 1},
 	})
 }
 
@@ -172,30 +175,30 @@ func TestProjectCommandRefusals(t *testing.T) {
 		{args: "sync --name= src/fresh", want: "prepare sync: --name needs a project name", usage: true},
 		{args: "sync --bogus", want: `prepare sync: unknown option "--bogus"`, usage: true},
 		{args: "sync src/fresh src/once", want: "prepare sync: only one project path may be selected", usage: true},
-		{args: "sync src/fresh/README", want: "prepare sync: not a directory: src/fresh/README", usage: true},
+		{args: "sync src/fresh/README", want: "prepare sync: not a directory: src/fresh/README", code: 1},
 		{args: "sync src/fresh --name ..", want: `prepare sync: invalid project name ".."; choose a safe name with --name`, usage: true},
-		{args: "sync src/fresh @ghost", want: `prepare sync: unknown yard "ghost"`, usage: true},
-		{args: "-Y default sync src/fresh @named", want: "prepare sync: conflicting yard: context is -Y default but @named was given", usage: true},
+		{args: "sync src/fresh @ghost", want: `prepare sync: unknown yard "ghost"`, code: 1},
+		{args: "-Y default sync src/fresh @named", want: "prepare sync: conflicting yard: context is -Y default but @named was given", code: 1},
 		{args: "sync src/spread", want: "prepare sync: this path is already in multiple yards (default named) — pick one with @<yard> or -Y <yard>"},
-		{args: "sync src/fresh --target ../x", want: `prepare sync: invalid project target "../x"`, usage: true},
-		{args: "sync src/fresh --target ghost", want: `prepare sync: project target "ghost" is not active on yard "default"`, usage: true},
+		{args: "sync src/fresh --target ../x", want: `prepare sync: invalid project target "../x"`, code: 1},
+		{args: "sync src/fresh --target ghost", want: `prepare sync: project target "ghost" is not active on yard "default"`, code: 1},
 		{args: "clone --target", want: "prepare clone: --target needs yard or a profile", usage: true},
 		{args: "clone --name", want: "prepare clone: --name needs a project name", usage: true},
 		{args: "clone --bogus", want: `prepare clone: unknown option "--bogus"`, usage: true},
 		{args: "clone https://example.invalid/a.git one two", want: "prepare clone: too many clone arguments", usage: true},
 		{args: "clone https://example.invalid/a.git ..", want: `prepare clone: invalid project name ".."; choose a safe name with --name`, usage: true},
-		{args: "clone https://example.invalid/a.git --target ghost", want: `prepare clone: project target "ghost" is not active on yard "default"`, usage: true},
+		{args: "clone https://example.invalid/a.git --target ghost", want: `prepare clone: project target "ghost" is not active on yard "default"`, code: 1},
 		{args: "export --bogus", want: `prepare export: unknown option "--bogus"`, usage: true},
 		{args: "export once spread", want: "prepare export: only one project may be selected", usage: true},
 		{args: "export spread", want: "prepare export: project selector is ambiguous: use one of: spread/local-owner, spread/named/local-owner"},
-		{args: "export a/b/c/d", want: `prepare export: invalid project selector "a/b/c/d"; use <project>/<yard>/<HostID>`, usage: true},
+		{args: "export a/b/c/d", want: `prepare export: invalid project selector "a/b/c/d"; use <project>/<yard>/<HostID>`, code: 1},
 		{args: "-Y default export ./src/twice", want: `prepare export: project selector is ambiguous: project path "./src/twice" has 2 records in yard default`},
 		{args: "-Y default export ./src/fresh/README", want: `prepare export: project path "./src/fresh/README" is not in yard default`},
 		{args: "export bound", want: "prepare export action: bind projects cannot be exported"},
 		{args: "export gone", want: "prepare export: prepare project archive: archive source is not a directory: $ROOT/src/gone"},
 		{args: "-Y ghost export once", want: "yard ghost, config inspection: unknown yard", usage: true},
-		{args: "-Y a/b/c list", want: `list projects: invalid yard selector "a/b/c"; use <HostID>/<yard>`, usage: true},
-		{args: "-Y ghost-owner/default list", want: `list projects: yard "ghost-owner/default" was not found in owner inventory`, usage: true},
+		{args: "-Y a/b/c list", want: `list projects: invalid yard selector "a/b/c"; use <HostID>/<yard>`, code: 1},
+		{args: "-Y ghost-owner/default list", want: `list projects: yard "ghost-owner/default" was not found in owner inventory`, code: 1},
 		{args: "list --bogus", want: `unknown option "--bogus"`, usage: true},
 	})
 }
@@ -366,7 +369,7 @@ func TestYardRenameRefusals(t *testing.T) {
 		{args: "-Y vpn rename work play", want: `rename: unexpected rename argument "play"`, usage: true},
 		{args: "-Y vpn rename start", want: "rename: yard name start is a yard command name"},
 		{args: "-Y vpn rename vpn", want: "rename: yard vpn already has this name"},
-		{args: "-Y ghost rename work", want: `rename: unknown yard "ghost"`, usage: true},
+		{args: "-Y ghost rename work", want: `rename: unknown yard "ghost"`, code: 1},
 		{name: "declined", args: "-Y vpn rename work", want: "rename: operation declined", prepare: func(options *Options) { options.Prompt = &testkit.Prompt{Answers: []bool{false}} }},
 		{name: "no markers", args: "-Y vpn rename work", want: "rename: read the network policy of yard vpn: the host network policy is unavailable; yard rename requires the Incus yard marker runtime", prepare: func(options *Options) { options.Incus = lifecycleIncus() }},
 	})
@@ -574,7 +577,7 @@ func TestClientProjectRefusals(t *testing.T) {
 		{args: "desktop export --config relative", want: "prepare desktop: --config requires one absolute GUI configuration path", usage: true},
 		{args: "desktop export --config /a --config /b", want: "prepare desktop: --config requires one absolute GUI configuration path", usage: true},
 		{args: "desktop export extra", want: `prepare desktop: unexpected argument "extra"; use export|open [--check] [--config PATH]`, usage: true},
-		{args: "-Y a/b/c desktop export", want: `prepare desktop: invalid yard selector "a/b/c"; use <HostID>/<yard>`, usage: true},
+		{args: "-Y a/b/c desktop export", want: `prepare desktop: invalid yard selector "a/b/c"; use <HostID>/<yard>`, code: 1},
 		{args: "-Y ghost-owner/default desktop export", want: `prepare desktop: read selected yard "ghost-owner/default": OwnerHost "ghost-owner" has no registered connection`},
 		{args: "-Y local-owner/ghost desktop export", want: `prepare desktop: read selected yard "local-owner/ghost": unknown yard "ghost"`},
 		{args: "-Y local-owner/remote desktop export", want: `prepare desktop: read selected yard "local-owner/remote": canonical local yard resolves to a remote registration`},
