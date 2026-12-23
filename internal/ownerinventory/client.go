@@ -79,12 +79,6 @@ func (client Client) FetchForConnection(ctx context.Context, connection Connecti
 	return result, nil
 }
 
-func RefreshConnection(
-	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time,
-) (domain.OwnerInventory, error) {
-	return RefreshConnectionWithAliases(ctx, client, store, connection, fetchedAt, nil, nil)
-}
-
 // RefreshConnectionWithAliases also follows owner-side yard renames, including
 // the controller alias registrations that address a renamed yard. A failed
 // adoption fails the refresh, so the previous snapshot stays and the next

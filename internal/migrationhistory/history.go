@@ -353,7 +353,6 @@ func NewCompatibilityProjection(epochs map[string]int, pin string) (Compatibilit
 	return CompatibilityProjection{maps.Clone(epochs), pin}, nil
 }
 func (p CompatibilityProjection) Epochs() map[string]int { return maps.Clone(p.epochs) }
-func (p CompatibilityProjection) Pin() string            { return p.pin }
 
 func (e Edge) Validate() error { return (Registry{e.before.registry}).CheckEdge(e) }
 

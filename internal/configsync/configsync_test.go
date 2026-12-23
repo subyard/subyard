@@ -1090,7 +1090,7 @@ func TestHostIDRenameRecoveryUsesHostIDAsCommitPoint(t *testing.T) {
 			if test.published {
 				writeSyncTestFile(t, HostIDPath(configHome), "owner-b\n", 0o600)
 			}
-			if err := RecoverHostIDRename(configHome); err != nil {
+			if err := recoverHostIDRename(configHome); err != nil {
 				t.Fatal(err)
 			}
 			resolved, pending, err := ResolveHostID(configHome, nil)
@@ -1632,4 +1632,12 @@ func TestEnsureHostIDFollowsSymlinkedConfigurationRoot(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(target, "host-id")); err != nil || string(content) != "owner-a\n" {
 		t.Fatalf("host-id not written through the link: %q %v", content, err)
 	}
+}
+
+func recoverHostIDRename(configHome string) error {
+	plan, pending, err := AssessHostIDRenameRecovery(configHome)
+	if err != nil || !pending {
+		return err
+	}
+	return RecoverHostIDRenameExact(plan)
 }

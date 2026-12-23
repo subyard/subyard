@@ -1024,7 +1024,7 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 			"SUBYARD_TEST_VMS_SINK_TIMER_PATH=" + timer,
 		},
 	}
-	if !runtime.testVMHostSinkConverged(context.Background()) {
+	if runtime.testVMHostSinkFailure(context.Background()) != nil {
 		t.Fatal("matching test-vms host sink was not converged")
 	}
 	if err := os.WriteFile(sink, []byte("stale runtime\n"), 0o700); err != nil {
@@ -1032,11 +1032,11 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 	}
 	// A unit from before grants lacks the configuration root.
 	runtime.Yard.Paths.ConfigHome = "/other"
-	if runtime.testVMHostSinkConverged(context.Background()) {
+	if runtime.testVMHostSinkFailure(context.Background()) == nil {
 		t.Fatal("a host sink without the grant root was accepted")
 	}
 	runtime.Yard.Paths.ConfigHome = "/config"
-	if runtime.testVMHostSinkConverged(context.Background()) {
+	if runtime.testVMHostSinkFailure(context.Background()) == nil {
 		t.Fatal("stale test-vms host sink runtime was accepted")
 	}
 	var diagnostic interface{ ActivationDiagnostic() (string, string) }

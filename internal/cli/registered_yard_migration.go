@@ -87,8 +87,6 @@ type retiredLeftoversActivation struct {
 	cli *CLI
 }
 
-func (owner retiredLeftoversActivation) activationConfiguration() *CLI { return owner.cli }
-
 // Run the current transition before the strict release/ordinary-init gates.
 // A missing yard or installation remains the normal fresh-init path.
 func (cli *CLI) finishRegisteredInitMigrations(ctx context.Context, yard string, arguments []string, yes bool) (int, error) {

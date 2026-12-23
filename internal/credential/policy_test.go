@@ -44,7 +44,7 @@ func TestHeadsAndRecipientIntersection(t *testing.T) {
 	if len(heads) != 2 || heads[0].RevisionID != left.RevisionID || heads[1].RevisionID != right.RevisionID {
 		t.Fatalf("unexpected heads: %#v", heads)
 	}
-	if !MetadataCompatible(heads) {
+	if !compatibleMetadata(heads) {
 		t.Fatal("compatible metadata was rejected")
 	}
 	recipients := RecipientIntersection(heads)

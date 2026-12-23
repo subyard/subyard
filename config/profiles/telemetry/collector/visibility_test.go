@@ -51,9 +51,9 @@ func TestRunOwnerGapsAndSessionObservations(t *testing.T) {
 			var result map[string]any
 			var err error
 			if includeChildren {
-				result, err = ShowRunIncludingChildren(ctx, db, "parent")
+				result, err = showRunOrigin(ctx, db, "parent", "", true)
 			} else {
-				result, err = ShowRun(ctx, db, "parent")
+				result, err = showRunOrigin(ctx, db, "parent", "", false)
 			}
 			if err != nil {
 				t.Fatal(err)

@@ -82,7 +82,7 @@ func TestServiceRegistrationDoesNotBindSameRelease(t *testing.T) {
 			before, beforeErr := owner.Observe(context.Background(), journal.Releases, releasetransition.ReleaseLinks{})
 			owners := operation.bindServiceRegistrationActivation(request, []releasetransition.V2ActivationReconciler{owner})
 			after, afterErr := owners[0].Observe(context.Background(), journal.Releases, releasetransition.ReleaseLinks{})
-			if owners[0] != owner || (owner.planned != nil) != (scenario == "new-release-resume") || (owner.after != nil) != (scenario == "new-release-resume") || !reflect.DeepEqual(before, after) || beforeErr != afterErr || owner.activationConfiguration() != operation {
+			if owners[0] != owner || (owner.planned != nil) != (scenario == "new-release-resume") || (owner.after != nil) != (scenario == "new-release-resume") || !reflect.DeepEqual(before, after) || beforeErr != afterErr || activationConfiguration(t, owner) != operation {
 				t.Fatalf("same-release owner changed: before=%+v after=%+v errors=%v/%v", before, after, beforeErr, afterErr)
 			}
 		}

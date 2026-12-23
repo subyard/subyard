@@ -220,7 +220,7 @@ func TestIntegrationDependencyDisableAndTemporaryOverrideRejected(t *testing.T) 
 }
 func TestIntegrationRegisteredSourceAllowsLocalWrite(t *testing.T) {
 	_, cli, _, runtime, path, output := newIntegrationFixture(t, "CODING_TOOL_INTEGRATIONS=\n")
-	if err := configsync.RegisterSource(filepath.Join(cli.options.RepositoryRoot, "state"), filepath.Join(cli.options.RepositoryRoot, "checkout")); err != nil {
+	if err := configsync.RegisterSourceOrigin(filepath.Join(cli.options.RepositoryRoot, "state"), filepath.Join(cli.options.RepositoryRoot, "checkout"), ""); err != nil {
 		t.Fatal(err)
 	}
 	prepared, err := prepareIntegrationTest(t, cli, "enable", "codex")

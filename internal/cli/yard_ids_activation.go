@@ -30,8 +30,6 @@ type yardIDsActivation struct {
 
 func (*yardIDsActivation) ID() string { return "yard-ids" }
 
-func (owner *yardIDsActivation) activationConfiguration() *CLI { return owner.cli }
-
 // yardIDTarget is one local yard's identity record and native ID markers.
 // instance and project are set only for an instance of this yard in a project
 // this installation owns; a legacy-continuation yard has neither.

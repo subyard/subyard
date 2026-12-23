@@ -392,10 +392,6 @@ func RecipientIntersection(heads []domain.CredentialMetadata) []string {
 	return recipientIntersection(heads)
 }
 
-func MetadataCompatible(heads []domain.CredentialMetadata) bool {
-	return len(heads) != 0 && compatibleMetadata(heads)
-}
-
 func MoveAssignment(head domain.CredentialMetadata, authorityHost, assignedYard string, expectedEpoch int64) (domain.CredentialMetadata, error) {
 	if !head.Exclusive {
 		return domain.CredentialMetadata{}, errors.New("only exclusive credentials have assignments")

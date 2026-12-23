@@ -249,13 +249,6 @@ func AssessHostIDRenameRecovery(configHome string) (HostIDRenameRecoveryPlan, bo
 	}
 	return HostIDRenameRecoveryPlan{ConfigHome: configHome, Target: journal.NewHostID, Source: journal.Source != nil, SchemaVersion: journal.SchemaVersion, payloadDigest: journal.payloadDigest}, true, nil
 }
-func RecoverHostIDRename(configHome string) error {
-	plan, pending, err := AssessHostIDRenameRecovery(configHome)
-	if err != nil || !pending {
-		return err
-	}
-	return RecoverHostIDRenameExact(plan)
-}
 func RecoverHostIDRenameExact(plan HostIDRenameRecoveryPlan) error {
 	if !validHexDigest(plan.payloadDigest, 64) {
 		return ErrPlanStale

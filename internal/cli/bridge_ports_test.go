@@ -126,7 +126,7 @@ func TestInitAdmissionChecksTheBridgeUnderIsolation(t *testing.T) {
 		execution := &initExecution{platform: runtime, mode: test.mode}
 		// The pending instance stage leaves the network-policy stage conditional.
 		stages := []application.ReconcileStage{{ID: ports.ReconcileStageInstance, Label: "instance"}, {ID: ports.ReconcileStageNetworkPolicy, Label: "network policy"}}
-		err := execution.prepareStages(context.Background(), stages)
+		err := execution.prepareStageObservations(context.Background(), stages, false)
 		if test.isolated != errors.Is(err, yardnetwork.ErrForeignBridgePort) || len(host.Events) != 0 {
 			t.Fatalf("%+v: admission = %v, events %v", test, err, host.Events)
 		}

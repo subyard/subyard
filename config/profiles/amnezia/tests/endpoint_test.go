@@ -99,7 +99,7 @@ func TestShippedAmneziaProxyUsesLoadedTypedEndpointSettings(t *testing.T) {
 			t.Errorf("proxy %s setting %q did not resolve: got %q, want %q",
 				field, expected.setting, loaded.Environment[expected.setting], expected.value)
 		}
-		setting, err := config.ValidateSettingName(config.ScopeCommand, expected.setting, false)
+		setting, err := config.Catalog{}.ValidateSettingName(config.ScopeCommand, expected.setting, false)
 		if err != nil || setting.Type != expected.typeOf {
 			t.Errorf("proxy %s setting %q has wrong type: %#v, %v", field, expected.setting, setting.Type, err)
 		}

@@ -53,18 +53,10 @@ func Stats(ctx context.Context, db *sql.DB) (map[string]any, error) {
 	return result, rows.Err()
 }
 
-// ShowRun selects each measured object once and keeps its explicit temporal
-// edges. Detail covered by inclusive ancestors is never charged a second time.
-func ShowRun(ctx context.Context, db *sql.DB, run string) (map[string]any, error) {
-	return showRunOrigin(ctx, db, run, "", false)
-}
-
-// ShowRunIncludingChildren follows only explicitly recorded parent_run_id edges.
-// Object selection is performed once across the tree, before totals are formed.
-func ShowRunIncludingChildren(ctx context.Context, db *sql.DB, run string) (map[string]any, error) {
-	return showRunOrigin(ctx, db, run, "", true)
-}
-
+// showRunOrigin selects each measured object once, across the tree when
+// includeChildren follows the explicitly recorded parent_run_id edges, before
+// totals are formed. Detail covered by inclusive ancestors is never charged a
+// second time.
 func showRunOrigin(ctx context.Context, db *sql.DB, run, origin string, includeChildren bool) (map[string]any, error) {
 	version, err := readVersion(ctx, db)
 	if err != nil {

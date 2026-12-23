@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -274,7 +273,7 @@ func TestMaterializedRepairResumeConvergesInstalledConfiguration(t *testing.T) {
 			if err != nil || len(assets) != 1 {
 				t.Fatalf("assets=%v err=%v", assets, err)
 			}
-			hash, err := config.HashRegularFile(assets[0].Source)
+			hash, err := hashRegularFile(assets[0].Source)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -511,7 +510,7 @@ func TestRepairRefusesToRewriteStateThatPendingInitCannotRetire(t *testing.T) {
 			fake := fixture.cli.options.Incus.(*testkit.Incus)
 			fake.Reconcile = ports.ReconcileState{InstanceFound: true, Instance: fake.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName]}
 			executor.destination = assets[0].Destination
-			if executor.hash, err = config.HashRegularFile(assets[0].Source); err != nil {
+			if executor.hash, err = hashRegularFile(assets[0].Source); err != nil {
 				t.Fatal(err)
 			}
 			observation, err := owner.Observe(context.Background(), journal.Releases, releasetransition.ReleaseLinks{})
@@ -712,7 +711,7 @@ func TestFailedDeselectingInitKeepsInstalledReleaseReady(t *testing.T) {
 				}
 			}
 			// The deselecting init's hooks failed: no commit.
-			if hash, err := config.HashRegularFile(destination); err != nil || hash != mustHashConfigSource(t, assets[0].Source) {
+			if hash, err := hashRegularFile(destination); err != nil || hash != mustHashConfigSource(t, assets[0].Source) {
 				t.Fatalf("failed init retired the installed asset before its hook boundary: %v", err)
 			}
 			if removed {
@@ -742,7 +741,7 @@ func TestFailedDeselectingInitKeepsInstalledReleaseReady(t *testing.T) {
 
 func mustHashConfigSource(t *testing.T, path string) string {
 	t.Helper()
-	hash, err := config.HashRegularFile(path)
+	hash, err := hashRegularFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,7 +810,7 @@ func TestProspectiveRepairGuardsPendingInitRetirement(t *testing.T) {
 	fake := fixture.cli.options.Incus.(*testkit.Incus)
 	fake.Reconcile = ports.ReconcileState{InstanceFound: true, Instance: fake.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName]}
 	executor.destination = assets[0].Destination
-	if executor.hash, err = config.HashRegularFile(assets[0].Source); err != nil {
+	if executor.hash, err = hashRegularFile(assets[0].Source); err != nil {
 		t.Fatal(err)
 	}
 	observation, err := owner.ObserveProspective(context.Background(), journal.Releases, releasetransition.ReleaseLinks{}, retainedActivationSettingsView{request.ConfigHome})

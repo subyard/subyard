@@ -125,7 +125,7 @@ func pendingSourceRenameFixture(t *testing.T, sealed bool) (*CLI, config.Loaded,
 	if err := configsync.Apply(plan); err != nil {
 		t.Fatal(err)
 	}
-	if err := configsync.RegisterSource(configHome, source); err != nil {
+	if err := configsync.RegisterSourceOrigin(configHome, source, ""); err != nil {
 		t.Fatal(err)
 	}
 	oldCommit := strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD"))
@@ -213,7 +213,13 @@ func TestPendingSourceRenameRecoveryRechecksAuthorityUnderReleaseLock(t *testing
 			entered := make(chan struct{})
 			go func() {
 				close(entered)
-				done <- authority.WithLock(context.Background(), func() error { return configsync.RecoverHostIDRename(home) })
+				done <- authority.WithLock(context.Background(), func() error {
+					plan, pending, err := configsync.AssessHostIDRenameRecovery(home)
+					if err != nil || !pending {
+						return err
+					}
+					return configsync.RecoverHostIDRenameExact(plan)
+				})
 			}()
 			<-entered
 			select {

@@ -310,11 +310,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "_migrate-test-yard" {
-		// Compatibility shim for the released 0.4.0 installer. The ordered
-		// v1 adapter is the only supported reader of that historical handoff.
-		return
-	}
 	if len(os.Args) > 1 && os.Args[1] == "_test-vms-facade" {
 		configPath := os.Getenv("SUBYARD_TEST_VMS_CONFIG")
 		if configPath == "" {

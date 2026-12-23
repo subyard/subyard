@@ -309,33 +309,6 @@ func canonicalNumber(value string) (string, error) {
 	return match[1] + normalized, nil
 }
 
-func JSONRequest(
-	mode string,
-	developer string,
-	destination string,
-	uid int,
-	payload []byte,
-) (ports.InstanceExecRequest, error) {
-	if uid <= 0 {
-		uid = 1000
-	}
-	return jsonRequest(mode, developer, destination, uid, payload,
-		guestStateRoot, 0, "/home/"+developer)
-}
-
-func jsonRequest(
-	mode string,
-	developer string,
-	destination string,
-	uid int,
-	payload []byte,
-	stateRoot string,
-	stateUID int,
-	allowedHome string,
-) (ports.InstanceExecRequest, error) {
-	return materializationRequest("json", mode, developer, destination, uid, payload, stateRoot, stateUID, allowedHome, "")
-}
-
 func materializationRequest(format, mode, developer, destination string, uid int, payload []byte, stateRoot string, stateUID int, allowedHome, expect string, legacyTemplates ...[]byte) (ports.InstanceExecRequest, error) {
 	if mode != ModeObserve && mode != ModeApply && mode != ModeApplyInstalled && mode != ModeAssessAdopt && mode != ModeAssessRetire && mode != ModeRetire {
 		return ports.InstanceExecRequest{}, errors.New("invalid JSON materialization mode")

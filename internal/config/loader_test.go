@@ -303,7 +303,7 @@ func TestGitApprovalDefaultAndExplicitPromptScopes(t *testing.T) {
 }
 
 func TestDevSudoDefaultAndScopePrecedence(t *testing.T) {
-	definition, ok := LookupSetting("DEV_SUDO")
+	definition, ok := (Catalog{}).LookupSetting("DEV_SUDO")
 	if !ok || !definition.HasDefault || definition.Default != "prompt" {
 		t.Fatalf("DEV_SUDO catalog default = %#v", definition)
 	}
@@ -472,10 +472,10 @@ func TestDevSudoAliasSnapshotsEqualCanonical(t *testing.T) {
 			t.Fatalf("DEV_SUDO=%s approval gates differ from %s", alias, canonical)
 		}
 	}
-	if got := CanonicalSettingValue("DEV_SUDO", "prompt"); got != "prompt" {
+	if got, _ := (Catalog{}).CanonicalSettingValue("DEV_SUDO", "prompt"); got != "prompt" {
 		t.Fatalf("canonical value changed: %q", got)
 	}
-	if got := CanonicalSettingValue("FORWARD_SSH_AGENT", "0"); got != "0" {
+	if got, _ := (Catalog{}).CanonicalSettingValue("FORWARD_SSH_AGENT", "0"); got != "0" {
 		t.Fatalf("alias applied to another setting: %q", got)
 	}
 }
@@ -1144,4 +1144,8 @@ func writeFixture(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, path, []byte(content), 0o600)
+}
+
+func validateE2EConfig(values environment, checkCPU bool) error {
+	return validateE2EConfigAvailable(values, checkCPU, func(...string) bool { return true })
 }

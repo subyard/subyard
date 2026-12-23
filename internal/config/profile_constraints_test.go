@@ -87,7 +87,7 @@ func TestResourceEndpointSettingsAreTypedWithoutAProfile(t *testing.T) {
 		{"RESOURCE_EXAMPLE_PORT", "51820", "65536", SettingPort},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			definition, err := ValidateSettingName(ScopeCommand, test.name, false)
+			definition, err := (Catalog{}).ValidateSettingName(ScopeCommand, test.name, false)
 			if err != nil || definition.Type != test.typeOf {
 				t.Fatalf("setting type = %v, %v; want %v", definition.Type, err, test.typeOf)
 			}

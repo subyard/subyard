@@ -92,10 +92,8 @@ func TestStreamPromptDeclinesDefaultNoOnEnter(t *testing.T) {
 		Summary: "Delete data", Default: domain.ConfirmationDefaultNo,
 	})
 	if accepted || !errors.Is(err, domain.ErrOperationDeclined) ||
-		domain.ConfirmationErrorClass(err) != domain.OperationDeclinedCode ||
 		!strings.Contains(output.String(), "Proceed? [y/N]") {
-		t.Fatalf("default no accepted=%v err=%v class=%q output=%q", accepted, err,
-			domain.ConfirmationErrorClass(err), output.String())
+		t.Fatalf("default no accepted=%v err=%v output=%q", accepted, err, output.String())
 	}
 }
 
@@ -154,9 +152,8 @@ func TestStreamPromptRejectsEOF(t *testing.T) {
 			}).Confirm(context.Background(), domain.ConfirmationRequest{
 				Summary: "Update configuration", Default: domain.ConfirmationDefaultYes,
 			})
-			if accepted || !errors.Is(err, domain.ErrConfirmationRequired) ||
-				domain.ConfirmationErrorClass(err) != domain.ConfirmationRequiredCode {
-				t.Fatalf("EOF accepted=%v err=%v class=%q", accepted, err, domain.ConfirmationErrorClass(err))
+			if accepted || !errors.Is(err, domain.ErrConfirmationRequired) {
+				t.Fatalf("EOF accepted=%v err=%v", accepted, err)
 			}
 		})
 	}

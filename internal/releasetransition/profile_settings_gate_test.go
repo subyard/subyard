@@ -194,13 +194,13 @@ func profileSettingsGate(previous, upgraded map[string]map[string]string, known 
 			// A deprecated value alias such as DEV_SUDO=0 reads as its canonical value,
 			// and a legacy name as its canonical name.
 			value, canonical := previous[name][setting], config.CanonicalSettingName(setting)
-			read := config.CanonicalSettingValue(setting, value)
+			read, _ := (config.Catalog{}).CanonicalSettingValue(setting, value)
 			carried := known(name, canonical) && environment[canonical] == read ||
 				slices.ContainsFunc(renamed, func(rename profile.RenamedSetting) bool {
 					return rename.Profile == name && rename.From == setting && known(name, rename.To) && environment[rename.To] == read
 				}) ||
 				slices.ContainsFunc(retired, func(component profile.RetiredComponent) bool { return slices.Contains(component.Settings, setting) }) ||
-				canonical == setting && config.IsLegacySetting(setting)
+				canonical == setting && (config.Catalog{}).IsLegacySetting(setting)
 			if !carried {
 				refusals = append(refusals, fmt.Errorf("profile %s drops setting %s=%s of %s; yards registered by it lose the value: declare the rename in config/profiles/%s/%s or keep the setting", name, setting, value, version, name, profile.RenamedSettingsFile))
 			}

@@ -283,7 +283,7 @@ func TestProvisionActivatesProfile(t *testing.T) {
 						writeUnmigratedSettingsManifest(t, filepath.Join(root, "state"))
 					}
 					if scenario == "registered source" {
-						if err := configsync.RegisterSource(filepath.Join(root, "state"), filepath.Join(root, "checkout")); err != nil {
+						if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), filepath.Join(root, "checkout"), ""); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -374,7 +374,7 @@ func TestProvisionActivationAllowsRegisteredSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := configsync.RegisterSource(filepath.Join(root, "state"), filepath.Join(root, "checkout")); err != nil {
+	if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), filepath.Join(root, "checkout"), ""); err != nil {
 		t.Fatal(err)
 	}
 	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil)
@@ -397,7 +397,7 @@ func TestProvisionActivationKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	original := "ENVIRONMENT_PROFILES=existing\nSSH_PORT=2345\n"
 	writeCLIFile(t, gitPath, original, 0o600)
-	if err := configsync.RegisterSource(configHome, testkit.TempDir(t)); err != nil {
+	if err := configsync.RegisterSourceOrigin(configHome, testkit.TempDir(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	program := fixture.New(Options{InitPlatform: newInitPlatformFixture()})

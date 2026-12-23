@@ -13,7 +13,7 @@ func readinessDefinition(t *testing.T, record string) Definition {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return spec.Definition()
+	return cloneDefinition(spec.definition)
 }
 
 func TestResourceReadinessDeclaration(t *testing.T) {

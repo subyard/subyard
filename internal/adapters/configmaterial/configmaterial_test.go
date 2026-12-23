@@ -498,11 +498,11 @@ func TestJSONRequestAndObservationParserRejectUnsafeInputs(t *testing.T) {
 		{"dev", "/tmp/settings.json"},
 		{"dev", "/home/dev/../root/settings.json"},
 	} {
-		if _, err := JSONRequest(ModeObserve, test.developer, test.destination, 1000, []byte(`{}`)); err == nil {
+		if _, err := Request("json", ModeObserve, test.developer, test.destination, 1000, []byte(`{}`)); err == nil {
 			t.Fatalf("accepted unsafe request: %#v", test)
 		}
 	}
-	request, err := JSONRequest(ModeObserve, "1dev", "/home/1dev/settings.json", 0, []byte(`{}`))
+	request, err := Request("json", ModeObserve, "1dev", "/home/1dev/settings.json", 0, []byte(`{}`))
 	if err != nil || request.Command[7] != "1000" {
 		t.Fatalf("legacy uid fallback request=%#v err=%v", request, err)
 	}
