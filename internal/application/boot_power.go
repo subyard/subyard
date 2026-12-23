@@ -71,7 +71,8 @@ type BootPowerReconciler struct {
 	// as yard start does, and running yards keep running. Without an admitted yard it has no
 	// effect. It asks of each listed yard with starting
 	// false, and again on a fresh read under the power lock with starting true right before
-	// the start, so a yard stop or init that commits meanwhile is never undone.
+	// the start. Every start also rechecks desired power on that read, so a yard stop or
+	// init that commits meanwhile is never undone.
 	GuestResetStart func(ctx context.Context, instance ports.InstanceInfo, starting bool) (bool, error)
 }
 
@@ -293,6 +294,11 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 					readErr = err
 					return nil
 				}
+				// yard stop commits desired power under this lock too.
+				if !InstanceStoppedForRunningIntent(current) {
+					declined = true
+					return nil
+				}
 				if reconciler.GuestResetStart != nil {
 					admitted, err := reconciler.GuestResetStart(ctx, current, true)
 					if err != nil || !admitted {
@@ -347,8 +353,7 @@ func (reconciler BootPowerReconciler) guestResetCandidates(
 	var candidates []ports.InstanceInfo
 	var failures []error
 	for _, instance := range instances {
-		if !strings.EqualFold(instance.Status, "stopped") ||
-			parsePowerMetadata(instance).Desired.Value != domain.PowerRunning {
+		if !InstanceStoppedForRunningIntent(instance) {
 			continue
 		}
 		admitted, err := reconciler.GuestResetStart(ctx, instance, false)

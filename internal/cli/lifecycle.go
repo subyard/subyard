@@ -96,6 +96,10 @@ func (reporter lifecycleReporter) Stopped(yard domain.Context) {
 	fmt.Fprintf(reporter.output, "  [ ok ] %s stopped (desired=stopped)\n", yard.YardInstanceName)
 }
 
+func (reporter lifecycleReporter) StopRecorded(yard domain.Context) {
+	fmt.Fprintf(reporter.output, "  [ ok ] %s was already stopped; recorded as stopped (desired=stopped)\n", yard.YardInstanceName)
+}
+
 func (reporter lifecycleReporter) DiskTmpActive(yard domain.Context) {
 	fmt.Fprintf(reporter.output, "  [ ok ] %s restarted; disk-backed /tmp is active (desired=running)\n", yard.YardInstanceName)
 }
