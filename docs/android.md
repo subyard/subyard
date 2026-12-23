@@ -232,16 +232,18 @@ yard -Y NAME provision android
 yard -Y NAME emu status
 ```
 
-`yard init` does not resize the pool; it ends with the `provision` command to run. Every slot is
-still admitted by free memory, and each configured slot adds 2 GiB to the free disk space the pool
-requires.
+`yard init` alone does not resize the pool; it ends by printing `yard -Y NAME provision`, which
+provisions every selected profile, Android included.
+Every slot is still admitted by free memory, and each configured slot adds 2 GiB to the free disk
+space the pool requires.
 Provisioning compares the setting with the installed configuration, the slots of the running pool
 and their accounts, and repairs any difference, including a `size` edited by hand in
 `/etc/subyard-android.json`. A release update keeps the setting.
 
 Resizing restarts the pool service, so provisioning refuses it while a slot is occupied, names the
-slots and changes nothing in the pool. Let sessions finish, release the leases or run
-`yard -Y NAME emu revoke --slot ID`, then repeat the command.
+slots and changes nothing in the pool. With a held lease it waits 30 seconds and reports
+`Android SDK is in use`. `Android pool slots in use` means a quarantined slot, or leases recorded by a
+stopped service in slots that shrinking would remove. Follow the printed step, then repeat the command.
 Shrinking removes the highest-numbered slots. Android userdata lives only as long as its lease, so
 an idle slot has none to delete. The `subyard-android-NNN` system accounts of removed slots
 stay, cached images are kept, and later growth reuses the accounts.

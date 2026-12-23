@@ -71,12 +71,9 @@ android_pool_size_matches "$STATE_ROOT/pool.json" "$pool_size" || update=1
 if [ "$update" = 1 ]; then
   # Exclusive SDK lock prevents a concurrent acquire between this check and service replacement.
   # Refuse before the first change, so a repeat starts from the previous pool.
-  if systemctl is-active --quiet subyard-android-pool.service; then
-    android_require_idle_slots "$STATE_ROOT/pool.json" "$pool_size" active
-    systemctl stop subyard-android-pool.service
-  else
-    android_require_idle_slots "$STATE_ROOT/pool.json" "$pool_size" stopped
-  fi
+  service=stopped
+  ! systemctl is-active --quiet subyard-android-pool.service || service=active
+  android_require_idle_slots "$STATE_ROOT/pool.json" "$pool_size" "$service"
 fi
 for group in kvm render video; do
   getent group "$group" >/dev/null || groupadd --system "$group"
@@ -89,6 +86,10 @@ for ((slot=1; slot<=pool_size; slot++)); do
   fi
   usermod -a -G kvm,render,video "$runtime_user"
 done
+# Stop only once the accounts exist, so a failure to create one leaves the pool running.
+if [ "$update" = 1 ] && [ "$service" = active ]; then
+  systemctl stop subyard-android-pool.service
+fi
 install -d -o root -g root -m 0711 "$STATE_ROOT"
 install -d -o root -g root -m 0700 "$STATE_ROOT/images"
 install -d -o root -g root -m 0755 "$STATE_ROOT/runtimes" "$PUBLIC_ROOT" "$PUBLIC_ROOT/bin" "$INSTALL_ROOT"

@@ -234,6 +234,7 @@ sed -i 's/{"slot_id":"002"}/&,{"slot_id":"003"}/' "$pool_state"
 expect_check 0 EMULATOR_POOL_SIZE=3
 expect_check 10 EMULATOR_POOL_SIZE=3 FAKE_ANDROID_MISSING_ACCOUNT=subyard-android-003
 cp "$tmp/pool-config" "$pool_config"
+expect_check 10 # the pool still runs more slots than the setting and the file
 cp "$tmp/pool-state" "$pool_state"
 expect_check 0
 

@@ -23,6 +23,8 @@ if args[0] == 'is-active':
     sys.exit(0 if active.exists() else 3)
 if args[0] == 'stop':
     active.unlink()
+if args[0] == 'start' and (root / 'fail-start').exists():
+    sys.exit(1)
 if args[0] == 'start' and not active.exists():
     spec = importlib.util.spec_from_file_location('pool', root / 'lib/pool.py')
     pool = importlib.util.module_from_spec(spec)
@@ -41,7 +43,7 @@ if args[0] == 'start' and not active.exists():
 FAKES = {
     'systemctl': FAKE_SYSTEMCTL,
     'getent': '#!/bin/sh\n[ "$1" = group ] || grep -Fxq "$2" "$FAKE_ROOT/accounts"\n',
-    'useradd': '#!/bin/sh\nfor name; do :; done\nprintf "%s\\n" "$name" >> "$FAKE_ROOT/accounts"\n',
+    'useradd': '#!/bin/sh\n[ ! -e "$FAKE_ROOT/fail-useradd" ] || exit 1\nfor name; do :; done\nprintf "%s\\n" "$name" >> "$FAKE_ROOT/accounts"\n',
     'usermod': '#!/bin/sh\nexit 0\n',
     'timeout': '#!/bin/sh\nexit 0\n',  # the client's readiness probe
     # Ownership needs root; everything else is the real tool.
@@ -172,6 +174,25 @@ class PoolInstallTest(unittest.TestCase):
             self.assertIn('retry yard provision', message)
         self.occupy(0, 'available')
         self.occupy(1, 'available')
+        self.apply(3)
+        self.check(3)
+
+    def test_failed_account_keeps_the_pool_and_failed_start_converges_on_repeat(self):
+        self.apply(2)
+        before = self.snapshot()
+        failure = self.root / 'fail-useradd'
+        failure.touch()
+        self.assertNotEqual(self.install(3).returncode, 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.restarted())
+        failure.unlink()
+        # A failure after the stop leaves the new configuration for the repeat to start.
+        failure = self.root / 'fail-start'
+        failure.touch()
+        self.assertNotEqual(self.install(3).returncode, 0)
+        self.assertTrue(self.restarted())
+        self.assertFalse((self.root / 'active').exists())
+        failure.unlink()
         self.apply(3)
         self.check(3)
 
