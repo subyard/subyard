@@ -59,6 +59,7 @@ E2E_VM_MEMORY                    scalar  size             4GiB                  
 E2E_VM_OVERHEAD                  scalar  size             512MiB                                                                    shipped,shared,host,yard,command  yes       replace  yard init     test-vms
 E2E_VM_SLOT_COUNT                scalar  integer          2                                                                         shipped,shared,host,yard,command  yes       replace  yard init     test-vms
 EMULATOR_GPU                     scalar  string           software-gles                                                             shipped,host,yard,command         no        replace  yard init     profile:android
+EMULATOR_POOL_SIZE               scalar  integer          2                                                                         shipped,host,yard,command         no        replace  yard init     profile:android
 ENVIRONMENT_PROFILES             scalar  name-list        <none>                                                                    shipped,host,yard,command         yes       replace  yard init     environment-profile
 EXCLUSIVE_ENVIRONMENT_PROFILE    scalar  name             <none>                                                                    shipped                           no        replace  yard init     yard-security
 FORWARD_SSH_AGENT                scalar  boolean          0                                                                         shipped,host,yard,command         yes       replace  yard init     yard-security
@@ -183,6 +184,7 @@ E2E_VM_MEMORY                  4GiB                                             
 E2E_VM_OVERHEAD                512MiB                                                                    default  built-in resolver default                                        yard init
 E2E_VM_SLOT_COUNT              2                                                                         default  $ROOT/config/subyard.env:25                    yard init
 EMULATOR_GPU                   software-gles                                                             default  $ROOT/config                                   yard init
+EMULATOR_POOL_SIZE             2                                                                         default  $ROOT/config                                   yard init
 ENVIRONMENT_PROFILES           github test-vms-client user-dotfiles user-skills                          -        -                                                                yard init
 FORWARD_SSH_AGENT              0                                                                         default  $ROOT/config/subyard.env:52                    yard init
 GITHUB_GIT_MODE                off                                                                       default  $ROOT/config                                   yard init

@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 python3 -B "$ROOT/config/profiles/android/tests/skills-test.py"
 python3 -B "$ROOT/config/profiles/android/tests/toolchain-test.py"
 python3 -B "$ROOT/config/profiles/android/tests/owner-test.py"
+python3 -B "$ROOT/config/profiles/android/tests/pool-install-test.py"
 node --test --test-reporter=dot "$ROOT/config/profiles/android/tests/viewer-test.js"
 bash "$ROOT/tests/helpers/profile-go.sh" android
 bash "$ROOT/config/profiles/android/tests/android-provision-check.sh"

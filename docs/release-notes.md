@@ -11,6 +11,14 @@
   `"converged": false`. Network changes still refuse until every yard can be read, and now name
   every yard that does not load.
 
+### Android emulator pool size
+
+- `EMULATOR_POOL_SIZE` is now a setting of the Android profile, from 1 to 32 slots, by default 2. Apply
+  it with `yard -Y NAME config set EMULATOR_POOL_SIZE 3 --scope yard` and `yard -Y NAME provision android`
+  while no emulator is leased. See [Pool size](android.md#pool-size).
+- An `EMULATOR_POOL_SIZE` line already in a host or yard `config.env` was ignored until now. It takes effect
+  at the next `yard provision`; a value outside 1 to 32 is refused when the configuration loads.
+
 ### Encrypted-key tools
 
 - `yard init` and updates wait up to two minutes when a download of age or SOPS is refused or

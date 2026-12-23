@@ -104,6 +104,20 @@
         "software",
         "host"
       ]
+    },
+    {
+      "name": "EMULATOR_POOL_SIZE",
+      "type": "integer",
+      "scopes": [
+        "shipped",
+        "host",
+        "yard",
+        "command"
+      ],
+      "application": "yard-init",
+      "minimum": 1,
+      "maximum": 32,
+      "default": "2"
     }
   ]
 }

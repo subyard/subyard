@@ -366,6 +366,22 @@ android_network_received provision after
 android_phase_end 0
 if [ "$lane" = full ]; then
   android_repeat_provision toolchain-repeat toolchain_repeat
+  # The setting grows the real service and its accounts, and its removal returns to the default.
+  android_phase_begin pool-size
+  for slots in 3 2; do
+    if [ "$slots" = 3 ]; then
+      yard config set EMULATOR_POOL_SIZE 3 --scope yard --local --yes
+    else
+      yard config unset EMULATOR_POOL_SIZE --scope yard --local --yes
+    fi
+    yard provision --yes
+    incus --project "$project" exec "$instance" -- \
+      /usr/bin/python3 /usr/local/lib/subyard-android/client.py status | jq -e --argjson slots "$slots" \
+      '.slots | length == $slots and all(.state == "available")' >/dev/null
+    incus --project "$project" exec "$instance" -- id subyard-android-003 >/dev/null
+  done
+  printf 'android pool_resize=PASS\n'
+  android_phase_end 0
 fi
 if [ "$lane" = skills ]; then
   android_phase_begin skills

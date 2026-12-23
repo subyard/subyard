@@ -356,6 +356,37 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(refusal, caught.exception.data)
         self.assertEqual("Orca runtime rejected agentSession.history (runtime_error)", str(caught.exception))
 
+    def test_chat_history_waits_only_while_orca_cannot_snapshot_the_chat(self):
+        from transport import call_busy_chat, chat_history
+
+        def refusal(reason, code="agent_session_journal_unreadable"):
+            return self.error("refused", rejected=True, data={"refusal": {"code": code, "details": {"reason": reason}}})
+        busy = refusal("journalUnavailable")
+        page = {"page": {"fence": 1}}
+        rpc = MagicMock()
+        rpc.call.side_effect = [busy, busy, page]
+        with patch("transport.time.sleep"):
+            self.assertEqual(page, chat_history(rpc, "chat"))
+        self.assertEqual([call("agentSession.history", {"sessionId": "chat", "direction": "tail"})] * 3,
+                         rpc.call.call_args_list)
+
+        last = refusal("journalUnavailable")
+        rpc.call.side_effect = [busy, busy, last]
+        with patch("transport.time.sleep"), patch("transport.time.monotonic", side_effect=[0, 4, 9, 10]), \
+                self.assertRaises(self.error) as caught:
+            call_busy_chat(rpc, "agentSession.create", {"envelope": "same"}, wait=10)
+        self.assertIs(last, caught.exception)
+        self.assertEqual([call("agentSession.create", {"envelope": "same"})] * 3, rpc.call.call_args_list[-3:])
+
+        for other in (refusal("journalCorrupt"), refusal("journalUnavailable", "agent_session_conflict"),
+                      self.error("unavailable"), self.error("refused", data={"refusal": "journalUnavailable"})):
+            with self.subTest(data=other.data):
+                rpc.call.reset_mock()
+                rpc.call.side_effect = [other]
+                with self.assertRaises(self.error) as caught:
+                    chat_history(rpc, "chat")
+                self.assertIs(other, caught.exception)
+
     def test_bad_metadata_has_sanitized_failure(self):
         self.metadata.write_text('{"authToken":"fixture-token-one", invalid')
         with self.assertRaises(self.error) as caught:

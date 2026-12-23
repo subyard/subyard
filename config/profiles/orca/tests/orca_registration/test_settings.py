@@ -341,6 +341,20 @@ class ChatPermissionMigrationTests(unittest.TestCase):
             self.assertRegex(params["envelope"]["clientOperationId"], r"^[0-9]{13}-[0-9a-f]{32}$")
         self.assertNotEqual(writes[0]["envelope"]["clientOperationId"], writes[1]["envelope"]["clientOperationId"])
 
+    def test_reset_waits_for_a_chat_that_is_too_busy_to_read(self):
+        rpc = ChatRPC(full("chat"), tabs=[tab("chat")])
+        refusals = [RpcError("busy", rejected=True, data={"refusal": {
+            "code": "agent_session_journal_unreadable", "details": {"reason": "journalUnavailable"}}})] * 2
+
+        def busy(_, method, params):
+            if method == "agentSession.history" and refusals:
+                raise refusals.pop()
+        rpc.before = busy
+        result = self.reset(rpc)
+        self.assertEqual(("restart-pending", 1, False), result)
+        self.assertTrue(result.finished)
+        self.assertEqual(["chat"], rpc.resets())
+
     def test_each_chat_is_reset_at_most_once_and_only_a_clean_pass_after_a_restart_completes(self):
         rpc = ChatRPC(full("chat"), tabs=[tab("chat")])
         self.assertEqual(("restart-pending", 1, False), self.reset(rpc))

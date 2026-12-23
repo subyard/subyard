@@ -374,7 +374,7 @@ seed_saved_chat_tab() {
   guest_dev python3 -B - "id:$worktree" <<'YARD' >/dev/null || return 1
 import hashlib, json, sys, time, uuid
 sys.path.insert(0, "/usr/local/libexec/subyard/orca-registration")
-from transport import RuntimeRPC
+from transport import RuntimeRPC, call_busy_chat
 rpc = RuntimeRPC("/srv/agents/orca/config/orca/orca-runtime.json", timeout=30)
 session = str(uuid.uuid4())
 fields = {"worktree": sys.argv[1], "agent": "codex"}
@@ -383,7 +383,7 @@ digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"
 # Stock Orca's durable ledger requires a timestamp and 32 hex entropy digits.
 envelope = {"sessionId": session, "clientOperationId": str(time.time_ns() // 1_000_000) + "-" + uuid.uuid4().hex,
             "expectedRuntimeFence": None, "payloadFingerprint": digest}
-assert rpc.call("agentSession.create", {**fields, "envelope": envelope}).get("ok") is True
+assert call_busy_chat(rpc, "agentSession.create", {**fields, "envelope": envelope}).get("ok") is True
 YARD
   for _ in $(seq 1 30); do
     after="$(worktree_tab_ids "$worktree")" || return 1
