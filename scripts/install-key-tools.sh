@@ -97,16 +97,22 @@ sops_asset="sops-v$SOPS_VERSION.linux.$arch"
 sops_url="https://github.com/getsops/sops/releases/download/v$SOPS_VERSION/$sops_asset"
 
 # Pinned checksums verify every download, including resumed partial files.
+# A refusal such as GitHub's 403 can last a minute or more, so the pauses grow to two minutes in total.
 download() {
-  local attempt
-  for attempt in 1 2 3 4; do
+  local pause http result
+  for pause in 5 15 40 60 0; do
     # SOPS can outlast a fixed deadline on slow links; abort only a two-minute stall.
-    if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    result=0
+    http="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - \
-      --output "$2" "$1"; then return 0; fi
-    [ "$attempt" = 4 ] || sleep 2
+      --write-out '%{http_code}' --output "$2" "$1")" || result=$?
+    [ "$result" != 0 ] || return 0
+    # Waiting cannot help when the file does not exist or cannot be written (curl exit 23).
+    case "$result:$http" in 23:*|*:404|*:410) return 1 ;; esac
+    [ "$pause" != 0 ] || return 1
+    warn "download failed (curl exit $result, HTTP $http): $1; retrying in ${pause}s"
+    sleep "$pause"
   done
-  return 1
 }
 
 download "$age_url" "$tmp/$age_archive" \
