@@ -253,37 +253,37 @@ func (service Service) PrepareRemoteCopy(ctx context.Context, project *Execution
 	return &RemoteCopy{service: service, project: project, session: session, source: source, Exact: exact}, nil
 }
 
-// Run transfers the retained source under the owner's admission. The second
-// result is the diagnostics of the transfer.
-func (remote *RemoteCopy) Run(ctx context.Context, orchestrator *application.Orchestrator, plan domain.OperationPlan) (domain.AdapterResult, string, error) {
+// Run transfers the retained source under the owner's admission. report
+// receives the diagnostics of the transfer before the owner finalizes the copy.
+func (remote *RemoteCopy) Run(ctx context.Context, orchestrator *application.Orchestrator, plan domain.OperationPlan, report func(diagnostics string)) (domain.AdapterResult, error) {
 	service, project, session, source := remote.service, remote.project, remote.session, remote.source
 	if err := service.CheckSource(ctx, project); err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	response, err := session.Execute(ctx, remote.Exact)
 	if err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	if response.Result.Status != "ok" {
-		return domain.AdapterResult{}, "", errors.New("owner project admission response mismatch")
+		return domain.AdapterResult{}, errors.New("owner project admission response mismatch")
 	}
 	encoded, err := json.Marshal(response.Result.Output)
 	if err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	var admission struct {
 		Project           domain.ProjectRecord `json:"project"`
 		ApprovedHookPaths []string             `json:"approvedHookPaths"`
 	}
 	if err := json.Unmarshal(encoded, &admission); err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	admitted := admission.Project
 	if err := admitted.Validate(admitted.ProjectID); err != nil {
-		return domain.AdapterResult{}, "", err
+		return domain.AdapterResult{}, err
 	}
 	if admitted.Mode != domain.ProjectSync || admitted.HostPath != source.Source || admitted.SourceKey != state.SourceKey(source.Source) || admitted.Target != source.TargetProfile || source.ExplicitName && admitted.ProjectID != source.RequestedName {
-		return domain.AdapterResult{}, "", errors.New("owner admitted a different project copy scope")
+		return domain.AdapterResult{}, errors.New("owner admitted a different project copy scope")
 	}
 	project.Record = admitted
 	yard := project.Loaded.Context
@@ -293,19 +293,20 @@ func (remote *RemoteCopy) Run(ctx context.Context, orchestrator *application.Orc
 	}
 	orchestrator.Runner = application.ProjectActionRunner{Data: service.Data(), Archive: service.Archiver(), PreparedArchive: project.PreparedArchive, Project: project.Record, Yard: yard, ApprovedHookPaths: admission.ApprovedHookPaths}
 	result, stderr, err := orchestrator.RunAdapter(ctx, TransferPlan(plan), domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: remote.Exact.Plan.OperationID, Adapter: "project", Action: "sync"}, nil)
+	report(stderr)
 	if err != nil || result.Status != "ok" {
-		return result, stderr, err
+		return result, err
 	}
 	if err := session.FinalizeProject(ctx, remote.Exact, &response); err != nil {
-		return result, stderr, err
+		return result, err
 	}
 	if response.Result.OperationID != remote.Exact.Plan.OperationID || response.Result.Status != "ok" {
-		return result, stderr, errors.New("owner project finalization response mismatch")
+		return result, errors.New("owner project finalization response mismatch")
 	}
 	if err := service.Owners.Invalidate(project.Loaded); err != nil {
-		return result, stderr, err
+		return result, err
 	}
-	return result, stderr, nil
+	return result, nil
 }
 
 // TransferPlan is the plan of the transfer alone. The owner authorized the

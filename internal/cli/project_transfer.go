@@ -112,9 +112,7 @@ func (prepared *preparedCommand) prepareRemoteProjectCopy(ctx context.Context) e
 		}
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		result, transfer, err := remote.Run(ctx, orchestrator, prepared.Plan)
-		writeAdapterDiagnostics(diagnostics, transfer)
-		return result, err
+		return remote.Run(ctx, orchestrator, prepared.Plan, func(transfer string) { writeAdapterDiagnostics(diagnostics, transfer) })
 	}
 	return nil
 }
