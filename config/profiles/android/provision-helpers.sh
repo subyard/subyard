@@ -46,6 +46,63 @@ for slot in slots:
 PYSTATUS
 }
 
+# The pool owner records one state entry per slot when it starts, and each slot runs as its own account.
+android_pool_size_matches() {
+  local slot user size
+  size="$(python3 -B - "$1" "$2" <<'PYSIZE'
+import json, pathlib, sys
+try:
+    size = int(sys.argv[2])
+    if len(json.loads(pathlib.Path(sys.argv[1]).read_text())['slots']) != size:
+        sys.exit(1)
+    print(size)
+except (KeyError, OSError, TypeError, ValueError):
+    sys.exit(1)
+PYSIZE
+)" || return 1
+  for ((slot=1; slot<=size; slot++)); do
+    printf -v user 'subyard-android-%03d' "$slot"
+    getent passwd "$user" >/dev/null || return 1
+  done
+}
+
+# Refuse a pool change that would stop or lose an occupied slot. A running owner must be idle;
+# a stopped one recovers recorded slots at start, so only slots beyond the new size block it.
+android_require_idle_slots() {
+  local occupied remedy status=0
+  occupied="$(python3 -B - "$1" "$2" "$3" <<'PYIDLE'
+import json, pathlib, sys
+path, size, active = pathlib.Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == 'active'
+try:
+    state = json.loads(path.read_text())
+    if state['schema'] != 'subyard.android-pool.v1':
+        raise ValueError('unsupported schema')
+    slots = state['slots'] if active else state['slots'][size:]
+    print(' '.join(f"{slot['slot_id']}({slot['state']})" for slot in slots if slot['state'] != 'available'))
+    print(len(state['slots']))
+except FileNotFoundError:
+    sys.exit(active)
+except (KeyError, OSError, TypeError, ValueError):
+    sys.exit(1)
+PYIDLE
+)" || status=$?
+  if [ "$status" -ne 0 ]; then
+    printf 'android provision: cannot read the Android pool state %s\n' "$1" >&2
+    return 1
+  fi
+  local installed="${occupied##*$'\n'}"
+  occupied="${occupied%%$'\n'*}"
+  [ -n "$occupied" ] || return 0
+  if [ "$3" = active ]; then
+    remedy='Let sessions finish or release leases with android-broker release --lease-file FILE. For a quarantined slot, run yard [-Y YARD] emu revoke --slot ID. Then retry yard provision.'
+  else
+    remedy="The pool service is stopped and only a start with $installed slots recovers them: set EMULATOR_POOL_SIZE to $installed, run yard provision, then repeat with the smaller size."
+  fi
+  printf 'subyard-adapter-refusal-v1 Android pool slots in use: %.200s. Nothing in the pool was changed. %s\n' \
+    "$occupied" "$remedy" >&2
+  return 78
+}
+
 # Downloads resume within a bounded retry count; toolchain.py verifies the pinned
 # checksum before consuming an archive, including a resumed partial file.
 android_download() {

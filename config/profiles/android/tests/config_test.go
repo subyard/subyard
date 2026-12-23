@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/profile"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 func TestAndroidShippedSettings(t *testing.T) {
@@ -64,6 +66,74 @@ func TestAndroidEmulatorGPUIsATypedPerYardField(t *testing.T) {
 		}
 		if values["EMULATOR_GPU"] != want || values["YARD_DEVICES"] != "kvm" {
 			t.Fatalf("EMULATOR_GPU=%q evaluates to %q devices=%q", value, values["EMULATOR_GPU"], values["YARD_DEVICES"])
+		}
+	}
+}
+
+// The pool size is a typed setting; its value in each scope reaches the provision
+// hook, and values outside 1..32 are refused where they are written.
+func TestAndroidEmulatorPoolSizeReachesProvisionFromEveryScope(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := profile.ResolvePackage(root, "android")
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(t *testing.T, scopes map[string]string) (config.Loaded, error) {
+		home := testkit.TempDir(t)
+		configHome := filepath.Join(home, "config")
+		environment := map[string]string{"SUBYARD_CONFIG_HOME": configHome}
+		settings := map[string]string{"host": "", "yard": "ENVIRONMENT_PROFILES=android\n"}
+		for scope, value := range scopes {
+			if scope == "command" {
+				environment["EMULATOR_POOL_SIZE"] = value
+			} else {
+				settings[scope] += "EMULATOR_POOL_SIZE=" + value + "\n"
+			}
+		}
+		for scope, path := range map[string]string{"host": "config.env", "yard": "yards/default/config.env"} {
+			path = filepath.Join(configHome, path)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, path, []byte(settings[scope]), 0o600)
+		}
+		return config.Load(config.LoadOptions{RepositoryRoot: root, OperatorHome: home, Environment: environment})
+	}
+	for _, test := range []struct {
+		name, want string
+		scopes     map[string]string
+	}{
+		{"shipped", "2", nil},
+		{"host", "3", map[string]string{"host": "3"}},
+		{"yard over host", "32", map[string]string{"host": "3", "yard": "32"}},
+		{"command over yard", "1", map[string]string{"host": "3", "yard": "32", "command": "1"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			loaded, err := load(t, test.scopes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding, err := config.ProfileProvisionBinding(pkg, loaded.Environment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if trace := loaded.Settings["EMULATOR_POOL_SIZE"]; trace.EffectiveValue != test.want ||
+				binding.Environment["EMULATOR_POOL_SIZE"] != test.want {
+				t.Fatalf("effective=%q hook=%q want=%q", trace.EffectiveValue, binding.Environment["EMULATOR_POOL_SIZE"], test.want)
+			}
+		})
+	}
+	for _, value := range []string{"0", "33", "-1", "two", "2.5"} {
+		for _, scope := range []string{"host", "yard", "command"} {
+			t.Run("refused/"+scope+"/"+value, func(t *testing.T) {
+				_, err := load(t, map[string]string{scope: value})
+				if err == nil || !strings.Contains(err.Error(), "EMULATOR_POOL_SIZE") || !strings.Contains(err.Error(), "1..32") {
+					t.Fatalf("%s %q: %v", scope, value, err)
+				}
+			})
 		}
 	}
 }
