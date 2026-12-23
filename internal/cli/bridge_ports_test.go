@@ -90,7 +90,7 @@ func TestStatusViewsNameAForeignBridgePort(t *testing.T) {
 			t.Fatalf("%+v: yard network status exit=%d stdout=%q stderr=%q", test, code, stdout.String(), stderr.String())
 		}
 		// Without isolation a bridge finding only warns.
-		failures, warnings := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: service}).networkSecurityFindings(context.Background(), loaded)
+		failures, warnings := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: service}).networkAudit(loaded).Findings(context.Background(), nil)
 		reported, other := warnings, failures
 		if test.isolated {
 			reported, other = failures, warnings

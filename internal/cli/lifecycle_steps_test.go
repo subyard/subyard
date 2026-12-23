@@ -32,16 +32,16 @@ func TestStopCapturedNoOpRejectsNewWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := program.observeLifecycleExecution(context.Background(), loaded.Context, execution); err != nil {
+	if err := program.yardLifecycle(loaded).Observe(context.Background(), execution); err != nil {
 		t.Fatal(err)
 	}
-	if execution.changed || execution.steps(loaded.Context)[0].Decision != domain.StepSkip {
+	if execution.Changed || execution.Steps(loaded.Context)[0].Decision != domain.StepSkip {
 		t.Fatal("stopped instance did not project skip")
 	}
 	instance := incus.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName]
 	instance.Status = "Running"
 	incus.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName] = instance
-	if err := program.observeLifecycleExecution(context.Background(), loaded.Context, execution); !errors.Is(err, domain.ErrPlanStale) {
+	if err := program.yardLifecycle(loaded).Observe(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("stop expanded from skip: %v", err)
 	}
 }
@@ -64,11 +64,11 @@ func TestStopOfAStoppedYardCommitsDesiredStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := program.observeLifecycleExecution(context.Background(), yard, execution); err != nil {
+	if err := program.yardLifecycle(config.Loaded{Context: yard}).Observe(context.Background(), execution); err != nil {
 		t.Fatal(err)
 	}
 	plan := domain.OperationPlan{OperationID: "operation-stop"}
-	if _, err := program.executeLifecycle(context.Background(), nil, loaded, plan, execution, io.Discard); err != nil {
+	if _, err := program.yardLifecycle(loaded).ChangePower(context.Background(), execution, program.lifecycleRun(execution.Action, nil, plan, io.Discard)); err != nil {
 		t.Fatal(err)
 	}
 	if desired := incus.Instances[key].Config["user.subyard.desired_power"]; desired != "stopped" {

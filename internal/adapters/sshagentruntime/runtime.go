@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -30,7 +31,7 @@ import (
 )
 
 // MaxTTL is the largest lifetime accepted by OpenSSH ssh-add's signed-second parser.
-const MaxTTL = time.Duration(math.MaxInt32) * time.Second
+const MaxTTL = domain.SSHAgentMaxTTL
 
 type Config struct {
 	Directory      string
@@ -41,11 +42,7 @@ type Config struct {
 	KnownHostsFile string
 }
 
-type Status struct {
-	State            string    `json:"state"`
-	ExpiresAt        time.Time `json:"expiresAt,omitzero"`
-	RemainingSeconds int64     `json:"remainingSeconds,omitempty"`
-}
+type Status = domain.SSHAgentStatus
 
 type Manager struct {
 	Config         Config

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
@@ -576,7 +578,9 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 		// Runs before unlock: the change is recorded under the barrier it made.
 		// A full uninstall and its recovery bind the data home and write none.
 		if !recovery {
-			defer prepared.CLI.bumpYardStateHeld(yardStateChangeTarget(prepared.Loaded.Context, grammar.SharedChange(prepared.Definition.Family, prepared.Arguments)))
+			target := readiness.ChangeTarget(prepared.Loaded.Context, grammar.SharedChange(prepared.Definition.Family, prepared.Arguments))
+			engine := prepared.CLI
+			defer func() { engine.readiness().BumpHeld(target) }()
 		}
 		// The binding gate decision: under the barrier every journal writer
 		// holds, before any effect.
@@ -859,16 +863,16 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 		return domain.UsageError{Cause: err}
 	}
 	prepared.setGateSubject(releasegate.LifecycleSubject(prepared.Definition.Name))
-	prepared.policy = execution.policy(prepared.Definition, prepared.Loaded.Context)
-	if err := prepared.CLI.observeLifecycleExecution(ctx, prepared.Loaded.Context, execution); err != nil {
+	prepared.policy = execution.Policy(prepared.Definition, prepared.Loaded.Context)
+	if err := prepared.CLI.yardLifecycle(prepared.Loaded).Observe(ctx, execution); err != nil {
 		return err
 	}
-	if err := prepared.CLI.bindLifecycleOwner(ctx, prepared.Loaded, execution); err != nil {
+	if err := prepared.CLI.yardLifecycle(prepared.Loaded).BindOwner(ctx, execution); err != nil {
 		return err
 	}
 	var startup *resourceStartup
 	var startupScope string
-	if execution.action == "start" {
+	if execution.Action == "start" {
 		startupScope, err = prepared.CLI.startupScopeBinding(ctx, prepared.Loaded)
 		if err != nil {
 			return err
@@ -888,66 +892,41 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 			prepared.refresh = prepared.assess
 		}
 	}
-	if execution.action == "stop" {
+	if execution.Action == "stop" {
 		prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-			if err := prepared.CLI.observeLifecycleExecution(ctx, prepared.Loaded.Context, execution); err != nil {
+			if err := prepared.CLI.yardLifecycle(prepared.Loaded).Observe(ctx, execution); err != nil {
 				return "", domain.ActionDelta{}, err
 			}
-			if err := prepared.CLI.bindLifecycleOwner(ctx, prepared.Loaded, execution); err != nil {
+			if err := prepared.CLI.yardLifecycle(prepared.Loaded).BindOwner(ctx, execution); err != nil {
 				return "", domain.ActionDelta{}, err
 			}
-			return execution.actionPlan(prepared.Definition, prepared.Loaded.Context)
+			return execution.ActionPlan(prepared.Definition, prepared.Loaded.Context)
 		}
 		prepared.refresh = prepared.assess
 	}
-	prepared.exactState = appoperation.StateDigest(struct{ Lifecycle, Startup, Scope string }{execution.binding(), startup.binding(), startupScope})
+	prepared.exactState = appoperation.StateDigest(struct{ Lifecycle, Startup, Scope string }{execution.Binding(), startup.binding(), startupScope})
 	prepared.stepsComplete = startup.stepsComplete()
 	prepared.steps = func() []domain.OperationStep {
-		return append(execution.steps(prepared.Loaded.Context), startup.steps()...)
+		return append(execution.Steps(prepared.Loaded.Context), startup.steps()...)
 	}
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		if err := prepared.CLI.observeLifecycleExecution(ctx, prepared.Loaded.Context, execution); err != nil {
-			return domain.AdapterResult{}, err
-		}
-		if execution.action == "start" {
-			current, err := prepared.CLI.startupScopeBinding(ctx, prepared.Loaded)
-			if err != nil {
-				return domain.AdapterResult{}, err
-			}
-			if current != startupScope {
-				return domain.AdapterResult{}, fmt.Errorf("%w: startup resource scope changed", domain.ErrPlanStale)
+		var activation lifecycle.Startup
+		if execution.Action == "start" {
+			activation.Approved = startupScope
+			activation.Scope = func(ctx context.Context) (string, error) {
+				return prepared.CLI.startupScopeBinding(ctx, prepared.Loaded)
 			}
 		}
 		if startup != nil {
-			unlock, err := lockIntegrationYard(ctx, prepared.Loaded)
-			if err != nil {
-				return domain.AdapterResult{}, err
-			}
-			defer unlock()
-			if err := startup.refresh(ctx, prepared.CLI); err != nil {
-				return domain.AdapterResult{}, err
-			}
-			if prepared.CLI.options.NetworkPolicy == nil {
-				if err := prepared.CLI.prepareSudoPrivileges(ctx, diagnostics, prepared.CLI.effectiveUID(), execution.action); err != nil {
-					return domain.AdapterResult{}, err
-				}
+			activation.Lock = func(ctx context.Context) (func(), error) { return lockIntegrationYard(ctx, prepared.Loaded) }
+			activation.Refresh = func(ctx context.Context) error { return startup.refresh(ctx, prepared.CLI) }
+			activation.Apply = func(ctx context.Context, operationID string) error {
+				return startup.apply(ctx, prepared.CLI, operationID)
 			}
 		}
-		result, err := prepared.CLI.executeLifecycle(ctx, orchestrator, prepared.Loaded, prepared.Plan, execution, diagnostics)
-		if err != nil || result.Status != "ok" {
-			return result, err
-		}
-		if err = prepared.CLI.finishDiskTmpStart(ctx, prepared.Loaded, execution, result, err, diagnostics); err != nil {
-			return result, err
-		}
-		if err := startup.apply(ctx, prepared.CLI, prepared.Plan.OperationID); err != nil {
-			return result, fmt.Errorf("yard started but resource activation is pending: %w", err)
-		}
-		if execution.action == "start" {
-			return result, prepared.CLI.waitForStartedProfiles(ctx, prepared.Loaded, execution.started, diagnostics)
-		}
-		return result, nil
+		return prepared.CLI.yardLifecycle(prepared.Loaded).Execute(ctx, execution, activation,
+			prepared.CLI.lifecycleRun(execution.Action, orchestrator, prepared.Plan, diagnostics))
 	}
 	return nil
 }

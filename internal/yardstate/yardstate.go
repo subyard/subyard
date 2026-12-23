@@ -484,3 +484,7 @@ func (store Store) Refreshing() bool {
 	defer file.Close()
 	return unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB) != nil
 }
+
+// ErrUserManagerUnreachable reports a host whose user service manager is
+// absent or refuses connections, so it can hold no refresh timer.
+var ErrUserManagerUnreachable = errors.New("user manager unreachable")

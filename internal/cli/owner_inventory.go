@@ -30,7 +30,7 @@ func (cli *CLI) owners() owners.Service {
 		},
 		LocalAddresses:  cli.localAddresses,
 		YardRole:        cli.serviceRuntimeRole,
-		ServedReadiness: cli.servedYardReadiness,
+		ServedReadiness: cli.readiness().Served,
 		ExplicitYard:    func(name string) bool { return cli.yardExplicit() && cli.selectedYard() == name },
 		Aliases:         cli.aliasRegistrations,
 		WarnAdoption:    cli.warnAdoption,

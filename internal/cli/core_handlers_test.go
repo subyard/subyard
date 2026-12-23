@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
@@ -666,31 +667,6 @@ func TestTeardownRejectsUnknownInputAndPublishesMode(t *testing.T) {
 	}
 }
 
-func TestLifecycleExecutionBuildsTypedStopDelta(t *testing.T) {
-	for _, test := range []struct {
-		name      string
-		execution lifecycleExecution
-		action    domain.ActionID
-		changed   bool
-	}{
-		{name: "stopped", execution: lifecycleExecution{action: "stop"}, action: "yard.stop"},
-		{name: "running", execution: lifecycleExecution{action: "stop", changed: true}, action: "yard.stop", changed: true},
-		{name: "forced", execution: lifecycleExecution{action: "stop", force: true, changed: true}, action: "yard.stop-force", changed: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			action, delta, err := test.execution.actionPlan(command.Definition{Name: "stop"}, domain.Context{
-				IncusProject: "subyard", YardInstanceName: "yard",
-			})
-			if err != nil || action != test.action || delta.Changed != test.changed {
-				t.Fatalf("action=%q delta=%#v err=%v", action, delta, err)
-			}
-			if test.changed && len(delta.Consequences) == 0 {
-				t.Fatal("changed lifecycle action has no consequences")
-			}
-		})
-	}
-}
-
 func TestLifecycleStartFailsClosedWithoutNetworkPolicyAdapter(t *testing.T) {
 	fixture := newFixture(t)
 	incus := lifecycleIncus()
@@ -698,19 +674,16 @@ func TestLifecycleStartFailsClosedWithoutNetworkPolicyAdapter(t *testing.T) {
 		Schema: 1, OperationID: "start-without-network-policy", Status: "ok",
 	}}}}
 	program := fixture.New(Options{Incus: incus, AdapterRunner: runner})
-	execution := &lifecycleExecution{action: "start"}
+	execution := &lifecycle.Execution{Action: "start"}
 	yard := domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0"}
-	if err := program.observeLifecycleExecution(context.Background(), yard, execution); err != nil {
+	if err := program.yardLifecycle(config.Loaded{Context: yard}).Observe(context.Background(), execution); err != nil {
 		t.Fatal(err)
 	}
-	result, err := program.executeLifecycle(
-		context.Background(),
-		program.operationOrchestrator("start-without-network-policy", config.Loaded{Context: domain.Context{
-			YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0",
-		}}, nil, nil),
-		config.Loaded{Context: domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0"}},
-		domain.OperationPlan{OperationID: "start-without-network-policy", Confirmed: true},
-		execution, io.Discard,
+	result, err := program.yardLifecycle(config.Loaded{Context: yard}).ChangePower(
+		context.Background(), execution,
+		program.lifecycleRun("start",
+			program.operationOrchestrator("start-without-network-policy", config.Loaded{Context: yard}, nil, nil),
+			domain.OperationPlan{OperationID: "start-without-network-policy", Confirmed: true}, io.Discard),
 	)
 	if err == nil || !strings.Contains(err.Error(), "network policy adapter is unavailable") ||
 		result.Status != "" || len(runner.Requests) != 0 {

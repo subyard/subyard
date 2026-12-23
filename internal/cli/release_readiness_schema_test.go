@@ -10,6 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 )
@@ -94,7 +95,7 @@ func TestReleaseReadinessMatchesClosedSchema(t *testing.T) {
 			if err := source.ValidateInspection(releasetransition.Goal{Target: "release-a", Direction: releasetransition.DirectionActivateTarget}); err != nil {
 				t.Fatal("invalid native readiness fixture", err)
 			}
-			result := releaseReadinessResult(source)
+			result := yardstatus.ReleaseReadinessResult(source)
 			payload, err := json.Marshal(result)
 			if err != nil {
 				t.Fatal(err)

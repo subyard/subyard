@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -61,7 +61,7 @@ func TestSSHAgentEnvironmentIncludesDeselectedProfileHooksAndStopsOnFailure(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	scripts, err := sshAgentEnvironmentScripts(root, catalog.Profiles())
+	scripts, err := sessions.SSHAgentEnvironmentScripts(root, catalog.Profiles())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestSSHAgentEnvironmentIncludesDeselectedProfileHooksAndStopsOnFailure(t *t
 	}
 	yard := domain.Context{IncusProject: "subyard", YardInstanceName: "yard", DevUser: "dev"}
 	executor := &sshAgentDispatchExecutor{}
-	if err := applySSHAgentEnvironment(context.Background(), executor, yard, scripts); err != nil {
+	if err := sessions.ApplySSHAgentEnvironment(context.Background(), executor, yard, scripts); err != nil {
 		t.Fatal(err)
 	}
 	if len(executor.requests) != 3 {
@@ -82,52 +82,14 @@ func TestSSHAgentEnvironmentIncludesDeselectedProfileHooksAndStopsOnFailure(t *t
 		}
 	}
 	executor = &sshAgentDispatchExecutor{failAt: 2}
-	if err := applySSHAgentEnvironment(context.Background(), executor, yard, scripts); err == nil || len(executor.requests) != 2 {
+	if err := sessions.ApplySSHAgentEnvironment(context.Background(), executor, yard, scripts); err == nil || len(executor.requests) != 2 {
 		t.Fatalf("failed hook was ignored or dispatch continued: requests=%d err=%v", len(executor.requests), err)
 	}
 	if err := os.Remove(filepath.Join(root, "config", "profiles", "deselected", "guest.sh")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sshAgentEnvironmentScripts(root, catalog.Profiles()); err == nil {
+	if _, err := sessions.SSHAgentEnvironmentScripts(root, catalog.Profiles()); err == nil {
 		t.Fatal("missing snapshotted hook was accepted")
-	}
-}
-
-func TestSSHAgentArgumentBoundaries(t *testing.T) {
-	for _, args := range [][]string{
-		{"unlock"}, {"unlock", "--key", "key"}, {"unlock", "--ttl", "2h"},
-		{"unlock", "--key", "key", "--ttl", "0"},
-		{"unlock", "--key", "key", "--ttl", "-1s"},
-		{"unlock", "--key", "key", "--ttl", "1.5s"},
-		{"unlock", "--key", "key", "--ttl", "0d"},
-		{"unlock", "--key", "key", "--ttl", "-1d"},
-		{"unlock", "--key", "key", "--ttl", "1.5d"},
-		{"unlock", "--key", "key", "--ttl", "999999999999999999999d"},
-		{"unlock", "--key", "key", "--ttl", "24856d"},
-		{"unlock", "--key", "key", "--ttl", "1d2h"},
-		{"unlock", "--key", "key", "--ttl", "2147483648s"},
-		{"unlock", "--key", "key", "--ttl", "2h", "--ttl", "3h"},
-		{"status", "unlock"}, {"status", "--key", "key"}, {"lock", "--ttl", "1h"},
-		{"lock", "--json"}, {"unlock", "--key", "--ttl", "2h"},
-	} {
-		if _, err := parseSSHAgentArguments(args); err == nil {
-			t.Fatalf("accepted invalid arguments %q", args)
-		}
-	}
-	got, err := parseSSHAgentArguments([]string{"--yes", "unlock", "--key", "key with spaces", "--ttl", "2h"})
-	if err != nil || got.key != "key with spaces" || got.ttl != 2*time.Hour || !got.yes {
-		t.Fatalf("got=%+v err=%v", got, err)
-	}
-	for value, want := range map[string]time.Duration{
-		"25h": 25 * time.Hour, "336h": 14 * 24 * time.Hour,
-		"14d": 14 * 24 * time.Hour, "365d": 365 * 24 * time.Hour,
-		"8760h": 365 * 24 * time.Hour, "2147483647s": 2147483647 * time.Second,
-		"24855d": 24855 * 24 * time.Hour,
-	} {
-		got, err := parseSSHAgentArguments([]string{"unlock", "--key", "key", "--ttl", value})
-		if err != nil || got.ttl != want {
-			t.Errorf("TTL %q: got=%s want=%s err=%v", value, got.ttl, want, err)
-		}
 	}
 }
 

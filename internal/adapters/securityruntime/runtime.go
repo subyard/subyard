@@ -27,7 +27,7 @@ import (
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
-var ErrContract = errors.New("security contract failed")
+var ErrContract = domain.ErrSecurityContract
 
 type Runtime struct {
 	RepositoryRoot       string

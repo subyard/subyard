@@ -51,10 +51,7 @@ type Runtime struct {
 	Recorded func(source string) (yardstate.Record, bool)
 }
 
-type SpaceMeasurement struct {
-	Figure     string
-	MeasuredAt time.Time
-}
+type SpaceMeasurement = domain.SpaceMeasurement
 
 func (runtime Runtime) ReadStatusFacts(
 	ctx context.Context,
@@ -71,6 +68,13 @@ func (runtime Runtime) ReadStatusFacts(
 	result.Shared = append(result.Shared, runtime.profileDashboardStatus(ctx, yard, running)...)
 	result.Shared = append(result.Shared, runtime.profileAdvisoryStatus(ctx, yard, running)...)
 	return result, nil
+}
+
+// WithRecords is the runtime of one read that renders recorded readiness and
+// reports each record it observes.
+func (runtime Runtime) WithRecords(recorded func(string) (yardstate.Record, bool), observe func(yardstate.Record)) ports.StatusFactsReader {
+	runtime.Recorded, runtime.Observe = recorded, observe
+	return runtime
 }
 
 // ReadStateRecords runs only the probes that yield state records: the

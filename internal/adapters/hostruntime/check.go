@@ -3,7 +3,6 @@ package hostruntime
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,7 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-var ErrHostNotReady = errors.New("host is not ready")
+var ErrHostNotReady = domain.ErrHostNotReady
 
 type HostFacts struct {
 	OSName        string

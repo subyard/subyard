@@ -10,10 +10,10 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -170,11 +170,13 @@ func (cli *CLI) internalEntry(ctx context.Context, remaining []string) (int, boo
 		return 2, true
 	case name == "_installation":
 		return cli.runInstallation(ctx, remaining[1:]), true
-	case name == yardStateRefreshCommand && len(remaining) == 1:
-		return cli.runYardStateRefresh(ctx, ""), true
-	case name == yardStateRefreshCommand && len(remaining) == 3 && remaining[1] == "--changed" &&
-		(remaining[2] == yardStateHostChange || domain.YardIDShape(remaining[2])):
-		return cli.runYardStateRefresh(ctx, remaining[2]), true
+	case name == readiness.RefreshCommand && len(remaining) == 1:
+		cli.readiness().Refresh(ctx, "")
+		return 0, true
+	case name == readiness.RefreshCommand && len(remaining) == 3 && remaining[1] == "--changed" &&
+		(remaining[2] == readiness.HostChange || domain.YardIDShape(remaining[2])):
+		cli.readiness().Refresh(ctx, remaining[2])
+		return 0, true
 	case name == "_uninstall-resume":
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt} // the recovery owns its admission
 		code, noStore := cli.runFullTeardownRecovery(ctx, remaining[1:])
@@ -213,11 +215,11 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 	switch family {
 	case command.FamilyShell:
 		// Options after the separator belong to the guest command.
-		_, _, _, help, err := parseShellArguments(inv.args)
-		cli.suppressAudit = err == nil && help
+		request, err := grammar.ParseShell(inv.args)
+		cli.suppressAudit = err == nil && request.Help
 	case command.FamilySSHAgent:
-		request, err := parseSSHAgentArguments(inv.args)
-		cli.suppressAudit = cli.suppressAudit || err == nil && request.help
+		request, err := grammar.ParseSSHAgent(inv.args)
+		cli.suppressAudit = cli.suppressAudit || err == nil && request.Help
 	case command.FamilyHost:
 		cli.suppressAudit = cli.suppressAudit || len(grammar.WithoutConsent(inv.args)) == 0
 	case command.FamilyConfig:
@@ -256,7 +258,7 @@ func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 	// write there.
 	fullUninstall := request.Full
 	if !request.Help && inv.admission.early != grammar.EarlyRPC && !fullUninstall {
-		cli.yardStateDispatch = &yardStateDispatch{readOnly: readOnly, host: request.Shared}
+		cli.yardStateDispatch = &readiness.Dispatch{ReadOnly: readOnly, Host: request.Shared}
 	}
 	// Schema validation only reads configuration and reports its own root refusals.
 	if !readOnly && inv.definition.Family != command.FamilyReleaseTransition && inv.admission.early != grammar.EarlyConfigValidate {
@@ -299,8 +301,8 @@ func (cli *CLI) auditQuery(inv *invocation) bool {
 		request, err := grammar.ParseClientProjects(inv.args)
 		return err == nil && request.Check
 	case command.FamilySSHAgent:
-		request, err := parseSSHAgentArguments(inv.args)
-		return err == nil && request.verb == "status"
+		request, err := grammar.ParseSSHAgent(inv.args)
+		return err == nil && request.Verb == "status"
 	case command.FamilyCurrentMigration:
 		_, check := currentMigrationDisplay(inv.args)
 		return check
@@ -486,7 +488,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	trust := cli.sshTrust(inv.ownerDataHome, inv.yes || cli.env["ASSUME_YES"] == "1" || inv.request.AssumeYes)
 	trust.ReadOnly = inv.core && inv.definition.Family == command.FamilyClientProjects
 	inv.cleanups = append(inv.cleanups, trust.Close)
-	inv.ctx = transport.WithSSHTrust(inv.ctx, trust.Options)
+	inv.ctx = withSSHTrust(inv.ctx, trust)
 	target, code, done := cli.resolveTarget(inv)
 	if done {
 		return code, true
@@ -500,7 +502,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	}
 	inv.target.context = inv.target.loaded.Context
 	if cli.yardStateDispatch != nil {
-		cli.yardStateDispatch.yard = &inv.target.context
+		cli.yardStateDispatch.Yard = &inv.target.context
 	}
 	return 0, false
 }

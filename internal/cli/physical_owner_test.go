@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -68,14 +69,14 @@ func TestPhysicalLifecycleOwnerIsAppliedAndBoundBeforeNativeHooks(t *testing.T) 
 			writeCLIFile(t, filepath.Join(root, "config/profiles/sample/owner.sh"), "#!/bin/sh\n[ \"$DEV_USER:$DEV_UID:$ENVIRONMENT_PROFILES\" = dev:1000:sample ] || exit 19\nprintf '%s\\n' \"$1\" >> '"+log+"'\n", 0o700)
 			runner := &ownerHookAdapter{root: root, incus: cli.options.Incus.(*testkit.Incus), refuse: scenario == "refused-stop"}
 			cli.options.AdapterRunner = runner
-			execution := &lifecycleExecution{action: "stop"}
-			if err := cli.observeLifecycleExecution(context.Background(), loaded.Context, execution); err != nil {
+			execution := &lifecycle.Execution{Action: "stop"}
+			if err := cli.yardLifecycle(loaded).Observe(context.Background(), execution); err != nil {
 				t.Fatal(err)
 			}
-			if err := cli.bindLifecycleOwner(context.Background(), loaded, execution); err != nil {
+			if err := cli.yardLifecycle(loaded).BindOwner(context.Background(), execution); err != nil {
 				t.Fatal(err)
 			}
-			binding := execution.binding()
+			binding := execution.Binding()
 			if scenario == "changed-owner" {
 				platform.settings["DEV_USER"] = "replacement"
 			}
@@ -87,9 +88,9 @@ func TestPhysicalLifecycleOwnerIsAppliedAndBoundBeforeNativeHooks(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := cli.executeLifecycle(context.Background(), orchestrator, loaded, plan, execution, io.Discard)
+			result, err := cli.yardLifecycle(loaded).ChangePower(context.Background(), execution, cli.lifecycleRun(execution.Action, orchestrator, plan, io.Discard))
 			if stale {
-				if !errors.Is(err, domain.ErrPlanStale) || runner.calls != 0 || binding != execution.binding() {
+				if !errors.Is(err, domain.ErrPlanStale) || runner.calls != 0 || binding != execution.Binding() {
 					t.Fatalf("owner race crossed hooks: %v calls=%d", err, runner.calls)
 				}
 				return
@@ -180,15 +181,15 @@ func TestUnreadableAppliedIdentityKeepsStopAndShutdownAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli.options.InitPlatform = unreadableAppliedPlatformFixture{newInitPlatformFixture()}
-	execution := &lifecycleExecution{action: "stop"}
-	if err := cli.observeLifecycleExecution(context.Background(), loaded.Context, execution); err != nil {
+	execution := &lifecycle.Execution{Action: "stop"}
+	if err := cli.yardLifecycle(loaded).Observe(context.Background(), execution); err != nil {
 		t.Fatal(err)
 	}
-	if err := cli.bindLifecycleOwner(context.Background(), loaded, execution); err != nil {
+	if err := cli.yardLifecycle(loaded).BindOwner(context.Background(), execution); err != nil {
 		t.Fatalf("unreadable applied identity blocked stop: %v", err)
 	}
-	if execution.owner == nil || execution.owner.User != loaded.Context.DevUser || execution.owner.UID != loaded.Context.DevUID {
-		t.Fatalf("stop owner = %#v, want desired account", execution.owner)
+	if execution.Owner == nil || execution.Owner.User != loaded.Context.DevUser || execution.Owner.UID != loaded.Context.DevUID {
+		t.Fatalf("stop owner = %#v, want desired account", execution.Owner)
 	}
 	if shutdown := cli.withInstalledAccount(context.Background(), loaded); shutdown.Context.DevUser != loaded.Context.DevUser {
 		t.Fatalf("shutdown account = %q", shutdown.Context.DevUser)

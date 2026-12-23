@@ -11,6 +11,7 @@ import (
 	"context"
 	"io"
 	"net/netip"
+	"path/filepath"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialmeta"
@@ -19,11 +20,18 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
+	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
+	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application/hosts"
+	"github.com/Subyard/Subyard/internal/application/installation"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/security"
+	"github.com/Subyard/Subyard/internal/application/sessions"
+	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -101,6 +109,68 @@ func (Native) SourceInspector(repositoryRoot string, diagnostics io.Writer) host
 // LockSSHAgent ends the SSH-agent grant of a yard name.
 func (Native) LockSSHAgent(ctx context.Context, dataHome, yard string) error {
 	return sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(dataHome, yard)}}.Lock(ctx)
+}
+
+type sshAgentGrants struct{ sshagentruntime.Manager }
+
+func (sshAgentGrants) ValidateKey(path string) error { return sshagentruntime.ValidateKey(path) }
+
+// SSHAgentGrants keeps the SSH-agent grant of a yard.
+func (Native) SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants {
+	return sshAgentGrants{sshagentruntime.Manager{Config: sshagentruntime.Config{
+		Directory:  sshagentruntime.Directory(yard.Paths.DataHome, yard.YardName),
+		Executable: dispatcher,
+		SSHPort:    yard.SSHPort, Developer: yard.DevUser,
+		IdentityFile:   filepath.Join(yard.Paths.DataHome, "ssh", "id_ed25519"),
+		KnownHostsFile: filepath.Join(yard.Paths.DataHome, "ssh", "known_hosts"),
+	}, Stdin: stdin, Stdout: stdout, Stderr: stderr, Environment: environment}}
+}
+
+// Terminal runs host programs on the operator's streams.
+func (Native) Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal {
+	return transport.Terminal{Env: environment, Directory: directory, Stdin: stdin, Stdout: stdout, Stderr: stderr}
+}
+
+// StatusFacts reads the status facts of a yard.
+func (Native) StatusFacts(contract yardstatus.FactsContract) readiness.Facts {
+	return statusruntime.Runtime{
+		Environment: contract.Environment, Resources: contract.Resources, Integrations: contract.Integrations,
+		Profiles: contract.Profiles, Program: contract.Program,
+		Incus: contract.Incus, Executor: contract.Executor, Security: contract.Security,
+	}
+}
+
+// SpaceCache keeps the measured sizes of yards.
+func (Native) SpaceCache(executor ports.InstanceExecutor, now func() time.Time) yardstatus.SpaceCache {
+	return statusruntime.Runtime{Executor: executor, Now: now}
+}
+
+// HostRebootReminder is the reboot this host still needs.
+func (Native) HostRebootReminder() string { return hostruntime.LocalNetworkManagerReminder() }
+
+// HostCheck checks this host for yard and its neighbours.
+func (Native) HostCheck(yard domain.Context, yards []domain.Context, environment map[string]string, incus ports.Incus, output io.Writer) installation.HostCheck {
+	return hostCheck{hostruntime.HostCheck{Yard: yard, Yards: yards, Environment: environment, Incus: incus, Output: output}}
+}
+
+type hostCheck struct{ hostruntime.HostCheck }
+
+func (check hostCheck) Preflight(ctx context.Context) error {
+	return check.Run(ctx, hostruntime.CheckOptions{})
+}
+
+// SecurityChecker checks the security contract of a yard.
+func (Native) SecurityChecker(contract security.Contract) ports.SecurityChecker {
+	return securityruntime.Runtime{
+		RepositoryRoot: contract.RepositoryRoot, Environment: contract.Environment,
+		Yard: contract.Yard, Incus: contract.Incus, Stdout: contract.Stdout, Stderr: contract.Stderr,
+		ProxyContracts: contract.ProxyContracts, Network: contract.Network,
+	}
+}
+
+// YardStateWorker runs the detached yard state refresh with environment.
+func (Native) YardStateWorker(environment []string) readiness.Worker {
+	return statusruntime.YardStateWorker{Environment: environment}
 }
 
 // LocalAddresses are the addresses of the host's active interfaces.

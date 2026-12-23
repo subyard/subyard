@@ -259,5 +259,5 @@ func (execution *teardownExecution) teardownOwnerBinding() physicalOwner {
 		return physicalOwner{}
 	}
 	uid, _ := strconv.Atoi(execution.activeYard.Environment[teardownOwnerUID])
-	return physicalOwner{execution.activeYard.Environment[teardownOwnerUser], uid, execution.activeYard.Environment[teardownOwnerProfiles]}
+	return physicalOwner{User: execution.activeYard.Environment[teardownOwnerUser], UID: uid, Profiles: execution.activeYard.Environment[teardownOwnerProfiles]}
 }

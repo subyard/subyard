@@ -149,7 +149,7 @@ fi
 		if state != "" {
 			testkit.WriteFile(t, filepath.Join(bin, "incus.present"), []byte(state), 0o600)
 		}
-		if running := cli.incusCLIYardRunning(context.Background(), yard); running != (state == "RUNNING") {
+		if running := cli.sessions().Running(context.Background(), yard); running != (state == "RUNNING") {
 			t.Fatalf("yard %q: running=%v", state, running)
 		}
 	}

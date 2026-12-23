@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -62,14 +63,14 @@ func TestYardStateWriteThroughAndRefreshWorker(t *testing.T) {
 		len(written.Records) != 1 || written.Records[0].Source != yardstate.SourceSecurity {
 		t.Fatalf("detailed status wrote %+v", written)
 	}
-	runYardStateCLI(t, fixture, incus, yardStateRefreshCommand)
+	runYardStateCLI(t, fixture, incus, readiness.RefreshCommand)
 	if again := store.Read(id); again == nil || !again.ObservedAt.Equal(written.ObservedAt) {
 		t.Fatalf("the worker probed a current snapshot: %+v", again)
 	}
 	instance := incus.Instances["subyard/yard"]
 	instance.Config = map[string]string{"volatile.uuid": "uuid-2"}
 	incus.Instances["subyard/yard"] = instance
-	runYardStateCLI(t, fixture, incus, yardStateRefreshCommand)
+	runYardStateCLI(t, fixture, incus, readiness.RefreshCommand)
 	if refreshed := store.Read(id); refreshed == nil || refreshed.Inputs.Instance != "uuid-2" {
 		t.Fatalf("the worker kept an outdated snapshot: %+v", refreshed)
 	}
@@ -158,15 +159,17 @@ func TestYardStateChangeUnderContentionGoesToTheWorker(t *testing.T) {
 	testkit.WriteFile(t, engine, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > "+calls+".tmp && mv "+calls+".tmp "+calls+"\n"), 0o700)
 	program := fixture.New(Options{Program: "yard", YardStateWorker: engine, Incus: incus, Executor: incus})
 	busy := func(context.Context) (func(), bool, error) { return func() {}, false, nil }
-	program.recordYardStateChange(context.Background(), store, "", busy)
+	service := program.readiness()
+	service.WriteAdmission = func(yardstate.Store) func(context.Context) (func(), bool, error) { return busy }
+	service.Record(context.Background(), domain.Context{})
 	var call []byte
 	for deadline := time.Now().Add(10 * time.Second); call == nil && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		call, _ = os.ReadFile(calls)
 	}
-	if string(call) != yardStateRefreshCommand+" --changed host\n" || store.Change(id) != before {
+	if string(call) != readiness.RefreshCommand+" --changed host\n" || store.Change(id) != before {
 		t.Fatalf("engine call %q; counter %q -> %q", call, before, store.Change(id))
 	}
-	runYardStateCLI(t, fixture, incus, yardStateRefreshCommand, "--changed", yardStateHostChange)
+	runYardStateCLI(t, fixture, incus, readiness.RefreshCommand, "--changed", readiness.HostChange)
 	if store.Change(id) == before {
 		t.Fatal("the worker did not record the change")
 	}
@@ -204,42 +207,6 @@ func TestYardStatePreparedExecuteRecordsTheChange(t *testing.T) {
 	program.yardStateRefresh = func(string) bool { return true }
 	if code := program.Run(context.Background()); code != 0 || program.yardStateBumped == 0 || store.Change(id) == before {
 		t.Fatalf("code=%d: the execution did not record its change under the barrier", code)
-	}
-}
-
-// A drift settles only when an observation at least SettleAge later repeats
-// it; a probe diagnostic does not count.
-func TestYardStateSettlesOnlyAfterSettleAge(t *testing.T) {
-	fixture, id, incus := yardStateFixture(t)
-	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
-	program := fixture.New(Options{Program: "yard", Incus: incus, Executor: incus})
-	inputs := yardstate.Inputs{Engine: Version, Change: "/"}
-	unknown := func(elapsed string) []yardstate.Record {
-		return []yardstate.Record{{Source: "resource/demo.x", State: yardstate.StateUnknown, Diagnostic: "profile check elapsed_ms=" + elapsed}}
-	}
-	start := time.Now().Add(-time.Hour)
-	for _, step := range []struct {
-		at      time.Duration
-		elapsed string
-		settled bool
-	}{{0, "1", false}, {time.Minute, "2", false}, {time.Minute + yardstate.SettleAge, "3", true}} {
-		if !program.writeYardState(context.Background(), time.Second, store, id, inputs, start.Add(step.at), unknown(step.elapsed)) {
-			t.Fatal("write failed")
-		}
-		if got := store.Read(id); got == nil || got.Settled != step.settled {
-			t.Fatalf("at %v: %+v, want settled=%v", step.at, got, step.settled)
-		}
-	}
-	// An older observation under the same inputs leaves the newer one.
-	newest := store.Read(id).ObservedAt
-	program.writeYardState(context.Background(), time.Second, store, id, inputs, start, unknown("4"))
-	if !store.Read(id).ObservedAt.Equal(newest) {
-		t.Fatal("an older observation replaced a newer one")
-	}
-	// One stamped in the future, as after a clock step back, is replaced.
-	program.writeYardState(context.Background(), time.Second, store, id, inputs, time.Now().Add(time.Hour), unknown("5"))
-	if program.writeYardState(context.Background(), time.Second, store, id, inputs, time.Now(), unknown("6")); store.Read(id).ObservedAt.After(time.Now()) {
-		t.Fatal("a future-stamped snapshot stayed")
 	}
 }
 
@@ -330,18 +297,18 @@ func TestYardStateRefreshArmsTheNextRun(t *testing.T) {
 	environment := append(slices.Clone(fixture.Environment), "SECRET_TOKEN=hidden")
 	var armed []string
 	for _, run := range []struct{ root, own string }{{fixture.Root, ""}, {release, ""}, {release, "a"}} {
-		program := fixture.New(Options{Program: "yard", Arguments: []string{yardStateRefreshCommand}, Incus: incus, Executor: incus,
+		program := fixture.New(Options{Program: "yard", Arguments: []string{readiness.RefreshCommand}, Incus: incus, Executor: incus,
 			YardStateWorker: "/engine/yard", Environment: environment, RepositoryRoot: run.root})
 		program.yardStateRefresh = func(string) bool { return true }
 		if run.own != "" {
-			program.env[yardStateUnitVariable] = strings.TrimSuffix(armed[len(armed)-1], "a") + run.own
+			program.env[readiness.UnitVariable] = strings.TrimSuffix(armed[len(armed)-1], "a") + run.own
 		}
 		program.yardStateSystemd = func(_ context.Context, arguments ...string) error {
 			if arguments[0] != "systemd-run" {
 				return nil
 			}
 			command := strings.Join(arguments, " ")
-			if !slices.Contains(arguments, "--on-active=21600") || !strings.HasSuffix(command, " "+launcher+" "+yardStateRefreshCommand) ||
+			if !slices.Contains(arguments, "--on-active=21600") || !strings.HasSuffix(command, " "+launcher+" "+readiness.RefreshCommand) ||
 				strings.Contains(command, "hidden") {
 				t.Fatalf("timer %v", arguments)
 			}
@@ -371,7 +338,7 @@ func TestFullUninstallEndsTheYardStateRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	program := fixture.New(Options{Program: "yard", Incus: incus, Executor: incus})
-	slots := yardStateTimerSlots(store)
+	slots := readiness.TimerSlots(store)
 	var stopped []string
 	program.yardStateSystemd = func(_ context.Context, arguments ...string) error {
 		stopped = append(stopped, strings.Join(arguments, " "))
@@ -386,11 +353,11 @@ func TestFullUninstallEndsTheYardStateRefresh(t *testing.T) {
 	}
 	held, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := program.retireYardStateRefresh(held, fixture.DataHome); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := program.readiness().Retire(held, fixture.DataHome); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the uninstall did not wait for the running worker: %v", err)
 	}
 	workerRelease()
-	finish, err := program.retireYardStateRefresh(context.Background(), fixture.DataHome)
+	finish, err := program.readiness().Retire(context.Background(), fixture.DataHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,9 +381,9 @@ func TestFullUninstallEndsTheYardStateRefresh(t *testing.T) {
 	stopped, diagnostics = nil, strings.Builder{}
 	program.yardStateSystemd = func(context.Context, ...string) error {
 		stopped = append(stopped, "unreachable")
-		return errUserManagerUnreachable
+		return yardstate.ErrUserManagerUnreachable
 	}
-	if finish, err = program.retireYardStateRefresh(context.Background(), fixture.DataHome); err != nil {
+	if finish, err = program.readiness().Retire(context.Background(), fixture.DataHome); err != nil {
 		t.Fatal(err)
 	}
 	finish(&diagnostics)
