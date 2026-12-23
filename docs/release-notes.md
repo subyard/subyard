@@ -2,16 +2,24 @@
 
 ## Unreleased
 
-### Stopping a stopped yard
+### Android emulator pool size
 
-- `yard stop` of a yard that is already stopped but recorded as running, such as one Incus left
-  stopped at a guest reboot, now records it as stopped. Before, the host guest-reset watcher or the
-  next boot could start it again. The command asks nothing and says that the yard was already stopped.
+- `EMULATOR_POOL_SIZE` is now a setting of the Android profile, from 1 to 32 slots, by default 2. Apply
+  it with `yard -Y NAME config set EMULATOR_POOL_SIZE 3 --scope yard` and `yard -Y NAME provision android`
+  while no emulator is leased. See [Pool size](android.md#pool-size).
+- An `EMULATOR_POOL_SIZE` line already in a host or yard `config.env` was ignored until now. It takes effect
+  at the next `yard provision`; a value outside 1 to 32 is refused when the configuration loads.
 
 ### Encrypted-key tools
 
 - `yard init` and updates wait up to two minutes when a download of age or SOPS is refused or
   interrupted, for example with HTTP 403 from GitHub, instead of failing after a few seconds.
+
+### Stopping a stopped yard
+
+- `yard stop` of a yard that is already stopped but recorded as running, such as one Incus left
+  stopped at a guest reboot, now records it as stopped. Before, the host guest-reset watcher or the
+  next boot could start it again. The command asks nothing and says that the yard was already stopped.
 
 ## 0.41.0
 

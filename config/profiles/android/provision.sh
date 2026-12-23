@@ -102,6 +102,8 @@ try:
 except (OSError, ValueError):
     raise SystemExit(1)
 PYCONFIG
+  # The configuration alone does not prove the pool runs with this size and has every slot's account.
+  android_pool_size_matches "$(rooted /var/lib/subyard-android/pool.json)" "${EMULATOR_POOL_SIZE:-2}" || changed=1
   unit="$(rooted /etc/systemd/system/subyard-android-pool.service)"
   [ -f "$unit" ] && grep -Fxq 'ExecStart=/usr/bin/python3 /usr/local/lib/subyard-android/pool.py serve' "$unit" \
     && grep -Fxq 'KillMode=control-group' "$unit" && grep -Fxq 'TimeoutStopSec=120' "$unit" \

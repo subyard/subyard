@@ -9,7 +9,8 @@ test_root="$tmp/root"
 fake_bin="$tmp/bin"
 mkdir -p "$fake_bin" "$test_root/srv/cache/gradle" \
   "$test_root/srv/cache/android-sdk/.subyard/bin" "$test_root/etc/profile.d" \
-  "$test_root/etc/systemd/system" "$test_root/usr/local/lib/subyard-android"
+  "$test_root/etc/systemd/system" "$test_root/usr/local/lib/subyard-android" \
+  "$test_root/var/lib/subyard-android"
 
 # Exercise the same lock as apply, using separate file descriptions on a disposable inode.
 # shellcheck source=config/profiles/android/provision-helpers.sh
@@ -92,6 +93,8 @@ export PATH="/srv/cache/android-sdk/.subyard/bin:/opt/jdk-$fixture_jdk/bin:/srv/
 ENV
 printf '{"sdk_root":"/srv/cache/android-sdk","state_root":"/var/lib/subyard-android","public_root":"/srv/cache/android-sdk/.subyard","size":2,"api":%s,"device":"phone","variant":"google_apis","abi":"x86_64","gpu":"host","dev_user":"%s","runtime_user":"subyard-android","java_home":"/opt/jdk-%s","image_policy":"latest-stable"}\n' "$fixture_api" "$(id -un)" "$fixture_jdk" \
   > "$test_root/etc/subyard-android.json"
+printf '{"schema":"subyard.android-pool.v1","slots":[{"slot_id":"001"},{"slot_id":"002"}]}\n' \
+  > "$test_root/var/lib/subyard-android/pool.json"
 cat > "$test_root/etc/systemd/system/subyard-android-pool.service" <<'UNIT'
 ExecStart=/usr/bin/python3 /usr/local/lib/subyard-android/pool.py serve
 KillMode=control-group
@@ -171,6 +174,7 @@ WRAPPER
 chmod 0755 "$test_root/usr/local/libexec/subyard/agent-skills"
 cat > "$fake_bin/getent" <<GETENT
 #!/usr/bin/env bash
+[ "\$2" != "\${FAKE_ANDROID_MISSING_ACCOUNT:-}" ] || exit 2
 printf '%s:x:%s:%s:fixture:%s:/bin/bash\n' '$(id -un)' '$(id -u)' '$(id -g)' '$tmp/guest-home'
 GETENT
 chmod 0755 "$fake_bin/getent"
@@ -214,6 +218,24 @@ for retired in yard yard-emu; do
   expect_check 10
   rm "$client_bin/$retired"
 done
+expect_check 0
+
+# The configured size must match the installed file, the running pool and the slot accounts.
+expect_check 0 EMULATOR_POOL_SIZE=02
+expect_check 10 EMULATOR_POOL_SIZE=3
+pool_config="$test_root/etc/subyard-android.json"
+cp "$pool_config" "$tmp/pool-config"
+sed -i 's/"size":2/"size":3/' "$pool_config"
+expect_check 10
+expect_check 10 EMULATOR_POOL_SIZE=3 # edited file, pool not restarted
+pool_state="$test_root/var/lib/subyard-android/pool.json"
+cp "$pool_state" "$tmp/pool-state"
+sed -i 's/{"slot_id":"002"}/&,{"slot_id":"003"}/' "$pool_state"
+expect_check 0 EMULATOR_POOL_SIZE=3
+expect_check 10 EMULATOR_POOL_SIZE=3 FAKE_ANDROID_MISSING_ACCOUNT=subyard-android-003
+cp "$tmp/pool-config" "$pool_config"
+expect_check 10 # the pool still runs more slots than the setting and the file
+cp "$tmp/pool-state" "$pool_state"
 expect_check 0
 
 # Runtime dependencies must converge even when SDK binaries already exist.

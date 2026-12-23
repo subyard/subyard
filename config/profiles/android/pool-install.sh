@@ -64,29 +64,32 @@ for source in pool.py client.py web.py viewer.html runtime.sh toolchain.json too
 done
 cmp -s "$stage/config.json" /etc/subyard-android.json || update=1
 cmp -s "$stage/unit" "$UNIT" || update=1
-if [ "$update" = 1 ] && systemctl is-active --quiet subyard-android-pool.service; then
+# The staged number is canonical; the setting may carry a sign or leading zeros.
+pool_size="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["size"])' "$stage/config.json")"
+# A size edited in the installed file takes effect only when the owner restarts.
+android_pool_size_matches "$STATE_ROOT/pool.json" "$pool_size" || update=1
+if [ "$update" = 1 ]; then
   # Exclusive SDK lock prevents a concurrent acquire between this check and service replacement.
-  python3 - "$STATE_ROOT/pool.json" <<'PY'
-import json, pathlib, sys
-try:
-    state = json.loads(pathlib.Path(sys.argv[1]).read_text())
-    assert state['schema'] == 'subyard.android-pool.v1'
-    assert all(s['state'] == 'available' for s in state['slots'])
-except (OSError, ValueError, KeyError, AssertionError):
-    raise SystemExit('Android pool update requires every slot to be available')
-PY
-  systemctl stop subyard-android-pool.service
+  # Refuse before the first change, so a repeat starts from the previous pool.
+  service=stopped
+  ! systemctl is-active --quiet subyard-android-pool.service || service=active
+  android_require_idle_slots "$STATE_ROOT/pool.json" "$pool_size" "$service"
 fi
 for group in kvm render video; do
   getent group "$group" >/dev/null || groupadd --system "$group"
 done
-for ((slot=1; slot<=${EMULATOR_POOL_SIZE:-2}; slot++)); do
+# Accounts of removed slots stay: they own no lease data and a later growth reuses them.
+for ((slot=1; slot<=pool_size; slot++)); do
   printf -v runtime_user 'subyard-android-%03d' "$slot"
   if ! getent passwd "$runtime_user" >/dev/null; then
     useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$runtime_user"
   fi
   usermod -a -G kvm,render,video "$runtime_user"
 done
+# Stop only once the accounts exist, so a failure to create one leaves the pool running.
+if [ "$update" = 1 ] && [ "$service" = active ]; then
+  systemctl stop subyard-android-pool.service
+fi
 install -d -o root -g root -m 0711 "$STATE_ROOT"
 install -d -o root -g root -m 0700 "$STATE_ROOT/images"
 install -d -o root -g root -m 0755 "$STATE_ROOT/runtimes" "$PUBLIC_ROOT" "$PUBLIC_ROOT/bin" "$INSTALL_ROOT"
