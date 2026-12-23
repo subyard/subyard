@@ -51,5 +51,3 @@ profile rather than a generic Subyard service.
   client boundary and ownership boundaries.
 - [Release transitions](reference/resumable-release-transition-design.md) — migration, activation
   and recovery invariants, decision matrices and design tradeoffs.
-- [Rust release-owner evaluation](reference/rust-release-owner-evaluation.md) — stopped;
-  Go remains the production owner.

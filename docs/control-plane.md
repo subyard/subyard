@@ -912,8 +912,7 @@ how many were omitted and the status views that report them in full.
 Go is the production release owner. Historical transitions retain their exact sealed
 owners and frozen process and recovery protocols. Unsupported experimental owner
 metadata is refused before executable probing and cannot enter historical metadata
-compatibility. The stopped [Rust owner evaluation](reference/rust-release-owner-evaluation.md)
-records the decision to keep release ownership in Go.
+compatibility.
 
 When switching releases after source migrations are complete, materialized-config
 activation observes and reconciles all registered local yards, using the same scope
