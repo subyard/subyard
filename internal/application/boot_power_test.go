@@ -688,6 +688,30 @@ func TestBootPowerReconcilerBoundsBlockedIncusInventory(t *testing.T) {
 	}
 }
 
+// A yard stop that commits between the boot pass's read and its start under the power lock is
+// kept: that yard stays stopped without an error, and the others start.
+func TestBootStartKeepsAStopCommittedBeforeTheLock(t *testing.T) {
+	fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{
+		"p/a": managedPowerInstance("p", "a", "Stopped", domain.PowerRunning),
+		"p/b": managedPowerInstance("p", "b", "Stopped", domain.PowerRunning),
+	}}
+	reconciler := BootPowerReconciler{
+		Inventory: fake, Instances: fake, Power: fake, EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+		Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
+		NetworkPolicy: bootNetworkPolicyFunc(func(_ context.Context, yard yardnetwork.Yard, start func() error) error {
+			if yard.Instance == "a" {
+				fake.Instances["p/a"] = managedPowerInstance("p", "a", "Stopped", domain.PowerStopped)
+			}
+			return start()
+		}),
+	}
+	result, err := reconciler.Run(context.Background())
+	if err != nil || !reflect.DeepEqual(result.Started, []string{"p/b"}) || len(fake.PowerUpdates) != 1 ||
+		fake.Instances["p/a"].Status != "Stopped" {
+		t.Fatalf("result=%+v updates=%+v err=%v", result, fake.PowerUpdates, err)
+	}
+}
+
 // A guest-reset pass starts only the stopped yards it admits, stops none on desired power,
 // leaves running yards alone and has no effect without an admitted yard; the admission
 // asked under the power lock right before the start can still decline it.

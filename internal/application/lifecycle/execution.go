@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -91,7 +92,7 @@ func (execution *Execution) ActionPlan(
 	if execution.Force {
 		action = "yard.stop-force"
 	}
-	if execution.plansRecord() {
+	if execution.recordsStop() {
 		action = "yard.stop-record"
 	}
 	delta := domain.ActionDelta{Changed: execution.Changed || execution.recordsStop()}
@@ -102,17 +103,16 @@ func (execution *Execution) ActionPlan(
 }
 
 // recordsStop: the yard to stop is already stopped, such as one Incus left stopped at a
-// guest reboot, but its desired power would start it again. Only the record changes.
+// guest reboot, but its desired power would start it again. Only the record changes. A yard
+// that stops by itself after its stop was planned gets another action and steps, so that plan
+// is stale.
 func (execution *Execution) recordsStop() bool {
-	return execution.Action == "stop" && execution.Observed != nil && strings.EqualFold(execution.status, "stopped") &&
-		execution.Observed.Config["user.subyard.managed"] == "true" &&
-		execution.Observed.Config["user.subyard.desired_power"] == string(domain.PowerRunning)
-}
-
-// plansRecord: the yard was already stopped when the plan captured it. A yard that stops
-// after its stop was planned keeps the planned action.
-func (execution *Execution) plansRecord() bool {
-	return execution.recordsStop() && strings.EqualFold(execution.Observed.Status, "stopped")
+	if execution.Action != "stop" || execution.Observed == nil || execution.Observed.Config["user.subyard.managed"] != "true" {
+		return false
+	}
+	current := *execution.Observed
+	current.Status = execution.status
+	return application.InstanceStoppedForRunningIntent(current)
 }
 
 func (execution *Execution) Binding() string {
@@ -137,7 +137,7 @@ func (execution *Execution) Steps(yard domain.Context) []domain.OperationStep {
 	}
 	target := "incus/" + yard.IncusProject + "/instance/" + yard.YardInstanceName
 	steps := []domain.OperationStep{{ID: "power", Target: target, Observed: strings.ToLower(execution.status), Desired: desired, Decision: decision, Preconditions: []string{"captured instance configuration and ownership remain unchanged"}, Verify: "instance " + desired + " before desired power commit", Consequence: execution.Action + " yard instance"}}
-	if execution.plansRecord() {
+	if execution.recordsStop() {
 		steps = append(steps, domain.OperationStep{ID: "desired-power", Target: target, Observed: string(domain.PowerRunning),
 			Desired: desired, Decision: domain.StepApply, Preconditions: []string{"the instance is still stopped"},
 			Verify: "instance stopped before desired power commit", Consequence: "record the already stopped yard as stopped"})

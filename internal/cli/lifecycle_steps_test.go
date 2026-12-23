@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +52,8 @@ func TestStopCapturedNoOpRejectsNewWork(t *testing.T) {
 
 // A stop of a yard that is already stopped while it should run, as Incus leaves one at a lost
 // guest reboot, records desired=stopped so nothing starts it again. It asks nothing and does
-// not claim a stop; a yard already recorded as stopped keeps its no-op.
+// not claim a stop. A yard already recorded as stopped, without a valid desired power or
+// unmanaged keeps its no-op.
 func TestStopOfAStoppedYardRecordsDesiredStopped(t *testing.T) {
 	const skipped = `  [skip] power: incus/subyard/instance/yard
     observed: stopped
@@ -67,18 +69,27 @@ func TestStopOfAStoppedYardRecordsDesiredStopped(t *testing.T) {
   [ ok ] yard was already stopped; recorded as stopped (desired=stopped)
 `
 	for _, test := range []struct {
-		name, desired string
-		arguments     []string
-		stdout        string
+		name, managed, desired string
+		arguments              []string
+		stdout, after          string
 	}{
-		{"should run", "running", nil, skipped + recorded},
-		{"should run, forced", "running", []string{"--force"}, skipped + recorded},
-		{"recorded as stopped", "stopped", nil, skipped},
+		{"should run", "true", "running", nil, skipped + recorded, "stopped"},
+		{"should run, forced", "true", "running", []string{"--force"}, skipped + recorded, "stopped"},
+		{"recorded as stopped", "true", "stopped", nil, skipped, "stopped"},
+		{"no desired power", "true", "", nil, skipped, ""},
+		{"invalid desired power", "true", "paused", nil, skipped, "paused"},
+		{"unmanaged", "", "running", nil, skipped, "running"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newFixture(t)
 			incus := lifecycleIncus()
-			incus.Instances["subyard/yard"].Config["user.subyard.desired_power"] = test.desired
+			for key, value := range map[string]string{"managed": test.managed, "desired_power": test.desired} {
+				incus.Instances["subyard/yard"].Config["user.subyard."+key] = value
+				if value == "" {
+					delete(incus.Instances["subyard/yard"].Config, "user.subyard."+key)
+				}
+			}
+			before := maps.Clone(incus.Instances["subyard/yard"].Config)
 			runner, prompt := &testkit.ScriptedAdapter{}, &testkit.Prompt{}
 			var stdout, stderr bytes.Buffer
 			program := fixture.New(Options{
@@ -89,8 +100,9 @@ func TestStopOfAStoppedYardRecordsDesiredStopped(t *testing.T) {
 			if code := program.Run(context.Background()); code != 0 {
 				t.Fatalf("stop failed: code=%d stderr=%q", code, stderr.String())
 			}
-			if desired := incus.Instances["subyard/yard"].Config["user.subyard.desired_power"]; desired != "stopped" {
-				t.Fatalf("stop of a stopped yard left desired power %q", desired)
+			after := incus.Instances["subyard/yard"].Config
+			if after["user.subyard.desired_power"] != test.after || test.stdout == skipped && !maps.Equal(before, after) {
+				t.Fatalf("stop of a stopped yard changed %v to %v", before, after)
 			}
 			if len(prompt.Requests) != 0 || len(runner.Requests) != 0 {
 				t.Fatalf("stop prompted or ran an adapter: prompts=%#v requests=%#v", prompt.Requests, runner.Requests)
@@ -144,8 +156,9 @@ func TestRPCStopOfAStoppedYardRefusesARestartedYard(t *testing.T) {
 	}
 }
 
-// A yard that stops by itself after its stop was planned still records the stop.
-func TestStopRecordsAYardThatStoppedAfterThePlan(t *testing.T) {
+// A yard that should run and stops by itself after its stop was planned makes that plan stale;
+// the stop never ends as a silent no-op that leaves desired=running.
+func TestStopRefusesAYardThatStoppedAfterThePlan(t *testing.T) {
 	fixture := newFixture(t)
 	incus := lifecycleIncus()
 	instance := incus.Instances["subyard/yard"]
@@ -164,10 +177,10 @@ func TestStopRecordsAYardThatStoppedAfterThePlan(t *testing.T) {
 			incus.Instances["subyard/yard"] = instance
 		}},
 	})
-	if code := program.Run(context.Background()); code != 0 {
-		t.Fatalf("stop failed: code=%d stderr=%q", code, stderr.String())
+	if code := program.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), domain.ErrPlanStale.Error()) {
+		t.Fatalf("stop was not refused as stale: code=%d stderr=%q", code, stderr.String())
 	}
-	if desired := incus.Instances["subyard/yard"].Config["user.subyard.desired_power"]; desired != "stopped" || len(runner.Requests) != 0 {
+	if desired := incus.Instances["subyard/yard"].Config["user.subyard.desired_power"]; desired != "running" || len(runner.Requests) != 0 {
 		t.Fatalf("desired=%q requests=%#v", desired, runner.Requests)
 	}
 }
