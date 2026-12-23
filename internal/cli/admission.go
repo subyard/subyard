@@ -65,12 +65,6 @@ type invocationAdmission struct {
 	name string
 }
 
-// grammarLeaves are the reader classifications whose parsers stay with their handlers.
-var grammarLeaves = grammar.Leaves{SSHAgentVerb: func(arguments []string) (string, bool) {
-	invocation, err := parseSSHAgentArguments(arguments)
-	return invocation.verb, err == nil && !invocation.help
-}}
-
 // classify reads one invocation with the command grammar; a profile
 // resource has no core family.
 func classify(definition command.Definition, core bool, arguments []string, explicit bool) grammar.Request {
@@ -78,7 +72,7 @@ func classify(definition command.Definition, core bool, arguments []string, expl
 		return grammar.Request{Args: arguments, Help: grammar.HelpRequested(arguments), AssumeYes: grammar.AssumeYes(arguments),
 			CheckToken: grammar.CheckToken(arguments), HostLogs: grammar.HostLogs(arguments), TestVMLogs: grammar.TestVMLogs(arguments)}
 	}
-	return grammar.Classify(definition, arguments, explicit, grammarLeaves)
+	return grammar.Classify(definition, arguments, explicit)
 }
 
 // admission classifies one invocation after its command lookup and owner service selection.

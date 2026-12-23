@@ -9,6 +9,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -45,6 +46,11 @@ type NativePorts interface {
 	SourceInspector(repositoryRoot string, diagnostics io.Writer) hosts.SourceInspector
 	// LockSSHAgent ends the SSH-agent grant of a yard name.
 	LockSSHAgent(ctx context.Context, dataHome, yard string) error
+	// SSHAgentGrants keeps the SSH-agent grant of a yard. dispatcher runs its
+	// worker; an unlock reads the key passphrase from the given streams.
+	SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants
+	// Terminal runs host programs on the operator's streams.
+	Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal
 	LocalAddresses() ([]netip.Addr, error)
 	CredentialMetadata(root string) ports.CredentialMetadataReader
 }

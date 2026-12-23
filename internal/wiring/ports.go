@@ -11,6 +11,7 @@ import (
 	"context"
 	"io"
 	"net/netip"
+	"path/filepath"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialmeta"
@@ -24,6 +25,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -101,6 +103,26 @@ func (Native) SourceInspector(repositoryRoot string, diagnostics io.Writer) host
 // LockSSHAgent ends the SSH-agent grant of a yard name.
 func (Native) LockSSHAgent(ctx context.Context, dataHome, yard string) error {
 	return sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(dataHome, yard)}}.Lock(ctx)
+}
+
+type sshAgentGrants struct{ sshagentruntime.Manager }
+
+func (sshAgentGrants) ValidateKey(path string) error { return sshagentruntime.ValidateKey(path) }
+
+// SSHAgentGrants keeps the SSH-agent grant of a yard.
+func (Native) SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants {
+	return sshAgentGrants{sshagentruntime.Manager{Config: sshagentruntime.Config{
+		Directory:  sshagentruntime.Directory(yard.Paths.DataHome, yard.YardName),
+		Executable: dispatcher,
+		SSHPort:    yard.SSHPort, Developer: yard.DevUser,
+		IdentityFile:   filepath.Join(yard.Paths.DataHome, "ssh", "id_ed25519"),
+		KnownHostsFile: filepath.Join(yard.Paths.DataHome, "ssh", "known_hosts"),
+	}, Stdin: stdin, Stdout: stdout, Stderr: stderr, Environment: environment}}
+}
+
+// Terminal runs host programs on the operator's streams.
+func (Native) Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal {
+	return transport.Terminal{Env: environment, Directory: directory, Stdin: stdin, Stdout: stdout, Stderr: stderr}
 }
 
 // LocalAddresses are the addresses of the host's active interfaces.

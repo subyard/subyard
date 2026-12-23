@@ -149,7 +149,6 @@ var cliAdapterImports = map[string][]string{
 	"security.go":                       {"securityruntime"},
 	"service_recreation.go":             {"reconcileruntime"},
 	"space.go":                          {"statusruntime"},
-	"ssh_agent.go":                      {"sshagentruntime"},
 	"ssh_trust.go":                      {"remotecontrol", "transport"},
 	"status_release.go":                 {"releaseruntime"},
 	"teardown_full_apply.go":            {"sshagentruntime"},

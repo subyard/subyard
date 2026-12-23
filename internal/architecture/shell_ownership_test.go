@@ -384,7 +384,7 @@ func productionShellContracts(t *testing.T) map[string]shellContract {
 		"scripts/profile-services.sh":         {"leaf", goReconcile, `"profile-services.sh"`},
 		"scripts/install-power-reconciler.sh": {"leaf", goReconcile, `"install-power-reconciler.sh"`},
 		"scripts/install-ssh-relay.sh":        {"embedded", "scripts/07-ssh-access.sh", `install-ssh-relay.sh`},
-		"scripts/ssh-agent-environment.sh":    {"embedded", "internal/cli/ssh_agent.go", `"ssh-agent-environment.sh"`},
+		"scripts/ssh-agent-environment.sh":    {"embedded", "internal/application/sessions/ssh_agent.go", `"ssh-agent-environment.sh"`},
 		"scripts/ssh-client-alive.sh":         {"embedded", "scripts/07-ssh-access.sh", `ssh-client-alive.sh`},
 		"scripts/install-test-vms-host-sink.sh": {
 			"leaf", goReconcile, `"install-test-vms-host-sink.sh"`,

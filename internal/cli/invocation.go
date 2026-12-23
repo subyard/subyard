@@ -213,11 +213,11 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 	switch family {
 	case command.FamilyShell:
 		// Options after the separator belong to the guest command.
-		_, _, _, help, err := parseShellArguments(inv.args)
-		cli.suppressAudit = err == nil && help
+		request, err := grammar.ParseShell(inv.args)
+		cli.suppressAudit = err == nil && request.Help
 	case command.FamilySSHAgent:
-		request, err := parseSSHAgentArguments(inv.args)
-		cli.suppressAudit = cli.suppressAudit || err == nil && request.help
+		request, err := grammar.ParseSSHAgent(inv.args)
+		cli.suppressAudit = cli.suppressAudit || err == nil && request.Help
 	case command.FamilyHost:
 		cli.suppressAudit = cli.suppressAudit || len(grammar.WithoutConsent(inv.args)) == 0
 	case command.FamilyConfig:
@@ -299,8 +299,8 @@ func (cli *CLI) auditQuery(inv *invocation) bool {
 		request, err := grammar.ParseClientProjects(inv.args)
 		return err == nil && request.Check
 	case command.FamilySSHAgent:
-		request, err := parseSSHAgentArguments(inv.args)
-		return err == nil && request.verb == "status"
+		request, err := grammar.ParseSSHAgent(inv.args)
+		return err == nil && request.Verb == "status"
 	case command.FamilyCurrentMigration:
 		_, check := currentMigrationDisplay(inv.args)
 		return check

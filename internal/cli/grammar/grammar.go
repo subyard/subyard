@@ -116,21 +116,13 @@ type Request struct {
 	Attempt domain.Verb
 }
 
-// Leaves are the parsers that still live with their handlers until their
-// feature moves; the grammar classifies what they parse.
-type Leaves struct {
-	// SSHAgentVerb is the ssh-agent verb; ok is false for help and for
-	// arguments the handler refuses.
-	SSHAgentVerb func([]string) (verb string, ok bool)
-}
-
 // verbReads is the reader class the registry Spec declares for a family's verb.
 func verbReads(family command.Family, verb string) bool {
 	return command.VerbReads(strings.TrimPrefix(family.String(), "@"), verb)
 }
 
 // Classify reads one core invocation.
-func Classify(definition command.Definition, arguments []string, explicit bool, leaves Leaves) Request {
+func Classify(definition command.Definition, arguments []string, explicit bool) Request {
 	request := Request{
 		Family: definition.Family, Name: definition.Name, Args: arguments,
 		Help: HelpRequested(arguments), AssumeYes: AssumeYes(arguments),
@@ -172,10 +164,8 @@ func Classify(definition command.Definition, arguments []string, explicit bool, 
 		// reader only for preflight; its own typed action still audits the bounded
 		// mutation and never grants access. Help and refused arguments read too:
 		// the handler only prints them.
-		if leaves.SSHAgentVerb != nil {
-			verb, ok := leaves.SSHAgentVerb(arguments)
-			request.ReadOnlyVerb = !ok || verbReads(command.FamilySSHAgent, verb)
-		}
+		parsed, err := ParseSSHAgent(arguments)
+		request.ReadOnlyVerb = err != nil || parsed.Help || verbReads(command.FamilySSHAgent, parsed.Verb)
 	case command.FamilyCleanup:
 		request.CleanupHard = slices.Contains(arguments, "--hard")
 	case command.FamilyTeardown:
