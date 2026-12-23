@@ -21,6 +21,12 @@ internal/
   ├── application/hosts                 owner host registration and rename
   ├── application/yards                 yard identity, rename and rename adoption
   ├── application/projects              project selection, admission, copy, export and removal
+  ├── application/sessions              yard shell, logs and usage, and SSH-agent grants
+  ├── application/yardstatus            yard status, known yards, space and release readiness
+  ├── application/readiness             recorded yard readiness and its detached refresh
+  ├── application/security              network policy audit of the security check
+  ├── application/installation          read-only check of the whole installation
+  ├── application/lifecycle             start and stop of a yard
   ├── releasegate                       yard-scoped release gate verdict and recovery advice
   ├── application, credential           routing/reconciliation and credential DAG policy
   ├── ownerapi                          typed owner queries and session preparation
