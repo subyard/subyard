@@ -2166,7 +2166,7 @@ func TestNativeOwnerInfoUsesTypedContextAndLiveInventory(t *testing.T) {
 	if code := program.Run(context.Background()); code != 0 {
 		t.Fatalf("_info failed: code=%d stderr=%q", code, stderr.String())
 	}
-	var info ownerInfo
+	var info domain.RemoteInfo
 	if err := json.Unmarshal(stdout.Bytes(), &info); err != nil {
 		t.Fatal(err)
 	}

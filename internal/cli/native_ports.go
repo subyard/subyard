@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application/hosts"
+	"github.com/Subyard/Subyard/internal/application/installation"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
+	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -53,6 +55,14 @@ type NativePorts interface {
 	SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants
 	// Terminal runs host programs on the operator's streams.
 	Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal
+	// StatusFacts reads the resource, integration, security and space facts of a yard.
+	StatusFacts(yardstatus.FactsContract) readiness.Facts
+	// SpaceCache keeps the measured sizes of yards.
+	SpaceCache(executor ports.InstanceExecutor, now func() time.Time) yardstatus.SpaceCache
+	// HostRebootReminder is the reboot this host still needs; empty without one.
+	HostRebootReminder() string
+	// HostCheck checks this host for yard and its neighbours; a preflight writes to output.
+	HostCheck(yard domain.Context, yards []domain.Context, environment map[string]string, incus ports.Incus, output io.Writer) installation.HostCheck
 	SecurityChecker(security.Contract) ports.SecurityChecker
 	// YardStateWorker runs the detached yard state refresh with environment.
 	YardStateWorker(environment []string) readiness.Worker

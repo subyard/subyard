@@ -3,48 +3,20 @@ package cli
 import (
 	"context"
 	"fmt"
-	"io"
-	"slices"
 
-	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
 
 func (cli *CLI) releaseReadiness(ctx context.Context) *domain.ReleaseReadiness {
-	unknown := &domain.ReleaseReadiness{
-		Status: "unknown", Message: "installed release readiness could not be verified",
-		Next: "yard migrate --check",
-	}
 	options, available, err := cli.mutationGateReleaseOptions()
 	if err != nil || !available {
-		return unknown
+		return yardstatus.ReleaseReadiness(ctx, nil)
 	}
-	runtimeConfig := cli.releaseRuntimeConfig(releaseruntime.RuntimeContext{
-		DataHome: options.DataHome, ConfigHome: options.ConfigHome, RuntimeRoot: options.RuntimeRoot,
+	return yardstatus.ReleaseReadiness(ctx, func(ctx context.Context) (releasetransition.Outcome, error) {
+		return cli.inspectReleaseReadiness(ctx, options)
 	})
-	runtimeConfig.Stdout, runtimeConfig.Stderr, runtimeConfig.Progress = io.Discard, io.Discard, io.Discard
-	runtime := releaseruntime.New(runtimeConfig)
-	defer runtime.Close()
-	probeCtx, cancel := context.WithTimeout(ctx, profile.ReadinessTimeout)
-	defer cancel()
-	outcome, err := runtime.InspectCurrentReadiness(probeCtx, options.ConfigHome)
-	if err != nil || probeCtx.Err() != nil {
-		return unknown
-	}
-	return releaseReadinessResult(outcome)
-}
-
-func releaseReadinessResult(outcome releasetransition.Outcome) *domain.ReleaseReadiness {
-	warnings := outcome.Warnings
-	if len(warnings) > 33 {
-		warnings = append(slices.Clone(warnings[:32]), fmt.Sprintf("%d additional release warnings; run yard migrate --check", len(warnings)-32))
-	}
-	return &domain.ReleaseReadiness{
-		Status: string(outcome.Status), Code: string(outcome.Code),
-		Message: outcome.Message, Next: outcome.Retry, Warnings: warnings,
-	}
 }
 
 func (cli *CLI) printReleaseReadiness(readiness *domain.ReleaseReadiness, ownerEndpoint string) {

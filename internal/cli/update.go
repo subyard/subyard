@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
@@ -152,6 +153,28 @@ func (cli *CLI) prepareRelease(ctx context.Context, loaded config.Loaded, argume
 		configHome: loaded.Context.Paths.ConfigHome,
 		phase:      "execute",
 	}, nil
+}
+
+// installedReleaseRuntime reads the installed release, silent.
+func (cli *CLI) installedReleaseRuntime(options migration.ReleaseOptions) *releaseruntime.Runtime {
+	runtimeConfig := cli.releaseRuntimeConfig(releaseruntime.RuntimeContext{
+		DataHome: options.DataHome, ConfigHome: options.ConfigHome, RuntimeRoot: options.RuntimeRoot,
+	})
+	runtimeConfig.Stdout, runtimeConfig.Stderr, runtimeConfig.Progress = io.Discard, io.Discard, io.Discard
+	return releaseruntime.New(runtimeConfig)
+}
+
+func (cli *CLI) inspectInstalledRelease(ctx context.Context, options migration.ReleaseOptions) []domain.Inspected {
+	runtime := cli.installedReleaseRuntime(options)
+	defer runtime.Close()
+	return runtime.InspectInstalled(ctx, options.ConfigHome)
+}
+
+// inspectReleaseReadiness is migrate --check's read-only inspection, silent.
+func (cli *CLI) inspectReleaseReadiness(ctx context.Context, options migration.ReleaseOptions) (releasetransition.Outcome, error) {
+	runtime := cli.installedReleaseRuntime(options)
+	defer runtime.Close()
+	return runtime.InspectCurrentReadiness(ctx, options.ConfigHome)
 }
 
 func (cli *CLI) releaseRuntimeConfig(runtimeContext releaseruntime.RuntimeContext) releaseruntime.Config {

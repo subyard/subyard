@@ -25,11 +25,13 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application/hosts"
+	"github.com/Subyard/Subyard/internal/application/installation"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
+	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -127,6 +129,34 @@ func (Native) SSHAgentGrants(yard domain.Context, dispatcher string, environment
 // Terminal runs host programs on the operator's streams.
 func (Native) Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal {
 	return transport.Terminal{Env: environment, Directory: directory, Stdin: stdin, Stdout: stdout, Stderr: stderr}
+}
+
+// StatusFacts reads the status facts of a yard.
+func (Native) StatusFacts(contract yardstatus.FactsContract) readiness.Facts {
+	return statusruntime.Runtime{
+		Environment: contract.Environment, Resources: contract.Resources, Integrations: contract.Integrations,
+		Profiles: contract.Profiles, Program: contract.Program,
+		Incus: contract.Incus, Executor: contract.Executor, Security: contract.Security,
+	}
+}
+
+// SpaceCache keeps the measured sizes of yards.
+func (Native) SpaceCache(executor ports.InstanceExecutor, now func() time.Time) yardstatus.SpaceCache {
+	return statusruntime.Runtime{Executor: executor, Now: now}
+}
+
+// HostRebootReminder is the reboot this host still needs.
+func (Native) HostRebootReminder() string { return hostruntime.LocalNetworkManagerReminder() }
+
+// HostCheck checks this host for yard and its neighbours.
+func (Native) HostCheck(yard domain.Context, yards []domain.Context, environment map[string]string, incus ports.Incus, output io.Writer) installation.HostCheck {
+	return hostCheck{hostruntime.HostCheck{Yard: yard, Yards: yards, Environment: environment, Incus: incus, Output: output}}
+}
+
+type hostCheck struct{ hostruntime.HostCheck }
+
+func (check hostCheck) Preflight(ctx context.Context) error {
+	return check.Run(ctx, hostruntime.CheckOptions{})
 }
 
 // SecurityChecker checks the security contract of a yard.

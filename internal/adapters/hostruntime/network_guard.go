@@ -566,6 +566,24 @@ func networkManagerActiveLocally() bool {
 	return false
 }
 
+// LocalNetworkManagerReminder is the next step for this host's guard until
+// the boot ID changes: a migrated guard waits for one host reboot. Empty when
+// nothing is pending.
+func LocalNetworkManagerReminder() string {
+	if !LocalNetworkManagerGuardRelevant() {
+		return ""
+	}
+	switch LocalNetworkManagerGuardState() {
+	case "loaded-reboot", "unread-migration":
+		return NetworkManagerRebootReminder
+	case "unread-init":
+		return NetworkManagerUnreadReminder
+	case "unbound":
+		return NetworkManagerUnboundReminder
+	}
+	return ""
+}
+
 // LocalNetworkManagerGuardRelevant: a guard exists and NetworkManager runs, so its read state
 // matters for reminders.
 func LocalNetworkManagerGuardRelevant() bool {

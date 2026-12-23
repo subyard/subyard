@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
+	"github.com/Subyard/Subyard/internal/application/installation"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 )
 
 func (cli *CLI) runHostCheck(
@@ -14,32 +16,30 @@ func (cli *CLI) runHostCheck(
 	loaded config.Loaded,
 	arguments []string,
 ) int {
-	for _, argument := range arguments {
-		switch argument {
-		case "-y", "--yes", "--host":
-		case "-h", "--help":
-			fmt.Fprintf(cli.options.Stdout, "Usage: %s check --host\n", cli.options.Program)
-			return 0
-		default:
-			cli.errorf("unknown option %q", argument)
-			return 2
-		}
+	help, err := grammar.ParseHostCheck(arguments)
+	if err != nil {
+		cli.errorf("%v", err)
+		return 2
+	}
+	if help {
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s check --host\n", cli.options.Program)
+		return 0
 	}
 	yards, err := cli.powerYardContexts(loaded)
 	if err != nil {
 		cli.errorf("discover local yards: %v", err)
 		return 1
 	}
-	incusPort, _ := cli.statusPorts()
-	check := hostruntime.HostCheck{
-		Yard: loaded.Context, Yards: yards, Environment: loaded.Environment,
-		Incus: incusPort, Output: cli.options.Stdout,
-	}
-	if err := check.Run(ctx, hostruntime.CheckOptions{}); err != nil {
-		if !errors.Is(err, hostruntime.ErrHostNotReady) {
+	if err := cli.hostCheck(loaded.Context, yards, loaded.Environment).Preflight(ctx); err != nil {
+		if !errors.Is(err, domain.ErrHostNotReady) {
 			cli.errorf("check host: %v", err)
 		}
 		return 1
 	}
 	return 0
+}
+
+func (cli *CLI) hostCheck(yard domain.Context, yards []domain.Context, environment map[string]string) installation.HostCheck {
+	incusPort, _ := cli.statusPorts()
+	return cli.native().HostCheck(yard, yards, environment, incusPort, cli.options.Stdout)
 }

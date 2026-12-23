@@ -29,13 +29,13 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
-	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
+	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/clientprojects"
@@ -44,7 +44,6 @@ import (
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/guestreset"
 	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -672,10 +671,10 @@ func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress 
 		return !slices.Contains(profiles, definition.Profile)
 	})
 	incusPort, executor := cli.statusPorts()
-	return statusruntime.Runtime{
+	return cli.native().StatusFacts(yardstatus.FactsContract{
 		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: program,
 		Incus: incusPort, Executor: executor, Security: cli.securityChecker(loaded, io.Discard, io.Discard, egress),
-	}
+	})
 }
 
 func (cli *CLI) runStatus(
@@ -684,88 +683,48 @@ func (cli *CLI) runStatus(
 	explicit bool,
 	arguments []string,
 ) int {
-	all, refresh := !cli.yardSelectionExplicit(loaded, explicit), false
-	for _, argument := range arguments {
-		switch argument {
-		case "--all":
-			all = true
-		case "--refresh":
-			refresh = true
-		case "-h", "--help":
-			fmt.Fprintf(cli.options.Stdout, `Usage: %s status [--all] [--refresh]
+	request, err := grammar.ParseStatus(arguments)
+	if err != nil {
+		cli.errorf("%v", err)
+		return 2
+	}
+	if request.Help {
+		fmt.Fprintf(cli.options.Stdout, `Usage: %s status [--all] [--refresh]
 
 Without a yard selector, show the owner-inventory summary for all known yards.
 With -Y/--yard or @<yard>, show detailed status for that one yard.
 --all explicitly requests the summary and overrides a yard selector.
 --refresh rechecks a local yard's readiness instead of showing recorded checks.
 `, cli.options.Program)
-			return 0
-		case "--yes":
-		default:
-			cli.errorf("unknown option %q", argument)
-			return 2
-		}
+		return 0
 	}
-	if !all {
-		if selector := cli.inventorySelector(); selector != "" {
-			results := cli.owners().AllForStatus(ctx, loaded)
-			selected, _, err := owners.SelectYards(results, selector)
-			if err != nil {
-				cli.errorf("status: %v", err)
-				return 1
-			}
-			if errors.Is(selected[0].Err, ownerinventory.ErrIntegrity) {
-				cli.errorf("status: %v", selected[0].Err)
-				return 1
-			}
-			hostID := selected[0].Inventory.HostID
-			yard := selected[0].Inventory.Yards[0]
-			localHostID := results[0].Inventory.HostID
-			if hostID == localHostID {
-				local, loadErr := cli.loadInventoryLoaded(yard.Name, loaded)
-				if loadErr != nil {
-					cli.errorf("status: %v", loadErr)
-					return 1
-				}
-				return cli.printYardStatus(ctx, local, refresh)
-			}
-			status, ownerEndpoint, statusErr := cli.owners().RegisteredYardStatus(ctx, loaded, hostID, yard.Name)
-			if statusErr != nil {
-				cli.errorf("remote status: %v", statusErr)
-				return 1
-			}
-			fmt.Fprintf(cli.options.Stdout, "%s/%s  %s\n", hostID, yard.Name, displayYardState(status.State, status.StartState))
-			cli.printAddressWait(status.WaitingForAddresses)
-			for _, endpoint := range status.DeferredPublications {
-				fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
-			}
-			fmt.Fprintf(cli.options.Stdout, "  projects %d\n", status.ProjectCount)
-			fmt.Fprintf(cli.options.Stdout, "  ssh      %s:%d\n",
-				status.Context.DevUser, status.Context.SSHPort)
-			cli.printRemoteStatusFacts(status, ownerEndpoint)
-			cli.printReleaseReadiness(cli.owners().RemoteReleaseReadiness(ctx, ownerEndpoint), ownerEndpoint)
-			return 0
+	if !request.All && cli.yardSelectionExplicit(loaded, explicit) {
+		local, remote, err := yardstatus.Selection{
+			Owners: cli.owners(), Selector: cli.inventorySelector(), LoadYard: cli.loadInventoryLoaded,
+		}.Find(ctx, loaded)
+		if owner := (*yardstatus.OwnerError)(nil); errors.As(err, &owner) {
+			cli.errorf("remote status: %v", owner.Cause)
+			return 1
 		}
-		if loaded.Context.AccessKind == domain.AccessRemote {
-			status, err := cli.owners().YardStatus(ctx, loaded.Context)
-			if err != nil {
-				cli.errorf("remote status: %v", err)
-				return 1
-			}
-			fmt.Fprintf(cli.options.Stdout, "%s/%s  %s\n",
-				loaded.Context.OwnerEndpoint, status.Context.YardName, displayYardState(status.State, status.StartState))
-			cli.printAddressWait(status.WaitingForAddresses)
-			for _, endpoint := range status.DeferredPublications {
-				fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
-			}
-			fmt.Fprintf(cli.options.Stdout, "  projects %d\n", status.ProjectCount)
-			fmt.Fprintf(cli.options.Stdout, "  ssh      %s:%d\n",
-				status.Context.DevUser, status.Context.SSHPort)
-			cli.printRemoteStatusFacts(status, loaded.Context.OwnerEndpoint)
-			cli.printReleaseReadiness(cli.owners().RemoteReleaseReadiness(ctx, loaded.Context.OwnerEndpoint), loaded.Context.OwnerEndpoint)
-			return 0
+		if err != nil {
+			cli.errorf("status: %v", err)
+			return 1
 		}
-		return cli.printYardStatus(ctx, loaded, refresh)
+		if remote == nil {
+			return cli.printYardStatus(ctx, local, request.Refresh)
+		}
+		status := remote.Status
+		fmt.Fprintf(cli.options.Stdout, "%s  %s\n", remote.Name, displayYardState(status.State, status.StartState))
+		cli.printAddressWait(status.WaitingForAddresses)
+		for _, endpoint := range status.DeferredPublications {
+			fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
+		}
+		fmt.Fprintf(cli.options.Stdout, "  projects %d\n", status.ProjectCount)
+		fmt.Fprintf(cli.options.Stdout, "  ssh      %s:%d\n",
+			status.Context.DevUser, status.Context.SSHPort)
+		cli.printRemoteStatusFacts(status, remote.Endpoint)
+		cli.printReleaseReadiness(cli.owners().RemoteReleaseReadiness(ctx, remote.Endpoint), remote.Endpoint)
+		return 0
 	}
 	results := cli.owners().AllForStatus(ctx, loaded)
 	releases := cli.owners().ReleaseReadiness(ctx, loaded, results, cli.releaseReadiness)
@@ -847,37 +806,6 @@ func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, inde
 	}
 }
 
-// printGuestResetRefusal names a stopped VM yard that Incus left stopped at a guest reboot and
-// the host guest-reset watcher did not start. Only a stopped yard that should run costs a read.
-func (cli *CLI) printGuestResetRefusal(ctx context.Context, incus ports.Incus, yard domain.Context, status domain.YardStatus) {
-	if status.State != "STOPPED" || status.Desired != string(domain.PowerRunning) || yard.YardKind != domain.YardVM {
-		return
-	}
-	reader, ok := incus.(interface {
-		QMPLog(context.Context, string, string) (string, bool, error)
-	})
-	if !ok {
-		return
-	}
-	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	instance, err := incus.Instance(readCtx, yard.IncusProject, yard.YardInstanceName)
-	if err != nil {
-		return
-	}
-	log, _, err := reader.QMPLog(readCtx, yard.IncusProject, yard.YardInstanceName)
-	if err != nil {
-		return
-	}
-	var clock ports.Clock = wallClock{}
-	if cli.options.Clock != nil {
-		clock = cli.options.Clock
-	}
-	if line := guestreset.StatusLine(instance, log, clock.Now(), yard.YardName); line != "" {
-		fmt.Fprintf(cli.options.Stdout, "  reboot   %s\n", line)
-	}
-}
-
 // sudoStatusLine names the configured DEV_SUDO mode of a local yard.
 func sudoStatusLine(mode string) string {
 	switch mode {
@@ -890,25 +818,25 @@ func sudoStatusLine(mode string) string {
 	}
 }
 
+func (cli *CLI) statusReader() yardstatus.Reader {
+	incusPort, executor := cli.statusPorts()
+	return yardstatus.Reader{Incus: incusPort, Executor: executor, LocalAddresses: cli.localAddresses}
+}
+
 func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refresh bool) int {
-	store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
-	if err != nil {
-		cli.errorf("open project state: %v", err)
+	reader := cli.statusReader()
+	var egress security.Egress
+	status, recordedAt, err := reader.ReadRecorded(ctx, loaded.Context, cli.readiness(), func() ports.StatusFactsReader {
+		return cli.localStatusFacts(loaded, &egress)
+	}, refresh)
+	if unopened := (*yardstatus.StateError)(nil); errors.As(err, &unopened) {
+		cli.errorf("open project state: %v", unopened.Cause)
 		return 1
 	}
-	incusPort, executor := cli.statusPorts()
-	var egress security.Egress
-	facts, recordYardState := cli.readiness().Observe(ctx, loaded.Context, cli.localStatusFacts(loaded, &egress), refresh)
-	service := application.StatusService{
-		Incus: incusPort, Executor: executor, Store: store, Facts: facts,
-		LocalAddresses: cli.localAddresses,
-	}
-	status, err := service.Read(ctx, loaded.Context)
 	if err != nil {
 		cli.errorf("status: %v", err)
 		return 1
 	}
-	recordedAt := recordYardState()
 	label := loaded.Context.YardName
 	if label == "default" {
 		label = "yard"
@@ -920,7 +848,9 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 	for _, endpoint := range status.DeferredPublications {
 		fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
 	}
-	cli.printGuestResetRefusal(ctx, incusPort, loaded.Context, status)
+	if line := reader.GuestReset(ctx, loaded.Context, status, cli.yardStateNow); line != "" {
+		fmt.Fprintf(cli.options.Stdout, "  reboot   %s\n", line)
+	}
 	resolvedImage := string(status.ResolvedYardImage)
 	if resolvedImage == "" {
 		resolvedImage = "unknown"
@@ -1016,16 +946,8 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 
 // A migrated NetworkManager guard waits for one host reboot; remind until the boot ID changes.
 func (cli *CLI) printNetworkManagerRebootReminder() {
-	if !hostruntime.LocalNetworkManagerGuardRelevant() {
-		return
-	}
-	switch hostruntime.LocalNetworkManagerGuardState() {
-	case "loaded-reboot", "unread-migration":
-		fmt.Fprintf(cli.options.Stdout, "Reminder: %s\n", hostruntime.NetworkManagerRebootReminder)
-	case "unread-init":
-		fmt.Fprintf(cli.options.Stdout, "Reminder: %s\n", hostruntime.NetworkManagerUnreadReminder)
-	case "unbound":
-		fmt.Fprintf(cli.options.Stdout, "Reminder: %s\n", hostruntime.NetworkManagerUnboundReminder)
+	if reminder := cli.native().HostRebootReminder(); reminder != "" {
+		fmt.Fprintf(cli.options.Stdout, "Reminder: %s\n", reminder)
 	}
 }
 
@@ -1163,35 +1085,9 @@ func (cli *CLI) printSharedStatus(shared domain.SharedResourceStatus, detail str
 	fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %-5s (%s)\n", shared.Profile, shared.Name, state, detail)
 }
 
-type ownerInfo = domain.RemoteInfo
-
 func (cli *CLI) runOwnerInfo(ctx context.Context, loaded config.Loaded) int {
-	yard := loaded.Context
-	info := ownerInfo{
-		YardName: yard.YardName, AccessKind: string(domain.AccessLocal), Version: Version,
-		YardInstanceName: yard.YardInstanceName, IncusProject: yard.IncusProject, State: "UNKNOWN",
-		SSHHost: yard.SSHHost, SSHPort: yard.SSHPort, DevUser: yard.DevUser,
-	}
 	incusPort, _ := cli.statusPorts()
-	if _, err := incusPort.Server(ctx); err == nil {
-		info.State = "STOPPED"
-		if instance, instanceErr := incusPort.Instance(ctx, yard.IncusProject, yard.YardInstanceName); instanceErr == nil {
-			if state := strings.ToUpper(strings.TrimSpace(instance.Status)); state != "" {
-				info.State = state
-			}
-		}
-	}
-	if info.State == "RUNNING" {
-		observation, err := cli.projectObserver().Observe(ctx, yard, nil, true)
-		if err == nil && observation.Reached {
-			ids := make(map[string]struct{}, len(observation.Live))
-			for _, record := range observation.Live {
-				ids[record.ProjectID] = struct{}{}
-			}
-			count := len(ids)
-			info.Projects = &count
-		}
-	}
+	info := yardstatus.OwnerInfo(ctx, loaded.Context, Version, incusPort, cli.projectObserver)
 	if err := json.NewEncoder(cli.options.Stdout).Encode(info); err != nil {
 		cli.errorf("write owner info: %v", err)
 		return 1
@@ -1200,101 +1096,38 @@ func (cli *CLI) runOwnerInfo(ctx context.Context, loaded config.Loaded) int {
 }
 
 func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []string) int {
-	verbose, jsonOutput := false, false
-	for _, argument := range arguments {
-		switch argument {
-		case "-y", "--yes":
-		case "-v", "--verbose":
-			verbose = true
-		case "--json":
-			jsonOutput = true
-		case "-h", "--help":
-			fmt.Fprintf(cli.options.Stdout, "Usage: %s yards [--verbose | --json]\n", cli.options.Program)
-			return 0
-		default:
-			cli.errorf("yards accepts only --verbose or --json")
-			return 2
-		}
-	}
-	if verbose && jsonOutput {
-		cli.errorf("yards --verbose and --json are mutually exclusive")
+	request, err := grammar.ParseYards(arguments)
+	if err != nil {
+		cli.errorf("%v", err)
 		return 2
 	}
-	results := cli.owners().AllForQueries(ctx, loaded, false)
-	type yardOutput struct {
-		Role                 string                   `json:"role,omitempty"`
-		Service              string                   `json:"service,omitempty"`
-		Pool                 string                   `json:"pool,omitempty"`
-		YardRef              domain.YardRef           `json:"yardRef"`
-		AccessKind           domain.AccessKind        `json:"accessKind"`
-		YardKind             domain.YardKind          `json:"yardKind"`
-		YardInstanceName     string                   `json:"yardInstanceName"`
-		State                string                   `json:"state"`
-		StartState           domain.StartState        `json:"startState,omitempty"`
-		WaitingForAddresses  []string                 `json:"waitingForAddresses,omitempty"`
-		DeferredPublications []string                 `json:"deferredPublications,omitempty"`
-		Projects             int                      `json:"projects"`
-		YardImageRef         domain.YardImageRef      `json:"yardImageRef,omitempty"`
-		ResolvedYardImage    domain.ResolvedYardImage `json:"resolvedYardImage,omitempty"`
-		OwnerEndpoint        string                   `json:"ownerEndpoint,omitempty"`
+	if request.Help {
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s yards [--verbose | --json]\n", cli.options.Program)
+		return 0
 	}
-	var rows []yardOutput
+	rows, unread := yardstatus.Yards(ctx, cli.owners(), loaded)
 	code := 0
-	localHostID := ""
-	if len(results) != 0 {
-		localHostID = results[0].Inventory.HostID
-	}
-	endpoints := make(map[string]string)
-	connections, connectionErr := (ownerinventory.Connections{
-		Root: loaded.Context.Paths.DataHome + "/owner-inventory",
-	}).ListReadOnly()
-	if connectionErr == nil {
-		for _, connection := range connections {
-			endpoints[connection.HostID] = connection.Destination
+	for _, result := range unread {
+		code = 1
+		owner := result.Inventory.HostID
+		if owner == "" {
+			owner = "unknown owner"
 		}
-	}
-	for _, result := range results {
-		if result.Err != nil {
-			code = 1
-			owner := result.Inventory.HostID
-			if owner == "" {
-				owner = "unknown owner"
-			}
-			marker := "unavailable"
-			if result.Stale {
-				marker = "stale, age " + ageHuman(time.Since(result.FetchedAt))
-			}
-			fmt.Fprintf(cli.options.Stderr, "Warning: %s inventory is %s: %v\n",
-				owner, marker, result.Err)
+		marker := "unavailable"
+		if result.Stale {
+			marker = "stale, age " + ageHuman(time.Since(result.FetchedAt))
 		}
-		for _, yard := range result.Inventory.Yards {
-			accessKind := domain.AccessRemote
-			if result.Inventory.HostID == localHostID {
-				accessKind = domain.AccessLocal
-			}
-			stateValue := yard.State
-			if stateValue == "" {
-				stateValue = "?"
-			}
-			rows = append(rows, yardOutput{Role: yard.Role, Service: yard.Service, Pool: yard.Pool,
-				YardRef:    domain.YardRef{HostID: result.Inventory.HostID, YardName: yard.Name},
-				AccessKind: accessKind, YardKind: domain.YardKind(yard.Kind),
-				YardInstanceName: yard.Instance, State: stateValue, Projects: len(yard.Projects),
-				StartState: yard.StartState, WaitingForAddresses: yard.WaitingForAddresses,
-				DeferredPublications: yard.DeferredPublications,
-				YardImageRef:         yard.YardImageRef, ResolvedYardImage: yard.ResolvedYardImage,
-				OwnerEndpoint: endpoints[result.Inventory.HostID],
-			})
-		}
+		fmt.Fprintf(cli.options.Stderr, "Warning: %s inventory is %s: %v\n",
+			owner, marker, result.Err)
 	}
-	if jsonOutput {
+	if request.JSON {
 		if err := json.NewEncoder(cli.options.Stdout).Encode(rows); err != nil {
 			cli.errorf("write yards JSON: %v", err)
 			return 1
 		}
 		return code
 	}
-	if verbose {
+	if request.Verbose {
 		fmt.Fprintf(cli.options.Stdout, "%-24s %-6s %-9s %-16s %-19s %-8s %-24s %-24s %s\n",
 			"NAME", "ACCESS", "KIND", "INSTANCE", "STATE", "PROJECTS", "DESIRED IMAGE", "RESOLVED IMAGE", "OWNER ENDPOINT / ROLE")
 		for _, row := range rows {
@@ -3453,16 +3286,9 @@ func (handler *rpcHandler) projects(ctx context.Context, live bool) (rpcProjectL
 }
 
 func (handler *rpcHandler) status(ctx context.Context) (domain.YardStatus, error) {
-	store, err := state.OpenProjectsReadOnly(handler.loaded.Context.Paths.StateDir)
-	if err != nil {
-		return domain.YardStatus{}, err
-	}
-	incusPort, executor := handler.cli.statusPorts()
-	return (application.StatusService{
-		Incus: incusPort, Executor: executor, Store: store,
-		Facts:          handler.cli.statusFacts(handler.loaded, handler.cli.options.Program),
-		LocalAddresses: handler.cli.localAddresses,
-	}).Read(ctx, handler.loaded.Context)
+	return handler.cli.statusReader().Read(ctx, handler.loaded.Context, func() ports.StatusFactsReader {
+		return handler.cli.statusFacts(handler.loaded, handler.cli.options.Program)
+	})
 }
 
 // rpcCoreDefinition reports a definition the plan took from the command

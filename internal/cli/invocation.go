@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
@@ -489,7 +488,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	trust := cli.sshTrust(inv.ownerDataHome, inv.yes || cli.env["ASSUME_YES"] == "1" || inv.request.AssumeYes)
 	trust.ReadOnly = inv.core && inv.definition.Family == command.FamilyClientProjects
 	inv.cleanups = append(inv.cleanups, trust.Close)
-	inv.ctx = transport.WithSSHTrust(inv.ctx, trust.Options)
+	inv.ctx = withSSHTrust(inv.ctx, trust)
 	target, code, done := cli.resolveTarget(inv)
 	if done {
 		return code, true

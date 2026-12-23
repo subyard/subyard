@@ -51,10 +51,7 @@ type Runtime struct {
 	Recorded func(source string) (yardstate.Record, bool)
 }
 
-type SpaceMeasurement struct {
-	Figure     string
-	MeasuredAt time.Time
-}
+type SpaceMeasurement = domain.SpaceMeasurement
 
 func (runtime Runtime) ReadStatusFacts(
 	ctx context.Context,
