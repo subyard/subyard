@@ -2,6 +2,7 @@
 
 The token is read afresh for each connection and never included in diagnostics.
 There are no transport retries: a lost write response requires catalog recovery.
+call_busy_chat repeats only a call that Orca itself refused.
 """
 
 import json
@@ -167,22 +168,24 @@ class RuntimeRPC:
             raise RpcError("Orca runtime connection failed", unknown=write and sent) from None
 
 
-# Orca's own three tries at a consistent snapshot take milliseconds; this bounds a streaming turn.
-CHAT_HISTORY_WAIT = 10.0
+# Orca's own three tries at a consistent snapshot take milliseconds.
+JOURNAL_WAIT = 10.0
 
 
-def chat_history(rpc, session, wait=CHAT_HISTORY_WAIT):
-    """Read the newest page of a chat, waiting while Orca cannot snapshot its journal.
+def call_busy_chat(rpc, method, params, wait=JOURNAL_WAIT):
+    """Call a method that answers with a chat snapshot, waiting while Orca cannot read its journal.
 
-    Orca reads the journal optimistically and refuses with journalUnavailable, which it marks as
-    retryable, when the chat changed during each of its three tries, as it does while its agent
-    starts or runs a turn. No field announces a quiet journal, so an accepted read is the only
-    readiness signal. Any other refusal, or this one past the wait, is raised as Orca answered it.
+    Orca reads the journal optimistically and refuses with journalUnavailable when the chat changed
+    during each of its three tries, as it does while its agent starts or runs a turn. No field
+    announces a quiet journal, so an accepted answer is the only readiness signal. Orca reports a
+    journal that does not open the same way; past the wait, its last refusal is raised unchanged.
+    Any other refusal is raised at once. The same params are sent again, so a write must carry its
+    operation id: Orca then answers for the operation it has already done.
     """
     deadline = time.monotonic() + wait
     while True:
         try:
-            return rpc.call("agentSession.history", {"sessionId": session, "direction": "tail"})
+            return rpc.call(method, params)
         except RpcError as error:
             refusal = (error.data or {}).get("refusal")
             details = refusal.get("details") if isinstance(refusal, dict) else None
@@ -191,3 +194,8 @@ def chat_history(rpc, session, wait=CHAT_HISTORY_WAIT):
             if not busy or time.monotonic() >= deadline:
                 raise
         time.sleep(0.1)
+
+
+def chat_history(rpc, session):
+    """Read the newest page of a chat."""
+    return call_busy_chat(rpc, "agentSession.history", {"sessionId": session, "direction": "tail"})

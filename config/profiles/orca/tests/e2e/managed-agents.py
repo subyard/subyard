@@ -289,7 +289,7 @@ def hold(arguments):
 def codex_chat(arguments):
     """Require stock Orca's native Codex chat to spawn the managed runtime."""
     sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
-    from transport import RuntimeRPC
+    from transport import RuntimeRPC, call_busy_chat
     spec = importlib.util.spec_from_file_location('provider', arguments.provider)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -316,7 +316,7 @@ def codex_chat(arguments):
         rpc.call('settings.update', {'agentDefaultArgs': {
             **default_arguments, 'codex': ' '.join(shlex.quote(a) for a in module.FIXTURE_CONFIG)}})
         fields = {'worktree': worktree, 'agent': 'codex'}
-        result = accepted(rpc.call('agentSession.create', {
+        result = accepted(call_busy_chat(rpc, 'agentSession.create', {
             **fields, 'envelope': envelope('agentSession.create', session, fields)}), 'create')
         created = True
         body = {'kind': 'message', 'role': 'user', 'blocks': [{'type': 'text', 'text': PROMPT}]}
@@ -689,7 +689,7 @@ def chat_diagnostic(page, server):
 def chat(arguments):
     """Require a fresh native prompt for every Git operation in stock Orca's Claude chat."""
     sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
-    from transport import RuntimeRPC, chat_history
+    from transport import RuntimeRPC, call_busy_chat, chat_history
     runtime = '/srv/agents/orca/config/orca/orca-runtime.json'
     rpc = RuntimeRPC(runtime, timeout=30)
     workspace = Path(arguments.workspace).resolve()
@@ -717,7 +717,7 @@ def chat(arguments):
     try:
         settings_path.write_text(json.dumps(settings))
         fields = {'worktree': worktree, 'agent': 'claude'}
-        accepted(rpc.call('agentSession.create', {
+        accepted(call_busy_chat(rpc, 'agentSession.create', {
             **fields, 'envelope': envelope('agentSession.create', session, fields)}), 'create')
         created = True
 
@@ -816,7 +816,7 @@ SAVED_CHATS = Path('/tmp/subyard-saved-chats.json')
 def saved_chat(arguments):
     """Save Claude chats under Orca's stock Claude flag, then check them after the reset."""
     sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
-    from transport import RuntimeRPC, chat_history
+    from transport import RuntimeRPC, call_busy_chat, chat_history
     rpc = RuntimeRPC('/srv/agents/orca/config/orca/orca-runtime.json', timeout=30)
     workspace = Path(arguments.workspace).resolve()
 
@@ -845,7 +845,7 @@ def saved_chat(arguments):
         for name in ('open', 'closed'):
             session = str(uuid.uuid4())
             fields = {'worktree': 'id:' + repo['id'] + '::' + str(workspace), 'agent': 'claude'}
-            accepted(rpc.call('agentSession.create', {
+            accepted(call_busy_chat(rpc, 'agentSession.create', {
                 **fields, 'envelope': envelope('agentSession.create', session, fields)}), 'create')
             send(session, 'Say hello.')
             deadline = time.monotonic() + 45

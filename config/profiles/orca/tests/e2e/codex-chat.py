@@ -15,7 +15,7 @@ import time
 import uuid
 
 sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
-from transport import RuntimeRPC, chat_history
+from transport import RuntimeRPC, call_busy_chat, chat_history
 
 
 def envelope(method, session, fields, fence=None):
@@ -64,7 +64,7 @@ def approval_checks(rpc, provider, worktree, sessions):
         git('config', 'user.email', 'fixture@example.invalid')
         session = str(uuid.uuid4())
         fields = {'worktree': worktree, 'agent': 'codex'}
-        accepted(rpc.call('agentSession.create', {
+        accepted(call_busy_chat(rpc, 'agentSession.create', {
             **fields, 'envelope': envelope('agentSession.create', session, fields)}), 'create-approvals')
         sessions.append(session)
 
@@ -183,7 +183,7 @@ def main():
             for number in (1, 2):
                 if number == 1:
                     fields = {'worktree': worktree, 'agent': 'codex'}
-                    created = accepted(rpc.call('agentSession.create', {
+                    created = accepted(call_busy_chat(rpc, 'agentSession.create', {
                         **fields, 'envelope': envelope('agentSession.create', session, fields)}), 'create')
                     fence = created['fence']
                 else:
