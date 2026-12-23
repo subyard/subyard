@@ -233,6 +233,10 @@ func NewCoreActionRegistry() (*domain.ActionRegistry, error) {
 			Recovery: domain.RecoveryReversible,
 		},
 		{
+			Action: "yard.stop-record", Summary: "Record an already stopped yard as stopped", Effect: domain.ActionBoundedWrite,
+			Recovery: domain.RecoveryNotNeeded,
+		},
+		{
 			Action: "yard.teardown.keep-data", Summary: "Delete yard runtime and keep persistent data",
 			Effect: domain.ActionDestruction,
 			Impacts: []domain.ActionImpact{

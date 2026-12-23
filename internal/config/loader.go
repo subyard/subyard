@@ -888,8 +888,9 @@ func applyAgentAssetLayer(
 	if agentsRoot == "" {
 		return nil
 	}
-	for name, relative := range mappings {
-		candidate := filepath.Join(agentsRoot, relative)
+	// The first unreadable source is reported, so the order is fixed.
+	for _, name := range slices.Sorted(maps.Keys(mappings)) {
+		candidate := filepath.Join(agentsRoot, mappings[name])
 		if excluded[candidate] {
 			continue
 		}

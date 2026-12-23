@@ -49,6 +49,8 @@ type Reporter interface {
 	Diagnostics(string)
 	Started(domain.Context)
 	Stopped(domain.Context)
+	// StopRecorded: the yard was already stopped; only its desired power changed.
+	StopRecorded(domain.Context)
 	DiskTmpActive(domain.Context)
 	DiskTmpPending(yard domain.Context, cause error)
 	WaitingForProfiles()
@@ -225,21 +227,21 @@ func (service Service) ChangePower(
 		return domain.AdapterResult{}, err
 	}
 	if execution.Action == "stop" && !execution.Changed {
-		// A yard that is already stopped, such as one Incus left stopped at a guest
-		// reboot, still records the operator's stop.
-		if execution.Observed.Config["user.subyard.managed"] == "true" &&
-			execution.Observed.Config["user.subyard.desired_power"] != string(domain.PowerStopped) {
-			power, err := PowerService(service.Incus)
-			if err != nil {
-				return domain.AdapterResult{}, err
-			}
-			runner := application.LifecycleRunner{Power: power, Yard: yard, StopCommitLock: service.stopCommitLock()}
-			if err := runner.CommitStopped(ctx); err != nil {
-				return domain.AdapterResult{}, err
-			}
-			run.Reporter.Stopped(yard)
+		if !execution.recordsStop() {
+			return domain.AdapterResult{Schema: 1, OperationID: plan.OperationID, Status: "ok"}, nil
 		}
-		return domain.AdapterResult{Schema: 1, OperationID: plan.OperationID, Status: "ok"}, nil
+		power, err := PowerService(service.Incus)
+		if err != nil {
+			return domain.AdapterResult{}, err
+		}
+		orchestrator.Runner = application.LifecycleRunner{Power: power, Yard: yard, AlreadyStopped: true, StopCommitLock: service.stopCommitLock()}
+		result, _, err := orchestrator.RunAdapter(ctx, plan, domain.AdapterRequest{
+			Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Adapter: "lifecycle", Action: "stop",
+		}, nil)
+		if err == nil {
+			run.Reporter.StopRecorded(yard)
+		}
+		return result, err
 	}
 	if execution.Action == "start" && service.NativeAdapters {
 		if err := run.Privileges.PrepareNetworkManager(ctx); err != nil {

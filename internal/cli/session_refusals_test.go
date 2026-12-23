@@ -90,7 +90,7 @@ func TestQueryRefusals(t *testing.T) {
 			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "named", "config.env"), "SSH_PORT=none\n")
 		}},
 		{name: "yard config", args: "space", want: `space: load yard "named": yards/named/config.env:1: SSH_PORT (local scalar settings): invalid port value; must be in range 1..65535`},
-		{name: "yard config", args: "security", want: "  [fail] yard network policy could not be checked: load power context \"named\": $CONFIG/yards/named/config.env:1: SSH_PORT (scalar settings): invalid port value; must be in range 1..65535\n  [warn] live Incus project \"subyard\" not found; the yard contract was checked statically only; the host network policy was checked\nyard: security: security contract failed: 1 failure(s), 1 warning(s)"},
+		{name: "yard config", args: "security", want: "  [fail] network policy: yard named could not be checked: yards/named/config.env:1: SSH_PORT (local scalar settings): invalid port value; must be in range 1..65535 (next: correct the named configuration source, then run config validate)\n  [warn] live Incus project \"subyard\" not found; the yard contract was checked statically only; the host network policy was checked\nyard: security: security contract failed: 1 failure(s), 1 warning(s)"},
 	})
 }
 

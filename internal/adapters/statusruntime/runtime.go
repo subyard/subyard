@@ -132,6 +132,10 @@ func securityFindings(failures []string) []yardstate.Finding {
 		}
 		reason := message
 		if !profile.ValidDiagnostic(reason) {
+			// The record has no room for the next step beside a long cause.
+			reason, _, _ = strings.Cut(reason, " (next: ")
+		}
+		if !profile.ValidDiagnostic(reason) {
 			reason = "A security check fails"
 		}
 		id := securityFindingID(message)

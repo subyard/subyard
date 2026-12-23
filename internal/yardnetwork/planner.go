@@ -76,9 +76,8 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		captured.Yards[i].InstanceInfo = captured.Yards[i].InstanceInfo.LifecycleBinding()
 	}
 	plan := Plan{Before: stored, Change: change, Snapshot: captured}
-	known := map[string]bool{}
+	known := snapshot.knownYards()
 	for _, y := range snapshot.Yards {
-		known[y.Name] = true
 		plan.Yards = append(plan.Yards, y.Yard)
 	}
 	for _, link := range []*Link{change.Link, change.Unlink} {
@@ -149,7 +148,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			// addresses and NAT would make that identity ambiguous.
 			bridge := ""
 			for _, b := range p.Bindings {
-				if slices.Contains(p.Removing, b.Yard.Name) {
+				if slices.Contains(p.Removing, b.Yard.Name) || snapshot.Unread[b.Yard.Name] {
 					continue
 				}
 				if bridge != "" && bridge != b.Yard.Network {

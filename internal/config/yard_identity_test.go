@@ -194,3 +194,20 @@ func TestYardSelectorOfTheIDFormResolvesToItsLocalYard(t *testing.T) {
 		t.Fatalf("a shared ID resolved: %v", err)
 	}
 }
+
+// A report names each yard without a usable ID and maps none of them.
+func TestReportYardIDsLeavesOutBadAndSharedRecords(t *testing.T) {
+	home := identityHome(t, "work", "one", "two", "bad")
+	for name, id := range map[string]string{"work": otherTestYardID, "one": testYardID, "two": testYardID} {
+		if err := WriteYardIdentity(home, name, id, PersistentFileSnapshot{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.WriteFile(t, YardIdentityPath(home, "bad"), []byte("garbage"), 0o600)
+	ids, unread, err := ReportYardIDs(home)
+	if err != nil || len(ids) != 1 || ids["work"] != otherTestYardID || len(unread) != 3 ||
+		unread[0].Name != "bad" || unread[0].ID != "" || unread[0].Err == nil ||
+		unread[1].Name != "one" || unread[1].ID != testYardID || unread[2].Name != "two" || unread[2].ID != testYardID {
+		t.Fatalf("ids = %v, unread = %v, %v", ids, unread, err)
+	}
+}

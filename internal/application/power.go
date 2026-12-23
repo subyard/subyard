@@ -155,6 +155,8 @@ type LifecycleRunner struct {
 	Physical    ports.AdapterRunner
 	Yard        domain.Context
 	AfterCommit func(context.Context, domain.Context) error
+	// AlreadyStopped: the yard to stop is stopped, so the stop only commits desired power.
+	AlreadyStopped bool
 	// StopCommitLock, when set, is the host power lock held from the check that a stop
 	// established stopped through its desired power commit, so the host guest-reset watcher,
 	// which starts a yard under the same lock after rechecking its desired power, never
@@ -169,6 +171,13 @@ func (runner LifecycleRunner) Run(
 ) (domain.AdapterResult, string, error) {
 	if request.Adapter != "lifecycle" || (request.Action != "start" && request.Action != "stop") {
 		return domain.AdapterResult{}, "", errors.New("invalid lifecycle adapter request")
+	}
+	if runner.AlreadyStopped && request.Action == "stop" {
+		if err := runner.commitStopped(ctx); err != nil {
+			return domain.AdapterResult{}, "", err
+		}
+		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: request.OperationID, Status: "ok",
+			Output: map[string]any{"desiredPower": string(domain.PowerStopped)}}, "", nil
 	}
 	if runner.Physical == nil {
 		return domain.AdapterResult{}, "", errors.New("physical lifecycle adapter is required")
@@ -201,9 +210,9 @@ func (runner LifecycleRunner) Run(
 	return result, diagnostics, nil
 }
 
-// CommitStopped commits desired power stopped for a managed yard that is already stopped,
+// commitStopped commits desired power stopped for a managed yard that is already stopped,
 // so neither the guest-reset watcher nor the boot reconciler starts it again.
-func (runner LifecycleRunner) CommitStopped(ctx context.Context) error {
+func (runner LifecycleRunner) commitStopped(ctx context.Context) error {
 	if _, err := runner.Power.Ensure(ctx, runner.Yard); err != nil {
 		return fmt.Errorf("prepare power metadata: %w", err)
 	}

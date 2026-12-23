@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -768,5 +769,139 @@ func TestApprovedNetworkRefusesChangedInstanceInputs(t *testing.T) {
 				t.Fatalf("changed instance inputs admitted: %v", err)
 			}
 		})
+	}
+}
+
+// A status checks the other yards beside one it cannot read, whose sources it
+// never asks; a plan and a start need every yard and refuse.
+func TestStatusLeavesOutOnlyTheYardsItCannotRead(t *testing.T) {
+	ctx := context.Background()
+	unreadB := []UnreadYard{{Name: "b", Err: errors.New("broken settings")}}
+	contractsFail := func(y Yard) ([]resource.ProxyContract, error) {
+		if y.Name == "b" {
+			return nil, errors.New("broken settings")
+		}
+		return nil, nil
+	}
+	drift := func(h *memoryHost, index int) {
+		h.Snapshot.Yards[index].ProjectConfig["restricted.networks.access"] = "foreign"
+	}
+	const repair = "; repair the yards that could not be checked, then run yard network reconcile"
+	for _, test := range []struct {
+		name       string
+		unread     []UnreadYard
+		prepare    func(*memoryHost, *Service, []Yard)
+		notChecked string
+		diagnostic string
+		drifted    bool
+	}{
+		{name: "unread", unread: unreadB, notChecked: "yard b could not be checked: broken settings"},
+		{name: "its own findings are unknown", unread: unreadB, prepare: func(h *memoryHost, _ *Service, _ []Yard) {
+			drift(h, 1)
+			h.Snapshot.Yards[1].ProjectConfig["features.networks"] = "true"
+			h.Snapshot.ReservationClaims = map[string]map[string][]ReservationClaim{"incusbr0": {"10.80.0.11": {{Project: "other", Instance: "other"}}}}
+		},
+			notChecked: "yard b could not be checked: broken settings"},
+		{name: "another yard drifted", unread: unreadB, prepare: func(h *memoryHost, _ *Service, _ []Yard) { drift(h, 2) }, drifted: true,
+			notChecked: "yard b could not be checked: broken settings", diagnostic: "the network settings of yard c are not converged" + repair},
+		{name: "another yard refused", unread: unreadB, prepare: func(h *memoryHost, _ *Service, _ []Yard) { h.Snapshot.Yards[2].ProfileFound = false }, drifted: true,
+			notChecked: "yard b could not be checked: broken settings", diagnostic: "yard c is missing its project/profile; restore it or complete teardown"},
+		{name: "one cause", unread: []UnreadYard{{Name: "c", Err: errors.New("broken profile")}, {Name: "b", Err: errors.New("broken profile")}},
+			notChecked: "yards b, c could not be checked: broken profile"},
+		{name: "contracts", prepare: func(_ *memoryHost, s *Service, _ []Yard) { s.ContractSource = contractsFail },
+			notChecked: "yard b could not be checked: resolve its resource contracts: broken settings"},
+		{name: "binding", prepare: func(_ *memoryHost, _ *Service, yards []Yard) { yards[1].Network = "otherbr0" },
+			notChecked: "yard b could not be checked: its registration differs from its saved network binding, instance yard-b in project subyard-b on bridge incusbr0 (next: restore these settings)"},
+		{name: "a pair to it stays saved", unread: unreadB, prepare: func(h *memoryHost, s *Service, _ []Yard) {
+			// Without a binding or an instance only its registration names b.
+			h.Snapshot.Yards = append(h.Snapshot.Yards[:1:1], h.Snapshot.Yards[2])
+			p := h.Stored.Policy
+			p.Bindings = append(p.Bindings[:1:1], p.Bindings[2])
+			p.Pairs = []Pair{{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "pool"}}
+			if _, err := h.WritePolicy(ctx, h.Stored, p); err != nil {
+				t.Fatal(err)
+			}
+			s.PairSource = func(y Yard) ([]Pair, bool, error) {
+				if y.Name == "a" {
+					return p.Pairs, true, nil
+				}
+				return nil, true, nil
+			}
+		}, notChecked: "yard b could not be checked: broken settings"},
+		{name: "a pair to it stays saved beside a failed declaration", unread: unreadB, prepare: func(h *memoryHost, s *Service, _ []Yard) {
+			h.Snapshot.Yards = append(h.Snapshot.Yards[:1:1], h.Snapshot.Yards[2])
+			p := h.Stored.Policy
+			p.Bindings = append(p.Bindings[:1:1], p.Bindings[2])
+			p.Pairs = []Pair{{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "pool"}}
+			if _, err := h.WritePolicy(ctx, h.Stored, p); err != nil {
+				t.Fatal(err)
+			}
+			s.PairSource = func(y Yard) ([]Pair, bool, error) {
+				if y.Name == "a" {
+					return p.Pairs, true, nil
+				}
+				return nil, false, errors.New("broken profile")
+			}
+		}, drifted: true, notChecked: "yard b could not be checked: broken settings", diagnostic: "resolve network pairs for yard c: broken profile"},
+		{name: "binding differs from its instance", prepare: func(h *memoryHost, _ *Service, yards []Yard) {
+			yards[1].Network, h.Snapshot.Yards[1].Network = "otherbr0", "otherbr0"
+		}, notChecked: "yard b could not be checked: its registration differs from its saved network binding, instance yard-b in project subyard-b on bridge incusbr0 (next: restore these settings)"},
+		{name: "unknown ID beside a policy keyed by name", prepare: func(_ *memoryHost, s *Service, _ []Yard) {
+			s.UnreadIDs = func() ([]UnreadYard, error) { return unreadB, nil }
+		}, notChecked: "yard b could not be checked: broken settings"},
+		{name: "a pair to its unknown ID stays saved", prepare: func(h *memoryHost, s *Service, _ []Yard) {
+			const id = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+			p := h.Stored.Policy
+			p.Schema = SchemaIDKeyed
+			p.Bindings = slices.Clone(p.Bindings)
+			p.Bindings[1].Yard.Name = id
+			p.Pairs = []Pair{{From: "a", To: id, Protocol: "tcp", Port: 22, Profile: "pool"}}
+			h.Stored.Policy = p
+			s.Host = IDKeyedHost{Host: h, IDs: func() (map[string]string, error) { return nil, nil }}
+			s.UnreadIDs = func() ([]UnreadYard, error) { return unreadB, nil }
+			s.PairSource = func(y Yard) ([]Pair, bool, error) {
+				if y.Name == "a" {
+					return []Pair{{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "pool"}}, true, nil
+				}
+				return nil, true, nil
+			}
+		}, notChecked: "yard b could not be checked: broken settings"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, s, _ := isolatedEgressHost(t)
+			yards := fixtureYards(h)
+			sources := func(y Yard) error {
+				if y.Name == "b" && len(test.unread) != 0 {
+					return errors.New("asked an unread yard")
+				}
+				return nil
+			}
+			s.PairSource = func(y Yard) ([]Pair, bool, error) { return nil, true, sources(y) }
+			s.ServiceSource = func(y Yard) ([]HostService, bool, error) { return nil, true, sources(y) }
+			s.ContractSource = func(y Yard) ([]resource.ProxyContract, error) { return nil, sources(y) }
+			if test.prepare != nil {
+				test.prepare(h, &s, yards)
+			}
+			status, err := s.Status(ctx, yards, test.unread...)
+			if err != nil || status.Converged || status.Drifted != test.drifted || status.Diagnostic != test.diagnostic ||
+				len(status.Unread) != 1 || status.Unread[0].Error() != test.notChecked {
+				t.Fatalf("status = converged %t, drifted %t, unread %v, %q, %v", status.Converged, status.Drifted, status.Unread, status.Diagnostic, err)
+			}
+		})
+	}
+
+	h, s, egress := isolatedEgressHost(t)
+	if err := s.ApplyEgress(ctx, ""); err != nil || egress.Applied != 1 {
+		t.Fatal(err)
+	}
+	if err := startRefusal(s, h); err != nil {
+		t.Fatalf("start with every yard readable = %v", err)
+	}
+	s.ContractSource = contractsFail
+	if err := startRefusal(s, h); err == nil || !strings.Contains(err.Error(), "resolve resource contracts for yard b: broken settings") {
+		t.Fatalf("start beside an unreadable yard = %v", err)
+	}
+	if _, err := s.Prepare(ctx, fixtureYards(h), Change{}); err == nil || !strings.Contains(err.Error(), "yard b: broken settings") {
+		t.Fatalf("plan beside an unreadable yard = %v", err)
 	}
 }

@@ -191,6 +191,7 @@ func TestCoreActionRegistryClassifiesRemainingPublicCommandVariants(t *testing.T
 		{action: "yard.provision", effect: domain.ActionMutation, recovery: domain.RecoveryRecreatable, policy: domain.ActionConfirmationPromptDefaultYes, default_: domain.ConfirmationDefaultYes},
 		{action: "yard.stop", effect: domain.ActionMutation, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, default_: domain.ConfirmationDefaultYes},
 		{action: "yard.stop-force", effect: domain.ActionMutation, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, default_: domain.ConfirmationDefaultYes},
+		{action: "yard.stop-record", effect: domain.ActionBoundedWrite, recovery: domain.RecoveryNotNeeded, policy: domain.ActionConfirmationNever},
 		{action: "yard.teardown.keep-data", effect: domain.ActionDestruction, recovery: domain.RecoveryRecreatable, policy: domain.ActionConfirmationPromptDefaultYes, default_: domain.ConfirmationDefaultYes},
 		{action: "yard.teardown.purge", effect: domain.ActionDestruction, recovery: domain.RecoveryIrreversible, policy: domain.ActionConfirmationPromptDefaultNo, default_: domain.ConfirmationDefaultNo},
 		{action: "project.sync", effect: domain.ActionMutation, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, default_: domain.ConfirmationDefaultYes},
