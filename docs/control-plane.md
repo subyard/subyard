@@ -1416,8 +1416,8 @@ applies both to `yard update --rollback` and explicit older version selection, b
 preparation or release mutation. Independent registry, configuration, VM and profile findings
 remain visible. These blocking boundaries do not make incompatible history readable. A blocking
 declaration is not bypassed by selecting an older version or running bootstrap.
-Keep the newer release active until a repair release supplies a supported down path, or restore
-a complete pre-upgrade backup into a clean installation of the older release. Restoring only
+Keep the newer release active, or restore a complete pre-upgrade backup into a clean
+installation of the older release. Restoring only
 release binaries is insufficient; restore the corresponding settings, history and yard state.
 Newer targets and same-release repair are unaffected. The target's verified version decides:
 a release declares boundaries only below itself, so an unversioned active build applies them too,
@@ -1484,8 +1484,10 @@ including the target reader features and the predecessor declaration of whicheve
 the retiring successor, or carry a `registry` boundary. A format change for an activation ID
 present in both releases needs its existing `prepares_rollback_to` contract (whose handler owns
 `rollback-observe` and `rollback-apply`) or a `profile:ACTIVATION_ID` boundary. Introduced or
-removed runtime owners are skipped, matching runtime admission. Agent integrations have no
-rollback hooks: changes to tracked inputs in the existing integration asset inventory need a
+removed runtime owners are skipped, matching runtime admission. New format changes use the boundary,
+because Subyard writes no
+[reverse migration steps](reference/decisions-and-glossary.md#release-transition-and-integrity).
+Agent integrations have no rollback hooks: changes to tracked inputs in the existing integration asset inventory need a
 reviewed non-blocking `agents` declaration with manual cleanup. This covers integration metadata,
 package provisioning and lifecycle sources, every declared artifact and approval variant, shipped
 configuration defaults, the usage provisioner and `config/projects-changed.sh` (installed as
@@ -3533,6 +3535,10 @@ native observation and a fresh fingerprint CAS before desired authoring. Failed
 application retains the previous inputs. Neither projection nor capture suppresses
 source, ownership, missing-file or native runtime readiness checks, and unfinished
 release transitions retain their complete desired activation contract.
+
+Files that Subyard installs for agents in a yard keep owner and group `uid:uid`: both are the
+developer's numeric UID, even when the primary group has another GID. This is a contract.
+
 Provisioning's preview/ccusage ownership markers authorize bounded helper refresh; missing
 artifacts with those markers remain drift. Unprovisioned guests without the markers are absent.
 Preview delivery, capability skills and the pinned ccusage installer are shared with ordinary

@@ -297,8 +297,8 @@ exception and is dropped in every scope. A new setting is therefore additive: it
 the previous behavior, and it must not change how an existing setting's value is read, widen an
 existing setting's scopes or syncability, or restrict a default that an older release grants. A
 rename, including an alias-only one where operators write the new name, follows the same rule: it
-needs a settings migration with a down path or a rollback boundary. Only a profile setting is
-gated: one dropped since the latest published release needs a declared rename
+needs a settings migration that keeps the former assignment readable, or a rollback boundary.
+Only a profile setting is gated: one dropped since the latest published release needs a declared rename
 ([published profile settings](../control-plane.md#declared-rollback-boundaries)). A new
 value of an existing setting is not additive either, except an unknown profile or integration in a
 selection list, which is dropped. A new integration-init setting stays out of the applied snapshot
@@ -454,7 +454,10 @@ resources. Stable typed registry IDs and compiled catalog define semantics/blast
 Known nonsecret settings may canonicalize/reset in the assessed update plan under ordinary
 policy, without another reset flag. Unknown/secret/inherited/ambiguous state blocks before
 mutation. After activation default recovery goes forward; rollback is a new assessed goal within
-proven compatibility horizon. Readiness checks return state/diagnostics; they print nothing.
+proven compatibility horizon. Migrations have no reverse steps: a release that changes a state format
+declares a [rollback boundary](../control-plane.md#declared-rollback-boundaries) instead. The
+`prepares_rollback_to` hook contract stays for published releases that use it.
+Readiness checks return state/diagnostics; they print nothing.
 Outcome warnings render once at operation boundary. Expected drift is not a warning. See
 [Release migrations](../control-plane.md#release-migrations) and [transition
 design](resumable-release-transition-design.md).
@@ -890,6 +893,9 @@ duplicate project pins or bake private workspace paths into public profile. Nons
 contract may be committed; secret input is ignored/read-only target material, never injected
 through Docker environment. Desired configuration union requests L1 capabilities and separately
 supplies L2-only mounts.
+
+Separately delivered external profile packages are not planned: profiles ship with Subyard. The
+profile boundary stays independent of core regardless, so core never depends on a specific profile.
 
 Shipped profile.json schema 1 extends existing package contract, not another planner/executable
 registry. Core loads only shipped roots, validates unknown versions/fields/unsafe
