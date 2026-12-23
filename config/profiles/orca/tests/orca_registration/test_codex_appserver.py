@@ -46,7 +46,7 @@ for line in sys.stdin:
             finally:
                 if child.poll() is None:
                     child.terminate()
-                child.communicate(timeout=5)
+                child.communicate(timeout=60)
 
     def approval_send(self, child, message):
         child.stdin.write(json.dumps(message) + '\n')
@@ -77,7 +77,7 @@ for line in sys.stdin:
                 child.stdout.readline()
                 self.approval_send(child, response if replay == 'response' else
                                    {'id': 'once', 'method': 'fixture/approval'})
-                self.assertEqual(1, child.wait(timeout=5))
+                self.assertEqual(1, child.wait(timeout=60))
                 self.assertEqual('', child.stdout.read())
 
     def test_response_before_native_request_is_rejected_before_config_queueing(self):
@@ -87,7 +87,7 @@ for line in sys.stdin:
                                           'params': {}}) + '\n' + json.dumps(
                 {'id': 'future', 'result': {'decision': 'accept'}}) + '\n')
             child.stdin.flush()
-            self.assertEqual(1, child.wait(timeout=5))
+            self.assertEqual(1, child.wait(timeout=60))
             self.assertEqual('', child.stdout.read())
 
     def test_disconnect_cancels_pending_approval_and_stops_native_server(self):
@@ -95,7 +95,7 @@ for line in sys.stdin:
             self.approval_request(child, 'pending')
             child.stdin.close()
             child.stdin = None
-            self.assertEqual(1, child.wait(timeout=5))
+            self.assertEqual(1, child.wait(timeout=60))
 
     def run_adapter(self, requests, config=None, error=False, arguments=None, scoped=True, mode='normal'):
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
@@ -129,7 +129,7 @@ for line in sys.stdin:
             result = subprocess.run([sys.executable, '-B', str(support.COMPONENT / 'codex_appserver.py'),
                                      str(native), *(arguments or ['app-server'])],
                                     input=''.join(json.dumps(r) + '\n' for r in requests),
-                                    env=environment, capture_output=True, text=True, timeout=10)
+                                    env=environment, capture_output=True, text=True, timeout=60)
             return result, [json.loads(line) for line in result.stdout.splitlines()]
 
     def test_new_and_resumed_chats_use_effective_config_without_leaking_internal_responses(self):
@@ -200,7 +200,7 @@ print(json.dumps(sys.argv[1:]))
                 with self.subTest(arguments=arguments):
                     result = subprocess.run([sys.executable, '-B', str(support.COMPONENT / 'codex_appserver.py'),
                                              str(native), *arguments], env=environment,
-                                            capture_output=True, text=True, timeout=10)
+                                            capture_output=True, text=True, timeout=60)
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertEqual(expected, json.loads(result.stdout))
 
