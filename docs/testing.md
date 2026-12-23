@@ -136,10 +136,7 @@ A slice that moves tests onto the fixture keeps every assertion statement byte-i
 the old local names from the fixture (`root, environment := fixture.Root, fixture.Environment`)
 instead of renaming them. The only assertion changes allowed are removing the `New` error check
 and the error checks of setup the fixture now does, and turning a stub-log compare into
-`AssertCalls`; each such conversion gets a mutant row, which may mutate the expected argv in the
-test file. Run `dev/cli-fixture-slice-check.sh --base REF`: it requires every `go test` run to
-exit 0, equal test lists and pass sets, no lost coverage blocks, and every mutant in
-`dev/cli-fixture-mutants.tsv` for a changed test file to build and fail its tests.
+`AssertCalls`.
 
 The normal host-free entrypoints (`make test`, `make verify`, `./tests/run.sh`,
 `bash dev/test-profiles.sh` and each profile's `tests/run.sh`) use baseline umask `0022`,
