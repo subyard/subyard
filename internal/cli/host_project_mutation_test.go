@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -31,7 +32,7 @@ func TestHostRemoveRefreshesInventoryAfterConfirmation(t *testing.T) {
 	cliFixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 	root, home, configHome, environment := cliFixture.Root, cliFixture.Home, cliFixture.ConfigHome, cliFixture.Environment
 	writeConfigCommandFile(t, configsync.HostIDPath(configHome), "local-owner\n", 0o600)
-	empty := inventoryResult("owner-a", "default", "").inventory
+	empty := inventoryResult("owner-a", "default", "").Inventory
 	_, trust := hostAddSSHFixture(t, empty)
 	store := ownerinventory.Connections{Root: filepath.Join(home, ".subyard", "owner-inventory")}
 	connection := ownerinventory.Connection{HostID: "owner-a", Destination: "owner-alias", Trust: &trust}
@@ -41,7 +42,7 @@ func TestHostRemoveRefreshesInventoryAfterConfirmation(t *testing.T) {
 	prompts := 0
 	prompt := hostMutationPrompt(func(context.Context, domain.ConfirmationRequest) (bool, error) {
 		prompts++
-		writeHostRPCFixture(t, os.Getenv("SSH_RPC_RESPONSE"), inventoryResult("owner-a", "default", "NewProject").inventory)
+		writeHostRPCFixture(t, os.Getenv("SSH_RPC_RESPONSE"), inventoryResult("owner-a", "default", "NewProject").Inventory)
 		return true, nil
 	})
 	var stderr bytes.Buffer
@@ -61,7 +62,7 @@ func TestPreparedProjectRejectsRemovedOwnerBeforeRefreshOrPhysicalWork(t *testin
 	store := ownerinventory.Connections{Root: filepath.Join(data, "owner-inventory")}
 	connection := ownerinventory.Connection{HostID: "owner-a", Destination: "owner-alias",
 		Yards: map[string]ownerinventory.YardRoute{"default": {SSHHost: "yard-alias"}}}
-	snapshot := ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: inventoryResult("owner-a", "default", "").inventory}
+	snapshot := ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: inventoryResult("owner-a", "default", "").Inventory}
 	_, trust := hostAddSSHFixture(t, snapshot.Inventory)
 	connection.Trust = &trust
 	if err := store.Register(connection, snapshot); err != nil {
@@ -72,12 +73,12 @@ func TestPreparedProjectRejectsRemovedOwnerBeforeRefreshOrPhysicalWork(t *testin
 		OwnerYardName: "default", SSHHost: "yard-alias"}
 	yard.Paths.DataHome = data
 	yard.Paths.StateDir = filepath.Join(routing, "default", "projects")
-	project := &projectExecution{Loaded: config.Loaded{Context: yard}}
+	project := &projects.Execution{Loaded: config.Loaded{Context: yard}}
 	cli := &CLI{}
-	if err := cli.captureProjectOwner(ctx, project); err != nil {
+	if err := cli.projects().CaptureOwner(ctx, project); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openProjectPreparationStore(ctx, yard); err != nil {
+	if _, err := projects.OpenPreparationStore(ctx, yard); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(routing); !errors.Is(err, os.ErrNotExist) {
@@ -114,7 +115,7 @@ func TestPreparedProjectRejectsRemovedOwnerBeforeRefreshOrPhysicalWork(t *testin
 	if _, err := os.Stat(routing); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale command recreated routing state: %v", err)
 	}
-	if err := cli.captureProjectOwner(ctx, &projectExecution{Loaded: config.Loaded{Context: yard}}); !errors.Is(err, domain.ErrPlanStale) {
+	if err := cli.projects().CaptureOwner(ctx, &projects.Execution{Loaded: config.Loaded{Context: yard}}); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("removed canonical route still prepares: %v", err)
 	}
 }
@@ -125,7 +126,7 @@ func TestPreparedProjectRejectsChangedOwnerBeforeRoleCheckOrPhysicalWork(t *test
 			ctx := context.Background()
 			data := testkit.TempDir(t)
 			store := ownerinventory.Connections{Root: filepath.Join(data, "owner-inventory")}
-			snapshot := ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: inventoryResult("owner-a", "build", "").inventory}
+			snapshot := ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: inventoryResult("owner-a", "build", "").Inventory}
 			_, trust := hostAddSSHFixture(t, snapshot.Inventory)
 			connection := ownerinventory.Connection{HostID: "owner-a", Destination: "owner-alias", Trust: &trust,
 				Yards: map[string]ownerinventory.YardRoute{"build": {SSHHost: "yard-alias"}}}
@@ -137,12 +138,12 @@ func TestPreparedProjectRejectsChangedOwnerBeforeRoleCheckOrPhysicalWork(t *test
 				OwnerEndpoint: connection.Destination, OwnerYardName: "build", SSHHost: "yard-alias"}
 			yard.Paths.DataHome = data
 			yard.Paths.StateDir = filepath.Join(routing, "build", "projects")
-			project := &projectExecution{Loaded: config.Loaded{Context: yard}, RequiresProjects: true}
+			project := &projects.Execution{Loaded: config.Loaded{Context: yard}, RequiresProjects: true}
 			cli := &CLI{options: Options{WorkingDir: data, Stderr: io.Discard}}
-			if err := cli.captureProjectOwner(ctx, project); err != nil {
+			if err := cli.projects().CaptureOwner(ctx, project); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := openProjectPreparationStore(ctx, yard); err != nil {
+			if _, err := projects.OpenPreparationStore(ctx, yard); err != nil {
 				t.Fatal(err)
 			}
 			changed := connection
@@ -232,7 +233,7 @@ func TestHostRemoveIdentityChangeDoesNotAdoptBeforeConsent(t *testing.T) {
 	cliFixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 	root, home, configHome, environment := cliFixture.Root, cliFixture.Home, cliFixture.ConfigHome, cliFixture.Environment
 	writeConfigCommandFile(t, configsync.HostIDPath(configHome), "local-owner\n", 0o600)
-	inventory := inventoryResult("owner-a", "default", "").inventory
+	inventory := inventoryResult("owner-a", "default", "").Inventory
 	_, trust := hostAddSSHFixture(t, inventory)
 	store := ownerinventory.Connections{Root: filepath.Join(home, ".subyard", "owner-inventory")}
 	connection := ownerinventory.Connection{HostID: "owner-a", Destination: "owner-alias", Trust: &trust}
@@ -248,7 +249,7 @@ func TestHostRemoveIdentityChangeDoesNotAdoptBeforeConsent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeHostRPCFixture(t, os.Getenv("SSH_RPC_RESPONSE"), inventoryResult("owner-b", "default", "").inventory)
+	writeHostRPCFixture(t, os.Getenv("SSH_RPC_RESPONSE"), inventoryResult("owner-b", "default", "").Inventory)
 	prompt := &testkit.Prompt{Answers: []bool{true}}
 	var stderr bytes.Buffer
 	program := cliFixture.New(Options{RepositoryRoot: root, Program: "yard", Arguments: []string{"host", "remove", "owner-a"},

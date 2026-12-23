@@ -271,7 +271,7 @@ func TestYardRenameConvergesFromEveryInterruptionThroughTheCommand(t *testing.T)
 func TestYardRenameStoresConformToTheIDKeyedStoreContract(t *testing.T) {
 	s := newRenameSweep(t)
 	program := s.fixture.New(s.options)
-	_, data, operatorHome, err := program.yardRenameRoots()
+	home, data, operatorHome, err := program.yardRenameRoots()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestYardRenameStoresConformToTheIDKeyedStoreContract(t *testing.T) {
 		"exclusive credentials": func() bool { return s.assignment(t) == renameCredentialID+"@2" },
 	}
 	yard := yardrename.YardRef{Name: "vpn", ID: s.id}
-	stores := program.yardRenameStores(data, operatorHome)
+	stores := program.yardRenames(home, data, operatorHome).Stores()
 	if len(stores) != len(reads) {
 		t.Fatalf("stores = %d, contract cases = %d", len(stores), len(reads))
 	}

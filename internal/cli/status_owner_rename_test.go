@@ -23,7 +23,7 @@ func TestStatusAdoptsTrustedOwnerRename(t *testing.T) {
 			t.Run(cacheState+"/"+view, func(t *testing.T) {
 				fixture := newFixture(t, withEnv("SUBYARD_HOST_ID=local-owner"))
 				environment := fixture.Environment
-				inventory := inventoryResult("new-owner", "default", "Remote").inventory
+				inventory := inventoryResult("new-owner", "default", "Remote").Inventory
 				_, trust := hostAddSSHFixture(t, inventory)
 				writeStatusOwnerResponses(t, inventory)
 				ownerRoot := filepath.Join(environmentValue(environment, "SUBYARD_HOME"), "owner-inventory")
@@ -38,7 +38,7 @@ func TestStatusAdoptsTrustedOwnerRename(t *testing.T) {
 				cache := ownerinventory.Cache{Root: ownerRoot}
 				if cacheState == "expired" {
 					if err := cache.Write(ownerinventory.Snapshot{
-						FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").inventory,
+						FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").Inventory,
 					}); err != nil {
 						t.Fatal(err)
 					}
@@ -96,14 +96,14 @@ func TestStatusRecoversInterruptedOwnerRename(t *testing.T) {
 		t.Run(view, func(t *testing.T) {
 			fixture := newFixture(t)
 			environment := fixture.Environment
-			inventory := inventoryResult("new-owner", "default", "Remote").inventory
+			inventory := inventoryResult("new-owner", "default", "Remote").Inventory
 			_, trust := hostAddSSHFixture(t, inventory)
 			writeStatusOwnerResponses(t, inventory)
 			ownerRoot := filepath.Join(environmentValue(environment, "SUBYARD_HOME"), "owner-inventory")
 			store := ownerinventory.Connections{Root: ownerRoot}
 			oldConnection := ownerinventory.Connection{HostID: "old-owner", Destination: "owner-alias", Trust: &trust}
 			if err := store.Register(oldConnection, ownerinventory.Snapshot{
-				FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").inventory,
+				FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").Inventory,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -147,8 +147,8 @@ func TestStatusRecoversInterruptedOwnerRename(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					results := program.allOwnerInventoriesReadOnly(context.Background(), loaded, false)
-					if len(results) != 2 || results[1].err == nil {
+					results := program.owners().AllReadOnly(context.Background(), loaded, false)
+					if len(results) != 2 || results[1].Err == nil {
 						t.Fatalf("strict read accepted interrupted migration: %#v", results)
 					}
 					if payload, err := os.ReadFile(journalPath); err != nil || !bytes.Equal(payload, journal) {
@@ -196,7 +196,7 @@ func TestStatusOwnerRenameRefusalsPreserveState(t *testing.T) {
 	for _, scenario := range []string{"changed-key", "collision", "untrusted", "offline", "fresh", "strict-read"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newFixture(t)
-			inventory := inventoryResult("new-owner", "default", "Remote").inventory
+			inventory := inventoryResult("new-owner", "default", "Remote").Inventory
 			bin, trust := hostAddSSHFixture(t, inventory)
 			environment := append(fixture.Environment, "SSH_ASSESS_LINE="+trust.KnownHostsLine, "SSH_RPC_RESPONSE="+os.Getenv("SSH_RPC_RESPONSE"))
 			ownerRoot := filepath.Join(environmentValue(environment, "SUBYARD_HOME"), "owner-inventory")
@@ -214,7 +214,7 @@ func TestStatusOwnerRenameRefusalsPreserveState(t *testing.T) {
 				fetchedAt = time.Now().UTC()
 			}
 			cache := ownerinventory.Cache{Root: ownerRoot}
-			if err := cache.Write(ownerinventory.Snapshot{FetchedAt: fetchedAt, Inventory: inventoryResult("old-owner", "default", "Remote").inventory}); err != nil {
+			if err := cache.Write(ownerinventory.Snapshot{FetchedAt: fetchedAt, Inventory: inventoryResult("old-owner", "default", "Remote").Inventory}); err != nil {
 				t.Fatal(err)
 			}
 			if scenario == "collision" {
@@ -254,8 +254,8 @@ func TestStatusOwnerRenameRefusalsPreserveState(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				results := program.allOwnerInventoriesReadOnly(context.Background(), loaded, true)
-				if len(results) != 2 || !results[1].stale || !errors.Is(results[1].err, ownerinventory.ErrIntegrity) || results[1].inventory.HostID != "old-owner" {
+				results := program.owners().AllReadOnly(context.Background(), loaded, true)
+				if len(results) != 2 || !results[1].Stale || !errors.Is(results[1].Err, ownerinventory.ErrIntegrity) || results[1].Inventory.HostID != "old-owner" {
 					t.Fatalf("strict read=%#v", results)
 				}
 			} else {
@@ -306,13 +306,13 @@ func TestHostRepairConfirmsLegacyTrustAndOwnerRename(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	home := fixture.Home
 	fixture.Write(filepath.Join(fixture.ConfigHome, "host-id"), "local-owner\n")
-	inventory := inventoryResult("new-owner", "default", "Remote").inventory
+	inventory := inventoryResult("new-owner", "default", "Remote").Inventory
 	_, trust := hostAddSSHFixture(t, inventory)
 	ownerRoot := filepath.Join(home, ".subyard", "owner-inventory")
 	store := ownerinventory.Connections{Root: ownerRoot}
 	if err := store.RegisterLegacy(ownerinventory.Connection{
 		HostID: "old-owner", Destination: "owner-alias", Yards: map[string]ownerinventory.YardRoute{"default": {SSHHost: "yard-remote"}},
-	}, ownerinventory.Snapshot{FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").inventory}); err != nil {
+	}, ownerinventory.Snapshot{FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").Inventory}); err != nil {
 		t.Fatal(err)
 	}
 	oldRouting := filepath.Join(ownerRoot, "routing", "old-owner", "default", "projects", "project.json")
@@ -391,13 +391,13 @@ func writeStatusOwnerResponses(t *testing.T, inventory domain.OwnerInventory, re
 func TestActiveOwnerQueryAdoptsRenameAndPreservesEndpointAndRoute(t *testing.T) {
 	fixture := newFixture(t)
 	environment := fixture.Environment
-	inventory := inventoryResult("new-owner", "default", "Remote").inventory
+	inventory := inventoryResult("new-owner", "default", "Remote").Inventory
 	_, trust := hostAddSSHFixture(t, inventory)
 	writeStatusOwnerResponses(t, inventory)
 	ownerRoot := filepath.Join(environmentValue(environment, "SUBYARD_HOME"), "owner-inventory")
 	store := ownerinventory.Connections{Root: ownerRoot}
 	connection := ownerinventory.Connection{HostID: "old-owner", Destination: "owner-alias", Trust: &trust, Yards: map[string]ownerinventory.YardRoute{"default": {SSHHost: "yard-remote"}}}
-	if err := store.Register(connection, ownerinventory.Snapshot{FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").inventory}); err != nil {
+	if err := store.Register(connection, ownerinventory.Snapshot{FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("old-owner", "default", "Remote").Inventory}); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer

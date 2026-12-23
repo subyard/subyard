@@ -55,7 +55,7 @@ func TestInitProjectInventoryAssessmentDoesNotCreateState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = program.prepareProjectInventory(context.Background(), loaded, nil); err != nil {
+	if _, err = program.projects().PrepareInventory(context.Background(), loaded); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Lstat(loaded.Context.Paths.ConfigHome); !os.IsNotExist(err) {
@@ -91,9 +91,9 @@ func TestUnpreparedWritersRetainOriginalInstallation(t *testing.T) {
 						t.Error("retired state mutation succeeded")
 					}
 				case "query":
-					program.allOwnerInventoriesForQueries(context.Background(), loaded, false)
+					program.owners().AllForQueries(context.Background(), loaded, false)
 				case "status":
-					program.allOwnerInventoriesForStatus(context.Background(), loaded)
+					program.owners().AllForStatus(context.Background(), loaded)
 				}
 				for _, path := range []string{loaded.Context.Paths.StateDir, filepath.Join(loaded.Context.Paths.DataHome, "owner-inventory")} {
 					if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -123,9 +123,9 @@ func TestAuditFirstQueriesRetainOriginalInstallation(t *testing.T) {
 			retireWriterInstallation(t, loaded, true)
 			nativeInstallationFixture(t, environment)
 			if status {
-				program.allOwnerInventoriesForStatus(context.Background(), loaded)
+				program.owners().AllForStatus(context.Background(), loaded)
 			} else {
-				program.allOwnerInventoriesForQueries(context.Background(), loaded, false)
+				program.owners().AllForQueries(context.Background(), loaded, false)
 			}
 			if _, err = os.Lstat(filepath.Join(loaded.Context.Paths.DataHome, "owner-inventory")); !os.IsNotExist(err) {
 				t.Fatal("audit-first old query recreated inventory", err)
@@ -138,7 +138,7 @@ func TestRemoteSelectedHostMutationCannotRecreateRetiredController(t *testing.T)
 	fixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""),
 		withEnv("ACCESS_KIND=remote", "OWNER_ENDPOINT=owner.example", "OWNER_YARD_NAME=default"))
 	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n")
-	hostAddSSHFixture(t, inventoryResult("remote-owner", "default", "").inventory)
+	hostAddSSHFixture(t, inventoryResult("remote-owner", "default", "").Inventory)
 	program := fixture.New(Options{Arguments: []string{"host", "add", "owner-alias"}})
 	loaded, err := program.loadContext("default")
 	if err != nil || loaded.Context.AccessKind != domain.AccessRemote {

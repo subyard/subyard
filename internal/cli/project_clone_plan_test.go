@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -187,8 +188,8 @@ func TestProjectCloneUsesNativeGitGlobalConfiguration(t *testing.T) {
 		t.Fatalf("clone through global Git configuration failed: %v", err)
 	}
 	checkout := filepath.Join(data.workspaceRoot, execution.Record.ProjectID, "src")
-	if got := emptyCloneGit(t, "-C", checkout, "rev-parse", "HEAD"); got != execution.cloneRevision {
-		t.Fatalf("cloned revision = %q, want prepared %q", got, execution.cloneRevision)
+	if got := emptyCloneGit(t, "-C", checkout, "rev-parse", "HEAD"); got != execution.CloneRevision {
+		t.Fatalf("cloned revision = %q, want prepared %q", got, execution.CloneRevision)
 	}
 	if got := emptyCloneGit(t, "-C", checkout, "config", "--get", "remote.origin.url"); got != remote {
 		t.Fatalf("clone changed original remote to %q", got)
@@ -213,7 +214,7 @@ func (data *emptyClonePlanData) Stream(context.Context, domain.Context, ports.In
 	panic("empty clone source check must not stream")
 }
 
-func emptyClonePlanFixture(t *testing.T) (*CLI, *projectExecution, string, *emptyClonePlanData) {
+func emptyClonePlanFixture(t *testing.T) (*CLI, *projects.Execution, string, *emptyClonePlanData) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git is required")
@@ -259,21 +260,21 @@ func TestProjectEmptyCloneRetainsStateAndRefusesNewRefsBeforeAdmission(t *testin
 	if err := prepared.preparePlan(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !execution.cloneUnborn || execution.cloneRevision != "" || !strings.Contains(prepared.Plan.Steps[0].Desired, "unborn HEAD") {
+	if !execution.CloneUnborn || execution.CloneRevision != "" || !strings.Contains(prepared.Plan.Steps[0].Desired, "unborn HEAD") {
 		t.Fatal("empty source did not become an explicit retained unborn plan")
 	}
-	binding := execution.sourceBinding()
-	execution.cloneUnborn = false
-	if execution.sourceBinding() == binding {
+	binding := execution.Binding()
+	execution.CloneUnborn = false
+	if execution.Binding() == binding {
 		t.Fatal("empty clone state was not bound into the retained plan")
 	}
-	execution.cloneUnborn = true
+	execution.CloneUnborn = true
 	before := nativeTreeSnapshot(t, execution.Loaded.Context.Paths.StateDir)
 	emptyCloneAddRef(t, source, "refs/heads/main")
-	if err := execution.prepareSource(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
+	if err := program.projects().PrepareSource(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("cached empty plan accepted newly populated source: %v", err)
 	}
-	if !execution.cloneUnborn || execution.cloneRevision != "" || execution.sourceBinding() != binding {
+	if !execution.CloneUnborn || execution.CloneRevision != "" || execution.Binding() != binding {
 		t.Fatal("cached preparation widened the approved empty source")
 	}
 	authorizePreparedFixture(prepared)
@@ -287,7 +288,7 @@ func TestProjectEmptyCloneRetainsStateAndRefusesNewRefsBeforeAdmission(t *testin
 	if len(data.requests) != 1 || !slices.Contains(data.requests[0].Command, "ls-remote") {
 		t.Fatal("stale empty source reached workspace operations")
 	}
-	if err := program.reserveProjectExecution(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
+	if err := program.projects().Reserve(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("native admission guard accepted populated source: %v", err)
 	}
 	if !slices.Equal(before, nativeTreeSnapshot(t, execution.Loaded.Context.Paths.StateDir)) {
@@ -298,10 +299,10 @@ func TestProjectEmptyCloneRetainsStateAndRefusesNewRefsBeforeAdmission(t *testin
 func TestProjectCloneMissingHEADWithOtherRefsIsNotEmpty(t *testing.T) {
 	program, execution, source, _ := emptyClonePlanFixture(t)
 	emptyCloneAddRef(t, source, "refs/heads/other")
-	if err := execution.prepareSource(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
+	if err := program.projects().PrepareSource(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("nonempty source without HEAD accepted as empty: %v", err)
 	}
-	if execution.cloneUnborn || execution.cloneRevision != "" || execution.Reservation != nil {
+	if execution.CloneUnborn || execution.CloneRevision != "" || execution.Reservation != nil {
 		t.Fatal("failed empty source probe retained clone authority")
 	}
 }
@@ -312,7 +313,7 @@ func TestProjectCloneMalformedHEADDoesNotBecomeEmpty(t *testing.T) {
 		program.options.ProjectData = projectActionObservationProbe{execute: func(ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
 			return ports.InstanceExecResult{Stdout: []byte(output)}, nil
 		}}
-		if err := execution.prepareSource(context.Background(), program); err == nil || execution.cloneUnborn {
+		if err := program.projects().PrepareSource(context.Background(), execution); err == nil || execution.CloneUnborn {
 			t.Fatal("malformed HEAD probe became an empty clone plan")
 		}
 	}

@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -65,14 +67,14 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 		t.Fatalf("native list lost the registered data-plane authority: %v", err)
 	}
 	connection := ownerinventory.Connection{HostID: "shared-host", Destination: loaded.Context.OwnerEndpoint}
-	if changed, err := mergeLegacyRoutes(&connection, registrations); err != nil || !changed || connection.Yards["owner-only"].SSHHost != loaded.Context.SSHHost {
+	if changed, err := owners.MergeLegacyRoutes(&connection, registrations); err != nil || !changed || connection.Yards["owner-only"].SSHHost != loaded.Context.SSHHost {
 		t.Fatalf("native registration projected a different route: changed=%v err=%v", changed, err)
 	}
 	if err := connections.Write(connection); err != nil {
 		t.Fatal(err)
 	}
 	remote := inventoryResult("shared-host", "owner-only", "Demo")
-	match, err := program.resolveOwnerProjectFromInventories(context.Background(), loaded, "Demo", true, true, []ownerInventoryResult{inventoryResult("shared-host", "default", ""), remote})
+	match, err := program.owners().ResolveProjectFromInventories(context.Background(), loaded, "Demo", true, true, []owners.Result{inventoryResult("shared-host", "default", ""), remote})
 	if err != nil || match.Yard != "remote" {
 		t.Fatalf("owner-only yard resolved as controller local config: route=%q err=%v", match.Yard, err)
 	}
@@ -80,7 +82,7 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 	if err != nil || selected.Context != loaded.Context {
 		t.Fatalf("selected owner transport changed: %v", err)
 	}
-	if name, value, err := program.ownerYardRoute(context.Background(), loaded, "shared-host", "owner-only"); err != nil || name != "remote" || value != selected.Context {
+	if name, value, err := program.owners().YardRoute(context.Background(), loaded, "shared-host", "owner-only"); err != nil || name != "remote" || value != selected.Context {
 		t.Fatalf("write route changed selected owner transport: name=%q err=%v", name, err)
 	}
 	source, guest := testkit.TempDir(t), testkit.TempDir(t)
@@ -90,18 +92,18 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 	canonical.HostPath, canonical.SourceKey, canonical.ImportedAt = source, state.SourceKey(source), "2026-10-04T00:00:00Z"
 	canonical.SSHHost = loaded.Context.SSHHost
 	match.Record.SourceKey = canonical.SourceKey
-	project := &projectExecution{Loaded: selected, Record: match.Record}
-	if err := hydrateExportProject(project, canonical); err != nil {
+	project := &projects.Execution{Loaded: selected, Record: match.Record}
+	if err := projects.HydrateExport(project, canonical); err != nil {
 		t.Fatal(err)
 	}
 	// The host-free data plane represents the managed guest with a private tree.
 	project.Record.YardPath = guest
 	canonical = project.Record
-	if err := project.prepareSource(context.Background(), program); err != nil {
+	if err := program.projects().PrepareSource(context.Background(), project); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closePreparedSourceFixture(t, project) })
-	archive, err := project.preparedArchive.Open(context.Background(), source)
+	archive, err := project.PreparedArchive.Open(context.Background(), source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,14 +116,14 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project.exportSourceTree, project.exportObservedTree, project.ActionChanged = tree, observed, true
-	if err := project.prepareProjectExportDestination(context.Background(), program); err != nil {
+	project.ExportSourceTree, project.ExportObservedTree, project.ActionChanged = tree, observed, true
+	if err := program.projects().PrepareAction(context.Background(), project, "export"); err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.ValidateOperationSteps(project.exportOperationSteps()); err != nil {
+	if err := domain.ValidateOperationSteps(project.OperationSteps("export")); err != nil {
 		t.Fatal(err)
 	}
-	runner := application.ProjectActionRunner{Data: data, PreparedArchive: project.preparedArchive, Project: canonical, Yard: selected.Context, ExportSourceTree: tree, ExportObservedTree: observed, Exports: project.controllerExport.store}
+	runner := application.ProjectActionRunner{Data: data, PreparedArchive: project.PreparedArchive, Project: canonical, Yard: selected.Context, ExportSourceTree: tree, ExportObservedTree: observed, Exports: project.ControllerExport}
 	operationID := "same-host-native-export-" + state.SourceKey(source)[:16]
 	draft, err := runner.PrepareExport(context.Background(), operationID, "")
 	if err != nil {
@@ -143,7 +145,7 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 	if err := connections.Write(connection); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := program.ownerYardRouteReadOnly(context.Background(), loaded, "shared-host", "owner-only"); !errors.Is(err, domain.ErrPlanStale) {
+	if _, _, err := program.owners().YardRouteReadOnly(context.Background(), loaded, "shared-host", "owner-only"); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("same-host remote route conflict bypassed: %v", err)
 	}
 	localProgram := fixture.New(Options{})
@@ -154,7 +156,7 @@ func TestProjectExportSameHostRemoteAliasRetainsNativeRoute(t *testing.T) {
 	// A genuine local selection must never inspect unrelated remote connections.
 	local.Context.Paths.DataHome = testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(local.Context.Paths.DataHome, "owner-inventory"), []byte("not a directory"), 0o600)
-	if name, value, err := localProgram.ownerYardRouteReadOnly(context.Background(), local, "shared-host", "default"); err != nil || name != "default" || value.AccessKind != domain.AccessLocal {
+	if name, value, err := localProgram.owners().YardRouteReadOnly(context.Background(), local, "shared-host", "default"); err != nil || name != "default" || value.AccessKind != domain.AccessLocal {
 		t.Fatalf("genuine local route changed: name=%q err=%v", name, err)
 	}
 }
@@ -177,7 +179,7 @@ func TestLegacyRouteProjectionDefaultsAndConflicts(t *testing.T) {
 		t.Fatalf("native default registration unavailable: %v", err)
 	}
 	connection := ownerinventory.Connection{HostID: "owner", Destination: "owner.example"}
-	if _, err := mergeLegacyRoutes(&connection, registrations); err != nil || connection.Yards["inner"].SSHHost != "yard-remote" {
+	if _, err := owners.MergeLegacyRoutes(&connection, registrations); err != nil || connection.Yards["inner"].SSHHost != "yard-remote" {
 		t.Fatalf("missing-only default route fallback changed: %v", err)
 	}
 	testkit.WriteFile(t, path, []byte("ACCESS_KIND=remote\nOWNER_ENDPOINT=owner.example\nOWNER_YARD_NAME=inner\nSSH_HOST=custom-data\n"), 0o600)
@@ -185,18 +187,18 @@ func TestLegacyRouteProjectionDefaultsAndConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mergeLegacyRoutes(&connection, registrations); err == nil || connection.Yards["inner"].SSHHost != "yard-remote" {
+	if _, err := owners.MergeLegacyRoutes(&connection, registrations); err == nil || connection.Yards["inner"].SSHHost != "yard-remote" {
 		t.Fatal("changed registered route silently overwrote persisted authority")
 	}
 	registrations[0].SSHHost = "-unsafe"
-	if _, err := mergeLegacyRoutes(&connection, registrations); err == nil {
+	if _, err := owners.MergeLegacyRoutes(&connection, registrations); err == nil {
 		t.Fatal("unsafe legacy record data plane accepted")
 	}
 	registrations[0].SSHHost = "custom-data"
 	second := registrations[0]
 	second.Spec.LegacyAlias, second.SSHHost = "other", "foreign-data"
 	fresh := ownerinventory.Connection{HostID: "owner", Destination: "owner.example"}
-	if _, err := mergeLegacyRoutes(&fresh, append(registrations, second)); err == nil {
+	if _, err := owners.MergeLegacyRoutes(&fresh, append(registrations, second)); err == nil {
 		t.Fatal("conflicting native alias authorities merged")
 	}
 }

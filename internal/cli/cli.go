@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
 	"net"
@@ -33,7 +32,10 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/audit"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/clientprojects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -53,7 +55,6 @@ import (
 	"github.com/Subyard/Subyard/internal/sshidentity"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/uninstall"
-	"github.com/Subyard/Subyard/internal/wiring"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/keyanswer"
 	"golang.org/x/crypto/ssh"
@@ -96,8 +97,10 @@ type Options struct {
 	Config               ports.ConfigApplier
 	Clock                ports.Clock
 	Audit                ports.AuditSink
-	ClientProjects       func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
-	ClientYardProbe      func(context.Context, domain.Context, domain.OwnerYard) error
+	// Native builds the native ports that the fields above leave unset.
+	Native          NativePorts
+	ClientProjects  func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
+	ClientYardProbe func(context.Context, domain.Context, domain.OwnerYard) error
 	// YardStateWorker is the engine executable that runs the detached yard
 	// state refresh; empty starts none.
 	YardStateWorker string
@@ -221,8 +224,7 @@ type callResources struct {
 
 	configResources           *resource.Registry
 	configResourcesRoot       string
-	inventoryRoutes           map[string]config.Loaded
-	discoveredOwners          map[string]ownerinventory.Connection
+	ownerRoutes               owners.Routes
 	ownerMutationLock         *uninstall.Tree
 	ownerMutationLockExpected *uninstall.Tree
 	ownerAdmission            *ownerWriteAdmission
@@ -462,6 +464,9 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	if options.Stderr == nil {
 		options.Stderr = io.Discard
 	}
+	if options.Native == nil && defaultNativePorts == nil {
+		return nil, errors.New("native ports are required")
+	}
 	manifestFile, err := os.Open(filepath.Join(root, "config", "commands.registry"))
 	if err != nil {
 		return nil, fmt.Errorf("open command manifest: %w", err)
@@ -541,8 +546,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	cli := &CLI{
 		engine: processEngine, options: options, env: activeEnvironment, baseEnv: baseEnvironment,
 		callState: callState{callResources: callResources{
-			ownerAdmissionMutex: &sync.Mutex{}, inventoryRoutes: make(map[string]config.Loaded),
-			discoveredOwners: make(map[string]ownerinventory.Connection),
+			ownerAdmissionMutex: &sync.Mutex{}, ownerRoutes: owners.NewRoutes(),
 		}},
 	}
 	return cli, nil
@@ -569,7 +573,7 @@ func (cli *CLI) projectObserver() ports.ProjectObserver {
 		return cli.options.ProjectObserver
 	}
 	incusPort, executor := cli.statusPorts()
-	return wiring.ProjectObserver(incusPort, executor)
+	return cli.native().ProjectObserver(incusPort, executor)
 }
 
 func (cli *CLI) projectDataPlane() ports.YardExecutor {
@@ -577,21 +581,21 @@ func (cli *CLI) projectDataPlane() ports.YardExecutor {
 		return cli.options.ProjectData
 	}
 	_, executor := cli.statusPorts()
-	return wiring.ProjectDataPlane(executor, environmentList(cli.env, nil))
+	return cli.native().ProjectDataPlane(executor, environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectArchiver() ports.DirectoryArchiver {
 	if cli.options.ProjectArchive != nil {
 		return cli.options.ProjectArchive
 	}
-	return wiring.ProjectArchiver(environmentList(cli.env, nil))
+	return cli.native().ProjectArchiver(environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectExportStore(loaded config.Loaded) ports.ProjectExportStore {
 	if cli.options.ProjectExports != nil {
 		return cli.options.ProjectExports
 	}
-	return wiring.ProjectExportStore(filepath.Join(loaded.Context.Paths.DataHome, "exports"))
+	return cli.native().ProjectExportStore(filepath.Join(loaded.Context.Paths.DataHome, "exports"))
 }
 
 func (cli *CLI) projectVSCode(loaded config.Loaded) ports.VSCode {
@@ -602,7 +606,7 @@ func (cli *CLI) projectVSCode(loaded config.Loaded) ports.VSCode {
 	if err != nil {
 		return nil
 	}
-	return wiring.VSCode(program, environmentList(cli.env, nil))
+	return cli.native().VSCode(program, environmentList(cli.env, nil))
 }
 
 func (cli *CLI) projectDeviceManager() ports.InstanceDeviceManager {
@@ -614,54 +618,14 @@ func (cli *CLI) projectDeviceManager() ports.InstanceDeviceManager {
 	return manager
 }
 
-func openProjectStore(ctx context.Context, directory string) (*state.FileStore, error) {
-	store, err := state.NewFileStore(directory)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := store.RepairLegacyPermissions(ctx); err != nil {
-		return nil, err
-	}
-	if _, err := store.MigrateLegacyNames(ctx); err != nil {
-		return nil, err
-	}
-	return store, nil
-}
-
-type readOnlyProjectStore struct{ store *state.FileStore }
-
-func openProjectStoreReadOnly(directory string) (readOnlyProjectStore, error) {
-	store, err := state.NewFileStore(directory)
-	if err != nil {
-		return readOnlyProjectStore{}, err
-	}
-	return readOnlyProjectStore{store: store}, nil
-}
-
-func (store readOnlyProjectStore) List(ctx context.Context) ([]domain.ProjectRecord, error) {
-	return store.store.ListReadOnly(ctx)
-}
-
-func (store readOnlyProjectStore) Get(ctx context.Context, id string) (domain.ProjectRecord, error) {
-	return store.store.GetReadOnly(ctx, id)
-}
-
-func (store readOnlyProjectStore) Put(context.Context, domain.ProjectRecord) error {
-	return errors.New("read-only project store")
-}
-
-func (store readOnlyProjectStore) Delete(context.Context, string) error {
-	return errors.New("read-only project store")
-}
-
 func (cli *CLI) statusPorts() (ports.IncusReader, ports.InstanceExecutor) {
 	if cli.coldNative {
-		return wiring.AbsentIncusPorts()
+		return cli.native().AbsentIncus()
 	}
 	incusPort := cli.options.Incus
 	executor := cli.options.Executor
 	if incusPort == nil || executor == nil {
-		nativeReader, nativeExecutor := wiring.IncusPorts(cli.env["SUBYARD_INCUS_SOCKET"], cli.preserveVMReporting())
+		nativeReader, nativeExecutor := cli.native().Incus(cli.env["SUBYARD_INCUS_SOCKET"], cli.preserveVMReporting())
 		if incusPort == nil {
 			incusPort = nativeReader
 		}
@@ -740,19 +704,19 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 	}
 	if !all {
 		if selector := cli.inventorySelector(); selector != "" {
-			results := cli.allOwnerInventoriesForStatus(ctx, loaded)
-			selected, _, err := selectOwnerYards(results, selector)
+			results := cli.owners().AllForStatus(ctx, loaded)
+			selected, _, err := owners.SelectYards(results, selector)
 			if err != nil {
 				cli.errorf("status: %v", err)
 				return 1
 			}
-			if errors.Is(selected[0].err, ownerinventory.ErrIntegrity) {
-				cli.errorf("status: %v", selected[0].err)
+			if errors.Is(selected[0].Err, ownerinventory.ErrIntegrity) {
+				cli.errorf("status: %v", selected[0].Err)
 				return 1
 			}
-			hostID := selected[0].inventory.HostID
-			yard := selected[0].inventory.Yards[0]
-			localHostID := results[0].inventory.HostID
+			hostID := selected[0].Inventory.HostID
+			yard := selected[0].Inventory.Yards[0]
+			localHostID := results[0].Inventory.HostID
 			if hostID == localHostID {
 				local, loadErr := cli.loadInventoryLoaded(yard.Name, loaded)
 				if loadErr != nil {
@@ -761,7 +725,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 				}
 				return cli.printYardStatus(ctx, local, refresh)
 			}
-			status, ownerEndpoint, statusErr := cli.remoteOwnerYardStatus(ctx, loaded, hostID, yard.Name)
+			status, ownerEndpoint, statusErr := cli.owners().RegisteredYardStatus(ctx, loaded, hostID, yard.Name)
 			if statusErr != nil {
 				cli.errorf("remote status: %v", statusErr)
 				return 1
@@ -775,11 +739,11 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			fmt.Fprintf(cli.options.Stdout, "  ssh      %s:%d\n",
 				status.Context.DevUser, status.Context.SSHPort)
 			cli.printRemoteStatusFacts(status, ownerEndpoint)
-			cli.printReleaseReadiness(cli.remoteReleaseReadiness(ctx, ownerEndpoint), ownerEndpoint)
+			cli.printReleaseReadiness(cli.owners().RemoteReleaseReadiness(ctx, ownerEndpoint), ownerEndpoint)
 			return 0
 		}
 		if loaded.Context.AccessKind == domain.AccessRemote {
-			status, err := cli.remoteYardStatus(ctx, loaded.Context)
+			status, err := cli.owners().YardStatus(ctx, loaded.Context)
 			if err != nil {
 				cli.errorf("remote status: %v", err)
 				return 1
@@ -794,13 +758,13 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			fmt.Fprintf(cli.options.Stdout, "  ssh      %s:%d\n",
 				status.Context.DevUser, status.Context.SSHPort)
 			cli.printRemoteStatusFacts(status, loaded.Context.OwnerEndpoint)
-			cli.printReleaseReadiness(cli.remoteReleaseReadiness(ctx, loaded.Context.OwnerEndpoint), loaded.Context.OwnerEndpoint)
+			cli.printReleaseReadiness(cli.owners().RemoteReleaseReadiness(ctx, loaded.Context.OwnerEndpoint), loaded.Context.OwnerEndpoint)
 			return 0
 		}
 		return cli.printYardStatus(ctx, loaded, refresh)
 	}
-	results := cli.allOwnerInventoriesForStatus(ctx, loaded)
-	releases := cli.summaryReleaseReadiness(ctx, loaded, results)
+	results := cli.owners().AllForStatus(ctx, loaded)
+	releases := cli.owners().ReleaseReadiness(ctx, loaded, results, cli.releaseReadiness)
 	var localGate releasegate.Gate
 	yardScoped := false
 	if len(releases) != 0 {
@@ -813,17 +777,17 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 	code := 0
 	first := true
 	for index, result := range results {
-		if result.err != nil {
+		if result.Err != nil {
 			code = 1
-			fmt.Fprintf(cli.options.Stderr, "Warning: owner inventory refresh: %v\n", result.err)
+			fmt.Fprintf(cli.options.Stderr, "Warning: owner inventory refresh: %v\n", result.Err)
 		}
-		for _, yard := range result.inventory.Yards {
+		for _, yard := range result.Inventory.Yards {
 			if !first {
 				fmt.Fprintln(cli.options.Stdout)
 			}
 			first = false
 			fmt.Fprintf(cli.options.Stdout, "%s/%s  %s\n",
-				result.inventory.HostID, yard.Name, displayYardState(yard.State, yard.StartState))
+				result.Inventory.HostID, yard.Name, displayYardState(yard.State, yard.StartState))
 			cli.printAddressWait(yard.WaitingForAddresses)
 			for _, endpoint := range yard.DeferredPublications {
 				fmt.Fprintf(cli.options.Stdout, "  publication waiting for address: %s\n", endpoint)
@@ -833,7 +797,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			fmt.Fprintf(cli.options.Stdout, "  projects %d\n", len(yard.Projects))
 			owner := ""
 			if index != 0 {
-				owner = result.inventory.HostID
+				owner = result.Inventory.HostID
 				if yard.Readiness != nil {
 					cli.printYardReadinessRow(*yard.Readiness, "refresh on the owner",
 						cli.options.Program+" -Y "+owner+"/"+yard.Name+" status")
@@ -852,7 +816,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 		if index == 0 {
 			// The first inventory is this host's, whatever yard the selector
 			// names; its egress rules are read even when the inventory is not.
-			label := result.inventory.HostID
+			label := result.Inventory.HostID
 			if label == "" {
 				label = "local"
 			}
@@ -932,7 +896,7 @@ func sudoStatusLine(mode string) string {
 }
 
 func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refresh bool) int {
-	store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 	if err != nil {
 		cli.errorf("open project state: %v", err)
 		return 1
@@ -1261,7 +1225,7 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 		cli.errorf("yards --verbose and --json are mutually exclusive")
 		return 2
 	}
-	results := cli.allOwnerInventoriesForQueries(ctx, loaded, false)
+	results := cli.owners().AllForQueries(ctx, loaded, false)
 	type yardOutput struct {
 		Role                 string                   `json:"role,omitempty"`
 		Service              string                   `json:"service,omitempty"`
@@ -1283,7 +1247,7 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 	code := 0
 	localHostID := ""
 	if len(results) != 0 {
-		localHostID = results[0].inventory.HostID
+		localHostID = results[0].Inventory.HostID
 	}
 	endpoints := make(map[string]string)
 	connections, connectionErr := (ownerinventory.Connections{
@@ -1295,22 +1259,22 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 		}
 	}
 	for _, result := range results {
-		if result.err != nil {
+		if result.Err != nil {
 			code = 1
-			owner := result.inventory.HostID
+			owner := result.Inventory.HostID
 			if owner == "" {
 				owner = "unknown owner"
 			}
 			marker := "unavailable"
-			if result.stale {
-				marker = "stale, age " + ageHuman(time.Since(result.fetchedAt))
+			if result.Stale {
+				marker = "stale, age " + ageHuman(time.Since(result.FetchedAt))
 			}
 			fmt.Fprintf(cli.options.Stderr, "Warning: %s inventory is %s: %v\n",
-				owner, marker, result.err)
+				owner, marker, result.Err)
 		}
-		for _, yard := range result.inventory.Yards {
+		for _, yard := range result.Inventory.Yards {
 			accessKind := domain.AccessRemote
-			if result.inventory.HostID == localHostID {
+			if result.Inventory.HostID == localHostID {
 				accessKind = domain.AccessLocal
 			}
 			stateValue := yard.State
@@ -1318,13 +1282,13 @@ func (cli *CLI) runYards(ctx context.Context, loaded config.Loaded, arguments []
 				stateValue = "?"
 			}
 			rows = append(rows, yardOutput{Role: yard.Role, Service: yard.Service, Pool: yard.Pool,
-				YardRef:    domain.YardRef{HostID: result.inventory.HostID, YardName: yard.Name},
+				YardRef:    domain.YardRef{HostID: result.Inventory.HostID, YardName: yard.Name},
 				AccessKind: accessKind, YardKind: domain.YardKind(yard.Kind),
 				YardInstanceName: yard.Instance, State: stateValue, Projects: len(yard.Projects),
 				StartState: yard.StartState, WaitingForAddresses: yard.WaitingForAddresses,
 				DeferredPublications: yard.DeferredPublications,
 				YardImageRef:         yard.YardImageRef, ResolvedYardImage: yard.ResolvedYardImage,
-				OwnerEndpoint: endpoints[result.inventory.HostID],
+				OwnerEndpoint: endpoints[result.Inventory.HostID],
 			})
 		}
 	}
@@ -1540,7 +1504,7 @@ func (cli *CLI) runShell(
 	ctx context.Context,
 	loaded config.Loaded,
 	arguments []string,
-	project *projectExecution,
+	project *projects.Execution,
 ) int {
 	root, selector, guestCommand, help, err := parseShellArguments(arguments)
 	if err != nil {
@@ -1696,11 +1660,11 @@ func (cli *CLI) runProjectList(
 			return 2
 		}
 	}
-	var results []ownerInventoryResult
+	var results []owners.Result
 	if completion != "" {
-		results = cli.allOwnerInventoriesReadOnly(ctx, loaded, live)
+		results = cli.owners().AllReadOnly(ctx, loaded, live)
 	} else {
-		results = cli.allOwnerInventoriesForQueries(ctx, loaded, live)
+		results = cli.owners().AllForQueries(ctx, loaded, live)
 	}
 	if completion != "" {
 		printOwnerCompletions(cli.options.Stdout, results, completion)
@@ -1714,7 +1678,7 @@ func (cli *CLI) runProjectList(
 			selector = loaded.Context.OwnerYardName
 		}
 	}
-	selected, _, err := selectOwnerYards(results, selector)
+	selected, _, err := owners.SelectYards(results, selector)
 	if err != nil {
 		cli.errorf("list projects: %v", err)
 		return 1
@@ -1726,27 +1690,27 @@ func (cli *CLI) runProjectList(
 	var rows []row
 	fatal := false
 	for _, result := range selected {
-		if result.err != nil {
-			if result.inventory.HostID == "" || errors.Is(result.err, ownerinventory.ErrIntegrity) {
+		if result.Err != nil {
+			if result.Inventory.HostID == "" || errors.Is(result.Err, ownerinventory.ErrIntegrity) {
 				fatal = true
 			}
-			owner := result.inventory.HostID
+			owner := result.Inventory.HostID
 			if owner == "" {
 				owner = "unknown owner"
 			}
-			if result.stale {
+			if result.Stale {
 				fmt.Fprintf(cli.options.Stderr,
 					"Warning: %s inventory is stale (age %s): %v\n",
-					owner, ageHuman(time.Since(result.fetchedAt)), result.err)
+					owner, ageHuman(time.Since(result.FetchedAt)), result.Err)
 			} else {
 				fmt.Fprintf(cli.options.Stderr, "Warning: %s inventory is unavailable: %v\n",
-					owner, result.err)
+					owner, result.Err)
 			}
 		}
-		for _, yard := range result.inventory.Yards {
+		for _, yard := range result.Inventory.Yards {
 			for _, project := range yard.Projects {
 				rows = append(rows, row{
-					owner: result.inventory.HostID, yard: yard.Name, project: project,
+					owner: result.Inventory.HostID, yard: yard.Name, project: project,
 				})
 			}
 		}
@@ -1786,11 +1750,6 @@ func (cli *CLI) runProjectList(
 	return 0
 }
 
-func (cli *CLI) loadInventoryContext(name string, loaded config.Loaded) (domain.Context, error) {
-	contextLoaded, err := cli.loadInventoryLoaded(name, loaded)
-	return contextLoaded.Context, err
-}
-
 func (cli *CLI) loadInventoryLoaded(name string, loaded config.Loaded) (config.Loaded, error) {
 	environment := make(map[string]string, len(cli.baseEnv))
 	for key, value := range cli.baseEnv {
@@ -1807,250 +1766,6 @@ func (cli *CLI) loadInventoryLoaded(name string, loaded config.Loaded) (config.L
 		YardName:     name,
 		Environment:  environment,
 	})
-}
-
-func (cli *CLI) runProjectState(
-	ctx context.Context,
-	loaded config.Loaded,
-	arguments []string,
-	ownerEndpoint bool,
-) int {
-	// Refuse malformed abort IDs before opening the store can repair legacy state.
-	if ownerEndpoint && len(arguments) == 2 && arguments[0] == "abort" &&
-		arguments[1] != "" && !domain.SafeID(arguments[1]) {
-		cli.errorf("abort owner project identity: invalid project reservation operation ID")
-		return 1
-	}
-	if ownerEndpoint && len(arguments) > 0 && arguments[0] == "check-role" {
-		if len(arguments) != 1 {
-			cli.errorf("internal: _project-state check-role takes no arguments")
-			return 2
-		}
-		if err := requireProjectRole(loaded); err != nil {
-			cli.errorf("project state: %v", err)
-			return 1
-		}
-		return 0
-	}
-	if loaded.Environment["ALLOWS_PROJECTS"] == "false" && projectStateRequiresProjects(arguments, ownerEndpoint) {
-		cli.errorf("project state: selected yard role does not accept work projects")
-		return 1
-	}
-	yard := loaded.Context
-	var store *state.FileStore
-	var err error
-	if ownerEndpoint && len(arguments) > 0 && arguments[0] == "preview" {
-		store, err = state.NewFileStore(yard.Paths.StateDir)
-	} else {
-		release, admissionErr := cli.admitOwnerWrite(ctx, loaded)
-		if admissionErr != nil {
-			cli.errorf("project state: %v", admissionErr)
-			return 1
-		}
-		defer release()
-		store, err = openProjectStore(ctx, yard.Paths.StateDir)
-	}
-	if err != nil {
-		cli.errorf("open project state: %v", err)
-		return 1
-	}
-	service := state.Service{Store: store}
-	if ownerEndpoint {
-		return cli.runOwnerProjectState(ctx, service, yard, arguments)
-	}
-	if len(arguments) == 0 {
-		cli.errorf("internal: _state needs an action")
-		return 2
-	}
-	action := arguments[0]
-	arguments = arguments[1:]
-	fail := func(err error) int {
-		cli.errorf("project state %s: %v", action, err)
-		return 1
-	}
-	usage := func(err error) int {
-		cli.errorf("project state %s: %v", action, err)
-		return 2
-	}
-	switch action {
-	case "validate":
-		if len(arguments) != 0 {
-			return usage(errors.New("validate takes no arguments"))
-		}
-		if err := service.Validate(ctx); err != nil {
-			return fail(err)
-		}
-	case "ids":
-		if len(arguments) != 0 {
-			return usage(errors.New("ids takes no arguments"))
-		}
-		records, err := store.List(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		for _, record := range records {
-			fmt.Fprintln(cli.options.Stdout, record.ProjectID)
-		}
-	case "validate-file":
-		if len(arguments) != 2 {
-			return usage(errors.New("validate-file needs path and expected ID"))
-		}
-		if err := store.ValidateFile(arguments[0], arguments[1]); err != nil {
-			return fail(err)
-		}
-	case "project-id":
-		if len(arguments) != 1 {
-			return usage(errors.New("project-id needs a path"))
-		}
-		path := arguments[0]
-		if !filepath.IsAbs(path) && cli.options.WorkingDir != "" {
-			path = filepath.Join(cli.options.WorkingDir, path)
-		}
-		realPath, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return fail(err)
-		}
-		realPath, err = filepath.Abs(realPath)
-		if err != nil {
-			return fail(err)
-		}
-		records, err := store.List(ctx)
-		if err != nil {
-			return fail(err)
-		}
-		matches := recordsBySource(records, realPath)
-		if len(matches) != 1 {
-			if len(matches) == 0 {
-				return fail(fmt.Errorf("project path %q is not registered", arguments[0]))
-			}
-			return fail(fmt.Errorf("%w: project path %q has %d records",
-				state.ErrAmbiguous, arguments[0], len(matches)))
-		}
-		fmt.Fprintln(cli.options.Stdout, matches[0].ProjectID)
-	case "yard-path":
-		if len(arguments) != 1 || !domain.SafeID(arguments[0]) {
-			return usage(errors.New("yard-path needs a valid project ID"))
-		}
-		fmt.Fprintln(cli.options.Stdout, state.YardPath(arguments[0]))
-	case "device":
-		if len(arguments) != 1 || !domain.SafeID(arguments[0]) {
-			return usage(errors.New("device needs a valid project ID"))
-		}
-		record, err := store.Get(ctx, arguments[0])
-		if err != nil {
-			return fail(err)
-		}
-		fmt.Fprintln(cli.options.Stdout, state.WorkspaceDeviceFor(record))
-	case "valid":
-		if len(arguments) != 2 || !validStateValue(arguments[0], arguments[1]) {
-			return 1
-		}
-	case "resolve-local", "resolve-local-soft":
-		if len(arguments) != 1 {
-			return usage(errors.New("resolve-local needs a selector"))
-		}
-		match, err := cli.resolveLocalProject(ctx, yard, store, arguments[0])
-		if err != nil {
-			if action == "resolve-local-soft" {
-				return 1
-			}
-			return fail(err)
-		}
-		fmt.Fprintln(cli.options.Stdout, match.Record.ProjectID)
-	case "resolve-global":
-		if len(arguments) != 1 {
-			return usage(errors.New("resolve-global needs a selector"))
-		}
-		match, err := cli.resolveGlobalProject(ctx, yard, arguments[0])
-		if err != nil {
-			return fail(err)
-		}
-		fmt.Fprintf(cli.options.Stdout, "%s\t%s\n", match.Yard, match.Record.ProjectID)
-	case "route-sync":
-		if len(arguments) != 2 {
-			return usage(errors.New("route-sync needs a canonical source and target yard"))
-		}
-		target, err := cli.routeProjectSource(ctx, yard, arguments[0], arguments[1])
-		if err != nil {
-			return fail(err)
-		}
-		fmt.Fprintln(cli.options.Stdout, target)
-	case "exists":
-		if len(arguments) != 1 {
-			return 2
-		}
-		if _, err := store.Get(ctx, arguments[0]); err != nil {
-			if errors.Is(err, state.ErrNotFound) {
-				return 1
-			}
-			return fail(err)
-		}
-	case "get":
-		if len(arguments) != 2 {
-			return usage(errors.New("get needs ID and field"))
-		}
-		record, err := store.Get(ctx, arguments[0])
-		if err != nil {
-			return fail(err)
-		}
-		value, err := state.Field(record, arguments[1])
-		if err != nil {
-			return fail(err)
-		}
-		fmt.Fprintln(cli.options.Stdout, value)
-	case "remove":
-		if len(arguments) != 1 {
-			return usage(errors.New("remove needs ID"))
-		}
-		if err := store.Delete(ctx, arguments[0]); err != nil {
-			return fail(err)
-		}
-	case "write":
-		if len(arguments) != 6 {
-			return usage(errors.New("write needs ID, name, host path, yard path, mode and SSH host"))
-		}
-		if err := service.Write(ctx, arguments[0], arguments[1], arguments[2], arguments[3],
-			domain.ProjectMode(arguments[4]), arguments[5], time.Now().UTC().Format(time.RFC3339)); err != nil {
-			return fail(err)
-		}
-	case "set":
-		if len(arguments) != 3 {
-			return usage(errors.New("set needs ID, field and value"))
-		}
-		if err := service.Set(ctx, arguments[0], arguments[1], arguments[2]); err != nil {
-			return fail(err)
-		}
-	case "upsert-yard":
-		if len(arguments) != 5 {
-			return usage(errors.New("upsert-yard needs ID, name, mode, target and SSH host"))
-		}
-		if err := service.UpsertYard(ctx, arguments[0], arguments[1], domain.ProjectMode(arguments[2]),
-			arguments[3], arguments[4]); err != nil {
-			return fail(err)
-		}
-	default:
-		return usage(fmt.Errorf("unknown action %q", action))
-	}
-	return 0
-}
-
-func projectStateRequiresProjects(arguments []string, ownerEndpoint bool) bool {
-	if len(arguments) == 0 {
-		return false
-	}
-	if ownerEndpoint {
-		switch arguments[0] {
-		case "preview", "reserve", "upsert":
-			return true
-		}
-		return false
-	}
-	switch arguments[0] {
-	case "write", "set", "upsert-yard":
-		return true
-	default:
-		return false
-	}
 }
 
 func (cli *CLI) runMigration(ctx context.Context, yard string, arguments []string) int {
@@ -2192,414 +1907,6 @@ func runtimeRootForRepository(repositoryRoot, fallback string) string {
 		return filepath.Dir(releases)
 	}
 	return filepath.Clean(fallback)
-}
-
-func validStateValue(kind, value string) bool {
-	switch kind {
-	case "id":
-		return domain.SafeID(value)
-	case "mode":
-		return value == string(domain.ProjectSync) || value == string(domain.ProjectGit) ||
-			value == string(domain.ProjectBind)
-	case "target":
-		return value == "" || value == "yard" || domain.SafeName(value)
-	case "name":
-		return domain.SafeProjectName(value)
-	default:
-		return false
-	}
-}
-
-func (cli *CLI) resolveLocalProject(
-	ctx context.Context,
-	yard domain.Context,
-	store ports.ProjectStore,
-	selector string,
-) (state.Match, error) {
-	if !isExplicitProjectPath(selector) {
-		return (state.Resolver{
-			Stores: map[string]ports.ProjectStore{yard.YardName: store},
-		}).Resolve(ctx, selector)
-	}
-	path := cli.projectSelectorPath(selector)
-	realPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return state.Match{}, err
-	}
-	realPath, err = filepath.Abs(realPath)
-	if err != nil {
-		return state.Match{}, err
-	}
-	records, err := store.List(ctx)
-	if err != nil {
-		return state.Match{}, err
-	}
-	matches := recordsBySource(records, realPath)
-	if len(matches) == 0 {
-		return state.Match{}, fmt.Errorf("project path %q is not in yard %s", selector, yard.YardName)
-	}
-	if len(matches) > 1 {
-		return state.Match{}, fmt.Errorf("%w: project path %q has %d records in yard %s",
-			state.ErrAmbiguous, selector, len(matches), yard.YardName)
-	}
-	return state.Match{Yard: yard.YardName, Record: matches[0]}, nil
-}
-
-func (cli *CLI) projectStores(ctx context.Context, yard domain.Context) (map[string]ports.ProjectStore, error) {
-	names, err := config.YardNames(yard.Paths.ConfigHome)
-	if err != nil {
-		return nil, err
-	}
-	stores := make(map[string]ports.ProjectStore, len(names))
-	loaded := config.Loaded{Context: yard}
-	for _, name := range names {
-		contextForYard, err := cli.loadInventoryContext(name, loaded)
-		if err != nil {
-			return nil, err
-		}
-		var store ports.ProjectStore
-		if contextForYard.AccessKind == domain.AccessRemote {
-			store, err = openProjectStoreReadOnly(contextForYard.Paths.StateDir)
-		} else {
-			store, err = openProjectStore(ctx, contextForYard.Paths.StateDir)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if _, err := store.List(ctx); err != nil {
-			return nil, err
-		}
-		stores[name] = store
-	}
-	return stores, nil
-}
-
-func (cli *CLI) projectStoresReadOnly(
-	ctx context.Context, yard domain.Context,
-) (map[string]ports.ProjectStore, error) {
-	names, err := config.YardNames(yard.Paths.ConfigHome)
-	if err != nil {
-		return nil, err
-	}
-	stores := make(map[string]ports.ProjectStore, len(names))
-	loaded := config.Loaded{Context: yard}
-	for _, name := range names {
-		contextForYard, loadErr := cli.loadInventoryContext(name, loaded)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		store, storeErr := openProjectStoreReadOnly(contextForYard.Paths.StateDir)
-		if storeErr != nil {
-			return nil, storeErr
-		}
-		if _, listErr := store.List(ctx); listErr != nil {
-			return nil, listErr
-		}
-		stores[name] = store
-	}
-	return stores, nil
-}
-
-func (cli *CLI) resolveGlobalProject(
-	ctx context.Context,
-	yard domain.Context,
-	selector string,
-) (state.Match, error) {
-	stores, err := cli.projectStores(ctx, yard)
-	if err != nil {
-		return state.Match{}, err
-	}
-	return cli.resolveProjectInStores(ctx, stores, selector)
-}
-
-func (cli *CLI) resolveGlobalProjectReadOnly(
-	ctx context.Context,
-	yard domain.Context,
-	selector string,
-) (state.Match, error) {
-	stores, err := cli.projectStoresReadOnly(ctx, yard)
-	if err != nil {
-		return state.Match{}, err
-	}
-	return cli.resolveProjectInStores(ctx, stores, selector)
-}
-
-func (cli *CLI) resolveProjectInStores(
-	ctx context.Context,
-	stores map[string]ports.ProjectStore,
-	selector string,
-) (state.Match, error) {
-	resolver := state.Resolver{Stores: stores}
-	if !isExplicitProjectPath(selector) {
-		return resolver.Resolve(ctx, selector)
-	}
-	path, err := filepath.EvalSymlinks(cli.projectSelectorPath(selector))
-	if err != nil {
-		return state.Match{}, err
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return state.Match{}, err
-	}
-	matches := make([]state.Match, 0)
-	for yardName, store := range stores {
-		records, listErr := store.List(ctx)
-		if listErr != nil {
-			return state.Match{}, listErr
-		}
-		for _, record := range recordsBySource(records, path) {
-			matches = append(matches, state.Match{Yard: yardName, Record: record})
-		}
-	}
-	if len(matches) > 1 {
-		yard := matches[0].Yard
-		names := make([]string, 0, len(matches))
-		for _, match := range matches {
-			if match.Yard != yard {
-				return state.Match{}, fmt.Errorf("%w: project path %q is registered in multiple yards",
-					state.ErrAmbiguous, selector)
-			}
-			names = append(names, yard+"/"+match.Record.Name)
-		}
-		sort.Strings(names)
-		return state.Match{}, fmt.Errorf(
-			"%w: project path %q has multiple copies in yard %q; select by name: %s",
-			state.ErrAmbiguous, selector, yard, strings.Join(names, ", "),
-		)
-	}
-	if len(matches) == 0 {
-		return state.Match{}, fmt.Errorf("project path %q is not in any yard", selector)
-	}
-	return matches[0], nil
-}
-
-func isExplicitProjectPath(selector string) bool {
-	separator := string(filepath.Separator)
-	return filepath.IsAbs(selector) || selector == "." || selector == ".." ||
-		strings.HasPrefix(selector, "."+separator) ||
-		strings.HasPrefix(selector, ".."+separator)
-}
-
-func (cli *CLI) projectSelectorPath(selector string) string {
-	if filepath.IsAbs(selector) || cli.options.WorkingDir == "" {
-		return selector
-	}
-	return filepath.Join(cli.options.WorkingDir, selector)
-}
-
-func (cli *CLI) routeProjectSource(
-	ctx context.Context,
-	yard domain.Context,
-	source string,
-	explicitTarget string,
-) (string, error) {
-	stores, err := cli.projectStoresReadOnly(ctx, yard)
-	if err != nil {
-		return "", err
-	}
-	if cli.yardExplicit() {
-		if explicitTarget != "" && explicitTarget != yard.YardName {
-			return "", fmt.Errorf("conflicting yard: context is -Y %s but @%s was given", yard.YardName, explicitTarget)
-		}
-		return yard.YardName, nil
-	}
-	if explicitTarget != "" {
-		if _, ok := stores[explicitTarget]; !ok {
-			return "", fmt.Errorf("unknown yard %q", explicitTarget)
-		}
-		return explicitTarget, nil
-	}
-	matches := make([]string, 0)
-	for name, store := range stores {
-		records, err := store.List(ctx)
-		if err != nil {
-			return "", err
-		}
-		if len(recordsBySource(records, source)) != 0 {
-			matches = append(matches, name)
-		}
-	}
-	sort.Strings(matches)
-	switch len(matches) {
-	case 0:
-		return yard.YardName, nil
-	case 1:
-		return matches[0], nil
-	default:
-		return "", fmt.Errorf("this path is already in multiple yards (%s) — pick one with @<yard> or -Y <yard>",
-			strings.Join(matches, " "))
-	}
-}
-
-func recordsBySource(
-	records []domain.ProjectRecord,
-	source string,
-) []domain.ProjectRecord {
-	result := make([]domain.ProjectRecord, 0)
-	for _, record := range records {
-		if record.SourceKey == state.SourceKey(source) ||
-			record.SourceKey == "" && record.HostPath == source {
-			result = append(result, record)
-		}
-	}
-	return result
-}
-
-func (cli *CLI) runOwnerProjectState(
-	ctx context.Context,
-	service state.Service,
-	yard domain.Context,
-	arguments []string,
-) int {
-	if len(arguments) == 0 {
-		cli.errorf("internal: _project-state expects preview, reserve, finalize, abort, upsert, remove or unregister")
-		return 2
-	}
-	switch arguments[0] {
-	case "preview":
-		if len(arguments) < 5 {
-			cli.errorf("internal: _project-state preview needs <source> <mode> <name> <explicit>")
-			return 2
-		}
-		store, ok := service.Store.(*state.FileStore)
-		if !ok {
-			cli.errorf("internal: owner project preview requires the file store")
-			return 1
-		}
-		admission, err := store.PreviewAdmission(
-			ctx, arguments[1], domain.ProjectMode(arguments[2]),
-			arguments[3], arguments[4] == "1", arguments[5:]...,
-		)
-		if err != nil {
-			cli.errorf("preview owner project identity: %v", err)
-			return 1
-		}
-		response := map[string]any{
-			"projectId": admission.ProjectID,
-			"name":      admission.Name,
-			"existing":  admission.Existing,
-		}
-		if err := json.NewEncoder(cli.options.Stdout).Encode(response); err != nil {
-			cli.errorf("encode owner project preview: %v", err)
-			return 1
-		}
-	case "reserve":
-		if len(arguments) < 6 {
-			cli.errorf("internal: _project-state reserve needs <operation> <source> <mode> <name> <explicit>")
-			return 2
-		}
-		store, ok := service.Store.(*state.FileStore)
-		if !ok {
-			cli.errorf("internal: owner project reservation requires the file store")
-			return 1
-		}
-		admission, err := store.Admit(
-			ctx, arguments[1], arguments[2], domain.ProjectMode(arguments[3]),
-			arguments[4], arguments[5] == "1", arguments[6:]...,
-		)
-		if err != nil {
-			cli.errorf("reserve owner project identity: %v", err)
-			return 1
-		}
-		response := map[string]any{
-			"projectId": admission.ProjectID,
-			"name":      admission.Name,
-			"reserved":  admission.Reservation != nil,
-			"existing":  admission.Existing,
-		}
-		if err := json.NewEncoder(cli.options.Stdout).Encode(response); err != nil {
-			cli.errorf("encode owner project reservation: %v", err)
-			return 1
-		}
-	case "finalize":
-		if len(arguments) != 9 {
-			cli.errorf("internal: _project-state finalize needs <operation> <id> <name> <mode> <target> <source> <imported-at> <identity-version>")
-			return 2
-		}
-		store, ok := service.Store.(*state.FileStore)
-		if !ok {
-			cli.errorf("internal: owner project finalize requires the file store")
-			return 1
-		}
-		identityVersion, err := strconv.Atoi(arguments[8])
-		if err != nil {
-			cli.errorf("internal: invalid project identity version")
-			return 2
-		}
-		record := domain.ProjectRecord{
-			Schema: 1, IdentityVersion: identityVersion,
-			ProjectID: arguments[2], Name: arguments[3],
-			Mode: domain.ProjectMode(arguments[4]), Target: arguments[5],
-			HostPath: arguments[6], SourceKey: state.SourceKey(arguments[6]),
-			ImportedAt: arguments[7], YardPath: state.YardPath(arguments[2]),
-			SSHHost: yard.SSHHost,
-		}
-		if record.Target != "" && record.Target != "yard" {
-			record.Profile = record.Target
-		}
-		if err := store.FinalizeOperation(ctx, arguments[1], record); err != nil {
-			cli.errorf("finalize owner project identity: %v", err)
-			return 1
-		}
-	case "abort":
-		if len(arguments) != 2 {
-			cli.errorf("internal: _project-state abort needs <operation>")
-			return 2
-		}
-		store, ok := service.Store.(*state.FileStore)
-		if !ok {
-			cli.errorf("internal: owner project abort requires the file store")
-			return 1
-		}
-		if err := store.AbortAdmission(ctx, arguments[1]); err != nil {
-			cli.errorf("abort owner project identity: %v", err)
-			return 1
-		}
-	case "upsert":
-		if len(arguments) != 5 && len(arguments) != 8 {
-			cli.errorf("internal: _project-state upsert needs <id> <name> <mode> <target> [<source> <imported-at> <identity-version>]")
-			return 2
-		}
-		hostPath, importedAt, identityVersion := "", "", 0
-		if len(arguments) == 8 {
-			hostPath, importedAt = arguments[5], arguments[6]
-			parsedVersion, parseErr := strconv.Atoi(arguments[7])
-			if parseErr != nil {
-				cli.errorf("internal: invalid project identity version")
-				return 2
-			}
-			identityVersion = parsedVersion
-		}
-		if err := service.UpsertProject(
-			ctx, arguments[1], arguments[2], domain.ProjectMode(arguments[3]),
-			arguments[4], yard.SSHHost, hostPath, importedAt, identityVersion,
-		); err != nil {
-			cli.errorf("converge owner project state: %v", err)
-			return 1
-		}
-	case "remove":
-		if len(arguments) != 3 {
-			cli.errorf("internal: _project-state remove needs <id> <source-key>")
-			return 2
-		}
-		if err := service.RemoveProject(ctx, arguments[1], arguments[2]); err != nil {
-			cli.errorf("remove owner project state: %v", err)
-			return 1
-		}
-	case "unregister":
-		if len(arguments) != 2 {
-			cli.errorf("internal: _project-state unregister needs <id>")
-			return 2
-		}
-		if err := service.UnregisterYard(ctx, arguments[1]); err != nil {
-			cli.errorf("converge owner project state: %v", err)
-			return 1
-		}
-	default:
-		cli.errorf("internal: _project-state expects preview, reserve, finalize, abort, upsert, remove or unregister")
-		return 2
-	}
-	return 0
 }
 
 func (cli *CLI) handlerEnvironment(name, arg0 string) map[string]string {
@@ -2999,7 +2306,7 @@ func commandPolicy(
 	definition command.Definition,
 	yard domain.Context,
 	arguments []string,
-	project *projectExecution,
+	project *projects.Execution,
 ) domain.CommandPolicy {
 	consequences := []string{
 		fmt.Sprintf("%s in yard %s", definition.Summary, yard.YardName),
@@ -3014,9 +2321,9 @@ func commandPolicy(
 		consequences = append(consequences, application.ProjectConsequences(definition.Name,
 			project.Record, project.Environment["SUBYARD_PROJECT_REMOVE_SOFT"] == "1")...)
 		switch project.Commit {
-		case projectCommitPut:
+		case projects.CommitPut:
 			consequences = append(consequences, "publish project state only after the physical operation succeeds")
-		case projectCommitDelete:
+		case projects.CommitDelete:
 			consequences = append(consequences, "delete project state only after physical cleanup succeeds")
 		}
 	}
@@ -3854,13 +3161,13 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 	case rpc.MethodOperationPlan:
 		handler.pruneExpiredPlans()
 		var params struct {
-			Command    string                       `json:"command"`
-			Arguments  []string                     `json:"arguments"`
-			Exact      bool                         `json:"exact,omitempty"`
-			Source     *ProjectCopySourceDescriptor `json:"source,omitempty"`
-			Export     *ProjectExportDescriptor     `json:"export,omitempty"`
-			StepSchema int                          `json:"stepSchema,omitempty"`
-			TargetYard *string                      `json:"targetYard,omitempty"`
+			Command    string                     `json:"command"`
+			Arguments  []string                   `json:"arguments"`
+			Exact      bool                       `json:"exact,omitempty"`
+			Source     *projects.CopyDescriptor   `json:"source,omitempty"`
+			Export     *projects.ExportDescriptor `json:"export,omitempty"`
+			StepSchema int                        `json:"stepSchema,omitempty"`
+			TargetYard *string                    `json:"targetYard,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
 			return nil, err
@@ -4117,7 +3424,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if result.Status != "ok" {
 			return nil, &rpc.Error{Code: rpc.CodeAdapterFailed, Message: result.ErrorCode}
 		}
-		if planned.Project != nil && (planned.Project.ownerCopy != nil || planned.Project.ownerExport != nil) {
+		if planned.Project != nil && planned.Project.OwnerTransfer() {
 			if !bound {
 				return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "project copy requires an exact plan"}
 			}
@@ -4152,7 +3459,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if params.Digest == "" || params.Digest != copy.exact.Digest || params.Digest != exactOperationDigest(copy.prepared, copy.exact) {
 			return nil, &rpc.Error{Code: rpc.CodePlanBindingInvalid, Message: "project copy digest does not match the stored plan"}
 		}
-		result, err := copy.prepared.CLI.finalizeOwnerProjectTransfer(ctx, copy.prepared)
+		result, err := copy.prepared.CLI.projects().FinalizeOwnerTransfer(ctx, copy.prepared.Project, copy.prepared.Plan.OperationID)
 		handler.yardStateChanged(ctx, copy.prepared.Loaded.Context)
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeProjectCopyFailed, err)
@@ -4248,7 +3555,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
-		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryServed(ctx, handler.loaded)
+		inventory, err := handler.cli.rpcOperation(call.OperationID).owners().InventoryServed(ctx, handler.loaded)
 		if err != nil {
 			return nil, &rpc.Error{Code: rpc.CodeOwnerInventoryFailed, Message: err.Error()}
 		}
@@ -4386,7 +3693,7 @@ func (handler *rpcHandler) commands() []map[string]any {
 }
 
 func (handler *rpcHandler) projects(ctx context.Context, live bool) (rpcProjectList, error) {
-	store, err := openProjectStoreReadOnly(handler.loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(handler.loaded.Context.Paths.StateDir)
 	if err != nil {
 		return rpcProjectList{}, err
 	}
@@ -4396,7 +3703,7 @@ func (handler *rpcHandler) projects(ctx context.Context, live bool) (rpcProjectL
 }
 
 func (handler *rpcHandler) status(ctx context.Context) (domain.YardStatus, error) {
-	store, err := openProjectStoreReadOnly(handler.loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(handler.loaded.Context.Paths.StateDir)
 	if err != nil {
 		return domain.YardStatus{}, err
 	}
@@ -4423,7 +3730,7 @@ func (handler *rpcHandler) credentials() ports.CredentialMetadataReader {
 	if root == "" {
 		root = filepath.Join(handler.loaded.Context.Paths.ConfigHome, "keys")
 	}
-	return wiring.CredentialMetadata(root)
+	return handler.cli.native().CredentialMetadata(root)
 }
 
 func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.CredentialStatus, error) {

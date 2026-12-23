@@ -9,7 +9,6 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/wiring"
 )
 
 func (cli *CLI) remoteService(loaded config.Loaded) application.RemoteService {
@@ -20,7 +19,7 @@ func (cli *CLI) remoteControl(loaded config.Loaded, timeout time.Duration) ports
 	if cli.options.RemoteControl != nil {
 		return cli.options.RemoteControl
 	}
-	return wiring.RemoteControl(loaded.Context.Paths.OperatorHome, loaded.Context.Paths.ConfigHome, loaded.Context.Paths.DataHome,
+	return cli.native().RemoteControl(loaded.Context.Paths.OperatorHome, loaded.Context.Paths.ConfigHome, loaded.Context.Paths.DataHome,
 		cli.env["SUBYARD_SSH_PUBKEY"], environmentList(cli.env, nil), timeout)
 }
 

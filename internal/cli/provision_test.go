@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -31,7 +32,7 @@ func TestProvisionSelectionDoesNotExpandActiveProfilesFromProjects(t *testing.T)
 		t.Fatal(err)
 	}
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "sample-o sample-a"
-	execution, err := program.prepareProvisionExecution(loaded, nil, &projectExecution{
+	execution, err := program.prepareProvisionExecution(loaded, nil, &projects.Execution{
 		Environment: map[string]string{"SUBYARD_PROJECT_PROFILES": "sample-a sample-s"},
 	})
 	if err != nil {

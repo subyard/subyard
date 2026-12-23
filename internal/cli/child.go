@@ -54,8 +54,7 @@ func (cli *CLI) child(role childRole) *CLI {
 		// The session owns framed stdin; native children must see EOF, not RPC frames.
 		child.options.Stdin = strings.NewReader("")
 		child.env = maps.Clone(cli.env)
-		child.inventoryRoutes = maps.Clone(cli.inventoryRoutes)
-		child.discoveredOwners = maps.Clone(cli.discoveredOwners)
+		child.ownerRoutes = cli.ownerRoutes.Clone()
 	case childHardCleanup:
 		child.env = maps.Clone(cli.env)
 		child.setPreserveVMReporting()

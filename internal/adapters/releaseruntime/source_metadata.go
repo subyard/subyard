@@ -19,12 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
-// SourceAdmission binds a read-only protected proof to exact installed assets
-// and links. It cannot execute a historical transaction or confer readiness.
-type SourceAdmission struct {
-	Metadata releasetransition.SourceMetadata
-	Binding  string
-}
+type SourceAdmission = releasetransition.SourceAdmission
 
 // InspectSourceTooling admits only a verified immutable published runtime,
 // including staged tooling. A source checkout cannot acquire source repair authority.

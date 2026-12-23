@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"errors"
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -26,11 +27,11 @@ func TestQueuedHostRenameCannotRecreateRetiredConfiguration(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	root, home, configHome, environment := fixture.Root, fixture.Home, fixture.ConfigHome, fixture.Environment
 	program := configExactProgram(t, root, environment, nil, nil)
-	authority, err := program.observeHostRenameAuthority(context.Background(), configHome)
+	authority, err := program.hosts().ObserveRenameAuthority(context.Background(), configHome)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer authority.close()
+	defer authority.Close()
 	dataHome := filepath.Join(home, ".subyard")
 	_, release, err := uninstall.OwnerLock(context.Background(), dataHome, nil)
 	if err != nil {
@@ -45,7 +46,7 @@ func TestQueuedHostRenameCannotRecreateRetiredConfiguration(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- authority.withLock(ctx, program, func() error {
+		done <- authority.WithLock(ctx, func() error {
 			return os.WriteFile(filepath.Join(configHome, "late-rename"), []byte("unexpected"), 0o600) //nolint:forbidigo // runs in a goroutine, where t.Fatal is not allowed
 		})
 	}()
@@ -189,11 +190,11 @@ func TestPendingSourceRenameRecoveryRechecksAuthorityUnderReleaseLock(t *testing
 	for _, change := range []string{"none", "tooling", "admission"} {
 		t.Run("authority-change="+change, func(t *testing.T) {
 			program, _, home, _, _ := pendingSourceRenameFixture(t, true)
-			authority, err := program.observeHostRenameAuthority(context.Background(), home)
+			authority, err := program.hosts().ObserveRenameAuthority(context.Background(), home)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer authority.close()
+			defer authority.Close()
 			store, err := releasetransition.NewPOSIXV2Store(home)
 			if err != nil {
 				t.Fatal(err)
@@ -212,7 +213,7 @@ func TestPendingSourceRenameRecoveryRechecksAuthorityUnderReleaseLock(t *testing
 			entered := make(chan struct{})
 			go func() {
 				close(entered)
-				done <- authority.withLock(context.Background(), program, func() error { return configsync.RecoverHostIDRename(home) })
+				done <- authority.WithLock(context.Background(), func() error { return configsync.RecoverHostIDRename(home) })
 			}()
 			<-entered
 			select {
@@ -321,13 +322,13 @@ func TestAssessedHostRenameCallbacksRefuseReplacementJournal(t *testing.T) {
 			if err != nil || !pending {
 				t.Fatalf("assessment err=%v pending=%v", err, pending)
 			}
-			var authority *hostRenameAuthority
+			var authority *hosts.RenameAuthority
 			if entry == "early-source-target" {
-				authority, err = program.observeHostRenameAuthority(context.Background(), home)
+				authority, err = program.hosts().ObserveRenameAuthority(context.Background(), home)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer authority.close()
+				defer authority.Close()
 				journal["newHostId"] = "owner-c"
 				sourcePayload, err = json.Marshal(journal)
 				if err != nil {
@@ -351,7 +352,7 @@ func TestAssessedHostRenameCallbacksRefuseReplacementJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := ownerinventory.Connections{Root: filepath.Join(loaded.Context.Paths.DataHome, "owner-inventory")}
-			if err := program.recoverAssessedHostRename(context.Background(), assessed, store, authority); !errors.Is(err, configsync.ErrPlanStale) {
+			if err := program.hosts().RecoverRename(context.Background(), assessed, store, authority); !errors.Is(err, configsync.ErrPlanStale) {
 				t.Fatalf("replacement callback=%v", err)
 			}
 			afterJournal, _ := os.ReadFile(path)

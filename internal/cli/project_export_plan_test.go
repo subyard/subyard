@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -138,7 +139,7 @@ func ownerProjectExportFixture(t *testing.T) (*CLI, *preparedCommand, *exportOwn
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := openProjectStore(context.Background(), loaded.Context.Paths.StateDir)
+	store, err := state.OpenProjects(context.Background(), loaded.Context.Paths.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +155,7 @@ func ownerProjectExportFixture(t *testing.T) (*CLI, *preparedCommand, *exportOwn
 	if err := errors.Join(err, archive.Close()); err != nil {
 		t.Fatal(err)
 	}
-	descriptor := ProjectExportDescriptor{Schema: 1, ProjectID: "Demo", SourceKey: record.SourceKey, ArchiveDigest: fmt.Sprintf("%x", sha256.Sum256([]byte("retained controller archive"))), ArchiveSize: 2048, SourceTree: tree, Destination: "/controller-only/output/Demo.patch", DestinationBinding: fmt.Sprintf("%x", sha256.Sum256([]byte("controller-only private destination facts")))}
+	descriptor := projects.ExportDescriptor{Schema: 1, ProjectID: "Demo", SourceKey: record.SourceKey, ArchiveDigest: fmt.Sprintf("%x", sha256.Sum256([]byte("retained controller archive"))), ArchiveSize: 2048, SourceTree: tree, Destination: "/controller-only/output/Demo.patch", DestinationBinding: fmt.Sprintf("%x", sha256.Sum256([]byte("controller-only private destination facts")))}
 	beforeState := nativeTreeSnapshot(t, loaded.Context.Paths.StateDir)
 	prepared, err := admitPreparedFixture(program).prepareOwnerProjectExport(context.Background(), loaded, descriptor)
 	if err != nil {
@@ -174,7 +175,7 @@ func ownerProjectExportFixture(t *testing.T) (*CLI, *preparedCommand, *exportOwn
 
 func TestProjectExportOwnerPlanDoesNotOpenControllerPathsOrMutateRegistry(t *testing.T) {
 	_, prepared, facts := ownerProjectExportFixture(t)
-	if facts.archiveOpens != 0 || facts.temporary != 0 || prepared.Project.Commit != projectCommitNone || prepared.Project.Reservation != nil {
+	if facts.archiveOpens != 0 || facts.temporary != 0 || prepared.Project.Commit != projects.CommitNone || prepared.Project.Reservation != nil {
 		t.Fatal("export preparation crossed a mutation or source ownership boundary")
 	}
 	if prepared.Plan.Confirmation != domain.ConfirmationNever || !prepared.Plan.Confirmed || !prepared.stepsComplete || len(prepared.Plan.Steps) != 3 {
@@ -196,7 +197,7 @@ func TestProjectExportOwnerRejectsLiveDriftBeforeTemporaryWrite(t *testing.T) {
 				record := prepared.Project.Record
 				record.HostPath = "/changed-controller-source"
 				record.SourceKey = state.SourceKey(record.HostPath)
-				store, err := openProjectStore(context.Background(), prepared.Loaded.Context.Paths.StateDir)
+				store, err := state.OpenProjects(context.Background(), prepared.Loaded.Context.Paths.StateDir)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -242,16 +243,16 @@ func TestProjectExportOwnerFinalizationVerifiesTransferredTreeAndCleanup(t *test
 			case "cleanup":
 				facts.cleanupFails = true
 			}
-			_, err := program.finalizeOwnerProjectTransfer(context.Background(), prepared)
+			_, err := program.projects().FinalizeOwnerTransfer(context.Background(), prepared.Project, prepared.Plan.OperationID)
 			if failure != "" {
-				if !errors.Is(err, domain.ErrPlanStale) || prepared.Project.ownerExport.finalized {
+				if !errors.Is(err, domain.ErrPlanStale) || prepared.Project.OwnerExport.Finalized {
 					t.Fatalf("unverified export finalized: %v", err)
 				}
 			} else {
-				if err != nil || !prepared.Project.ownerExport.finalized || facts.cleanup != 1 {
+				if err != nil || !prepared.Project.OwnerExport.Finalized || facts.cleanup != 1 {
 					t.Fatalf("native finalization failed: %v", err)
 				}
-				if _, err := program.finalizeOwnerProjectTransfer(context.Background(), prepared); err == nil {
+				if _, err := program.projects().FinalizeOwnerTransfer(context.Background(), prepared.Project, prepared.Plan.OperationID); err == nil {
 					t.Fatal("finalization replay accepted")
 				}
 			}
@@ -267,13 +268,13 @@ func TestProjectExportHydratesRedactedSourceFromSameOwnerScope(t *testing.T) {
 	owner := prepared.Project.Record
 	redacted := owner
 	redacted.HostPath, redacted.ImportedAt, redacted.SSHHost, redacted.RegistrySource = "", "", "controller-yard-alias", "yard"
-	project := &projectExecution{Record: redacted}
-	if err := hydrateExportProject(project, owner); err != nil || project.Record != owner {
+	project := &projects.Execution{Record: redacted}
+	if err := projects.HydrateExport(project, owner); err != nil || project.Record != owner {
 		t.Fatalf("redacted source was not hydrated: %v", err)
 	}
 	owner.HostPath = "/different-controller/source"
 	project.Record = redacted
-	if err := hydrateExportProject(project, owner); !errors.Is(err, domain.ErrPlanStale) {
+	if err := projects.HydrateExport(project, owner); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatal("different source scope accepted")
 	}
 }

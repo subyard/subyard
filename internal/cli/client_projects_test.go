@@ -132,7 +132,7 @@ func TestClientProjectsRemoteFreshAndFailClosed(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := clientProjectsFixture(t)
 			environment := fixture.Environment
-			live := inventoryResult("remote-owner", "default", "Live").inventory
+			live := inventoryResult("remote-owner", "default", "Live").Inventory
 			live.Yards[0].Projects[0].Target = "synthetic-profile"
 			if scenario == "identity" {
 				live.HostID = "renamed-owner"
@@ -159,7 +159,7 @@ func TestClientProjectsRemoteFreshAndFailClosed(t *testing.T) {
 			}
 			// A cached older project must never substitute for current RPC results.
 			cache := ownerinventory.Cache{Root: store.Root}
-			if err := cache.Write(ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: inventoryResult("remote-owner", "default", "Old").inventory}); err != nil {
+			if err := cache.Write(ownerinventory.Snapshot{FetchedAt: time.Now(), Inventory: inventoryResult("remote-owner", "default", "Old").Inventory}); err != nil {
 				t.Fatal(err)
 			}
 			cached, _ := os.ReadFile(filepath.Join(store.Root, "owners", "remote-owner.json"))
@@ -201,7 +201,7 @@ func TestClientProjectsRemoteFreshAndFailClosed(t *testing.T) {
 						t.Fatalf("stale inventory: %#v", export)
 					}
 					if scenario == "drift" {
-						writeHostRPCFixture(t, filepath.Join(bin, "response"), inventoryResult("remote-owner", "default", "Changed").inventory)
+						writeHostRPCFixture(t, filepath.Join(bin, "response"), inventoryResult("remote-owner", "default", "Changed").Inventory)
 					}
 					if scenario == "rechecked" {
 						// The owner's periodic check lands between the plan and its execution.

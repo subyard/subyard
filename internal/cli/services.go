@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -471,7 +472,7 @@ func (cli *CLI) serviceRuntime(ctx context.Context, loaded config.Loaded, defini
 	if err != nil {
 		return "", "", err
 	}
-	project, id := state.ProjectConfig, localYardID(loaded.Context)
+	project, id := state.ProjectConfig, yards.LocalID(loaded.Context)
 	if !state.ProjectFound || !state.InstanceFound || project["user.subyard.installation"] != "1" && project["user.subyard.installation"] != domain.AdoptedInstallation || project["user.subyard.operator_uid"] != strconv.Itoa(os.Getuid()) || project["user.subyard.data_home"] != loaded.Context.Paths.DataHome || project["user.subyard.config_home"] != loaded.Context.Paths.ConfigHome || !domain.YardMarkerOwned(project, "user.subyard.yard_name", loaded.Context.YardName, id) || project["user.subyard.instance_name"] != loaded.Context.YardInstanceName || state.Instance.Config["user.subyard.managed"] != "true" || !domain.YardMarkerOwned(state.Instance.Config, "user.subyard.name", loaded.Context.YardName, id) {
 		return "", "", serviceRuntimeUnproven("service runtime ownership is unproven")
 	}

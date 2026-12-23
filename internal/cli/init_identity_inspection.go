@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/state"
 )
 
 // A stopped guest cannot supply account authority. This prefix authorizes only
@@ -101,7 +102,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
-	store, err := openProjectStoreReadOnly(runtime.Yard.Paths.StateDir)
+	store, err := state.OpenProjectsReadOnly(runtime.Yard.Paths.StateDir)
 	if err != nil {
 		return false, err
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/adapters/transport"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -51,7 +52,7 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 	program.env = program.serviceContextReader().env
 	done := make(chan int, 1)
 	go func() { done <- program.Run(context.Background()); _ = server.Close() }()
-	session := ownerRPCSession{codec: rpc.NewCodec(client, client), close: client.Close}
+	session := transport.NewOwnerSession(rpc.NewCodec(client, client), client.Close)
 	defer func() {
 		_ = client.Close()
 		select {
@@ -63,22 +64,22 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 			t.Error("RPC did not drain on EOF")
 		}
 	}()
-	if err := session.negotiate(context.Background()); err != nil {
+	if err := session.Negotiate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(session.capabilities, ownerServicesCapability) || slices.Contains(session.capabilities, "context") || slices.Contains(session.capabilities, "snapshot") {
-		t.Fatalf("unsafe fallback capabilities: %v", session.capabilities)
+	if !slices.Contains(session.Capabilities(), ownerServicesCapability) || slices.Contains(session.Capabilities(), "context") || slices.Contains(session.Capabilities(), "snapshot") {
+		t.Fatalf("unsafe fallback capabilities: %v", session.Capabilities())
 	}
 	for _, method := range []string{"context.get", "system.snapshot", "owner.inventory", "project.list"} {
 		var result any
-		err := session.call(context.Background(), method, "refusal-"+method, struct{}{}, &result)
+		err := session.Call(context.Background(), method, "refusal-"+method, struct{}{}, &result)
 		var failure *rpc.Error
 		if !errors.As(err, &failure) || failure.Code != rpc.CodeCapabilityMissing || strings.Contains(failure.Message, "SSH_PORT") {
 			t.Fatalf("%s: %v", method, err)
 		}
 	}
 	var denied any
-	err = session.call(context.Background(), "operation.plan", "nonservice", map[string]any{"command": "start", "arguments": []string{}, "exact": true}, &denied)
+	err = session.Call(context.Background(), "operation.plan", "nonservice", map[string]any{"command": "start", "arguments": []string{}, "exact": true}, &denied)
 	var failure *rpc.Error
 	if !errors.As(err, &failure) || failure.Code != "owner_configuration_invalid" {
 		t.Fatalf("nonservice mutation: %v", err)
@@ -87,30 +88,30 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 		t.Fatal("fallback refusal performed native effects")
 	}
 	var plan domain.OperationPlan
-	if err := session.call(context.Background(), "operation.plan", "service-status", map[string]any{"command": "test-vms", "arguments": []string{"status", "--json", "--expect-owner", selection.record.Owner}}, &plan); err != nil {
+	if err := session.Call(context.Background(), "operation.plan", "service-status", map[string]any{"command": "test-vms", "arguments": []string{"status", "--json", "--expect-owner", selection.record.Owner}}, &plan); err != nil {
 		t.Fatal(err)
 	}
-	var response ownerOperationResponse
-	if err := session.call(context.Background(), "operation.execute", "service-status", map[string]any{"confirmed": true}, &response); err != nil {
+	var response appoperation.OwnerResponse
+	if err := session.Call(context.Background(), "operation.execute", "service-status", map[string]any{"confirmed": true}, &response); err != nil {
 		t.Fatal(err)
 	}
 	if response.Result.Status != "ok" || len(runner.Requests) != 1 || runner.Requests[0].Context["YARD_NAME"] != "fixture-runtime" || !strings.Contains(diagnostics.String(), selection.record.Generation) {
 		t.Fatal("framed status did not use published service context")
 	}
 	var exact appoperation.ExactPlan
-	if err := session.call(context.Background(), "operation.plan", "service-revoke", map[string]any{"command": "test-vms", "arguments": []string{"revoke", "--slot", "1", "--expect-owner", selection.record.Owner}, "exact": true, "stepSchema": 1}, &exact); err != nil {
+	if err := session.Call(context.Background(), "operation.plan", "service-revoke", map[string]any{"command": "test-vms", "arguments": []string{"revoke", "--slot", "1", "--expect-owner", selection.record.Owner}, "exact": true, "stepSchema": 1}, &exact); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.execute(context.Background(), exact); err != nil {
+	if _, err := session.Execute(context.Background(), exact); err != nil {
 		t.Fatal(err)
 	}
 	if len(runner.Requests) != 2 || runner.Requests[1].Action != "revoke" {
 		t.Fatal("framed mutation did not use existing exact operation pipeline")
 	}
-	if _, err := session.execute(context.Background(), exact); err == nil {
+	if _, err := session.Execute(context.Background(), exact); err == nil {
 		t.Fatal("exact service operation replayed")
 	}
-	err = session.call(context.Background(), "operation.plan", "wrong-owner", map[string]any{"command": "test-vms", "arguments": []string{"status", "--expect-owner", "replaced-owner"}}, &denied)
+	err = session.Call(context.Background(), "operation.plan", "wrong-owner", map[string]any{"command": "test-vms", "arguments": []string{"status", "--expect-owner", "replaced-owner"}}, &denied)
 	if !errors.As(err, &failure) || failure.Code != domain.PlanStaleCode {
 		t.Fatalf("wrong expected owner: %v", err)
 	}

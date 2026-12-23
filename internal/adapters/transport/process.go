@@ -162,14 +162,7 @@ func (transport Process) CallReader(ctx context.Context, request io.Reader) ([]b
 	}
 	defer cancel()
 	command := exec.CommandContext(callContext, transport.Program, transport.Arguments...)
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = 2 * time.Second
+	killProcessGroup(command)
 	command.Dir = transport.Directory
 	if transport.Env != nil {
 		command.Env = transport.Env
@@ -207,6 +200,18 @@ func (transport Process) CallReader(ctx context.Context, request io.Reader) ([]b
 		}
 	}
 	return bytes.Clone(stdout.buffer.Bytes()), nil
+}
+
+// killProcessGroup makes a cancelled command end with every process it started.
+func killProcessGroup(command *exec.Cmd) {
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error {
+		if command.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	}
+	command.WaitDelay = 2 * time.Second
 }
 
 type limitedBuffer struct {

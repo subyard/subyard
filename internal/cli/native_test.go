@@ -26,6 +26,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -4614,7 +4615,7 @@ func TestProjectAdaptersReceiveGoResolvedSnapshotAndGoCommitsState(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if execution.Commit != projectCommitPut || execution.Environment["SUBYARD_PROJECT_SNAPSHOT"] != "1" ||
+	if execution.Commit != projects.CommitPut || execution.Environment["SUBYARD_PROJECT_SNAPSHOT"] != "1" ||
 		execution.Environment["SUBYARD_PROJECT_HOST_PATH"] != projectPath ||
 		execution.Environment["SUBYARD_PROJECT_YARD_PATH"] != state.YardPath(execution.Record.ProjectID) ||
 		execution.Record.ProjectID != "Demo" || execution.Record.Name != "Demo" ||
@@ -4628,13 +4629,13 @@ func TestProjectAdaptersReceiveGoResolvedSnapshotAndGoCommitsState(t *testing.T)
 	if _, err := store.Get(context.Background(), execution.Record.ProjectID); !errors.Is(err, state.ErrNotFound) {
 		t.Fatalf("project state was published before the adapter succeeded: %v", err)
 	}
-	if err := program.reserveProjectExecution(context.Background(), execution); err != nil {
+	if err := program.projects().Reserve(context.Background(), execution); err != nil {
 		t.Fatal(err)
 	}
 	if execution.Reservation == nil || execution.OperationID != execution.Reservation.OperationID {
 		t.Fatalf("post-consent reservation was not acquired: %#v", execution.Reservation)
 	}
-	if err := program.commitProjectExecution(context.Background(), execution); err != nil {
+	if err := program.projects().Commit(context.Background(), execution); err != nil {
 		t.Fatal(err)
 	}
 	record, err := store.Get(context.Background(), execution.Record.ProjectID)
@@ -4654,7 +4655,7 @@ func TestProjectAdaptersReceiveGoResolvedSnapshotAndGoCommitsState(t *testing.T)
 		second.OperationID != "op-second" {
 		t.Fatalf("second basename admission = %#v, %v", second, err)
 	}
-	program.abortProjectExecution(context.Background(), second)
+	program.projects().Abort(context.Background(), second)
 	program.env["SUBYARD_OPERATION_ID"] = "op-explicit"
 	if _, err := program.prepareProjectImport(
 		context.Background(), loaded, "sync",
@@ -4702,21 +4703,21 @@ func TestProjectExecutionBuildsTypedActionVariants(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		command   string
-		execution projectExecution
+		execution projects.Execution
 		action    domain.ActionID
 		changed   bool
 	}{
-		{name: "sync no-op", command: "sync", execution: projectExecution{Record: record}, action: "project.sync"},
-		{name: "sync changed", command: "sync", execution: projectExecution{Record: record, ActionChanged: true}, action: "project.sync", changed: true},
-		{name: "bind", command: "bind", execution: projectExecution{Record: record, ActionChanged: true}, action: "project.bind", changed: true},
-		{name: "clone", command: "clone", execution: projectExecution{Record: record, ActionChanged: true}, action: "project.clone", changed: true},
-		{name: "export", command: "export", execution: projectExecution{Record: record, ActionChanged: true}, action: "project.export-patch", changed: true},
-		{name: "up", command: "up", execution: projectExecution{Record: record, ActionChanged: true, Environment: map[string]string{}}, action: "project.environment.up", changed: true},
-		{name: "rebuild", command: "up", execution: projectExecution{Record: record, ActionChanged: true, Environment: map[string]string{"SUBYARD_PROJECT_REBUILD": "1"}}, action: "project.environment.rebuild", changed: true},
-		{name: "down", command: "down", execution: projectExecution{Record: record, ActionChanged: true}, action: "project.environment.down", changed: true},
+		{name: "sync no-op", command: "sync", execution: projects.Execution{Record: record}, action: "project.sync"},
+		{name: "sync changed", command: "sync", execution: projects.Execution{Record: record, ActionChanged: true}, action: "project.sync", changed: true},
+		{name: "bind", command: "bind", execution: projects.Execution{Record: record, ActionChanged: true}, action: "project.bind", changed: true},
+		{name: "clone", command: "clone", execution: projects.Execution{Record: record, ActionChanged: true}, action: "project.clone", changed: true},
+		{name: "export", command: "export", execution: projects.Execution{Record: record, ActionChanged: true}, action: "project.export-patch", changed: true},
+		{name: "up", command: "up", execution: projects.Execution{Record: record, ActionChanged: true, Environment: map[string]string{}}, action: "project.environment.up", changed: true},
+		{name: "rebuild", command: "up", execution: projects.Execution{Record: record, ActionChanged: true, Environment: map[string]string{"SUBYARD_PROJECT_REBUILD": "1"}}, action: "project.environment.rebuild", changed: true},
+		{name: "down", command: "down", execution: projects.Execution{Record: record, ActionChanged: true}, action: "project.environment.down", changed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			action, delta, err := test.execution.actionPlan(test.command)
+			action, delta, err := test.execution.ActionPlan(test.command)
 			if err != nil || action != test.action || delta.Changed != test.changed {
 				t.Fatalf("action=%q delta=%#v err=%v", action, delta, err)
 			}
@@ -4764,7 +4765,7 @@ func TestExistingProjectExportCarriesOperationIDIntoAssessment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closePreparedSourceFixture(t, execution) })
-	if err := program.observeProjectAction(context.Background(), "export", execution); err != nil {
+	if err := program.projects().Observe(context.Background(), "export", execution); err != nil {
 		t.Fatalf("ordinary export assessment rejected the CLI operation ID: %v", err)
 	}
 	if execution.OperationID != "operation-export" {
@@ -4774,9 +4775,9 @@ func TestExistingProjectExportCarriesOperationIDIntoAssessment(t *testing.T) {
 
 // Assessment retains the prepared archive for apply; the command boundary
 // normally closes it, so tests that stop at assessment close it themselves.
-func closePreparedSourceFixture(t *testing.T, execution *projectExecution) {
+func closePreparedSourceFixture(t *testing.T, execution *projects.Execution) {
 	t.Helper()
-	if err := execution.closePreparedSource(); err != nil {
+	if err := execution.CloseSource(); err != nil {
 		t.Error("close prepared project source:", err)
 	}
 }
@@ -4820,8 +4821,8 @@ func TestObserveProjectBindDetectsConvergenceAndConflicts(t *testing.T) {
 					return ports.InstanceExecResult{Stdout: []byte("match"), ExitCode: 0}, nil
 				}},
 			}}
-			execution := &projectExecution{Loaded: loaded, Record: record}
-			err := program.observeProjectAction(context.Background(), "bind", execution)
+			execution := &projects.Execution{Loaded: loaded, Record: record}
+			err := program.projects().Observe(context.Background(), "bind", execution)
 			if (err != nil) != test.wantError || execution.ActionChanged != test.changed {
 				t.Fatalf("changed=%t err=%v", execution.ActionChanged, err)
 			}
@@ -4853,12 +4854,12 @@ func TestObserveProjectActionDetectsExportAndEnvironmentNoOps(t *testing.T) {
 				WorkingDir: root, Incus: lifecycleIncus(), ProjectData: probe,
 				ProjectArchive: projectActionArchive("archive"),
 			})
-			execution := &projectExecution{
+			execution := &projects.Execution{
 				Loaded: config.Loaded{Context: domain.Context{AccessKind: domain.AccessLocal}},
 				Record: record, OperationID: "operation-export-assessment",
 			}
 			t.Cleanup(func() { closePreparedSourceFixture(t, execution) })
-			if err := program.observeProjectAction(context.Background(), "export", execution); err != nil {
+			if err := program.projects().Observe(context.Background(), "export", execution); err != nil {
 				t.Fatal(err)
 			}
 			if execution.ActionChanged != test.changed {
@@ -4879,11 +4880,11 @@ func TestObserveProjectActionDetectsExportAndEnvironmentNoOps(t *testing.T) {
 		})
 		environmentRecord := record
 		environmentRecord.Target = "fixture"
-		execution := &projectExecution{
+		execution := &projects.Execution{
 			Loaded: config.Loaded{Context: domain.Context{AccessKind: domain.AccessLocal}},
 			Record: environmentRecord, Environment: map[string]string{},
 		}
-		err = program.observeProjectAction(context.Background(), "up", execution)
+		err = program.projects().Observe(context.Background(), "up", execution)
 		if err == nil || !strings.Contains(err.Error(), "not owned") {
 			t.Fatalf("unowned environment error=%v", err)
 		}
@@ -4904,11 +4905,11 @@ func TestObserveProjectActionDetectsExportAndEnvironmentNoOps(t *testing.T) {
 		})
 		environmentRecord := record
 		environmentRecord.Target = "fixture"
-		execution := &projectExecution{
+		execution := &projects.Execution{
 			Loaded: config.Loaded{Context: domain.Context{AccessKind: domain.AccessLocal}},
 			Record: environmentRecord, Environment: map[string]string{},
 		}
-		err = program.observeProjectAction(context.Background(), "up", execution)
+		err = program.projects().Observe(context.Background(), "up", execution)
 		if err == nil || !strings.Contains(err.Error(), "--rebuild") {
 			t.Fatalf("manifest drift error=%v", err)
 		}
@@ -4950,24 +4951,24 @@ func TestObserveProjectActionDetectsExportAndEnvironmentNoOps(t *testing.T) {
 				RepositoryRoot: root, Program: "yard", Environment: environment,
 				WorkingDir: root, Incus: lifecycleIncus(), ProjectData: probe,
 			})
-			execution := &projectExecution{
+			execution := &projects.Execution{
 				Loaded: config.Loaded{Context: domain.Context{AccessKind: domain.AccessLocal}},
 				Record: environmentRecord, Environment: map[string]string{},
 			}
 			if test.rebuild {
 				execution.Environment["SUBYARD_PROJECT_REBUILD"] = "1"
 			}
-			err = program.observeProjectAction(context.Background(), test.command, execution)
+			err = program.projects().Observe(context.Background(), test.command, execution)
 			if (err != nil) != test.wantError || execution.ActionChanged != test.changed {
 				t.Fatalf("changed=%t err=%v", execution.ActionChanged, err)
 			}
 			if test.wantError {
 				return
 			}
-			if execution.environmentObserved != observation || execution.approvedEnvironment != observation {
+			if execution.EnvironmentObserved != observation || execution.ApprovedEnvironment != observation {
 				t.Fatal("native private observation was replaced by its public projection")
 			}
-			steps := execution.operationSteps(test.command)
+			steps := execution.OperationSteps(test.command)
 			if err := domain.ValidateOperationSteps(steps); err != nil {
 				t.Fatalf("native TSV observation cannot form an operation plan: %v", err)
 			}
@@ -4978,7 +4979,7 @@ func TestObserveProjectActionDetectsExportAndEnvironmentNoOps(t *testing.T) {
 			if steps[0].Observed != wantObserved || strings.ContainsAny(steps[0].Observed, "\t\r\n") {
 				t.Fatal("public observation lost power/fingerprint or contains native control characters")
 			}
-			action, delta, err := execution.actionPlan(test.command)
+			action, delta, err := execution.ActionPlan(test.command)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -4994,12 +4995,12 @@ func TestObserveProjectActionDetectsExportAndEnvironmentNoOps(t *testing.T) {
 			if test.state == "missing" {
 				return
 			}
-			binding := execution.sourceBinding()
+			binding := execution.Binding()
 			observation = test.state + "\t" + strings.Repeat("b", 64) + "\t1\tDemo\tfixture"
-			if err := program.observeProjectAction(context.Background(), test.command, execution); !errors.Is(err, domain.ErrPlanStale) {
+			if err := program.projects().Observe(context.Background(), test.command, execution); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("public projection weakened native identity CAS: %v", err)
 			}
-			if execution.sourceBinding() != binding || strings.Contains(execution.approvedEnvironment, strings.Repeat("b", 64)) {
+			if execution.Binding() != binding || strings.Contains(execution.ApprovedEnvironment, strings.Repeat("b", 64)) {
 				t.Fatal("native identity drift replaced the private approved binding")
 			}
 		})
@@ -5038,7 +5039,7 @@ func TestProjectReservationRejectsIdentityDriftAfterConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.AbortAdmission(context.Background(), competing.Reservation.OperationID)
-	if err := program.reserveProjectExecution(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
+	if err := program.projects().Reserve(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("identity drift was accepted: %v", err)
 	}
 	if execution.Reservation != nil {
@@ -5093,7 +5094,7 @@ printf '%s\n' '{"projectId":"Demo-2","name":"Demo-2","existing":null}'
 	loaded := config.Loaded{Context: domain.Context{
 		AccessKind: domain.AccessRemote, OwnerEndpoint: "dev@owner.example", SSHHost: "yard",
 	}, Environment: map[string]string{"ALLOWS_PROJECTS": "false"}}
-	admission, err := program.previewProjectAdmission(
+	admission, err := program.projects().PreviewAdmission(
 		context.Background(), loaded, nil, "/host/Demo", domain.ProjectSync, "Demo", false,
 	)
 	if err != nil {
@@ -5115,33 +5116,22 @@ printf '%s\n' '{"projectId":"Demo-2","name":"Demo-2","reserved":true,"existing":
 		options: Options{WorkingDir: testkit.TempDir(t), Stderr: io.Discard},
 		env:     map[string]string{"PATH": fakeBin, "SUBYARD_OPERATION_ID": "reserve-operation"},
 	}
-	execution := &projectExecution{
+	execution := &projects.Execution{
 		Loaded: config.Loaded{Context: domain.Context{
 			AccessKind: domain.AccessRemote, OwnerEndpoint: "dev@owner.example", SSHHost: "yard",
 		}},
-		ExplicitName: true, Commit: projectCommitPut, OperationID: "reserve-operation", RequestedName: "Demo",
+		ExplicitName: true, Commit: projects.CommitPut, OperationID: "reserve-operation", RequestedName: "Demo",
 		Record: domain.ProjectRecord{
 			Schema: 1, IdentityVersion: 2, ProjectID: "Demo", Name: "Demo",
 			HostPath: "/host/Demo", SourceKey: state.SourceKey("/host/Demo"),
 			YardPath: state.YardPath("Demo"), Mode: domain.ProjectSync, SSHHost: "yard", Target: "yard",
 		},
 	}
-	if err := program.reserveProjectExecution(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
+	if err := program.projects().Reserve(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("remote identity drift was accepted: %v", err)
 	}
 	if execution.RemoteReserved {
 		t.Fatal("stale remote reservation was retained")
-	}
-}
-
-func TestProjectParsersRejectEmptyExplicitName(t *testing.T) {
-	if _, _, _, _, err := parseProjectImportArguments([]string{"--name="}); err == nil {
-		t.Fatal("import accepted an empty explicit project name")
-	}
-	if _, _, _, _, _, err := parseProjectCloneArguments(
-		[]string{"https://example.invalid/demo.git", "--name="},
-	); err == nil {
-		t.Fatal("clone accepted an empty explicit project name")
 	}
 }
 
@@ -5163,7 +5153,7 @@ func TestProjectImportAndCloneAllocateSameBasenameInEitherOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			program.env["SUBYARD_OPERATION_ID"] = "op-first"
-			var firstRun *projectExecution
+			var firstRun *projects.Execution
 			if first == "bind" {
 				firstRun, err = program.prepareProjectImport(
 					context.Background(), loaded, "bind", []string{projectPath},
@@ -5177,12 +5167,12 @@ func TestProjectImportAndCloneAllocateSameBasenameInEitherOrder(t *testing.T) {
 			if err != nil || firstRun.Record.ProjectID != "Demo" {
 				t.Fatalf("first admission = %#v, %v", firstRun, err)
 			}
-			if err := program.commitProjectExecution(context.Background(), firstRun); err != nil {
+			if err := program.projects().Commit(context.Background(), firstRun); err != nil {
 				t.Fatal(err)
 			}
 
 			program.env["SUBYARD_OPERATION_ID"] = "op-second"
-			var secondRun *projectExecution
+			var secondRun *projects.Execution
 			if first == "bind" {
 				secondRun, err = program.prepareProjectClone(
 					context.Background(), loaded,
@@ -5196,7 +5186,7 @@ func TestProjectImportAndCloneAllocateSameBasenameInEitherOrder(t *testing.T) {
 			if err != nil || secondRun.Record.ProjectID != "Demo-2" {
 				t.Fatalf("second admission = %#v, %v", secondRun, err)
 			}
-			if err := program.commitProjectExecution(context.Background(), secondRun); err != nil {
+			if err := program.projects().Commit(context.Background(), secondRun); err != nil {
 				t.Fatal(err)
 			}
 
@@ -5211,7 +5201,7 @@ func TestProjectImportAndCloneAllocateSameBasenameInEitherOrder(t *testing.T) {
 			if err != nil || thirdRun.Record.ProjectID != "Demo-3" {
 				t.Fatalf("third admission = %#v, %v", thirdRun, err)
 			}
-			program.abortProjectExecution(context.Background(), thirdRun)
+			program.projects().Abort(context.Background(), thirdRun)
 
 			program.env["SUBYARD_OPERATION_ID"] = "op-repeat"
 			repeated, err := program.prepareProjectClone(
@@ -5303,12 +5293,12 @@ func TestProjectSelectionRoutesAcrossYardsBeforeAdapter(t *testing.T) {
 		execution.Environment["SUBYARD_PROJECT_SSH_HOST"] != "yard-other" {
 		t.Fatalf("project was not routed before adapter launch: %#v", execution)
 	}
-	if selected, err := program.routeProjectSource(
+	if selected, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, "/host/Unknown", "",
 	); err != nil || selected != "default" {
 		t.Fatalf("zero source matches routed to %q: %v", selected, err)
 	}
-	if selected, err := program.routeProjectSource(
+	if selected, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, record.HostPath, "",
 	); err != nil || selected != "other" {
 		t.Fatalf("one source match routed to %q: %v", selected, err)
@@ -5325,12 +5315,12 @@ func TestProjectSelectionRoutesAcrossYardsBeforeAdapter(t *testing.T) {
 	if err := defaultStore.Put(context.Background(), defaultRecord); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := program.routeProjectSource(
+	if _, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, record.HostPath, "",
 	); err == nil || !strings.Contains(err.Error(), "default other") {
 		t.Fatalf("multiple source matches were not rejected: %v", err)
 	}
-	if selected, err := program.routeProjectSource(
+	if selected, err := program.projects().RouteSource(
 		context.Background(), loaded.Context, record.HostPath, "other",
 	); err != nil || selected != "other" {
 		t.Fatalf("explicit source route = %q, %v", selected, err)
@@ -5367,13 +5357,13 @@ func TestProjectSelectorsDoNotLetBareNamesBeShadowedByHostPaths(t *testing.T) {
 	}
 
 	for _, selector := range []string{"Subyard", registered.ProjectID, "default/Subyard"} {
-		local, resolveErr := program.resolveLocalProject(
+		local, resolveErr := program.projects().ResolveLocal(
 			context.Background(), loaded.Context, store, selector,
 		)
 		if resolveErr != nil || local.Record.ProjectID != registered.ProjectID {
 			t.Fatalf("local selector %q resolved to %#v: %v", selector, local, resolveErr)
 		}
-		global, resolveErr := program.resolveGlobalProject(context.Background(), loaded.Context, selector)
+		global, resolveErr := program.projects().ResolveGlobal(context.Background(), loaded.Context, selector)
 		if resolveErr != nil || global.Record.ProjectID != registered.ProjectID {
 			t.Fatalf("global selector %q resolved to %#v: %v", selector, global, resolveErr)
 		}
@@ -5389,13 +5379,13 @@ func TestProjectSelectorsDoNotLetBareNamesBeShadowedByHostPaths(t *testing.T) {
 	}
 
 	for _, selector := range []string{"./Subyard", collidingPath} {
-		if _, resolveErr := program.resolveLocalProject(
+		if _, resolveErr := program.projects().ResolveLocal(
 			context.Background(), loaded.Context, store, selector,
 		); resolveErr == nil || !strings.Contains(resolveErr.Error(), selector) ||
 			strings.Contains(resolveErr.Error(), pathID) {
 			t.Fatalf("local explicit path %q returned unexpected error: %v", selector, resolveErr)
 		}
-		if _, resolveErr := program.resolveGlobalProject(
+		if _, resolveErr := program.projects().ResolveGlobal(
 			context.Background(), loaded.Context, selector,
 		); resolveErr == nil || !strings.Contains(resolveErr.Error(), selector) ||
 			strings.Contains(resolveErr.Error(), pathID) {
@@ -5413,35 +5403,15 @@ func TestProjectSelectorsDoNotLetBareNamesBeShadowedByHostPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, selector := range []string{"./Subyard", collidingPath} {
-		local, resolveErr := program.resolveLocalProject(
+		local, resolveErr := program.projects().ResolveLocal(
 			context.Background(), loaded.Context, store, selector,
 		)
 		if resolveErr != nil || local.Record.ProjectID != pathID {
 			t.Fatalf("local explicit path %q resolved to %#v: %v", selector, local, resolveErr)
 		}
-		global, resolveErr := program.resolveGlobalProject(context.Background(), loaded.Context, selector)
+		global, resolveErr := program.projects().ResolveGlobal(context.Background(), loaded.Context, selector)
 		if resolveErr != nil || global.Record.ProjectID != pathID {
 			t.Fatalf("global explicit path %q resolved to %#v: %v", selector, global, resolveErr)
-		}
-	}
-}
-
-func TestExplicitProjectPathSyntax(t *testing.T) {
-	for _, test := range []struct {
-		selector string
-		want     bool
-	}{
-		{selector: "Subyard"},
-		{selector: "Subyard-d2dfd1fb"},
-		{selector: "default/Subyard"},
-		{selector: "." + string(filepath.Separator) + "Subyard", want: true},
-		{selector: ".." + string(filepath.Separator) + "Subyard", want: true},
-		{selector: ".", want: true},
-		{selector: "..", want: true},
-		{selector: filepath.Join(string(filepath.Separator), "srv", "Subyard"), want: true},
-	} {
-		if got := isExplicitProjectPath(test.selector); got != test.want {
-			t.Fatalf("isExplicitProjectPath(%q) = %t, want %t", test.selector, got, test.want)
 		}
 	}
 }

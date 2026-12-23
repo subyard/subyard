@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -430,7 +431,7 @@ func TestCopiedIdentityRecordIsReplacedAndOwnsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	marked := incus.Instances[work.IncusProject+"/"+work.YardInstanceName].Config
-	if localYardID(copied.Context) != "" || domain.YardMarkerOwned(marked, "user.subyard.name", "copy", id) {
+	if yards.LocalID(copied.Context) != "" || domain.YardMarkerOwned(marked, "user.subyard.name", "copy", id) {
 		t.Fatal("a copied record claimed the original yard's instance")
 	}
 	if err := owner.cli.initYardID(ctx, copied, false); err != nil {
@@ -439,7 +440,7 @@ func TestCopiedIdentityRecordIsReplacedAndOwnsNothing(t *testing.T) {
 	if again, _ := config.ReadYardID(home, "copy"); again == id || !domain.YardIDShape(again) {
 		t.Fatalf("copy ID = %q", again)
 	}
-	if kept, _ := config.ReadYardID(home, "work"); kept != id || localYardID(work) != id {
+	if kept, _ := config.ReadYardID(home, "work"); kept != id || yards.LocalID(work) != id {
 		t.Fatalf("original ID = %q", kept)
 	}
 }
@@ -457,7 +458,7 @@ func TestYardIDsActivationRecordsFlatLayoutYards(t *testing.T) {
 	if err := owner.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := config.ReadYardID(home, "work"); err != nil || id == "" || localYardID(work) != id {
+	if id, err := config.ReadYardID(home, "work"); err != nil || id == "" || yards.LocalID(work) != id {
 		t.Fatalf("flat yard ID = %q, %v", id, err)
 	}
 	if observation, err := owner.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observation.Converged {
@@ -482,7 +483,7 @@ func TestYardIDsActivationSkipsAYardNamedLikeAnIDWithAWarning(t *testing.T) {
 	if _, statErr := os.Lstat(config.YardIdentityPath(home, yardIDOne)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("UUID-named yard got an identity: %v", statErr)
 	}
-	if loaded, err := owner.cli.loadNativeTargetContext(yardIDOne, home, nil, ""); err != nil || localYardID(loaded.Context) != "" {
+	if loaded, err := owner.cli.loadNativeTargetContext(yardIDOne, home, nil, ""); err != nil || yards.LocalID(loaded.Context) != "" {
 		t.Fatalf("UUID-named yard = %v", err)
 	}
 }
@@ -514,19 +515,19 @@ func TestHardCleanupRequiresTheInstancesOwnNameMarker(t *testing.T) {
 func TestKeysYardIDReportsAnUnreliableIdentity(t *testing.T) {
 	home := testkit.TempDir(t)
 	work := domain.Context{YardName: "work", Paths: domain.RuntimePaths{ConfigHome: home}}
-	if id, err := keysYardID(work); id != "" || err != nil {
+	if id, err := yards.KeysID(work); id != "" || err != nil {
 		t.Fatalf("yard without a record = %q, %v; want no ID", id, err)
 	}
 	writeConfigCommandFile(t, config.YardIdentityPath(home, "work"), `{"schema":1,"id":"`+yardIDOne+`"}`+"\n")
-	if id, err := keysYardID(work); id != yardIDOne || err != nil {
+	if id, err := yards.KeysID(work); id != yardIDOne || err != nil {
 		t.Fatalf("yard with its record = %q, %v; want %s", id, err, yardIDOne)
 	}
 	writeConfigCommandFile(t, config.YardIdentityPath(home, "copy"), `{"schema":1,"id":"`+yardIDOne+`"}`+"\n")
-	if id, err := keysYardID(work); id != "" || err == nil {
+	if id, err := yards.KeysID(work); id != "" || err == nil {
 		t.Fatalf("yard whose ID another yard records = %q, %v; want an error", id, err)
 	}
 	writeConfigCommandFile(t, config.YardIdentityPath(home, "work"), "{not json\n")
-	if id, err := keysYardID(work); id != "" || err == nil {
+	if id, err := yards.KeysID(work); id != "" || err == nil {
 		t.Fatalf("yard with an unreadable record = %q, %v; want an error", id, err)
 	}
 }

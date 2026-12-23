@@ -148,6 +148,22 @@ type ProjectExportStore interface {
 	Publish(context.Context, string, []byte) (string, error)
 }
 
+// ProjectExportPreparer is a ProjectExportStore that can capture the exact
+// destination of a project's next patch without creating it.
+type ProjectExportPreparer interface {
+	PrepareExport(projectID string) (PreparedProjectExport, error)
+}
+
+// PreparedProjectExport is the captured destination of one project patch.
+type PreparedProjectExport interface {
+	ProjectExportStore
+	Path() string
+	// Binding identifies the captured destination in an operation plan.
+	Binding() string
+	// Check refuses a destination that changed since it was captured.
+	Check() error
+}
+
 type VSCode interface {
 	Run(context.Context, ...string) ([]byte, error)
 }

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/command"
 	"path/filepath"
 	"strings"
@@ -48,11 +49,11 @@ func (cli *CLI) admitDeveloperIdentity(ctx context.Context, yard string, family 
 	loaded, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: firstNonempty(cli.baseEnv["SUBYARD_OPERATOR_HOME"], cli.baseEnv["HOME"]), YardName: yard, Environment: cli.baseEnv})
 	if err != nil {
 		// Configuration refusals render without values; the gate's own texts stay as they are.
-		return false, yardLoadError(yard, root, err)
+		return false, owners.YardLoadError(yard, root, err)
 	}
 	peers, err := cli.powerYardContexts(loaded)
 	if err != nil {
-		return false, inventoryLoadError{prefix: "load registered yards", home: root, cause: err}
+		return false, owners.LoadError{Prefix: "load registered yards", Home: root, Cause: err}
 	}
 	inputs, err := cli.captureOwnerInputs(loaded, "", peers)
 	if err != nil {

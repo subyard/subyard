@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -46,6 +47,27 @@ func TestDomainAndPortsHaveNoPlatformDependencies(t *testing.T) {
 	}
 }
 
+// A use case reaches adapters only through ports, so no package it depends on
+// may import one either.
+func TestApplicationReachesNoAdapterTransitively(t *testing.T) {
+	output, err := exec.Command("go", "list", "-f", `{{.ImportPath}} {{join .Deps " "}}`, "../application/...").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("go list returned %d application packages", len(lines))
+	}
+	for _, line := range lines {
+		packages := strings.Fields(line)
+		for _, dependency := range packages[1:] {
+			if strings.Contains(dependency, "/internal/adapters/") {
+				t.Errorf("%s reaches adapter %s", packages[0], dependency)
+			}
+		}
+	}
+}
+
 // The operation lifecycle, the release gate verdict and the port
 // constructors sit below presentation: none of them imports the CLI.
 func TestLowerLayersDoNotImportTheCLI(t *testing.T) {
@@ -61,9 +83,9 @@ func TestLowerLayersDoNotImportTheCLI(t *testing.T) {
 	}
 }
 
-// While the CLI still asks wiring for its native ports, only the CLI and the
-// commands may import wiring: no other package reaches adapters through it.
-func TestOnlyTheCLIAndCommandsImportWiring(t *testing.T) {
+// The commands choose the native adapters: they import wiring and inject its
+// ports, so no other package reaches adapters through it.
+func TestOnlyCommandsImportWiring(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
 	walkGoFiles(t, root, func(path string, file *ast.File) {
 		name, err := filepath.Rel(root, path)
@@ -71,11 +93,11 @@ func TestOnlyTheCLIAndCommandsImportWiring(t *testing.T) {
 			t.Fatal(err)
 		}
 		name = filepath.ToSlash(name)
-		if strings.HasPrefix(name, "internal/cli/") || strings.HasPrefix(name, "cmd/") {
+		if strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "tests/helpers/") {
 			return
 		}
 		if slices.Contains(imports(file), "github.com/Subyard/Subyard/internal/wiring") {
-			t.Errorf("%s imports internal/wiring; only internal/cli and cmd may", name)
+			t.Errorf("%s imports internal/wiring; only the commands may", name)
 		}
 	})
 }
@@ -88,7 +110,6 @@ var cliAdapterImports = map[string][]string{
 	"check.go":                          {"hostruntime"},
 	"cleanup_hard.go":                   {"reconcileruntime"},
 	"client_integrations.go":            {"codexdesktop"},
-	"client_projects.go":                {"transport"},
 	"cli.go":                            {"hostruntime", "releaseruntime", "shelladapter", "statusruntime"},
 	"config_alias_repair.go":            {"releaseruntime"},
 	"config_apply_gate.go":              {"releaseruntime"},
@@ -96,7 +117,6 @@ var cliAdapterImports = map[string][]string{
 	"config_diagnostics.go":             {"reconcileruntime"},
 	"config_prepared.go":                {"configmaterial"},
 	"disk_tmp.go":                       {"reconcileruntime"},
-	"host_rename_source.go":             {"releaseruntime"},
 	"init_adoption.go":                  {"reconcileruntime"},
 	"init_developer_identity.go":        {"reconcileruntime"},
 	"init.go":                           {"reconcileruntime"},
@@ -116,18 +136,14 @@ var cliAdapterImports = map[string][]string{
 	"lifecycle_steps.go":                {"reconcileruntime", "sshagentruntime"},
 	"migrate.go":                        {"releaseruntime"},
 	"network_commands.go":               {"hostruntime", "networkruntime"},
-	"owner_inventory.go":                {"transport"},
 	"prepared_command.go":               {"hostruntime", "reconcileruntime", "remotecontrol"},
 	"profile_activation.go":             {"reconcileruntime"},
-	"project_export_plan.go":            {"projectruntime"},
-	"project_remote_plan.go":            {"reconcileruntime"},
 	"provision_endpoint.go":             {"hostruntime"},
 	"registered_yard_migration.go":      {"reconcileruntime"},
 	"release_configuration.go":          {"reconcileruntime"},
 	"release_pending_init.go":           {"reconcileruntime"},
 	"release_source_activation.go":      {"reconcileruntime"},
 	"release_transition.go":             {"hostruntime", "reconcileruntime", "releaseruntime"},
-	"remote_operation.go":               {"transport"},
 	"resource_bootstrap.go":             {"reconcileruntime"},
 	"resource_ingress.go":               {"hostruntime"},
 	"security.go":                       {"securityruntime"},
@@ -135,7 +151,7 @@ var cliAdapterImports = map[string][]string{
 	"space.go":                          {"statusruntime"},
 	"ssh_agent.go":                      {"sshagentruntime"},
 	"ssh_trust.go":                      {"remotecontrol", "transport"},
-	"status_release.go":                 {"releaseruntime", "transport"},
+	"status_release.go":                 {"releaseruntime"},
 	"teardown_full_apply.go":            {"sshagentruntime"},
 	"teardown_full.go":                  {"incusclient", "releaseruntime", "sshagentruntime"},
 	"teardown_full_legacy_ownership.go": {"releaseruntime"},
@@ -143,8 +159,6 @@ var cliAdapterImports = map[string][]string{
 	"test_vms.go":                       {"testvmsruntime"},
 	"update.go":                         {"hostruntime", "releaseruntime"},
 	"update_path.go":                    {"releaseruntime"},
-	"yard_rename_adoption.go":           {"credentialruntime"},
-	"yard_rename.go":                    {"credentialruntime", "networkruntime", "sshagentruntime"},
 	"yard_scoped_gate.go":               {"releaseruntime"},
 	"yard_state.go":                     {"statusruntime"},
 }

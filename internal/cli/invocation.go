@@ -12,6 +12,8 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -294,8 +296,8 @@ func (cli *CLI) auditQuery(inv *invocation) bool {
 			return err == nil && cli.resources.VerbReadOnly(inv.resource.Command, request.Verb)
 		}
 	case command.FamilyClientProjects:
-		request, err := parseClientProjectsArguments(inv.args)
-		return err == nil && request.check
+		request, err := grammar.ParseClientProjects(inv.args)
+		return err == nil && request.Check
 	case command.FamilySSHAgent:
 		request, err := parseSSHAgentArguments(inv.args)
 		return err == nil && request.verb == "status"
@@ -491,7 +493,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	}
 	inv.target = target
 	if inv.admission.ownerRecovery {
-		if err := cli.recoverLocalHostRename(inv.ctx, inv.target.loaded); err != nil {
+		if err := cli.hosts().RecoverLocalRename(inv.ctx, inv.target.loaded); err != nil {
 			cli.errorf("recover owner HostID rename: %v", err)
 			return 1, true
 		}
@@ -617,34 +619,34 @@ func (cli *CLI) routeCanonicalYard(inv *invocation, loaded *config.Loaded) (int,
 		}
 	}
 	readOnlyRoute := inv.admission.readOnlyRoute
-	var results []ownerInventoryResult
+	var results []owners.Result
 	if readOnly && !request.Help && !(inv.core && inv.definition.Family == command.FamilyTestVMs && request.TestVMLogs) {
-		results = cli.allOwnerInventoriesForQueries(ctx, base, false)
+		results = cli.owners().AllForQueries(ctx, base, false)
 	} else if readOnlyRoute {
-		results = cli.allOwnerInventoriesReadOnly(ctx, base, false)
+		results = cli.owners().AllReadOnly(ctx, base, false)
 	} else {
-		results = cli.allOwnerInventories(ctx, base, false)
+		results = cli.owners().All(ctx, base, false)
 	}
-	selected, _, selectErr := selectOwnerYards(results, canonical)
+	selected, _, selectErr := owners.SelectYards(results, canonical)
 	if selectErr != nil {
 		return 0, false, selectErr
 	}
-	if inv.core && inv.definition.Family == command.FamilyProject && errors.Is(selected[0].err, ownerinventory.ErrIntegrity) {
-		return 0, false, fmt.Errorf("resolve canonical project owner: %w", selected[0].err)
+	if inv.core && inv.definition.Family == command.FamilyProject && errors.Is(selected[0].Err, ownerinventory.ErrIntegrity) {
+		return 0, false, fmt.Errorf("resolve canonical project owner: %w", selected[0].Err)
 	}
-	hostID := selected[0].inventory.HostID
-	yardName := selected[0].inventory.Yards[0].Name
+	hostID := selected[0].Inventory.HostID
+	yardName := selected[0].Inventory.Yards[0].Name
 	var routeName string
 	var routeErr error
 	if readOnlyRoute {
-		routeName, _, routeErr = cli.ownerYardRouteReadOnly(ctx, base, hostID, yardName)
+		routeName, _, routeErr = cli.owners().YardRouteReadOnly(ctx, base, hostID, yardName)
 	} else {
-		routeName, _, routeErr = cli.ownerYardRoute(ctx, base, hostID, yardName)
+		routeName, _, routeErr = cli.owners().YardRoute(ctx, base, hostID, yardName)
 	}
 	if routeErr != nil {
 		return 0, false, routeErr
 	}
-	if dynamic, ok := cli.inventoryRoutes[routeName]; ok {
+	if dynamic, ok := cli.ownerRoutes.Yards[routeName]; ok {
 		*loaded = dynamic
 		return 0, false, nil
 	}
@@ -806,7 +808,7 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 			return cli.dispatchPrepared(inv, loaded, assumeYes)
 		}
 	}
-	var projectRun *projectExecution
+	var projectRun *projects.Execution
 	if !inv.request.Help {
 		var err error
 		projectRun, err = cli.prepareProjectExecution(
@@ -822,7 +824,7 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		}
 	}
 	if projectRun != nil {
-		defer cli.abortProjectExecution(context.Background(), projectRun)
+		defer cli.projects().Abort(context.Background(), projectRun)
 		loaded = projectRun.Loaded
 		inv.target.loaded, inv.target.context = loaded, loaded.Context
 		inv.args = projectRun.Arguments
@@ -846,13 +848,13 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		}
 		return 1
 	}
-	releaseProject, projectErr := cli.beginProjectMutation(ctx, projectRun)
+	releaseProject, projectErr := cli.projects().BeginMutation(ctx, projectRun)
 	if projectErr != nil {
 		cli.errorf("prepare %s: %v", inv.name, projectErr)
 		return 1
 	}
 	defer func() {
-		cli.abortProjectExecution(context.Background(), projectRun)
+		cli.projects().Abort(context.Background(), projectRun)
 		releaseProject()
 	}()
 	if route == domain.TargetRemoteOwner {

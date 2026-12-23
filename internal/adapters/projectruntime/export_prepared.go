@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -24,6 +25,20 @@ type PreparedPatchStore struct {
 	path, directory, ancestor string
 	before, ancestorBefore    os.FileInfo
 	created                   bool
+}
+
+var (
+	_ ports.ProjectExportPreparer = PatchStore{}
+	_ ports.PreparedProjectExport = (*PreparedPatchStore)(nil)
+)
+
+// PrepareExport is Prepare behind the port.
+func (store PatchStore) PrepareExport(projectID string) (ports.PreparedProjectExport, error) {
+	prepared, err := store.Prepare(projectID)
+	if err != nil {
+		return nil, err
+	}
+	return prepared, nil
 }
 
 func (store PatchStore) Prepare(projectID string) (*PreparedPatchStore, error) {

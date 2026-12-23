@@ -6,14 +6,13 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/wiring"
 )
 
 func (cli *CLI) localAddresses() ([]netip.Addr, error) {
 	if cli.options.LocalAddresses != nil {
 		return cli.options.LocalAddresses()
 	}
-	return wiring.LocalAddresses()
+	return cli.native().LocalAddresses()
 }
 
 func displayYardState(state string, startState domain.StartState) string {

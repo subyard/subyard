@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"slices"
 
@@ -43,7 +44,7 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 	if errors.Is(err, domain.ErrPlanStale) {
 		code = 1
 	}
-	if usageFailure || errors.Is(err, errNetworkUsage) || errors.Is(err, errHostUsage) || errors.Is(err, errConfigUsage) {
+	if usageFailure || errors.Is(err, errNetworkUsage) || errors.Is(err, hosts.ErrUsage) || errors.Is(err, errConfigUsage) {
 		code = 2
 	}
 	// Only configuration validation and usage causes go through the renderer.
@@ -74,7 +75,7 @@ func preparationRPCError(definition command.Definition, err error) error {
 		return operationRPCError(rpc.CodeInvalidParams, err)
 	}
 
-	if errors.Is(err, errNetworkUsage) || errors.Is(err, errHostUsage) || errors.Is(err, errConfigUsage) {
+	if errors.Is(err, errNetworkUsage) || errors.Is(err, hosts.ErrUsage) || errors.Is(err, errConfigUsage) {
 		return operationRPCError(rpc.CodeInvalidParams, err)
 	}
 	code := rpc.CodePlanFailed
@@ -165,7 +166,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			return 1
 		}
 		defer finish()
-		release, err := cli.beginProjectMutation(ctx, prepared.Project)
+		release, err := cli.projects().BeginMutation(ctx, prepared.Project)
 		if err != nil {
 			cli.errorf("prepare remote %s: %v", prepared.Definition.Name, err)
 			return 1

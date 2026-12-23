@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"path/filepath"
@@ -10,8 +9,6 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 )
-
-var errHostUsage = errors.New("invalid host invocation")
 
 func (cli *CLI) hostUsage() {
 	fmt.Fprintf(cli.options.Stdout, "Usage: %s host add <owner-endpoint> | list | rename <new-host-id> [--source-host-id <old-host-id>] | remove <host-id> | repair <host-id> [--yes]\n", cli.options.Program)

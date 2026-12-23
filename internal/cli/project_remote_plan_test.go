@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/state"
@@ -24,7 +25,7 @@ func TestProjectTransferPlanUsesOwnerConsentAndPreservesScope(t *testing.T) {
 	owner := domain.OperationPlan{OperationID: "owner-copy", Command: "sync", Effect: domain.CommandMutate, Confirmation: domain.ConfirmationPromptDefaultYes, Target: domain.TargetRemoteOwner, Confirmed: true,
 		Steps:      []domain.OperationStep{{ID: "copy", Target: "/srv/projects/Demo", Observed: "absent", Desired: "ready", Decision: domain.StepApply, Verify: "ready"}},
 		Assessment: &domain.ActionAssessment{Action: "project.sync", Effect: domain.ActionMutation, Changed: true}, ConfirmationRequest: &domain.ConfirmationRequest{Summary: "sync", Default: domain.ConfirmationDefaultYes}}
-	transfer := projectTransferPlan(owner)
+	transfer := projects.TransferPlan(owner)
 	if transfer.OperationID != owner.OperationID || transfer.Target != owner.Target || !transfer.Confirmed || len(transfer.Steps) != 1 || !reflect.DeepEqual(transfer.Steps[0], owner.Steps[0]) {
 		t.Fatal("controller transfer lost approved owner scope")
 	}
@@ -97,7 +98,7 @@ func newOwnerProjectCopyFixture(t *testing.T) (*cliFixture, *CLI, *preparedComma
 	if err := errors.Join(err, archive.Close()); err != nil {
 		t.Fatal(err)
 	}
-	source := ProjectCopySourceDescriptor{Schema: 1, Source: "/controller/source", ArchiveDigest: fmt.Sprintf("%x", sha256.Sum256([]byte("retained archive"))), ArchiveSize: 2048, TreeDigest: tree, RequestedName: "Demo", TargetProfile: "yard"}
+	source := projects.CopyDescriptor{Schema: 1, Source: "/controller/source", ArchiveDigest: fmt.Sprintf("%x", sha256.Sum256([]byte("retained archive"))), ArchiveSize: 2048, TreeDigest: tree, RequestedName: "Demo", TargetProfile: "yard"}
 	prepared, err = admitPreparedFixture(program).prepareOwnerProjectCopy(context.Background(), loaded, source)
 	if err != nil {
 		t.Fatal(err)
@@ -112,13 +113,13 @@ func newOwnerProjectCopyFixture(t *testing.T) (*cliFixture, *CLI, *preparedComma
 
 func TestProjectOwnerCopyPrepareDoesNotReserveOrOpenControllerSource(t *testing.T) {
 	_, program, prepared, _ := newOwnerProjectCopyFixture(t)
-	if prepared.Project.ownerCopy.reservation != nil || prepared.Project.Commit != projectCommitNone {
+	if prepared.Project.OwnerCopy.Reservation != nil || prepared.Project.Commit != projects.CommitNone {
 		t.Fatal("copy prepare acquired an admission or enabled early commit")
 	}
 	if _, err := os.Stat(filepath.Join(prepared.Loaded.Context.Paths.StateDir, ".reservations")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("prepare published reservations: %v", err)
 	}
-	if _, err := program.beginOwnerProjectCopy(context.Background(), prepared); err == nil {
+	if _, err := program.projects().BeginOwnerCopy(context.Background(), prepared.Project, prepared.Plan); err == nil {
 		t.Fatal("copy admitted without confirmation")
 	}
 }
@@ -128,7 +129,7 @@ func TestProjectOwnerCopyFinalizesOnlyAfterIndependentContentVerification(t *tes
 		t.Run(fmt.Sprint(corrupt), func(t *testing.T) {
 			_, program, prepared, changed := newOwnerProjectCopyFixture(t)
 			authorizePreparedFixture(prepared)
-			admission, err := program.beginOwnerProjectCopy(context.Background(), prepared)
+			admission, err := program.projects().BeginOwnerCopy(context.Background(), prepared.Project, prepared.Plan)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,7 +140,7 @@ func TestProjectOwnerCopyFinalizesOnlyAfterIndependentContentVerification(t *tes
 				t.Fatalf("begin prematurely registered project: %v", err)
 			}
 			*changed = corrupt
-			_, err = program.finalizeOwnerProjectCopy(context.Background(), prepared)
+			_, err = program.projects().FinalizeOwnerCopy(context.Background(), prepared.Project, prepared.Plan.OperationID)
 			if corrupt {
 				if !errors.Is(err, domain.ErrPlanStale) {
 					t.Fatalf("unverified content accepted: %v", err)
@@ -154,7 +155,7 @@ func TestProjectOwnerCopyFinalizesOnlyAfterIndependentContentVerification(t *tes
 				if _, err := prepared.Project.Store.GetReadOnly(context.Background(), prepared.Project.Record.ProjectID); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := program.finalizeOwnerProjectCopy(context.Background(), prepared); err == nil {
+				if _, err := program.projects().FinalizeOwnerCopy(context.Background(), prepared.Project, prepared.Plan.OperationID); err == nil {
 					t.Fatal("copy finalization replay accepted")
 				}
 			}
@@ -165,13 +166,13 @@ func TestProjectOwnerCopyFinalizesOnlyAfterIndependentContentVerification(t *tes
 func TestProjectOwnerCopyCloseAbortsAdmission(t *testing.T) {
 	_, program, prepared, _ := newOwnerProjectCopyFixture(t)
 	authorizePreparedFixture(prepared)
-	if _, err := program.beginOwnerProjectCopy(context.Background(), prepared); err != nil {
+	if _, err := program.projects().BeginOwnerCopy(context.Background(), prepared.Project, prepared.Plan); err != nil {
 		t.Fatal(err)
 	}
 	if err := prepared.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if prepared.Project.ownerCopy.reservation != nil {
+	if prepared.Project.OwnerCopy.Reservation != nil {
 		t.Fatal("closed owner copy retains admission")
 	}
 	if _, err := prepared.Project.Store.GetReadOnly(context.Background(), prepared.Project.Record.ProjectID); !errors.Is(err, state.ErrNotFound) {
@@ -190,7 +191,7 @@ func TestProjectOwnerCopyRechecksTargetAfterConsentBeforeAdmission(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := initial.Project.ownerCopy.source
+	source := initial.Project.OwnerCopy.Source
 	source.TargetProfile = "sample"
 	prepared, err := admitPreparedFixture(fresh).prepareOwnerProjectCopy(context.Background(), loaded, source)
 	if err != nil {
@@ -199,10 +200,10 @@ func TestProjectOwnerCopyRechecksTargetAfterConsentBeforeAdmission(t *testing.T)
 	defer prepared.Close()
 	authorizePreparedFixture(prepared)
 	testkit.WriteFile(t, configPath, []byte("ENVIRONMENT_PROFILES=\n"), 0600)
-	if _, err := fresh.beginOwnerProjectCopy(context.Background(), prepared); err == nil || !strings.Contains(err.Error(), "not active") {
+	if _, err := fresh.projects().BeginOwnerCopy(context.Background(), prepared.Project, prepared.Plan); err == nil || !strings.Contains(err.Error(), "not active") {
 		t.Fatalf("deselected owner copy admitted: %v", err)
 	}
-	if prepared.Project.ownerCopy.reservation != nil {
+	if prepared.Project.OwnerCopy.Reservation != nil {
 		t.Fatal("target refusal reserved a project identity")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
+	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -43,7 +44,7 @@ func (cli *CLI) runSpace(
 		yards = []domain.Context{loaded.Context}
 	} else {
 		var err error
-		yards, err = (cliOwnerSource{cli: cli, loaded: loaded}).Yards(ctx)
+		yards, err = (owners.Source{Service: cli.owners(), Loaded: loaded}).Yards(ctx)
 		if err != nil {
 			cli.errorf("space: %v", err)
 			return 1

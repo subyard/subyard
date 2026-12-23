@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -50,7 +51,7 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 	return ownerapi.Service{
 		Loaded: handler.loaded, RepositoryRoot: handler.cli.options.RepositoryRoot,
 		Environment: handler.cli.baseEnv, Instances: incus, Resources: handler.cli.resources,
-		ProjectsAllowed: requireProjectRole(handler.loaded) == nil,
+		ProjectsAllowed: projects.RequireRole(handler.loaded) == nil,
 		OperationID:     handler.cli.operationID(), Credentials: handler.credentials(),
 		ProfileCheck: func() ownerapi.ProfileCheck {
 			definition, ok := handler.cli.manifest.Lookup("provision")

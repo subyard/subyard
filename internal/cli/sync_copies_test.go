@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -18,35 +19,6 @@ import (
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
-
-func TestGlobalProjectPathReportsWhereCopiesAreRegistered(t *testing.T) {
-	ctx := context.Background()
-	source := testkit.TempDir(t)
-	first := domain.ProjectRecord{ProjectID: "demo", Name: "demo", HostPath: source}
-	second := domain.ProjectRecord{ProjectID: "demo-2", Name: "demo-2", HostPath: source}
-	program := &CLI{}
-
-	t.Run("one yard", func(t *testing.T) {
-		stores := map[string]ports.ProjectStore{"work": testkit.NewMemoryState(first, second)}
-		_, err := program.resolveProjectInStores(ctx, stores, source)
-		want := fmt.Sprintf("%v: project path %q has multiple copies in yard %q; select by name: work/demo, work/demo-2",
-			state.ErrAmbiguous, source, "work")
-		if !errors.Is(err, state.ErrAmbiguous) || err.Error() != want {
-			t.Fatalf("got %v, want %s", err, want)
-		}
-	})
-	t.Run("multiple yards", func(t *testing.T) {
-		stores := map[string]ports.ProjectStore{
-			"work": testkit.NewMemoryState(first),
-			"test": testkit.NewMemoryState(second),
-		}
-		_, err := program.resolveProjectInStores(ctx, stores, source)
-		want := fmt.Sprintf("%v: project path %q is registered in multiple yards", state.ErrAmbiguous, source)
-		if !errors.Is(err, state.ErrAmbiguous) || err.Error() != want {
-			t.Fatalf("got %v, want %s", err, want)
-		}
-	})
-}
 
 // Detects source deduplication and stale-preview rejection losing a concurrent copy.
 func TestProjectCopiesAllocateAfterConcurrentPreviews(t *testing.T) {
@@ -64,7 +36,7 @@ func TestProjectCopiesAllocateAfterConcurrentPreviews(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			executions := make([]*projectExecution, 3)
+			executions := make([]*projects.Execution, 3)
 			for i := range executions {
 				program.env["SUBYARD_OPERATION_ID"] = fmt.Sprintf("copy-%d", i)
 				if command == "clone" {
@@ -77,14 +49,14 @@ func TestProjectCopiesAllocateAfterConcurrentPreviews(t *testing.T) {
 				}
 			}
 			for i, execution := range executions {
-				if err := program.reserveProjectExecution(ctx, execution); err != nil {
+				if err := program.projects().Reserve(ctx, execution); err != nil {
 					t.Fatal(err)
 				}
 				want := []string{"Demo", "Demo-2", "Demo-3"}[i]
 				if execution.Record.ProjectID != want || execution.Record.Name != want || execution.Record.YardPath != "/srv/workspaces/"+want+"/src" || execution.Environment["SUBYARD_PROJECT_ID"] != want {
 					t.Fatalf("copy %d: %#v", i, execution)
 				}
-				if err := program.commitProjectExecution(ctx, execution); err != nil {
+				if err := program.projects().Commit(ctx, execution); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -98,11 +70,11 @@ func TestProjectCopiesAllocateAfterConcurrentPreviews(t *testing.T) {
 				}
 			}
 			store := executions[0].Store
-			if _, err := program.resolveLocalProject(ctx, loaded.Context, store, source); !errors.Is(err, state.ErrAmbiguous) {
+			if _, err := program.projects().ResolveLocal(ctx, loaded.Context, store, source); !errors.Is(err, state.ErrAmbiguous) {
 				t.Fatalf("shared source selected an arbitrary copy: %v", err)
 			}
 			for _, name := range []string{"Demo", "Demo-2", "Demo-3"} {
-				match, err := program.resolveLocalProject(ctx, loaded.Context, store, name)
+				match, err := program.projects().ResolveLocal(ctx, loaded.Context, store, name)
 				if err != nil || match.Record.ProjectID != name {
 					t.Fatalf("selector %q: %#v %v", name, match, err)
 				}
@@ -139,7 +111,7 @@ func TestProjectPreviewSkipsPhysicalWorkspaceNames(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			var execution *projectExecution
+			var execution *projects.Execution
 			if command == "clone" {
 				execution, err = program.prepareProjectClone(ctx, loaded, []string{source})
 			} else {
@@ -148,16 +120,16 @@ func TestProjectPreviewSkipsPhysicalWorkspaceNames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := program.observeProjectAction(ctx, command, execution); err != nil {
+			if err := program.projects().Observe(ctx, command, execution); err != nil {
 				t.Fatal(err)
 			}
 			if execution.Record.ProjectID != "Demo-3" {
 				t.Fatalf("retained workspaces reused: %#v", execution.Record)
 			}
-			if err := program.reserveProjectExecution(ctx, execution); err != nil {
+			if err := program.projects().Reserve(ctx, execution); err != nil {
 				t.Fatal(err)
 			}
-			defer program.abortProjectExecution(ctx, execution)
+			defer program.projects().Abort(ctx, execution)
 			if execution.Record.YardPath != "/srv/workspaces/Demo-3/src" {
 				t.Fatal(execution.Record.YardPath)
 			}
@@ -195,17 +167,17 @@ func TestRemoteCopyReservationHandlesConcurrentNamesAndLegacyOwners(t *testing.T
 					options: Options{WorkingDir: cliFixture.Root, Stderr: io.Discard},
 					env:     map[string]string{"PATH": cliFixture.Env("PATH"), "SUBYARD_OPERATION_ID": "copy-operation"},
 				}
-				execution := &projectExecution{
+				execution := &projects.Execution{
 					Loaded: config.Loaded{Context: domain.Context{AccessKind: domain.AccessRemote, OwnerEndpoint: "dev@owner.example"}},
-					Record: record, Commit: projectCommitPut, OperationID: "copy-operation", RequestedName: "Demo",
+					Record: record, Commit: projects.CommitPut, OperationID: "copy-operation", RequestedName: "Demo",
 				}
-				err = program.reserveProjectExecution(context.Background(), execution)
+				err = program.projects().Reserve(context.Background(), execution)
 				cliFixture.Exec().AssertCalls(testkit.Call{Tool: "ssh", Args: reserveArgs})
 				if legacy {
 					if err == nil || !strings.Contains(err.Error(), "update the owner runtime") || execution.RemoteReserved {
 						t.Fatalf("legacy owner reservation accepted: %#v, %v", execution, err)
 					}
-					_, err = program.previewProjectAdmission(context.Background(), execution.Loaded, nil, record.HostPath, mode, "Demo", false)
+					_, err = program.projects().PreviewAdmission(context.Background(), execution.Loaded, nil, record.HostPath, mode, "Demo", false)
 					if err == nil || !strings.Contains(err.Error(), "update the owner runtime") {
 						t.Fatalf("legacy owner preview accepted: %v", err)
 					}

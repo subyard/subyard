@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
@@ -60,7 +61,7 @@ func (cli *CLI) credentialRuntimeWithStreams(
 	if consumerRoot == "" {
 		consumerRoot = filepath.Join(loaded.Context.Paths.ConfigHome, "generated")
 	}
-	yardID, yardIDErr := keysYardID(loaded.Context)
+	yardID, yardIDErr := yards.KeysID(loaded.Context)
 	return credentialruntime.New(credentialruntime.Config{
 		RepositoryRoot:    cli.options.RepositoryRoot,
 		Root:              credentialKeysRoot(loaded),

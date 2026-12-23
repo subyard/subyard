@@ -24,7 +24,7 @@ func activeProjectRPCFixture(t *testing.T) (*rpcHandler, *preparedCommand, appop
 	if _, err := handler.Handle(context.Background(), rpc.Call{OperationID: id, Method: "operation.execute", Params: params}, func(string, any) (uint64, error) { return 1, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if len(handler.plans) != 0 || len(handler.activeProjectCopies) != 1 || prepared.Project.ownerCopy.reservation == nil {
+	if len(handler.plans) != 0 || len(handler.activeProjectCopies) != 1 || prepared.Project.OwnerCopy.Reservation == nil {
 		t.Fatal("admission was not retained as one active copy")
 	}
 	if _, err := prepared.Project.Store.GetReadOnly(context.Background(), prepared.Project.Record.ProjectID); !errors.Is(err, state.ErrNotFound) {
@@ -44,7 +44,7 @@ func TestProjectRPCActiveCopyFinalizesOnce(t *testing.T) {
 	if _, err := handler.Handle(context.Background(), call, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(handler.activeProjectCopies) != 0 || prepared.Project.ownerCopy.reservation != nil {
+	if len(handler.activeProjectCopies) != 0 || prepared.Project.OwnerCopy.Reservation != nil {
 		t.Fatal("finalization retained active admission")
 	}
 	if _, err := prepared.Project.Store.GetReadOnly(context.Background(), prepared.Project.Record.ProjectID); err != nil {
@@ -81,7 +81,7 @@ func TestProjectRPCActiveCopyRejectsDigestExpiryAndDisconnect(t *testing.T) {
 					t.Fatal("invalid finalization accepted")
 				}
 			}
-			if len(handler.activeProjectCopies) != 0 || prepared.Project.ownerCopy.reservation != nil {
+			if len(handler.activeProjectCopies) != 0 || prepared.Project.OwnerCopy.Reservation != nil {
 				t.Fatal("failed/disconnected transfer leaked active admission")
 			}
 			if _, err := prepared.Project.Store.GetReadOnly(context.Background(), prepared.Project.Record.ProjectID); !errors.Is(err, state.ErrNotFound) {

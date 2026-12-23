@@ -288,7 +288,7 @@ func TestProjectRemovalDeclineDoesNotRefreshRemoteOwnerInventory(t *testing.T) {
 	}
 	cache := ownerinventory.Cache{Root: ownerRoot}
 	if err := cache.Write(ownerinventory.Snapshot{
-		FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("remote-owner", "default", "Remote").inventory,
+		FetchedAt: time.Unix(1, 0).UTC(), Inventory: inventoryResult("remote-owner", "default", "Remote").Inventory,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestCanonicalOwnerProjectRemovalDeclinePreservesRoutingMetadata(t *testing.
 		t.Fatal(err)
 	}
 	observedAt := time.Unix(100, 0).UTC()
-	remoteInventory := inventoryResult("remote-owner", "default", "Remote").inventory
+	remoteInventory := inventoryResult("remote-owner", "default", "Remote").Inventory
 	remoteInventory.ObservedAt = observedAt
 	if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{
 		FetchedAt: observedAt, Inventory: remoteInventory,

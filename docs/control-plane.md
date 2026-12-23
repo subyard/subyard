@@ -15,7 +15,12 @@ cmd/yard                                native CLI/RPC entrypoint
 internal/
   ├── command, config, domain           manifest and immutable context
   ├── cli/prepared_command.go           shared core-command prepare/execute ownership
+  ├── cli/grammar                       command-line parsing
   ├── application/operation             prepared-operation lifecycle and exact plans
+  ├── application/owners                owner inventories, yard routes and project resolution
+  ├── application/hosts                 owner host registration and rename
+  ├── application/yards                 yard identity, rename and rename adoption
+  ├── application/projects              project selection, admission, copy, export and removal
   ├── releasegate                       yard-scoped release gate verdict and recovery advice
   ├── application, credential           routing/reconciliation and credential DAG policy
   ├── ownerapi                          typed owner queries and session preparation
@@ -30,6 +35,10 @@ config/profiles/<profile>/
   ├── provision.sh                      optional in-yard toolchain
   └── resources/<resource>/             profile-owned lifecycle mechanics
 ```
+
+The `application/` packages hold use cases behind ports and reach no adapter, directly or through
+another package. `internal/cli` parses, prints and composes them; `internal/wiring` builds the native
+adapters and only the commands import it.
 
 The Go engine owns global yard selection, validated config, operation identity/audit, remote-plane
 selection, project state/resolution, read-only status/inventory, credential DAG decisions, official

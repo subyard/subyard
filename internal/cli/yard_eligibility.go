@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -22,7 +23,7 @@ import (
 // engine without this rule observes the yard and fails closed.
 func instanceUninitialized(target configTarget, instance ports.InstanceInfo) bool {
 	return instance.Config["user.subyard.managed"] == "true" &&
-		domain.YardMarkerOwned(instance.Config, "user.subyard.name", target.Name, localYardID(target.Loaded.Context)) &&
+		domain.YardMarkerOwned(instance.Config, "user.subyard.name", target.Name, yards.LocalID(target.Loaded.Context)) &&
 		instance.Config["user.subyard.initialized"] == "false"
 }
 

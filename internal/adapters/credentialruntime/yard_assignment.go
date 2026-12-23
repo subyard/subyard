@@ -11,17 +11,9 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-// YardAssignment is one exclusive credential assigned to a yard of this host.
-type YardAssignment struct {
-	CredentialID string
-	Epoch        int64
-	// Refusal explains why a yard rename cannot move it; empty when it can.
-	Refusal string
-}
-
 // AssignedToYard lists the exclusive credentials whose current head is
 // assigned to a yard of this host. Records are only read.
-func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]YardAssignment, error) {
+func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]domain.CredentialYardAssignment, error) {
 	if !runtime.Initialized() {
 		return nil, nil
 	}
@@ -34,7 +26,7 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]Yard
 		return nil, err
 	}
 	assignment := identity.ActorID + "/" + yard
-	var assigned []YardAssignment
+	var assigned []domain.CredentialYardAssignment
 	for _, scope := range []ledgerScope{sharedLedger, localLedger} {
 		records := scopes[scope]
 		seen := map[string]bool{}
@@ -47,7 +39,7 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]Yard
 			if !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return head.Exclusive && head.AssignedYard == assignment }) {
 				continue
 			}
-			entry := YardAssignment{CredentialID: record.CredentialID, Epoch: heads[0].AssignmentEpoch}
+			entry := domain.CredentialYardAssignment{CredentialID: record.CredentialID, Epoch: heads[0].AssignmentEpoch}
 			switch {
 			case len(heads) != 1:
 				entry.Refusal = "has conflicting revisions; resolve them with yard keys first"
@@ -61,7 +53,7 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]Yard
 			assigned = append(assigned, entry)
 		}
 	}
-	slices.SortFunc(assigned, func(a, b YardAssignment) int {
+	slices.SortFunc(assigned, func(a, b domain.CredentialYardAssignment) int {
 		if a.CredentialID < b.CredentialID {
 			return -1
 		}

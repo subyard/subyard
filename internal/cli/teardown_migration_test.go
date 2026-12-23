@@ -173,7 +173,7 @@ func TestCanonicalTeardownMutationGatePreservesOwnerInventory(t *testing.T) {
 				"schemaVersion": 1,
 				"connection":    ownerinventory.Connection{HostID: "pending-owner", Destination: "dev@remote.example"},
 				"snapshot": ownerinventory.Snapshot{FetchedAt: time.Now().UTC(),
-					Inventory: inventoryResult("pending-owner", "default", "").inventory},
+					Inventory: inventoryResult("pending-owner", "default", "").Inventory},
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -89,7 +90,7 @@ func TestCanonicalProjectRoleDenialPreservesStaleControllerState(t *testing.T) {
 				if err := (ownerinventory.Connections{Root: ownerRoot}).Write(connection); err != nil {
 					t.Fatal(err)
 				}
-				inventory := inventoryResult("remote-owner", "build", "Demo").inventory
+				inventory := inventoryResult("remote-owner", "build", "Demo").Inventory
 				if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{
 					FetchedAt: fetchedAt, Inventory: inventory,
 				}); err != nil {
@@ -172,7 +173,7 @@ func TestCanonicalCompatibilityProjectRouteRevalidatedBeforeWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Unix(1_000, 0).UTC()
-			inventory := inventoryResult(connection.HostID, "build", "Demo").inventory
+			inventory := inventoryResult(connection.HostID, "build", "Demo").Inventory
 			if err := (ownerinventory.Cache{Root: ownerRoot}).Write(ownerinventory.Snapshot{FetchedAt: now, Inventory: inventory}); err != nil {
 				t.Fatal(err)
 			}
@@ -192,8 +193,8 @@ func TestCanonicalCompatibilityProjectRouteRevalidatedBeforeWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			beforePreparation := nativeTreeSnapshot(t, root)
-			program.allOwnerInventoriesReadOnly(ctx, loaded, false)
-			route, _, err := program.ownerYardRouteReadOnly(ctx, loaded, connection.HostID, "build")
+			program.owners().AllReadOnly(ctx, loaded, false)
+			route, _, err := program.owners().YardRouteReadOnly(ctx, loaded, connection.HostID, "build")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -214,7 +215,7 @@ func TestCanonicalCompatibilityProjectRouteRevalidatedBeforeWork(t *testing.T) {
 			// Warm the lease's lock files before checking that stale execution does
 			// not change project, cache, or routing state.
 			capturedOwner := execution.OwnerConnection
-			release, err := program.beginProjectMutation(ctx, execution)
+			release, err := program.projects().BeginMutation(ctx, execution)
 			if err != nil {
 				t.Fatalf("persisted owner did not acquire its lease: %v", err)
 			}
@@ -383,7 +384,7 @@ func TestProjectRoleRecheckedBeforeMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCLIFile(t, preset, "ALLOWS_PROJECTS=false\n", 0o600)
-	if _, err := program.beginProjectMutation(context.Background(), &projectExecution{Loaded: loaded, RequiresProjects: true}); err == nil || !strings.Contains(err.Error(), "does not accept work projects") {
+	if _, err := program.projects().BeginMutation(context.Background(), &projects.Execution{Loaded: loaded, RequiresProjects: true}); err == nil || !strings.Contains(err.Error(), "does not accept work projects") {
 		t.Fatalf("project role change was not rechecked: %v", err)
 	}
 	if _, err := os.Lstat(stateDirectory); !os.IsNotExist(err) {
@@ -409,7 +410,7 @@ func TestCanonicalRemoteProjectRoleRecheckedOnOwner(t *testing.T) {
 			if err := store.Write(connection); err != nil {
 				t.Fatal(err)
 			}
-			route, _, err := program.ownerYardRouteReadOnly(context.Background(), loaded, connection.HostID, "build")
+			route, _, err := program.owners().YardRouteReadOnly(context.Background(), loaded, connection.HostID, "build")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -420,11 +421,11 @@ func TestCanonicalRemoteProjectRoleRecheckedOnOwner(t *testing.T) {
 			denied := filepath.Join(root, "owner-denied")
 			fake := fixture.Exec().On(testkit.Match{}, testkit.Reply{Script: trustedSSHMock(t) +
 				"if [ -f " + shellquote.Word(denied) + " ]; then printf 'selected yard role does not accept work projects\\n' >&2; exit 1; fi\nexit 0\n"})
-			execution := &projectExecution{Loaded: selected, RequiresProjects: projectCommandRequiresProjects(name)}
-			if err := program.captureProjectOwner(context.Background(), execution); err != nil {
+			execution := &projects.Execution{Loaded: selected, RequiresProjects: projects.CommandRequiresProjects(name)}
+			if err := program.projects().CaptureOwner(context.Background(), execution); err != nil {
 				t.Fatal(err)
 			}
-			release, err := program.beginProjectMutation(context.Background(), execution)
+			release, err := program.projects().BeginMutation(context.Background(), execution)
 			if err != nil {
 				t.Fatalf("canonical %s failed owner role revalidation: %v", name, err)
 			}

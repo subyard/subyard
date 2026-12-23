@@ -295,7 +295,7 @@ func TestYardStateServedToNeighbours(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inventory, err := program.ownerInventoryServed(context.Background(), loaded)
+	inventory, err := program.owners().InventoryServed(context.Background(), loaded)
 	want := yardstate.Summary(store.Read(id), yardstate.Current)
 	if err != nil || len(inventory.Yards) != 1 || inventory.Yards[0].Readiness == nil ||
 		!reflect.DeepEqual(*inventory.Yards[0].Readiness, want) || requests != 0 || inventory.Validate() != nil {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -48,7 +49,7 @@ func TestProjectTargetAdmissionRequiresActiveProfileAndRetainsShutdown(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateProjectTarget(root, active, "sample"); err != nil {
+	if err := projects.ValidateTarget(root, active, "sample"); err != nil {
 		t.Fatal(err)
 	}
 	store, err := state.NewFileStore(stateDirectory)
@@ -70,8 +71,8 @@ func TestProjectTargetAdmissionRequiresActiveProfileAndRetainsShutdown(t *testin
 		}
 	}
 	// Changing selection after consent must fail before a project mutation.
-	execution := &projectExecution{Loaded: active, Record: record, RequiresProjects: true, RequiresActiveTarget: true}
-	if _, err := program.beginProjectMutation(context.Background(), execution); err == nil || !strings.Contains(err.Error(), "not active") {
+	execution := &projects.Execution{Loaded: active, Record: record, RequiresProjects: true, RequiresActiveTarget: true}
+	if _, err := program.projects().BeginMutation(context.Background(), execution); err == nil || !strings.Contains(err.Error(), "not active") {
 		t.Fatalf("deselection after consent=%v", err)
 	}
 }
@@ -97,7 +98,7 @@ func TestProjectAndPresetReadersRejectUnsafePackageSources(t *testing.T) {
 			if err := os.Symlink(path+"-original", path); err != nil {
 				t.Fatal(err)
 			}
-			if err := validateProjectTarget(root, loaded, "sample"); (err == nil) != (filename == "yard.env") {
+			if err := projects.ValidateTarget(root, loaded, "sample"); (err == nil) != (filename == "yard.env") {
 				t.Fatalf("project config admission with %s: %v", filename, err)
 			}
 			if _, _, err := program.loadInitContext("new-yard", true, []string{"--profile", "sample"}); err == nil {
@@ -163,15 +164,15 @@ func TestProjectBindReimportCapturesMigratedIdentityBeforeConsent(t *testing.T) 
 				if err := store.Put(ctx, migrated); err != nil {
 					t.Fatal(err)
 				}
-				if err := program.reserveProjectExecution(ctx, execution); !errors.Is(err, domain.ErrPlanStale) {
+				if err := program.projects().Reserve(ctx, execution); !errors.Is(err, domain.ErrPlanStale) {
 					t.Fatalf("external drift admitted: %v", err)
 				}
 				return
 			}
-			if err := program.reserveProjectExecution(ctx, execution); err != nil {
+			if err := program.projects().Reserve(ctx, execution); err != nil {
 				t.Fatalf("retained bind reservation failed after migration: %v", err)
 			}
-			if err := program.commitProjectExecution(ctx, execution); err != nil {
+			if err := program.projects().Commit(ctx, execution); err != nil {
 				t.Fatal(err)
 			}
 			records, err := store.ListReadOnly(ctx)

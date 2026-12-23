@@ -109,7 +109,7 @@ func TestStatusReportsRemoteReleaseReadinessSeparatelyFromCachedInventory(t *tes
 			t.Run(view+"/"+state, func(t *testing.T) {
 				cliFixture, root, environment, _ := newMigrateCLIFixture(t, false)
 				environment = append(environment, "SUBYARD_HOST_ID=local-owner")
-				inventory := inventoryResult("remote-owner", "default", "Remote").inventory
+				inventory := inventoryResult("remote-owner", "default", "Remote").Inventory
 				_, trust := hostAddSSHFixture(t, inventory)
 				if state == "old-owner" {
 					writeStatusOwnerResponses(t, inventory)

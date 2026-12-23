@@ -15,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/wiring"
 )
 
 // Exercise the shipped preset's profile-only ALLOWS_CODING_TOOLS setting through
@@ -81,7 +82,7 @@ func TestServiceContextRereadsShippedPresetAndPreservesCustomPort(t *testing.T) 
 		if action != "register" {
 			arguments = []string{"-Y", "missing-work-yard", "test-vms", "status", "--json"}
 		}
-		program, err := cli.New(cli.Options{RepositoryRoot: root, Arguments: arguments, Environment: env, Incus: incus, Executor: incus, AdapterRunner: adapter, Stdout: &output, Stderr: &diagnostics})
+		program, err := cli.New(cli.Options{Native: wiring.Native{}, RepositoryRoot: root, Arguments: arguments, Environment: env, Incus: incus, Executor: incus, AdapterRunner: adapter, Stdout: &output, Stderr: &diagnostics})
 		if err != nil {
 			t.Fatal(err)
 		}

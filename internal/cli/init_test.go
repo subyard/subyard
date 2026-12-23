@@ -1607,7 +1607,7 @@ func TestPreparedEmptyInitSkipsDispatchAfterLockedRefresh(t *testing.T) {
 			}
 			execution := prepared.initExecution
 			execution.hookPlan = runtime.HookPlan
-			store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
+			store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 			if err != nil {
 				t.Fatal(err)
 			}

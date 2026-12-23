@@ -12,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -46,7 +47,7 @@ func (cli *CLI) pendingDiskTmpTargets(ctx context.Context, targets []configTarge
 			refusals = append(refusals, fmt.Errorf("yard %s has foreign guest temporary policy metadata", target.Name))
 			continue
 		}
-		if instance.Config["user.subyard.managed"] == "true" && domain.YardMarkerOwned(instance.Config, "user.subyard.name", target.Name, localYardID(target.Loaded.Context)) {
+		if instance.Config["user.subyard.managed"] == "true" && domain.YardMarkerOwned(instance.Config, "user.subyard.name", target.Name, yards.LocalID(target.Loaded.Context)) {
 			found[target.Name] = pendingDiskTmp{instance.Status, instance.Config["volatile.uuid"]}
 		}
 	}

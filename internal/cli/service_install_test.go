@@ -195,9 +195,9 @@ func TestInfrastructureServicePreparationRetainsResolvedPool(t *testing.T) {
 					handler := &rpcHandler{cli: program, loaded: loaded}
 					session := exactOwnerSessionFixture(t, handler)
 					var plan appoperation.ExactPlan
-					operationErr = session.call(context.Background(), "operation.plan", "install-pool", map[string]any{"command": "service", "arguments": append(slices.Clone(arguments), "--expect-owner", main.Owner), "exact": true}, &plan)
+					operationErr = session.Call(context.Background(), "operation.plan", "install-pool", map[string]any{"command": "service", "arguments": append(slices.Clone(arguments), "--expect-owner", main.Owner), "exact": true}, &plan)
 					if operationErr == nil {
-						_, operationErr = session.execute(context.Background(), plan)
+						_, operationErr = session.Execute(context.Background(), plan)
 					}
 				}
 				if scope == "ambiguous" {

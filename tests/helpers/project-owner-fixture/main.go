@@ -15,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/cli"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/wiring"
 )
 
 // nativeIncus supplies only the observations required by these project tests.
@@ -198,7 +199,7 @@ func main() {
 	if len(arguments) == 0 {
 		arguments = []string{"rpc", "--stdio"}
 	}
-	application, err := cli.New(cli.Options{RepositoryRoot: os.Getenv("PROJECT_OWNER_REPOSITORY"), Program: "yard", Arguments: arguments, Environment: os.Environ(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Incus: native, Executor: executor{root: root, registry: registry}})
+	application, err := cli.New(cli.Options{Native: wiring.Native{}, RepositoryRoot: os.Getenv("PROJECT_OWNER_REPOSITORY"), Program: "yard", Arguments: arguments, Environment: os.Environ(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Incus: native, Executor: executor{root: root, registry: registry}})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

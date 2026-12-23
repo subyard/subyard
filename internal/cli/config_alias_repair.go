@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -132,10 +133,10 @@ func (cli *CLI) aliasRepairContent(path string, content []byte, request configAl
 	return draft, nil
 }
 
-func (cli *CLI) inspectConfigSourceAdmission(ctx context.Context, runtime *releaseruntime.SourceInspector) (releaseruntime.SourceAdmission, error) {
+func (cli *CLI) inspectConfigSourceAdmission(ctx context.Context, runtime hosts.SourceInspector) (releasetransition.SourceAdmission, error) {
 	options, available, err := cli.mutationGateReleaseOptions()
 	if err != nil || !available {
-		return releaseruntime.SourceAdmission{}, errors.New("source repair requires verified installed release metadata")
+		return releasetransition.SourceAdmission{}, errors.New("source repair requires verified installed release metadata")
 	}
 	return runtime.InspectSourceAdmission(ctx, options.RuntimeRoot, options.ConfigHome)
 }
