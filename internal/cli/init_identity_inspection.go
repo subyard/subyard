@@ -223,7 +223,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 				return err
 			}
 			if instance.Config["user.subyard.vm_cpu_weight"] != "" {
-				if err := cli.prepareLifecycleVMCPUPrivileges(ctx, diagnostics, runtime.Yard, &lifecycleExecution{action: "start", changed: true, observed: &instance}); err != nil {
+				if err := cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), "start"); err != nil {
 					return err
 				}
 			}

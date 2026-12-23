@@ -8,18 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
-// Physical session and owner-service guards address the installed account.
-// Provisioning, resource scope and desired configuration retain their own inputs.
-type physicalOwner struct {
-	User     string
-	UID      int
-	Profiles string
-}
+type physicalOwner = lifecycle.Owner
 
 // An unreadable applied identity keeps the desired context, as before this
 // projection existed, so an unresponsive or damaged guest cannot block stop,
@@ -31,15 +26,10 @@ func (cli *CLI) physicalOwner(ctx context.Context, loaded config.Loaded) physica
 	if err != nil {
 		target.Loaded = loaded
 	}
-	return physicalOwner{target.Loaded.Context.DevUser, target.Loaded.Context.DevUID, target.Loaded.Environment["ENVIRONMENT_PROFILES"]}
+	return physicalOwner{User: target.Loaded.Context.DevUser, UID: target.Loaded.Context.DevUID, Profiles: target.Loaded.Environment["ENVIRONMENT_PROFILES"]}
 }
 
 const physicalOwnerTimeout = 30 * time.Second
-
-func (owner physicalOwner) apply(values map[string]string) {
-	values["DEV_USER"], values["DEV_UID"] = owner.User, strconv.Itoa(owner.UID)
-	values["ENVIRONMENT_PROFILES"] = owner.Profiles
-}
 
 // resourceShutdownContext addresses the account a resource runtime runs as, which
 // differs from the desired one until init applies a rename.
@@ -59,18 +49,6 @@ func (cli *CLI) withInstalledAccount(ctx context.Context, loaded config.Loaded) 
 	loaded.Environment["DEV_USER"], loaded.Environment["DEV_UID"] = owner.User, strconv.Itoa(owner.UID)
 	loaded.Context.DevUser, loaded.Context.DevUID = owner.User, owner.UID
 	return loaded
-}
-
-func (cli *CLI) bindLifecycleOwner(ctx context.Context, loaded config.Loaded, execution *lifecycleExecution) error {
-	if execution.action != "stop" || !execution.changed {
-		return nil
-	}
-	owner := cli.physicalOwner(ctx, loaded)
-	if execution.owner != nil && *execution.owner != owner {
-		return fmt.Errorf("%w: installed lifecycle owner changed", domain.ErrPlanStale)
-	}
-	execution.owner = &owner
-	return nil
 }
 
 const teardownOwnerUser = "SUBYARD_TEARDOWN_DEV_USER"

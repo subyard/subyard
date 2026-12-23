@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -137,7 +138,7 @@ printf '%%s\n' '{"state":"ready"}'
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := program.waitForStartedProfiles(context.Background(), loaded, time.Now().Add(-10*time.Minute), &bytes.Buffer{}); err != nil {
+	if err := program.startedProfiles().WaitReady(context.Background(), loaded, time.Now().Add(-10*time.Minute), lifecycleReporter{output: &bytes.Buffer{}}); err != nil {
 		t.Fatalf("physical boot consumed the profile readiness budget: %v", err)
 	}
 	if _, err := os.Stat(checked); err != nil {
@@ -156,8 +157,8 @@ func TestLifecycleStartAnchorPrecedesPhysicalEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution := &lifecycleExecution{action: "start"}
-	if err := program.observeLifecycleExecution(context.Background(), loaded.Context, execution); err != nil {
+	execution := &lifecycle.Execution{Action: "start"}
+	if err := program.yardLifecycle(loaded).Observe(context.Background(), execution); err != nil {
 		t.Fatal(err)
 	}
 	orchestrator := program.operationOrchestrator("start-anchor", loaded, nil, nil)
@@ -169,7 +170,7 @@ func TestLifecycleStartAnchorPrecedesPhysicalEffects(t *testing.T) {
 	var captured time.Time
 	before := time.Now()
 	runner.Steps = []testkit.AdapterStep{{Result: domain.AdapterResult{Schema: 1, OperationID: plan.OperationID, Status: "ok"}, Apply: func(domain.AdapterRequest) {
-		captured = execution.started
+		captured = execution.Started
 		if captured.IsZero() || captured.Before(before) || captured.After(time.Now()) {
 			t.Fatal("physical start has no invocation anchor")
 		}
@@ -177,10 +178,10 @@ func TestLifecycleStartAnchorPrecedesPhysicalEffects(t *testing.T) {
 		instance.Status = "Running"
 		native.Instances["subyard/yard"] = instance
 	}}}
-	if _, err := program.executeLifecycle(context.Background(), orchestrator, loaded, plan, execution, &bytes.Buffer{}); err != nil {
+	if _, err := program.yardLifecycle(loaded).ChangePower(context.Background(), execution, program.lifecycleRun(execution.Action, orchestrator, plan, &bytes.Buffer{})); err != nil {
 		t.Fatal(err)
 	}
-	if execution.started != captured {
+	if execution.Started != captured {
 		t.Fatal("physical startup anchor was reset after the adapter")
 	}
 }

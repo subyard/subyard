@@ -167,45 +167,12 @@ func (cli *CLI) prepareDiskTmpRetry(ctx context.Context, prepared *preparedComma
 	return nil
 }
 
-func (cli *CLI) finishDiskTmpStart(ctx context.Context, loaded config.Loaded, execution *lifecycleExecution, result domain.AdapterResult, runErr error, diagnostics io.Writer) error {
-	if runErr != nil || result.Status != "ok" || execution.action != "start" || !execution.changed || cli.options.AdapterRunner != nil {
-		return runErr
-	}
+// completeDiskTmp completes the disk-backed /tmp of a started yard on a native
+// platform; any other platform has none.
+func (cli *CLI) completeDiskTmp(ctx context.Context, loaded config.Loaded, guard func() error) (supported bool, err error) {
 	runtime, ok := cli.initPlatform(loaded, nil).(reconcileruntime.Runtime)
 	if !ok {
-		return nil
+		return false, nil
 	}
-	err := migration.CompleteRegisteredDiskTmp(ctx, runtime, func() error {
-		native, _ := cli.statusPorts()
-		instance, err := native.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
-		if err != nil {
-			return err
-		}
-		if instance.Config["volatile.uuid"] != execution.observed.Config["volatile.uuid"] {
-			return domain.ErrPlanStale
-		}
-		return nil
-	})
-	if err == nil {
-		// The completion restart follows the "started" line, so close it with its own result.
-		if execution.observed.Config["user.subyard.disk_tmp"] == "" {
-			native, _ := cli.statusPorts()
-			actual, readErr := native.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
-			if readErr == nil && actual.Config["user.subyard.disk_tmp"] == "v1" && strings.EqualFold(actual.Status, "running") {
-				fmt.Fprintf(diagnostics, "  [ ok ] %s restarted; disk-backed /tmp is active (desired=running)\n", loaded.Context.YardInstanceName)
-			}
-		}
-		return nil
-	}
-	failure := fmt.Errorf("yard %s: disk-/tmp completion failed: %w", loaded.Context.YardName, err)
-	if ctx.Err() != nil || errors.Is(err, domain.ErrPlanStale) {
-		return failure
-	}
-	native, _ := cli.statusPorts()
-	actual, readErr := native.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
-	if readErr == nil && actual.Config["volatile.uuid"] == execution.observed.Config["volatile.uuid"] && strings.EqualFold(actual.Status, "running") {
-		fmt.Fprintf(diagnostics, "warning: yard %s: disk-/tmp completion pending: %v; run yard update --yes\n", loaded.Context.YardName, err)
-		return nil
-	}
-	return failure
+	return true, migration.CompleteRegisteredDiskTmp(ctx, runtime, guard)
 }
