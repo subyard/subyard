@@ -104,11 +104,21 @@ Operation plan: op-ID
     desired: stopped
     guard: captured instance configuration and ownership remain unchanged
     verify: instance stopped before desired power commit
+  [apply] desired-power: incus/subyard/instance/yard
+    observed: running
+    desired: stopped
+    guard: the instance is still stopped
+    verify: instance stopped before desired power commit
+  [ ok ] yard was already stopped; recorded as stopped (desired=stopped)
 --- stderr
 --- effects
+incus config subyard/yard map[boot.autostart:false user.subyard.bridge:incusbr0 user.subyard.desired_power:running user.subyard.initialized:true user.subyard.managed:true user.subyard.name:default]
+incus config subyard/yard map[boot.autostart:false user.subyard.bridge:incusbr0 user.subyard.desired_power:stopped user.subyard.initialized:true user.subyard.managed:true user.subyard.name:default]
 file $DATA/logs created dir
 --- audit
 TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- stop --yes
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.started
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- operation.finished
 
 === [yard-pending] -Y named stop
 exit: 1
