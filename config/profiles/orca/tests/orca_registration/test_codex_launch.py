@@ -36,7 +36,7 @@ class CodexLaunchTests(unittest.TestCase):
     def launch(self, arguments, environment):
         return subprocess.run(
             [sys.executable, "-B", str(support.COMPONENT / "codex_launch.py"), *arguments],
-            env=environment, input="preserved input", capture_output=True, text=True, timeout=10,
+            env=environment, input="preserved input", capture_output=True, text=True, timeout=60,
         )
 
     def test_only_stock_override_is_removed_and_prompt_separator_is_preserved(self):

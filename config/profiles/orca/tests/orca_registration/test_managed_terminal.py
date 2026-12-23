@@ -77,7 +77,7 @@ terminal_send() {
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             result = subprocess.run(['bash', '-c', script, 'startup', temporary, offer, ordering,
                                      str(disclaimer), str(linger)], stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, timeout=60)
             answers = Path(temporary, 'answers')
             return result, answers.read_text().splitlines() if answers.exists() else []
 

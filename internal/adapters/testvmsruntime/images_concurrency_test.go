@@ -735,17 +735,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			}
 			var qemu *exec.Cmd
 			var exited chan struct{}
-			alive := func() bool {
-				if qemu == nil {
-					return false
-				}
-				select {
-				case <-exited:
-					return false
-				default:
-					return true
-				}
-			}
+			// The runtime goes on as soon as the process is dead, before the goroutine below reaps it.
+			alive := func() bool { return qemu != nil && !(&Runtime{qemuRoot: root}).qemuGone(qemu.Process) }
 			end := func() {
 				if qemu != nil {
 					_ = qemu.Process.Kill()

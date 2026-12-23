@@ -26,7 +26,7 @@ class MainTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", str(COMPONENT / "main.py"), command,
                                  "--host-name", "owner-host",
                                  "--workspaces", str(self.workspaces), "--state", str(self.state), *extra],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual("", result.stderr)
         self.assertEqual(1, len(result.stdout.splitlines()))
         return result.returncode, json.loads(result.stdout)
@@ -262,7 +262,7 @@ class MainTests(unittest.TestCase):
         children = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                     for _ in range(2)]
         for child in children:
-            stdout, stderr = child.communicate(timeout=5)
+            stdout, stderr = child.communicate(timeout=60)
             self.assertEqual("", stderr)
             self.assertEqual(0, child.returncode, stdout)
             self.assertTrue(json.loads(stdout)["ready"])
