@@ -122,6 +122,22 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 	return service
 }
 
+// reportYardContexts returns the registered local yards for a report that
+// goes on without those it cannot read, each with its reason and next step.
+func (cli *CLI) reportYardContexts(current config.Loaded) ([]domain.Context, []yardnetwork.UnreadYard, error) {
+	contexts, unread, err := cli.readYardContexts(current, false)
+	for index, yard := range unread {
+		diagnostic := config.Diagnose(current.Context.Paths.ConfigHome, yard.Err)
+		message := diagnostic.Message("its registration is invalid or unavailable")
+		next := strings.Join(diagnostic.Next, "; ")
+		if next == "" {
+			next = "run config validate for that yard"
+		}
+		unread[index].Err = fmt.Errorf("%s (next: %s)", message, next)
+	}
+	return contexts, unread, err
+}
+
 // declarationSources lets the service resolve the pairs and services that
 // profiles declare: network commands save them, and status and the security
 // audit report those not saved yet.
@@ -340,7 +356,15 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	if jsonOutput && args[0] != "status" {
 		return networkArgumentError("--json is supported only by network status")
 	}
-	contexts, err := prepared.CLI.powerYardContexts(prepared.Loaded)
+	// Status checks the yards it can read; a change needs them all.
+	var contexts []domain.Context
+	var unread []yardnetwork.UnreadYard
+	var err error
+	if args[0] == "status" {
+		contexts, unread, err = prepared.CLI.reportYardContexts(prepared.Loaded)
+	} else {
+		contexts, err = prepared.CLI.powerYardContexts(prepared.Loaded)
+	}
 	if err != nil {
 		return err
 	}
@@ -367,17 +391,26 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return service.CheckEgress(ctx, prepared.Loaded.Context.IncusBridge)
 	}
 	if args[0] == "status" {
-		status, err := service.Status(ctx, yards)
+		status, err := service.Status(ctx, yards, unread...)
 		if err != nil {
-			return err
+			return domain.CollectOrderedRefusals(append(yardnetwork.UnreadRefusals(unread, yardnetwork.NotChecked), err)...)
 		}
 		if driftErr := egressDrift(ctx); driftErr != nil {
 			// Without isolation a foreign bridge port is a finding, not drift.
 			var finding *yardnetwork.BridgePortError
 			if !errors.As(driftErr, &finding) || driftErr != error(finding) || status.Isolation || status.AppliedIsolation {
-				status.Converged = false
+				status.Converged, status.Drifted = false, true
 			}
 			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
+		}
+		converged := strconv.FormatBool(status.Converged)
+		if len(status.Unread) != 0 {
+			if !status.Drifted {
+				converged = "unknown"
+			}
+			notChecked := domain.CollectOrderedRefusals(status.Unread...).Error()
+			status.Diagnostic = strings.TrimSuffix(notChecked+"; "+status.Diagnostic, "; ")
+			prepared.displayErr = errors.New("status is incomplete: repair the yards that could not be checked")
 		}
 		prepared.displayOnly = func() {
 			if jsonOutput {
@@ -385,7 +418,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 				return
 			}
 			p := status.Policy
-			fmt.Fprintf(prepared.CLI.options.Stdout, "Isolation: desired=%t applied=%t; converged=%t (revision %d/%d)\n", p.Isolation, p.AppliedIsolation, status.Converged, p.AppliedRevision, p.Revision)
+			fmt.Fprintf(prepared.CLI.options.Stdout, "Isolation: desired=%t applied=%t; converged=%s (revision %d/%d)\n", p.Isolation, p.AppliedIsolation, converged, p.AppliedRevision, p.Revision)
 			if status.Diagnostic != "" {
 				fmt.Fprintln(prepared.CLI.options.Stdout, "Diagnostic: "+status.Diagnostic)
 			}

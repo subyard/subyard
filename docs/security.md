@@ -41,7 +41,8 @@ policy: isolation, whether the policy is converged and the recorded host egress 
 and the host services the saved policy allows the yard. If Incus cannot be reached it reports a
 static-only result rather than claiming to have checked the running boundary; if Incus answers
 without the yard's project, the network policy is still checked. Use
-`yard security --require-live` when absence of live evidence must fail the audit.
+`yard security --require-live` when absence of live evidence must fail the audit. A registered yard
+that cannot be read fails the audit, which still reports the findings of the others.
 
 Same-host yard network isolation is on after the first `yard init` of a new host: each yard
 reaches the internet, its linked and paired yards and the host and LAN services its profiles

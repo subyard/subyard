@@ -2424,6 +2424,18 @@ yard network unlink alpha beta --yes
 yard network isolation off --yes
 ```
 
+A registered yard that does not load, for example because both `yards/NAME.env` and
+`yards/NAME/config.env` exist, or whose registration differs from its saved network binding does not
+stop `yard network status` and `yard security`: they check the other yards and name each such yard
+once, with its reason and next step. Whatever depends on that yard is unknown: status prints
+`converged=unknown`, or `converged=false` when another yard drifted, and `--json` keeps
+`"converged": false` with the reasons in `diagnostic`. Both commands then exit 1. A selected yard that
+does not load is refused as for every command; select another one with `-Y`. Links, isolation,
+reconcile, public ingress and `yard init` still refuse until every registered yard can be read,
+because an unreadable one may hold an address, port or link, and a managed start refuses while a
+yard with a saved binding cannot be read. Boot starts use the ingress the policy last applied and
+read no yard settings.
+
 `internal/yardnetwork` owns the policy, read-only planning, stale-state rejection and
 recovery. The default Incus project's `user.subyard.network_policy` key stores versioned
 JSON with desired/applied revisions, links, original NIC settings, fixed identities and

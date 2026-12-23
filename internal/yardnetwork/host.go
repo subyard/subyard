@@ -110,6 +110,10 @@ type Snapshot struct {
 	// DeclaredServices maps each yard whose profiles a service source
 	// resolved to the host and LAN services they declare.
 	DeclaredServices map[string][]HostService `json:",omitempty"`
+	// Unread names the yards a status leaves out because their registration or
+	// saved binding could not be read. Only StatusOf sets it: a plan that
+	// applies anything never leaves a yard out.
+	Unread map[string]bool `json:"-"`
 	// Instances counts the Incus instances in every project. It stays out of
 	// plan fingerprints: instances outside the policy come and go.
 	Instances int `json:"-"`

@@ -61,6 +61,60 @@ type Status struct {
 	// HostFirewall are the commands an active host firewall needs to admit
 	// the saved services on the bridge gateway.
 	HostFirewall []string `json:"hostFirewall,omitempty"`
+	// Unread are the yards left out of the check, one refusal per cause.
+	// Converged is then false, and Diagnostic covers only the other yards.
+	Unread []error `json:"-"`
+	// Drifted reports a finding among the yards that were checked. Without
+	// one, a status with Unread yards is unknown rather than not converged.
+	Drifted bool `json:"-"`
+}
+
+// UnreadYard is a registered yard whose settings or saved binding could not
+// be read.
+type UnreadYard struct {
+	Name string
+	Err  error
+}
+
+// UnreadRefusals returns one refusal per cause that names every yard it
+// breaks, the default yard first, then by name.
+func UnreadRefusals(unread []UnreadYard, refusal func(names []string, cause error) error) []error {
+	unread = slices.Clone(unread)
+	slices.SortStableFunc(unread, func(a, b UnreadYard) int {
+		if (a.Name == "default") != (b.Name == "default") {
+			if a.Name == "default" {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	var refusals []error
+	for len(unread) != 0 {
+		cause := unread[0].Err
+		var names []string
+		unread = slices.DeleteFunc(unread, func(yard UnreadYard) bool {
+			same := yard.Err.Error() == cause.Error()
+			if same {
+				names = append(names, yard.Name)
+			}
+			return same
+		})
+		refusals = append(refusals, refusal(names, cause))
+	}
+	return refusals
+}
+
+// NotChecked is the refusal of a status that left yards out.
+func NotChecked(names []string, cause error) error {
+	return fmt.Errorf("%s could not be checked: %w", yardList(names), cause)
+}
+
+func yardList(names []string) string {
+	if len(names) == 1 {
+		return "yard " + names[0]
+	}
+	return "yards " + strings.Join(names, ", ")
 }
 
 // Status retains the saved policy when the host cannot be reconciled or inspected.
@@ -72,17 +126,18 @@ var ErrPairsNotSaved = errors.New("network pairs declared by profiles are not sa
 // declare differently from the saved ones.
 var ErrServicesNotSaved = errors.New("network services declared by profiles are not saved; run yard network reconcile")
 
-func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
+func (s Service) Status(ctx context.Context, yards []Yard, unread ...UnreadYard) (Status, error) {
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil {
 		return Status{}, err
 	}
-	return s.StatusOf(ctx, stored, yards)
+	return s.StatusOf(ctx, stored, yards, unread...)
 }
 
 // StatusOf is Status of a policy the caller read, so that checks of the same
-// policy agree on its revision.
-func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard) (Status, error) {
+// policy agree on its revision. It checks every yard but the unread ones and
+// those whose saved binding or resource contracts it cannot read itself.
+func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard, unread ...UnreadYard) (Status, error) {
 	// With isolation off, pairs restrict nothing and yard init leaves the
 	// declared ones unsaved, so status neither resolves nor reports them.
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation {
@@ -98,13 +153,20 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 			hostFirewall = HostFirewallRules(stored.Policy, snapshot.Networks)
 		}
 	}
-	plan, err := s.prepare(ctx, stored, yards, Change{})
+	snapshot, unread, err := s.inspectReadable(ctx, stored.Policy, yards, unread)
+	var plan Plan
+	if err == nil {
+		plan, err = s.prepareFrom(stored, snapshot, Change{})
+	}
+	notChecked := UnreadRefusals(unread, NotChecked)
 	if err != nil {
 		// A failed declaration does not hide those that resolved unsaved.
 		diagnostics := append([]string{err.Error()}, unsavedDeclarations(stored.Policy, plan.Snapshot)...)
-		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall}, nil
+		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall,
+			Unread: notChecked, Drifted: true}, nil
 	}
-	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, HostFirewall: hostFirewall}
+	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed && len(unread) == 0, HostFirewall: hostFirewall,
+		Unread: notChecked, Drifted: plan.Changed}
 	var diagnostics []string
 	if s.PairSource != nil && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
 		diagnostics = append(diagnostics, ErrPairsNotSaved.Error())
@@ -112,8 +174,68 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 	if s.ServiceSource != nil && !slices.Equal(plan.Before.Policy.Services, plan.Policy.Services) {
 		diagnostics = append(diagnostics, ErrServicesNotSaved.Error())
 	}
+	// Beside unread yards, Converged alone does not tell that others drifted.
+	if len(unread) != 0 && plan.Changed {
+		drifted := "the saved network policy is not fully applied"
+		if names := plan.updatedYards(); len(names) != 0 {
+			drifted = "the network settings of " + yardList(names) + " are not converged"
+		}
+		diagnostics = append(diagnostics, drifted+"; repair the yards that could not be checked, then run yard network reconcile")
+	}
 	status.Diagnostic = strings.Join(diagnostics, "; ")
 	return status, nil
+}
+
+func (plan Plan) updatedYards() []string {
+	var names []string
+	for _, update := range plan.Updates {
+		names = append(names, update.Yard.Name)
+	}
+	return names
+}
+
+// inspectReadable observes the yards a status can check and marks the others
+// in the snapshot: the unread ones, a yard registered differently from its
+// saved binding, and one whose resource contracts do not resolve. Plans that
+// apply anything use inspectNetwork, which refuses each of these.
+func (s Service) inspectReadable(ctx context.Context, policy Policy, yards []Yard, unread []UnreadYard) (Snapshot, []UnreadYard, error) {
+	broken := map[string]bool{}
+	for _, yard := range unread {
+		broken[yard.Name] = true
+	}
+	leaveOut := func(name string, err error) {
+		broken[name] = true
+		unread = append(unread, UnreadYard{Name: name, Err: err})
+	}
+	for _, b := range policy.Bindings {
+		if !broken[b.Yard.Name] && slices.ContainsFunc(yards, func(y Yard) bool { return y.Name == b.Yard.Name && y != b.Yard }) {
+			leaveOut(b.Yard.Name, fmt.Errorf("its registration differs from its saved network binding, instance %s in project %s on bridge %s; restore these settings",
+				b.Yard.Instance, b.Yard.Project, b.Yard.Network))
+		}
+	}
+	yards = slices.DeleteFunc(slices.Clone(yards), func(y Yard) bool { return broken[y.Name] })
+	policy.Bindings = slices.DeleteFunc(slices.Clone(policy.Bindings), func(b Binding) bool { return broken[b.Yard.Name] })
+	yards, err := mergeYards(yards, policy)
+	if err != nil {
+		return Snapshot{}, unread, err
+	}
+	snapshot, err := s.Host.InspectNetwork(ctx, yards)
+	if err != nil {
+		return Snapshot{}, unread, err
+	}
+	if s.ContractSource != nil {
+		for i := range snapshot.Yards {
+			yard := &snapshot.Yards[i]
+			if broken[yard.Name] {
+				continue
+			}
+			if yard.IngressContracts, err = s.ContractSource(yard.Yard); err != nil {
+				leaveOut(yard.Name, fmt.Errorf("resolve its resource contracts: %w", err))
+			}
+		}
+	}
+	snapshot.Unread = broken
+	return snapshot, unread, nil
 }
 
 // unsavedDeclarations reports the declarations that resolved in snapshot and
@@ -124,6 +246,9 @@ func unsavedDeclarations(policy Policy, snapshot Snapshot) []string {
 	known := map[string]bool{}
 	for _, y := range snapshot.Yards {
 		known[y.Name] = true
+	}
+	for name := range snapshot.Unread {
+		known[name] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredPairs)) {
 		// As the planner does, pairs to a yard this host no longer has are not saved.
@@ -174,6 +299,9 @@ func (s Service) prepareFrom(stored StoredPolicy, snapshot Snapshot, change Chan
 	if s.PairSource != nil {
 		snapshot.DeclaredPairs = map[string][]Pair{}
 		for _, observed := range snapshot.Yards {
+			if snapshot.Unread[observed.Name] {
+				continue
+			}
 			pairs, found, resolveErr := s.PairSource(observed.Yard)
 			if resolveErr != nil {
 				resolveErrs = append(resolveErrs, fmt.Errorf("resolve network pairs for yard %s: %w", observed.Name, resolveErr))
@@ -185,6 +313,9 @@ func (s Service) prepareFrom(stored StoredPolicy, snapshot Snapshot, change Chan
 	if s.ServiceSource != nil {
 		snapshot.DeclaredServices = map[string][]HostService{}
 		for _, observed := range snapshot.Yards {
+			if snapshot.Unread[observed.Name] {
+				continue
+			}
 			services, found, resolveErr := s.ServiceSource(observed.Yard)
 			if resolveErr != nil {
 				resolveErrs = append(resolveErrs, fmt.Errorf("resolve network services for yard %s: %w", observed.Name, resolveErr))

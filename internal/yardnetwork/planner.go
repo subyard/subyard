@@ -81,6 +81,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		known[y.Name] = true
 		plan.Yards = append(plan.Yards, y.Yard)
 	}
+	for name := range snapshot.Unread {
+		known[name] = true
+	}
 	for _, link := range []*Link{change.Link, change.Unlink} {
 		if link != nil && (!known[link.A] || !known[link.B]) {
 			return Plan{}, errors.New("both endpoints must be registered local yards")
@@ -149,7 +152,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			// addresses and NAT would make that identity ambiguous.
 			bridge := ""
 			for _, b := range p.Bindings {
-				if slices.Contains(p.Removing, b.Yard.Name) {
+				if slices.Contains(p.Removing, b.Yard.Name) || snapshot.Unread[b.Yard.Name] {
 					continue
 				}
 				if bridge != "" && bridge != b.Yard.Network {
@@ -172,7 +175,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		}
 		for _, y := range snapshot.Yards {
 			b, exists := bindings[y.Name]
-			if !exists {
+			if !exists || snapshot.Unread[y.Name] {
 				continue
 			}
 			removing := slices.Contains(p.Removing, y.Name)
@@ -375,6 +378,9 @@ func planBindings(p *Policy, s Snapshot) error {
 		reserved[b.Yard.Network][b.IPv4] = true
 	}
 	for _, y := range s.Yards {
+		if s.Unread[y.Name] {
+			continue
+		}
 		removing := slices.Contains(p.Removing, y.Name)
 		if p.Isolation && !removing && y.ProjectConfig["features.networks"] == "true" {
 			return fmt.Errorf("yard %s must use the default project's managed bridge namespace", y.Name)

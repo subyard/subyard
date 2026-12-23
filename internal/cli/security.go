@@ -12,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func (cli *CLI) runSecurity(
@@ -61,11 +62,12 @@ func (cli *CLI) securityChecker(loaded config.Loaded, stdout, stderr io.Writer, 
 }
 
 // networkAudit audits the host network policy as it applies to one yard. As
-// yard network status, it needs every registered yard.
+// yard network status, it goes on without the yards it cannot read and names
+// them.
 func (cli *CLI) networkAudit(loaded config.Loaded) security.NetworkAudit {
 	return security.NetworkAudit{
 		Yard:     loaded.Context,
-		Contexts: func() ([]domain.Context, error) { return cli.powerYardContexts(loaded) },
+		Contexts: func() ([]domain.Context, []yardnetwork.UnreadYard, error) { return cli.reportYardContexts(loaded) },
 		Policy:   cli.networkService,
 		Sources:  cli.declarationSources,
 	}
