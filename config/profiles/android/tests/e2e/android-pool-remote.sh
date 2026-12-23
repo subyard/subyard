@@ -118,14 +118,19 @@ trap 'exit 130' INT TERM
 
 controller_home="$work/controller-home"
 controller_bin="$YARD_BIN"
+# A remote controller is another machine without Incus. Seeing the owner's Incus would make
+# it a second installation on this host; seeing only the client leaves local state unknown.
 controller_context() {
   android_candidate_command env -u SUBYARD_REPOSITORY_ROOT -u YARD_ENGINE_PATH \
+    -u INCUS_SOCKET -u SUBYARD_INCUS_SOCKET INCUS_DIR="$work/controller-incus" \
     HOME="$controller_home" SUBYARD_OPERATOR_HOME="$controller_home" XDG_CONFIG_HOME="$controller_home/.config" \
     SUBYARD_KEYS_SYSTEMD_DIR="$controller_home/.config/systemd/user" \
-    PATH="$work/client-bin:$PATH" SUBYARD_CONFIG_HOME="$work/controller-config" \
+    PATH="$work/client-bin:$work/host-bin" SUBYARD_CONFIG_HOME="$work/controller-config" \
     SUBYARD_HOME="$work/controller-data" YARD_RUNTIME_ROOT="$work/controller-data/runtime" "$@"
 }
-install -d -m 0700 "$work/controller-config/yards/remote" "$work/controller-data" "$work/client-bin" "$controller_home"
+install -d -m 0700 "$work/controller-config/yards/remote" "$work/controller-data" "$work/client-bin" \
+  "$work/host-bin" "$controller_home"
+find /usr/sbin /usr/bin -maxdepth 1 ! -type d ! -name 'incus*' -exec ln -sf -t "$work/host-bin" {} +
 owner_config="$state/config/yards/$yard_name/config.env"
 [ -f "$owner_config" ] || fail 'owner registration is missing'
 owner_hash="$(sha256sum "$owner_config" | cut -d' ' -f1)"
@@ -263,11 +268,6 @@ Host android-e2e-owner
 CONFIG
 printf '#!/bin/sh\nexec /usr/bin/ssh -F %s "$@"\n' "$work/ssh_config" > "$work/client-bin/ssh"
 chmod 0700 "$work/client-bin/ssh"
-if [ -n "$viewer_tools" ]; then
-  # The Linux controller must not need Incus; owner SSH gets its own login PATH.
-  printf '#!/bin/sh\n: > %s\nexit 89\n' "$work/controller-incus-called" > "$work/client-bin/incus"
-  chmod 0700 "$work/client-bin/incus"
-fi
 for _ in $(seq 1 50); do
   kill -0 "$sshd_job" 2>/dev/null || fail 'temporary sshd exited'
   if ss -Hln "sport = :$port" | grep >/dev/null .; then break; fi
@@ -316,8 +316,6 @@ if [ -n "$viewer_tools" ]; then
   controller_context python3 -B \
     "$root/config/profiles/android/tests/e2e/android-pool-remote-viewer.py" \
     "$controller_bin" "$work" "$viewer_tools" "$yard_name" "$project" "$instance" "$viewer_lease"
-  [ ! -e "$work/controller-incus-called" ] || fail 'remote controller invoked local Incus'
-  printf 'android-pool-remote controller-incus=unused\n'
 fi
 if [ -n "$run_payload" ] && [ -z "$viewer_tools" ]; then
   remote_stage=run
