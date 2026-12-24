@@ -21,7 +21,7 @@ import (
 
 func (cli *CLI) runSelectionSourceRepair(ctx context.Context, yard string, arguments []string, yes bool) int {
 	request, err := parseConfigAliasRepair(arguments)
-	if err != nil || len(request.choices) != 1 || !slices.Contains([]string{"CODING_TOOL_INTEGRATIONS", "ENVIRONMENT_PROFILES"}, request.choices[0].name) {
+	if err != nil || len(request.choices) != 1 || !selectionSetting(request.choices[0].name) {
 		cli.errorf("config reduce-selection requires one optional selection, explicit --scope and --local [--check]")
 		return 2
 	}
@@ -33,7 +33,13 @@ func (cli *CLI) runSelectionSourceRepair(ctx context.Context, yard string, argum
 	return cli.runConfigSourceRepair(ctx, yard, request, yes)
 }
 
+// selectionSetting reports the settings that a selection repair may reduce.
+func selectionSetting(name string) bool {
+	return name == "CODING_TOOL_INTEGRATIONS" || config.IsProfileSelectionSetting(name)
+}
+
 func (cli *CLI) checkPersistentSelectionInputs() error {
+	// Additions and removals are never temporary overrides: the command scope refuses them.
 	for _, key := range []string{"CODING_TOOL_INTEGRATIONS", "AGENTS", "ENVIRONMENT_PROFILES", "YARD_PROFILES"} {
 		if _, present := cli.baseEnv[key]; present {
 			return errors.New("selection source repair requires persistent selection; remove temporary selection overrides")
@@ -54,7 +60,7 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, f
 			return false, 0
 		}
 		write, err := parseConfigAuthoringRequest("set", arguments[1:], yes)
-		if err != nil || write.git || !slices.Contains([]string{"CODING_TOOL_INTEGRATIONS", "ENVIRONMENT_PROFILES"}, write.name) {
+		if err != nil || write.git || !selectionSetting(write.name) {
 			return false, 0
 		}
 		request.scope, request.yes = write.scope, write.assumeYes
@@ -72,6 +78,9 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, f
 			if err != nil {
 				return false, 0
 			}
+			if parsed.Scope != "yard" || parsed.Git {
+				return false, 0
+			}
 			verb, id = parsed.Verb, parsed.ID
 		}
 		if verb != "disable" {
@@ -82,12 +91,13 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, f
 			cli.errorf("selection source repair: configuration is unavailable or invalid")
 			return true, 1
 		}
-		name, selected := "CODING_TOOL_INTEGRATIONS", loaded.Integrations.Requested
+		name, selected := "CODING_TOOL_INTEGRATIONS", slices.DeleteFunc(slices.Clone(loaded.Integrations.Requested), func(value string) bool { return value == id })
 		if family == command.FamilyProfile {
-			name = "ENVIRONMENT_PROFILES"
+			var removal config.PersistentAssignment
 			definitions, loadErr := profile.Load(cli.options.RepositoryRoot)
 			if loadErr == nil {
-				selected, loadErr = cli.currentProfileSelection(loaded, definitions)
+				removal, loadErr = loaded.ProfileRemovalAssignment(id)
+				name, selected = removal.Name, strings.Fields(removal.Value)
 			}
 			if loadErr == nil && !loaded.Catalog.RetiredProfile(id) && !slices.ContainsFunc(definitions, func(d profile.Definition) bool { return d.Name == id }) {
 				loadErr = errors.New("unknown environment profile")
@@ -102,7 +112,6 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, f
 				return true, 2
 			}
 		}
-		selected = slices.DeleteFunc(slices.Clone(selected), func(value string) bool { return value == id })
 		if family == command.FamilyIntegration {
 			selection, err := config.ResolveIntegrationSelection(loaded.Environment, selected)
 			if err != nil || len(selection.DependencyReasons[id]) != 0 {
@@ -133,7 +142,7 @@ func (cli *CLI) runCompletedConfigScalarAuthoring(ctx context.Context, yard stri
 		return false, 0
 	}
 	request, err := parseConfigAuthoringRequest(arguments[0], arguments[1:], yes)
-	if err != nil || request.storage != "--local" || slices.Contains([]string{"CODING_TOOL_INTEGRATIONS", "ENVIRONMENT_PROFILES"}, request.name) {
+	if err != nil || request.storage != "--local" || selectionSetting(request.name) {
 		return false, 0
 	}
 	definition, err := cli.catalog.ValidateSettingName(request.scope, request.name, false)
@@ -284,16 +293,13 @@ func (cli *CLI) selectionRepairContent(yard, path string, content []byte, reques
 	if err := cli.catalog.ValidateSetting(request.scope, choice.name, choice.value, false); err != nil {
 		return nil, err
 	}
+	if choice.name == config.ProfileAddSetting || choice.name == config.ProfileRemoveSetting {
+		// The prospective check compares the effective sets of every affected yard.
+		return cli.catalog.EditPersistentAssignmentContent(path, content, choice.name, &choice.value)
+	}
 	selected := loaded.Integrations.Requested
-	if choice.name == "ENVIRONMENT_PROFILES" {
-		definitions, loadErr := profile.Load(cli.options.RepositoryRoot)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		selected, err = cli.currentProfileSelection(loaded, definitions)
-		if err != nil {
-			return nil, err
-		}
+	if choice.name == config.ProfileListSetting {
+		selected = append(slices.Clone(loaded.EnvironmentProfiles.Requested), loaded.EnvironmentProfiles.Effective...)
 	}
 	requested := strings.Fields(choice.value)
 	for _, id := range requested {
@@ -317,7 +323,7 @@ func (cli *CLI) selectionRepairContent(yard, path string, content []byte, reques
 
 func (cli *CLI) checkSelectionReduction(before, after config.Loaded, name string) error {
 	previous, next := before.Integrations.Effective, after.Integrations.Effective
-	if name == "ENVIRONMENT_PROFILES" {
+	if config.IsProfileSelectionSetting(name) {
 		previous, next = before.EnvironmentProfiles.Effective, after.EnvironmentProfiles.Effective
 	}
 	for _, id := range next {

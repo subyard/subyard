@@ -110,6 +110,38 @@
           "requested": {
             "type": "boolean"
           },
+          "provenance": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "maxLength": 8192,
+                  "examples": [
+                    "default",
+                    "list",
+                    "excluded",
+                    "add",
+                    "remove"
+                  ]
+                },
+                "scope": {
+                  "type": "string",
+                  "maxLength": 8192
+                },
+                "role": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 1024
+          },
           "effective": {
             "type": "boolean"
           },

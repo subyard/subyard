@@ -555,6 +555,27 @@ func (cli *CLI) writeConfigSyncFollowups(
 					cli.options.Program, name)
 			}
 		}
+		cli.writeProfileChanges(loaded)
+	}
+}
+
+// writeProfileChanges names the profiles that newly synced settings select or
+// drop in the invoking yard. Synchronization itself installs nothing.
+func (cli *CLI) writeProfileChanges(before config.Loaded) {
+	after, err := cli.loadInventoryLoaded(before.Context.YardName, before)
+	if err != nil {
+		return
+	}
+	missing := func(from, in []string) string {
+		return strings.Join(slices.DeleteFunc(slices.Clone(from), func(name string) bool { return slices.Contains(in, name) }), ", ")
+	}
+	old, current := before.EnvironmentProfiles.Effective, after.EnvironmentProfiles.Effective
+	if added := missing(current, old); added != "" {
+		fmt.Fprintf(cli.options.Stdout, "  newly selected profiles in yard %s: %s; not installed yet, a toolchain also needs %s provision PROFILE\n",
+			before.Context.YardName, added, cli.yardHint(before.Context))
+	}
+	if removed := missing(old, current); removed != "" {
+		fmt.Fprintf(cli.options.Stdout, "  no longer selected profiles in yard %s: %s\n", before.Context.YardName, removed)
 	}
 }
 

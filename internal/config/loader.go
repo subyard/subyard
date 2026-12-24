@@ -545,9 +545,10 @@ func load(
 	// override, asset source, integration, role or profile constraint) skips
 	// profile resolution, which only adds shipped package integrity refusals.
 	var refusals []error
+	levels := tracker.applyProfileLevels(yardName, values)
 	if err := validateProfileConstraints(configDir, yardName, values, roleRefusals...); err != nil {
 		refusals = append(refusals, refusalCauses(err)...)
-	} else if err := resolveLoadedEnvironmentProfiles(configDir, yardName, values, tracker); err != nil {
+	} else if err := resolveLoadedEnvironmentProfiles(configDir, yardName, values, tracker, levels); err != nil {
 		refusals = append(refusals, err)
 	}
 	ctx, err := contextFrom(root, yardName, values, tracker, defaultLayer, normalizationLayer)

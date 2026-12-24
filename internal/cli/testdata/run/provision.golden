@@ -1,10 +1,10 @@
 === provision --help
 exit: 0
 --- stdout
-Usage: yard provision [profile | --list]
+Usage: yard provision [profile [--scope shared|host|yard] | --list]
 With a profile, reconcile prerequisites and install its toolchain under one confirmation.
-A new profile is added to this yard's local selection, including with a registered Git source.
-Use config set ENVIRONMENT_PROFILES with --scope yard --git to save the selection in Git explicitly.
+A new profile is recorded in this yard's local ENVIRONMENT_PROFILES_ADD, or in its own ENVIRONMENT_PROFILES list when it has one. --scope records it for this host or for the shared settings instead; both reach only the yard default.
+Use config set ENVIRONMENT_PROFILES_ADD with --scope shared --git to add a profile on every machine that syncs the settings repository.
 Existing profiles are preserved. Profiles without an install hook only reconcile the yard; dedicated-role restrictions still apply.
 Without a profile, install the selected toolchains without changing profile selection. --list lists available install hooks.
 --- stderr

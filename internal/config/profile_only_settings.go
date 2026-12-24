@@ -69,11 +69,7 @@ func (assignment IgnoredAssignment) Repair() string {
 	case assignment.Command():
 		return ""
 	case assignment.authored && !assignment.Retired:
-		storage := "--local"
-		if assignment.Git {
-			storage = "--git"
-		}
-		return fmt.Sprintf("yard -Y %s config unset %s --scope %s %s", assignment.Yard, assignment.Name, assignment.Scope, storage)
+		return configUnsetCommand(assignment.Yard, assignment.Name, assignment.Scope, assignment.Git)
 	default:
 		return fmt.Sprintf("remove line %d from %s", assignment.Line, assignment.Path)
 	}
@@ -164,7 +160,11 @@ func (tracker *settingTracker) observeUnknownSelection(name string, kind Unknown
 		return
 	}
 	effective := assignments[len(assignments)-1]
-	assignment := tracker.ignoredInput(effective.Layer, name, effective.Path, effective.Line)
+	tracker.observeUnknownItem(effective.Layer, name, effective.Path, effective.Line, kind, item)
+}
+
+func (tracker *settingTracker) observeUnknownItem(layer settingLayerID, name, path string, line int, kind UnknownInput, item string) {
+	assignment := tracker.ignoredInput(layer, name, path, line)
 	assignment.Unknown, assignment.Item = kind, item
 	tracker.ignored = append(tracker.ignored, assignment)
 }

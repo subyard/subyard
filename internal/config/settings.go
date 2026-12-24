@@ -98,12 +98,20 @@ type settingTracker struct {
 	assetValidationInputs []string
 	integrations          IntegrationSelection
 	environmentProfiles   EnvironmentProfileSelection
+	unions                map[string]settingUnion
 	layers                []settingLayer
 	assignments           map[string][]settingAssignment
 	order                 int
 	ignored               []IgnoredAssignment
 	deprecated            []DeprecatedAssignment
 	dead                  []DeadAssignment
+}
+
+// settingUnion is a setting whose levels combine instead of replacing each
+// other: its combined value and the layers that take part in it.
+type settingUnion struct {
+	value  string
+	layers map[settingLayerID]bool
 }
 
 func newSettingTracker() *settingTracker {
@@ -196,6 +204,7 @@ func (tracker *settingTracker) traces(values environment) map[string]SettingTrac
 			continue
 		}
 		assignments := tracker.assignments[name]
+		union, combined := tracker.unions[name]
 		effectiveOrder := 0
 		for _, assignment := range assignments {
 			if assignment.Order > effectiveOrder {
@@ -210,6 +219,9 @@ func (tracker *settingTracker) traces(values environment) map[string]SettingTrac
 			Syncable: definition.Syncable, Merge: definition.Merge,
 			Application: definition.Application,
 			Sensitive:   definition.Sensitive, Owner: definition.Owner,
+		}
+		if combined {
+			trace.EffectiveValue = union.value
 		}
 		for _, layer := range tracker.layers {
 			if layer.Kind != settingAny && layer.Kind != internalSettingKind(definition.Kind) {
@@ -227,7 +239,7 @@ func (tracker *settingTracker) traces(values environment) map[string]SettingTrac
 				}
 				found = true
 				status := "overridden"
-				if assignment.Order == effectiveOrder {
+				if combined && union.layers[layer.ID] || !combined && assignment.Order == effectiveOrder {
 					status = "effective"
 				}
 				path := assignment.Path

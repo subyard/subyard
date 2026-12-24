@@ -1,0 +1,187 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/testkit"
+)
+
+func profileTestLevel(scope SettingScope, git bool, assignments ...string) ProfileLevel {
+	level := ProfileLevel{Scope: scope, Role: "scalar settings", Path: "/" + string(scope), Values: map[string]string{}}
+	if git {
+		level.Role, level.Path = "Git scalar settings", "/git/"+string(scope)
+	}
+	for _, assignment := range assignments {
+		name, value, _ := strings.Cut(assignment, "=")
+		level.Values[map[string]string{"list": ProfileListSetting, "add": ProfileAddSetting, "remove": ProfileRemoveSetting}[name]] = value
+	}
+	return level
+}
+
+func TestProfileLevelsFoldInPrecedenceOrder(t *testing.T) {
+	shared := func(values ...string) ProfileLevel { return profileTestLevel(ScopeShared, true, values...) }
+	host := func(values ...string) ProfileLevel { return profileTestLevel(ScopeHost, false, values...) }
+	yard := func(values ...string) ProfileLevel { return profileTestLevel(ScopeYard, false, values...) }
+	template := ProfileLevel{Scope: ScopeYard, Role: "shipped profile", Values: map[string]string{ProfileListSetting: "preset"}}
+	for _, tc := range []struct {
+		name, yard                string
+		levels                    []ProfileLevel
+		want, requested, authored string
+		present                   bool
+	}{
+		{name: "defaults", want: "base peer"},
+		{name: "shared addition keeps defaults", levels: []ProfileLevel{shared("add=extra")}, want: "base peer extra", requested: "extra"},
+		{name: "host removes a shared addition", levels: []ProfileLevel{shared("add=extra"), host("remove=extra")}, want: "base peer"},
+		{name: "yard restores what the host removed", levels: []ProfileLevel{host("remove=base"), yard("add=base")}, want: "peer base", requested: "base", authored: "base"},
+		{name: "yard removes a default", levels: []ProfileLevel{yard("remove=base")}, want: "peer"},
+		{name: "removal wins within one level", levels: []ProfileLevel{yard("add=extra", "remove=extra base")}, want: "peer"},
+		{name: "own list resets lower levels", levels: []ProfileLevel{shared("add=extra", "remove=peer"), yard("list=own peer")}, want: "own peer", requested: "own peer", authored: "own peer", present: true},
+		{name: "empty own list resets to nothing", levels: []ProfileLevel{shared("add=extra"), yard("list=")}, present: true},
+		{name: "a list takes its own level and the higher ones", levels: []ProfileLevel{host("list=own other", "add=extra"), yard("remove=other")}, want: "own extra", requested: "own extra", authored: "own", present: true},
+		{name: "shared and host do not reach another yard", yard: "named", levels: []ProfileLevel{template, shared("add=extra", "remove=preset"), host("add=more")}, want: "preset", requested: "preset", authored: "preset", present: true},
+		{name: "another yard adds to its template", yard: "named", levels: []ProfileLevel{template, yard("add=extra")}, want: "preset extra", requested: "preset extra", authored: "preset extra", present: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name, defaults := tc.yard, []string(nil)
+			if name == "" {
+				name, defaults = "default", []string{"base", "peer"}
+			}
+			fold := foldProfileLevels(name, defaults, tc.levels)
+			got := []string{strings.Join(fold.names, " "), strings.Join(fold.requested(), " "), strings.Join(fold.authored(), " ")}
+			if !slices.Equal(got, []string{tc.want, tc.requested, tc.authored}) || fold.present != tc.present {
+				t.Fatalf("fold = %q present=%t, want %q", got, fold.present, []string{tc.want, tc.requested, tc.authored})
+			}
+			for profile, steps := range fold.steps {
+				if steps[len(steps)-1].Selects() != slices.Contains(fold.names, profile) {
+					t.Fatalf("last step of %s = %#v does not explain the set %v", profile, steps, fold.names)
+				}
+			}
+		})
+	}
+}
+
+// profileLevelsFixture ships two default profiles and one optional one.
+func profileLevelsFixture(t *testing.T, yard string, files map[string]string) (Loaded, error) {
+	t.Helper()
+	root := testkit.TempDir(t)
+	home := filepath.Join(root, "home")
+	write := func(path, content string, mode os.FileMode) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, path, []byte(content), mode)
+	}
+	for _, name := range []string{"base", "peer"} {
+		write(filepath.Join(root, "config/profiles", name, "profile.json"), `{"schema_version":1,"default_yards":["default"]}`, 0o644)
+	}
+	write(filepath.Join(root, "config/profiles/extra/profile.conf"), "", 0o644)
+	write(filepath.Join(root, "config/profiles/service/profile.conf"), "PROVISION_SCOPE=dedicated\n", 0o644)
+	for path, content := range files {
+		write(filepath.Join(home, "config", path), content, 0o600)
+	}
+	if yard != "default" {
+		write(filepath.Join(home, "config/yards", yard, "config.env"), files["yards/"+yard+"/config.env"], 0o600)
+	}
+	return Load(LoadOptions{RepositoryRoot: root, OperatorHome: home, YardName: yard, Environment: profileSelectionTestEnvironment(home)})
+}
+
+const (
+	sharedProfileSettings = "overrides/shared/config.env"
+	yardProfileSettings   = "yards/default/config.env"
+)
+
+func TestLoadedProfileLevelsExplainAndDoNotLeakIntoTheEnvironment(t *testing.T) {
+	loaded, err := profileLevelsFixture(t, "default", map[string]string{
+		GitSettingsRelativePath + "/" + sharedProfileSettings: "ENVIRONMENT_PROFILES_ADD='extra newer'\n",
+		"config.env":        "ENVIRONMENT_PROFILES_REMOVE=base\n",
+		yardProfileSettings: "ENVIRONMENT_PROFILES_REMOVE=absent\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Environment[ProfileListSetting]; got != "peer extra" {
+		t.Fatalf("effective = %q", got)
+	}
+	for _, name := range []string{ProfileAddSetting, ProfileRemoveSetting} {
+		if _, leaked := loaded.Environment[name]; leaked {
+			t.Fatalf("%s reaches hooks although the effective list already applies it", name)
+		}
+	}
+	if trace := loaded.Settings[ProfileRemoveSetting]; trace.EffectiveValue != "base absent" || trace.Merge != "union" {
+		t.Fatalf("removal trace = %#v", trace)
+	}
+	ignored := loaded.IgnoredAssignments()
+	if len(ignored) != 1 || ignored[0].Name != ProfileAddSetting || ignored[0].Unknown != UnknownProfileInput || !ignored[0].Git {
+		t.Fatalf("unknown addition = %#v", ignored)
+	}
+	if text := loaded.EnvironmentProfileSelectionExplanation(); !strings.Contains(text, "additions [extra]") || !strings.Contains(text, "removed [base]") || strings.Contains(text, "newer") {
+		t.Fatalf("explanation = %q", text)
+	}
+}
+
+// A shared addition that a host cannot take must not stop its configuration
+// from loading; the same name written for the yard itself is refused.
+func TestProfileAdditionPlacementIsRefusedOnlyForTheYardItself(t *testing.T) {
+	loaded, err := profileLevelsFixture(t, "default", map[string]string{sharedProfileSettings: "ENVIRONMENT_PROFILES_ADD=service\n"})
+	if err != nil || slices.Contains(loaded.EnvironmentProfiles.Effective, "service") {
+		t.Fatalf("shared addition = %v, %v", loaded.EnvironmentProfiles.Effective, err)
+	}
+	if _, err := profileLevelsFixture(t, "default", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES_ADD=service\n"}); err == nil {
+		t.Fatal("yard addition of a dedicated profile was accepted")
+	}
+}
+
+func TestPlanProfileEdit(t *testing.T) {
+	for _, tc := range []struct {
+		name, yard, content, shared string
+		scope                       SettingScope
+		profile                     string
+		enable                      bool
+		want, refusal               string
+	}{
+		{name: "enable adds", scope: ScopeYard, profile: "extra", enable: true, want: "ENVIRONMENT_PROFILES_ADD=extra"},
+		{name: "enable of a default writes nothing", scope: ScopeYard, profile: "base", enable: true},
+		{name: "disable of a default removes", scope: ScopeYard, profile: "base", want: "ENVIRONMENT_PROFILES_REMOVE=base"},
+		{name: "enable undoes a removal", content: "ENVIRONMENT_PROFILES_REMOVE='base peer'\n", scope: ScopeYard, profile: "base", enable: true, want: "ENVIRONMENT_PROFILES_REMOVE=peer"},
+		{name: "disable undoes an addition", content: "ENVIRONMENT_PROFILES_ADD=extra\n", scope: ScopeYard, profile: "extra", want: "ENVIRONMENT_PROFILES_ADD="},
+		{name: "disable of a shared addition", shared: "ENVIRONMENT_PROFILES_ADD=extra\n", scope: ScopeYard, profile: "extra", want: "ENVIRONMENT_PROFILES_REMOVE=extra"},
+		{name: "own list gains the name", content: "ENVIRONMENT_PROFILES=base\n", scope: ScopeYard, profile: "extra", enable: true, want: "ENVIRONMENT_PROFILES=base extra"},
+		{name: "own list loses the name", content: "ENVIRONMENT_PROFILES='base extra'\n", scope: ScopeYard, profile: "base", want: "ENVIRONMENT_PROFILES=extra"},
+		{name: "shared scope", scope: ScopeShared, profile: "extra", enable: true, want: "ENVIRONMENT_PROFILES_ADD=extra"},
+		{name: "own list hides a shared change", content: "ENVIRONMENT_PROFILES=base\n", scope: ScopeShared, profile: "extra", enable: true, refusal: "yard -Y default config unset ENVIRONMENT_PROFILES --scope yard --local"},
+		{name: "a higher removal hides a shared change", content: "ENVIRONMENT_PROFILES_REMOVE=extra\n", scope: ScopeShared, profile: "extra", enable: true, refusal: "ENVIRONMENT_PROFILES_REMOVE"},
+		{name: "shared scope of another yard", yard: "named", scope: ScopeShared, profile: "extra", enable: true, refusal: "only to yard default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yard := tc.yard
+			if yard == "" {
+				yard = "default"
+			}
+			loaded, err := profileLevelsFixture(t, yard, map[string]string{sharedProfileSettings: tc.shared, "yards/" + yard + "/config.env": tc.content})
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit, err := loaded.PlanProfileEdit(tc.scope, false, tc.profile, tc.enable)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("refusal = %v, want %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, assignment := range edit.Assignments {
+				got = append(got, assignment.Name+"="+assignment.Value)
+			}
+			if strings.Join(got, "; ") != tc.want || slices.Contains(edit.Loaded.EnvironmentProfiles.Effective, tc.profile) != tc.enable {
+				t.Fatalf("edit = %q effective %v, want %q", got, edit.Loaded.EnvironmentProfiles.Effective, tc.want)
+			}
+		})
+	}
+}

@@ -565,29 +565,58 @@ func KeysProtected(arguments []string) bool {
 type Profile struct {
 	Verb, ID string
 	JSON     bool
+	// Scope is the settings level that enable and disable edit, the yard by
+	// default. Git stores the edit in the registered Git source.
+	Scope string
+	Git   bool
 }
 
 func ParseProfile(arguments []string) (Profile, error) {
 	var request Profile
 	var positional []string
-	for _, argument := range arguments {
+	scoped, local := false, false
+	for index := 0; index < len(arguments); index++ {
+		argument := arguments[index]
 		switch argument {
 		case "--yes", "-y":
+		case "--scope":
+			if index++; scoped || index == len(arguments) || !ProfileScope(arguments[index]) {
+				return request, errors.New("--scope accepts one of shared, host or yard")
+			}
+			scoped, request.Scope = true, arguments[index]
+		case "--local":
+			local = true
+		case "--git":
+			request.Git = true
 		case "--json":
 			request.JSON = true
 		default:
 			positional = append(positional, argument)
 		}
 	}
+	if (scoped || local || request.Git) && (len(positional) == 0 || positional[0] != "enable" && positional[0] != "disable") {
+		return request, errors.New("--scope, --local and --git apply only to profile enable and disable")
+	}
+	if local && request.Git {
+		return request, errors.New("--local and --git are mutually exclusive")
+	}
+	if !scoped {
+		request.Scope = "yard"
+	}
 	if len(positional) == 1 && positional[0] == "list" {
 		request.Verb = "list"
 		return request, nil
 	}
 	if len(positional) != 2 || !slices.Contains([]string{"enable", "disable", "setup", "status"}, positional[0]) || !domain.SafeName(positional[1]) || request.JSON && positional[0] != "status" {
-		return request, errors.New("usage: profile enable|disable|setup|status <id> [--yes] [--json]")
+		return request, errors.New("usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]")
 	}
 	request.Verb, request.ID = positional[0], positional[1]
 	return request, nil
+}
+
+// ProfileScope reports a settings level that profile changes can edit.
+func ProfileScope(scope string) bool {
+	return scope == "shared" || scope == "host" || scope == "yard"
 }
 
 // Integration is an integration invocation.

@@ -88,14 +88,6 @@ func profileYardBinding(instance ports.InstanceInfo) string {
 	}{instance.Name, instance.Project, instance.Type, instance.Config["volatile.uuid"]})
 }
 
-// Preserve authored selections, or resolved declared defaults on the first edit.
-func (cli *CLI) currentProfileSelection(loaded config.Loaded, _ []profile.Definition) ([]string, error) {
-	if loaded.EnvironmentProfiles.Present {
-		return slices.Clone(loaded.EnvironmentProfiles.Requested), nil
-	}
-	return slices.Clone(loaded.EnvironmentProfiles.Effective), nil
-}
-
 // Validate an existing connection without printing its contents. The binding
 // detects rotation while an operation waits for confirmation.
 func (cli *CLI) profileConnection(loaded config.Loaded, definition profile.Definition) (string, error) {
@@ -171,7 +163,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if err != nil {
 		return domain.UsageError{Cause: err}
 	}
-	prepared.setGateSubject(releasegate.VerbSubject(request.Verb, releasegate.MemberProfileDisable))
+	prepared.setGateSubject(profileSubject(loaded.Context.YardName, request))
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return errors.New("profile commands require the owner host; setup uses a protected owner-local credential file")
 	}
@@ -181,21 +173,32 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			return err
 		}
 		source, overridden, group := config.ComponentSelectionSource(loaded.Settings["ENVIRONMENT_PROFILES"])
+		hiding, listRemoval := loaded.ProfileListRemoval()
 		prepared.displayOnly = func() {
 			if request.JSON {
 				_ = json.NewEncoder(cli.options.Stdout).Encode(struct {
 					ownerapi.ProfileList
 					Source     config.SettingResolution   `json:"source"`
 					Overridden []config.SettingResolution `json:"overridden"`
-				}{list, source, overridden})
+					// Levels are the deciding and overridden settings by profile;
+					// ListRemoval drops the saved list that hides lower levels.
+					Levels      map[string][]config.ProfileStep `json:"levels"`
+					ListRemoval string                          `json:"list_removal,omitempty"`
+				}{list, source, overridden, loaded.EnvironmentProfiles.Steps, listRemoval})
 				return
 			}
 			fmt.Fprintf(cli.options.Stdout, "Yard: %s\nEnvironment profiles (%s, %s scope, %s:%d):\n", loaded.Context.YardName, group, source.Scope, source.Path, source.Line)
 			for _, entry := range list.Profiles {
 				fmt.Fprintf(cli.options.Stdout, "  %s: requested=%t effective=%t eligible=%t reason=%s; runtime=%s (%s)\n", entry.Name, entry.Requested, entry.Effective, entry.Eligible, entry.Reason, entry.Convergence, entry.Diagnostic)
+				if steps := loaded.EnvironmentProfiles.Steps[entry.Name]; len(steps) != 0 {
+					fmt.Fprintf(cli.options.Stdout, "    %s\n", describeProfileSteps(steps))
+				}
 				if entry.ProvisionPending() {
 					fmt.Fprintf(cli.options.Stdout, "    provisioning required (run: %s provision %s)\n", cli.yardHint(loaded.Context), entry.Name)
 				}
+			}
+			if listRemoval != "" {
+				fmt.Fprintf(cli.options.Stdout, "  %s is a full list: it hides the default profiles and the lower settings levels, shared included.\n    to follow them again, run: %s\n", hiding.Source(), listRemoval)
 			}
 			for _, entry := range overridden {
 				fmt.Fprintf(cli.options.Stdout, "  overridden: %s (%s scope, %s:%d)\n", entry.Status, entry.Scope, entry.Path, entry.Line)
@@ -216,7 +219,8 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		return domain.UsageError{Cause: fmt.Errorf("profile %q does not declare a scoped owner service", request.ID)}
 	}
 	if (!removed && definitions[index].OwnerService == "") || (removed && request.Verb != "status" && request.Verb != "disable") {
-		return fmt.Errorf("profile %q does not declare a scoped owner service", request.ID)
+		return fmt.Errorf("profile %q does not declare a scoped owner service; select it with provision %s, or add it to %s or %s with config set and run yard init",
+			request.ID, request.ID, config.ProfileAddSetting, config.ProfileRemoveSetting)
 	}
 	definition := profile.Definition{Name: request.ID, Disabled: true}
 	if !removed {
@@ -311,29 +315,18 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			artifacts = append(artifacts, ports.TeardownArtifact{Path: path, Binding: binding})
 		}
 	}
-	selection, err := cli.currentProfileSelection(loaded, definitions)
-	if err != nil {
-		return err
-	}
-	requested := slices.Clone(selection)
-	if request.Verb == "enable" && !slices.Contains(requested, request.ID) {
-		requested = append(requested, request.ID)
-	}
-	if request.Verb == "disable" {
-		requested = slices.DeleteFunc(requested, func(id string) bool { return id == request.ID })
-	}
-	selectionChanged := request.Verb != "setup" && !slices.Equal(selection, requested)
-	candidate := loaded
-	if selectionChanged {
-		candidate, err = config.WithEnvironmentProfiles(loaded, requested)
-		if err != nil {
+	scope := config.SettingScope(request.Scope)
+	edit := config.ProfileEdit{Loaded: loaded}
+	if request.Verb != "setup" {
+		if edit, err = loaded.PlanProfileEdit(scope, request.Git, request.ID, request.Verb == "enable"); err != nil {
 			return err
 		}
 	}
+	selectionChanged, candidate := len(edit.Assignments) != 0, edit.Loaded
 	if request.Verb == "enable" && !definition.Selected(candidate.Context.YardName, candidate.Environment) {
 		return errors.New("profile is disabled by the yard's capability constraints")
 	}
-	path, err := configScalarAuthoringPath(loaded, config.ScopeYard)
+	path, err := configScalarAuthoringPath(loaded, scope)
 	if err != nil {
 		return err
 	}
@@ -341,9 +334,14 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if err != nil {
 		return err
 	}
-	value := strings.Join(requested, " ")
-	if selectionChanged {
-		if _, err := cli.catalog.EditPersistentAssignmentContent(path, before.Content, "ENVIRONMENT_PROFILES", &value); err != nil {
+	var content []byte
+	var push *preparedCommand
+	if selectionChanged && request.Git {
+		if push, err = prepared.prepareProfilePush(ctx, scope, edit); err != nil {
+			return err
+		}
+	} else if selectionChanged {
+		if content, err = cli.catalog.EditPersistentAssignmentsContent(path, before.Content, edit.Assignments); err != nil {
 			return err
 		}
 	}
@@ -390,7 +388,14 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		consequences = append(consequences, stage.Label)
 	}
 	if selectionChanged {
-		consequences = append(consequences, "save profiles for yard "+loaded.Context.YardName+": "+value)
+		consequences = append(consequences, "save "+describeProfileEdit(edit)+" at "+request.Scope+" scope for yard "+loaded.Context.YardName)
+	}
+	if hiding, removal := loaded.ProfileListRemoval(); selectionChanged && edit.List && removal != "" {
+		fmt.Fprintf(cli.options.Stderr, "%s is a full list and stays one; it hides the shared and host profile settings. To follow them, run: %s\n", hiding.Source(), removal)
+	}
+	pushState := ""
+	if push != nil {
+		pushState = push.exactState
 	}
 	if !converged {
 		consequences = append(consequences, request.Verb+" profile "+request.ID+" in yard "+loaded.Context.YardName)
@@ -402,10 +407,12 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	}
 	prepared.exactState = appoperation.StateDigest(struct {
 		Inputs, Connection, Setup, Yard, Runtime string
+		Push                                     string
+		Edits                                    []config.PersistentAssignment
 		Selection                                config.PersistentFileSnapshot
 		Keys                                     application.ReconcilePlan
 		Artifacts                                []ports.TeardownArtifact
-	}{inputs.binding(), connection, (&initExecution{profileSetup: setups}).stateBinding(), yardBinding, runtimeBinding, before, keysPlan, artifacts})
+	}{inputs.binding(), connection, (&initExecution{profileSetup: setups}).stateBinding(), yardBinding, runtimeBinding, pushState, edit.Assignments, before, keysPlan, artifacts})
 	prepared.stepsComplete, prepared.executeNoOp = true, true
 	prepared.steps = func() []domain.OperationStep {
 		var steps []domain.OperationStep
@@ -427,7 +434,16 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			add("profile.setup", loaded.Context.Paths.ConfigHome, "protected connection for "+request.ID, "validate protected consumer connection", true)
 		}
 		if request.Verb != "setup" {
-			add("profile.selection", path, "profiles ["+value+"]", "read effective yard profile selection", selectionChanged)
+			if push != nil {
+				for _, step := range push.Plan.Steps {
+					if len(step.DependsOn) == 0 && len(steps) != 0 {
+						step.DependsOn = []string{steps[len(steps)-1].ID}
+					}
+					steps = append(steps, step)
+				}
+			} else {
+				add("profile.selection", path, firstNonempty(describeProfileEdit(edit), "profile "+request.ID+" selection"), "read effective yard profile selection", selectionChanged)
+			}
 			if !removed {
 				add("profile.runtime", loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName+":"+request.ID, "profile "+request.Verb+" converged", "selected profile owner hook --check", !converged)
 			}
@@ -501,7 +517,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		if err != nil {
 			return result, err
 		}
-		defer unlock()
+		defer func() { unlock() }()
 		if err := check(ctx); err != nil {
 			return result, err
 		}
@@ -513,8 +529,24 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 				return result, fmt.Errorf("verify profile connection: %w", err)
 			}
 		}
-		if selectionChanged {
-			if err := cli.catalog.WritePersistentAssignmentIfUnchanged(loaded.Context.Paths.ConfigHome, path, "ENVIRONMENT_PROFILES", &value, before); err != nil {
+		if push != nil {
+			// The configuration push takes this lock itself.
+			unlock()
+			unlock = func() {}
+			push.Plan.OperationID = prepared.Plan.OperationID
+			if _, err := push.execute(ctx, nil, io.Discard); err != nil {
+				return result, err
+			}
+			relock, err := lockIntegrationYard(ctx, loaded)
+			if err != nil {
+				return result, fmt.Errorf("profile selection saved in Git; runtime remains pending, retry profile %s %s: %w", request.Verb, request.ID, err)
+			}
+			unlock = relock
+			if err := cli.checkProfileCandidate(candidate); err != nil {
+				return result, err
+			}
+		} else if selectionChanged {
+			if err := config.WritePersistentFileIfUnchanged(loaded.Context.Paths.ConfigHome, path, before, content); err != nil {
 				return result, err
 			}
 		}
@@ -541,15 +573,73 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 				}
 			}
 		}
-		fresh, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot,
-			OperatorHome: loaded.Context.Paths.OperatorHome, YardName: loaded.Context.YardName, Environment: cli.baseEnv})
-		if err != nil {
-			return result, err
-		}
-		if integrationConfigurationFingerprint(fresh) != integrationConfigurationFingerprint(candidate) {
-			return result, fmt.Errorf("%w: profile configuration changed during apply; inspect status and retry", domain.ErrPlanStale)
-		}
-		return result, nil
+		return result, cli.checkProfileCandidate(candidate)
 	}
 	return nil
+}
+
+// checkProfileCandidate verifies that the saved settings load as planned.
+func (cli *CLI) checkProfileCandidate(candidate config.Loaded) error {
+	fresh, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot,
+		OperatorHome: candidate.Context.Paths.OperatorHome, YardName: candidate.Context.YardName, Environment: cli.baseEnv})
+	if err != nil {
+		return err
+	}
+	if integrationConfigurationFingerprint(fresh) != integrationConfigurationFingerprint(candidate) {
+		return fmt.Errorf("%w: profile configuration changed during apply; inspect status and retry", domain.ErrPlanStale)
+	}
+	return nil
+}
+
+// profileSubject keeps a local yard edit a repair by its verb. An edit of a
+// wider level or of Git is configuration authoring, which reaches every yard.
+func profileSubject(yard string, request grammar.Profile) releasegate.Subject {
+	subject := releasegate.VerbSubject(request.Verb, releasegate.MemberProfileDisable)
+	if request.Git || request.Scope != string(config.ScopeYard) {
+		wide := configAuthoringSubject(yard, []configAuthoringRequest{{git: request.Git, scope: config.SettingScope(request.Scope)}})
+		subject.Scope = wide.Scope
+		subject.Unfit = fmt.Errorf("profile %s outside the yard's local settings is not a repair", request.Verb)
+	}
+	return subject
+}
+
+// prepareProfilePush plans the edit as ordinary Git authoring. The profile
+// command shows its steps and executes it under its own confirmation.
+func (prepared *preparedCommand) prepareProfilePush(ctx context.Context, scope config.SettingScope, edit config.ProfileEdit) (*preparedCommand, error) {
+	requests := make([]configAuthoringRequest, 0, len(edit.Assignments))
+	for _, assignment := range edit.Assignments {
+		requests = append(requests, configAuthoringRequest{action: "set", name: assignment.Name, value: assignment.Value, scope: scope, git: true, storage: "--git"})
+	}
+	push := &preparedCommand{CLI: prepared.CLI, Loaded: prepared.Loaded}
+	if err := push.prepareConfigPush(ctx, configSyncPushOptions{message: configGitAuthoringMessage(requests), authoring: requests}); err != nil {
+		if push.closeResource != nil {
+			err = errors.Join(err, push.closeResource())
+		}
+		return nil, err
+	}
+	prepared.closeResource = push.closeResource
+	push.Plan.Steps = domain.CloneOperationSteps(push.steps())
+	return push, nil
+}
+
+func describeProfileEdit(edit config.ProfileEdit) string {
+	var changes []string
+	for _, assignment := range edit.Assignments {
+		changes = append(changes, assignment.Name+"=["+assignment.Value+"]")
+	}
+	return strings.Join(changes, ", ")
+}
+
+// describeProfileSteps names the deciding level first, then what it overrides.
+func describeProfileSteps(steps []config.ProfileStep) string {
+	describe := func(step config.ProfileStep) string {
+		verb := map[config.ProfileAction]string{config.ProfileAdded: "added by ", config.ProfileRemoved: "removed by ",
+			config.ProfileListed: "listed in ", config.ProfileExcluded: "not in "}[step.Action]
+		return verb + step.Source()
+	}
+	text := describe(steps[len(steps)-1])
+	for index := len(steps) - 2; index >= 0; index-- {
+		text += "; overrides: " + describe(steps[index])
+	}
+	return text
 }

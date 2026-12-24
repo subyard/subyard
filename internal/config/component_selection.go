@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -42,6 +43,15 @@ func ComponentSelectionSource(trace SettingTrace) (SettingResolution, []SettingR
 			overridden = append(overridden, resolution)
 		}
 	}
+	return source, overridden, sourceGroup(source)
+}
+
+// ProfileSourceGroup is the source group of one profile's deciding level.
+func ProfileSourceGroup(step ProfileStep) string {
+	return sourceGroup(SettingResolution{Scope: string(step.Scope), Role: step.Role})
+}
+
+func sourceGroup(source SettingResolution) string {
 	group := "shipped defaults"
 	switch {
 	case source.Scope == "command":
@@ -53,7 +63,7 @@ func ComponentSelectionSource(trace SettingTrace) (SettingResolution, []SettingR
 	case source.Role == "scalar settings" || source.Role == "file settings":
 		group = "local overrides"
 	}
-	return source, overridden, group
+	return group
 }
 
 func (loaded Loaded) IntegrationInventory() []ComponentSelection {
@@ -141,16 +151,41 @@ func (loaded Loaded) componentSelectionSourcePath(source SettingResolution) stri
 
 func (loaded Loaded) EnvironmentProfileSelectionExplanation() string {
 	source, _, group := ComponentSelectionSource(loaded.Settings["ENVIRONMENT_PROFILES"])
+	changes := loaded.profileLevelChanges()
 	if !loaded.EnvironmentProfiles.Present {
+		if changes != "" {
+			return fmt.Sprintf("yard %s: declared default environment profiles%s, effective [%s]", loaded.Context.YardName, changes, strings.Join(loaded.EnvironmentProfiles.Effective, " "))
+		}
 		return fmt.Sprintf("yard %s: environment profiles selection absent; effective declared defaults [%s]", loaded.Context.YardName, strings.Join(loaded.EnvironmentProfiles.Effective, " "))
 	}
 	requested := slices.DeleteFunc(slices.Clone(loaded.EnvironmentProfiles.Requested), func(name string) bool {
 		return slices.Contains(loaded.EnvironmentProfiles.Unknown, name)
 	})
 	explanation := fmt.Sprintf("yard %s: requested environment profiles [%s], effective [%s], from %s",
-		loaded.Context.YardName, strings.Join(requested, " "), strings.Join(loaded.EnvironmentProfiles.Effective, " "), loaded.componentSelectionOrigin(source, group))
+		loaded.Context.YardName, strings.Join(requested, " "), strings.Join(loaded.EnvironmentProfiles.Effective, " "), loaded.componentSelectionOrigin(source, group)) + changes
 	if len(loaded.EnvironmentProfiles.Unknown) != 0 {
 		explanation += fmt.Sprintf("; %d unknown to this release and ignored", len(loaded.EnvironmentProfiles.Unknown))
 	}
 	return explanation
+}
+
+// profileLevelChanges names what additions and removals decide. A name this
+// release does not know is never rendered.
+func (loaded Loaded) profileLevelChanges() string {
+	names := map[ProfileAction][]string{}
+	for _, name := range slices.Sorted(maps.Keys(loaded.EnvironmentProfiles.Steps)) {
+		steps := loaded.EnvironmentProfiles.Steps[name]
+		if !UnknownProfile(loaded.Context.Paths.ConfigDir, loaded.Catalog, name) {
+			action := steps[len(steps)-1].Action
+			names[action] = append(names[action], name)
+		}
+	}
+	changes := ""
+	if added := names[ProfileAdded]; len(added) != 0 {
+		changes += " with additions [" + strings.Join(added, " ") + "]"
+	}
+	if removed := names[ProfileRemoved]; len(removed) != 0 {
+		changes += " without removed [" + strings.Join(removed, " ") + "]"
+	}
+	return changes
 }

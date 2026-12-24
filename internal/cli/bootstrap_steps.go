@@ -16,7 +16,7 @@ func (bootstrap *profileBootstrap) operationSteps() []domain.OperationStep {
 	steps := []domain.OperationStep{}
 	if bootstrap.selectionPath != "" {
 		steps = append(steps, domain.OperationStep{ID: "bootstrap.profile", Target: bootstrap.selectionPath,
-			Observed: "captured protected profile selection", Desired: "selected profiles [" + bootstrap.profiles + "]", Decision: domain.StepApply,
+			Observed: "captured protected profile selection", Desired: describeProfileEdit(bootstrap.selectionEdit), Decision: domain.StepApply,
 			Preconditions: []string{"protected selection matches its exact captured baseline"}, Verify: "read published selected profiles and validate protected mode", Consequence: "enable profile " + bootstrap.profile})
 	}
 	if bootstrap.endpoint != nil {
@@ -56,12 +56,13 @@ func (bootstrap *profileBootstrap) stateBinding() string {
 		init = bootstrap.init.stateBinding()
 	}
 	return appoperation.StateDigest(struct {
-		Profile, Command, Path, Profiles, Init, Native string
-		Before                                         config.PersistentFileSnapshot
-		Endpoint                                       *resourceendpoint.Plan
-		Request                                        resourceendpoint.Request
-		Context                                        domain.Context
-		Settings                                       map[string]config.SettingTrace
+		Profile, Command, Path, Init, Native string
+		Edits                                []config.PersistentAssignment
+		Before                               config.PersistentFileSnapshot
+		Endpoint                             *resourceendpoint.Plan
+		Request                              resourceendpoint.Request
+		Context                              domain.Context
+		Settings                             map[string]config.SettingTrace
 	}{
-		bootstrap.profile, bootstrap.command, bootstrap.selectionPath, bootstrap.profiles, init, bootstrap.nativeBinding, bootstrap.selection, bootstrap.endpoint, bootstrap.request, bootstrap.initial.Context, bootstrap.initial.Settings})
+		bootstrap.profile, bootstrap.command, bootstrap.selectionPath, init, bootstrap.nativeBinding, bootstrap.selectionEdit.Assignments, bootstrap.selection, bootstrap.endpoint, bootstrap.request, bootstrap.initial.Context, bootstrap.initial.Settings})
 }
