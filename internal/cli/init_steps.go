@@ -41,15 +41,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 		steps = append(steps, step)
 	}
 	if execution.adopting() {
-		appendStep("init.adopt", target+" UUID "+execution.legacyContinuation.grant.InstanceUUID, "complete adopted project registration", "atomic metadata publication and native identity verified before exact continuation retirement", "register the existing yard without changing workloads or creating deletion ownership", false, false)
-	}
-	if execution.legacyContinuation != nil && !execution.adopting() && !execution.legacyContinuation.before.Exists {
-		grant := execution.legacyContinuation.grant
-		owner := fmt.Sprintf("normal reconciliation only; owner %s UID %d", grant.HostID, grant.OperatorUID)
-		desired := fmt.Sprintf("%s; data %s; config %s; runtime %s; retain workloads and unproven destructive ownership", owner, grant.Context.Paths.DataHome, grant.Context.Paths.ConfigHome, grant.RuntimeRoot)
-		desired = boundedStepFact(desired, owner+"; data, config and runtime paths; retain workloads and unproven destructive ownership", grant)
-		appendStep("init.legacy-continuation", target+" UUID "+grant.InstanceUUID, desired, "protected CAS grant matches assessed owner and native identity", "grant limited legacy continuation; no reset or full uninstall authority", false, false)
-		steps[len(steps)-1].Observed = "existing resources [" + strings.Join(grant.Resources, ", ") + "]; canonical restricted policy and profile already converged"
+		appendStep("init.adopt", target+" UUID "+execution.adoption.instanceUUID, "complete adopted project registration; a later yard teardown --full may then delete this project with its workloads and data", "atomic metadata publication and native identity verified before any legacy record is removed", "register the existing yard without changing workloads", false, false)
 	}
 	if execution.mode == initReconcile {
 		for _, native := range execution.plan.Steps {
@@ -300,7 +292,8 @@ func (execution *initExecution) stateBinding() string {
 		}
 	}
 	return appoperation.StateDigest(struct {
-		Legacy    string
+		Adoption  string
+		Leftover  bool
 		Bootstrap *registration
 		Selection *selection
 		Profiles  []profileSetup
@@ -317,7 +310,7 @@ func (execution *initExecution) stateBinding() string {
 		Services  [2][]yardnetwork.HostService
 		Default   [2]bool
 	}{
-		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs, execution.networkServices, [2]bool{execution.networkDefault, execution.networkMayDefault}})
+		execution.adoption.binding(), execution.legacyLeftover, bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs, execution.networkServices, [2]bool{execution.networkDefault, execution.networkMayDefault}})
 }
 
 func (execution *initExecution) resetBinding() string {

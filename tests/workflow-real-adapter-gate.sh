@@ -2061,10 +2061,9 @@ assert not {"vm:p0-source-upgrade", *("vm:published-upgrade/" + v for v in ("0.1
 assert "p0:source-upgrade" not in entries
 assert all(tuple(map(int, version.split("."))) >= (0, 28, 0) for version, _ in baselines)
 assert regular_checks["continue-on-error"] == "${{ matrix.optional || false }}"
-# Full P0 lanes that release acceptance runs as separate hosted checks keep one periodic lane run each.
-for lane in ("power-systemd", "legacy-continuation"):
-    assert "vm:p0-" + lane in a.CI_HOSTED_CHECKS and "vm:p0-" + lane not in entries
-    assert entries["p0:" + lane] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, "--slot", "1"]
+# A full P0 lane that release acceptance runs as a separate hosted check keeps one periodic lane run.
+assert "vm:p0-power-systemd" in a.CI_HOSTED_CHECKS and "vm:p0-power-systemd" not in entries
+assert entries["p0:power-systemd"] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"]
 # An inventory without the owning profiles can still be planned and refuses their explicit IDs.
 owners = {name.split(":", 1)[1].split("/", 1)[0] for name in profile_dispatch}
 without_owners = {name: profile for name, profile in profile_inventory.items() if name not in owners}
@@ -2186,18 +2185,18 @@ assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
            for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks | runner_lanes)
 # At the full level only the CI_HOSTED_RUNNER checks keep the runner tier; android/full stays on a VM.
 assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == runner_checks - {"profile:android/full"}
-overrides = {"vm:p0-legacy-continuation": {"tier": "runner", "needs": ["kvm"]},
+overrides = {"vm:p0-power-systemd": {"tier": "runner", "needs": ["kvm"]},
              maintenance: {"tier": "vm", "lease": declared[maintenance]["lease"] | {"cpu": 5}}}
 moved_core = core | {"checks": [entry | overrides.get(entry["id"], {}) for entry in core["checks"]]}
 with patch.object(p.declarations, "load_core", return_value=moved_core):
     moved = p.plan(root, ubuntu)
     tiers = {item["id"]: item["tier"] for matrix in moved.values() for item in matrix["include"]}
-    assert tiers["p0:legacy-continuation"] == "runner" and tiers["vm:p0-yard-maintenance"] == "vm"
+    assert tiers["p0:power-systemd"] == "runner" and tiers["vm:p0-yard-maintenance"] == "vm"
     # A check restored to the VM tier also resumes its Intel scheduling.
     nested = {item["id"] for item in moved["nested"]["include"]}
     assert maintenance in nested
     assert next(item["cpu"] for item in moved["nested"]["include"] if item["id"] == maintenance) == 5
-    runner = [item for item in moved["checks"]["include"] if item["id"] == "p0:legacy-continuation"]
+    runner = [item for item in moved["checks"]["include"] if item["id"] == "p0:power-systemd"]
     assert runner[0]["command"][:2] == ["--image", "ubuntu-24.04"]
 PY
 printf 'ok: hosted VM workflow binds exact candidates and periodic upgrades retain catalog coverage\n'

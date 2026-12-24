@@ -2830,7 +2830,7 @@ func TestExtrasNativePolicyReportsEveryRefusal(t *testing.T) {
 		`unselected profile device "yx-stale" remains`,
 	}, "; ")
 	for range 8 {
-		if _, _, err := runtime.extrasNativePolicy(state, extras, true, nil); err == nil || err.Error() != want {
+		if err := runtime.extrasNativePolicy(state, extras, true, nil); err == nil || err.Error() != want {
 			t.Fatalf("refusals = %v", err)
 		}
 	}
@@ -2838,7 +2838,7 @@ func TestExtrasNativePolicyReportsEveryRefusal(t *testing.T) {
 	runtime.HostDeviceRoot = filepath.Join(devices, "kvm")
 	state.Instance = ports.InstanceInfo{}
 	unread := "stat " + filepath.Join(devices, "kvm", "kvm") + ": not a directory"
-	if _, _, err := runtime.extrasNativePolicy(state, map[string]string{"SUBYARD_EXTRAS_DEVICES": "kvm"}, true, nil); err == nil || err.Error() != unread {
+	if err := runtime.extrasNativePolicy(state, map[string]string{"SUBYARD_EXTRAS_DEVICES": "kvm"}, true, nil); err == nil || err.Error() != unread {
 		t.Fatalf("unread node refusals = %v", err)
 	}
 }

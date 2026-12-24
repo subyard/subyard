@@ -81,8 +81,8 @@ captured and only when the release changes, so inspections never exec into guest
 the approved groups, recorded for a resumed update; anything found later waits for the next release
 update. A guest found clean is recorded by instance UUID and not assessed again; one that failed,
 could not be checked or was stopped is recorded against the release, warns, and is retried by the
-next release update while the yard runs. A stopped yard is never booted. Legacy continuation and
-adoption accept the local route entries as found. Only historical keys already accepted by the
+next release update while the yard runs. A stopped yard is never booted. Yard adoption
+accepts the local route entries as found. Only historical keys already accepted by the
 baseline otherwise remain eligible for yard adoption. Confirmations,
 foreign-device guards and the release migration epoch floor are unchanged. Existing retirement
 proof keys remain accepted as inert historical metadata. Removed profile status reports unavailable

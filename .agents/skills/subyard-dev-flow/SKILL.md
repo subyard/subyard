@@ -128,7 +128,8 @@ Read by task; links are relative to this skill.
 ## Pull requests
 
 - Run `gh workflow run`, `gh run rerun`, `gh pr create`, `gh pr update-branch`, and
-  `git push` only through `dev/ci/ci-pace.sh`, and use one blocking background command
+  `git push` to a branch with an open PR only through `dev/ci/ci-pace.sh`; a push to a branch
+  without a PR starts no heavy checks and does not wait. Use one blocking background command
   for long waits, with `dev/ci/await-run.sh` for CI runs. Poll long waits every 30 minutes or
   more; a waiting worker ends its turn only for a result, a blocker or a needed decision. Long
   Actions queues are normal: restart only a job that started and hung.

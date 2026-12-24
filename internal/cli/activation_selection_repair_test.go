@@ -431,6 +431,10 @@ func completedSourceAuthoringFixture(t *testing.T, migrateLedger bool, extraAsse
 	writeProfileTestFile(t, filepath.Join(oldRoot, "config/synthetic-integration-provision.sh"), []byte("#!/bin/sh\nexit 99\n"), 0o700)
 	writeProfileTestFile(t, filepath.Join(oldRoot, "config/projects-changed.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o700)
 	writeProfileTestFile(t, filepath.Join(oldRoot, "scripts/reconcile-integrations.sh"), []byte("#!/bin/sh\nexit 99\n"), 0o700)
+	for _, name := range []string{"transition.py", "subids.py", "accounts.py"} {
+		writeProfileTestFile(t, filepath.Join(oldRoot, "config/identity", name), []byte("# synthetic\n"), 0o600)
+	}
+	writeProfileTestFile(t, filepath.Join(oldRoot, "scripts/lib/project-config.sh"), mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "scripts/lib/project-config.sh")), 0o700)
 	writeProfileTestFile(t, filepath.Join(oldRoot, "config/release-checkpoint.json"), mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config/release-checkpoint.json")), 0o600)
 
 	for _, tree := range []string{"config", "scripts"} {

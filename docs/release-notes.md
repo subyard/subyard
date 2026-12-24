@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### `yard init --continue-legacy` removed
+
+- `--continue-legacy` is gone. A yard that was initialized with it needs nothing special: after the
+  update, run plain `yard init`. It registers the project to this installation and removes the old
+  continuation record. The plan says so before it asks: after that, `yard teardown --full` may delete
+  the project. `yard init --yes` accepts this too.
+- Until then `yard teardown --full` refuses such a yard and names `yard init` as the next step.
+- An instance or volume snapshot stops the registration. The message names it; delete the snapshot
+  if you no longer need it and run `yard init` again.
+- An old continuation record beside a yard that is already registered no longer stops anything.
+  `yard init`, `yard rename`, `yard teardown` and `yard teardown --full` remove it.
+
 ### Settings
 
 - `yard config fields` now says in one line what each setting does.
