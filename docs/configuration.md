@@ -323,8 +323,8 @@ line and the replacement. Any other value is refused. Runtimes before v0.31.0 re
 owner host that reads the file runs v0.31.0 or later, for example
 `yard -Y <yard> config set DEV_SUDO no --scope yard --yes`.
 
-Absent `DEV_SUDO` meant no grant in v0.30.0 and means `prompt` since v0.31.0. After
-`yard update` from v0.30.0, release activation reprovisions the coding agents of each running yard without an
+Absent `DEV_SUDO` meant no grant in v0.30.0 and means `prompt` since v0.31.0. After an
+update from v0.30.0 through v0.42.0, release activation reprovisions the coding agents of each running yard without an
 assignment with the default `prompt`, so they ask before sudo from then on; the grant itself
 appears on the yard's next `yard init`. Stopped yards stay unchanged until the release reaches
 them, at the latest on their next `yard init`. Set `no` there to keep the yard without sudo and

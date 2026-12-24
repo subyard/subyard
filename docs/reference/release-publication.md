@@ -183,7 +183,8 @@ code; Go caching remains disabled. A ref is compatible only when its
 `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`
 and `dev/release-assets.sh` blobs equal the candidate's and the candidate's `release.yml` blob is a
 registered preparation policy. An explicit `--workflow-ref BRANCH` must name an allowed branch and gets
-the same check.
+the same check. Drive an older-line release from a checkout of its own release branch: a newer controller
+rejects its check catalog or leaves the lanes it does not pin pending, and acceptance then refuses.
 `prepare` also refuses a new request when tag `vX.Y.Z` already exists, naming the owning candidate
 when the tag belongs to this commit. Refusals list every examined ref and happen before dispatch.
 
