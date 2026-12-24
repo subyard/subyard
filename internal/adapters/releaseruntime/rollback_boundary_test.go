@@ -22,15 +22,15 @@ func TestDeclaredRollbackBoundaryRefusesBeforePreparation(t *testing.T) {
 		target, tamper, unsealed, format, long bool
 		refused                                bool
 	}{
-		{name: "active release declares boundary", through: "0.30.0", refused: true},
-		{name: "registry boundary still refuses", through: "0.30.0", component: "registry", refused: true},
-		{name: "bounded outcome retains boundary diagnostic", through: "0.30.0", long: true, refused: true},
-		{name: "older targets also refused", through: "0.30.1", refused: true},
-		{name: "target beyond boundary", through: "0.27.0"},
-		{name: "target declaration cannot forbid upgrade", through: "0.30.0", target: true},
-		{name: "tampered active declaration", through: "0.30.0", tamper: true, refused: true},
-		{name: "unsealed declaration", through: "0.30.0", unsealed: true, refused: true},
-		{name: "independent format refusal", through: "0.30.0", format: true, refused: true},
+		{name: "active release declares boundary", through: "0.40.0", refused: true},
+		{name: "registry boundary still refuses", through: "0.40.0", component: "registry", refused: true},
+		{name: "bounded outcome retains boundary diagnostic", through: "0.40.0", long: true, refused: true},
+		{name: "older targets also refused", through: "0.40.1", refused: true},
+		{name: "target beyond boundary", through: "0.35.0"},
+		{name: "target declaration cannot forbid upgrade", through: "0.40.0", target: true},
+		{name: "tampered active declaration", through: "0.40.0", tamper: true, refused: true},
+		{name: "unsealed declaration", through: "0.40.0", unsealed: true, refused: true},
+		{name: "independent format refusal", through: "0.40.0", format: true, refused: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			options := preparedRollbackOptions{seed: func(active, target string) {
@@ -107,12 +107,12 @@ func TestDeclaredRollbackBoundaryRefusesBeforePreparation(t *testing.T) {
 }
 
 // shippedRollbackActive stands for a release that ships config/release-rollback.json.
-const shippedRollbackActive = "0.35.0"
+const shippedRollbackActive = "0.42.0"
 
 // The shipped agent declarations must not obstruct the existing profile
-// preparation path to 0.32.0, the oldest release above the registry boundary.
-func TestShippedAgentCleanupAllowsRollbackToV032(t *testing.T) {
-	data, err := shippedAgentAndRegistryDeclaration()
+// preparation path to the anchor, the oldest release a rollback can reach.
+func TestShippedAgentCleanupAllowsRollbackToTheAnchor(t *testing.T) {
+	data, err := os.ReadFile("../../../config/release-rollback.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestShippedAgentCleanupAllowsRollbackToV032(t *testing.T) {
 	var notices []releasetransition.RollbackBoundary
 	for _, entry := range declaration.Boundaries {
 		if entry.Component == "agents" {
-			if !semver.MustParse("0.32.0").GT(semver.MustParse(entry.ThroughVersion)) {
+			if !semver.MustParse(UpdateAnchorVersion).GT(semver.MustParse(entry.ThroughVersion)) {
 				notices = append(notices, entry)
 			}
 		}
@@ -133,7 +133,7 @@ func TestShippedAgentCleanupAllowsRollbackToV032(t *testing.T) {
 	}
 	for _, preparing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ordinary rollback", true: "profile preparation then rollback"}[preparing], func(t *testing.T) {
-			options := preparedRollbackOptions{activeVersion: shippedRollbackActive, targetVersion: "0.32.0", seed: func(active, target string) {
+			options := preparedRollbackOptions{activeVersion: shippedRollbackActive, targetVersion: UpdateAnchorVersion, seed: func(active, target string) {
 				testkit.WriteFile(t, filepath.Join(active, "config/release-rollback.json"), data, 0o600)
 			}}
 			if preparing {
@@ -197,7 +197,7 @@ func TestShippedAgentCleanupAllowsRollbackToV032(t *testing.T) {
 }
 
 func TestProtectedRollbackRetainsAgentCleanup(t *testing.T) {
-	data, err := shippedAgentAndRegistryDeclaration()
+	data, err := os.ReadFile("../../../config/release-rollback.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestProtectedRollbackRetainsAgentCleanup(t *testing.T) {
 		for _, targetOwner := range []bool{false, true} {
 			for _, switched := range []bool{false, true} {
 				t.Run(string(direction)+"/target-owner="+fmt.Sprint(targetOwner)+"/"+map[bool]string{false: "before activation", true: "after activation"}[switched], func(t *testing.T) {
-					fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: shippedRollbackActive, targetVersion: "0.32.0", seed: func(active, _ string) {
+					fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: shippedRollbackActive, targetVersion: UpdateAnchorVersion, seed: func(active, _ string) {
 						testkit.WriteFile(t, filepath.Join(active, "config/release-rollback.json"), data, 0o600)
 					}})
 					prepared, err := fixture.prepare(t)
@@ -259,9 +259,9 @@ func TestProtectedRollbackRetainsAgentCleanup(t *testing.T) {
 }
 
 func TestRollbackBoundaryUsesVerifiedCandidateVersions(t *testing.T) {
-	fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{targetVersion: "0.30.0", seed: func(active, _ string) {
+	fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{targetVersion: "0.40.0", seed: func(active, _ string) {
 		declaration := releasetransition.RollbackDeclaration{SchemaVersion: 1, PredecessorRegistryDigest: releasetransition.Fingerprint(strings.Repeat("a", 64)),
-			Migrations: []json.RawMessage{}, ProfileFormats: []json.RawMessage{}, Boundaries: []releasetransition.RollbackBoundary{{Component: "registry", ThroughVersion: "0.30.0", Reason: "unreadable state", Recovery: "restore a complete pre-upgrade backup into a clean installation"}}}
+			Migrations: []json.RawMessage{}, ProfileFormats: []json.RawMessage{}, Boundaries: []releasetransition.RollbackBoundary{{Component: "registry", ThroughVersion: "0.40.0", Reason: "unreadable state", Recovery: "restore a complete pre-upgrade backup into a clean installation"}}}
 		data, err := json.Marshal(declaration)
 		if err != nil {
 			t.Fatal(err)
@@ -275,7 +275,7 @@ func TestRollbackBoundaryUsesVerifiedCandidateVersions(t *testing.T) {
 	if err == nil || !strings.Contains(message, "declared rollback boundary") {
 		t.Fatalf("reported versions ignored: %s, %v", message, err)
 	}
-	target.version = "0.32.0"
+	target.version = "0.42.0"
 	if message, _, _, err := declaredRollbackBoundary(active, target); err != nil || message != "" {
 		t.Fatalf("upgrade refused: %s, %v", message, err)
 	}
@@ -292,7 +292,7 @@ func TestBlockingBoundaryCannotBeBypassedByOlderVersionOrBootstrap(t *testing.T)
 			active := publishedCandidate{release: "release-a", root: filepath.Join(request.RuntimeRoot, "releases/release-a")}
 			writeMigrationRollbackSource(t, candidate, request, []byte(sourceAdmissionRegistry))
 			rewriteReleaseOwnerManifest(t, candidate)
-			declaration := releasetransition.RollbackDeclaration{SchemaVersion: 1, PredecessorRegistryDigest: releasetransition.Fingerprint(strings.Repeat("a", 64)), Migrations: []json.RawMessage{}, ProfileFormats: []json.RawMessage{}, Boundaries: []releasetransition.RollbackBoundary{{Component: "registry", ThroughVersion: "0.30.0", Reason: "unreadable state", Recovery: "restore a complete pre-upgrade backup into a clean older installation"}}}
+			declaration := releasetransition.RollbackDeclaration{SchemaVersion: 1, PredecessorRegistryDigest: releasetransition.Fingerprint(strings.Repeat("a", 64)), Migrations: []json.RawMessage{}, ProfileFormats: []json.RawMessage{}, Boundaries: []releasetransition.RollbackBoundary{{Component: "registry", ThroughVersion: "0.40.0", Reason: "unreadable state", Recovery: "restore a complete pre-upgrade backup into a clean older installation"}}}
 			data, err := json.Marshal(declaration)
 			if err != nil {
 				t.Fatal(err)
@@ -301,14 +301,14 @@ func TestBlockingBoundaryCannotBeBypassedByOlderVersionOrBootstrap(t *testing.T)
 			if err := os.MkdirAll(filepath.Join(active.root, "bin"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			testkit.WriteFile(t, filepath.Join(active.root, "bin/yard-engine"), []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 64\nprintf 'yard-engine 0.31.0\\n'\n"), 0o700)
+			testkit.WriteFile(t, filepath.Join(active.root, "bin/yard-engine"), []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 64\nprintf 'yard-engine 0.41.0\\n'\n"), 0o700)
 			rewriteReleaseOwnerManifest(t, active)
-			newerRoot := filepath.Join(request.RuntimeRoot, "releases/0.31.0-active")
+			newerRoot := filepath.Join(request.RuntimeRoot, "releases/0.41.0-active")
 			if err := os.Rename(active.root, newerRoot); err != nil {
 				t.Fatal(err)
 			}
 			next := filepath.Join(request.RuntimeRoot, "new-current")
-			if err := os.Symlink("releases/0.31.0-active", next); err != nil {
+			if err := os.Symlink("releases/0.41.0-active", next); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Rename(next, filepath.Join(request.RuntimeRoot, "current")); err != nil {
@@ -323,7 +323,7 @@ func TestBlockingBoundaryCannotBeBypassedByOlderVersionOrBootstrap(t *testing.T)
 					t.Fatalf("refusal changed %s: %v", path, err)
 				}
 			}
-			if current, err := os.Readlink(filepath.Join(request.RuntimeRoot, "current")); err != nil || current != "releases/0.31.0-active" {
+			if current, err := os.Readlink(filepath.Join(request.RuntimeRoot, "current")); err != nil || current != "releases/0.41.0-active" {
 				t.Fatalf("current changed: %s %v", current, err)
 			}
 			previous, err := os.Readlink(filepath.Join(request.RuntimeRoot, "previous"))
@@ -340,17 +340,17 @@ func TestBlockingBoundaryCannotBeBypassedByOlderVersionOrBootstrap(t *testing.T)
 
 func agentCleanupFixture(t *testing.T) *preparedRollbackFixture {
 	t.Helper()
-	data, err := shippedAgentAndRegistryDeclaration()
+	data, err := os.ReadFile("../../../config/release-rollback.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: shippedRollbackActive, targetVersion: "0.32.0", seed: func(active, _ string) {
+	return newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: shippedRollbackActive, targetVersion: UpdateAnchorVersion, seed: func(active, _ string) {
 		testkit.WriteFile(t, filepath.Join(active, "config/release-rollback.json"), data, 0o600)
 	}})
 }
 
 func TestProtectedAgentCleanupUsesTheVerifiedSourceVersion(t *testing.T) {
-	for _, sourceID := range []string{"legacy-source", "0.29.0-source"} {
+	for _, sourceID := range []string{"legacy-source", "0.39.0-source"} {
 		t.Run(sourceID, func(t *testing.T) {
 			fixture := agentCleanupFixture(t)
 			_, target := fixture.verified(t)
@@ -448,11 +448,11 @@ func TestRetainedNewerReleaseBoundariesRefuseOlderTargets(t *testing.T) {
 		newerTarget   bool
 		want, retry   string
 	}{
-		{name: "older target refused", through: "0.31.0", linked: true, want: "core:yard-stores through 0.31.0 of retained release 0.32.0-newer", retry: "yard update --rollback"},
-		{name: "target beyond the boundaries", through: "0.27.0", linked: true},
-		{name: "older retained previous release", through: "0.31.0"},
-		{name: "target is the retained release", through: "0.31.0", linked: true, newerTarget: true},
-		{name: "unverified declaration", through: "0.31.0", linked: true, tamper: true, want: "cannot be verified", retry: "yard update --version 0.32.0"},
+		{name: "older target refused", through: "0.41.0", linked: true, want: "core:yard-stores through 0.41.0 of retained release 0.42.0-newer", retry: "yard update --rollback"},
+		{name: "target beyond the boundaries", through: "0.35.0", linked: true},
+		{name: "older retained previous release", through: "0.41.0"},
+		{name: "target is the retained release", through: "0.41.0", linked: true, newerTarget: true},
+		{name: "unverified declaration", through: "0.41.0", linked: true, tamper: true, want: "cannot be verified", retry: "yard update --version 0.42.0"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{})
@@ -463,7 +463,7 @@ func TestRetainedNewerReleaseBoundariesRefuseOlderTargets(t *testing.T) {
 			}
 			active, target := fixture.verified(t)
 			if test.newerTarget {
-				if target, err = fixture.runtime.verifyPublishedCandidateFiles(publishedCandidate{release: "0.32.0-newer", root: filepath.Join(fixture.runtimeRoot, "releases", "0.32.0-newer")}, fixture.runtimeRoot, nil, false); err != nil {
+				if target, err = fixture.runtime.verifyPublishedCandidateFiles(publishedCandidate{release: "0.42.0-newer", root: filepath.Join(fixture.runtimeRoot, "releases", "0.42.0-newer")}, fixture.runtimeRoot, nil, false); err != nil {
 					t.Fatal(err)
 				}
 				defer target.Close()
@@ -485,17 +485,17 @@ func TestRetainedNewerReleaseBoundariesRefuseOlderTargets(t *testing.T) {
 	}
 }
 
-// retainNewerRelease installs a sealed newer release 0.32.0-newer whose
+// retainNewerRelease installs a sealed newer release 0.42.0-newer whose
 // declaration blocks targets through the given version, and makes it the
 // previous release when linked.
 func retainNewerRelease(t *testing.T, fixture *preparedRollbackFixture, through string, linked, tamper bool) {
 	t.Helper()
-	newer := filepath.Join(fixture.runtimeRoot, "releases", "0.32.0-newer")
+	newer := filepath.Join(fixture.runtimeRoot, "releases", "0.42.0-newer")
 	if err := os.CopyFS(newer, os.DirFS(filepath.Join(fixture.runtimeRoot, "releases", fixture.activeID))); err != nil {
 		t.Fatal(err)
 	}
 	declaration := fmt.Sprintf(`{"schemaVersion":1,"predecessorRegistryDigest":%q,"migrations":[],"profileFormats":[],"futureField":true,"boundaries":[`+
-		`{"component":"agents","throughVersion":"0.31.0","reason":"surviving files","recovery":"remove them","sourceDigest":%q,"files":["/etc/sample"]},`+
+		`{"component":"agents","throughVersion":"0.41.0","reason":"surviving files","recovery":"remove them","sourceDigest":%q,"files":["/etc/sample"]},`+
 		`{"component":"core:yard-stores","throughVersion":%q,"reason":"stores are keyed by stable yard ID","recovery":"restore a complete backup"},`+
 		`{"component":"future-store","throughVersion":%q,"reason":"a future store","recovery":"restore a complete backup"}]}`,
 		strings.Repeat("a", 64), strings.Repeat("b", 64), through, through)
@@ -509,7 +509,7 @@ func retainNewerRelease(t *testing.T, fixture *preparedRollbackFixture, through 
 		if err := os.Remove(previous); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink("releases/0.32.0-newer", previous); err != nil {
+		if err := os.Symlink("releases/0.42.0-newer", previous); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -525,11 +525,11 @@ func TestRetainedBoundaryJoinsTheSelectionRefusals(t *testing.T) {
 			if activeBoundary {
 				options.seed = func(active, _ string) {
 					testkit.WriteFile(t, filepath.Join(active, "config/release-rollback.json"), []byte(fmt.Sprintf(`{"schemaVersion":1,"predecessorRegistryDigest":%q,"migrations":[],"profileFormats":[],`+
-						`"boundaries":[{"component":"profile:sample-runtime","throughVersion":"0.30.0","reason":"sample state is unreadable","recovery":"restore a saved sample database"}]}`, strings.Repeat("a", 64))), 0o600)
+						`"boundaries":[{"component":"profile:sample-runtime","throughVersion":"0.40.0","reason":"sample state is unreadable","recovery":"restore a saved sample database"}]}`, strings.Repeat("a", 64))), 0o600)
 				}
 			}
 			fixture := newPreparedRollbackFixture(t, options)
-			retainNewerRelease(t, fixture, "0.30.0", true, false)
+			retainNewerRelease(t, fixture, "0.40.0", true, false)
 			links, err := fixture.runtime.inspectRuntimeLinks(fixture.runtimeRoot)
 			if err != nil {
 				t.Fatal(err)
@@ -541,7 +541,7 @@ func TestRetainedBoundaryJoinsTheSelectionRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !selection.rollbackBoundary || !strings.Contains(selection.refusal, "core:yard-stores through 0.30.0 of retained release 0.32.0-newer") ||
+			if !selection.rollbackBoundary || !strings.Contains(selection.refusal, "core:yard-stores through 0.40.0 of retained release 0.42.0-newer") ||
 				activeBoundary != strings.Contains(selection.refusal, "restore a saved sample database") ||
 				activeBoundary == strings.Contains(selection.retry, "yard update --rollback") {
 				t.Fatalf("selection = refusal %q retry %q boundary %t", selection.refusal, selection.retry, selection.rollbackBoundary)
@@ -550,88 +550,30 @@ func TestRetainedBoundaryJoinsTheSelectionRefusals(t *testing.T) {
 	}
 }
 
-// shippedAgentAndRegistryDeclaration is the shipped declaration without its
-// core store boundaries, for the agent and registry rules older targets
-// exercise; TestShippedYardStoresBoundaryRefusesTargetsThrough0350 covers them.
-func shippedAgentAndRegistryDeclaration() ([]byte, error) {
-	data, err := os.ReadFile("../../../config/release-rollback.json")
-	if err != nil {
-		return nil, err
-	}
-	var declaration map[string]any
-	if err := json.Unmarshal(data, &declaration); err != nil {
-		return nil, err
-	}
-	boundaries, _ := declaration["boundaries"].([]any)
-	kept := []any{}
-	for _, boundary := range boundaries {
-		if component, _ := boundary.(map[string]any)["component"].(string); !strings.HasPrefix(component, "core:") {
-			kept = append(kept, boundary)
-		}
-	}
-	declaration["boundaries"] = kept
-	return json.Marshal(declaration)
-}
-
 // The shipped store boundary refuses every target through 0.35.0, whose
-// readers name yards only by name, and lets a later target through.
+// readers name yards only by name, even from an unversioned development build,
+// and lets a later target through.
 func TestShippedYardStoresBoundaryRefusesTargetsThrough0350(t *testing.T) {
 	data, err := os.ReadFile("../../../config/release-rollback.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		target  string
-		refused bool
-	}{{target: "0.32.0", refused: true}, {target: "0.35.0", refused: true}, {target: "0.35.1"}} {
-		t.Run(test.target, func(t *testing.T) {
-			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: "0.36.1", targetVersion: test.target, seed: func(active, _ string) {
-				testkit.WriteFile(t, filepath.Join(active, "config/release-rollback.json"), data, 0o600)
-			}})
-			active, target := fixture.verified(t)
-			message, _, _, err := declaredRollbackBoundary(active, target)
-			if refused := strings.Contains(message, "declared rollback boundary for core:yard-stores through 0.35.0"); refused != test.refused || test.refused != (err != nil) {
-				t.Fatalf("rollback to %s: %s, %v", test.target, message, err)
-			}
-		})
-	}
-}
-
-// The shipped registry boundary refuses every target through 0.31.0 by the
-// target's verified version, even from an unversioned development build.
-func TestShippedRegistryBoundaryRefusesTargetsThroughV031(t *testing.T) {
-	data, err := shippedAgentAndRegistryDeclaration()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		target      string
-		unversioned bool
-		refused     bool
-	}{
-		{target: "0.30.0", refused: true},
-		{target: "0.31.0", refused: true},
-		{target: "0.31.0", unversioned: true, refused: true},
-		{target: "0.32.0"},
-		{target: "0.32.0", unversioned: true},
-	} {
+		target               string
+		unversioned, refused bool
+	}{{target: "0.32.0", refused: true}, {target: "0.35.0", refused: true},
+		{target: "0.35.0", unversioned: true, refused: true}, {target: "0.35.1"}} {
 		t.Run(fmt.Sprintf("%s/unversioned=%t", test.target, test.unversioned), func(t *testing.T) {
-			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: shippedRollbackActive, targetVersion: test.target, seed: func(active, _ string) {
+			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: "0.36.1", targetVersion: test.target, seed: func(active, _ string) {
 				testkit.WriteFile(t, filepath.Join(active, "config/release-rollback.json"), data, 0o600)
 			}})
 			active, target := fixture.verified(t)
 			if test.unversioned {
 				active.version, active.candidate.release = "", "unversioned-source"
 			}
-			message, _, cleanup, err := declaredRollbackBoundary(active, target)
-			if test.refused {
-				if err == nil || !strings.Contains(message, "declared rollback boundary for registry through 0.31.0") {
-					t.Fatalf("registry boundary did not refuse %s: %s, %v", test.target, message, err)
-				}
-				return
-			}
-			if err != nil || message != "" || len(cleanup) == 0 {
-				t.Fatalf("rollback to %s refused or lost agent notices: %s, %v, %#v", test.target, message, err, cleanup)
+			message, _, _, err := declaredRollbackBoundary(active, target)
+			if refused := strings.Contains(message, "declared rollback boundary for core:yard-stores through 0.35.0"); refused != test.refused || test.refused != (err != nil) {
+				t.Fatalf("rollback to %s: %s, %v", test.target, message, err)
 			}
 		})
 	}
