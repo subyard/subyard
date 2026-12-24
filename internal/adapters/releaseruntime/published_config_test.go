@@ -111,9 +111,9 @@ func TestPublishedConfigLoads(t *testing.T) {
 	}
 }
 
-// TestPublishedClassContracts proves that one upgrade lane may stand for a group in
-// published_classes: every member ships the same bytes and modes in the contracts an update
-// reads. Other files may differ, so members are not interchangeable releases.
+// TestPublishedClassContracts owns the list of contracts in which the members of a
+// published_classes group must be equal, in bytes and modes, to share one upgrade lane.
+// Members are equal in the listed contracts only; other files may differ.
 func TestPublishedClassContracts(t *testing.T) {
 	const repository = "../../.."
 	contracts := []string{

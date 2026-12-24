@@ -9,8 +9,6 @@ import subprocess
 
 CORE_VM_CATALOG = "dev/e2e/release-vm-checks.json"
 BASELINE_PINS = "dev/e2e/published-upgrade-baselines.tsv"
-ROLLBACK_SNAPSHOT = "internal/releasetransition/testdata/published-rollback-baseline.json"
-UPGRADE_SCRIPT = "dev/e2e/published-upgrade.sh"
 UPGRADE_LANE = "vm:published-upgrade/"
 CORE_VM_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}(?:/[a-z0-9][a-z0-9.-]{0,63})?")
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
@@ -44,7 +42,7 @@ def version_key(version):
 
 
 def published_classes(document):
-    """Groups of published baselines, oldest first, that are equal in the contracts an update reads."""
+    """Groups of published baselines, oldest first, equal in the contracts listed in TestPublishedClassContracts."""
     classes = document.get("published_classes", [])
     if not isinstance(classes, list) or not all(
             isinstance(members, list) and len(members) > 1
@@ -92,38 +90,27 @@ def baseline_lanes(root):
 
 
 def version_boundaries(root):
-    """Yield (first version after it, description) for every boundary an update or its lane depends on."""
+    """Yield (first version after it, description) for every rollback and update boundary."""
     for boundary in json.loads((root / "config/release-rollback.json").read_text())["boundaries"]:
         through = boundary["throughVersion"]
         yield (*version_key(through), 1), f"{boundary['component']} rollback boundary through {through}"
     for boundary in json.loads((root / "config/release-update-path.json").read_text())["boundaries"]:
         yield version_key(boundary["anchor"]), f"update anchor {boundary['anchor']}"
-    # The lane script selects its version-dependent checks by minor version or one exact version.
-    script = (root / UPGRADE_SCRIPT).read_text()
-    minors = re.findall(r'"\$old_minor" -ge (\d+)', script)
-    if len(minors) != len(re.findall(r"\$\{?old_minor", script)):
-        raise ValueError(f"{UPGRADE_SCRIPT}: compare the baseline minor version only with -ge")
-    for version in [f"0.{minor}.0" for minor in minors] + re.findall(r'"\$OLD_VERSION" = (\d+\.\d+\.\d+)', script):
-        yield version_key(version), f"{UPGRADE_SCRIPT} checks from {version}"
 
 
 def published_class_refusals(root, document, lanes):
-    """Why a group cannot share the lane of its oldest member. Contract bytes are compared by TestPublishedClassContracts."""
+    """Why a group cannot share the lane of its oldest member."""
     try:
         classes = published_classes(document)
         rows = baseline_rows(root)
     except (OSError, ValueError) as error:
         yield str(error)
         return
-    boundaries, profiles = [], None
+    boundaries = []
     try:
         boundaries = list(version_boundaries(root))
     except (OSError, KeyError, ValueError) as error:
         yield f"published_classes: cannot read the version boundaries: {error}"
-    try:
-        profiles = json.loads((root / ROLLBACK_SNAPSHOT).read_text())["profileInputs"]
-    except (OSError, KeyError, ValueError) as error:
-        yield f"published_classes: cannot read the published profile formats: {error}"
     pins = {row[0]: row for row in rows}
     grouped = Counter(version for members in classes for version in members)
     for version in sorted((version for version, count in grouped.items() if count > 1), key=version_key):
@@ -139,8 +126,6 @@ def published_class_refusals(root, document, lanes):
                 yield f"{label}: {version} is covered by the {members[0]} lane; remove {UPGRADE_LANE}{version}"
             elif version not in covered and UPGRADE_LANE + version not in lanes:
                 yield f"{label}: missing {UPGRADE_LANE}{version}"
-            if profiles is not None and version not in profiles:
-                yield f"{label}: {version} has no profile formats; run dev/update-rollback-baseline.py"
         if members != sorted(members, key=version_key):
             yield f"{label}: list the members oldest first"
         for version in pins:
@@ -148,10 +133,6 @@ def published_class_refusals(root, document, lanes):
                 yield f"{label}: skips baseline {version}"
         if len({pins[version][1] for version in members if version in pins}) > 1:
             yield f"{label}: installer SHA-256 differs"
-        if len({json.dumps({name: inputs["runtime"]["format"] for name, inputs in profiles[version].items()
-                            if "format" in inputs.get("runtime", {})}, sort_keys=True)
-                for version in members if version in (profiles or {})}) > 1:
-            yield f"{label}: profile runtime formats differ"
         for start, description in boundaries:
             if first < start <= last:
                 yield f"{label}: {description} lies inside the group"

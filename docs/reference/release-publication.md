@@ -391,15 +391,14 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   published release. These two files are the only lists of upgrade lanes: hosted checks, tests and
   lane goldens derive from the pins and refuse a pin without its catalog check.
   `published_classes` in the same catalog groups consecutive `direct` releases that are equal in the
-  contracts an update reads, so the oldest member's lane covers the group; the newest pin always
-  keeps its own lane. The new row therefore needs no group edit. To let the release that is no
-  longer the newest join the group just before it, append its version to that group and delete its
-  lane; to start a group, list both versions and delete the lane of the newer one once it is not the
-  newest. Leave a release that differs in a contract outside the group with its lane: the catalog
-  check refuses a skipped release, a different installer or profile runtime format, a rollback, update
-  or lane-script boundary inside the group and a wrong lane set, and `TestPublishedClassContracts`
-  refuses different contract files. When a member stops being `direct`, remove it and give the oldest
-  remaining member a lane. The acceptance
+  listed contracts (`TestPublishedClassContracts` owns the list), so the oldest member's lane covers
+  the group; the newest pin always keeps its own lane. The new row needs a group edit only when the
+  release that was newest until now already sits in a group: it is covered from then on, so delete
+  its lane, or take it out of the group. To let that release join the group just before it, append
+  its version there and delete its lane. Leave a release that differs in a listed contract outside
+  the group with its lane. The catalog check refuses a skipped release, a different installer, a
+  rollback or update boundary inside the group and a wrong lane set. When a member stops being
+  `direct`, remove it and give the oldest remaining member a lane. The acceptance
   job refuses a candidate that does not pin the highest earlier published release, read from its
   full clone's tags; `prepare` reports the same check from local tags as an early hint.
   In the same PR, fetch the release tag (`git fetch origin tag vX.Y.Z`), run

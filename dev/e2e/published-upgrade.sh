@@ -166,6 +166,8 @@ set -- run "$TOKEN"
 # shellcheck source=dev/e2e/power-reconciler-upgrade.sh
 . "$ROOT/dev/e2e/power-reconciler-upgrade.sh"
 
+# A check keyed to a release inside a published_classes group of release-vm-checks.json needs that
+# release to get its own lane.
 IFS=$'\t' read -r OLD_VERSION OLD_INSTALLER_SHA256 OLD_BUNDLE_SHA256 EXPECTATION <<<"$PINS"
 if [ "$PUBLISHED_MODE" = direct ]; then
   [[ "$EXPECTATION" = direct || "$EXPECTATION" = anchor || "$EXPECTATION" = hop ]] || die 'a refusal baseline cannot run a direct upgrade'

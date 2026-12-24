@@ -896,9 +896,8 @@ Published upgrades
 use the TSV's `direct`/`refusal` expectation (`anchor` and `hop` rows are direct) and the catalog's
 exact agent selection; uncatalogued direct rows run agent-free and refusal rows run the refusal
 scenario as `published:VERSION`. A `published_classes` group in the catalog runs only its oldest
-member's lane, plus the previous release's own; its other members run neither lane. Members are
-equal in the listed contracts (`TestPublishedClassContracts` and the catalog check), not identical:
-[pinning a release](reference/release-publication.md#agent-release-workflow) says how to
+member's lane, plus the previous release's own; its other members run neither lane.
+[Pinning a release](reference/release-publication.md#agent-release-workflow) says how to
 extend a group. The Periodic matrix lists separate runs for full P0 lanes in
 catalog order, skips the local-only `boundary` lane, and uses `p0:` aliases for split
 release checks. The `pool` job first installs the candidate's `test-vms` service on a

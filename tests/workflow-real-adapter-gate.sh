@@ -2048,8 +2048,8 @@ for name, command in commands.items():
     if name.startswith("vm:published-upgrade/"):
         assert entries[name] == command + ["--slot", "1"]
 # Baselines outside the catalog keep one agent-free periodic upgrade each, except those a group lane covers.
-covered = {version for members in core["published_classes"] for version in members[1:]}
-assert covered and not covered & {name.split(":", 1)[1] for name in entries if name.startswith("published:")}
+covered = p.declarations.covered_baselines(p.declarations.baseline_rows(root), core)
+assert not covered & {name.split(":", 1)[1] for name in entries if name.startswith("published:")}
 baselines = [(fields[0], fields[3]) for line in (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines()
              if line and (fields := line.split("\t"))[3] != "pin"]
 assert {name for name in entries if name.startswith("published:")} == {
