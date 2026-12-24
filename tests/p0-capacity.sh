@@ -740,6 +740,42 @@ for mode in nested-teardown fixture-platform-apparmor; do
 done
 find "$HOME/.cache/subyard-p0-134" -depth -delete
 
+# Cleanup keeps state it does not own: each call leaves the kept path in place.
+keeps() ( # <expected status> <kept path below HOME> <command...>
+  export HOME="$TMP/ownership" SUBYARD_E2E_VM=1
+  # shellcheck source=dev/e2e/lib-p0-capacity.sh
+  . "$ROOT/dev/e2e/lib-p0-capacity.sh"
+  p0_capacity_init 141
+  P0_CAPACITY_MODULE_CACHE="$TMP/foreign-modules"
+  rc=0
+  "${@:3}" > "$TMP/ownership.out" 2>&1 || rc=$?
+  [ "$rc" = "$1" ] && [ -e "$HOME/$2" ] \
+    || { cat "$TMP/ownership.out" >&2; fail "cleanup of $2: status $rc, or it was removed"; }
+)
+owned_tree() { # <path below HOME> <marker>
+  install -d -m 0700 "$TMP/ownership/$1"
+  printf '%s\n' "$2" > "$TMP/ownership/$1/.subyard-p0-marker"
+}
+owned_tree .cache/subyard-p0-141 subyard-p0-141
+owned_tree .cache/subyard-p0-141/evidence subyard-p0-141
+keeps 0 .cache/subyard-p0-141/evidence p0_capacity_remove_root_if_empty
+keeps 0 .cache/subyard-p0-141/evidence p0_capacity_recover_stale_roots
+owned_tree outside subyard-p0-141
+keeps 2 outside p0_capacity_remove_subtree "$TMP/ownership/outside"
+install -d -m 0700 "$TMP/foreign-modules"
+keeps 2 ../foreign-modules p0_capacity_reclaim_go_module_cache
+(umask 077; printf 'subyard-p0-999\n%s\n1:1\n' "$TMP/ownership/gone" > "$TMP/ownership/gone.subyard-p0-cleanup")
+keeps 2 gone.subyard-p0-cleanup p0_capacity_delete_tree "$TMP/ownership/gone"
+owned_tree .cache/subyard-p0-142 subyard-p0-142
+bash -c 'sleep 60; :' "$TMP/ownership/.cache/subyard-p0-142" &
+active=$!
+keeps 2 .cache/subyard-p0-142 p0_capacity_recover_stale_roots
+pkill -P "$active" || true
+wait "$active" || true
+find "$TMP/ownership/.cache/subyard-p0-142" -depth -delete
+owned_tree .cache/subyard-p0-foreign subyard-p0-foreign
+keeps 2 .cache/subyard-p0-foreign p0_capacity_recover_stale_roots
+
 # Cleanup between phases restores only the host network policy the run created.
 network_bin="$TMP/network-bin"
 install -d -m 0700 "$network_bin"
