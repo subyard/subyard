@@ -151,16 +151,16 @@ if [ "$KEEP_DATA" = 0 ]; then
       guard_resource profile "$prof"
       incus profile delete "$prof" "${PROJ[@]}" >/dev/null 2>&1 && ok "deleted profile '$prof'" || true
     done < <(approved_names profile)
+    # Incus deletes the default profile with its project. Until then its devices
+    # stay: the network policy of a project that Incus keeps needs its NIC.
     if approved_names profile | grep -x >/dev/null default; then
-    guard_resource profile default
-    incus profile device remove default eth0 "${PROJ[@]}" >/dev/null 2>&1 || true
-    incus profile device remove default root "${PROJ[@]}" >/dev/null 2>&1 || true
+      guard_resource profile default
     fi
     guard_resource project "$INCUS_PROJECT"
-    if incus project delete "$INCUS_PROJECT" >/dev/null 2>&1; then
+    if reason="$(incus project delete "$INCUS_PROJECT" 2>&1)"; then
       ok "deleted project '$INCUS_PROJECT'"
     else
-      warn "could not delete project '$INCUS_PROJECT' (inspect: sudo incus project show $INCUS_PROJECT)"
+      die "could not delete project '$INCUS_PROJECT': ${reason:-Incus gave no reason} (inspect: sudo incus project show $INCUS_PROJECT)"
     fi
   else
     ok "project '$INCUS_PROJECT' absent"

@@ -62,6 +62,41 @@ MOCK
   done
 )
 
+(
+  # A project that Incus keeps stops the real leaf with Incus's reason, before
+  # it touches shared resources, and with the project's default profile intact.
+  # shellcheck source=tests/helpers/test-context.sh
+  . "$ROOT/tests/helpers/test-context.sh"
+  setup_test_context "$TMP/project-context"
+  cat > "$TMP/project-engine" <<'MOCK'
+#!/bin/sh
+case "$*" in
+  "_teardown-guard list profile") echo default ;;
+  "_teardown-guard remove-shared "*) echo shared >> "$PROJECT_TRACE" ;;
+  *) exit 0 ;;
+esac
+MOCK
+  chmod 0700 "$TMP/project-engine"
+  export SUBYARD_DISPATCHER_PATH="$TMP/project-engine" PROJECT_TRACE="$TMP/project-trace"
+  export SUBYARD_TEARDOWN_KEEP_DATA=0 SUBYARD_TEARDOWN_KEEP_SHARED=0 SUBYARD_TEARDOWN_FULL=1
+  id() { if [ "$*" = -u ]; then printf '0\n'; else command id "$@"; fi; }
+  incus() {
+    case "$1:${2:-}" in
+      info:|list:*|project:show) return 0 ;;
+      project:get) printf 'false\n' ;;
+      project:delete) printf 'Error: Only empty projects can be removed.\n' >&2; return 1 ;;
+      profile:*|network:*|storage:*) printf '%s\n' "$*" >> "$PROJECT_TRACE"; return 1 ;;
+      *) return 1 ;;
+    esac
+  }
+  export -f id incus
+  rc=0
+  bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2> "$TMP/project-error" || rc=$?
+  [ "$rc" = 1 ] && grep -F "project '$INCUS_PROJECT'" "$TMP/project-error" | grep -Fq 'Only empty projects can be removed.' \
+    || fail 'teardown did not report the project that Incus kept'
+  [ ! -e "$PROJECT_TRACE" ] || fail "teardown went on around the remaining project: $(cat "$PROJECT_TRACE")"
+)
+
 data_home="$TMP/shared-home"
 install -d "$data_home/workspaces" "$data_home/runtime/current/bin" "$data_home/logs"
 printf 'outer workspace\n' > "$data_home/workspaces/active.code-workspace"
