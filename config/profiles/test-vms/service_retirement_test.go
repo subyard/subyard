@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -41,7 +42,7 @@ func TestServiceRemovedRuntimeIsAbsentForReleaseAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "symlink-with-settings":
-				// Settings reached only through a symlinked yard directory are not the broker's.
+				// A linked yard directory is not followed, but its yard is registered, not absent.
 				testkit.WriteFile(t, filepath.Join(outside, "config.env"), settings, 0o600)
 				if err := os.RemoveAll(directory); err != nil {
 					t.Fatal(err)
@@ -62,9 +63,12 @@ func TestServiceRemovedRuntimeIsAbsentForReleaseAdmission(t *testing.T) {
 			}
 			names, err := config.YardNames(home)
 			switch state {
-			case "unsafe-marker", "unreadable-registry":
+			case "unsafe-marker", "unreadable-registry", "symlink-with-settings":
 				if err == nil {
 					t.Fatalf("failed read admitted %v", names)
+				}
+				if state == "symlink-with-settings" && !strings.Contains(err.Error(), directory+" (yard directory)") {
+					t.Fatalf("linked yard directory error: %v", err)
 				}
 				if state == "unreadable-registry" && !errors.Is(err, os.ErrPermission) {
 					t.Fatalf("unreadable registry error: %v", err)
