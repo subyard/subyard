@@ -2848,6 +2848,10 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		// The operation's payload passes the grammar like a command line.
 		request := classify(definition, core, params.Arguments, true)
+		if definition.Family == command.FamilyUpdate && request.ReadOnlyVerb || request.Attempt == domain.VerbMigrateCheck {
+			return nil, &rpc.Error{Code: rpc.CodeCommandNotMutating, Message: params.Command +
+				" --check is read-only and has no operation plan; query " + rpc.MethodReleaseReadiness + " for the installed release, or plan update to inspect a newer one"}
+		}
 		if params.TargetYard != nil {
 			// Reload from original command inputs, never inherited settings of the
 			// session yard. Native init owns preset validation and registration.

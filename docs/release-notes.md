@@ -68,6 +68,9 @@
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
   the `endpoint` of a shared resource, which engines already send since 0.39.0.
+- `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
+  stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
+  refusal names `release.readiness`.
 
 ### Teardown that keeps data
 
