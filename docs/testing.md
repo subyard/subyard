@@ -43,9 +43,14 @@ Periodic E2E probes on `ci-probe/**` use their own push trigger.
 
 The `verify` check requires success from `verify-go`, `verify-shell` and `verify-profiles`.
 Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go` or
-`./tests/run.sh --shell` to select their checks. The profiles job runs profile permission
-checks before its build and runs the full profile suites including the installer prerequisite.
-Local and Release verification use the full `make verify` entrypoint.
+`./tests/run.sh --shell` to select their checks. `verify-shell` is a matrix of parallel parts, each
+running `--part I/N`; the `verify` check needs every part. The runner assigns each shell check of
+the suite manifests to exactly one part, so a new test needs no other registration.
+[`shell-seconds.txt`](../tests/suites/shell-seconds.txt) holds measured durations that only balance
+the parts; refresh it from CI logs when one part runs clearly longer. Part 1 also runs the syntax,
+preflight and manifest checks, ShellCheck and the adapter contracts. The profiles job runs
+profile permission checks before its build and runs the full profile suites including the
+installer prerequisite. Local and Release verification use the full `make verify` entrypoint.
 
 The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
 and `release/**` and over the base-to-head commit range on pull requests.
@@ -762,6 +767,7 @@ small native fixtures; mass Git-root generation belongs only to the
 Use `./tests/run.sh --shell TEST.sh ...` for selected manifest entries. CI passes
 `--shuffle SEED` to the core shell and profile runners. Both print the seed for replay.
 The core runner shuffles across unit, contract and integration suites after preflight and build.
+`./tests/run.sh --shell --part I/N` runs one CI part; it takes no test names.
 
 The runner prints one start/result line per check and a final `SUMMARY` with its
 status, check count, elapsed seconds and original exit code. Successful check output
@@ -779,7 +785,7 @@ result. Durations use Bash's elapsed seconds and may be zero for short checks. S
 invocations never overwrite each other's results. Local core logs keep the newest 10 runs
 under `.build/test-runs`.
 On failure, CI uploads each affected job's verification console output and any core logs
-and summaries as `ci-host-free-<go|shell|profiles>-<attempt>`. Release uploads its full
+and summaries as `ci-host-free-<go|shell-<part>|profiles>-<attempt>`. Release uploads its full
 `make verify` output, core logs and summaries as `release-host-free-<attempt>`. Both retain
 these artifacts for seven days. Read the summary first and open only the relevant log when
 a check fails.

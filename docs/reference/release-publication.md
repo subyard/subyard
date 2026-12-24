@@ -626,7 +626,8 @@ removing them. Releases use the [release flow](release-publication.md), which co
 
 The required `verify` job aggregates three core CI jobs.
 `verify-go` runs lint, Go checks and CLI reference freshness. `verify-shell` runs
-warning-level ShellCheck, core shell checks and `bash tests/real-host/adapter-contracts.sh`.
+warning-level ShellCheck, core shell checks and `bash tests/real-host/adapter-contracts.sh`,
+split over parallel parts that must all succeed.
 `verify-profiles` checks the shipped profile inventory, permissions and host-free suites.
 Release preparation and publication use explicit workflow dispatches on a branch whose head
 is the candidate commit, with no tag-triggered publication. A non-head release
