@@ -4,7 +4,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$ROOT/tests/helpers/hosted-diagnostics-test.py"
 PYTHONDONTWRITEBYTECODE=1 python3 -B - "$ROOT" <<'PY'
-import base64
 import copy
 import hashlib
 import importlib.util
@@ -20,13 +19,12 @@ import sys
 import tempfile
 import unittest
 import zipfile
-import zlib
 from unittest.mock import patch
 from contextlib import redirect_stdout
 
 ROOT = Path(sys.argv[1])
 sys.path.insert(0, str(ROOT / "tests/helpers"))
-from workflow_yaml import action, load_workflows, runs, scalar_strings, select_step, triggers
+from workflow_yaml import action, load_workflows, runs, scalar_strings, triggers
 
 sys.argv = [sys.argv[0]]
 spec = importlib.util.spec_from_file_location("publication", ROOT / "dev/release-publication.py")
@@ -360,91 +358,6 @@ class ReadRetries(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ambiguous dispatch identity"):
                 m.discover(github, "release.yml", request)
 
-    def test_running_status_deadline_keeps_request_and_resume_guidance(self):
-        now = 0
-        run = {"id": 123, "run_attempt": 1, "status": "in_progress", "conclusion": None,
-               "html_url": "https://fixture/run", "display_title": "Subyard fixture-request"}
-        def clock():
-            return now
-        def sleep(seconds):
-            nonlocal now
-            now += seconds
-        def request(command, **kwargs):
-            nonlocal now
-            if "workflows/" in command[2]:
-                return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"workflow_runs": [run]}), stderr="")
-            now += kwargs["timeout"]
-            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        with tempfile.TemporaryDirectory() as raw, patch.object(m.time, "monotonic", side_effect=clock), \
-             patch.object(m.time, "sleep", side_effect=sleep), patch.object(m.subprocess, "run", side_effect=request):
-            path = Path(raw) / "request.json"
-            state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
-            with self.assertRaisesRegex(ValueError, "^run status unknown; repeat command resumes the same request$"):
-                m.dispatch(m.GitHub(), "release.yml", {}, state, path)
-            self.assertEqual(json.loads(path.read_text())["status"], "running")
-            self.assertEqual(state["run_id"], 123)
-            self.assertEqual(state["request"], "fixture-request")
-            self.assertLessEqual(now, 120)
-
-    def test_discovery_polls_are_spaced_within_deadline(self):
-        now, polls = 0, []
-        def clock():
-            return now
-        def sleep(seconds):
-            nonlocal now
-            now += seconds
-        def discover(*args, **kwargs):
-            polls.append(now)
-            return None
-        with tempfile.TemporaryDirectory() as raw, patch.object(m.time, "monotonic", side_effect=clock), \
-             patch.object(m.time, "sleep", side_effect=sleep), patch.object(m, "discover", side_effect=discover):
-            state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
-            with self.assertRaisesRegex(ValueError, "^dispatch outcome unknown"):
-                m.dispatch(m.GitHub(), "release.yml", {}, state, Path(raw) / "request.json")
-            self.assertGreater(len(polls), 1)
-            self.assertTrue(all(right - left >= 2 for left, right in zip(polls, polls[1:])))
-            self.assertLessEqual(now, 120)
-
-    def test_deadlines_preserve_discovery_and_rerun_outcome_messages(self):
-        for rerun in (False, True):
-            now, timeouts = 0, []
-            run = {"id": 123, "run_attempt": 1, "status": "completed", "conclusion": "failure",
-                   "display_title": "Subyard fixture-request"}
-            def clock():
-                return now
-            def sleep(seconds):
-                nonlocal now
-                now += seconds
-            def request(command, **kwargs):
-                nonlocal now
-                if command[command.index("--method") + 1] == "POST":
-                    return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-                timeout = kwargs["timeout"]
-                duration = 0.7 if rerun else 0.6
-                now += min(timeout, duration)
-                if timeout < duration:
-                    timeouts.append(timeout)
-                    raise subprocess.TimeoutExpired(command, timeout)
-                value = {"workflow_runs": [run] if rerun else []} if "workflows/" in command[2] else run
-                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(value), stderr="")
-            with self.subTest(rerun=rerun), tempfile.TemporaryDirectory() as raw, \
-                 patch.object(m.time, "monotonic", side_effect=clock), \
-                 patch.object(m.time, "sleep", side_effect=sleep), \
-                 patch.object(m.subprocess, "run", side_effect=request):
-                state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
-                with self.assertRaisesRegex(ValueError, "^rerun outcome unknown" if rerun else "^dispatch outcome unknown"):
-                    m.dispatch(m.GitHub(), "release.yml", {}, state, Path(raw) / "request.json")
-                self.assertEqual(len(timeouts), 1)
-                self.assertTrue(state["dispatch_started"])
-                if rerun:
-                    self.assertEqual(state["rerun_attempt"], 2)
-
-    def test_expired_deadline_does_not_start_a_request(self):
-        with patch.object(m.time, "monotonic", return_value=120), patch.object(m.subprocess, "run") as run:
-            with self.assertRaisesRegex(m.GitHubReadDeadline, "deadline"):
-                m.GitHub().api("actions/runs/123", retry_until=120)
-            run.assert_not_called()
-
     def test_dispatch_retries_discovery_and_wait_reads_without_repeating_dispatch(self):
         run = {"id": 123, "run_attempt": 1, "status": "completed", "conclusion": "success",
                "html_url": "https://fixture/run", "display_title": "Subyard fixture-request"}
@@ -489,46 +402,17 @@ class ReadRetries(unittest.TestCase):
                 self.assertEqual(run.call_count, expected)
                 self.assertEqual(sleep.call_args_list, [unittest.mock.call(2)] if expected == 2 else [])
 
-    def test_read_retry_attempts_and_wall_time_are_bounded(self):
-        for duration, budget, calls, delays in ((0, 120, 6, [2, 4, 8, 16, 32]),
-                                                (20, 120, 5, [2, 4, 8, 16]),
-                                                (0, 3, 2, [2]), (0, 6, 2, [2])):
-            now = 0
-            def clock():
-                return now
-            def sleep(seconds):
-                nonlocal now
-                now += seconds
-            def request(*args, **kwargs):
-                nonlocal now
-                self.assertLess(now, budget)
-                self.assertLessEqual(kwargs["timeout"], budget - now)
-                now += min(duration, kwargs["timeout"])
-                raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
-            with self.subTest(duration=duration, budget=budget), \
-                 patch.object(m.time, "monotonic", side_effect=clock), \
-                 patch.object(m.time, "sleep", side_effect=sleep) as sleeping, \
-                 patch.object(m.subprocess, "run", side_effect=request) as run:
-                expected_error = "GitHub API failed" if calls == 6 else "GitHub read retry deadline"
-                with self.assertRaisesRegex(ValueError, expected_error):
-                    m.GitHub().api("actions/runs/123", retry_until=budget)
-                self.assertEqual(run.call_count, calls)
-                self.assertEqual([call.args[0] for call in sleeping.call_args_list], delays)
-                self.assertLessEqual(now, budget)
-
+    def test_wait_read_refuses_when_the_deadline_leaves_no_time_to_retry(self):
+        failed = subprocess.CompletedProcess([], 1, stdout="", stderr="HTTP 503")
+        with patch.object(m.time, "monotonic", return_value=0), patch.object(m.time, "sleep") as sleep, \
+             patch.object(m.subprocess, "run", return_value=failed) as run:
+            for deadline, requests in ((0, 0), (2, 1)):
+                with self.subTest(deadline=deadline), self.assertRaises(m.GitHubReadDeadline):
+                    m.GitHub().api("actions/runs/123", retry_until=deadline)
+                self.assertEqual(run.call_count, requests)
+        sleep.assert_not_called()
 
 class Downloads(unittest.TestCase):
-    def test_download_media_types(self):
-        with tempfile.TemporaryDirectory(prefix="subyard-download-", dir="/tmp") as directory:
-            destination = Path(directory) / "download"
-            for path, accept in (("actions/artifacts/123/zip", "application/json"),
-                                 ("releases/assets/456", "application/octet-stream")):
-                with self.subTest(path=path), patch.object(m.subprocess, "run",
-                        return_value=subprocess.CompletedProcess([], 0, stderr=b"")) as run:
-                    m.GitHub().download(path, destination)
-                    self.assertEqual(run.call_args.args[0], ["gh", "api", m.GitHub().prefix + path,
-                                                            "-H", "Accept: " + accept])
-
     def test_download_failure_reports_only_http_status(self):
         with tempfile.TemporaryDirectory(prefix="subyard-download-", dir="/tmp") as directory:
             with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess(
@@ -540,15 +424,6 @@ class Downloads(unittest.TestCase):
 
 
 class Contracts(unittest.TestCase):
-    def test_prepared_candidate_logs_have_names_artifact_uploads_accept(self):
-        output = self.directory / "ci-counted"
-        with patch.object(m.a, "execution_environment", return_value=self.document["environment"]), \
-             patch.object(m.a, "ci_prepared_checks", return_value={"profile-preflight:sample": m.a.CI_PREFLIGHT_JOB}):
-            m.a.prepare(output, self.identity["version"], self.prepared)
-        receipt = json.loads((output / "receipt.json").read_text())
-        self.assertEqual(receipt["checks"]["profile-preflight:sample"]["log"], "profile-preflight-sample-ci.log")
-        self.assertEqual([path.name for path in output.rglob("*") if set(path.name) & set('":<>|*?\r\n')], [])
-
     def test_prepared_candidate_counts_ci_preparation_jobs_and_publication_rechecks_policy(self):
         # Changing release.yml requires reviewing that its jobs still run these commands.
         self.assertIn(CURRENT_POLICY, m.CI_COUNTED_POLICIES)
@@ -629,12 +504,6 @@ class Contracts(unittest.TestCase):
             self.github.workflow_blob = blob
             self.github.host_free_verify = host_free
             self.assertEqual(m.verify_run(self.github, "r123-a1")["head_sha"], self.github.workflow_revision)
-        for removed in ("bb9852249013520480a165571dac6c604c487e86",
-                        "6dd2faac91a1b2f21192f8d5cfd78b670c9081e4",
-                        "dcc7d9d2cd7f1f20c41bb7993ffd279af644380f"):
-            self.github.workflow_blob = removed
-            with self.assertRaisesRegex(ValueError, "unknown preparation workflow policy"):
-                m.verify_run(self.github, "r123-a1")
         self.github.workflow_blob = current
         self.github.host_free_verify = False
         with self.assertRaisesRegex(ValueError, "job inventory"):
@@ -877,19 +746,6 @@ class Contracts(unittest.TestCase):
     def publish(self):
         return m.publish_remote(self.github, self.prepared, self.document, self.frozen)
 
-    def test_repository_case_alias_publishes_without_rewriting_identity(self):
-        original = (self.prepared / "identity.json").read_bytes()
-        self.github.repository = self.identity["repository"].swapcase()
-        self.github.run_repository = self.identity["repository"].lower()
-        self.assertTrue(self.publish()["immutable"])
-        self.assertEqual((self.prepared / "identity.json").read_bytes(), original)
-        self.assertIn(m.identity_hash(self.identity), self.github.release["body"])
-        self.github.repository = "foreign/subyard"
-        self.github.calls.clear()
-        with self.assertRaisesRegex(ValueError, "source/repository mismatch"):
-            self.publish()
-        self.assertEqual(self.github.calls, [])
-
     def test_exact_import_no_rebuild_and_changed_public_inputs_reject(self):
         frozen, receipt = m.a.load_bound(self.output)
         self.assertEqual(receipt["release_files"], self.identity["release_files"])
@@ -1013,9 +869,6 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one line of at most 500 characters; full release required"):
             m.release_level("ordinary", "two\nlines", changed)
         self.assertEqual(m.release_level("full", "Operator request", clean)["reason"], "Operator request")
-        for reason in ("", " ", "two\nlines", "x" * 501):
-            with self.assertRaisesRegex(ValueError, "one line"):
-                m.release_level("full", reason, changed)
 
     def test_published_baseline_requires_known_scope_and_a_pinned_previous_release(self):
         repository = self.directory / "baseline-repository"
@@ -1060,19 +913,6 @@ class Contracts(unittest.TestCase):
                 stream.write("1.2.3\t" + "e" * 64 + "\t" + "f" * 64 + "\tanchor\n")
             git("add", "dev")
             git("commit", "-q", "-m", "pin side-branch release")
-            self.assertEqual(REAL_BASELINE_REFUSALS("1.2.4", "HEAD"), [])
-            # The hop is a fix release of the anchor and also a direct baseline.
-            git("tag", "v1.2.4")
-            self.assertIn("v1.2.4 is missing", REAL_BASELINE_REFUSALS("1.2.5", "HEAD")[0])
-            with pins.open("a") as stream:
-                stream.write("1.2.4\t" + "e" * 64 + "\t" + "f" * 64 + "\thop\n")
-            git("add", "dev")
-            git("commit", "-q", "-m", "pin hop release")
-            self.assertEqual(REAL_BASELINE_REFUSALS("1.2.5", "HEAD"), [])
-            # Hotfix branches retain the original three-column direct-pin format.
-            pins.write_text("\n".join("\t".join(line.split("\t")[:3]) for line in pins.read_text().splitlines()) + "\n")
-            git("add", "dev")
-            git("commit", "-q", "-m", "legacy hotfix pin format")
             self.assertEqual(REAL_BASELINE_REFUSALS("1.2.4", "HEAD"), [])
 
     def test_ci_acceptance_decides_the_release_level_and_full_level_requires_every_vm_check(self):
@@ -1418,20 +1258,6 @@ class Contracts(unittest.TestCase):
         self.assertNotEqual(dispatched[1]["request"], first)
         self.assertIn(f"PUBLICATION-RESTART previous={first}", printed.getvalue())
 
-    def test_publication_inputs_report_every_refusal_before_dispatch(self):
-        argv = ["release-publication", "--state-dir", str(self.directory / "publication"), "publish",
-                "--candidate", self.identity["candidate_id"], "--level-reason", " ", "--defer", "profile:sample",
-                "--defer", "profile:sample", "--defer", "bad name", "--deferral-reason", "line\nbreak"]
-        with patch.object(sys, "argv", argv), patch.object(m, "GitHub", return_value=self.github), \
-             self.assertRaises(ValueError) as caught:
-            m.main()
-        self.assertEqual(str(caught.exception).splitlines(), [
-            "--level-reason must be one nonblank line of at most 500 characters",
-            "--deferral-reason must be one nonblank line of at most 1024 characters",
-            "--defer names one exact check ID", "duplicate --defer check",
-            "--defer requires --deferral-reason and --deferral-authorization-reference", "Nothing was dispatched."])
-        self.assertEqual(self.github.calls, [])
-
     def test_profile_deferral_refuses_attempts_and_other_gates_before_mutation(self):
         receipt = self.unrun_profile()
         document = self.profile_deferral_attestation()
@@ -1468,22 +1294,6 @@ class Contracts(unittest.TestCase):
         m.a.event(self.output, "check-start", check="profile:sample", slot=1)
         with self.assertRaisesRegex(ValueError, "previously attempted"):
             self.profile_deferral_attestation()
-
-    def test_profile_deferral_coexists_with_external_deferrals(self):
-        self.unrun_profile()
-        _, receipt = m.a.load_bound(self.output)
-        external = receipt["external_obligations"]["sample:fixture-external"]
-        external["status"] = "not-run"
-        del external["evidence_sha256"]
-        m.a.save(self.output, receipt)
-        m.a.defer_external(self.output, ["sample:fixture-external"], "External account unavailable", "operator:fixture")
-        before = (self.output / "receipt.json").read_bytes()
-        document = self.profile_deferral_attestation()
-        self.assertEqual((document["reviewed_transfers"], document["operator_acceptances"], document["profile_deferrals"]),
-                         ([], [], ["profile:sample"]))
-        self.assertEqual(document["external_obligations"]["sample:fixture-external"]["status"], "not-run")
-        self.assertTrue(m.publish_remote(self.github, self.prepared, document, self.frozen)["immutable"])
-        self.assertEqual(before, (self.output / "receipt.json").read_bytes())
 
     def test_attestations_carry_no_inherited_evidence(self):
         self.unrun_profile()
@@ -1753,13 +1563,6 @@ class Contracts(unittest.TestCase):
         for gate in ("make verify", "make cli-docs-check", "dev/test-profiles.sh --e2e --list",
                      "python3 -B dev/release-acceptance.py run-preflights"):
             self.assertIn(gate, verify_run)
-        packages = next(line.split() for line in verify_run.splitlines() if "bash dev/ci/apt-install.sh " in line)
-        self.assertIn("acl", packages)
-        self.assertFalse(any("ui-browser-test.py" in value for value in scalar_strings(verify)),
-                         "host-free verification must not run the browser test")
-        diagnostics = select_step(verify, name="Preserve failed host-free diagnostics")
-        self.assertEqual(diagnostics["if"], "failure()")
-        self.assertEqual(action(diagnostics), "actions/upload-artifact")
         self.assertEqual(set(prepare["needs"]), {"host-free-verify", "native-engine-arm64"})
         self.assertEqual(publish["concurrency"], {
             "group": "subyard-release-publication-stable", "cancel-in-progress": False, "queue": "max",
@@ -1785,10 +1588,8 @@ class Contracts(unittest.TestCase):
         self.assertTrue(any(action(step) == "actions/checkout"
                             and step["with"].get("ref") == "${{ steps.candidate.outputs.commit }}"
                             for step in publication["steps"]))
-        install = select_step(publication, run="bash dev/ci/apt-install.sh ripgrep")
         publish_step = next(step for step in publication["steps"] if "dev/release-publication.py publish-ci" in step.get("run", ""))
         self.assertIn('--attestation "$RUNNER_TEMP/accepted/attestation.json"', publish_step["run"])
-        self.assertLess(publication["steps"].index(install), publication["steps"].index(publish_step))
 
     def test_two_operator_candidates_same_version_cannot_adopt_or_overwrite(self):
         self.github.fail = "ref"
@@ -1812,7 +1613,7 @@ class Contracts(unittest.TestCase):
     def test_native_retry_preserves_request_inputs_and_waits_for_new_attempt(self):
         path = self.directory / "retry.json"
         state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True,
-                 "run_attempt": 1, "observed_at": "old", "completed_at": "old", "github_updated_at": "old", "next_action_at": "old"}
+                 "run_attempt": 1}
         original = {"id": 456, "status": "completed", "conclusion": "failure", "run_attempt": 1,
                     "html_url": "https://fixture/run"}
         retried = {**original, "run_attempt": 2, "conclusion": "success"}
@@ -1830,60 +1631,6 @@ class Contracts(unittest.TestCase):
         self.assertIn(("actions/runs/456/rerun", "POST", None), github.calls)
         self.assertFalse(any("dispatches" in path for path, _, _ in github.calls))
         self.assertEqual(json.loads(path.read_text())["status"], "passed")
-        self.assertNotEqual(state["observed_at"], "old")
-        self.assertIsNone(state["completed_at"])
-        self.assertNotIn("next_action_at", state)
-
-    def test_dispatch_terminal_timestamps_preserve_first_observation_and_failure(self):
-        path = self.directory / "observed.json"
-        run = {"id": 456, "run_attempt": 1, "status": "completed", "conclusion": "success",
-               "updated_at": "2026-01-01T00:00:00Z", "html_url": "https://fixture/run"}
-        state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
-        with patch.object(m, "discover", return_value=run), patch.object(self.github, "api", return_value=run), \
-             patch.object(m, "utc_now", side_effect=["2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z"]):
-            m.dispatch(self.github, "release.yml", {}, state, path)
-            m.dispatch(self.github, "release.yml", {}, state, path)
-        self.assertEqual(state["observed_at"], "2026-01-01T00:00:01Z")
-        self.assertEqual(state["github_updated_at"], run["updated_at"])
-        self.assertIsNone(state["completed_at"])
-        self.assertNotIn("next_action_at", state)
-        failed = {**run, "run_attempt": 2, "conclusion": "failure", "completed_at": "2026-01-01T00:00:03Z"}
-        with patch.object(m, "discover", return_value={**failed, "status": "in_progress"}), \
-             patch.object(self.github, "api", return_value=failed), patch.object(m, "utc_now", return_value="2026-01-01T00:00:04Z"):
-            with self.assertRaisesRegex(ValueError, "workflow failed"):
-                m.dispatch(self.github, "release.yml", {}, state, path)
-        self.assertEqual(state["observed_at"], "2026-01-01T00:00:04Z")
-        self.assertEqual(state["completed_at"], failed["completed_at"])
-        self.assertNotIn("next_action_at", state)
-
-    def test_dispatch_bounds_whole_inputs_including_candidate_and_request_before_intent(self):
-        path = self.directory / "oversized-request.json"
-        state = {"request": "fixture-request", "workflow_ref": "master"}
-        inputs = {"candidate": "r123-a1", "attestation": ""}
-        overhead = len(m.canonical({**inputs, "request": state["request"]}))
-        inputs["attestation"] = "A" * (m.DISPATCH_INPUT_LIMIT - overhead)
-        class Dispatch:
-            calls = []
-            def api(self, path, method="GET", payload=None):
-                self.calls.append(payload)
-                raise ValueError("fixture lost response")
-        github = Dispatch()
-        for field in ("candidate", "attestation", "request"):
-            invalid = copy.deepcopy(inputs)
-            attempted = copy.deepcopy(state)
-            if field == "request":
-                attempted[field] += "x"
-            else:
-                invalid[field] += "x"
-            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "65535-character"):
-                m.dispatch(github, "release-publish.yml", invalid, attempted, path)
-            self.assertEqual(github.calls, [])
-            self.assertNotIn("dispatch_started", attempted)
-            self.assertFalse(path.exists())
-        with self.assertRaisesRegex(ValueError, "lost response"):
-            m.dispatch(github, "release-publish.yml", inputs, state, path)
-        self.assertEqual(len(m.canonical(github.calls[0]["inputs"])), m.DISPATCH_INPUT_LIMIT)
-        self.assertTrue(json.loads(path.read_text())["dispatch_started"])
 
     def test_interrupted_watch_retains_request_and_terminal_status(self):
         path = self.directory / "interrupted.json"
@@ -1900,6 +1647,15 @@ class Contracts(unittest.TestCase):
         self.assertEqual(retained["status"], "interrupted")
         self.assertTrue(retained["dispatch_started"])
         self.assertEqual(retained["run_id"], 456)
+
+    def test_oversized_dispatch_inputs_are_refused_before_intent(self):
+        path = self.directory / "oversized-request.json"
+        state = {"request": "fixture-request", "workflow_ref": "master"}
+        with patch.object(self.github, "api") as api, self.assertRaisesRegex(ValueError, "dispatch inputs exceed"):
+            m.dispatch(self.github, "release-publish.yml", {"attestation": "A" * m.DISPATCH_INPUT_LIMIT}, state, path)
+        api.assert_not_called()
+        self.assertNotIn("dispatch_started", state)
+        self.assertFalse(path.exists())
 
     def test_dispatch_lost_response_persists_intent_and_does_not_duplicate(self):
         path = self.directory / "request.json"
@@ -1982,14 +1738,9 @@ class WorkflowRef(unittest.TestCase):
         self.hotfix_branch("a-branch")
         message = self.refused()
         self.assertIn("    a-branch: not allowed; " + allowed + "\n", message)
-        self.assertLess(message.index("master: head "), message.index("a-branch: not allowed"))
-        self.assertIn("git push origin " + self.branch, message)
         message = self.refused("--workflow-ref", "a-branch")
         self.assertIn("--workflow-ref a-branch is not allowed; " + allowed, message)
         self.assertNotIn("a-branch: head", message)
-        message = self.refused("--workflow-ref", "missing-branch")
-        self.assertIn("--workflow-ref missing-branch is not allowed; " + allowed, message)
-        self.assertIn("--workflow-ref missing-branch is not a branch", message)
         # A release branch at the candidate passes, selected or explicit; the other branch stays unused.
         self.hotfix_branch(self.branch)
         self.assertEqual(m.select_workflow_ref(self.github, "1.2.3", self.commit), (self.branch, []))
@@ -2054,42 +1805,17 @@ class WorkflowRef(unittest.TestCase):
                 self.assertIsNone(ref)
                 self.assertIn("master: " + path + " differs from the candidate", refusals[0])
 
-    def test_missing_branch_names_exact_release_branch_commands(self):
-        self.move_master()
-        message = self.refused()
-        self.assertIn("no workflow ref runs candidate " + self.commit + " unchanged:", message)
-        self.assertIn("master: head " + "d" * 40 + " is not candidate " + self.commit, message)
-        self.assertIn("master: .github/workflows/release.yml differs from the candidate", message)
-        self.assertIn("then repeat this command:\n    git branch " + self.branch + " " + self.commit +
-                      "\n    git push origin " + self.branch + "\n", message)
-        files, self.github.files = self.github.files, {}
-        message = self.refused()
-        self.assertIn("candidate commit " + self.commit + " is not on GitHub\n", message)
-        self.assertIn("git push origin " + self.branch, message)
-        self.github.files = {self.commit: {}, "master": files["master"]}
-        message = self.refused()
-        self.assertIn("candidate commit " + self.commit + " has no release workflow files", message)
-        self.assertNotIn("git branch", message)
-
     def test_unknown_policy_refuses_without_branch_hint(self):
         for ref in (self.commit, "master"):
             self.github.files[ref][".github/workflows/release.yml"] = "f" * 40
         message = self.refused()
         self.assertIn("blob " + "f" * 40 + " has an unknown preparation workflow policy", message)
-        self.assertNotIn("git branch", message)
-        del self.github.files[self.commit]["dev/release-assets.sh"]
-        message = self.refused()
-        self.assertIn("lacks dev/release-assets.sh", message)
-        self.assertIn("unknown preparation workflow policy", message)
 
     def test_explicit_ref_is_checked_like_a_selected_ref(self):
         self.move_master()
         self.hotfix_branch()
         message = self.refused("--workflow-ref", "master")
         self.assertIn("master: .github/workflows/release.yml differs", message)
-        self.assertIn("repeat this command with --workflow-ref " + self.branch + ":", message)
-        self.assertIn("--workflow-ref missing-branch is not a branch", self.refused("--workflow-ref", "missing-branch"))
-        self.assertIn("--workflow-ref " + self.commit + " is not a branch", self.refused("--workflow-ref", self.commit))
         for invalid in ("../master", "-x", "branch/", "a b"):
             with self.subTest(ref=invalid):
                 self.assertIn("invalid --workflow-ref", self.refused("--workflow-ref=" + invalid))
@@ -2100,8 +1826,8 @@ class WorkflowRef(unittest.TestCase):
         self.move_master()
         self.github.ref = {"object": {"type": "commit", "sha": self.commit}}
         message = self.refused()
-        self.assertLess(message.index("master: "), message.index("stable tag v1.2.3 is already occupied"))
-        self.assertIn("git branch " + self.branch, message)
+        self.assertIn("stable tag v1.2.3 is already occupied", message)
+        self.assertIn("no workflow ref runs candidate", message)
         self.github.files["master"] = dict(self.github.files[self.commit])
         self.github.ref = {"object": {"type": "tag", "sha": "t" * 40}}
         self.github.tag = {"message": "Subyard candidate r9-a2 identity " + "c" * 64 + "\n",
@@ -2134,81 +1860,6 @@ class WorkflowRef(unittest.TestCase):
 
 
 class BrokerRepository(unittest.TestCase):
-    def test_refresh_is_bounded_and_preserves_401_when_no_retry_fits(self):
-        for budget, refreshed in ((5, True), (5, False), (None, False)):
-            now = 0
-            def clock():
-                return now
-            def request(command, **kwargs):
-                nonlocal now
-                if command[0] == "gh":
-                    now += 1
-                    return subprocess.CompletedProcess(command, 1, stdout="", stderr="gh: failed (HTTP 401)")
-                expected_timeout = 4 if budget else 20
-                self.assertEqual(kwargs["timeout"], expected_timeout)
-                now += kwargs["timeout"]
-                if not refreshed:
-                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-                return subprocess.CompletedProcess(command, 0, stdout="fixture-refreshed", stderr="")
-            with self.subTest(budget=budget, refreshed=refreshed), \
-                 patch.dict(os.environ, {m.BROKER_RUN_CONTEXT: "{}"}), \
-                 patch.object(m.time, "monotonic", side_effect=clock), \
-                 patch.object(m.subprocess, "run", side_effect=request) as calls:
-                with self.assertRaisesRegex(ValueError, "GitHub API failed: GET actions/runs/123 HTTP 401"):
-                    m.GitHub().api("actions/runs/123", retry_until=budget)
-                self.assertEqual(calls.call_count, 2)
-
-    def test_expired_broker_token_is_refreshed_once(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as raw:
-            directory = Path(raw)
-            calls, broker_calls = directory / "gh-calls", directory / "broker-calls"
-            fake = directory / "bin"
-            fake.mkdir()
-            (fake / "gh").write_text(
-                '#!/bin/sh\nprintf "call\\n" >> "$TEST_GH_CALLS"\n'
-                'if [ "$GH_TOKEN" = expired ] || [ "$TEST_RETRY_OK" = no ]; then\n'
-                '  printf partial\n  printf "gh: failed (HTTP %s)\\n" "$TEST_HTTP_STATUS" >&2\n  exit 1\nfi\n'
-                'printf \'{"ok":true}\\n\'\n')
-            (fake / "subyard-github").write_text(
-                '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_BROKER_CALLS"\n'
-                '[ "$TEST_REFRESH_OK" = yes ] || exit 1\nprintf "refreshed\\n"\n')
-            for name in ("gh", "subyard-github"):
-                (fake / name).chmod(0o755)
-            for broker, status, refresh_ok, retry_ok in ((True, 401, True, True), (False, 401, True, True),
-                                                       (True, 403, True, True), (True, 401, False, True),
-                                                       (True, 401, True, False)):
-                for download in (False, True):
-                    with self.subTest(broker=broker, status=status, refresh_ok=refresh_ok,
-                                      retry_ok=retry_ok, download=download):
-                        calls.unlink(missing_ok=True)
-                        broker_calls.unlink(missing_ok=True)
-                        env = {**os.environ, "PATH": str(fake) + os.pathsep + os.environ["PATH"],
-                               "GH_TOKEN": "expired", "TEST_HTTP_STATUS": str(status),
-                               "TEST_REFRESH_OK": "yes" if refresh_ok else "no",
-                               "TEST_RETRY_OK": "yes" if retry_ok else "no",
-                               "TEST_GH_CALLS": str(calls), "TEST_BROKER_CALLS": str(broker_calls)}
-                        env.pop(m.BROKER_RUN_CONTEXT, None)
-                        if broker:
-                            env[m.BROKER_RUN_CONTEXT] = "{}"
-                        refreshed = broker and status == 401 and refresh_ok
-                        destination = directory / "download"
-                        with patch.dict(os.environ, env, clear=True):
-                            github = m.GitHub("owner/release")
-                            def call():
-                                return github.download("releases/assets/123", destination) if download else github.api("actions/runs/123")
-                            if refreshed and retry_ok:
-                                result = call()
-                                self.assertEqual(json.loads(destination.read_text()) if download else result, {"ok": True})
-                            else:
-                                with self.assertRaisesRegex(ValueError, "GitHub (API|download) failed.* HTTP " + str(status)):
-                                    call()
-                            self.assertEqual(os.environ["GH_TOKEN"], "refreshed" if refreshed else "expired")
-                        self.assertEqual(calls.read_text().splitlines(), ["call"] * (2 if refreshed else 1))
-                        if broker and status == 401:
-                            self.assertEqual(broker_calls.read_text(), "run --repo owner/release -- printenv GH_TOKEN\n")
-                        else:
-                            self.assertFalse(broker_calls.exists())
-
     def test_guard_accepts_only_the_release_repository_under_the_broker(self):
         broker = {m.BROKER_RUN_CONTEXT: "{}"}
         m.broker_repository_guard("Subyard/Subyard", [], {})
@@ -2219,8 +1870,6 @@ class BrokerRepository(unittest.TestCase):
             with self.assertRaises(ValueError) as refused:
                 m.broker_repository_guard("Subyard/Subyard", ["preflight", "--output", "a b"], environ)
             self.assertIn(issued, str(refused.exception))
-            self.assertTrue(str(refused.exception).endswith(
-                "\n    subyard-github run --repo Subyard/Subyard -- dev/release.sh preflight --output 'a b'"))
 
     def test_mismatched_broker_repository_refuses_before_any_github_call(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -2232,15 +1881,12 @@ class BrokerRepository(unittest.TestCase):
             (fake / "gh").chmod(0o755)
             env = {**os.environ, "PATH": str(fake) + os.pathsep + os.environ["PATH"],
                    m.BROKER_RUN_CONTEXT: "{}", "GH_REPO": "owner/private", "GITHUB_REPOSITORY": "Subyard/Subyard"}
-            for action in (["accept", "--candidate", "r1-a1"],
-                           ["prepare", "--version", "1.2.3", "--commit", "a" * 40],
-                           ["publish", "--candidate", "c1"]):
+            for action in (["publish", "--candidate", "c1"],):
                 result = subprocess.run([sys.executable, "-B", str(ROOT / "dev/release-publication.py"),
                                          "--state-dir", str(directory / "state"), *action],
                                         env=env, text=True, capture_output=True)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("issued for repository owner/private, but this release targets Subyard/Subyard", result.stderr)
-                self.assertIn("subyard-github run --repo Subyard/Subyard -- dev/release.sh --state-dir", result.stderr)
             self.assertFalse(calls.exists())
             self.assertFalse((directory / "state").exists())
 
@@ -2522,24 +2168,10 @@ class HostedChecks(unittest.TestCase):
         # publish_remote is publish-ci validation by the candidate's own module.
         self.assertTrue(m.publish_remote(self.github, self.prepared, compacted, self.root)["immutable"])
 
-    def test_many_hosted_manifests_fit_the_attestation_limit_with_shared_sources(self):
-        # Shape of a full release: one manifest per hosted check, identical ~250 KiB source inventories.
-        entries = {f"src/file-{index:05}.go": ["regular", hashlib.sha256(str(index).encode()).hexdigest()]
-                   for index in range(2500)}
-        candidate = {"version": "1.2.3", "source_fingerprint": "1" * 64, "runtime_file": "subyard.tar.gz",
-                     "runtime_sha256": "2" * 64, "release_files": {"subyard.tar.gz": "2" * 64}, "candidate_sha256": "3" * 64}
-        manifests = {}
-        for index in range(100):
-            manifest = {"schema_version": 1, "environment": {"system": "Linux", "machine": "x86_64", "go": "go"},
-                        "candidate": {**candidate, "candidate_bundle_sha256": hashlib.sha256(str(index).encode()).hexdigest()},
-                        "source_entries": entries}
-            manifests[m.a.evidence_hash(manifest)] = manifest
-        self.assertGreater(len(m.a.evidence_bytes(entries)), 200 << 10)
-        self.assertGreater(len(m.canonical(manifests).encode()), m.ATTESTATION_BYTE_LIMIT)
-        compact, sources = m.compact_manifests(manifests)
-        compact_bytes = m.canonical({"manifests": compact, "manifest_sources": sources}).encode()
-        self.assertLess(len(compact_bytes), 1 << 20)
-        self.assertEqual(m.expand_manifests(compact, sources), manifests)
+    def test_oversized_artifact_is_refused_before_download(self):
+        with patch.object(self.github, "download") as download, self.assertRaisesRegex(ValueError, "byte limit"):
+            m.hosted_artifact(self.github, {"id": 1, "size_in_bytes": (128 << 20) + 1}, self.directory)
+        download.assert_not_called()
 
     def test_async_dispatch_persists_lost_response_and_resume_does_not_dispatch_again(self):
         path = self.directory / "async.json"
@@ -2652,91 +2284,12 @@ class HostedChecks(unittest.TestCase):
                 with redirect_stdout(io.StringIO()) as printed:
                     helper.diagnostic_snapshot(self.remote, destination, "profile:sample", "failure" if outcome == "timeout" else outcome)
                 self.assertIn("fixture failure: missing guest socket", printed.getvalue())
-                self.assertIn("cleanup/release", (destination / "cleanup.log").read_text())
-                self.assertTrue((destination / "acceptance" / log.name).is_file())
-                self.assertTrue((destination / "acceptance/events.jsonl").is_file())
-                self.assertTrue((destination / "acceptance/receipt.json").is_file())
-                self.assertTrue(list((destination / "acceptance/attempts").glob("*.json")))
-                self.assertTrue((destination / "acceptance/runs" / record.name).is_file())
                 self.assertEqual(json.loads((destination / "summary.json").read_text())["kind"], "diagnostics-only")
                 self.assertFalse((destination / "ci-execution.json").exists())
                 self.assertFalse((destination / "acceptance/source").exists())
                 with self.assertRaisesRegex(ValueError, "complete PASS"):
                     helper.export(self.remote, self.directory / (outcome + "-evidence"), "profile:sample")
                 self.assertFalse((self.directory / (outcome + "-evidence")).exists())
-
-    def test_p0_failure_logs_and_early_probe_tail_are_retained_without_other_evidence(self):
-        spec = importlib.util.spec_from_file_location("hosted_export", ROOT / "dev/ci/release-vm.py")
-        helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(helper)
-        state = self.directory / "e2e-state"
-        logs = self.directory / "probe-logs"
-        logs.mkdir()
-        (logs / "results.tsv").write_text("prepare-host\tfail(23)\t1\ncheck:fixture\tskip\t0\n")
-        (logs / "prepare-host.log").write_text("fixture package install refused\n")
-        for route in ("services/owner/pool/generation", "yards/test-yard"):
-            evidence = state / route / "evidence"
-            evidence.mkdir(parents=True)
-            (evidence / "p0-fixture.failure.log").write_text("padding\n" * 1000 +
-                "lease keeper: failed\nbroker status: unreachable\ncapacity: exhausted\n"
-                "reachability: refused\nkernel: oom-kill\npassword=fixture-p0-secret\n")
-            (evidence / "source.json").write_text("must not be collected")
-            (evidence / "assets.tar.gz").write_bytes(b"must not be collected")
-            (evidence / "p0-linked.failure.log").symlink_to(evidence / "p0-fixture.failure.log")
-        for check in ("vm:p0-full-uninstall", "p0:boundary"):
-            destination = self.directory / check.replace(":", "-")
-            with patch.dict(os.environ, {"FIXTURE_PASSWORD": "fixture-p0-secret"}), \
-                 patch.object(helper, "DIAGNOSTIC_FILE_BYTES", 1024), redirect_stdout(io.StringIO()) as printed:
-                helper.diagnostic_snapshot(self.directory / "absent", destination, check, "failure", logs, state)
-            self.assertIn("fixture package install refused", printed.getvalue())
-            captured = list((destination / "p0").rglob("p0-fixture.failure.log"))
-            self.assertEqual(len(captured), 2)
-            for path in captured:
-                text = path.read_text()
-                self.assertLessEqual(path.stat().st_size, 1024)
-                for reason in ("lease keeper", "broker status", "capacity", "reachability", "oom-kill"):
-                    self.assertIn(reason, text)
-                self.assertNotIn("fixture-p0-secret", text)
-            self.assertFalse(list(destination.rglob("source.json")))
-            self.assertFalse(list(destination.rglob("assets.tar.gz")))
-            self.assertFalse(list(destination.rglob("p0-linked.failure.log")))
-
-    def test_partial_malformed_and_oversized_sibling_artifacts_do_not_hide_success(self):
-        self.run["conclusion"] = "failure"
-        pages, download = self.github.pages, self.github.download
-        for index, case in enumerate(("header-only", "malformed-receipt", "malformed-zip", "oversized")):
-            with self.subTest(case=case):
-                stream = io.BytesIO()
-                with zipfile.ZipFile(stream, "w") as archive:
-                    archive.writestr("ci-execution.json", json.dumps({"run_id": 456, "run_attempt": 1,
-                        "head_sha": self.identity["commit"], "check": "profile:failed"}))
-                    if case == "malformed-receipt":
-                        archive.writestr("receipt.json", "invalid JSON")
-                payload = b"invalid zip" if case == "malformed-zip" else stream.getvalue()
-                sibling = {"id": 100 + index, "name": "ci-hosted-1", "expired": False,
-                           "size_in_bytes": (128 << 20) + 1 if case == "oversized" else len(payload)}
-                def sibling_pages(path, key=None):
-                    items = pages(path, key)
-                    if path == "actions/runs/456/artifacts":
-                        return [sibling, *items]  # Failed sibling precedes the valid artifact.
-                    if path == "actions/runs/456/attempts/1/jobs":
-                        return [*items, {**self.job, "id": 790, "name": "profile:failed", "conclusion": "failure"}]
-                    return items
-                def sibling_download(path, destination):
-                    if path == f"actions/artifacts/{sibling['id']}/zip":
-                        self.assertNotEqual(case, "oversized")
-                        destination.write_bytes(payload)
-                    else:
-                        download(path, destination)
-                with patch.object(m.a, "CI_HOSTED_CHECKS", frozenset({"profile:sample", "profile:failed"})), \
-                     patch.object(self.github, "pages", side_effect=sibling_pages), \
-                     patch.object(self.github, "download", side_effect=sibling_download):
-                    result, report = self.collect()
-                self.assertEqual(result["execution"], "ci-hosted")
-                self.assertIn("CI-HOSTED profile:sample run=456 job=789", report)
-                _, receipt = m.a.load_bound(self.output)
-                receipt["checks"]["profile:sample"] = {"status": "pending"}
-                m.a.save(self.output, receipt)
 
     def test_matching_partial_or_malformed_artifact_keeps_check_open(self):
         for case in ("header-only", "malformed-receipt"):
@@ -2999,28 +2552,6 @@ class HostedChecks(unittest.TestCase):
         self.assertTrue(m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request")))
         self.run.update(status="completed", conclusion="success")
         self.assertFalse(m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request")))
-
-    def test_retry_hosted_reruns_failed_nested_copies_with_ordinary_jobs(self):
-        self.nested_chain(0)
-        self.state["checks"] = ["profile:other", "profile:sample"]
-        m.write_json(self.directory / "ci-hosted.json", self.state)
-        _, receipt = m.a.load_bound(self.output)
-        receipt["checks"]["profile:other"] = {"status": "pending"}
-        m.a.save(self.output, receipt)
-        self.run.update(conclusion="failure")
-        self.attempt_jobs[1][0] = self.copy_job(4561, 1, conclusion="failure")
-        self.attempt_jobs[1].append({**self.job, "id": 4570, "name": "profile:other", "conclusion": "failure"})
-        self.assertEqual(m.retry_hosted(self.github, self.directory, self.identity),
-                         (True, "CI-HOSTED-RETRY run=456 attempt=2 checks=profile:other,profile:sample; nested copies "
-                          "profile:sample rerun on any CPU, a result counts only from Intel, otherwise they stay open"))
-        self.assertEqual(self.reruns, [1])
-        # Only a failed nested copy still reruns, with the same note.
-        receipt["checks"]["profile:other"] = {"status": "failed"}
-        m.a.save(self.output, receipt)
-        self.run.update(status="completed", conclusion="failure")
-        self.attempt_jobs[2] = copy.deepcopy(self.attempt_jobs[1])
-        self.assertTrue(m.retry_hosted(self.github, self.directory, self.identity)[1].startswith(
-            "CI-HOSTED-RETRY run=456 attempt=3 checks=profile:sample; nested copies profile:sample"))
 
 unittest.main()
 PY

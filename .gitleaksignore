@@ -8,10 +8,13 @@ internal/adapters/testvmsruntime/events_test.go:private-key:607
 internal/adapters/testvmsruntime/events_test.go:private-key:894
 internal/adapters/testvmsruntime/events_test.go:private-key:898
 tests/ci-broker-state.sh:private-key:47
+tests/helpers/hosted-diagnostics-test.py:jwt:50
 tests/helpers/hosted-diagnostics-test.py:jwt:74
 tests/helpers/hosted-diagnostics-test.py:private-key:121
 tests/helpers/hosted-diagnostics-test.py:private-key:122
+tests/helpers/hosted-diagnostics-test.py:private-key:73
 tests/helpers/hosted-diagnostics-test.py:private-key:97
+tests/helpers/hosted-diagnostics-test.py:private-key:98
 
 # Synthetic bearer headers test telemetry capture privacy, and fake header values test parsing.
 config/profiles/telemetry/collector/testdata/claude-code-2.1.327-logs.json:curl-auth-header:4
