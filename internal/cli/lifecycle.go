@@ -68,8 +68,12 @@ type lifecyclePrivileges struct {
 	diagnostics io.Writer
 }
 
-func (privileges lifecyclePrivileges) PrepareNetworkManager(ctx context.Context) error {
-	return privileges.cli.prepareNetworkManagerPrivileges(
+func (privileges lifecyclePrivileges) PrepareNetworkManager(ctx context.Context, root bool) error {
+	if root {
+		return privileges.cli.prepareNetworkManagerPrivileges(
+			ctx, privileges.diagnostics, privileges.cli.effectiveUID(), privileges.action)
+	}
+	return privileges.cli.prepareStartNetworkManagerPrivileges(
 		ctx, privileges.diagnostics, privileges.cli.effectiveUID(), privileges.action)
 }
 

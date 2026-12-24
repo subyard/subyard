@@ -231,7 +231,10 @@ group-based permissions. When the original parent lacks that group in its kernel
 post-apply verification alone can read them through its already authorized, noninteractive sudo
 context, after its own policy-lock check succeeds. Planning never uses that elevation.
 NetworkManager planning reads its effective configuration directly and cannot use cached sudo
-credentials. Approved lifecycle readers retain their explicitly authorized noninteractive readback.
+credentials. An ordinary `yard start` that needs no other root step also reads it directly when this
+account can open every NetworkManager directory and file it can see; otherwise it asks for root and
+names what is closed. Other approved lifecycle readers retain their explicitly authorized
+noninteractive readback.
 
 Profile resource commands use the separate `.res` interface below because profiles own those
 commands and mechanics.
@@ -2731,6 +2734,10 @@ inactive, so a NetworkManager process running outside its unit is not seen. Rele
 guard, and their init would rewrite the released guard and reload NetworkManager, so
 rollback to a release below this epoch is refused before activation as `rollback-incompatible`.
 `yard update --rollback` does not cross this boundary.
+
+An ordinary `yard start` without root does not check NetworkManager's internal file
+`/var/lib/NetworkManager/NetworkManager-intern.conf`, which only root can see. The boot service
+always checks it; `yard init` does so only when it sets up or repairs Incus or the yard.
 
 The compiled `owner-publication-state-v1` capability advances `power-metadata` from epoch 1
 to 2 before runtime activation. Existing canonical power and ownership values retain their

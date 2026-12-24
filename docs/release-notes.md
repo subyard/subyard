@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### `yard start` without a password
+
+- On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
+  for root only to read NetworkManager's settings. If part of them is closed to your account, the
+  start still asks for root and names the closed path.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.

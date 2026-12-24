@@ -93,6 +93,8 @@ trap restore_ssh_listener_on_exit EXIT
 
 case "$action" in
   start)
+    # shellcheck disable=SC2034 # read by lib-power.sh
+    [ "$reconcile" = 1 ] || POWER_NM_USER_READ=1
     power_nm_prepare_reader || die "$POWER_ERROR"
     info "starting $YARD_INSTANCE_NAME"
     power_start_guarded "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" "$BRIDGE" || die "$POWER_ERROR"

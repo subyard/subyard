@@ -38,7 +38,9 @@ type Service struct {
 
 // Privileges acquires the host privileges of a change, asking when it must.
 type Privileges interface {
-	PrepareNetworkManager(context.Context) error
+	// PrepareNetworkManager prepares the check of NetworkManager's settings. root asks for
+	// root even when this account can read them.
+	PrepareNetworkManager(ctx context.Context, root bool) error
 	PrepareSudo(context.Context) error
 	SudoPreauthorized() bool
 }
@@ -244,7 +246,10 @@ func (service Service) ChangePower(
 		return result, err
 	}
 	if execution.Action == "start" && service.NativeAdapters {
-		if err := run.Privileges.PrepareNetworkManager(ctx); err != nil {
+		// Completing disk-backed /tmp restarts the started yard with root steps. Ask before the
+		// first start: a refusal after the stop would leave the yard down.
+		completesDiskTmp := execution.Changed && execution.Observed.Config["user.subyard.disk_tmp"] != "v1"
+		if err := run.Privileges.PrepareNetworkManager(ctx, completesDiskTmp); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		if execution.Observed.Config["user.subyard.vm_cpu_weight"] != "" {
