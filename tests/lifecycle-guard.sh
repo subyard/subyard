@@ -181,9 +181,9 @@ reset_case() {
 
 reset_case
 MOCK_VSCODE_STATE=active
-if "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
-  fail "stop accepted an active VS Code window"
-fi
+rc=0
+"$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 79 ] || fail "an active VS Code window did not refuse the stop with its own status: $rc"
 grep -Fq 'close remote clients and shells' "$TMP/out" \
   || fail "active-window failure has no repair guidance: $(tr '\n' ' ' < "$TMP/out")"
 grep -Fq "ssh-agent lock" "$TMP/out" \
@@ -226,7 +226,7 @@ export MOCK_DIAGNOSTICS_HANG=1
 started=$SECONDS
 rc=0
 timeout --kill-after=1s 10s "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1 || rc=$?
-[ "$rc" = 1 ] || fail "hanging diagnostic did not produce the stop refusal: $rc"
+[ "$rc" = 79 ] || fail "hanging diagnostic did not produce the stop refusal: $rc"
 [ "$((SECONDS - started))" -le 9 ] || fail 'hanging diagnostic exceeded its refusal bound'
 grep -Fq 'SSH guard diagnostics unavailable or incomplete' "$TMP/out" || fail 'diagnostic deadline missing'
 grep -Fq 'An SSH connection is still active' "$TMP/out" || fail 'hanging diagnostic replaced the refusal'

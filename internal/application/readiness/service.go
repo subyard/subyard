@@ -97,19 +97,30 @@ func (service Service) instanceInputs(store yardstate.Store, id string, instance
 	}
 }
 
-// Served is a local yard's condensed check for a controller's
-// inventory; nil for a yard without a stable ID or a store.
-func (service Service) Served(yard domain.Context, instance ports.InstanceInfo) *domain.OwnerYardReadiness {
+// Recorded is a local yard's snapshot for an RPC reader, with its freshness
+// under the instance's current state; one that is not current requests the
+// refresh. ok is false for a yard without a stable ID or a store.
+func (service Service) Recorded(yard domain.Context, instance ports.InstanceInfo) (snapshot *yardstate.Snapshot, freshness yardstate.Freshness, ok bool) {
 	store, ok := service.store()
 	id := yards.LocalID(yard)
 	if !ok || id == "" {
-		return nil
+		return nil, yardstate.Absent, false
 	}
-	snapshot := store.Read(id)
-	freshness := yardstate.Assess(snapshot, service.instanceInputs(store, id, instance), service.Now())
+	snapshot = store.Read(id)
+	freshness = yardstate.Assess(snapshot, service.instanceInputs(store, id, instance), service.Now())
 	if freshness != yardstate.Current {
 		// The worker's lock coalesces requests from concurrent RPC reads.
 		service.request(store, "")
+	}
+	return snapshot, freshness, true
+}
+
+// Served is a local yard's condensed check for a controller's
+// inventory; nil for a yard without a stable ID or a store.
+func (service Service) Served(yard domain.Context, instance ports.InstanceInfo) *domain.OwnerYardReadiness {
+	snapshot, freshness, ok := service.Recorded(yard, instance)
+	if !ok {
+		return nil
 	}
 	readiness := yardstate.Summary(snapshot, freshness)
 	return &readiness

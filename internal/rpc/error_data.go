@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ const (
 	errorDataSchema     = 1
 	RefusalSourceConfig = "config"
 	RefusalSourceGate   = "release-gate"
+	RefusalSourceHost   = "host"
 )
 
 // ErrorData is the typed diagnostic attached to an RPC error. It carries only
@@ -51,6 +53,16 @@ type Refusal struct {
 	Text     string         `json:"text"`
 	Next     string         `json:"next,omitempty"`
 	Action   *RefusalAction `json:"action,omitempty"`
+	Repair   *Repair        `json:"repair,omitempty"`
+}
+
+// Repair is an operation.plan invocation that the engine offers against a
+// finding or refusal. It grants nothing: the client plans, shows and confirms it.
+type Repair struct {
+	Command   string   `json:"command"`
+	Arguments []string `json:"arguments"`
+	// Yard is the yard whose session plans it; empty for a host-wide command.
+	Yard string `json:"yard,omitempty"`
 }
 
 // RefusalAction is a typed recovery command and its rendered form.
@@ -76,6 +88,22 @@ func RefusalError(code ErrorCode, message string, data ErrorData) *Error {
 	return fault
 }
 
+// withoutPeerRepairs drops the repairs of a relayed error: its owner offered
+// them for a session on its own host, and this session would plan them here.
+func (fault *Error) withoutPeerRepairs() *Error {
+	var data ErrorData
+	if !fault.relayed || json.Unmarshal(fault.Data, &data) != nil ||
+		!slices.ContainsFunc(data.Refusals, func(refusal Refusal) bool { return refusal.Repair != nil }) {
+		return fault
+	}
+	for index := range data.Refusals {
+		data.Refusals[index].Repair = nil
+	}
+	stripped := RefusalError(fault.Code, fault.Message, data)
+	stripped.relayed = true
+	return stripped
+}
+
 // DecodeErrorData reads the refusals of a peer's error within the same bounds
 // the owner applies. It reports false for absent, unknown or empty data.
 func DecodeErrorData(fault *Error) (ErrorData, bool) {
@@ -99,7 +127,7 @@ func (data ErrorData) Bounded() ErrorData {
 	}
 	refusals := []Refusal{}
 	for _, refusal := range data.Refusals {
-		if (refusal.Source != RefusalSourceConfig && refusal.Source != RefusalSourceGate) ||
+		if (refusal.Source != RefusalSourceConfig && refusal.Source != RefusalSourceGate && refusal.Source != RefusalSourceHost) ||
 			!ValidRefusalName(refusal.Code) || refusal.Text == "" {
 			data.Incomplete = true
 			continue
