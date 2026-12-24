@@ -499,15 +499,16 @@ func TestSyncHistoryComparesMergesWithTheFirstParent(t *testing.T) {
 
 func TestSyncHistoryCountsUnreadableSettingsFiles(t *testing.T) {
 	_, handler, checkout, _ := connectedConfigSource(t)
-	for subject, content := range map[string]string{
-		"above the size bound": "E2E_VM_CPU=3\n# " + strings.Repeat("x", 1<<20) + "\n",
-		"not settings":         "E2E_VM_CPU=3\nnot an assignment\n",
+	// Each case has its own file, so that the former one is not its old version.
+	for path, content := range map[string]string{
+		"shared/config.env":        "E2E_VM_CPU=3\n" + strings.Repeat("# filler\n", 1<<17),
+		"hosts/owner-b/config.env": "E2E_VM_CPU=3\nnot an assignment\n",
 	} {
-		writeConfigCommandFile(t, filepath.Join(checkout, "shared/config.env"), content)
-		commitConfigSource(t, checkout, subject)
+		writeConfigCommandFile(t, filepath.Join(checkout, path), content)
+		commitConfigSource(t, checkout, path)
 		history, _ := syncHistory(t, handler, `{"range":"history","limit":1}`)
-		if commit := history.Commits[0]; commit.Subject != subject || len(commit.Settings) != 0 || commit.SettingsOmitted != 1 || len(commit.Paths) != 1 {
-			t.Errorf("%s: %+v", subject, commit)
+		if commit := history.Commits[0]; commit.Subject != path || len(commit.Settings) != 0 || commit.SettingsOmitted != 1 || len(commit.Paths) != 1 {
+			t.Errorf("%s: %+v", path, commit)
 		}
 	}
 }
