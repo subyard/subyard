@@ -81,7 +81,7 @@ def selected_checks():
         original = (destination / 'adb').read_bytes()
         source = root / 'replacement'
         replacement = dict(entry, version='98.0.0')
-        fixture(source, 'platform-tools', replacement)
+        fixture(source, 'platform-tools', replacement, installed=False)
         archive = root / 'archive.zip'
         with zipfile.ZipFile(archive, 'w') as package:
             for path in source.iterdir():
@@ -97,6 +97,43 @@ def selected_checks():
         toolchain.install(archive, destination, 'platform-tools', configured)
         assert toolchain.verify(destination, 'platform-tools', replacement)
         assert not toolchain.verify(destination, 'platform-tools', entry)
+        # The installed adb is the wrapper beside the archive's own adb, both bound by the receipt,
+        # which also satisfies a release that does not know the wrapper.
+        wrapper, original = destination / 'adb', destination / '.subyard/adb'
+        assert wrapper.read_bytes() == (PROFILE / 'adb-wrapper.sh').read_bytes()
+        assert original.read_bytes() == (source / 'adb').read_bytes()
+        assert all(path.stat().st_mode & 0o777 == 0o755 for path in (wrapper, original))
+        receipt = json.loads((destination / '.subyard-toolchain.json').read_text())
+        assert receipt['payload_sha256'] == toolchain.payload_digest(destination)
+        for path in (wrapper, original):
+            content = path.read_bytes()
+            path.write_bytes(content + b'#')
+            assert not toolchain.verify(destination, 'platform-tools', replacement)
+            path.write_bytes(content)
+        # Even a receipt that matches such a payload cannot stand in for a runnable original.
+        installed_receipt = (destination / '.subyard-toolchain.json').read_text()
+        original.chmod(0o644)
+        assert not toolchain.verify(destination, 'platform-tools', replacement)
+        content = original.read_bytes()
+        original.unlink()
+        (destination / '.subyard-toolchain.json').write_text(json.dumps(dict(
+            receipt, payload_sha256=toolchain.payload_digest(destination))))
+        assert not toolchain.verify(destination, 'platform-tools', replacement)
+        original.write_bytes(content)
+        original.chmod(0o755)
+        (destination / '.subyard-toolchain.json').write_text(installed_receipt)
+        assert toolchain.verify(destination, 'platform-tools', replacement)
+        # Another wrapper is refused even with a matching receipt, as is an SDK without one.
+        wrapper.write_text('#!/bin/sh\n')
+        (destination / '.subyard-toolchain.json').write_text(json.dumps(dict(
+            receipt, payload_sha256=toolchain.payload_digest(destination))))
+        assert not toolchain.verify(destination, 'platform-tools', replacement)
+        fixture(root / 'unwrapped', 'platform-tools', replacement, installed=False)
+        assert not toolchain.verify(root / 'unwrapped', 'platform-tools', replacement)
+        toolchain.install(archive, root / 'unwrapped', 'platform-tools', replacement)
+        assert toolchain.verify(root / 'unwrapped', 'platform-tools', replacement)
+        toolchain.install(archive, destination, 'platform-tools', replacement)
+        assert toolchain.verify(destination, 'platform-tools', replacement)
         # A matching digest cannot authorize a different installed revision.
         rejected(lambda: toolchain.install(archive, destination, 'platform-tools', dict(replacement, version='97.0.0')))
         assert toolchain.verify(destination, 'platform-tools', replacement)
