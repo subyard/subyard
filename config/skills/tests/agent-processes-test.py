@@ -133,16 +133,31 @@ class Test(unittest.TestCase):
         self.run_in(agent, f'setsid {self.job(name, body)} &')
         return self.jobs(name)[0]
 
-    def watcher(self, agent):
+    def workers(self, verb, agent):
+        """Pidfds of the processes that watch or clear for this agent."""
+        fds = []
         for path in Path('/proc').glob('[0-9]*/cmdline'):
-            try:
-                if f'watch\0subyard-agent-{agent.pid}-' in path.read_text():
-                    fd = os.pidfd_open(int(path.parent.name))
-                    self.addCleanup(os.close, fd)
-                    return fd
-            except OSError:
-                pass
-        return self.fail('the agent has no watcher')
+            with contextlib.suppress(OSError):
+                if f'{verb}\0subyard-agent-{agent.pid}-' in path.read_text():
+                    fds.append(os.pidfd_open(int(path.parent.name)))
+                    self.addCleanup(os.close, fds[-1])
+        return fds
+
+    def watcher(self, agent):
+        fds = self.workers('watch', agent)
+        self.assertEqual(len(fds), 1, 'the agent needs one watcher')
+        return fds[0]
+
+    def kill(self, agent):
+        """End the agent and wait until its watcher has ended all that it is going to end."""
+        watcher = self.watcher(agent)
+        agent.kill()
+        self.assert_ends(watcher)
+
+    def clear(self, agent):
+        """The hook returns when its worker runs, so afterwards the worker is either there or done."""
+        self.hook(agent, 'clear')
+        self.assert_ends(*self.workers('clear', agent))
 
     def assert_alive(self, *fds):
         self.assertEqual(select.select(fds, [], [], 0)[0], [], 'process ended')
@@ -151,8 +166,8 @@ class Test(unittest.TestCase):
         for fd in fds:
             self.assertTrue(select.select([fd], [], [], WAIT)[0], 'process survived')
 
-    def report(self, *arguments):
-        return subprocess.run([sys.executable, '-IS', self.script, *arguments], text=True, capture_output=True, check=False)
+    def status(self):
+        return subprocess.run([sys.executable, '-IS', self.script, 'status'], text=True, capture_output=True, check=True).stdout
 
     @staticmethod
     def group(agent):
@@ -167,7 +182,7 @@ class Test(unittest.TestCase):
         left = [*self.jobs('pipe'), *self.jobs('directory'), self.leave(agent, 'detached'),
                 self.leave(agent, 'deaf', 'trap "" TERM; while :; do sleep 600; done')]
         self.assert_alive(*left)
-        agent.kill()
+        self.kill(agent)
         self.assert_ends(*left)
         self.assert_alive(other)
 
@@ -188,22 +203,36 @@ class Test(unittest.TestCase):
     def test_clear_in_one_conversation_of_an_app_server_ends_nothing(self):
         agent = self.agent('client', 'app-server', name='codex')
         left = self.leave(agent, 'left')
-        self.hook(agent, 'clear')
-        time.sleep(.5)
+        self.clear(agent)
         self.assert_alive(left)
         agent.kill()
         self.assert_ends(left)
+
+    def test_clear_spares_what_starts_while_it_waits(self):
+        agent = self.agent()
+        self.run_in(agent, """setsid bash -c 'trap "" TERM; echo $$ >> deaf; while :; do sleep 600; done' > /dev/null 2>&1 &""")
+        deaf = self.jobs('deaf')[0]
+        self.hook(agent, 'clear')
+        workers, after = self.workers('clear', agent), self.leave(agent, 'after')
+        self.assert_alive(deaf, *workers)
+        self.assert_ends(deaf, *workers)
+        self.assert_alive(after)
+
+    def test_client_binary_as_a_plain_tool_ends_with_its_agent(self):
+        (self.root / 'tool').write_text("import os, time\nprint(os.getpid(), file=open('pid', 'a'), flush=True)\ntime.sleep(600)\n")
+        agent = self.agent()
+        self.run_in(agent, "setsid bash -c 'exec -a ugrep ./claude tool' > /dev/null 2>&1 &")
+        tool = self.jobs('pid')[0]
+        self.assert_alive(tool)
+        agent.kill()
+        self.assert_ends(tool)
 
     def assert_never_owned(self, *arguments, name):
         server = self.agent(*arguments, name=name, source=None)
         before = self.group(server)
         self.hook(server, 'startup')
         self.assertEqual(self.group(server), before)
-        left = self.leave(server, 'left')
-        server.kill()
-        server.wait()
-        time.sleep(.5)
-        self.assert_alive(left)
+        self.assertEqual(self.workers('watch', server), [])
 
     def test_claude_background_daemon_is_never_owned(self):
         self.assert_never_owned('daemon', 'run', name='claude')
@@ -217,37 +246,80 @@ class Test(unittest.TestCase):
         agent = self.agent()
         self.run_in(agent, 'setsid bash server kept serve > /dev/null 2>&1 & setsid bash server ended > /dev/null 2>&1 &')
         kept, ended = self.jobs('kept', 2), self.jobs('ended', 2)
-        agent.kill()
+        self.kill(agent)
         self.assert_ends(*ended)
         self.assert_alive(*kept)
 
     def test_running_agent_outlives_the_agent_that_started_it(self):
         outer = self.agent()
-        watcher = self.watcher(outer)
         start = f"echo '{{}}' | {self.hook_command}; setsid {self.job('own')} & echo $PPID > inner"
         (self.root / 'start').write_text(json.dumps(start) + '\n')
         terminal = self.leave(outer, 'terminal', '(cat start; echo $BASHPID > feeder; exec sleep 600) | ./claude client')
         self.jobs('feeder')
         own = self.jobs('own')[0]
-        outer.kill()
-        self.assert_ends(watcher)
+        self.kill(outer)
         self.assert_alive(terminal, own)
         self.end(self.jobs('inner')[0])
         self.assert_ends(own)
+
+    def check_late_start(self):
+        """What already has its own group when an outer agent gets one stays out of it, through /clear and the end."""
+        os.mkfifo(self.root / 'input')
+        requests = open(os.open(self.root / 'input', os.O_RDWR), 'w')
+        self.addCleanup(requests.close)
+
+        def ask_inner(command):
+            requests.write(json.dumps(command) + '\n')
+            requests.flush()
+        ask_inner(f"echo '{{}}' | {self.hook_command}; setsid {self.job('before')} &")
+        outer = self.agent(source=None)
+        self.run_in(outer, f"""export XDG_RUNTIME_DIR=/run/user/$UID; systemd-run --user --scope -q {self.job('scoped')} &
+            ./claude client < input > /dev/null 2>&1 & echo $! > inner; {self.job('early')} &
+            until [ -s scoped ] && [ -s before ] && [ -s early ]; do sleep .01; done; echo '{{}}' | {self.hook_command}""")
+        inner, scoped, before, early = (self.jobs(name)[0] for name in ('inner', 'scoped', 'before', 'early'))
+        ask_inner(f'setsid {self.job("after")} &')
+        after, left = self.jobs('after')[0], self.leave(outer, 'left')
+        self.clear(outer)
+        self.assert_ends(left, early)
+        self.assert_alive(inner, scoped, before, after)
+        self.end(inner)
+        self.assert_ends(before, after)
+        self.kill(outer)
+        self.assert_alive(scoped)
+
+    def test_late_start_leaves_other_groups_alone(self):
+        self.check_late_start()
+
+    def test_late_start_in_a_user_scope_leaves_other_groups_alone(self):
+        self.install({'os.access(f"{base}/cgroup.procs", os.W_OK)': 'False'})
+        self.check_late_start()
+
+    def test_failed_start_stays_unowned(self):
+        self.install({f'"{FS}"': repr(str(self.root / 'fs')), '/run/user/': '/nonexistent/'})
+        agent = self.agent()
+        before = self.group(agent)
+        (self.root / 'fs').symlink_to(FS)  # from now on a group could be made
+        for source in ('clear', 'compact'):
+            self.hook(agent, source)
+            self.assertEqual(self.group(agent), before)
+        self.assertIn(f'agent {agent.pid}: not owned', self.status())
+        self.hook(agent, 'startup')
+        self.assertNotEqual(self.group(agent), before)
+        self.kill(agent)
 
     def test_older_agent_is_left_alone(self):
         agent = self.agent(source=None)
         time.sleep(.2)  # more than the resolution of a start time
         self.install({})
         before = self.group(agent)
-        self.hook(agent, 'clear')
+        self.hook(agent, 'resume')
         self.assertEqual(self.group(agent), before)
 
     def test_agent_runs_without_a_usable_cgroup(self):
         self.install({f'"{FS}"': '"/nonexistent"', '/run/user/': '/nonexistent/'})
         agent = self.agent()
         self.assertEqual(self.run_in(agent, 'echo works'), 'works\n')
-        self.assertIn(f'agent {agent.pid}: not owned', self.report('status').stdout)
+        self.assertIn(f'agent {agent.pid}: not owned', self.status())
 
     def test_user_scope_replaces_a_group_that_belongs_to_root(self):
         self.install({'os.access(f"{base}/cgroup.procs", os.W_OK)': 'False'})
@@ -292,49 +364,36 @@ class Test(unittest.TestCase):
         self.run_in(agent, 'setsid bash server kept serve > /dev/null 2>&1 &')
         kept, left = self.jobs('kept', 2), self.leave(agent, 'left')
         self.rules.unlink()
-        agent.kill()
+        self.kill(agent)
         self.assert_ends(left)
         self.assert_alive(*kept)
 
     def test_dead_watcher_is_reported_and_replaced(self):
         agent = self.agent()
-        self.assertIn(f'agent {agent.pid}: owned', self.report('status').stdout)
+        self.assertIn(f'agent {agent.pid}: owned', self.status())
         watcher = self.watcher(agent)
         self.end(watcher)
         self.assert_ends(watcher)
-        self.assertIn(f'agent {agent.pid}: not owned', self.report('status').stdout)
+        self.assertIn(f'agent {agent.pid}: not owned', self.status())
         self.hook(agent, 'clear')
-        self.assertIn(f'agent {agent.pid}: owned', self.report('status').stdout)
+        self.assertIn(f'agent {agent.pid}: owned', self.status())
         left, group = self.leave(agent, 'left'), Path(FS + self.group(agent).strip().partition('::')[2])
         agent.kill()
         self.assert_ends(left, self.watcher(agent))
         self.assertFalse(group.exists())
 
-    def test_end_fails_for_a_process_of_another_user(self):
-        agent = self.agent()
-        self.run_in(agent, f'sudo -n setsid {self.job("rootly")} &')
-        pid = int(self.jobs('rootly')[0] and (self.root / 'rootly').read_text())
-        self.addCleanup(root, f'kill -9 {pid}')
-        result = self.report('end', str(pid))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(str(pid), result.stderr)
-
-    def test_operator_ends_only_listed_processes(self):
+    def test_status_lists_what_a_shared_server_left(self):
         server = self.agent('client', '--managed-daemon', name='codex')
-        left, neighbour = self.leave(server, 'left'), self.agent()
+        left = self.leave(server, 'left')
         pid = (self.root / 'left').read_text().strip()
-        self.assertIn(f'left {pid}: from codex thread thread-1', self.report('status').stdout)
-        self.assertNotEqual(self.report('end', pid, str(neighbour.pid)).returncode, 0)
+        self.assertIn(f'left {pid}: from codex thread thread-1', self.status())
         self.assert_alive(left)
-        self.assertEqual(self.report('end', pid).returncode, 0)
-        self.assert_ends(left)
-        self.assertIsNone(neighbour.poll())
 
 
 if __name__ == '__main__':
     if not os.environ.get('CI'):
         # The tests use the caller's cgroup and user manager, which live agent sessions may share.
-        print('agent-processes-test: skipped outside CI; on a disposable VM run it with CI=1')
+        print('SKIP: agent-processes-test needs CI=1, on a CI runner or a disposable VM')
     else:
         with runner():
             unittest.main()

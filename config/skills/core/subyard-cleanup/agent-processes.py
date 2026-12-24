@@ -3,11 +3,10 @@
 
 hook          SessionStart: give the agent and its tree their own cgroup and start a watcher
 status        list agents and the processes they left; ends nothing
-end PID...    end processes that status lists as left
 
 The watcher waits for the agent to end, however it ends, and then ends the rest of its cgroup.
-Running agents with their trees and shared daemons are never ended. Without a usable cgroup the
-agent runs as it would without this file.
+Running agents with their trees and shared daemons are never ended. If the cgroup cannot be made
+at the agent's start, the agent runs as it would without this file.
 """
 import contextlib
 import glob
@@ -156,7 +155,7 @@ def members(group):
 
 
 def finish(choose):
-    """SIGTERM, after the grace period SIGKILL. Each choice is confirmed on an open pidfd. Returns what survived."""
+    """SIGTERM, after the grace period SIGKILL. Each choice is confirmed on an open pidfd."""
     started, told = time.monotonic(), set()
     while (pids := choose()) and (passed := time.monotonic() - started) < 2 * GRACE:
         fds = {}
@@ -175,7 +174,6 @@ def finish(choose):
             os.close(fd)
         told |= pids
         time.sleep(0.05)
-    return pids
 
 
 def sweep(group, before=float("inf")):
@@ -188,7 +186,7 @@ def sweep(group, before=float("inf")):
 
 
 def manager(method, *arguments):
-    subprocess.run(["/usr/bin/busctl", "--user", "--timeout=2", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+    subprocess.run(["/usr/bin/busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                     "org.freedesktop.systemd1.Manager", method, *map(str, arguments)], check=True, timeout=3,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    env={"DBUS_SESSION_BUS_ADDRESS": f"unix:path={BUS}"})
@@ -197,16 +195,17 @@ def manager(method, *arguments):
 def attach(scope, pids):
     try:
         manager("AttachProcessesToUnit", "ssau", scope, "", len(pids), *pids)
-    except subprocess.SubprocessError:  # one process that has ended fails the whole call
+    except subprocess.CalledProcessError:  # one process that has ended fails the whole call
         if half := len(pids) // 2:
             attach(scope, pids[:half])
             attach(scope, pids[half:])
 
 
 def enter(name):
-    """Move the agent, then its tree: whatever the agent starts from then on is already inside."""
+    """Move the agent, then its descendants in the group it leaves. What the agent starts later is already inside."""
     pid, deadline = int(name.split("-")[2]), time.monotonic() + 10  # the hook itself waits for less
-    base = FS + cgroup(pid)
+    origin = cgroup(pid)
+    base = FS + origin
     if not alive(name):
         raise ProcessLookupError("the agent has ended")
     if os.access(f"{base}/cgroup.procs", os.W_OK):
@@ -234,18 +233,19 @@ def enter(name):
 
         def move(pids):
             attach(f"{name}.scope", pids)
-    while time.monotonic() < deadline and (
-            late := [one for one in tree({pid}, parents()) - {os.getpid()}
-                     if name not in cgroup(one) and stat(one)[0] not in "ZX"]):
-        move(late)
+    # Any other group belongs to someone else: an inner agent, or a job in a scope of its own.
+    with contextlib.suppress(subprocess.TimeoutExpired):  # the agent is inside and gets its watcher anyway
+        for _ in range(3):
+            late = [one for one in tree({pid}, parents()) - {os.getpid()} if cgroup(one) == origin and stat(one)[0] not in "ZX"]
+            if not late:
+                break
+            move(late)
     return group
 
 
 def watch(name):
     pid = int(name.split("-")[2])
     agent = os.pidfd_open(pid)
-    if not alive(name):
-        return
     load_rules()
     group = place(name) or enter(name)  # a group is there already when an earlier watcher has died
     os.close(1)  # the hook waits for this
@@ -275,8 +275,10 @@ def hook():
         # One app-server can serve several conversations, so /clear in one ends nothing there.
         if source == "clear" and "app-server" not in command(pid):
             verbs.append("clear")
+    elif source in ("clear", "compact"):
+        return  # no agent starts here: this one got no group at its start, or is older than this file
     elif time.time() - (boot_ticks() - int(stat(pid)[19])) / CLOCK < os.stat(__file__).st_ctime - 0.05:
-        return  # a session older than this file, after /clear, resume or compaction
+        return  # an agent older than this file, after /resume
     else:
         verbs.append("watch")
     # The empty environment keeps the agent's tokens and marks out of the watcher.
@@ -306,24 +308,18 @@ def status():
             print(f"agent {pid}: " + ("owned; what it leaves ends with it" if watched(identity(pid), parent) else
                                       "not owned; its watcher has died, /clear or resume starts a new one"))
         elif not is_agent(parent[pid]):
-            print(f"agent {pid}: not owned; it uses a shared server, is older than this feature or has no systemd user manager")
+            print(f"agent {pid}: not owned; it uses a shared server, is older than this feature or got no cgroup at its start")
     count = 0
     for count, (pid, source) in enumerate(left(), 1):
         age = (boot_ticks() - int(stat(pid)[19])) // CLOCK
         print(f"left {pid}: from {source}, {age // 60} min, {' '.join(command(pid))[:100]}")
-    print(f"{count} left; end them with: agent-processes.py end PID...")
+    print(f"{count} left; end one with: kill PID")
 
 
 def main():
     verb, *arguments = sys.argv[1:] or [""]
     if verb == "status" and not arguments:
         status()
-    elif verb == "end" and arguments and all(map(str.isdigit, arguments)):
-        chosen = set(map(int, arguments))
-        if unknown := chosen - {pid for pid, _ in left()}:
-            sys.exit(f"not listed as left, nothing ended: {' '.join(map(str, sorted(unknown)))}")
-        if rest := finish(lambda: chosen & {pid for pid, _ in left()}):
-            sys.exit(f"still running, perhaps as another user: {' '.join(map(str, sorted(rest)))}")
     elif verb in ("hook", "watch", "clear"):
         try:
             if verb == "hook":

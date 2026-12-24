@@ -980,19 +980,19 @@ that cgroup: `SIGTERM`, then `SIGKILL` after two seconds.
 The cgroup is created inside the agent's current one, so Herdr, Orca and telemetry keep their hold on
 the agent. In an SSH login or `yard shell` that cgroup belongs to root, and the developer's systemd user
 manager creates a scope instead. Provisioning turns on lingering for the developer so that this manager
-also runs without a login. If the cgroup cannot be created, the agent starts and works as before, and
-the report shows it as not owned; the reason is in `journalctl -t subyard-agent-processes`.
+also runs without a login. If the cgroup cannot be created when the agent starts, the agent works as
+before and what it leaves keeps running; `/clear` does not try again. The report shows such an agent as
+not owned; the reason is in `journalctl -t subyard-agent-processes`.
 
 The report lists running agents and processes that no running agent has in its process tree any more,
 including ones that a running session detached. It ends nothing by itself:
 
 ```sh
 yard shell -- python3 /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py status
-yard shell -- python3 /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py end PID...
 ```
 
-`end` accepts only processes that the report lists, and fails naming those that are still running. A
-process started as root, for example with `sudo`, survives both the watcher and `end`; end it as root.
+End a listed process with `kill PID` in the yard. A process started as root, for example with `sudo`,
+survives the watcher; end it as root.
 The report recognizes processes by the variables that Claude and Codex set for their commands, so one
 that cleared its environment is missing from it.
 

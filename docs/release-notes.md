@@ -10,7 +10,8 @@
   the agent from your own terminal.
 - It applies to sessions started after the update and `yard init`. Plain interactive `codex` runs its
   commands on a shared server and is not covered; `codex --no-daemon`, `codex exec` and Orca are.
-- A report lists processes that agents left and ends the ones you name; see
+- If this cannot be set up when an agent starts, the agent works as before and what it leaves keeps
+  running. A report lists such agents and the processes that agents left; see
   [Processes agents leave running](configuration.md#processes-agents-leave-running).
 - Selecting Claude or Codex now turns on systemd lingering for the yard's developer.
 
