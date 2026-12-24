@@ -174,23 +174,33 @@ func (execution *teardownExecution) resumeSnapshot(live *teardownSnapshot) *tear
 
 // checkProjectRemoved stops a removal that left the yard's project behind before
 // it goes on to the network policy, which would open the project's network
-// access and change the project the saved plan names.
-func (cli *CLI) checkProjectRemoved(ctx context.Context, project string) error {
+// access and change the project the saved plan names. To a failed removal it
+// adds what the project still holds once its instance is gone.
+func (cli *CLI) checkProjectRemoved(ctx context.Context, project string, failure error) error {
 	incusPort, _ := cli.statusPorts()
 	resources, err := incusPort.TeardownInventory(ctx, project)
+	if failure != nil && err != nil {
+		return failure
+	}
 	if err != nil {
 		return err
 	}
 	found, holds := false, []string{}
 	for _, resource := range resources {
+		if failure != nil && resource.Kind == "instance" {
+			return failure
+		}
 		if resource.Kind == "project" {
 			found = true
 		} else if resource.Kind != "profile" || resource.Name != "default" {
 			holds = append(holds, resource.Kind+" "+resource.Name)
 		}
 	}
-	if !found {
-		return nil
+	if !found || failure != nil && len(holds) == 0 {
+		return failure
+	}
+	if failure != nil {
+		return fmt.Errorf("%w; project %s still holds %s", failure, project, strings.Join(holds, ", "))
 	}
 	reason := "Incus did not delete it"
 	if len(holds) > 0 {

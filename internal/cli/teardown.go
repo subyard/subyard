@@ -608,8 +608,8 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 				return err
 			}
 			applied, err := cli.applyTeardownYard(ctx, orchestrator, loaded, plan, execution, diagnostics)
-			if err == nil && !execution.keepData {
-				err = cli.checkProjectRemoved(ctx, loaded.Context.IncusProject)
+			if !execution.keepData && !errors.Is(err, domain.ErrPlanStale) {
+				err = cli.checkProjectRemoved(ctx, loaded.Context.IncusProject, err)
 			}
 			if err != nil {
 				return err

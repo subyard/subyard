@@ -120,7 +120,10 @@ if [ "$have_incus" = 1 ] && incus project show "$INCUS_PROJECT" >/dev/null 2>&1;
   while IFS= read -r inst; do
     [ -n "$inst" ] || continue
     guard_resource instance "$inst"
-    if incus delete -f "$inst" "${PROJ[@]}"; then ok "deleted instance '$inst'"; else warn "could not delete instance '$inst'"; fi
+    # A living instance keeps its SSH access, yard state and data.
+    reason="$(incus delete -f "$inst" "${PROJ[@]}" 2>&1)" \
+      || die "could not delete instance '$inst' in project '$INCUS_PROJECT': ${reason:-Incus gave no reason}"
+    ok "deleted instance '$inst'"
   done < <(approved_names instance)
   ok "no instances left in '$INCUS_PROJECT'"
 else
