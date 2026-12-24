@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -206,6 +207,37 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 				t.Fatal("stale/declined plan changed power")
 			}
 		})
+	}
+}
+
+// The approved identity plan must already hold what its continuation does with a
+// legacy record, or the continuation refuses the extra step after a guest start.
+func TestIdentityPrerequisitePlansTheLegacyRecord(t *testing.T) {
+	program, execution, fake := adoptionFixture(t)
+	runtime := execution.platform.(reconcileruntime.Runtime)
+	program.options.InitPlatform = nil
+	uuid := "11111111-1111-1111-1111-111111111111"
+	fake.Reconcile.Instance.Config["volatile.uuid"], fake.Reconcile.Instance.LocalConfig["volatile.uuid"] = uuid, uuid
+	fake.Reconcile.Instance.Status = "Stopped"
+	fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: fake.Reconcile.Instance}
+	prepared := &preparedCommand{CLI: program, Loaded: execution.loaded}
+	if _, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "init --adopt") {
+		t.Fatal("unproven project admitted to a temporary start", err)
+	}
+	writeLegacyRecord(t, execution, nil)
+	deferred := func() *initExecution {
+		planned, _, err := program.deferredInitExecution(context.Background(), execution.loaded, initArguments{}, runtime, []domain.Context{runtime.Yard}, nil, true)
+		requireDiagnosticNoError(t, err)
+		return planned
+	}
+	requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
+	requireDiagnosticNoError(t, identityContinuationScope(deferred().operationSteps(), execution.operationSteps()[:1]))
+	if execution.operationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
+		t.Fatal("registration not planned read-only")
+	}
+	requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
+	if !slices.Contains(deferred().consequences(), "remove the unused legacy continuation record of this registered yard") {
+		t.Fatal("plan hides the leftover record")
 	}
 }
 

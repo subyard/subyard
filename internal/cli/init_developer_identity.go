@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
@@ -112,29 +113,11 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 	if err != nil {
 		return false, err
 	}
-	runtimes, err := runtime.DeferredIdentityRuntimes()
+	execution, hookRuntime, err := cli.deferredInitExecution(ctx, prepared.Loaded, request, runtime, peers, projects, false)
 	if err != nil {
 		return false, err
 	}
-	execution := &initExecution{loaded: prepared.Loaded, mode: initReconcile, powerYards: peers, runtimePlan: runtimes}
-	execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(prepared.Loaded.Context.Paths.ConfigHome, prepared.Loaded.Environment)
-	if err != nil {
-		return false, err
-	}
-	execution.hookPlan, err = runtime.PrepareProjectHooks(ctx, false)
-	if err != nil {
-		return false, err
-	}
-	execution.hookPlan.CaptureOwnerProjects(projects)
 	prepared.identityHookPlan = execution.hookPlan
-	hookRuntime := runtime
-	hookRuntime.HookPlan = execution.hookPlan
-	if err := hookRuntime.PrepareProjectMetadata(ctx); err != nil {
-		return false, err
-	}
-	for _, stage := range application.InitStages(prepared.Loaded.Context) {
-		execution.plan.Steps = append(execution.plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
-	}
 	if prepared.Loaded.Integrations.AllowsCodingTools {
 		execution.integrationWarnings, err = identity.IntegrationOwnershipNotices(ctx)
 		if err != nil {
@@ -180,7 +163,7 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 		}
 		return nil
 	}
-	prepared.exactState = appoperation.StateDigest([]string{binding, inputs.binding(), appoperation.StateDigest(projects)})
+	prepared.exactState = appoperation.StateDigest([]string{binding, inputs.binding(), appoperation.StateDigest(projects), execution.adoption.binding(), strconv.FormatBool(execution.legacyLeftover)})
 	prepared.stepsComplete = true
 	prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
@@ -253,6 +236,35 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 		return fresh.execute(ctx, orchestrator, diagnostics)
 	}
 	return true, nil
+}
+
+// deferredInitExecution describes the ordinary init that continues an identity
+// prerequisite. Its consent already covers the registration of a recorded yard;
+// observations that need the final account stay conditional.
+func (cli *CLI) deferredInitExecution(ctx context.Context, loaded config.Loaded, request initArguments, runtime reconcileruntime.Runtime, peers []domain.Context, projects []domain.ProjectRecord, stopped bool) (*initExecution, reconcileruntime.Runtime, error) {
+	execution := &initExecution{loaded: loaded, mode: initReconcile, platform: runtime, powerYards: peers}
+	var err error
+	if execution.runtimePlan, err = runtime.DeferredIdentityRuntimes(); err != nil {
+		return nil, runtime, err
+	}
+	if execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(runtime.Yard.Paths.ConfigHome, loaded.Environment); err != nil {
+		return nil, runtime, err
+	}
+	if err = cli.prepareYardAdoption(ctx, execution, request, true); err != nil {
+		return nil, runtime, err
+	}
+	if execution.hookPlan, err = runtime.PrepareProjectHooks(ctx, false, stopped); err != nil {
+		return nil, runtime, err
+	}
+	execution.hookPlan.CaptureOwnerProjects(projects)
+	runtime.HookPlan = execution.hookPlan
+	if err = runtime.PrepareProjectMetadata(ctx); err != nil {
+		return nil, runtime, err
+	}
+	for _, stage := range application.InitStages(loaded.Context) {
+		execution.plan.Steps = append(execution.plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
+	}
+	return execution, runtime, nil
 }
 
 func createDeveloperIdentityMarker(root, path string, before config.PersistentFileSnapshot, content []byte) (config.PersistentFileSnapshot, error) {
