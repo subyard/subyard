@@ -399,7 +399,7 @@ func TestSyncRefusesALinkedYardDirectory(t *testing.T) {
 	if err := os.Symlink(testkit.TempDir(t), filepath.Join(yards, "linked")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := BuildPlan(fixture.options(false)); err == nil || !strings.Contains(err.Error(), "unsafe configuration directory") {
+	if _, err := BuildPlan(fixture.options(false)); err == nil || !strings.Contains(err.Error(), "(yard directory): must be a real directory, not a symbolic link") {
 		t.Fatalf("BuildPlan() error = %v, want the linked yard directory refused", err)
 	}
 }
