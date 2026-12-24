@@ -91,7 +91,8 @@ treat it as installed.
 Updating a manifest pin and provisioning again replaces the affected component under the exclusive
 SDK maintenance lock; active emulator leases retain their shared lock until release. The setup check
 compares the installed package revision, JDK runtime version and recorded component payload digest
-with the selection. A missing or invalid installation receipt causes a verified reinstall. Existing
+with the selection. A missing or invalid installation receipt causes a verified reinstall, and so does
+a `platform-tools/adb` other than this release's [wrapper](#gradle-and-connected-tests). Existing
 SDK/JDK mounts remain read-only in L2 environments. The profile currently keeps JDK 17 and emulator
 API 34/35/36 compatibility; changing the JDK major requires matching manifest pins and `JDK_VERSION`
 in `profile.conf`. The profile derives its JDK environment and mount paths from that setting.
@@ -187,7 +188,7 @@ should allow a bounded connection retry.
 | Variable | Meaning |
 | --- | --- |
 | `ANDROID_SERIAL` | Serial of this allocation (`emulator-5554` inside its private ADB server) |
-| `ADB_SERVER_SOCKET` | Private local Unix socket for this allocation's ADB server (used by the `adb` CLI) |
+| `ADB_SERVER_SOCKET` | Private local Unix socket for this allocation's ADB server (used by the `adb` CLI, which also finds it through its parent processes) |
 | `ANDROID_ADB_SERVER_PORT` | Loopback TCP port relaying to the same ADB server (used by AGP/ddmlib) |
 | `SUBYARD_EMU_SLOT`, `SUBYARD_EMU_GENERATION` | Public slot and generation identifiers |
 | `SUBYARD_EMU_DEVICE`, `SUBYARD_EMU_API`, `SUBYARD_EMU_ANDROID_VERSION` | Resolved device and Android version |
@@ -264,6 +265,22 @@ choice; other `org.gradle.daemon.*` properties do not count.
 The build, or Gradle's single-use daemon when the project's JVM arguments require one, stays inside the
 lease and exits with it; the yard's Gradle caches are still reused. `acquire` does not change Gradle
 settings: with an explicit lease, pass `--no-daemon`.
+
+AGP 9.5 runs connected tests in a separate Gradle worker that starts without the variables above, so
+its `adb` would use the default server on port 5037 and find no device. The SDK's `platform-tools/adb`
+is therefore a small wrapper around the unmodified `platform-tools/.subyard/adb`, the path that
+`adb version` prints. A call without `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_PORT`,
+`ANDROID_ADB_SERVER_ADDRESS` and the options `-H`, `-P` and `-L` uses the ADB socket of its nearest
+parent process, of the same user, that has a lease. Without one, `adb` runs as usual. With `acquire`,
+this works when Gradle itself starts with the printed variables. Inside a container only the
+container's own processes count.
+A Gradle daemon kept by choice stays with the lease it started in: after that lease ends, `adb` in its
+workers reports `the emulator lease this process was started in has ended` and fails, also when a
+build in another lease reuses the daemon.
+
+When its workers find no device, AGP can still report `BUILD SUCCESSFUL` with 0 tests. After a green
+`connected*` build, check the number of tests in the result XML under
+`app/build/outputs/androidTest-results/connected`.
 
 `adb forward` and `adb reverse` work, but their TCP endpoints are inside the emulator runtime's private
 network namespace: a forwarded local port is not reachable from the command, and a reversed device port
