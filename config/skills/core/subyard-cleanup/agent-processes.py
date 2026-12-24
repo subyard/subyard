@@ -21,10 +21,11 @@ import syslog
 import time
 
 FS = "/sys/fs/cgroup"
-UID = os.getuid()
+BUS = f"/run/user/{os.getuid()}/bus"
 MARK = "subyard-agent-"
 # Lines of a program or script name and exact arguments, shipped in the skill of the profile that owns the daemon.
 SHARED = "/usr/local/share/subyard/skills/*/shared-daemons"
+RULES = set()
 GRACE = 2.0
 CLOCK = os.sysconf("SC_CLK_TCK")
 
@@ -100,22 +101,49 @@ def alive(name):
     return name.startswith(MARK) and name == identity(name.split("-")[2])
 
 
+def watched(name, parent):
+    return any(command(pid)[-2:] == ["watch", name] for pid in parent)
+
+
+def load_rules():
+    """Add the current rules to those read before: a rollback removes the files while old sessions still run."""
+    RULES.update(tuple(line.split()) for path in glob.glob(SHARED) for line in read(path).splitlines() if line.strip())
+
+
+def is_shared(pid):
+    words = command(pid)
+    names = {os.path.basename(program(pid)), *map(os.path.basename, words[1:2])}
+    return any(rule[0] in names and set(rule[1:]) <= set(words) for rule in RULES)
+
+
 def held(parent):
     """Running agents and shared daemons with their trees, and what a running agent runs under."""
-    rules = [line.split() for path in glob.glob(SHARED) for line in read(path).splitlines() if line.strip()]
+    load_rules()
     agents, roots, above = set(), set(), set()
     for pid in parent:
-        words = command(pid)
-        names = {os.path.basename(program(pid)), *map(os.path.basename, words[1:2])}
         if is_agent(pid):
             agents.add(pid)
-        elif alive(words[-1]) or any(rule[0] in names and set(rule[1:]) <= set(words) for rule in rules):
+        elif alive(command(pid)[-1]) or is_shared(pid):
             roots.add(pid)
     for pid in agents:
         while pid := parent.get(pid, 0):
             # Such as a terminal server that an earlier agent started, with its other terminals.
             (roots if MARK in cgroup(pid) else above).add(pid)
     return above | tree(agents | roots, parent)
+
+
+def checked(group):
+    """Only a group made for an agent may be swept or removed: never the root, never a foreign one."""
+    if os.path.normpath(group) != group or not group.startswith(f"{FS}/") or not os.path.basename(group).startswith(MARK):
+        raise ValueError(f"not an agent's group: {group!r}")
+    return group
+
+
+def place(name):
+    """The agent's own group, or None once the agent is gone or while it has none."""
+    path = cgroup(name.split("-")[2]).split("/")
+    own = next((part for part in path if part in (name, f"{name}.scope")), None)
+    return FS + "/".join(path[:path.index(own) + 1]) if own and alive(name) else None
 
 
 def members(group):
@@ -128,7 +156,7 @@ def members(group):
 
 
 def finish(choose):
-    """SIGTERM, after the grace period SIGKILL. Each choice is confirmed on an open pidfd."""
+    """SIGTERM, after the grace period SIGKILL. Each choice is confirmed on an open pidfd. Returns what survived."""
     started, told = time.monotonic(), set()
     while (pids := choose()) and (passed := time.monotonic() - started) < 2 * GRACE:
         fds = {}
@@ -147,9 +175,12 @@ def finish(choose):
             os.close(fd)
         told |= pids
         time.sleep(0.05)
+    return pids
 
 
 def sweep(group, before=float("inf")):
+    checked(group)
+
     def rest():
         parent = parents()
         return {pid for pid in members(group) - held(parent) - {os.getpid()} if int(stat(pid)[19]) <= before}
@@ -160,58 +191,73 @@ def manager(method, *arguments):
     subprocess.run(["/usr/bin/busctl", "--user", "--timeout=2", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                     "org.freedesktop.systemd1.Manager", method, *map(str, arguments)], check=True, timeout=3,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env={"DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{UID}/bus"})
+                   env={"DBUS_SESSION_BUS_ADDRESS": f"unix:path={BUS}"})
 
 
-def enter(pid):
+def attach(scope, pids):
+    try:
+        manager("AttachProcessesToUnit", "ssau", scope, "", len(pids), *pids)
+    except subprocess.SubprocessError:  # one process that has ended fails the whole call
+        if half := len(pids) // 2:
+            attach(scope, pids[:half])
+            attach(scope, pids[half:])
+
+
+def enter(name):
     """Move the agent, then its tree: whatever the agent starts from then on is already inside."""
-    name, base, deadline = identity(pid), FS + cgroup(pid), time.monotonic() + 1.5
+    pid, deadline = int(name.split("-")[2]), time.monotonic() + 10  # the hook itself waits for less
+    base = FS + cgroup(pid)
+    if not alive(name):
+        raise ProcessLookupError("the agent has ended")
     if os.access(f"{base}/cgroup.procs", os.W_OK):
         # Inside the current group, so that a pane, a measured run or a service keeps its hold on the agent.
-        group = f"{base}/{name}"
+        group = checked(f"{base}/{name}")
         os.mkdir(group)
 
-        def move(pid):
+        def move(pids):
+            for one in pids:
+                with contextlib.suppress(OSError):  # it has ended meanwhile
+                    write(f"{group}/cgroup.procs", one)
+        try:
             write(f"{group}/cgroup.procs", pid)
-        move(pid)
+        except OSError:
+            os.rmdir(group)
+            raise
     else:
         # A login session's group belongs to root; the user's service manager can take over the process.
         manager("StartTransientUnit", "ssa(sv)a(sa(sv))", f"{name}.scope", "fail", 2,
                 "PIDs", "au", 1, pid, "Delegate", "b", "true", 0)
-        while name not in cgroup(pid):
+        while not (group := place(name)):
             if time.monotonic() > deadline:
                 raise OSError("the user scope did not take the agent")
             time.sleep(0.01)
-        group = FS + cgroup(pid)
 
-        def move(pid):
-            manager("AttachProcessesToUnit", "ssau", f"{name}.scope", "", 1, pid)
+        def move(pids):
+            attach(f"{name}.scope", pids)
     while time.monotonic() < deadline and (
             late := [one for one in tree({pid}, parents()) - {os.getpid()}
                      if name not in cgroup(one) and stat(one)[0] not in "ZX"]):
-        for one in late:
-            try:
-                move(one)
-            except (OSError, subprocess.SubprocessError):  # it has ended meanwhile, or the next round retries
-                pass
-    return base, group
+        move(late)
+    return group
 
 
 def watch(name):
     pid = int(name.split("-")[2])
     agent = os.pidfd_open(pid)
-    if identity(pid) != name:
+    if not alive(name):
         return
-    base, group = enter(pid)
+    load_rules()
+    group = place(name) or enter(name)  # a group is there already when an earlier watcher has died
     os.close(1)  # the hook waits for this
     select.select([agent], [], [])
     sweep(group)
-    if os.path.dirname(group) == base:
+    if os.path.basename(group) == name:
         for one in members(group):
-            write(f"{base}/cgroup.procs", one)
-        with contextlib.suppress(OSError):
-            while os.path.basename(group).startswith(MARK):  # an outer agent may have ended first
-                os.rmdir(group)
+            with contextlib.suppress(OSError):  # it has ended meanwhile or runs as another user
+                write(f"{os.path.dirname(group)}/cgroup.procs", one)
+        with contextlib.suppress(OSError, ValueError):
+            while True:  # an outer agent may have ended first
+                os.rmdir(checked(group))
                 group = os.path.dirname(group)
 
 
@@ -222,20 +268,22 @@ def hook():
         pid = int(stat(pid)[1])
     if not pid or is_server(pid):
         return
-    name = identity(pid)
-    if name in cgroup(pid):
+    name, verbs = identity(pid), []
+    if place(name):
+        if not watched(name, parents()):
+            verbs.append("watch")
         # One app-server can serve several conversations, so /clear in one ends nothing there.
-        if source != "clear" or "app-server" in command(pid):
-            return
-        verb = "clear"
+        if source == "clear" and "app-server" not in command(pid):
+            verbs.append("clear")
     elif time.time() - (boot_ticks() - int(stat(pid)[19])) / CLOCK < os.stat(__file__).st_ctime - 0.05:
         return  # a session older than this file, after /clear, resume or compaction
     else:
-        verb = "watch"
+        verbs.append("watch")
     # The empty environment keeps the agent's tokens and marks out of the watcher.
-    worker = subprocess.Popen(["/usr/bin/python3", "-IS", os.path.realpath(__file__), verb, name], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, cwd="/", start_new_session=True)
-    select.select([worker.stdout], [], [], 2)
+    for verb in verbs:
+        worker = subprocess.Popen(["/usr/bin/python3", "-IS", os.path.realpath(__file__), verb, name], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, cwd="/", start_new_session=True)
+        select.select([worker.stdout], [], [], 2)
 
 
 def left():
@@ -254,8 +302,9 @@ def status():
     for pid in sorted(filter(is_agent, parent)):
         if is_server(pid):
             print(f"agent {pid}: shared by its sessions, not owned")
-        elif identity(pid) in cgroup(pid):
-            print(f"agent {pid}: owned; what it leaves ends with it")
+        elif place(identity(pid)):
+            print(f"agent {pid}: " + ("owned; what it leaves ends with it" if watched(identity(pid), parent) else
+                                      "not owned; its watcher has died, /clear or resume starts a new one"))
         elif not is_agent(parent[pid]):
             print(f"agent {pid}: not owned; it uses a shared server, is older than this feature or has no systemd user manager")
     count = 0
@@ -273,7 +322,8 @@ def main():
         chosen = set(map(int, arguments))
         if unknown := chosen - {pid for pid, _ in left()}:
             sys.exit(f"not listed as left, nothing ended: {' '.join(map(str, sorted(unknown)))}")
-        finish(lambda: chosen & {pid for pid, _ in left()})
+        if rest := finish(lambda: chosen & {pid for pid, _ in left()}):
+            sys.exit(f"still running, perhaps as another user: {' '.join(map(str, sorted(rest)))}")
     elif verb in ("hook", "watch", "clear"):
         try:
             if verb == "hook":
@@ -281,9 +331,10 @@ def main():
             elif verb == "watch":
                 watch(arguments[0])
             else:
-                started = boot_ticks()
+                started, group = boot_ticks(), place(arguments[0])
                 os.close(1)
-                sweep(FS + cgroup(arguments[0].split("-")[2]), started)
+                if group:
+                    sweep(group, started)
         except Exception as error:  # the agent goes on without an owner
             syslog.openlog("subyard-agent-processes")
             syslog.syslog(f"{verb}: {type(error).__name__}: {error}")

@@ -991,8 +991,10 @@ yard shell -- python3 /usr/local/share/subyard/skills/subyard-cleanup/agent-proc
 yard shell -- python3 /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py end PID...
 ```
 
-`end` accepts only processes that the report lists. The report recognizes them by the variables that
-Claude and Codex set for their commands, so a process that cleared its environment is missing from it.
+`end` accepts only processes that the report lists, and fails naming those that are still running. A
+process started as root, for example with `sudo`, survives both the watcher and `end`; end it as root.
+The report recognizes processes by the variables that Claude and Codex set for their commands, so one
+that cleared its environment is missing from it.
 
 ### Commit and push approval prompts
 

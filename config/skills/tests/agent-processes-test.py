@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Agent process owner with real processes and cgroups; a copy of Python stands for each client."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -22,15 +23,46 @@ for line in sys.stdin:
 '''
 
 
-def writable_cgroup():
-    """A CI runner may create cgroups only in a group that root makes for it."""
-    own = Path('/sys/fs/cgroup' + Path('/proc/self/cgroup').read_text().strip().partition('::')[2])
-    if os.access(own / 'cgroup.procs', os.W_OK):
-        return True
-    group = f'/sys/fs/cgroup/subyard-test-{os.getpid()}'
-    script = f'mkdir {group} && chown -R {os.getuid()} {group} && echo {os.getpid()} > {group}/cgroup.procs'
-    return bool(shutil.which('sudo')) and subprocess.run(['sudo', '-n', 'sh', '-c', script], check=False,
-                                                         stderr=subprocess.DEVNULL).returncode == 0
+FS = '/sys/fs/cgroup'
+# Answers for the agent under test come from a list; after the last one the agent has been reaped.
+REAPED = '''def cgroup(pid, answers=%r):
+    if str(pid) == '%d':
+        if answers:
+            return answers.pop(0)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), signal.SIGKILL)
+        while os.path.exists(f'/proc/{pid}'):
+            time.sleep(.01)
+        return %r
+'''
+
+
+def own_cgroup():
+    return Path('/proc/self/cgroup').read_text().strip().partition('::')[2]
+
+
+def root(script):
+    subprocess.run(['sudo', '-n', 'sh', '-ec', script], check=True)
+
+
+@contextlib.contextmanager
+def runner():
+    """A CI runner gets the writable cgroup and the user manager that a yard has, for the time of the tests."""
+    before, group, user = own_cgroup(), f'{FS}/subyard-test-{os.getpid()}', os.getuid()
+    made = not os.access(f'{FS}{before}/cgroup.procs', os.W_OK)
+    linger = not os.access(f'/run/user/{user}/bus', os.W_OK)
+    if made:
+        root(f'mkdir {group}; chown -R {user} {group}; echo {os.getpid()} > {group}/cgroup.procs')
+    try:
+        if linger:
+            root(f'loginctl enable-linger {user}; systemctl start user@{user}.service')
+        yield
+    finally:
+        if linger:
+            root(f'loginctl disable-linger {user}; systemctl stop user@{user}.service')
+        if made:
+            root(f'echo {os.getpid()} > {FS}{before}/cgroup.procs')
+            root(f'for i in $(seq 50); do ! rmdir {group} 2>/dev/null || exit 0; sleep .1; done; rmdir {group}')
 
 
 class Test(unittest.TestCase):
@@ -94,7 +126,7 @@ class Test(unittest.TestCase):
     def end(fd):
         try:
             signal.pidfd_send_signal(fd, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # a process of root is ended by its own test
             pass
 
     def leave(self, agent, name, body='exec sleep 600'):
@@ -194,7 +226,8 @@ class Test(unittest.TestCase):
         watcher = self.watcher(outer)
         start = f"echo '{{}}' | {self.hook_command}; setsid {self.job('own')} & echo $PPID > inner"
         (self.root / 'start').write_text(json.dumps(start) + '\n')
-        terminal = self.leave(outer, 'terminal', '(cat start; exec sleep 600) | ./claude client')
+        terminal = self.leave(outer, 'terminal', '(cat start; echo $BASHPID > feeder; exec sleep 600) | ./claude client')
+        self.jobs('feeder')
         own = self.jobs('own')[0]
         outer.kill()
         self.assert_ends(watcher)
@@ -211,19 +244,80 @@ class Test(unittest.TestCase):
         self.assertEqual(self.group(agent), before)
 
     def test_agent_runs_without_a_usable_cgroup(self):
-        self.install({'"/sys/fs/cgroup"': '"/nonexistent"', '/run/user/': '/nonexistent/'})
+        self.install({f'"{FS}"': '"/nonexistent"', '/run/user/': '/nonexistent/'})
         agent = self.agent()
         self.assertEqual(self.run_in(agent, 'echo works'), 'works\n')
         self.assertIn(f'agent {agent.pid}: not owned', self.report('status').stdout)
 
-    @unittest.skipUnless(os.access(f'/run/user/{os.getuid()}/bus', os.W_OK), 'no systemd user manager')
     def test_user_scope_replaces_a_group_that_belongs_to_root(self):
         self.install({'os.access(f"{base}/cgroup.procs", os.W_OK)': 'False'})
         agent = self.agent()
-        self.assertIn(f'/subyard-agent-{agent.pid}-', self.group(agent))
+        self.assertRegex(self.group(agent), rf'/subyard-agent-{agent.pid}-[0-9]+\.scope\n')
         left = self.leave(agent, 'left')
         agent.kill()
         self.assert_ends(left)
+
+    def test_reaped_agent_ends_no_bystander(self):
+        """The sweep must not fall back to the root, or to the group of a process that got the agent's PID."""
+        private = Path(f'{FS}{own_cgroup()}/private-{os.getpid()}')
+        foreign = private / 'foreign'
+        foreign.mkdir(parents=True)
+        self.addCleanup(private.rmdir)
+        self.addCleanup(foreign.rmdir)
+        for verb, scope, last in ((verb, scope, last) for verb, scope in (('clear', False), ('watch', False), ('watch', True))
+                                  for last in ('', '/foreign')):
+            with self.subTest(verb=verb, scope=scope, last=last):
+                bystander = subprocess.Popen(['sleep', '600'])
+                (foreign / 'cgroup.procs').write_text(str(bystander.pid))
+                agent = self.agent(source=None)
+                name = f"subyard-agent-{agent.pid}-{Path(f'/proc/{agent.pid}/stat').read_text().rpartition(') ')[2].split()[19]}"
+                answers = {'clear': []}.get(verb, ['', '', f'/{name}.scope'] if scope else ['', ''])
+                changes = {f'"{FS}"': repr(str(private)), 'def cgroup(pid):\n': REAPED % (answers, agent.pid, last)}
+                if scope:
+                    changes |= {'os.access(f"{base}/cgroup.procs", os.W_OK)': 'False', 'manager("': '(lambda *_: None)("'}
+                script = self.install(changes)
+                sweep = subprocess.Popen([sys.executable, '-IS', script, verb, name], stdout=subprocess.PIPE)
+                agent.wait(WAIT)
+                sweep.communicate(timeout=WAIT)
+                ended = bystander.poll()
+                bystander.kill()
+                bystander.wait()
+                self.assertIsNone(ended)
+                self.assertEqual([path.name for path in private.iterdir() if path.is_dir()], ['foreign'])
+
+    def test_rules_outlive_their_files(self):
+        self.rules.write_text('server serve\n')
+        (self.root / 'server').write_text('echo $$ >> $1; sleep 600 & echo $! >> $1; wait\n')
+        agent = self.agent()
+        self.run_in(agent, 'setsid bash server kept serve > /dev/null 2>&1 &')
+        kept, left = self.jobs('kept', 2), self.leave(agent, 'left')
+        self.rules.unlink()
+        agent.kill()
+        self.assert_ends(left)
+        self.assert_alive(*kept)
+
+    def test_dead_watcher_is_reported_and_replaced(self):
+        agent = self.agent()
+        self.assertIn(f'agent {agent.pid}: owned', self.report('status').stdout)
+        watcher = self.watcher(agent)
+        self.end(watcher)
+        self.assert_ends(watcher)
+        self.assertIn(f'agent {agent.pid}: not owned', self.report('status').stdout)
+        self.hook(agent, 'clear')
+        self.assertIn(f'agent {agent.pid}: owned', self.report('status').stdout)
+        left, group = self.leave(agent, 'left'), Path(FS + self.group(agent).strip().partition('::')[2])
+        agent.kill()
+        self.assert_ends(left, self.watcher(agent))
+        self.assertFalse(group.exists())
+
+    def test_end_fails_for_a_process_of_another_user(self):
+        agent = self.agent()
+        self.run_in(agent, f'sudo -n setsid {self.job("rootly")} &')
+        pid = int(self.jobs('rootly')[0] and (self.root / 'rootly').read_text())
+        self.addCleanup(root, f'kill -9 {pid}')
+        result = self.report('end', str(pid))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(pid), result.stderr)
 
     def test_operator_ends_only_listed_processes(self):
         server = self.agent('client', '--managed-daemon', name='codex')
@@ -241,7 +335,6 @@ if __name__ == '__main__':
     if not os.environ.get('CI'):
         # The tests use the caller's cgroup and user manager, which live agent sessions may share.
         print('agent-processes-test: skipped outside CI; on a disposable VM run it with CI=1')
-    elif writable_cgroup():
-        unittest.main()
     else:
-        sys.exit('agent-processes-test: this runner offers no writable cgroup')
+        with runner():
+            unittest.main()
