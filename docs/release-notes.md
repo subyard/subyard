@@ -13,6 +13,18 @@
 - If an earlier update of such an installation is unfinished, the refusal prints how to finish it
   first.
 
+### Yards registered through a symbolic link
+
+- A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
+  or whose settings file is not a regular file, is no longer treated as unregistered. Before, a
+  network change could close its approved public ingress, and another yard could be given its port.
+- Links are still not followed. `yard network status` and `yard security` name the yard with the reason
+  and check the others. Commands that need every yard, such as `yard update`, `yard migrate`, network
+  changes, `yard init` of another yard and `yard teardown --full`, refuse before any change, and
+  `yard yards` and `yard list` cannot refresh this host's inventory. Replace the link with the file or
+  directory itself.
+- This also applies when Git settings define the yard: the linked local file was silently ignored.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.
@@ -54,6 +66,13 @@
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
 
+### Integration status of a remote yard
+
+- `yard integration status ID` for a remote yard no longer ends with `owner returned an invalid
+  integration status` when the yard runs its own copy of that agent and the integration is not
+  selected. It now shows `unmanaged`, as on the owner. The computer you run the command on needs
+  this release.
+
 ### Desktop clients
 
 - Yard RPC contract revision 7 adds `settings.validate`, which checks the configuration of every
@@ -73,6 +92,15 @@
   `yard service install test-vms --yard YARD` also replaces the leftover registration, including
   after `yard init` recreated the yard. A registration counts as leftover only when
   Incus can be read and no instance has its recorded UUID.
+
+## 0.42.1
+
+### Connected tests with Android Gradle plugin 9.5
+
+- `connected*` builds with Android Gradle plugin 9.5 inside `android-broker run` ran 0 tests and still
+  reported success. `adb` now finds the lease's emulator through its parent processes.
+- After the update, run `yard -Y NAME provision android` for each Android yard while no emulator is
+  leased. The update alone does not change the installed SDK.
 
 ## 0.42.0
 

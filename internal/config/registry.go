@@ -43,13 +43,14 @@ func discoverYardNames(configHome string, collect bool) ([]string, error) {
 			continue
 		}
 		for _, entry := range entries {
-			name := ""
+			// A link is not followed, but its yard is registered, not absent.
+			name, flat := strings.CutSuffix(entry.Name(), ".env")
 			if entry.IsDir() {
 				name = entry.Name()
-			} else if strings.HasSuffix(entry.Name(), ".env") {
-				name = strings.TrimSuffix(entry.Name(), ".env")
+			} else if !flat && entry.Type()&os.ModeSymlink == 0 {
+				continue
 			}
-			if name == "" || !domain.SafeName(name) {
+			if !domain.SafeName(name) {
 				continue
 			}
 			seen[name] = struct{}{}
@@ -132,8 +133,16 @@ func LocalYardSettingsFile(yardsDir, name string, readers ...func(string) (bool,
 		exists = readers[0]
 	}
 	paths := LocalYardSettingsCandidates(yardsDir, name)
-	return selectSettingsFile(paths[0], paths[1],
+	path, err := selectSettingsFile(paths[0], paths[1],
 		"yards/"+name+"/config.env", "yards/"+name+".env", exists)
+	if err != nil {
+		// Behind a link to a file, the failed read does not name the link.
+		directory := filepath.Join(yardsDir, name)
+		if info, linkErr := os.Lstat(directory); linkErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", linkedYardDirectory(directory)
+		}
+	}
+	return path, err
 }
 
 // ReadLocalYardSettingsSnapshot selects the local file in the caller's view
@@ -148,8 +157,9 @@ func ReadLocalYardSettingsSnapshot(configHome, name string, read func(string) (P
 	return snapshots[path], path, err
 }
 
-// FindYardRegistrationFile returns the highest-precedence regular,
-// non-symlink definition for a named yard.
+// FindYardRegistrationFile returns the highest-precedence definition for a
+// named yard. It refuses one that is not a regular file or is reached through
+// a symbolic link: the yard is registered, but its settings are not read.
 func FindYardRegistrationFile(configHome, name string) (string, error) {
 	if name == "default" || !domain.SafeName(name) {
 		return "", fmt.Errorf("%w %q", ErrUnknownYard, name)
@@ -173,6 +183,10 @@ func yardRegistrationCandidates(configHome, name, local string, reset bool) []st
 	return candidates
 }
 
+func linkedYardDirectory(path string) error {
+	return sourceError(path, 0, "", "yard directory", "must be a real directory, not a symbolic link. Replace the link with the directory itself", nil)
+}
+
 func findFirstYardFile(candidates []string, name string) (string, error) {
 	for _, candidate := range candidates {
 		if filepath.Base(candidate) == "config.env" {
@@ -183,7 +197,10 @@ func findFirstYardFile(candidates []string, name string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if !info.Mode().IsDir() {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return "", linkedYardDirectory(filepath.Dir(candidate))
+			}
+			if !info.IsDir() {
 				continue
 			}
 		}
@@ -195,7 +212,7 @@ func findFirstYardFile(candidates []string, name string) (string, error) {
 			return "", err
 		}
 		if !info.Mode().IsRegular() {
-			continue
+			return "", sourceError(candidate, 0, "", "yard settings", "must be a regular file, not a symbolic link. Replace it with the file itself", nil)
 		}
 		return candidate, nil
 	}

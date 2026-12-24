@@ -2419,7 +2419,7 @@ yard network isolation off --yes
 ```
 
 A registered yard that does not load, for example because both `yards/NAME.env` and
-`yards/NAME/config.env` exist, or whose registration differs from its saved network binding does not
+`yards/NAME/config.env` exist or its settings file is a symbolic link, or whose registration differs from its saved network binding does not
 stop `yard network status` and `yard security`: they check the other yards and name each such yard
 once, with its reason and next step. Whatever depends on that yard is unknown: status prints
 `converged=unknown`, or `converged=false` when another yard drifted, and `--json` keeps
