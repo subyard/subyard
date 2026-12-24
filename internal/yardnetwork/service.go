@@ -1035,7 +1035,7 @@ func (plan RemovalPlan) RetainedBinding(resource ports.TeardownResource) (string
 	case resource.Kind == "project" && resource.Name == plan.Yard.Project:
 		config, ok := restored["config"].(map[string]string)
 		if !ok {
-			return "", errors.New("teardown inventory omitted the project settings")
+			return "", fmt.Errorf("teardown inventory omitted the project settings: kind=%s name=%s", resource.Kind, resource.Name)
 		}
 		config = maps.Clone(config)
 		delete(config, "restricted.networks.access")
@@ -1046,7 +1046,7 @@ func (plan RemovalPlan) RetainedBinding(resource ports.TeardownResource) (string
 	case resource.Kind == "profile" && resource.Name == "default":
 		devices, ok := restored["devices"].(map[string]map[string]string)
 		if !ok || devices == nil {
-			return "", errors.New("teardown inventory omitted the default profile devices")
+			return "", fmt.Errorf("teardown inventory omitted the default profile devices: kind=%s name=%s", resource.Kind, resource.Name)
 		}
 		devices = maps.Clone(devices)
 		devices["eth0"] = original.OriginalNIC
