@@ -55,6 +55,14 @@ def clean_lease(slot=2, vms=1, staged=(1,), run="0123abcd", base="a" * 64, lane=
     return (record("request") + record(f"grant type=subyard-pair vms={vms} base={base}") + "".join(record(f"work vm={vm}") for vm in staged)
             + "".join(record(f"cleaned vm={vm} exit_code=0") for vm in staged) + record("release exit_code=0"))
 
+def copy_class_inputs(target):
+    """The files that decide whether one upgrade lane may cover a group of published baselines."""
+    for name in (m.CORE_VM_CATALOG, PINS, m.declarations.ROLLBACK_SNAPSHOT, m.declarations.UPGRADE_SCRIPT,
+                 "config/release-rollback.json", "config/release-update-path.json"):
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, target / name)
+
+
 def published_baseline_refusals(source, catalog, previous=None):
     errors, pins, unique = [], {}, {"anchor": [], "hop": []}
     path = source / "dev/e2e/published-upgrade-baselines.tsv"
@@ -2116,7 +2124,8 @@ while True: time.sleep(1)
         self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
         # The pins, not the catalog, name every required lane; the rollback gate test guards the pins.
         lanes = [version for version, _, _, role in (line.split("\t") for line in baselines)
-                 if role == "direct" and version not in ("0.29.0", "0.30.0")]
+                 if role == "direct" and version not in ("0.29.0", "0.30.0")
+                 and (version == previous or not any(version in members[1:] for members in declarations["published_classes"]))]
         self.assertIn(previous, lanes)
         self.assertEqual({entry["id"]: entry["command"][2:] for entry in catalog["checks"]
                           if entry["command"][1] == "dev/e2e/published-upgrade.sh"}, {
@@ -2186,6 +2195,99 @@ while True: time.sleep(1)
             policy.write_text('const UpdateAnchorVersion = "2.0.0"\nconst UpdateHopVersion = "2.0.1"\n')
             self.assertEqual(published_baseline_refusals(source, {"checks": []}), [
                 "cannot parse the update boundaries in internal/adapters/releaseruntime/source_policy.go"])
+
+    def test_published_classes_refuse_members_that_one_lane_cannot_cover(self):
+        def lane(document, version):
+            return next(entry for entry in document["checks"] if entry["id"] == "vm:published-upgrade/" + version)
+
+        def rewrite(path, change):
+            data = json.loads(path.read_text())
+            change(data)
+            path.write_text(json.dumps(data))
+
+        def snapshot(change):
+            return lambda source: rewrite(source / m.declarations.ROLLBACK_SNAPSHOT, lambda data: change(data["profileInputs"]))
+
+        def replace(path, old, new):
+            return lambda source: (source / path).write_text((source / path).read_text().replace(old, new, 1))
+
+        def group(*versions, without=()):
+            def change(source):
+                def edit(document):
+                    document["published_classes"] = [list(versions)]
+                    document["checks"] = [entry for entry in document["checks"]
+                                          if entry["id"] not in {"vm:published-upgrade/" + version for version in without}]
+                rewrite(source / m.CORE_VM_CATALOG, edit)
+            return change
+
+        def boundary(path, **fields):
+            return lambda source: rewrite(source / path, lambda data: data["boundaries"].append(fields))
+
+        def extra_lane(source):
+            rewrite(source / m.CORE_VM_CATALOG, lambda document: document["checks"].append(
+                lane(document, "0.38.0") | {"id": "vm:published-upgrade/0.40.0"}))
+
+        members = ("0.38.0", "0.39.0", "0.39.1", "0.40.0", "0.40.1")
+        label = "published class 0.38.0-0.40.1: "
+        cases = {
+            "unchanged": (lambda source: None, []),
+            "member removed from the group": (group(*(v for v in members if v != "0.39.1")), [label + "skips baseline 0.39.1"]),
+            "member no longer direct": (lambda source: (source / PINS).write_text("".join(
+                line.replace("\tdirect", "\trefusal") if line.startswith("0.39.1\t") else line
+                for line in (source / PINS).read_text().splitlines(keepends=True))), [label + "0.39.1 is not a direct baseline"]),
+            "members out of order": (group("0.39.0", "0.38.0", *members[2:]), [
+                "published class 0.39.0-0.40.1: missing vm:published-upgrade/0.39.0",
+                "published class 0.39.0-0.40.1: 0.38.0 is covered by the 0.39.0 lane; remove vm:published-upgrade/0.38.0",
+                "published class 0.39.0-0.40.1: list the members oldest first"]),
+            "version in two groups": (lambda source: rewrite(source / m.CORE_VM_CATALOG, lambda document: document[
+                "published_classes"].append(["0.40.0", "0.40.1"])), [
+                "published_classes: 0.40.0 is listed more than once", "published_classes: 0.40.1 is listed more than once"]),
+            "representative dropped from the group": (group(*members[1:]), [
+                "published class 0.39.0-0.40.1: missing vm:published-upgrade/0.39.0"]),
+            "representative without its lane": (group(*members, without=["0.38.0"]), [label + "missing vm:published-upgrade/0.38.0"]),
+            "covered member with a lane": (extra_lane, [
+                label + "0.40.0 is covered by the 0.38.0 lane; remove vm:published-upgrade/0.40.0"]),
+            "installer changed": (replace(PINS, "0.40.0\t3de623c2", "0.40.0\t00000000"), [label + "installer SHA-256 differs"]),
+            "profile format changed": (snapshot(lambda inputs: inputs["0.40.0"]["telemetry"]["runtime"].update(format=3)),
+                                       [label + "profile runtime formats differ"]),
+            "snapshot not refreshed": (snapshot(lambda inputs: inputs.pop("0.40.1")), [
+                label + "0.40.1 has no profile formats; run dev/update-rollback-baseline.py"]),
+            "rollback boundary inside": (boundary("config/release-rollback.json", component="registry", throughVersion="0.39.1"),
+                                         [label + "registry rollback boundary through 0.39.1 lies inside the group"]),
+            "update anchor inside": (boundary("config/release-update-path.json", anchor="0.40.0", hop="0.41.0"),
+                                     [label + "update anchor 0.40.0 lies inside the group"]),
+            "lane behaviour boundary inside": (replace(m.declarations.UPGRADE_SCRIPT, '"$old_minor" -ge 37', '"$old_minor" -ge 40'),
+                                               [label + "dev/e2e/published-upgrade.sh checks from 0.40.0 lies inside the group"]),
+            "unreadable lane behaviour": (replace(m.declarations.UPGRADE_SCRIPT, '"$old_minor" -ge 37', '"$old_minor" -lt 40'), [
+                "published_classes: cannot read the version boundaries: dev/e2e/published-upgrade.sh: "
+                "compare the baseline minor version only with -ge"]),
+            "malformed": (group("0.38.0"), ["published_classes must list groups of at least two X.Y.Z versions"]),
+        }
+        for name, (change, expected) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+                source = Path(temporary)
+                copy_class_inputs(source)
+                change(source)
+                try:
+                    m.declarations.load_core(source)
+                    refusals = []
+                except ValueError as error:
+                    refusals = [str(error).removeprefix(m.CORE_VM_CATALOG + ": ")]
+                self.assertEqual("; ".join(refusals), "; ".join(expected))
+        # The previous release keeps its own lane inside a group; once a newer release is pinned, it is covered.
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+            source = Path(temporary)
+            copy_class_inputs(source)
+            pins = source / PINS
+            rows = pins.read_text().splitlines(keepends=True)
+            until = lambda version: "".join(row for row in rows if m.declarations.version_key(row.split("\t")[0])
+                                            <= m.declarations.version_key(version))
+            pins.write_text(until("0.40.1"))
+            self.assertIn("vm:published-upgrade/0.40.1", m.declarations.baseline_lanes(source))
+            with self.assertRaisesRegex(ValueError, re.escape(label + "missing vm:published-upgrade/0.40.1") + "$"):
+                m.declarations.load_core(source)
+            pins.write_text("".join(rows))
+            self.assertNotIn("vm:published-upgrade/0.40.1", m.declarations.baseline_lanes(source))
 
     def test_previous_release_requires_direct_row_and_all_agent_check(self):
         catalog = {"checks": m.core_vm_catalog(root)}
@@ -2859,6 +2961,7 @@ class HostedInventory(unittest.TestCase):
             catalog = frozen / m.CORE_VM_CATALOG
             catalog.parent.mkdir(parents=True)
             shutil.copyfile(root / m.CORE_VM_CATALOG, catalog)
+            copy_class_inputs(frozen)
             source = frozen / "dev/release-acceptance.py"
             previous = current - added
             source.write_text(f"CI_HOSTED_CHECKS = frozenset({previous!r})\nraise AssertionError('candidate executed')\n")
@@ -2870,12 +2973,12 @@ class HostedInventory(unittest.TestCase):
             with patch.object(m, "CI_HOSTED_CHECKS", current - {"profile:github"}):
                 self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous - {"profile:github"}))
             # A candidate that derives its lanes uses its own pins and refuses one without a catalog lane.
-            pins = frozen / "dev/e2e/published-upgrade-baselines.tsv"
-            rows = (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines(keepends=True)
+            pins = frozen / PINS
+            rows = pins.read_text().splitlines(keepends=True)
             shutil.copyfile(root / "dev/release-acceptance.py", source)
             newest = "vm:published-upgrade/" + rows[-1].split("\t")[0]
-            pins.write_text("".join(rows[:-1]))
-            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current - {newest}))
+            pins.write_text("".join(row for row in rows if not row.startswith("0.36.0\t")))
+            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current - {"vm:published-upgrade/0.36.0"}))
             pins.write_text("".join(rows))
             self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current))
             document = json.loads(catalog.read_text())

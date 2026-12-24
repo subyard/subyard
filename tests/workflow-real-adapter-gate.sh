@@ -2047,11 +2047,13 @@ assert entries["vm:integration-selection/default"] == commands["vm:integration-s
 for name, command in commands.items():
     if name.startswith("vm:published-upgrade/"):
         assert entries[name] == command + ["--slot", "1"]
-# Baselines outside the catalog keep one agent-free periodic upgrade each.
+# Baselines outside the catalog keep one agent-free periodic upgrade each, except those a group lane covers.
+covered = {version for members in core["published_classes"] for version in members[1:]}
+assert covered and not covered & {name.split(":", 1)[1] for name in entries if name.startswith("published:")}
 baselines = [(fields[0], fields[3]) for line in (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines()
              if line and (fields := line.split("\t"))[3] != "pin"]
 assert {name for name in entries if name.startswith("published:")} == {
-    "published:" + version for version, role in baselines
+    "published:" + version for version, role in baselines if version not in covered
     if "vm:published-upgrade/" + (role if role in ("anchor", "hop") else version) not in commands}
 # No planned check is nonblocking; a check declared optional would still not fail the run.
 assert not [entry for group in plan.values() for entry in group["include"] if entry.get("optional")]
