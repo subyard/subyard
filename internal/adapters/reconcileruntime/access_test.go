@@ -3,13 +3,17 @@ package reconcileruntime
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -67,4 +71,86 @@ func TestSSHStageRenewsAccessOfAVMYard(t *testing.T) {
 	if err := runtime.ApplyStage(context.Background(), ports.ReconcileStageSSH); err != nil || !strings.Contains(diagnostics.String(), "were not renewed") {
 		t.Errorf("err=%v diagnostics=%s", err, &diagnostics)
 	}
+}
+
+// accessGuest runs the developer's commands and accepts every other probe.
+type accessGuest struct {
+	*testkit.DeveloperGuest
+	before func()
+}
+
+func (guest accessGuest) Exec(ctx context.Context, project, instance string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+	if request.Command[0] != "/usr/sbin/runuser" {
+		return ports.InstanceExecResult{}, nil
+	}
+	guest.before()
+	return guest.DeveloperGuest.Exec(ctx, project, instance, request)
+}
+
+// A renewal that fails warns and lets init finish; the next run plans it again.
+func TestReconcilerFinishesAfterAFailedAccessRenewal(t *testing.T) {
+	root, runtime, incus := convergedSSHFixture(t)
+	runtime.Yard.YardKind, runtime.Yard.DevUser = domain.YardVM, "dev"
+	runtime.RepositoryRoot, runtime.Profiles = root, []profile.Definition{}
+	incus.Reconcile.Instance.Status = "Running"
+	incus.Reconcile.Instance.Devices = map[string]map[string]string{"eth0": {"ipv4.address": "10.0.0.2"}}
+	incus.Reconcile.HostBridgeConfig = map[string]string{"ipv4.address": "10.7.0.1/24"}
+	units, scripts := filepath.Join(root, "systemd"), filepath.Join(root, "scripts")
+	guest := accessGuest{testkit.NewDeveloperGuest(t), func() {}}
+	path := filepath.Join(guest.Home, ".ssh", "authorized_keys")
+	for _, directory := range []string{units, scripts, filepath.Dir(path)} {
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.WriteFile(t, filepath.Join(units, "subyard-ssh-relay-2222.socket"), []byte("[Socket]\nListenStream=127.0.0.1:2222\nAccept=no\n"), 0o644)
+	testkit.WriteFile(t, filepath.Join(units, "subyard-ssh-relay-2222.service"), []byte("[Service]\nExecStart=/usr/lib/systemd/systemd-socket-proxyd 10.0.0.2:22\n"), 0o644)
+	for _, script := range []string{"07-ssh-access.sh", "ssh-agent-environment.sh", "ssh-client-alive.sh"} {
+		testkit.WriteFile(t, filepath.Join(scripts, script), []byte("#!/bin/sh\nexit 0\n"), 0o700)
+	}
+	line := `from="10.0.0.1",no-agent-forwarding ` + accessTestKey + " subyard-access:laptop\n"
+	testkit.WriteFile(t, path, []byte(line), 0o600)
+	runtime.Environment = append(runtime.Environment, "SUBYARD_SSH_RELAY_UNIT_DIR="+units,
+		fmt.Sprintf("SUBYARD_SSH_RELAY_EXPECTED_UID=%d", os.Geteuid()))
+	var diagnostics bytes.Buffer
+	runtime.Stdout, runtime.Stderr = &diagnostics, &diagnostics
+
+	reconcile := func(ctx context.Context, guest accessGuest) error {
+		t.Helper()
+		runtime.Executor = guest
+		reconciler := application.Reconciler{Runner: runtime, Stages: []application.ReconcileStage{{ID: ports.ReconcileStageSSH, Label: "SSH"}}}
+		plan, err := reconciler.Plan(context.Background())
+		if err != nil || plan.Pending() != 1 {
+			t.Fatalf("the pending renewal is not drift: %+v %v", plan, err)
+		}
+		return reconciler.Apply(ctx, plan)
+	}
+
+	guest.Truncate = 10
+	if err := reconcile(context.Background(), guest); err != nil || strings.Count(diagnostics.String(), "were not renewed") != 1 {
+		t.Fatalf("err=%v diagnostics=%s", err, &diagnostics)
+	}
+
+	// Cancellation during the renewal stops init: the plan and the check
+	// before apply read the file first.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelled, reads := guest, 0
+	cancelled.before = func() {
+		if reads++; reads == 3 {
+			cancel()
+		}
+	}
+	diagnostics.Reset()
+	if err := reconcile(ctx, cancelled); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "apply init stage") || diagnostics.Len() != 0 {
+		t.Fatalf("err=%v diagnostics=%s", err, &diagnostics)
+	}
+
+	if err := reconcile(context.Background(), guest); err != nil || diagnostics.Len() != 0 {
+		t.Fatalf("err=%v diagnostics=%s", err, &diagnostics)
+	}
+	if contents, _ := os.ReadFile(path); string(contents) != strings.Replace(line, "10.0.0.1", "10.7.0.1", 1) {
+		t.Errorf("contents=%q", contents)
+	}
+	assertStage(t, runtime, "ssh", true, "renewed access")
 }

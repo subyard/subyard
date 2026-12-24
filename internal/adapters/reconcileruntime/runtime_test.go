@@ -1109,8 +1109,10 @@ func TestFinalizeMapsDesiredPowerToLifecycleAction(t *testing.T) {
 	}
 }
 
-func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
-	root := t.TempDir()
+// convergedSSHFixture is a stopped container yard whose SSH stage is converged.
+func convergedSSHFixture(t *testing.T) (root string, runtime Runtime, incus *testkit.Incus) {
+	t.Helper()
+	root = t.TempDir()
 	home := filepath.Join(root, "home")
 	subyardHome := filepath.Join(root, "subyard")
 	bin := filepath.Join(root, "bin")
@@ -1146,7 +1148,7 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	incus := &testkit.Incus{
+	incus = &testkit.Incus{
 		ServerInfo: ports.ServerInfo{Environment: "incus"},
 		Reconcile: ports.ReconcileState{InstanceFound: true, Instance: ports.InstanceInfo{
 			Status: "Stopped", Config: map[string]string{
@@ -1157,7 +1159,7 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 			}},
 		}},
 	}
-	runtime := Runtime{
+	runtime = Runtime{
 		Incus: incus, Executor: incus,
 		Yard: domain.Context{
 			YardName: "default", IncusProject: "subyard", YardInstanceName: "yard",
@@ -1166,6 +1168,13 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 		},
 		Environment: []string{"PATH=" + bin},
 	}
+	return root, runtime, incus
+}
+
+func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
+	root, runtime, incus := convergedSSHFixture(t)
+	home := runtime.Yard.Paths.OperatorHome
+	identity := filepath.Join(runtime.Yard.Paths.DataHome, "ssh", "id_ed25519")
 	assertStage(t, runtime, "ssh", true, "matching SSH state")
 	snippetPath := filepath.Join(home, ".ssh", "subyard.config")
 	ordinarySnippet, err := os.ReadFile(snippetPath)

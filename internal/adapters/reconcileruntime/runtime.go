@@ -206,7 +206,7 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 	case ports.ReconcileStageProfileServices:
 		return runtime.profileServicesConverged(ctx)
 	case ports.ReconcileStageSSH:
-		return runtime.sshConverged(ctx)
+		return runtime.sshConverged(ctx, false)
 	case ports.ReconcileStageProvision:
 		return runtime.provisionConverged(ctx)
 	case ports.ReconcileStageIncus:
@@ -349,8 +349,7 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 		if err := runtime.runScript(ctx, runtime.Stderr, "07-ssh-access.sh", "--yes"); err != nil {
 			return err
 		}
-		runtime.renewAccess(ctx)
-		return nil
+		return runtime.renewAccess(ctx)
 	case ports.ReconcileStageProvision:
 		if err := runtime.ProvisionBase(ctx); err != nil {
 			return err
@@ -414,7 +413,7 @@ func (runtime Runtime) VerifyStage(ctx context.Context, stage ports.ReconcileSta
 	case ports.ReconcileStageKeys:
 		return runtime.keysConverged(ctx)
 	case ports.ReconcileStageSSH:
-		return runtime.sshConverged(ctx)
+		return runtime.sshConverged(ctx, false)
 	case ports.ReconcileStageProvision:
 		return runtime.provisionConverged(ctx)
 	case ports.ReconcileStagePower:
@@ -436,6 +435,9 @@ func (runtime Runtime) VerifyStageWithDiagnostic(ctx context.Context, stage port
 	}
 	if stage == ports.ReconcileStageProvision {
 		return runtime.provisionReadiness(ctx, true)
+	}
+	if stage == ports.ReconcileStageSSH {
+		return runtime.sshConverged(ctx, true)
 	}
 	return runtime.VerifyStage(ctx, stage)
 }
@@ -2035,7 +2037,9 @@ func (runtime Runtime) gitIdentityConverged(ctx context.Context) (bool, error) {
 	return converged, domain.CollectRefusals(findings...)
 }
 
-func (runtime Runtime) sshConverged(ctx context.Context) (bool, error) {
+// sshConverged ignores keys that still need renewal once the stage was applied:
+// renewAccess has already warned about them, and the next run sees them as drift.
+func (runtime Runtime) sshConverged(ctx context.Context, applied bool) (bool, error) {
 	ready, err := runtime.incusReady(ctx)
 	if err != nil || !ready {
 		return false, err
@@ -2142,8 +2146,10 @@ func (runtime Runtime) sshConverged(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, change, err := runtime.accessRenewal(ctx); err == nil && change.Changed {
-		return false, nil
+	if !applied {
+		if _, change, err := runtime.accessRenewal(ctx); err == nil && change.Changed {
+			return false, nil
+		}
 	}
 	script, err := os.ReadFile(filepath.Join(runtime.RepositoryRoot, "scripts", "ssh-agent-environment.sh"))
 	if err != nil {

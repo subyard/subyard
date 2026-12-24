@@ -803,13 +803,16 @@ assert_outer_vm_ssh_address restart-init
 outer_bridge_address="$(incus network get "$OUTER_BRIDGE" ipv4.address --project default)"
 yard_access_roundtrip "$ssh_port" "$SUBYARD_HOME/ssh/known_hosts" "${outer_bridge_address%/*}" "$STATE" yard \
   || die 'access to the VM yard cannot be added, used and revoked'
-# Only the developer's own file is managed: another owner is refused, not followed.
-outer_keys=/home/dev/.ssh/authorized_keys
-incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- chown root "$outer_keys"
-if yard access list > "$STATE/foreign-owner.log" 2>&1; then die 'access read a file of another owner'; fi
-incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- chown dev "$outer_keys"
-grep -F 'is not a plain directory and file of the developer account' "$STATE/foreign-owner.log" >/dev/null \
-  || { tail -n 20 "$STATE/foreign-owner.log" >&2; die 'access did not name the foreign owner'; }
+# Only the developer's own directory and file are managed: another owner is refused.
+for outer_path in /home/dev/.ssh /home/dev/.ssh/authorized_keys; do
+  incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- chown root "$outer_path"
+  access_rc=0
+  yard access list > "$STATE/foreign-owner.log" 2>&1 || access_rc=$?
+  incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- chown dev "$outer_path"
+  [ "$access_rc" -ne 0 ] || die "access accepted another owner of $outer_path"
+  grep -F 'is not a plain directory and file of the developer account' "$STATE/foreign-owner.log" >/dev/null \
+    || { tail -n 20 "$STATE/foreign-owner.log" >&2; die "access did not name the foreign owner of $outer_path"; }
+done
 yard access list > /dev/null || die 'access did not recover after the owner was restored'
 
 sync_candidate
