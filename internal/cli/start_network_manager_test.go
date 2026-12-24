@@ -204,6 +204,12 @@ func TestStartKeepsRunningYardWhenPublicationRetryNeedsRoot(t *testing.T) {
 		!strings.Contains(output, "run yard -Y default start in an operator terminal") {
 		t.Fatalf("started=%t root requests=%q\n%s", started, sudo, output)
 	}
+	// The next step the warning names.
+	start.output.Reset()
+	start.program.operatorTerminal = func() bool { return true }
+	if started, requests := start.run(t); !started || !strings.HasSuffix(requests, "systemctl "+publicationRetry+"\n") || strings.Contains(start.output.String(), "warning:") {
+		t.Fatalf("started=%t root requests=%q\n%s", started, requests, start.output.String())
+	}
 }
 
 func TestStartRefusesForeignNetworkManagerSettingReadWithoutRoot(t *testing.T) {
