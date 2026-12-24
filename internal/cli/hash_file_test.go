@@ -1,4 +1,4 @@
-package config
+package cli
 
 import (
 	"crypto/sha256"
@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-func HashRegularFile(path string) (string, error) {
+func hashRegularFile(path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", err

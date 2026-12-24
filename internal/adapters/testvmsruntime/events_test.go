@@ -253,7 +253,7 @@ func TestHostSinkReplayIsIdempotentAndOpenIncidentIsNotRotated(t *testing.T) {
 	if err := sink.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	events, err := ReadHostBrokerEvents(
+	events, err := readHostBrokerEvents(
 		filepath.Join(dataHome, "logs", HostEventLogName),
 		10,
 		"",
@@ -324,7 +324,7 @@ func TestHostSinkRotatesOnlyResolvedIncidents(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("resolved old incident remains: %v", err)
 	}
-	events, err := ReadHostBrokerEvents(
+	events, err := readHostBrokerEvents(
 		filepath.Join(dataHome, "logs", HostEventLogName),
 		10,
 		"",
@@ -468,7 +468,7 @@ func TestHostSinkBoundsEventsWithoutDroppingRetainedIncidentTimeline(t *testing.
 	if err := sink.Ingest(batch); err != nil {
 		t.Fatal(err)
 	}
-	events, err := ReadHostBrokerEvents(
+	events, err := readHostBrokerEvents(
 		filepath.Join(dataHome, "logs", HostEventLogName),
 		10,
 		"",
@@ -519,7 +519,7 @@ func TestHostSinkBoundsEventsWithoutDroppingRetainedIncidentTimeline(t *testing.
 	if err := sink.Ingest(secondBatch); err != nil {
 		t.Fatal(err)
 	}
-	events, err = ReadHostBrokerEvents(
+	events, err = readHostBrokerEvents(
 		filepath.Join(dataHome, "logs", HostEventLogName),
 		10,
 		"",
@@ -557,7 +557,7 @@ func TestBrokerEventsKeepProducerOrderAtTheSameTimestamp(t *testing.T) {
 	if err := (&HostSink{DataHome: dataHome, OperatorGID: -1, Now: recorder.Now}).Ingest(batch); err != nil {
 		t.Fatal(err)
 	}
-	events, err := ReadHostBrokerEvents(
+	events, err := readHostBrokerEvents(
 		filepath.Join(dataHome, "logs", HostEventLogName),
 		10,
 		"",

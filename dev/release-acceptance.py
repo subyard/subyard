@@ -443,17 +443,11 @@ CI_PREFLIGHT_POLICIES = frozenset({
 
 
 # Exact commands eligible for the reviewed hosted VM workflow. New lanes require review.
+# Published-upgrade lanes follow the reviewed baseline pins: a pin without its catalog lane is refused.
 CI_HOSTED_CHECKS = frozenset({
     "profile:orca/bootstrap", "profile:orca/existing-yard", "profile:orca/resource",
     "profile:orca/projects", "profile:orca/ssh-agent", "profile:orca/codex-permissions",
     "profile:orca/managed-agents", "profile:orca/identity-rename",
-    "vm:published-upgrade/anchor", "vm:published-upgrade/0.31.0",
-    "vm:published-upgrade/0.32.0", "vm:published-upgrade/0.33.0",
-    "vm:published-upgrade/0.34.0", "vm:published-upgrade/0.35.0",
-    "vm:published-upgrade/0.36.0", "vm:published-upgrade/0.37.0",
-    "vm:published-upgrade/0.38.0", "vm:published-upgrade/0.39.0",
-    "vm:published-upgrade/0.39.1", "vm:published-upgrade/0.40.0",
-    "vm:published-upgrade/0.40.1", "vm:published-upgrade/0.41.0",
     "vm:integration-selection/default", "vm:integration-selection/container",
     "vm:integration-selection/special", "vm:disabled-components",
     "profile:test-vms/full-uninstall", "profile:github", "vm:p0-full-uninstall",
@@ -470,7 +464,7 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:p0-full",
     # Release smoke on the three VM images; the image IDs derive from p0-release-smoke.
     "p0-release-smoke", "vm:p0-release-smoke/ubuntu-24.04", "vm:p0-release-smoke/ubuntu-26.04",
-})
+}) | frozenset(declarations.baseline_lanes(ROOT))
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so their KVM guests are not nested inside a leased VM and the
 # job runs on any hosted CPU. The share lane needs an emulator UI that accepts input, which a VM
@@ -512,10 +506,17 @@ def hosted_checks(root, version, inventory):
     node = source_definition(root, "dev/release-acceptance.py", "CI_HOSTED_CHECKS")
     if node is None:
         return []
-    match node:
-        case ast.Assign(value=ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set(elts=items)], keywords=[])) if all(
+    value, lanes = getattr(node, "value", None), frozenset()
+    match value:
+        case ast.BinOp(left=literal, op=ast.BitOr(), right=ast.Call(func=ast.Name(id="frozenset"), args=[ast.Call(
+                func=ast.Attribute(value=ast.Name(id="declarations"), attr="baseline_lanes"),
+                args=[ast.Name(id="ROOT")], keywords=[])], keywords=[])):
+            # The candidate adds the lanes of its own pins; older candidates list every lane.
+            value, lanes = literal, frozenset(declarations.baseline_lanes(root))
+    match value:
+        case ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set(elts=items)], keywords=[]) if all(
                 isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
-            pinned = {item.value for item in items}
+            pinned = {item.value for item in items} | lanes
         case _:
             raise ValueError("invalid pinned CI_HOSTED_CHECKS declaration")
     declared = commands(root, version, inventory)

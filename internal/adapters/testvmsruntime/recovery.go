@@ -10,21 +10,6 @@ import (
 	"time"
 )
 
-func (runtime *Runtime) HandleQuarantine(
-	ctx context.Context,
-	store LeaseStore,
-	slotID string,
-	cause error,
-) error {
-	runtime.prepareDefaults()
-	if _, err := slotNumber(slotID, runtime.Config.SlotCount); err != nil {
-		return err
-	}
-	return withFileLock(runtime.slotLifecycleLock(slotID), func() error {
-		return runtime.handleQuarantineLocked(ctx, store, slotID, cause)
-	})
-}
-
 func (runtime *Runtime) QuarantineSlot(
 	ctx context.Context,
 	store LeaseStore,

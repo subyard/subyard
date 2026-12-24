@@ -152,11 +152,7 @@ func TestActivationConfigurationBoundary(t *testing.T) {
 		owners := program.activationReconcilers(request)
 		var shared *releaseConfiguration
 		for _, owner := range owners {
-			provider, ok := owner.(interface{ activationConfiguration() *CLI })
-			if !ok {
-				t.Fatalf("owner %s bypasses the activation context constructor", owner.ID())
-			}
-			operation := provider.activationConfiguration()
+			operation := activationConfiguration(t, owner)
 			if operation == nil || operation.activation == nil {
 				t.Fatalf("owner %s has no bound activation source", owner.ID())
 			}
@@ -256,7 +252,7 @@ func testNonRepairActivationConfiguration(t *testing.T) {
 			// strict yard loader. Restore every constructor-provided context
 			// generically, including those captured by owner closures.
 			for _, owner := range ordinary {
-				operation := owner.(interface{ activationConfiguration() *CLI }).activationConfiguration()
+				operation := activationConfiguration(t, owner)
 				operation.activation = nil
 				operation.env, operation.baseEnv = maps.Clone(program.env), maps.Clone(program.baseEnv)
 			}
@@ -273,7 +269,7 @@ func testNonRepairActivationConfiguration(t *testing.T) {
 				return owner.Observe(context.Background(), pair, releasetransition.ReleaseLinks{})
 			}
 			for index, owner := range owners {
-				operation := owner.(interface{ activationConfiguration() *CLI }).activationConfiguration()
+				operation := activationConfiguration(t, owner)
 				if operation.activation == nil || operation.activation.repair {
 					t.Fatalf("owner %s changed the non-repair view", owner.ID())
 				}
@@ -355,5 +351,31 @@ func TestRepairInstalledReadUnknownOnlyForReadiness(t *testing.T) {
 				t.Fatal("materialized configuration hid the unavailable guest")
 			}
 		})
+	}
+}
+
+// activationConfiguration returns the command an activation owner observes with.
+func activationConfiguration(t *testing.T, owner releasetransition.V2ActivationReconciler) *CLI {
+	t.Helper()
+	switch owner := owner.(type) {
+	case *profileRuntimeActivationReconciler:
+		return owner.cli
+	case *materializedConfigActivationReconciler:
+		return owner.cli
+	case *installationActivationReconciler:
+		return owner.cli
+	case *activationStageReconciler:
+		return owner.configuration
+	case *deadSettingsActivation:
+		return owner.cli
+	case *renamedSettingsActivation:
+		return owner.cli
+	case retiredLeftoversActivation:
+		return owner.cli
+	case *yardIDsActivation:
+		return owner.cli
+	default:
+		t.Fatalf("owner %s bypasses the activation context constructor", owner.ID())
+		return nil
 	}
 }

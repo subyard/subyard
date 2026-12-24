@@ -295,7 +295,7 @@ func TestNonoverlappingAttribution(t *testing.T) {
 	if err := s.Ingest(ctx, rs); err != nil {
 		t.Fatal(err)
 	}
-	result, err := ShowRun(ctx, s.db, "r")
+	result, err := showRunOrigin(ctx, s.db, "r", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -52,11 +52,11 @@ func TestRunIncludingChildrenSelectsObjectsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	direct, err := ShowRun(ctx, db, "parent")
+	direct, err := showRunOrigin(ctx, db, "parent", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inclusive, err := ShowRunIncludingChildren(ctx, db, "parent")
+	inclusive, err := showRunOrigin(ctx, db, "parent", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestRunHierarchyCycleAndWindow(t *testing.T) {
 			if err := s.Ingest(context.Background(), records); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ShowRunIncludingChildren(context.Background(), s.db, "root"); err == nil || !strings.Contains(err.Error(), want) {
+			if _, err := showRunOrigin(context.Background(), s.db, "root", "", true); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("expected finite %s diagnostic, got %v", want, err)
 			}
 		})

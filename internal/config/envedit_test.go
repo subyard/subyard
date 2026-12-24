@@ -23,7 +23,7 @@ func TestWritePersistentAssignmentPreservesUnrelatedRecords(t *testing.T) {
 	initial := "# keep this comment\nSSH_PORT=2200\nDEV_USER='dev'\n"
 	testkit.WriteFile(t, path, []byte(initial), 0o600)
 	value := "2299"
-	if err := WritePersistentAssignment(
+	if err := writeUnguardedAssignment(
 		configHome, path, "SSH_PORT", &value,
 	); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestWritePersistentAssignmentPreservesUnrelatedRecords(t *testing.T) {
 		!strings.Contains(string(content), "SSH_PORT='2299'\n") {
 		t.Fatalf("unexpected edited config:\n%s", content)
 	}
-	if err := WritePersistentAssignment(
+	if err := writeUnguardedAssignment(
 		configHome, path, "SSH_PORT", nil,
 	); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestPersistentAssignmentRefusesNonliteralRecords(t *testing.T) {
 			path := filepath.Join(testkit.TempDir(t), "config.env")
 			testkit.WriteFile(t, path, []byte(test.content), 0o600)
 			for _, requested := range []*string{&value, nil} {
-				err := WritePersistentAssignment(filepath.Dir(path), path, test.setting, requested)
+				err := writeUnguardedAssignment(filepath.Dir(path), path, test.setting, requested)
 				var source *SourceError
 				if !errors.As(err, &source) || source.Path != path || source.Line != test.line || source.Key != test.key ||
 					!strings.Contains(source.Reason, "Replace the parameter expansion or setting reference with its value") {
@@ -107,7 +107,7 @@ SSH_PORT=2222
 	path := filepath.Join(testkit.TempDir(t), "config.env")
 	testkit.WriteFile(t, path, []byte(prefix+"GIT_USER_EMAIL=prior@example.invalid\n"), 0o600)
 	value := "new@example.invalid"
-	if err := WritePersistentAssignment(filepath.Dir(path), path, "GIT_USER_EMAIL", &value); err != nil {
+	if err := writeUnguardedAssignment(filepath.Dir(path), path, "GIT_USER_EMAIL", &value); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(path)
@@ -158,7 +158,7 @@ func TestPersistentAssignmentRefusesUnreadableOutput(t *testing.T) {
 		{"BAD KEY", "value", "invalid variable name"},
 		{"GIT_USER_NAME", strings.Repeat("'", 256<<10), "line size bound"},
 	} {
-		err := WritePersistentAssignment(configHome, path, test.key, &test.value)
+		err := writeUnguardedAssignment(configHome, path, test.key, &test.value)
 		var source *SourceError
 		if !errors.As(err, &source) || !strings.Contains(source.Reason, test.reason) {
 			t.Fatalf("write %s = %v", test.key, err)
@@ -173,7 +173,7 @@ func TestPersistentAssignmentValueRoundTrip(t *testing.T) {
 	configHome := testkit.TempDir(t)
 	path := filepath.Join(configHome, "config.env")
 	value := " O'Connor \\\" $HOME ${X:=default} $(literal) `literal` #\r\n東京 café 🐈\n "
-	if err := WritePersistentAssignment(configHome, path, "GIT_USER_NAME", &value); err != nil {
+	if err := writeUnguardedAssignment(configHome, path, "GIT_USER_NAME", &value); err != nil {
 		t.Fatal(err)
 	}
 	values, err := ReadLiteralAssignments(path)
@@ -368,14 +368,14 @@ func TestCompareAndSwapPersistentFileConvergesAcrossPublicationFaults(t *testing
 			}
 			desired := []byte("YARD_TEMPLATE=test-vms\n")
 			injected := errors.New("injected persistent CAS fault")
-			err = compareAndSwapPersistentFile(
-				configHome, path, expected, desired,
+			err = compareAndSwapPersistentFileGuarded(
+				configHome, path, expected, desired, nil,
 				func(actual string) error {
 					if actual == point {
 						return injected
 					}
 					return nil
-				},
+				}, false,
 			)
 			if !errors.Is(err, injected) {
 				t.Fatalf("fault error = %v", err)
@@ -625,7 +625,7 @@ func TestWritePersistentAssignmentCanonicalizesLegacyAliases(t *testing.T) {
 						t.Fatalf("canonical content = %q, want %q", content, want)
 					}
 					loaded := environment{}
-					if err := applyEnvFileValidated(path, loaded, ScopeHost, false, nil); err != nil {
+					if err := (Catalog{}).applyEnvFileValidated(path, loaded, ScopeHost, false, nil); err != nil {
 						t.Fatal(err)
 					}
 					if value != nil && loaded[setting.canonical] != *value {
@@ -682,4 +682,15 @@ func TestWritePersistentAssignmentAliasRejectsStaleAndInvalidTargets(t *testing.
 			}
 		})
 	}
+}
+
+// writeUnguardedAssignment updates one assignment without rewriting unrelated
+// comments or records. A nil value removes every assignment for name.
+func writeUnguardedAssignment(
+	configHome string,
+	path string,
+	name string,
+	value *string,
+) error {
+	return writePersistentAssignment(configHome, path, name, value, nil, nil, Catalog{})
 }

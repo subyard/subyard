@@ -232,7 +232,6 @@ type ResourceSpec struct {
 	valid      bool
 }
 
-func (spec ResourceSpec) Definition() Definition { return cloneDefinition(spec.definition) }
 func cloneActionDefinitions(actions []domain.ActionDefinition) []domain.ActionDefinition {
 	actions = slices.Clone(actions)
 	for i := range actions {

@@ -618,7 +618,7 @@ if [ -e '%s' ]; then cat '%s'; else cat '%s'; fi
 			t.Fatal(err)
 		}
 		for _, asset := range assets {
-			hash, err := config.HashRegularFile(asset.Source)
+			hash, err := hashRegularFile(asset.Source)
 			if err != nil {
 				t.Fatal(err)
 			}

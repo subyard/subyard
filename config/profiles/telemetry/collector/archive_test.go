@@ -158,7 +158,7 @@ os._exit(0)
 			if err != nil || stats["schema_version"] != version || stats["store_generation_id"] != s.OriginID() {
 				t.Fatalf("historical store metadata: %v (%v)", stats, err)
 			}
-			report, err := ShowRun(ctx, db, legacy)
+			report, err := showRunOrigin(ctx, db, legacy, "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,7 +178,7 @@ os._exit(0)
 					t.Fatal(err)
 				}
 			}
-			replayed, err := ShowRun(ctx, replay.db, legacy)
+			replayed, err := showRunOrigin(ctx, replay.db, legacy, "", false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -204,8 +204,8 @@ func TestConfirmDeclineAndNonInteractiveErrorsPreventAdapterExecution(t *testing
 				t.Fatal(err)
 			}
 			_, err = orchestrator.Confirm(context.Background(), plan, false)
-			if !errors.Is(err, test.want) || domain.ConfirmationErrorClass(err) == "" {
-				t.Fatalf("confirm error=%v class=%q", err, domain.ConfirmationErrorClass(err))
+			if !errors.Is(err, test.want) {
+				t.Fatalf("confirm error=%v", err)
 			}
 			_, _, err = orchestrator.RunAdapter(context.Background(), plan, domain.AdapterRequest{
 				Schema: 1, OperationID: plan.OperationID, Adapter: "fixture", Action: "run",

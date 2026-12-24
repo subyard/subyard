@@ -285,25 +285,6 @@ func (store LeaseStore) AcquireSlot(
 	return store.acquireSlot(clientID, fingerprint, label, purpose, context, slotID, nil)
 }
 
-func (store LeaseStore) AcquireV2Slot(
-	clientID, fingerprint, yard, project, run, purpose, slotID string,
-) (LeaseGrant, error) {
-	number, err := slotNumber(slotID, store.SlotCount)
-	if err != nil || slotID != fmt.Sprintf("slot-%03d", number) {
-		return LeaseGrant{}, fmt.Errorf("%w: %q", ErrInvalidSlot, slotID)
-	}
-	context := LeaseContext{
-		SchemaVersion: LeaseAttributionSchemaVersion,
-		Yard:          yard, Project: project, Run: run, Purpose: purpose,
-	}
-	if err := validateLeaseContext(context); err != nil {
-		return LeaseGrant{}, err
-	}
-	return store.acquireSlot(
-		clientID, fingerprint, contextDisplayLabel(context), purpose, &context, slotID, nil,
-	)
-}
-
 func (store LeaseStore) AcquireV3Slot(spec EnvironmentSpec, clientID, fingerprint, yard, project, run, purpose, slotID string) (LeaseGrant, error) {
 	if err := spec.Validate(); err != nil {
 		return LeaseGrant{}, err
@@ -600,27 +581,6 @@ func (store LeaseStore) BeginDrainAll(reason string) error {
 	})
 }
 
-func (store LeaseStore) BeginDrainSlot(slotID, reason string) error {
-	return store.withLock(true, func(pool *LeasePool) error {
-		slot, err := findSlot(pool, slotID)
-		if err != nil {
-			return err
-		}
-		switch slot.State {
-		case SlotAvailable:
-			return nil
-		case SlotHeld, SlotProvisioning:
-			slot.State = SlotDraining
-			slot.FailureReason = boundedReason(reason)
-			return nil
-		case SlotDraining:
-			return nil
-		default:
-			return fmt.Errorf("slot %s is %s", slotID, slot.State)
-		}
-	})
-}
-
 // BeginExpectedDrain atomically verifies the target observed during preflight
 // and fences only that lease. The returned bool says whether the caller should
 // continue the physical drain; an already completed matching lease is a no-op.
@@ -656,14 +616,6 @@ func (store LeaseStore) BeginExpectedDrain(
 		}
 	})
 	return started, err
-}
-
-func (store LeaseStore) BeginRecovery(slotID string) error {
-	_, _, err := store.BeginScheduledRecovery(slotID, true)
-	if !errors.Is(err, ErrCorruptLeaseState) {
-		return err
-	}
-	return store.rebuildCorruptPoolForRecovery(slotID)
 }
 
 func (store LeaseStore) Quarantine(grant LeaseGrant, cause error) error {

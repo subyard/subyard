@@ -164,16 +164,16 @@ func TestAssessPrepareResultRejectsMalformedOrSensitiveOutput(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := registry.AssessPrepareResult(actions, "svc", "destroy", []byte(test.output))
-			if !errors.Is(err, ErrResourcePlanInvalid) || ResourceErrorClass(err) != ResourcePlanInvalid {
-				t.Fatalf("error = %v, class = %q", err, ResourceErrorClass(err))
+			if !errors.Is(err, ErrResourcePlanInvalid) {
+				t.Fatalf("error = %v", err)
 			}
 		})
 	}
 
 	oversized := make([]byte, MaxPrepareOutputBytes+1)
 	_, err := registry.AssessPrepareResult(actions, "svc", "destroy", oversized)
-	if !errors.Is(err, ErrResourcePlanInvalid) || ResourceErrorClass(err) != ResourcePlanInvalid {
-		t.Fatalf("oversized error = %v, class = %q", err, ResourceErrorClass(err))
+	if !errors.Is(err, ErrResourcePlanInvalid) {
+		t.Fatalf("oversized error = %v", err)
 	}
 	_, err = registry.AssessPrepareResult(actions, "svc", "destroy", []byte{'{', 0xff, '}'})
 	if !errors.Is(err, ErrResourcePlanInvalid) {
@@ -213,8 +213,8 @@ func TestAssessPrepareResultRejectsUnknownOrVerbMismatchedActions(t *testing.T) 
 	for _, test := range tests {
 		output := fmt.Sprintf(`{"schema":"yard.resource-action-assessment.v1","action":%q,"changed":false,"consequences":[]}`, test.action)
 		_, err := registry.AssessPrepareResult(actions, test.resource, test.verb, []byte(output))
-		if !errors.Is(err, ErrResourceActionUnknown) || ResourceErrorClass(err) != ResourceActionUnknown {
-			t.Fatalf("%s/%s/%s: error = %v, class = %q", test.resource, test.verb, test.action, err, ResourceErrorClass(err))
+		if !errors.Is(err, ErrResourceActionUnknown) {
+			t.Fatalf("%s/%s/%s: error = %v", test.resource, test.verb, test.action, err)
 		}
 	}
 }

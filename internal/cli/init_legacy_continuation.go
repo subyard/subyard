@@ -277,10 +277,6 @@ func (cli *CLI) prepareLegacyContinuation(ctx context.Context, execution *initEx
 	return nil
 }
 
-func assessLegacyContinuation(ctx context.Context, runtime reconcileruntime.Runtime, hostID, runtimeRoot, source string, before config.PersistentFileSnapshot) (*initLegacyContinuation, error) {
-	return assessLegacyYard(ctx, runtime, hostID, runtimeRoot, source, before, false)
-}
-
 func assessLegacyYard(ctx context.Context, runtime reconcileruntime.Runtime, hostID, runtimeRoot, source string, before config.PersistentFileSnapshot, adopt bool) (*initLegacyContinuation, error) {
 	var grant domain.LegacyContinuation
 	var err error

@@ -23,8 +23,6 @@ type deadSettingsActivation struct {
 
 func (*deadSettingsActivation) ID() string { return "legacy-settings" }
 
-func (owner *deadSettingsActivation) activationConfiguration() *CLI { return owner.cli }
-
 func (owner *deadSettingsActivation) Observe(_ context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
 	return owner.observe(nil)
 }

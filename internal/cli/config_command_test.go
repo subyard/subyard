@@ -1420,7 +1420,7 @@ func TestConfigApplyRejectsDesiredChangeThatConvergedAfterConfirmation(t *testin
 	}}
 	appendMismatchedHashSteps(t, fake, loaded, "0")
 	appendObservationSteps(t, fake, loaded, func(asset configAsset) string {
-		hash, err := config.HashRegularFile(asset.Source)
+		hash, err := hashRegularFile(asset.Source)
 		if asset.Source == source {
 			hash, err = configmaterial.DesiredDigestFor(asset.OwnedFormat, []byte(after))
 		}

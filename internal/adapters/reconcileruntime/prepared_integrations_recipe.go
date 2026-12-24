@@ -1,9 +1,6 @@
 package reconcileruntime
 
 import (
-	"path/filepath"
-	"strings"
-
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -50,8 +47,4 @@ type materializedIntegrations struct {
 	Hooks                     *materializedHookPlan
 	Sources                   []materializedExecutionSource
 	Environment               []materializedEnvironmentSource
-}
-
-func validMaterializedLayout(path string) bool {
-	return path != "." && path != ".." && !filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.HasPrefix(path, "../") && len(path) <= 512
 }

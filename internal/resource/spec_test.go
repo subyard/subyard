@@ -45,13 +45,13 @@ func TestResourceContextEnvironmentIsExplicitAndProtected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		definition := spec.Definition()
+		definition := cloneDefinition(spec.definition)
 		if len(definition.ContextEnvironment) != len(strings.Fields(names)) {
 			t.Fatal("context declaration lost")
 		}
 		if len(definition.ContextEnvironment) != 0 {
 			definition.ContextEnvironment[0] = "MUTATED"
-			if spec.Definition().ContextEnvironment[0] != "FIXTURE_RUN" {
+			if cloneDefinition(spec.definition).ContextEnvironment[0] != "FIXTURE_RUN" {
 				t.Fatal("context declaration aliases registry")
 			}
 		}

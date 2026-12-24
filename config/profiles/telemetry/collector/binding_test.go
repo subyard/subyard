@@ -139,7 +139,7 @@ func TestRetentionKeepsHeldOfflineResponsibility(t *testing.T) {
 	if samples != 0 {
 		t.Fatal("old high-volume samples not pruned")
 	}
-	result, err := ShowRun(ctx, s.db, "old-run")
+	result, err := showRunOrigin(ctx, s.db, "old-run", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

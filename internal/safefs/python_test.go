@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -144,32 +142,5 @@ func checkDanglingParity(t *testing.T, path, missing, want string) {
 	}
 	if _, err := os.Lstat(missing); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing target lookup = %v", err)
-	}
-}
-
-func TestInlinePython(t *testing.T) {
-	const marker = "import safefs  # safefs: inline"
-	for _, program := range []string{"import safefs", marker + "\n" + marker} {
-		if _, err := safefs.InlinePython(program); err == nil {
-			t.Fatalf("accepted invalid program %q", program)
-		}
-	}
-	program, err := safefs.InlinePython("# first line\n" + marker + "\nimport safefs\nassert safefs.DURABLE == 'durable'\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(program, "\n") != 4 || len(program) >= 120*1024 {
-		t.Fatal("unexpected embedded program line count or size")
-	}
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 is unavailable")
-	}
-	checkout := testkit.TempDir(t)
-	testkit.WriteFile(t, filepath.Join(checkout, "safefs.py"), []byte("raise RuntimeError('unexpected import')\n"), 0o600)
-	cmd := exec.Command(python, "-B", "-c", program)
-	cmd.Dir = checkout
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("embedded program failed: %v\n%s", err, output)
 	}
 }

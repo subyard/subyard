@@ -688,11 +688,6 @@ func (reader *HostBrokerEventReader) Read(lines int) ([]BrokerEvent, error) {
 	return events, nil
 }
 
-func ReadHostBrokerEvents(path string, lines int, slotID string) ([]BrokerEvent, error) {
-	reader := HostBrokerEventReader{Path: path, SlotID: slotID}
-	return reader.Read(lines)
-}
-
 func ParseOperatorGID(value string) (int, error) {
 	if value == "" {
 		return -1, nil
