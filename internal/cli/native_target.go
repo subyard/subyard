@@ -42,9 +42,9 @@ func (cli *CLI) observeNativeOwner(ctx context.Context, loaded config.Loaded) (m
 // observeInitNativeOwner lets only reconcile-mode init plan before socket access
 // exists: a cold installation's approved Incus stage grants it, and run() then
 // repeats the strict owner and collision checks explicitly, right after that
-// stage and before any instance stage or yard state is written. --adopt and
-// --continue-legacy are reconcile mode too: they defer here, and their own
-// native assessments refuse later without access. --configs and --reset run no
+// stage and before any instance stage or yard state is written. --adopt is
+// reconcile mode too: it defers here, and its own native assessment refuses
+// later without access. --configs and --reset run no
 // Incus stage, so they never defer.
 func (cli *CLI) observeInitNativeOwner(ctx context.Context, loaded config.Loaded, arguments []string) (map[string]string, error) {
 	owners, err := cli.observeNativeOwner(ctx, loaded)

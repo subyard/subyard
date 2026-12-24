@@ -126,7 +126,7 @@ func TestObservedPublicationUsesTypedHistoricalRecipeAndProtectedIdentity(t *tes
 			}
 			if test.valid {
 				if _, err := definition.ProjectInstancePublication(marker, marker, environment); err == nil {
-					t.Fatal("strict continuation admitted desired recipe drift")
+					t.Fatal("yard init projection admitted desired recipe drift")
 				}
 			}
 		})
@@ -151,7 +151,7 @@ func TestAdoptionTakesHistoricalDisabledPublicationAsFound(t *testing.T) {
 		t.Fatalf("historical disabled marker not taken as found: %#v %v", observed, err)
 	}
 	if _, err := definition.ProjectInstancePublication(marker, marker, disabled); err == nil {
-		t.Fatal("strict continuation admitted the historical marker")
+		t.Fatal("yard init projection admitted the historical marker")
 	}
 	for name, test := range map[string]struct {
 		local, effective, environment map[string]string

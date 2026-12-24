@@ -22,7 +22,6 @@
 {"command": ["--image", "debian-13", "bash", "config/profiles/user-dotfiles/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-dotfiles", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "config/profiles/user-skills/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-skills", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
-{"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release-smoke", "--slot", "1"], "id": "p0:release-smoke", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", "--slot", "1"], "id": "p0:init-settings", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
@@ -78,7 +77,6 @@
 {"command": ["--image", "debian-13", "bash", "config/profiles/user-skills/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-skills", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "transport", "--slot", "1"], "id": "p0:transport", "tier": "system-container"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
-{"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release-smoke", "--slot", "1"], "id": "p0:release-smoke", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "peer", "--slot", "1"], "id": "p0:peer", "tier": "system-container"}
@@ -160,7 +158,6 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release-smoke", "--slot", "1"], "id": "p0:release-smoke", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", "--slot", "1"], "id": "p0:init-settings", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
@@ -219,7 +216,6 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown", "--slot", "1"], "id": "p0:nested-teardown", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release", "--slot", "1"], "id": "p0:release", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
-{"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release-smoke", "--slot", "1"], "id": "p0:release-smoke", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "peer", "--slot", "1"], "id": "p0:peer", "tier": "system-container"}
@@ -270,7 +266,6 @@
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/test-vms-client/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:test-vms-client", "tier": "vm"}
 {"checks": [{"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "40m", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "transport", "--slot", "1"], "id": "p0:transport", "timeout_seconds": 2400}, {"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "40m", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "peer", "--slot", "1"], "id": "p0:peer", "timeout_seconds": 2400}, {"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "45m", "bash", "dev/e2e/config-sync-acceptance.sh", "--slot", "1"], "id": "periodic:config-sync", "timeout_seconds": 2700}, {"command": ["--image", "ubuntu-26.04", "timeout", "--signal=TERM", "--kill-after=600s", "40m", "bash", "dev/ci/container-pool.sh", "--slot", "1"], "id": "periodic:container-pool", "timeout_seconds": 2400}], "id": "batch:system-container/1", "tier": "system-container"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
-{"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release-smoke", "--slot", "1"], "id": "p0:release-smoke", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", "--slot", "1"], "id": "p0:init-settings", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
@@ -326,7 +321,6 @@
 {"command": ["--image", "ubuntu-26.04", "bash", "config/profiles/user-skills/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:user-skills", "manual": true, "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "transport", "--slot", "1"], "id": "p0:transport", "tier": "system-container"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd", "--slot", "1"], "id": "p0:power-systemd", "tier": "vm"}
-{"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation", "--slot", "1"], "id": "p0:legacy-continuation", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "newer-release", "--slot", "1"], "id": "p0:newer-release", "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "release-smoke", "--slot", "1"], "id": "p0:release-smoke", "needs": ["reboot"], "tier": "vm"}
 {"command": ["--image", "ubuntu-26.04", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "peer", "--slot", "1"], "id": "p0:peer", "tier": "system-container"}

@@ -40,6 +40,19 @@ func RemovePersistentFileSnapshot(configHome, path string, expected PersistentFi
 	if !expected.Exists || expected.Identity == (PersistentFileIdentity{}) {
 		return ErrPersistentTargetStale
 	}
+	return removePersistentFile(configHome, path, &expected)
+}
+
+// RemovePersistentFile retires a file whose content no longer matters, also an
+// unreadable or symlinked one. An absent file is not an error.
+func RemovePersistentFile(configHome, path string) error {
+	if err := removePersistentFile(configHome, path, nil); err != nil && !errors.Is(err, unix.ENOENT) {
+		return err
+	}
+	return nil
+}
+
+func removePersistentFile(configHome, path string, expected *PersistentFileSnapshot) error {
 	parts, err := persistentRelativeParts(configHome, path)
 	if err != nil {
 		return err
@@ -65,12 +78,14 @@ func RemovePersistentFileSnapshot(configHome, path string, expected PersistentFi
 		return err
 	}
 	defer unix.Close(fd)
-	current, err := readPersistentSnapshotAt(fd, parts[len(parts)-1])
-	if err != nil {
-		return err
-	}
-	if !samePersistentFileSnapshotExact(current, expected) {
-		return ErrPersistentTargetStale
+	if expected != nil {
+		current, err := readPersistentSnapshotAt(fd, parts[len(parts)-1])
+		if err != nil {
+			return err
+		}
+		if !samePersistentFileSnapshotExact(current, *expected) {
+			return ErrPersistentTargetStale
+		}
 	}
 	if err := unix.Unlinkat(fd, parts[len(parts)-1], 0); err != nil {
 		return err

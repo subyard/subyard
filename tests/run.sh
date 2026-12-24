@@ -213,7 +213,7 @@ fi
 if [ "$selection" != shell ]; then
   run_check go-race check_go_race
   run_check go-long-tmpdir bash "$ROOT/tests/helpers/long-tmpdir.sh" \
-    './internal/cli:TestInitPathFactsKeepShortTextAndBindLongPaths|TestInitProfileFactKeepsSettingLabelsWhenValuesAreLong|TestInitPersistsCommandPowerPathsForReadiness|TestLegacyContinuationInstalledSourceAndTypedConsent|TestDeadSettingsTransitionResumesAfterAtomicRemoval' \
+    './internal/cli:TestInitPathFactsKeepShortTextAndBindLongPaths|TestInitProfileFactKeepsSettingLabelsWhenValuesAreLong|TestInitPersistsCommandPowerPathsForReadiness|TestDeadSettingsTransitionResumesAfterAtomicRemoval' \
     './internal/adapters/reconcileruntime:TestObserveProfileRuntimeBatchBoundsOrdersAndDrainsNativeProcesses' \
     './internal/config:TestIgnoredProfileOnlyAssignmentsStillRequireLiterals|TestLongMetadataPathKeepsBothEndsAndValidUTF8' \
     './dev/telemetry-compare/minimal:TestMinimalCollectorCommitsOfficialOTLP' \

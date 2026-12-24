@@ -213,14 +213,14 @@ func TestDisabledBackendHistoricalMarkerEntersAdoptionAsFound(t *testing.T) {
 		t.Fatal("enabled backend admitted a historical disabled marker")
 	}
 	if _, err := owner.ProjectInstancePublication(marker, marker, map[string]string{"NESTED_E2E_VMS": "0"}); err == nil {
-		t.Fatal("strict continuation admitted a historical disabled marker")
+		t.Fatal("yard init projection admitted a historical disabled marker")
 	}
 }
 
-// Legacy continuation binds the disabled backend's published recipe to the
+// Yard adoption by yard init binds the disabled backend's published recipe to the
 // settings this release resolves. A marker that a supported earlier release
 // published with its shipped defaults must still project, so changing the
-// shipped default of a published setting breaks continuation of every such
+// shipped default of a published setting breaks adoption of every such
 // yard. The fields below are the defaults the v0.36.0 anchor published.
 func TestAnchorPublishedDefaultsProjectUnderShippedDefaults(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", "..", ".."))
@@ -239,7 +239,7 @@ func TestAnchorPublishedDefaultsProjectUnderShippedDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	environment := maps.Clone(loaded.Environment)
-	// Continuation projects only a disabled backend, and binds the owner to
+	// Adoption projects only a disabled backend, and binds the owner to
 	// the admitted yard name.
 	environment["NESTED_E2E_VMS"], environment["YARD_NAME"] = "0", "default"
 	// The anchor shipped E2E_VM_CPU=auto: two thirds of the host CPUs, 1 to 4.
@@ -250,7 +250,7 @@ func TestAnchorPublishedDefaultsProjectUnderShippedDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("anchor-published defaults no longer project under the shipped defaults: %v", err)
 	}
-	// Continuation grants hash this canonical recipe; it must keep the anchor's values.
+	// The canonical recipe must keep the anchor's values.
 	var canonical struct{ Settings map[string]string }
 	if err := json.Unmarshal([]byte(projected[owner.InstancePublication.RevisionKey]), &canonical); err != nil || canonical.Settings["E2E_VM_OVERHEAD"] != "512MiB" || canonical.Settings["E2E_VM_CPU"] != strconv.Itoa(cpu) {
 		t.Fatalf("canonical recipe changed the anchor's published settings: %v %v", canonical.Settings, err)

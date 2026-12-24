@@ -19,10 +19,10 @@ import (
 // Subject builders, each from a handler's own parsed request.
 
 // initSubject: plain init repeats the yard's whole convergence and --reset
-// rebuilds it; --configs, --profile, --adopt and --continue-legacy change what
+// rebuilds it; --configs, --profile and --adopt change what
 // the yard is or do only part of the work.
 func initSubject(request initArguments) releasegate.Subject {
-	partial := request.adopt || request.continueLegacy || request.profile != "" || request.mode != initReconcile && request.mode != initReset
+	partial := request.adopt || request.profile != "" || request.mode != initReconcile && request.mode != initReset
 	return releasegate.InitSubject(request.mode == initReset, partial, request.mode == initReconcile)
 }
 

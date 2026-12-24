@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func TestAppliedIdentityHintPublishesVerifiedIdentityAfterRecreation(t *testing.T) {
@@ -204,6 +208,136 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 			}
 			if len(native.ConfigUpdates) != 0 || len(native.PowerUpdates) != 0 {
 				t.Fatal("stale/declined plan changed power")
+			}
+		})
+	}
+}
+
+// The approved identity plan must already hold what its continuation does with a
+// legacy record, or the continuation refuses the extra step after a guest start.
+func TestIdentityPrerequisitePlansTheLegacyRecord(t *testing.T) {
+	program, execution, fake := adoptionFixture(t)
+	runtime := execution.platform.(reconcileruntime.Runtime)
+	program.options.InitPlatform = nil
+	uuid := "11111111-1111-1111-1111-111111111111"
+	fake.Reconcile.Instance.Config["volatile.uuid"], fake.Reconcile.Instance.LocalConfig["volatile.uuid"] = uuid, uuid
+	fake.Reconcile.Instance.Status = "Stopped"
+	fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: fake.Reconcile.Instance}
+	prepared := &preparedCommand{CLI: program, Loaded: execution.loaded}
+	if _, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "init --adopt") {
+		t.Fatal("unproven project admitted to a temporary start", err)
+	}
+	writeLegacyRecord(t, execution, nil)
+	deferred := func() *initExecution {
+		planned, _, err := program.deferredInitExecution(context.Background(), execution.loaded, initArguments{}, runtime, []domain.Context{runtime.Yard}, nil, true)
+		requireDiagnosticNoError(t, err)
+		return planned
+	}
+	requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
+	requireDiagnosticNoError(t, identityContinuationScope(deferred().operationSteps(), execution.operationSteps()[:1]))
+	if execution.operationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
+		t.Fatal("registration not planned read-only")
+	}
+	requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
+	if !slices.Contains(deferred().consequences(), "remove the unused legacy continuation record of this registered yard") {
+		t.Fatal("plan hides the leftover record")
+	}
+}
+
+// identityRenameExecutor answers the guest reads that plan a developer rename.
+type identityRenameExecutor struct{ user, uid string }
+
+func (guest identityRenameExecutor) Exec(ctx context.Context, project, instance string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+	answer := func(value any) (ports.InstanceExecResult, error) {
+		payload, err := json.Marshal(value)
+		return ports.InstanceExecResult{Stdout: payload}, err
+	}
+	switch mode := request.Command[len(request.Command)-1]; {
+	case request.Command[0] == "python3" && (mode == "settings" || mode == "selection"):
+		return answer(map[string]any{"installed": true, "applied_settings": map[string]string{"DEV_USER": guest.user, "DEV_UID": guest.uid}})
+	case mode == "pending":
+		return answer(map[string]any{})
+	case mode == "recover-observe":
+		var asked struct{ Plan json.RawMessage }
+		if err := json.Unmarshal(request.Stdin, &asked); err != nil {
+			return ports.InstanceExecResult{}, err
+		}
+		return answer(map[string]any{"pending": true, "phase": "host-prepared", "plan": asked.Plan})
+	case mode == "observe" && request.Command[0] == "python3":
+		var asked struct {
+			Source, Old_user, New_user string
+			UID                        int
+			Yard                       map[string]string
+			Packages                   json.RawMessage
+		}
+		if err := json.Unmarshal(request.Stdin, &asked); err != nil {
+			return ports.InstanceExecResult{}, err
+		}
+		account := func(user string) map[string]any {
+			return map[string]any{"user": user, "uid": asked.UID, "gid": asked.UID, "home": "/home/" + user}
+		}
+		return answer(map[string]any{"fingerprint": "observed", "plan": map[string]any{"schema": 1, "yard": asked.Yard, "source": asked.Source, "old": account(asked.Old_user), "new": account(asked.New_user), "packages": asked.Packages}})
+	}
+	return adoptionHookExecutor{}.Exec(ctx, project, instance, request)
+}
+
+// Both identity plans bind the registration they announce: drift after planning
+// refuses before the marker write or the temporary start.
+func TestIdentityPlansBindTheRegistration(t *testing.T) {
+	for _, plan := range []string{"stopped", "rename"} {
+		t.Run(plan, func(t *testing.T) {
+			program, execution, fake := adoptionFixture(t)
+			yard := execution.loaded.Context
+			uuid := "11111111-1111-1111-1111-111111111111"
+			fake.Reconcile.Instance.Config["volatile.uuid"], fake.Reconcile.Instance.LocalConfig["volatile.uuid"] = uuid, uuid
+			if plan == "stopped" {
+				fake.Reconcile.Instance.Status = "Stopped"
+			}
+			fake.Instances = map[string]ports.InstanceInfo{yard.IncusProject + "/" + yard.YardInstanceName: fake.Reconcile.Instance}
+			writeLegacyRecord(t, execution, nil)
+			program.options.InitPlatform = nil
+			policy, err := yardnetwork.Decode(nil)
+			requireDiagnosticNoError(t, err)
+			program.options.NetworkPolicy = &yardnetwork.Service{Host: &networkCLIHost{policy: policy, ready: true, instances: map[string]ports.InstanceInfo{yard.YardName: fake.Reconcile.Instance}}, Lock: testNetworkPolicyLock{}}
+			program.options.Executor = identityRenameExecutor{"old-developer", strconv.Itoa(yard.DevUID)}
+			prepare := func() *preparedCommand {
+				prepared := &preparedCommand{CLI: admitPreparedFixture(program), Loaded: execution.loaded}
+				run := prepared.prepareStoppedIdentityInspection
+				if plan == "rename" {
+					run = prepared.prepareDeveloperIdentityInit
+				}
+				handled, err := run(context.Background(), nil)
+				if err != nil || !handled {
+					t.Fatal("identity plan omitted", handled, err)
+				}
+				return prepared
+			}
+			planned := prepare()
+			if _, _, err := planned.refresh(context.Background()); err != nil {
+				t.Fatal("unchanged plan refused", err)
+			}
+			registered := maps.Clone(fake.Reconcile.ProjectConfig)
+			fake.Reconcile.ProjectConfig["user.foreign"] = "changed"
+			if prepare().exactState == planned.exactState {
+				t.Fatal("plan digest omits the registration")
+			}
+			if _, _, err := planned.refresh(context.Background()); !errors.Is(err, domain.ErrPlanStale) {
+				t.Fatal("refresh accepted registration drift", err)
+			}
+			if _, err := planned.execute(context.Background(), nil, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+				t.Fatal("execution accepted registration drift", err)
+			}
+			if _, err := os.Lstat(config.DeveloperIdentityMarkerPath(yard.Paths.ConfigHome, yard.YardName)); !errors.Is(err, os.ErrNotExist) || fake.writes != 0 || len(fake.PowerUpdates) != 0 || len(fake.ConfigUpdates) != 0 {
+				t.Fatal("stale plan changed the yard", err)
+			}
+			// The same yard, now registered, still has its record to remove.
+			fake.Reconcile.ProjectConfig = registered
+			requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
+			requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
+			leftover := prepare().exactState
+			requireDiagnosticNoError(t, retireLegacyRecord(yard))
+			if prepare().exactState == leftover {
+				t.Fatal("plan digest omits the leftover record")
 			}
 		})
 	}

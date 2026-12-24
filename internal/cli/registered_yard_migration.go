@@ -91,7 +91,7 @@ type retiredLeftoversActivation struct {
 // A missing yard or installation remains the normal fresh-init path.
 func (cli *CLI) finishRegisteredInitMigrations(ctx context.Context, yard string, arguments []string, yes bool) (int, error) {
 	request, err := parseInitArguments(arguments)
-	if err != nil || request.mode != initReconcile || request.profile != "" || request.continueLegacy {
+	if err != nil || request.mode != initReconcile || request.profile != "" {
 		return -1, err
 	}
 	options, available, err := cli.mutationGateReleaseOptions()

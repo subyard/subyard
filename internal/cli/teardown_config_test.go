@@ -75,6 +75,9 @@ env -i "${SUBYARD_ELEVATED_ENV[@]}" /bin/bash -ec '
 			if err := os.MkdirAll(loaded.Context.Paths.StateDir, 0700); err != nil {
 				t.Fatal(err)
 			}
+			record := legacyRecordPath(loaded.Context)
+			requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(record), 0700))
+			fixture.Write(record, "{}", 0600)
 			definition, _ := program.manifest.Lookup("teardown")
 			plan := domain.OperationPlan{OperationID: "teardown-shell-context", Confirmed: true}
 			orchestrator := program.operationOrchestrator(plan.OperationID, loaded, nil, &definition)
@@ -91,6 +94,9 @@ env -i "${SUBYARD_ELEVATED_ENV[@]}" /bin/bash -ec '
 			_, err = os.Stat(registration)
 			if (mode.reset == "1" && !errors.Is(err, os.ErrNotExist)) || (mode.reset == "0" && err != nil) {
 				t.Fatalf("unexpected registration after verified shell cleanup: %v", err)
+			}
+			if _, err := os.Lstat(record); (err == nil) != (mode.name == "keep-data") {
+				t.Fatalf("legacy record does not follow its project: %v", err)
 			}
 		})
 	}

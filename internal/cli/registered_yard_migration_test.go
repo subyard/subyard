@@ -84,11 +84,6 @@ func TestRegisteredNestedBrokerRecognizesOwnedHostMemory(t *testing.T) {
 			if fake.writes != 0 || appoperation.StateDigest(*instance) != before {
 				t.Fatal("inspection mutated native state")
 			}
-			if admitted {
-				if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
-					t.Fatal("strict continuation admitted nested broker")
-				}
-			}
 		})
 	}
 }

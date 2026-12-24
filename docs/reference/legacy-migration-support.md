@@ -98,8 +98,8 @@ pending receipts and startup intent, and other project root and NIC properties e
 ownership metadata contains no process-local path. Metadata stamped by an earlier release is kept as found
 when its context differs only in the repository root and configuration directory; any other difference
 refuses. A revision-only marker that an old disabled backend left on the instance also enters as found;
-an enabled backend, a schema key or a conflict with the protected mode still refuses, and strict
-continuation stays closed to it. Working
+an enabled backend, a schema key or a conflict with the protected mode still refuses, and
+`yard init --adopt` stays closed to it. Working
 resource endpoints are retained: only a shipped default or unset setting imports the native value,
 and an operator-set or saved value is left untouched, while unproven shared and host creation
 ownership is preserved. Refusals are reported together, per yard, before any journal exists.
@@ -115,17 +115,10 @@ Resume pins native instance identity and configuration while the journal is migr
 After all native rows are verified and the journal leaves migration, activation legitimately
 changes those observations. As in the published hotfix, continuation finishes that transaction
 without reopening its completed native rows, including after a post-activation replacement.
-Explicit `yard init --continue-legacy` can establish
-a separately confirmed, protected grant for bounded normal reconciliation of a supported,
-exactly assessed legacy resource. It keeps its closed device list while reporting every refusal
-together, does not relabel the project and does not authorize full removal.
+Plain `yard init` of an unregistered yard that holds a legacy continuation record of an earlier
+release adopts it like `yard init --adopt`; see [adoption](../configuration.md#adopting-an-existing-yard).
 The power acceptance fixture covers registered ownership through repeated plain init,
-two reboots and compatible rollback/forward; it requires the continuation grant to be absent.
-The separate `legacy-continuation` acceptance lane exercises the opt-in grant through
-repeated plain init, two reboots and compatible rollback/forward. It explicitly seeds an
-unmarked native project after a verified installed upgrade, preserving the native UUID and
-data; this synthetic boundary does not claim an authenticated historical grant. The lane
-also verifies that continuation alone never authorizes full removal. Current-owned
+two reboots and compatible rollback/forward; it requires that record to be absent. Current-owned
 projects retain their ordinary repeatable initialization contract.
 
 Release acceptance and Periodic E2E run the direct update, with every agent, from the anchor, the

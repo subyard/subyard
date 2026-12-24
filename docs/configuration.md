@@ -1895,51 +1895,27 @@ preserves shared infrastructure and unrecorded host namespaces whose creation
 ownership was not proven. Its versioned ownership marker makes older releases
 refuse the adopted project rather than infer creation ownership on rollback.
 
-An existing narrow continuation record is retired only after native publication
-is verified. If interrupted between publication and retirement, rerun
-`yard init --adopt` to verify the same identity and retire the exact old record.
-`--adopt` cannot be combined with `--continue-legacy`, `--configs`, `--reset`
-or `--profile`.
+`--adopt` cannot be combined with `--configs`, `--reset` or `--profile`.
+Snapshots are refused with their names: delete the ones you no longer need, then
+run the same command again. An implicit default yard may use its existing
+protected mode 0600 host configuration when the local yard record is absent;
+assessment binds both facts and rechecks them after confirmation.
 
-### Continuing an existing legacy yard
+#### Yards with a legacy continuation record
 
-After upgrading through the supported release transition, a legacy project may
-lack installation creation ownership. Use the installed local launcher to run
-`yard init --continue-legacy` once. The read-only plan requires protected owner
-configuration, completed verified release history, an existing native instance
-UUID and the already-converged dedicated project policy. Review the exact plan;
-`--yes` accepts it only when `--continue-legacy` is explicitly selected.
-An implicit default yard may use its existing protected mode0600 host
-configuration when the local yard record is absent. Assessment binds that file
-and the absence of a yard record, then rechecks both after confirmation.
+Releases up to 0.42.0 could record permission to keep initializing an
+unregistered yard instead of registering it. That record is
+`ownership/legacy-continuations/<yard>.json` in the Subyard configuration
+directory. Plain `yard init` of such a yard now performs the adoption above,
+also after an interrupted init and with `--yes`. Its plan says that the project
+becomes registered and that `yard teardown --full` may then delete it. The
+record is removed only after the registration is verified; if init stops in
+between, run plain `yard init` again. Until then `yard teardown --full` refuses
+the yard and names `yard init` as the next step.
 
-The private continuation record permits normal reconciliation of that same
-owner and instance. Later plain `yard init` reuses it after checking the identity.
-The grant also binds the existing project, default-profile and instance security
-policy, including local devices, ID mappings, mount sources and permissions.
-Continuation supports the canonical non-nested unprivileged container setup;
-unknown instance configuration, local NIC overrides and additional devices are
-refused. Exact managed AppArmor compatibility and static-preview publication
-changes remain allowed, alongside normal power and runtime state changes.
-Shipped owners may declare a paired disabled-backend publication contract.
-Its schema and complete protected settings remain bound; only a validated
-release digest and an explicitly compatible older serialization may differ.
-An older disabled backend's missing budget fields do not prove historical
-budget enforcement. For legacy continuation admission, a declared source identity
-must equal the protected yard identity, even when explicitly supplied. This
-constraint does not change the backend's other supported source forms.
-Unknown permissions, unsupported profile configuration and later policy changes
-are refused, including on a new command or a repeated opt-in. Any pending native
-network-policy changes require their separate assessed operation before granting
-continuation. Runtime power, observed addresses and release links are not pinned.
-
-It grants no reset, project creation or full removal ownership; full removal
-refuses while this continuation-only authority remains. It cannot be combined
-with `--configs`, `--reset` or `--profile`. Unknown resources, conflicting or
-partial ownership, unsafe records and changed identities are refused without
-adoption. Configuration roots may be customized, but temporary scalar overrides
-must not redirect the persisted owner context. Do not add installation markers
-manually. Supported release rollback and roll-forward retain this narrow grant.
+A record beside an already registered project has no effect; `yard init`,
+`yard rename`, `yard teardown` and `yard teardown --full` remove it. A yard without a record
+still needs `yard init --adopt`.
 
 ### Disposable profile caches
 

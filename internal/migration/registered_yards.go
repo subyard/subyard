@@ -463,7 +463,7 @@ func (m *RegisteredYardMigration) binding(plan registeredYardPlan) (any, error) 
 	assetRoot, yard := plan.runtime.RepositoryRoot, plan.loaded.Context
 	assetRoles := filepath.IsAbs(assetRoot) && yard.Paths.RepositoryRoot == assetRoot
 	if assetRoles {
-		yard = domain.ContinuationContext(yard)
+		yard = domain.AdoptionContext(yard)
 		if plan.loaded.Context.Paths.ConfigDir != filepath.Join(assetRoot, "config") {
 			yard.Paths.ConfigDir = plan.loaded.Context.Paths.ConfigDir
 		}

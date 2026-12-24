@@ -397,13 +397,11 @@ capture_legacy_native_policy() {
   chmod 0600 "$output" "$output.project" "$output.profile" "$output.instance"
 }
 
-assert_upgrade_ownership() { assert_registered_ownership; }
-
 assert_legacy_native_policy() {
   capture_legacy_native_policy "$STATE_ROOT/native-policy.current"
   cmp -s "$STATE_ROOT/native-policy.before" "$STATE_ROOT/native-policy.current" \
     || die 'rollback and roll-forward changed the exact native policy or identity'
-  assert_upgrade_ownership
+  assert_registered_ownership
 }
 
 # The anchor is the oldest release rollback can reach: roll the rebooted host back to it and
@@ -422,7 +420,7 @@ finish_candidate_flow() {
   assert_v2_transition activate-previous "$OLD_RELEASE_TARGET" "$rollback_catalog"
   [ "$(operator_env sha256sum "$V2_LEDGER" | awk '{print $1}')" = "$rollback_ledger" ] \
     || die 'rollback changed the exact v2 migration ledger bytes'
-  assert_upgrade_ownership
+  assert_registered_ownership
   operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
