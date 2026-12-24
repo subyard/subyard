@@ -988,11 +988,15 @@ fi
 ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_written)"
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
-[ "$INTERRUPTED_UPDATE_CHECKS" = 0 ] || repair_yard_stopped_during_update
+# Check the first candidate credential write before reprovisioning can create an identity.
+# The repair of a yard stopped during the update reprovisions it.
+if [ "$INTERRUPTED_UPDATE_CHECKS" = 1 ]; then
+  verify_pq_credentials_on_candidate
+  repair_yard_stopped_during_update
+fi
 assert_ready
 [ "$EXPECTATION" != anchor ] || verify_openlit_leftovers_removed
-# Check the first candidate credential write before reprovisioning can create an identity.
-verify_pq_credentials_on_candidate
+[ "$INTERRUPTED_UPDATE_CHECKS" = 1 ] || verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
 disable_user_dotfiles
