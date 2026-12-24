@@ -16,7 +16,7 @@ import (
 func TestGitIdentitySettingsArePortableStrings(t *testing.T) {
 	wantScopes := []SettingScope{ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand}
 	for _, name := range []string{"GIT_USER_NAME", "GIT_USER_EMAIL"} {
-		definition, ok := LookupSetting(name)
+		definition, ok := (Catalog{}).LookupSetting(name)
 		if !ok || definition.Kind != SettingScalar || definition.Type != SettingString ||
 			!definition.Syncable || definition.Owner != "yard-runtime" || definition.Application != SettingYardInit ||
 			!slices.Equal(definition.Scopes, wantScopes) {
@@ -67,7 +67,7 @@ func TestPublicSettingsExampleCoversStaticCatalog(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	for _, definition := range SettingCatalog() {
+	for _, definition := range (Catalog{}).SettingCatalog() {
 		_, ok := assignments[definition.Name]
 		if IsProfileOnlySetting(definition.Name) {
 			if ok {
@@ -176,7 +176,7 @@ func TestAgentDependencySettingAcceptsDeclaredScopes(t *testing.T) {
 		t.Error("unsafe dependency ID was accepted")
 	}
 
-	definition, err := ValidateSettingName(ScopeHost, name, false)
+	definition, err := (Catalog{}).ValidateSettingName(ScopeHost, name, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestPowerArtifactSettingsRemainHostLocal(t *testing.T) {
 		if err := ValidateSetting(ScopeHost, name, "relative/power", false); err == nil {
 			t.Errorf("%s accepted a relative host path", name)
 		}
-		definition, err := ValidateSettingName(ScopeHost, name, false)
+		definition, err := (Catalog{}).ValidateSettingName(ScopeHost, name, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +212,7 @@ func TestPowerArtifactSettingsRemainHostLocal(t *testing.T) {
 
 func TestRemovedAgentCleanupSettingIsOnlyAcceptedAsARetiredValue(t *testing.T) {
 	const name = "AGENT_example_CLEANUP"
-	if _, err := ValidateSettingName(ScopeHost, name, false); err == nil {
+	if _, err := (Catalog{}).ValidateSettingName(ScopeHost, name, false); err == nil {
 		t.Fatal("removed cleanup hook is still an authorable setting")
 	}
 	if sourceValuedAgentSetting(name) {
@@ -325,9 +325,9 @@ func TestCatalogExportsDoNotChangeValidationOrDeclarations(t *testing.T) {
 		t.Fatal("export changed derived default")
 	}
 	// Core catalog values have the same ownership contract.
-	core, _ := LookupSetting("SSH_PORT")
+	core, _ := Catalog{}.LookupSetting("SSH_PORT")
 	core.Scopes[0] = ScopeCommand
-	againCore, _ := LookupSetting("SSH_PORT")
+	againCore, _ := Catalog{}.LookupSetting("SSH_PORT")
 	if againCore.Scopes[0] == ScopeCommand {
 		t.Fatal("core catalog aliases caller")
 	}

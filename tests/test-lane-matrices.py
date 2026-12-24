@@ -12,6 +12,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "dev"))
+import test_declarations as declarations
 FIXTURES = ROOT / "tests/fixtures"
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 
@@ -72,10 +74,32 @@ def release_sections():
     )
 
 
+def lane_lines(title, entries, required):
+    """One line per entry; the lanes of all pinned baselines share one line with VERSION in it.
+
+    A lane that is missing, repeated or not pinned, or that differs from its siblings, is refused."""
+    lines, lanes, shared = [], [], None
+    for entry in entries:
+        line = json.dumps(entry, sort_keys=True)
+        if lane := re.search(r"published-upgrade/([0-9]+\.[0-9]+\.[0-9]+)", line):
+            lanes.append(lane[1])
+            line = line.replace(lane[1], "VERSION")
+            if shared is None:
+                shared = line
+            elif line == shared:
+                continue
+            else:
+                raise SystemExit(f"{title}: lane {lane[1]} differs from lane {lanes[0]}: {line}")
+        lines.append(line)
+    if lanes and sorted(lanes) != sorted(required):
+        raise SystemExit(f"{title}: published-upgrade lanes {sorted(lanes)} differ from the pinned baselines {sorted(required)}")
+    return lines
+
+
 def snapshot(sections):
+    required = [version for version in declarations.baseline_lanes(ROOT).values() if version != "anchor"]
     return "\n".join(
-        "\n".join([f"[{title}]", *(json.dumps(entry, sort_keys=True) for entry in entries), ""])
-        for title, entries in sections
+        "\n".join([f"[{title}]", *lane_lines(title, entries, required), ""]) for title, entries in sections
     )
 
 

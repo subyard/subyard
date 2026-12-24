@@ -261,7 +261,7 @@ func TestInitIntegrationSelectionFreshAndAdopted(t *testing.T) {
 				writeCLIFile(t, target, "SSH_PORT=2223\n"+test.settings, 0o600)
 			}
 			if test.source {
-				if err := configsync.RegisterSource(filepath.Join(root, "state"), testkit.TempDir(t)); err != nil {
+				if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), testkit.TempDir(t), ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -363,7 +363,7 @@ func TestInitGitFallbackSelectionUsesDefaultsWithoutWriting(t *testing.T) {
 					writeCLIFile(t, path, content, 0o600)
 				}
 			}
-			if err := configsync.RegisterSource(configHome, testkit.TempDir(t)); err != nil {
+			if err := configsync.RegisterSourceOrigin(configHome, testkit.TempDir(t), ""); err != nil {
 				t.Fatal(err)
 			}
 			before := map[string]initIntegrationSource{}
@@ -433,7 +433,7 @@ func TestInitProfileBootstrapPreservesInheritedSelectionWithoutIncus(t *testing.
 	if string(bootstrap.content) != "SSH_PORT=2234\n" {
 		t.Fatalf("init inserted a tool override into the profile: %q", bootstrap.content)
 	}
-	if err := configsync.RegisterSource(filepath.Join(root, "state"), testkit.TempDir(t)); err != nil {
+	if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), testkit.TempDir(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, selection, err := program.prepareInitIntegrationSelection(context.Background(), loaded, bootstrap); err != nil || selection != nil {
@@ -462,7 +462,7 @@ func TestInitPreservesProfileSelectionAcrossRuns(t *testing.T) {
 					t.Fatal(err)
 				}
 				if source {
-					if err := configsync.RegisterSource(filepath.Join(root, "state"), testkit.TempDir(t)); err != nil {
+					if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), testkit.TempDir(t), ""); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -607,7 +607,11 @@ func TestInitIntegrationSelectionRejectsStalePlan(t *testing.T) {
 	}
 	execution := &initExecution{loaded: proposed, integrationSelection: plan}
 	value := "codex"
-	if err := config.WritePersistentAssignment(filepath.Join(root, "state"), target, "CODING_TOOL_INTEGRATIONS", &value); err != nil {
+	before, err := config.ReadPersistentFileSnapshot(filepath.Join(root, "state"), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (config.Catalog{}).WritePersistentAssignmentIfUnchanged(filepath.Join(root, "state"), target, "CODING_TOOL_INTEGRATIONS", &value, before); err != nil {
 		t.Fatal(err)
 	}
 	if err := plan.check(context.Background(), program, execution); !errors.Is(err, config.ErrPersistentTargetStale) {
@@ -677,7 +681,7 @@ func TestInitRejectsIntegrationInputsChangedAfterPlan(t *testing.T) {
 			writeCLIFile(t, profile, "ALLOWS_CODING_TOOLS=false\n", 0o600)
 			if strings.HasPrefix(change, "source ") {
 				writeCLIFile(t, path, "YARD_TEMPLATE=test-vms\n", 0o600)
-				if err := configsync.RegisterSource(filepath.Join(root, "state"), testkit.TempDir(t)); err != nil {
+				if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), testkit.TempDir(t), ""); err != nil {
 					t.Fatal(err)
 				}
 			}

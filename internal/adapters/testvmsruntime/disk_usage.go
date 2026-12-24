@@ -21,14 +21,6 @@ func (rt *Runtime) diskBudgetUsage(ctx context.Context, poolUsed uint64) (uint64
 	return rt.combineDiskBudgetUsage(ctx, poolUsed, "/var/lib/incus", cache)
 }
 
-func (rt *Runtime) measureDiskBudgetUsage(ctx context.Context, poolUsed uint64, incusRoot string) (uint64, error) {
-	cache, err := rt.measureCache(ctx, incusRoot)
-	if err != nil {
-		return 0, err
-	}
-	return rt.combineDiskBudgetUsage(ctx, poolUsed, incusRoot, cache)
-}
-
 func (rt *Runtime) combineDiskBudgetUsage(ctx context.Context, poolUsed uint64, incusRoot string, cache CacheUsage) (uint64, error) {
 	switch cache.Driver {
 	case "dir":

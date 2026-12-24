@@ -708,18 +708,9 @@ func secretLike(name, value string) bool {
 	return false
 }
 
-// Core-only helpers are used by isolated contracts. Operations use their loaded catalog.
-func LookupSetting(name string) (SettingDefinition, bool) { return (Catalog{}).LookupSetting(name) }
-func SettingCatalog() []SettingDefinition                 { return (Catalog{}).SettingCatalog() }
+// ValidateSetting validates against the core settings alone. Operations use their loaded catalog.
 func ValidateSetting(scope SettingScope, name, value string, syncable bool) error {
 	return (Catalog{}).ValidateSetting(scope, name, value, syncable)
-}
-func ValidateSettingName(scope SettingScope, name string, syncable bool) (SettingDefinition, error) {
-	return (Catalog{}).ValidateSettingName(scope, name, syncable)
-}
-func CanonicalSettingValue(name, value string) string {
-	canonical, _ := (Catalog{}).CanonicalSettingValue(name, value)
-	return canonical
 }
 
 // CanonicalSettingValue returns the canonical value a deprecated alias reads as,

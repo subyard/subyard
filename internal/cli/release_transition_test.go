@@ -367,7 +367,7 @@ func TestMaterializedConfigObservationReportsSourceManagedOwnershipConflict(t *t
 			writeCLIFile(t, filepath.Join(root, "config", "subyard.env"), strings.Join(environment, "\n")+"\n", 0o600)
 			writeCLIFile(t, filepath.Join(root, "config", "projects-changed.sh"), "#!/bin/sh\n", 0o755)
 			configHome := filepath.Join(root, "state")
-			if err := configsync.RegisterSource(configHome, testkit.TempDir(t)); err != nil {
+			if err := configsync.RegisterSourceOrigin(configHome, testkit.TempDir(t), ""); err != nil {
 				t.Fatal(err)
 			}
 			conflict, _ := json.Marshal(map[string]string{"reason": "unowned selected artifact", "path": path, "detail": test.detail})

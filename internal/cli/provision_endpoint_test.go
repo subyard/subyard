@@ -144,7 +144,7 @@ func TestProvisionEndpointRPCConsentAndStaleChecks(t *testing.T) {
 				instance := incus.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName]
 				instance.Config["user.subyard.resource.sample-relay"] = "foreign"
 			case "registered source":
-				if err := configsync.RegisterSource(loaded.Context.Paths.ConfigHome, testkit.TempDir(t)); err != nil {
+				if err := configsync.RegisterSourceOrigin(loaded.Context.Paths.ConfigHome, testkit.TempDir(t), ""); err != nil {
 					t.Fatal(err)
 				}
 			case "unmigrated source appeared":
@@ -215,7 +215,7 @@ func TestProvisionEndpointCreatesBoundedGitOnlyYardOverride(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := configsync.RegisterSource(loaded.Context.Paths.ConfigHome, testkit.TempDir(t)); err != nil {
+	if err := configsync.RegisterSourceOrigin(loaded.Context.Paths.ConfigHome, testkit.TempDir(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = program.loadContext("vpn")

@@ -78,16 +78,6 @@ func RemovePersistentFileSnapshot(configHome, path string, expected PersistentFi
 	return unix.Fsync(fd)
 }
 
-func compareAndSwapPersistentFile(
-	configHome string,
-	path string,
-	expected PersistentFileSnapshot,
-	desired []byte,
-	fault func(string) error,
-) error {
-	return compareAndSwapPersistentFileGuarded(configHome, path, expected, desired, nil, fault, false)
-}
-
 func compareAndSwapPersistentFileGuarded(
 	configHome, path string,
 	expected PersistentFileSnapshot,

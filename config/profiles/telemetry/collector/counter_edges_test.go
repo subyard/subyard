@@ -68,7 +68,7 @@ func TestLateOldGenerationDoesNotContaminateReplacement(t *testing.T) {
 	}
 	for _, store := range []*Store{s, destination} {
 		run, successor := "run", "owner:slot:g2"
-		result, err := ShowRun(ctx, store.db, run)
+		result, err := showRunOrigin(ctx, store.db, run, "", false)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -44,19 +44,6 @@ type prepareAssessmentDocument struct {
 	Binding      string    `json:"binding,omitempty"`
 }
 
-func ResourceErrorClass(err error) string {
-	switch {
-	case errors.Is(err, ErrResourcePlanInvalid):
-		return ResourcePlanInvalid
-	case errors.Is(err, ErrResourceActionUnknown):
-		return ResourceActionUnknown
-	case errors.Is(err, ErrResourceUsageInvalid):
-		return ResourceUsageInvalid
-	default:
-		return ""
-	}
-}
-
 // AssessPrepareResult validates a resource handler's bounded dynamic result and
 // combines it with the immutable action metadata held by the owner registry.
 func (registry Registry) AssessPrepareResult(

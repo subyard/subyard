@@ -600,7 +600,7 @@ func TestRegisteredHostRenameRecoveryBeforeBrokenSettingsLoad(t *testing.T) {
 	if err := configsync.Apply(native); err != nil {
 		t.Fatal(err)
 	}
-	if err := configsync.RegisterSource(configHome, source); err != nil {
+	if err := configsync.RegisterSourceOrigin(configHome, source, ""); err != nil {
 		t.Fatal(err)
 	}
 	payload, err := os.ReadFile(configsync.ManifestPath(configHome))

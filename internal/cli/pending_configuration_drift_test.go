@@ -124,7 +124,7 @@ esac
 		t.Fatalf("assets=%v err=%v", assets, err)
 	}
 	retirement.destination = assets[0].Destination
-	if retirement.hash, err = config.HashRegularFile(assets[0].Source); err != nil {
+	if retirement.hash, err = hashRegularFile(assets[0].Source); err != nil {
 		t.Fatal(err)
 	}
 	fake := fixture.cli.options.Incus.(*testkit.Incus)
@@ -501,9 +501,17 @@ func TestConfigApplyRepairLeavesOtherYardsPendingConfiguration(t *testing.T) {
 	// The apply refreshed the stale yard; the pending yard waits for its init.
 	fixture.executor.stale[repaired] = false
 	fixture.refresh(t, nil)
-	pending, err := fixture.cli.finishConfigApplyRepair(context.Background(), permit)
-	if err != nil || len(pending) != 1 || pending[0].Retry != shellquote.Command([]string{"yard", "-Y", "default", "init"}) {
-		t.Fatalf("config apply beside a pending yard: pending=%#v err=%v", pending, err)
+	outcome, inspection, err := fixture.cli.inspectMutationGateInspection(context.Background(), "named")
+	if err != nil || outcome == nil {
+		t.Fatalf("gate after the repair: %#v %v", outcome, err)
+	}
+	gate, scoped := fixture.cli.yardScopedGate(outcome, inspection)
+	if !scoped || gate.State("named").RepairOnly() {
+		t.Fatalf("repaired yard is still gated: scoped=%v", scoped)
+	}
+	pending := gate.OtherYardFindings("named")
+	if len(pending) != 1 || pending[0].Retry != shellquote.Command([]string{"yard", "-Y", "default", "init"}) {
+		t.Fatalf("config apply beside a pending yard: pending=%#v", pending)
 	}
 	var output bytes.Buffer
 	reportStillPending(&output, pending)

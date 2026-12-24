@@ -50,7 +50,7 @@ func TestSSHTransportUsesFixedArgumentsAndPreservesFrames(t *testing.T) {
 	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	transport, err := SSH(program, "owner@example.test", 2*time.Second)
+	transport, err := SSHYard(program, "owner@example.test", "", 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestScriptedTransportReconnectsWithFullResync(t *testing.T) {
 }
 
 func TestTransportTimeoutAndTargetValidation(t *testing.T) {
-	if _, err := SSH("ssh", "-oProxyCommand=bad", time.Second); err == nil {
+	if _, err := SSHYard("ssh", "-oProxyCommand=bad", "", time.Second); err == nil {
 		t.Fatal("unsafe SSH target was accepted")
 	}
 	root := t.TempDir()
@@ -250,7 +250,7 @@ func TestSSHTransportsPreferPostQuantumKeyExchange(t *testing.T) {
 	}
 	knownHosts := filepath.Join(testkit.TempDir(t), "known_hosts")
 	testkit.WriteFile(t, knownHosts, nil, 0o600)
-	plain, err := SSH("", "dev@example.invalid", time.Second)
+	plain, err := SSHYard("", "dev@example.invalid", "", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

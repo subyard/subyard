@@ -59,7 +59,7 @@ func TestInitProfileRuntimePreparationObservesOnceAndRetainsFreshGuard(t *testin
 			if scenario == "reordered" {
 				stages[0], stages[1] = stages[1], stages[0]
 			}
-			err := execution.prepareStages(context.Background(), stages)
+			err := execution.prepareStageObservations(context.Background(), stages, false)
 			if scenario == "failed" {
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != 9 || !strings.Contains(err.Error(), `check init stage "profile-runtimes"`) {

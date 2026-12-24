@@ -13,7 +13,7 @@ import (
 func TestConfigurationSourceRecordIsProtectedAndIdempotent(t *testing.T) {
 	configHome := filepath.Join(testkit.TempDir(t), "config")
 	checkout := filepath.Join(testkit.TempDir(t), "checkout")
-	if err := RegisterSource(configHome, checkout); err != nil {
+	if err := RegisterSourceOrigin(configHome, checkout, ""); err != nil {
 		t.Fatal(err)
 	}
 	record, exists, err := ReadSourceRecord(configHome)
@@ -30,10 +30,10 @@ func TestConfigurationSourceRecordIsProtectedAndIdempotent(t *testing.T) {
 	if info.Mode().Perm() != 0o600 || !info.Mode().IsRegular() {
 		t.Fatalf("unsafe source record mode: %v", info.Mode())
 	}
-	if err := RegisterSource(configHome, checkout); err != nil {
+	if err := RegisterSourceOrigin(configHome, checkout, ""); err != nil {
 		t.Fatalf("idempotent registration failed: %v", err)
 	}
-	if err := RegisterSource(configHome, filepath.Join(testkit.TempDir(t), "other")); err == nil ||
+	if err := RegisterSourceOrigin(configHome, filepath.Join(testkit.TempDir(t), "other"), ""); err == nil ||
 		!strings.Contains(err.Error(), "already registered") {
 		t.Fatalf("source replacement was accepted: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestConfigurationSourceRecordPinsGitOrigin(t *testing.T) {
 
 func TestConfigurationSourceRecordRejectsUnsafeState(t *testing.T) {
 	t.Run("relative registration", func(t *testing.T) {
-		if err := RegisterSource(filepath.Join(testkit.TempDir(t), "config"), "relative"); err == nil {
+		if err := RegisterSourceOrigin(filepath.Join(testkit.TempDir(t), "config"), "relative", ""); err == nil {
 			t.Fatal("relative checkout was accepted")
 		}
 	})

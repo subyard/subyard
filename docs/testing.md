@@ -136,10 +136,7 @@ A slice that moves tests onto the fixture keeps every assertion statement byte-i
 the old local names from the fixture (`root, environment := fixture.Root, fixture.Environment`)
 instead of renaming them. The only assertion changes allowed are removing the `New` error check
 and the error checks of setup the fixture now does, and turning a stub-log compare into
-`AssertCalls`; each such conversion gets a mutant row, which may mutate the expected argv in the
-test file. Run `dev/cli-fixture-slice-check.sh --base REF`: it requires every `go test` run to
-exit 0, equal test lists and pass sets, no lost coverage blocks, and every mutant in
-`dev/cli-fixture-mutants.tsv` for a changed test file to build and fail its tests.
+`AssertCalls`.
 
 The normal host-free entrypoints (`make test`, `make verify`, `./tests/run.sh`,
 `bash dev/test-profiles.sh` and each profile's `tests/run.sh`) use baseline umask `0022`,
@@ -222,7 +219,7 @@ The published-baseline matrix defaults to no coding integrations. Its optional a
 (`published-upgrade.sh VERSION all`, or a quoted selection) exercises the published release's real
 init before update, including structured configuration evidence and raw Codex rules when selected.
 The v0.28.0 anchor selects Claude, OpenCode and pi because its Codex provisioner can hit HTTP 403
-on GitHub's anonymous release metadata endpoint. The v0.31.0 through v0.41.0 lanes include Codex
+on GitHub's anonymous release metadata endpoint. The lanes from v0.31.0 on include Codex
 and its provisioning fix ([#62](https://github.com/Subyard/Subyard/pull/62)). The v0.32.0 lane
 also keeps an authored host Codex rules override through the update (`config status`/`apply
 --all-local`), repairs a removed materialized artifact with every release source unusable and

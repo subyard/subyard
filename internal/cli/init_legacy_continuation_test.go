@@ -1462,3 +1462,7 @@ func TestLegacyContinuationAcceptsTheRetiredRouteOnly(t *testing.T) {
 		})
 	}
 }
+
+func assessLegacyContinuation(ctx context.Context, runtime reconcileruntime.Runtime, hostID, runtimeRoot, source string, before config.PersistentFileSnapshot) (*initLegacyContinuation, error) {
+	return assessLegacyYard(ctx, runtime, hostID, runtimeRoot, source, before, false)
+}

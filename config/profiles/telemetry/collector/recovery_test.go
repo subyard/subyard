@@ -114,7 +114,7 @@ func TestPrecisionTemporalClosureAndFirstWins(t *testing.T) {
 	if err := s.Ingest(ctx, []Record{update}); err != nil {
 		t.Fatal(err)
 	}
-	result, err := ShowRun(ctx, s.db, "r")
+	result, err := showRunOrigin(ctx, s.db, "r", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

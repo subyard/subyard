@@ -99,7 +99,7 @@ func TestUnknownSettingsDoNotMaskIndependentRefusals(t *testing.T) {
 func TestShippedDefaultsStillRefuseUnknownSettings(t *testing.T) {
 	path := filepath.Join(testkit.TempDir(t), "subyard.env")
 	writeFixture(t, path, "FUTURE_SETTING=1\n")
-	err := applyEnvFileValidated(path, environment{}, ScopeShipped, false, nil)
+	err := (Catalog{}).applyEnvFileValidated(path, environment{}, ScopeShipped, false, nil)
 	if err == nil || !strings.Contains(err.Error(), "unknown setting") {
 		t.Fatalf("shipped unknown setting = %v", err)
 	}
