@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 
 	"github.com/Subyard/Subyard/internal/credential"
@@ -89,29 +88,21 @@ func (reader Reader) ownKeys() *domain.CredentialKeys {
 		return nil
 	}
 	keys := reader.keys(identity.ActorID, identity.AgeRecipient, identity.SigningPublic, "pending")
-	if keys.PQ == "yes" && !credential.IsPQRecipient(identity.AgeRecipient) {
-		if _, err := os.Lstat(filepath.Join(reader.Root, "identity", "age-pq.txt")); err != nil {
-			keys.PQ = "blocked"
-		}
-	}
 	return &keys
 }
 
 // keys projects public keys to fingerprints; missing is the PQ state of an
-// actor that has no post-quantum recipient.
+// actor without a valid post-quantum recipient on record. Evidence that cannot
+// be read is still a conflict: only a contradicting statement creates it.
 func (reader Reader) keys(actor, ageRecipient, signingPublic, missing string) domain.CredentialKeys {
 	keys := domain.CredentialKeys{ActorID: actor, AgeFingerprint: credential.AgeFingerprint(ageRecipient), PQ: missing}
 	keys.SigningFingerprint, _ = credential.SigningFingerprint(signingPublic)
 	recipient, err := reader.PQRecipient(actor, ageRecipient, signingPublic)
 	conflict, conflictErr := reader.PQConflict(actor)
 	switch {
-	case conflict:
+	case conflict, err == nil && conflictErr != nil:
 		keys.PQ = "conflict"
-	case credential.IsPQRecipient(ageRecipient):
-		keys.PQ = "yes"
-	case err != nil || conflictErr != nil:
-		keys.PQ = "unknown"
-	case recipient != "":
+	case credential.IsPQRecipient(ageRecipient), recipient != "":
 		keys.PQ = "yes"
 	}
 	return keys

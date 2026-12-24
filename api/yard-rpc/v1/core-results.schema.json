@@ -620,8 +620,7 @@
                 "examples": [
                   "yes",
                   "no",
-                  "conflict",
-                  "unknown"
+                  "conflict"
                 ]
               },
               "hostId": {
@@ -674,9 +673,7 @@
               "examples": [
                 "yes",
                 "pending",
-                "blocked",
-                "conflict",
-                "unknown"
+                "conflict"
               ]
             }
           },

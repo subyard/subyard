@@ -175,12 +175,15 @@ asked for its inventory starts a refresh of a check that is not current.
 With capability `credential-trust-v1`, `credential.status` identifies the hosts
 that share credentials. `self` is this host and is absent until its ledger exists.
 `self` and each peer carry the `actorId`, the `signingFingerprint` and
-`ageFingerprint` of the public keys, and the post-quantum state `pq`. A peer may
+`ageFingerprint` of the public keys, and the post-quantum state `pq`: `yes` when a
+valid post-quantum recipient is on record, `conflict` when another statement
+contradicts it, and otherwise `pending` for `self` and `no` for a peer. A peer may
 also carry `hostId`, the connected host its SSH route leads to, and `errorClass`
 of its last failed sync. A peer without `hostId` is still valid: it is passive,
 local, or its destination is not a connected host. Before trusting a host,
-compare the fingerprints in the `keys trust` plan with `self` on that host. The raw sync error stays on the
-owner. `snapshot.credentials` has the same shape; `host.sync.status` is unchanged.
+compare the fingerprints in the `keys trust` plan with `self` on that host. The raw
+sync error stays on the owner. `snapshot.credentialStatus` has the same shape;
+`host.sync.status` is unchanged.
 
 In `yard.status`, a `facts.shared` row may carry `endpoint`: the published owner
 IPv4 ingress as `IPV4:PORT/PROTOCOL`, while the resource is up. Engines emit it
