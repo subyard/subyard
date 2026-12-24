@@ -621,6 +621,19 @@ packages the transported worktree the same way. It changes
 network policy only inside the disposable VM and does not enable isolation on the operator's host.
 The skill's risk criteria determine whether the focused network lane needs broader lifecycle coverage.
 
+The dispatch-only `periodic:operator-extras-upgrade` lane starts a plain and an `android` yard on the
+published update anchor, which attaches the core `kvm` device to both. After the update to the frozen
+candidate, `init` detaches that device from the plain yard and from the `android` yard without a
+restart; the `android` yard keeps `yx-dev-kvm` and still opens `/dev/kvm`.
+
+```sh
+bash dev/e2e/operator-extras-upgrade.sh --preflight
+SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
+SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
+  dev/agent-e2e.sh --slot "$slot" --purpose operator-extras --vm-count 1 --vm 1 -- \
+  bash dev/e2e/operator-extras-upgrade.sh
+```
+
 Periodic E2E includes the `periodic:nm-guard/fresh` check outside release acceptance. It uses the workflow's selected lease image.
 For a local run, append `--image ubuntu-24.04` or `--image ubuntu-26.04` to the command below.
 Omission keeps Debian 13.
@@ -629,7 +642,7 @@ The NetworkManager guard lane owns its lease and reboots the VM itself. `--lane 
 administrator file nobody has applied: the first init writes the guard and stops for a reboot
 without touching NetworkManager, and a NetworkManager restart does not release it; after the
 reboot init completes, new `eth9` veth and `tap` devices and a restarted
-guest stay unmanaged, a second Incus bridge is listed and unmanaged, and the boot reconciler
+guest stay unmanaged, a later `managed=1` section for veths refuses `yard start` until it is removed, a second Incus bridge is listed and unmanaged, and the boot reconciler
 restores the yard after another reboot:
 
 ```sh
@@ -824,7 +837,8 @@ The owner fixture uses explicitly synthetic, supported-version bundles built fro
 current frozen source and its ordinary V2 registry. It checks inactive broker preservation,
 active helper replacement and rollback, then creates a fresh current-owned `test-yard`
 through public update and init while retaining protected history. These bundles do not
-represent authentic historical releases. Published-release fixtures start at the update anchor, v0.36.0. Native deletion and checkpoint
+represent authentic historical releases. Published-release fixtures start at the update anchor, v0.36.0,
+except the v0.35.0 refusal check. Native deletion and checkpoint
 resume belong to `full-uninstall`; older product recovery readers and the schema-1 recovery plan refusal
 retain host-free contracts.
 
@@ -925,8 +939,8 @@ the candidate before the rollback, and requires the rollback target.
 Such a run never enables yard network isolation and checks that the update does not turn it on.
 Host-free `dev/verify-release-upgrades.py` checks the actual v0.36.0 caller's read-only
 inspection and update to the candidate, including completion and retained settings/data.
-The second argument selects agents for direct upgrade rows. No active lane installs
-published releases before v0.36.0.
+The second argument selects agents for direct upgrade rows; `refusal` selects the refusal check.
+Periodic E2E runs that check from v0.35.0 only, the one release before v0.36.0 that a lane installs.
 
 ```sh
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \

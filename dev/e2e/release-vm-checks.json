@@ -146,6 +146,9 @@
     {"id": "periodic:integration-remote", "tier": "vm", "needs": [], "release": false, "schedule": "dispatch", "tier_reason": "needs-agent-session-store", "source_only": true,
      "lease": {"type": null, "vms": 1, "cpu": null, "driver": "guest"}, "timeout_seconds": 3600, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "dev/e2e/integration-remote.sh"]},
+    {"id": "periodic:operator-extras-upgrade", "tier": "vm", "needs": ["kvm"], "release": false, "schedule": "dispatch",
+     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "guest"}, "timeout_seconds": 3600, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "dev/e2e/operator-extras-upgrade.sh"]},
     {"id": "periodic:broker-storage-contract", "tier": "runner", "needs": ["kvm", "nested-vm"], "release": false, "schedule": "dispatch", "tier_by_image": {"debian-13": "vm", "ubuntu-26.04": "vm"},
      "lease": {"type": null, "vms": 1, "cpu": null, "driver": "guest"}, "timeout_seconds": 2700, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "dev/e2e/broker-storage-contract.sh"]}

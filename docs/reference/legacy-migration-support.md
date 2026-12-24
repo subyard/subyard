@@ -133,9 +133,10 @@ row or local release tags are unavailable. Candidate versions must sort above th
 Published-release tests start at the anchor. The host-free compatibility job runs that
 actual released caller's read-only update inspection and update to the packaged candidate,
 checking completed transition state and retained settings/data. CI caches downloads and
-rechecks immutable hashes. Periodic and release acceptance fixtures also install only
-the anchor or newer; earlier source-upgrade/refusal and native legacy-uninstall scenarios
-are retired. Lanes for v0.28.0 to v0.35.0 remain frozen in the v0.42.0 tag, the older-source matrix in
+rechecks immutable hashes. Release acceptance fixtures also install only the anchor or newer.
+Periodic E2E installs one older release, v0.35.0, whose `refusal` row checks that its own launcher
+is refused with the hop command and changes nothing. Older source-upgrade and native
+legacy-uninstall scenarios are retired. Lanes for v0.28.0 to v0.35.0 remain frozen in the v0.42.0 tag, the older-source matrix in
 the v0.28.0 tag. Readers of finished history stay, with synthetic state and
 frozen format/ownership reader contracts retained in host-free tests.
 
@@ -168,8 +169,10 @@ closes rollback to older releases.
    keeps the table equal to the constants. Mark their verified TSV rows `anchor` and `hop`
    (exactly one each, hop at or above the anchor); re-mark the previous anchor and hop rows
    `refusal` or `pin`. The anchor also supplies the direct baseline; retain a `direct` row for the
-   previous release when it is neither the anchor nor the hop, and choose representative
-   `refusal` rows in each epoch below the anchor. Refusals print the whole chain of hops from the
+   previous release when it is neither the anchor nor the hop, and keep one `refusal` row, the
+   newest release below the anchor, as a Periodic-only check. Moving the anchor also needs a
+   matching `core:*` rollback boundary, because only that boundary guards an explicit older
+   `--version`. Refusals print the whole chain of hops from the
    installed version; admission and rollback use the current anchor. Older releases stay frozen:
    their own refusals name their own hop, and the plain `yard update` that ends each printed step
    reaches a release that prints the remaining chain.

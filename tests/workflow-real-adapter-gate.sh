@@ -1763,7 +1763,7 @@ manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-sto
 manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
-                  "profile:github/installed-worker"}
+                  "periodic:operator-extras-upgrade", "profile:github/installed-worker"}
 manual_runner = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch" and entry["tier"] == "runner"}
 manual_lanes = manual_regular | manual_nested
 profile_dispatch = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch"}
@@ -1911,7 +1911,7 @@ assert selected == {kind: {"include": []} for kind in plan}, selected
 # Image-independent checks run by default only on some images; other images run them when named.
 first_only = {"periodic:zabbly-download-smoke", "profile:github/release-activation",
               *(entry["id"] for group in plan.values() for entry in group["include"] if entry["id"].startswith("published:"))}
-assert len(first_only) == 2
+assert len(first_only) == 3
 # Profile service lanes skip the newest image; test-VM pool and nested profile lanes keep it.
 lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get("manual")
             and entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}

@@ -310,7 +310,8 @@ an update to the packaged candidate, requiring completed transition state and
 unchanged retained settings and data. `--baseline-dir` reuses verified official assets.
 All mutable fixtures remain under `/tmp`; CI caches pinned downloads.
 
-Published release tests never install versions before the v0.36.0 update anchor. Earlier migration,
+Published release tests install versions from the v0.36.0 update anchor, plus v0.35.0 for the
+Periodic refusal check. Earlier migration,
 rollback and original-owner process corpora remain frozen in the v0.28.0 tag.
 Current Go tests retain V2 journal, checkpoint, frozen projection, evidence and
 recovery reader contracts. The published-upgrade lanes from the anchor, the hop and later releases cover the
