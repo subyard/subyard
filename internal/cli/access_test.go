@@ -172,6 +172,12 @@ func TestAccessOverRPC(t *testing.T) {
 			if contents, _ := os.ReadFile(fixture.path); string(contents) != foreign {
 				t.Fatalf("contents=%q", contents)
 			}
+			// A line added by hand for the same key keeps the computer in: the plan must say so.
+			testkit.WriteFile(t, fixture.path, []byte(foreign+line+fixture.keys[0]+"\n"), 0o600)
+			revoke, err = planAccess(handler, "kept", "revoke", fingerprint)
+			if err != nil || !strings.Contains(strings.Join(revoke.Plan.Consequences, "\n"), "KEEPS access") {
+				t.Fatalf("revoke=%+v %v", revoke.Plan, err)
+			}
 		})
 	}
 }
@@ -200,7 +206,7 @@ func TestAccessRefusals(t *testing.T) {
 	add := func(key, label string) []string { return []string{"add", "--key", key, "--label", label} }
 	refuse("owner-add", add(fixture.owner, "x"), "this host itself uses")
 	refuse("owner-revoke", []string{"revoke", accessFingerprint(t, fixture.owner)}, "this host itself uses")
-	refuse("by-hand", []string{"revoke", accessFingerprint(t, fixture.keys[1])}, "not added with access add")
+	refuse("by-hand", []string{"revoke", accessFingerprint(t, fixture.keys[1])}, "no computer with this fingerprint")
 	refuse("unknown", []string{"revoke", accessFingerprint(t, fixture.keys[0])}, "no computer with this fingerprint")
 	refuse("list", []string{"list"}, "read-only")
 

@@ -165,10 +165,7 @@ func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *initBoots
 			return err
 		}
 		if request.Verb == "revoke" && !change.Changed {
-			if change.Unmarked {
-				return errors.New("this key was not added with access add; remove it from ~/.ssh/authorized_keys in the yard")
-			}
-			return errors.New("no computer with this fingerprint has access; see access list")
+			return errors.New("no computer with this fingerprint was let in with access add; see access list")
 		}
 		return nil
 	}
@@ -228,9 +225,6 @@ func accessStep(yard domain.Context, request grammar.Access, key yardaccess.Key,
 		step.Desired = fmt.Sprintf("%s key %s, label %q, source %s, no agent forwarding", key.Type, key.Fingerprint, request.Label, source)
 		step.Consequence = fmt.Sprintf("let the computer with %s key %s into yard %s as %s, labelled %q; only through this host's SSH relay (source %s) and without agent forwarding",
 			key.Type, key.Fingerprint, yard.YardName, yard.DevUser, request.Label, source)
-		if change.Unmarked {
-			step.Consequence += "; another line for this key, not managed here, stays with its own limits"
-		}
 	} else {
 		step.Desired = "no managed line for key " + key.Fingerprint
 		step.Consequence = fmt.Sprintf("take access to yard %s from key %s (%s); SSH connections that are already open stay until they close",

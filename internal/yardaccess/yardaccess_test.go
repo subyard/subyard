@@ -111,6 +111,10 @@ func TestHostileFileKeepsForeignLines(t *testing.T) {
 	check("revoke both lines", file.Without(other.Fingerprint, source), marked[0], marked[3])
 	check("renew", file.Renewed(source), marked[0], render(source, "old", other), marked[2], marked[3])
 	check("add over old lines", file.With(other, "new", source), marked[0], marked[3], render(source, "new", other)+"\n")
+	respaced := strings.Replace(marked[1], " ssh-", "  ssh-", 1)
+	if entries, _ := (File{contents: []byte(respaced)}).Entries(source, ""); len(entries) != 1 || entries[0].Status != StatusChanged {
+		t.Errorf("a line in another form passes for one of ours: %+v", entries)
+	}
 	if change := file.Without(owner.Fingerprint, source); change.Changed || !change.Unmarked {
 		t.Errorf("an unmarked key can be revoked: %+v", change)
 	}
