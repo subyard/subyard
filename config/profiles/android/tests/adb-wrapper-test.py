@@ -14,6 +14,7 @@ ENDED = 'adb: the emulator lease this process was started in has ended\n'
 REAL_ADB = '''#!/bin/sh
 printf 'server=%s port=%s\\n' "${ADB_SERVER_SOCKET-unset}" "${ANDROID_ADB_SERVER_PORT-unset}"
 printf 'argument=[%s]\\n' "$@"
+[ "$1" != wait ] || printf 'pid=%s\\n' "$$"
 [ "$1" != input ] || cat
 [ "$1" != wait ] || exec sleep 60
 exit 7
@@ -96,7 +97,8 @@ class AdbWrapperTest(unittest.TestCase):
                          ['argument=[input]', 'argument=[two words]', 'argument=[]', 'argument=[*]', 'payload'])
         process = subprocess.Popen([self.adb, 'wait'], stdout=subprocess.PIPE, text=True)
         with process:
-            process.stdout.readline(), process.stdout.readline()
+            # The real adb replaces the wrapper, so its caller holds the real process.
+            self.assertEqual([process.stdout.readline() for _ in range(3)][2], f'pid={process.pid}\n')
             process.terminate()
             self.assertEqual(process.wait(timeout=10), -signal.SIGTERM)
 

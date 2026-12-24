@@ -22,7 +22,8 @@ android-broker run --device phone --api 35 -- ./gradlew :app:connectedDebugAndro
 ```
 
 `run` renews/releases the lease and adds `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`
-to avoid a daemon retaining a previous lease's ADB port. With `acquire`, use `--no-daemon`.
+to avoid a daemon retaining a previous lease's ADB port. With `acquire`, always pass `--no-daemon`:
+a reused daemon runs connected tests on the emulator of the lease it started in.
 Keep `ANDROID_SERIAL`, `ADB_SERVER_SOCKET` (adb CLI) and `ANDROID_ADB_SERVER_PORT`
 (AGP/ddmlib loopback port): the serial alone does not identify an allocation.
 A green `connected*` build with 0 tests means the tests did not run: check the count in the result XML.
