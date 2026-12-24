@@ -73,10 +73,11 @@ func rpcSessionResults(t *testing.T, fixture *cliFixture, methods map[string]str
 
 func TestSettingsValidateReportsBrokenYardsBesideHealthyOnes(t *testing.T) {
 	for _, brokenSession := range []bool{false, true} {
-		fixture := newFixture(t, withCheckoutConfig(), withYards("odd", "typed", "work"), withoutEnv("SSH_PORT"))
+		fixture := newFixture(t, withCheckoutConfig(), withYards("alias", "odd", "typed", "work"), withoutEnv("SSH_PORT"))
 		yard := func(name, content string) {
 			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", name, "config.env"), content, 0o600)
 		}
+		yard("alias", "SSH_PORT=2303\nENVIRONMENT_PROFILES=first\nYARD_PROFILES=second\n")
 		yard("odd", "SSH_PORT=not-a-port\n")
 		yard("typed", "SSH_PORT=2301\nSRV_VOLUME_TYPE=block\n")
 		yard("work", "SSH_PORT=2302\nDEV_SUDO=1\n")
@@ -99,7 +100,7 @@ func TestSettingsValidateReportsBrokenYardsBesideHealthyOnes(t *testing.T) {
 		for _, row := range result.Yards {
 			rows[row.Yard] = row
 		}
-		if !result.InventoryValid || len(rows) != 4 || rows["default"].Valid == brokenSession {
+		if !result.InventoryValid || len(rows) != 5 || rows["default"].Valid == brokenSession {
 			t.Fatalf("result=%s", payload)
 		}
 		if row := rows["work"]; !row.Valid || row.Incomplete || !slices.Equal(row.Notes, []ownerapi.SettingsNote{
@@ -117,6 +118,10 @@ func TestSettingsValidateReportsBrokenYardsBesideHealthyOnes(t *testing.T) {
 		if row := rows["odd"]; row.Valid || !row.Incomplete || len(row.Refusals) != 0 ||
 			row.Next != "check the setting SSH_PORT; run yard -Y odd config validate on the owner to see the full reason" {
 			t.Fatalf("odd=%#v", row)
+		}
+		// Conflicting old and new names have an exact repair.
+		if row := rows["alias"]; row.Valid || !strings.Contains(row.Next, "yard -Y alias config repair-alias ENVIRONMENT_PROFILES CHOSEN_VALUE --scope yard --local --check") {
+			t.Fatalf("alias=%#v", row)
 		}
 	}
 }
