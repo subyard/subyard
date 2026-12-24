@@ -8,6 +8,18 @@
   for root only to read NetworkManager's settings. If part of them is closed to your account, the
   start still asks for root and names the closed path.
 
+### Yards registered through a symbolic link
+
+- A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
+  or whose settings file is not a regular file, is no longer treated as unregistered. Before, a
+  network change could close its approved public ingress, and another yard could be given its port.
+- Links are still not followed. `yard network status` and `yard security` name the yard with the reason
+  and check the others. Commands that need every yard, such as `yard update`, `yard migrate`, network
+  changes, `yard init` of another yard and `yard teardown --full`, refuse before any change, and
+  `yard yards` and `yard list` cannot refresh this host's inventory. Replace the link with the file or
+  directory itself.
+- This also applies when Git settings define the yard: the linked local file was silently ignored.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.
@@ -48,6 +60,13 @@
 - After a rollback to 0.42.0 or earlier, `yard update --rollback` cannot return to this release,
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
+
+### Integration status of a remote yard
+
+- `yard integration status ID` for a remote yard no longer ends with `owner returned an invalid
+  integration status` when the yard runs its own copy of that agent and the integration is not
+  selected. It now shows `unmanaged`, as on the owner. The computer you run the command on needs
+  this release.
 
 ### Desktop clients
 
