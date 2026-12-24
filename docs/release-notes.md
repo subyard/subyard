@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Faster commands
+
+- Every `yard` command reads the shipped profile packages once at start instead of three times.
+
 ### Teardown that keeps data
 
 - `yard teardown --keep-data` of an isolated yard no longer ends with `teardown did not preserve an

@@ -2,6 +2,7 @@ package profile
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -309,6 +310,64 @@ func TestPackagesRejectUnsafeNativeReferences(t *testing.T) {
 	}
 }
 
+// Several loaders may read one walk. Each still refuses a package file or
+// directory that was replaced after the walk, even by identical bytes, and a
+// package that now sits below another parent.
+func TestWalkedPackagesRefuseAReplacedSource(t *testing.T) {
+	for _, change := range []string{"none", "same bytes", "symlink", "package directory", "parent directory"} {
+		t.Run(change, func(t *testing.T) {
+			root, moved := testkit.TempDir(t), filepath.Join(testkit.TempDir(t), "moved")
+			directory := filepath.Join(root, "config/profiles/sample")
+			write := func() {
+				if err := os.MkdirAll(directory, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, filepath.Join(directory, "profile.json"), []byte(`{"schema_version":1,"settings":[{"name":"SAMPLE_PORT","type":"port","scopes":["yard"],"application":"yard-init","minimum":1024,"maximum":65535}]}`), 0o600)
+				testkit.WriteFile(t, filepath.Join(directory, "yard.env"), []byte("SAMPLE_PORT=2000\n"), 0o600)
+				testkit.WriteFile(t, filepath.Join(directory, RenamedSettingsFile), []byte(`{"schema_version":1,"introduced":["SAMPLE_PORT"]}`), 0o600)
+			}
+			write()
+			packages, err := Packages(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			descriptor := filepath.Join(directory, "profile.json")
+			// The moved original keeps its inode allocated, so the replacement differs.
+			switch change {
+			case "same bytes":
+				if err := os.Rename(descriptor, moved); err != nil {
+					t.Fatal(err)
+				}
+				write()
+			case "symlink":
+				if err := errors.Join(os.Rename(descriptor, moved), os.Symlink(moved, descriptor)); err != nil {
+					t.Fatal(err)
+				}
+			case "package directory":
+				if err := os.Rename(directory, moved); err != nil {
+					t.Fatal(err)
+				}
+				write()
+			case "parent directory":
+				// The package itself is untouched below a new parent.
+				parent := filepath.Dir(directory)
+				if err := errors.Join(os.Rename(parent, moved), os.Mkdir(parent, 0o700), os.Rename(filepath.Join(moved, "sample"), directory)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			definitions, loadErr := LoadFrom(packages)
+			_, introduced, renamedErr := LoadRenamedSettings(packages)
+			if change == "none" {
+				if loadErr != nil || renamedErr != nil || len(definitions) != 1 || len(introduced) != 1 {
+					t.Fatalf("definitions=%v err=%v introduced=%v err=%v", definitions, loadErr, introduced, renamedErr)
+				}
+			} else if loadErr == nil || renamedErr == nil {
+				t.Fatalf("replaced source accepted: definitions err=%v, renamed settings err=%v", loadErr, renamedErr)
+			}
+		})
+	}
+}
+
 func TestDeclarationSourcesRejectOversizeBeforeBinding(t *testing.T) {
 	for _, kind := range []string{"profiles", "agents"} {
 		t.Run(kind, func(t *testing.T) {
@@ -324,7 +383,15 @@ func TestDeclarationSourcesRejectOversizeBeforeBinding(t *testing.T) {
 			for _, size := range []int{64 << 10, (64 << 10) + 1} {
 				testkit.WriteFile(t, filepath.Join(dir, name), make([]byte, size), 0o644)
 				_, sourceErr := packageSource(dir, name)
-				declarations, loadErr := loadDeclarations(root, kind, name)
+				var declarations []shippedDeclaration
+				var loadErr error
+				if kind == "agents" {
+					declarations, loadErr = loadDeclarations(root, kind, name)
+				} else if packages, err := Packages(root); err != nil {
+					loadErr = err
+				} else {
+					declarations, loadErr = packageDeclarations(packages)
+				}
 				if size > 64<<10 {
 					if sourceErr == nil || sourceErr.Error() != "shipped declaration must be bounded" || loadErr == nil {
 						t.Fatalf("oversized declaration reached source binding: source=%v load=%v", sourceErr, loadErr)
