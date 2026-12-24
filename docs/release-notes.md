@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Android provisioning beside running emulators
+
+- `yard provision android`, also with a changed `EMULATOR_POOL_SIZE`, now waits up to 25 minutes for
+  leased emulators and prints the slots and projects it waits for. Before, it gave up after 30 seconds, and
+  new leases could keep it from ever finishing.
+- Meanwhile leases continue as usual and new requests are refused as busy, with maintenance as the
+  reason. Requests with `--wait` get a slot after provisioning, also across the restart of the pool.
+- A refused, interrupted or killed provisioning opens the pool again at once. A quarantined slot is
+  refused without a wait. The pool status shows `maintenance`. See [Pool size](android.md#pool-size).
+- The first provisioning after this update runs beside the earlier pool service, which still gives out
+  slots during the wait.
+- As during any provisioning, `yard status` and `yard` commands that change the installation, such as
+  `yard emu revoke`, wait until it ends. Ctrl-C stops the wait.
+
 ### Yards registered through a symbolic link
 
 - A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,

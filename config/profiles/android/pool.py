@@ -87,6 +87,35 @@ def atomic(path, value):
         os.close(fd)
 
 
+def in_maintenance(sdk_lock):
+    """Provisioning holds maintenance.lock from before it waits for the SDK lock until it ends, however it ends."""
+    with open(Path(sdk_lock).with_name('maintenance.lock'), 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def require_no_maintenance(sdk_lock):
+    require(not in_maintenance(sdk_lock), 'busy',
+            'Android pool maintenance is in progress; retry after yard provision ends, or request a slot with --wait SECONDS')
+
+
+def lock_sdk(path, operation, busy):
+    """Take the SDK lock without waiting; the caller closes the returned file.
+
+    Current holders finish during maintenance, but nothing new may start and prolong its wait."""
+    require_no_maintenance(path)
+    lock = open(path, 'a')
+    try:
+        fcntl.flock(lock, operation | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise PoolError('busy', busy) from None
+    return lock
+
+
 def run(args, **kwargs):
     return subprocess.run(args, check=kwargs.pop('check', True), timeout=kwargs.pop('timeout', 60),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
@@ -572,12 +601,8 @@ class SdkPackages:
         packages = self.validate(packages)
         require(self.lock.acquire(blocking=False), 'busy', 'another Android SDK package installation is in progress')
         try:
-            sdk_lock = open(self.sdk_lock, 'a')
-            try:
-                fcntl.flock(sdk_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                sdk_lock.close()
-                raise PoolError('busy', 'Android SDK maintenance is in progress; retry after provisioning or image preparation')
+            sdk_lock = lock_sdk(self.sdk_lock, fcntl.LOCK_SH,
+                                'Android SDK maintenance is in progress; retry after provisioning or image preparation')
             try:
                 return self._install(packages, cancel)
             finally:
@@ -1445,8 +1470,8 @@ class Pool:
         self.root = Path(config['state_root'])
         self.root.mkdir(parents=True, exist_ok=True)
         # /run is cleared on yard reboot; service startup must recreate the maintenance lock directory.
-        Path(config.get('sdk_lock', '/run/lock/subyard-android/sdk.lock')).parent.mkdir(
-            mode=0o700, parents=True, exist_ok=True)
+        self.sdk_lock = config.get('sdk_lock', '/run/lock/subyard-android/sdk.lock')
+        Path(self.sdk_lock).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.state_path = self.root / 'pool.json'
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
@@ -1458,7 +1483,7 @@ class Pool:
                                       config.get('java_home', '/opt/jdk-17'), (2 * config['size'] + 1) * 1024**3, config.get('image_policy', 'latest-stable'))
         self.sdk_packages = SdkPackages(config['sdk_root'], config.get('java_home', '/opt/jdk-17'),
                                         (2 * config['size'] + 1) * 1024**3,
-                                        config.get('sdk_lock', '/run/lock/subyard-android/sdk.lock'))
+                                        self.sdk_lock)
         self.cancel, self.workers, self.connections, self.sdk_locks = {}, {}, {}, {}
         self.prepare_cancel = threading.Event()
         data = {}
@@ -1606,7 +1631,8 @@ class Pool:
         with self.lock:
             result = dict(schema=SCHEMA, schema_version=1, resource_type='android-emulator', resource_id='emulator',
                         defaults=self.normalize({}), graphics_mode=self.config.get('gpu', 'host'), heartbeat_seconds=HEARTBEAT,
-                        ttl_seconds=TTL, capabilities=['resource-observe-v1'], slots=[self.public(s) for s in self.slots])
+                        ttl_seconds=TTL, capabilities=['resource-observe-v1'],
+                        maintenance=in_maintenance(self.sdk_lock), slots=[self.public(s) for s in self.slots])
             try:
                 capacity = self.runtime.memory_capacity()
                 capacity['pending_bytes'] = sum(self.runtime.budget(s['request']) for s in self.slots
@@ -1660,6 +1686,8 @@ class Pool:
                 'owner', 'owner requires yard, project, run and purpose')
         require(all(isinstance(v, str) and re.fullmatch(r'[\w .:/-]{1,100}', v, re.ASCII)
                     for v in owner.values()), 'owner', 'invalid owner attribution')
+        # First, so that a waiting client is told to retry also while the service stops for its restart.
+        require_no_maintenance(self.sdk_lock)
         with self.lock:
             require(not self.closed, 'unavailable', 'Android pool is stopping')
             require(any(s['state'] != 'quarantined' for s in self.slots),
@@ -1679,12 +1707,7 @@ class Pool:
                     'unavailable', 'all Android emulator slots are quarantined')
             require(slot is not None, 'busy', 'all Android emulator slots are occupied')
             self.runtime.preflight(request, [s for s in self.slots if 'request' in s], slot)
-            sdk_lock = open(self.config.get('sdk_lock', '/run/lock/subyard-android/sdk.lock'), 'a')
-            try:
-                fcntl.flock(sdk_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                sdk_lock.close()
-                raise PoolError('busy', 'Android SDK maintenance is in progress')
+            sdk_lock = lock_sdk(self.sdk_lock, fcntl.LOCK_SH, 'Android SDK maintenance is in progress')
             self.sdk_locks[slot['slot_id']] = sdk_lock
             slot.update(state='provisioning', generation=slot['generation'] + 1,
                         credential=digest, observer=self.digest(self.observer_capability(token)), request=request, image=image, owner=owner,
@@ -1835,12 +1858,7 @@ class Pool:
             require(not self.closed and not self.prepare_cancel.is_set(), 'unavailable', 'Android pool is stopping')
             require(all(slot['state'] == 'available' for slot in self.slots), 'busy',
                     'Android cache preparation requires every slot to be idle')
-            sdk_lock = open(self.config.get('sdk_lock', '/run/lock/subyard-android/sdk.lock'), 'a')
-            try:
-                fcntl.flock(sdk_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                sdk_lock.close()
-                raise PoolError('busy', 'Android SDK is in use by an emulator lease')
+            sdk_lock = lock_sdk(self.sdk_lock, fcntl.LOCK_EX, 'Android SDK is in use by an emulator lease')
         try:
             image = self.images.resolve(request)
             self.images.ensure(image, self.prepare_cancel)

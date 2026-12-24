@@ -225,7 +225,7 @@ disposable userdata after stopping runtime and network helpers. Shared images an
 ### Pool size
 
 `EMULATOR_POOL_SIZE` is a typed Android setting for the number of slots: a whole number from 1 to
-32, by default 2. Set it for one yard and apply it while the pool is idle:
+32, by default 2. Set it for one yard and apply it:
 
 ```sh
 yard -Y NAME config set EMULATOR_POOL_SIZE 3 --scope yard
@@ -241,9 +241,20 @@ Provisioning compares the setting with the installed configuration, the slots of
 and their accounts, and repairs any difference, including a `size` edited by hand in
 `/etc/subyard-android.json`. A release update keeps the setting.
 
-Resizing restarts the pool service, so provisioning refuses it while a slot is occupied, names the
-slots and changes nothing in the pool. With a held lease it waits 30 seconds and reports
-`Android SDK is in use`. `Android pool slots in use` means a quarantined slot, or leases recorded by a
+Resizing restarts the pool service, so provisioning first waits for the running emulators. It prints
+the slots and projects it waits for. Leases continue, renew and end as usual, while new emulators, SDK
+package installations and image preparation are refused as busy, with maintenance as the reason. A request
+with `--wait SECONDS` keeps waiting through the maintenance and the restart, then gets a slot of the
+resized pool. `maintenance` in the pool status is `true` during that time.
+
+The wait ends after 25 minutes, longer than an abandoned lease lives. Provisioning then reports
+`Android SDK is in use`, names the slots and changes nothing in the pool. Ctrl-C stops the wait
+earlier. In each case the pool gives out slots again at once. As during any provisioning,
+`yard status` and `yard` commands that change this installation, including `yard emu revoke`, wait until
+it ends, so stop the wait before you revoke a lease. `yard emu status` works meanwhile.
+
+Provisioning does not wait for a quarantined slot, which stays occupied until
+`yard emu revoke --slot ID`. `Android pool slots in use` means a quarantined slot, or leases recorded by a
 stopped service in slots that shrinking would remove. Follow the printed step, then repeat the command.
 Shrinking removes the highest-numbered slots. Android userdata lives only as long as its lease, so
 an idle slot has none to delete. The `subyard-android-NNN` system accounts of removed slots
@@ -520,7 +531,7 @@ image again. Shared SDK build tools, Gradle caches and personal AVDs are outside
 The installed SDK manager handles download integrity and licensing in a private staging SDK;
 the pool verifies the requested API, variant, ABI and exact revision before publishing the image.
 
-The shared build SDK is read-only to agents. Setup serializes changes and waits for emulator
+The shared build SDK is read-only to agents. Setup serializes changes and [waits](#pool-size) for emulator
 leases and SDK package installations to release their SDK read locks; repeated setup installs
 missing components without upgrading binaries under a running emulator. Changing the pool service/configuration requires idle
 slots. The legacy manual launch/controller entrypoints reject new starts. An existing legacy
@@ -534,7 +545,7 @@ rebuild replaces that layer while retaining the mounted project workspace. Start
 environment does not update its mounts, and the normal profile manifest check requires rebuild
 when the profile changes.
 
-If provisioning reports that the SDK is busy, it lists the occupied slots and their owners when
+If provisioning reports that the SDK is in use, it lists the occupied slots and their owners when
 the pool responds. Use `yard [-Y YARD] emu status` to check the affected pool. Let `run` sessions
 finish, or have lease holders run
 `android-broker release --lease-file FILE` for explicitly acquired leases. Wait for any
@@ -599,14 +610,14 @@ route's owner loopback origin, which is a secure context like HTTPS. It requires
 repeated `share`, a decoded frame within 60 seconds, at least 4 of 8 clicks on the page that change
 the device's focused window and the page within 5 seconds, a median click-to-frame time of at most
 3 seconds, a refused wrong secret, a reopened link that streams again, no emulator OOM kill, a link
-that stops answering after `unshare` while the lease keeps its device, and an init that withdraws
-the device when Tailscale stops. Each click waits up to 180 seconds for the Settings homepage to be
+that stops answering after `unshare` while the lease keeps its device, a pool resize that waits for that lease and then serves a request that
+waited with `--wait`, and an init that withdraws the device when Tailscale stops. Each click waits up to 180 seconds for the Settings homepage to be
 focused with a clickable entry in its UI dump and targets that entry; while waiting it presses Wait
 on up to five System UI "isn't responding" dialogs and lists when in `anr_waits`. Scroll frame
 rates are logged. tailscaled's own HTTPS proxy and certificate are not part of the lane. The optional
 `share-vm` lane, dispatched on demand, runs the same checks from a VM yard, where the link reaches
 the yard through the owner socket unit and the yard SSH alias, and requires teardown to remove the
-unit. Because the emulator then runs in a VM inside the runner VM, it requires only one click that
+unit; it skips the pool resize. Because the emulator then runs in a VM inside the runner VM, it requires only one click that
 changes the focused window and the page within 30 seconds and logs click latencies. Release
 acceptance runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does,
 because an emulator in a VM inside the runner VM does not accept UI input in time. This applies at

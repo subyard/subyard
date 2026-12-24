@@ -2533,6 +2533,128 @@ print('exiting', flush=True)
             server.shutdown()
             server.server_close()
 
+    def provisioning(self, limit=60):
+        """The real wait of the provision hook against this pool. Prints LOCKED and stays until killed."""
+        script = ('. "$1/provision-helpers.sh"; install() { :; }; '  # Ownership needs root.
+                  'android_lock_sdk "$1/client.py" "$2" "$3" "$4" || exit; echo LOCKED; exec sleep 60')
+        process = subprocess.Popen(
+            ['bash', '-euc', script, '_', str(ROOT / 'config/profiles/android'), str(self.socket_root), str(limit),
+             str(Path(self.config['sdk_lock']).parent)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        def stop():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+        self.addCleanup(stop)
+        return process
+
+    def until(self, condition):
+        deadline = time.monotonic() + 20
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, 'condition was not reached')
+            time.sleep(0.02)
+
+    def test_provisioning_outlasts_leases_and_a_waiting_client_gets_the_next_slot(self):
+        address = self.serve_control()
+        token, _ = self.acquire()
+        self.assertFalse(self.pool.status()['maintenance'])
+        process = self.provisioning()
+        self.assertIn('waiting up to 1 minutes', process.stdout.readline())
+        self.assertIn('waiting for 001(held) project\n', process.stdout.readline())
+        self.assertTrue(self.pool.status()['maintenance'])
+        # Slot 002 is free, but no new work may prolong the wait.
+        for request in (lambda: self.pool.reserve({}, secrets.token_hex(32), self.owner),
+                        lambda: self.pool.sdk_install(['platforms;android-35'])):
+            with self.assertRaisesRegex(poolmod.PoolError, 'yard provision') as refused:
+                request()
+            self.assertEqual(refused.exception.code, 'busy')
+        self.now += 1190
+        self.assertEqual(self.pool.allocation(token, renew=True)['state'], 'held')
+        self.pool.release(token)
+        self.assertEqual(process.stdout.readline(), 'LOCKED\n')
+        for request in (lambda: self.pool.reserve({}, secrets.token_hex(32), self.owner),
+                        lambda: self.pool.prepare({})):
+            with self.assertRaisesRegex(poolmod.PoolError, 'yard provision'):
+                request()
+        # Also while the service stops for its restart, a waiting client is told to retry.
+        self.pool.closed = True
+        with self.assertRaisesRegex(poolmod.PoolError, 'yard provision'):
+            self.pool.reserve({}, secrets.token_hex(32), self.owner)
+        self.pool.closed = False
+        waiting = secrets.token_hex(32)
+        with patch.object(client, 'CONTROL', address), patch.object(client, 'attribution', return_value=self.owner):
+            results = []
+            thread = threading.Thread(target=lambda: results.append(client.acquire(SimpleNamespace(wait=30), waiting)))
+            thread.start()
+            time.sleep(0.2)
+            self.assertEqual((results, thread.is_alive()), ([], True))
+            # A killed provisioning leaves nothing behind that keeps the pool closed.
+            os.killpg(process.pid, signal.SIGKILL)
+            thread.join(20)
+        self.assertEqual(results[0]['state'], 'held')
+        self.assertFalse(self.pool.status()['maintenance'])
+
+    def test_refused_provisioning_names_the_slots_and_reopens_the_pool(self):
+        self.serve_control()
+        token, _ = self.acquire()
+        process = self.provisioning(limit=1)
+        _, errors = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 78, errors)
+        self.assertRegex(errors, r'\nsubyard-adapter-refusal-v1 [ -~]*001\(held\) project[ -~]{1,400}\n\Z')
+        self.assertEqual(self.pool.allocation(token)['state'], 'held')
+        other, _ = self.acquire()
+        # A quarantined slot keeps the SDK lock until the operator acts, so waiting is pointless.
+        self.runtime.fail_stop = True
+        with self.assertRaises(poolmod.PoolError):
+            self.pool.release(token)
+        process = self.provisioning()
+        output, errors = process.communicate(timeout=20)
+        self.assertEqual((process.returncode, output), (78, ''), errors)
+        self.assertRegex(errors, r'\nsubyard-adapter-refusal-v1 [ -~]*001\(quarantined\) project[ -~]*emu revoke --slot ID[ -~]*\n\Z')
+        self.assertEqual(self.pool.allocation(other)['state'], 'held')
+
+    def test_waiting_client_outlasts_a_service_restart_and_gets_a_slot_of_the_new_size(self):
+        self.acquire()
+        self.acquire()
+        address = str(self.socket_root / 'control.sock')
+        def serve(pool):
+            server = poolmod.Server(address, poolmod.Handler)
+            server.pool = pool
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            return server
+        def stop(server):
+            server.shutdown()
+            server.server_close()
+            os.unlink(address)
+        failures, results = [], []
+        original = client.rpc
+        def rpc(*arguments, **values):
+            try:
+                return original(*arguments, **values)
+            except (client.Error, OSError) as error:
+                failures.append(getattr(error, 'code', 'unreachable'))
+                raise
+        server = serve(self.pool)
+        with patch.object(client, 'CONTROL', address), patch.object(client, 'rpc', rpc), \
+                patch.object(client, 'attribution', return_value=self.owner):
+            thread = threading.Thread(
+                target=lambda: results.append(client.acquire(SimpleNamespace(wait=30), secrets.token_hex(32))))
+            thread.start()
+            self.until(lambda: 'busy' in failures)
+            stop(server)
+            for lock in self.pool.sdk_locks.values():
+                lock.close()  # As the end of the service process does.
+            self.until(lambda: 'unreachable' in failures)
+            with self.assertRaises(OSError):
+                client.acquire(SimpleNamespace(wait=0), secrets.token_hex(32))
+            with patch.object(client, 'RESTART_GRACE', 0), self.assertRaises(OSError):
+                client.acquire(SimpleNamespace(wait=30), secrets.token_hex(32))
+            self.pool = poolmod.Pool(dict(self.config, size=3), self.runtime, self.images, lambda: self.now)
+            server = serve(self.pool)
+            thread.join(20)
+            stop(server)
+        self.assertEqual(results[0]['slot_id'], '003')
+
     def test_image_policy_selects_latest_stable_revision_independent_of_order(self):
         images = poolmod.Images(self.root / 'policy-images', self.root / 'sdk')
         def package(major, channel='channel-0', preview=''):

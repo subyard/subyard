@@ -191,6 +191,44 @@ yard_dev test ! -e "$lease.share" || fail 'the yard kept the share directory aft
 yard_dev env "${agent_environment[@]}" sh -euc '[ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' \
   || fail 'the agent lost its device after unshare'
 
+# --- a pool resize while the lease is held: provisioning waits, nothing new starts, the lease keeps
+# working, and a waiting request gets a slot of the resized pool. The slow VM yard adds no coverage.
+pool_status() { android_candidate_command timeout 60 "$YARD_BIN" -Y "$YARD_NAME" emu status | jq -e "$@" >/dev/null; }
+resize_while_leased() {
+  local provision client status=0
+  yard config set EMULATOR_POOL_SIZE 3 --scope yard --local --yes
+  yard provision --yes > "$work/provision.log" 2>&1 &
+  provision=$!
+  pids+=("$provision")
+  for _ in $(seq 300); do
+    grep -F 'android provision: waiting for 001(held)' "$work/provision.log" >/dev/null && break
+    kill -0 "$provision" 2>/dev/null || break
+    sleep 1
+  done
+  grep -F 'android provision: waiting for 001(held)' "$work/provision.log" >/dev/null \
+    || { cat "$work/provision.log" >&2; fail 'provisioning did not report the lease it waits for'; }
+  pool_status '.maintenance and (.slots | length == 2)' || fail 'the pool does not report maintenance'
+  yard_dev android-broker run --purpose android-resize-refused -- true 2> "$work/refused.log" || status=$?
+  [ "$status" = 3 ] && grep -F 'yard provision' "$work/refused.log" >/dev/null \
+    || { cat "$work/refused.log" >&2; fail "a request during maintenance exited $status, expected busy"; }
+  yard_dev android-broker run --wait 1800 --purpose android-resize-waiting -- \
+    sh -euc '[ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' > "$work/waiting.log" 2>&1 &
+  client=$!
+  pids+=("$client")
+  sleep 15
+  kill -0 "$client" 2>/dev/null || { cat "$work/waiting.log" >&2; fail 'the waiting request ended during maintenance'; }
+  kill -0 "$provision" 2>/dev/null || fail 'provisioning ended while the lease was held'
+  yard_dev android-broker renew --lease-file "$lease" >/dev/null || fail 'the lease was not renewed during maintenance'
+  yard_dev env "${agent_environment[@]}" sh -euc '[ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' \
+    || fail 'the lease lost its device during maintenance'
+  yard_dev android-broker release --lease-file "$lease" >/dev/null
+  wait "$provision" || { cat "$work/provision.log" >&2; fail 'provisioning failed after the lease ended'; }
+  pool_status '(.maintenance | not) and (.slots | length == 3)' || fail 'the pool was not resized or stayed closed'
+  wait "$client" || { cat "$work/waiting.log" >&2; fail 'the waiting request got no working device after provisioning'; }
+  printf 'android resize_while_leased=PASS\n'
+}
+[ "$kind" = vm ] || phase resize-while-leased resize_while_leased
+
 # --- a logged-out Tailscale: init withdraws the serve entry and the device.
 sudo -n touch /var/lib/subyard-lane-tailscale.logged-out
 phase reinit-offline yard init --yes

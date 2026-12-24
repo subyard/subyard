@@ -1,23 +1,60 @@
 # shellcheck shell=bash
 # Source-only provision boundaries; callers own installation and shell options.
+
+# Stop new work in the pool, then wait until running leases and SDK operations release the SDK.
+# The pool refuses new work while fd 8 is locked; a pool installed before that lock existed is only
+# waited for. The kernel drops both locks however the caller ends. Only root can open the files.
+# The default limit outlasts an abandoned lease, which ends 20 minutes after its last renewal, and
+# leaves 20 of the engine's 45 minutes for the work itself.
+# Standard output reaches the operator at once, standard error only when the hook ends.
 android_lock_sdk() {
-  local status=0
+  local client="$1" public_root="$2" limit="${3:-1500}" directory="${4:-/run/lock/subyard-android}"
+  local deadline=$((SECONDS + limit)) pause=0 status=0 report='' current slots shown=''
+  install -d -o root -g root -m 0700 "$directory"
+  exec 8>"$directory/maintenance.lock" 9>"$directory/sdk.lock"
   # Reserve exit 78 for contention. Other flock errors retain their own diagnostics.
-  flock -E 78 -w "$1" "$2" || status=$?
+  flock -E 78 -w 30 8 || status=$?
   if [ "$status" -eq 78 ]; then
-    android_report_sdk_slots "$3" "$4" || true
-    printf 'subyard-adapter-refusal-v1 %s %s %s %s\n' \
-      'Android SDK is in use. Run yard [-Y YARD] emu status to check the affected pool.' \
-      'Let sessions finish or release leases with android-broker release --lease-file FILE.' \
-      'For a quarantined slot, run yard emu revoke --slot ID with the same yard selection.' \
-      'Wait for any android-broker sdk install or cache prepare to finish, then retry provisioning.' >&2
+    printf 'subyard-adapter-refusal-v1 Another Android provisioning is running in this yard. Retry when it ends.\n' >&2
   fi
-  return "$status"
+  [ "$status" -eq 0 ] || return "$status"
+  while :; do
+    status=0
+    flock -E 78 -w "$pause" 9 || status=$?
+    [ "$status" -eq 78 ] || return "$status"
+    # Without an answer from the pool the last known slots stay.
+    if current="$(android_report_sdk_slots "$client" "$public_root")"; then report="$current"; fi
+    slots="${report%%$'\n'*}"
+    if [[ "$slots" == *'(quarantined)'* ]]; then
+      printf '%s\n' "${report#*$'\n'}" >&2
+      printf 'subyard-adapter-refusal-v1 A quarantined Android slot does not become free by itself: %.200s. %s\n' "$slots" \
+        'Nothing in the pool was changed. Run yard [-Y YARD] emu revoke --slot ID for it, then retry provisioning.' >&2
+      return 78
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      [ -z "$slots" ] || printf '%s\n' "${report#*$'\n'}" >&2
+      printf 'subyard-adapter-refusal-v1 Android SDK is in use after %s minutes: %.160s. %s %s %s\n' "$((limit / 60))" \
+        "${slots:-no slot is reported}" \
+        'Nothing in the pool was changed. Let sessions finish, release leases with android-broker release --lease-file FILE' \
+        'or run yard [-Y YARD] emu revoke --slot ID.' \
+        'Wait for any android-broker sdk install or cache prepare, then retry provisioning.' >&2
+      return 78
+    fi
+    [ "$pause" -ne 0 ] || printf 'android provision: Android SDK is in use, waiting up to %s minutes; Ctrl-C stops the wait\n' "$((limit / 60))"
+    if [ "$pause" -eq 0 ] || [ "$slots" != "$shown" ]; then
+      printf 'android provision: waiting for %s\n' "${slots:-an SDK installation or image preparation}"
+      shown="$slots"
+    fi
+    pause=$((deadline - SECONDS))
+    [ "$pause" -le 10 ] || pause=10
+    [ "$pause" -ge 1 ] || pause=1
+  done
 }
 
+# Prints the occupied slots in one line, then one line of details for each.
+# A status snapshot can miss a lease that has just ended. The lock decides admission.
 android_report_sdk_slots() {
-  # A status snapshot can miss a lease that has just ended. The lock decides admission.
-  python3 -B - "$1" "$2" <<'PYSTATUS' >&2
+  python3 -B - "$1" "$2" <<'PYSTATUS'
 import json
 import subprocess
 import sys
@@ -29,9 +66,10 @@ try:
     )
     slots = json.loads(output)["slots"]
 except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
-    sys.exit(0)
+    sys.exit(1)
 if not isinstance(slots, list):
-    sys.exit(0)
+    sys.exit(1)
+summary, lines = [], []
 for slot in slots:
     if not isinstance(slot, dict) or slot.get("state") in (None, "available"):
         continue
@@ -40,9 +78,11 @@ for slot in slots:
         owner = {}
     fields = dict(slot=slot.get("slot_id"), yard=owner.get("yard"), project=owner.get("project"),
                   purpose=owner.get("purpose"), state=slot.get("state"))
-    details = " ".join(f"{key}={json.dumps(value if isinstance(value, str) else '-')}"
-                       for key, value in fields.items())
-    print(f"android provision: SDK {details}")
+    fields = {key: value if isinstance(value, str) else "-" for key, value in fields.items()}
+    summary.append("{slot}({state}) {project}".format(**fields))
+    lines.append("android provision: SDK " + " ".join(f"{key}={json.dumps(value)}" for key, value in fields.items()))
+print(", ".join(summary))
+print("\n".join(lines))
 PYSTATUS
 }
 
