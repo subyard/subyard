@@ -43,15 +43,6 @@ func ComponentSelectionSource(trace SettingTrace) (SettingResolution, []SettingR
 			overridden = append(overridden, resolution)
 		}
 	}
-	return source, overridden, sourceGroup(source)
-}
-
-// ProfileSourceGroup is the source group of one profile's deciding level.
-func ProfileSourceGroup(step ProfileStep) string {
-	return sourceGroup(SettingResolution{Scope: string(step.Scope), Role: step.Role})
-}
-
-func sourceGroup(source SettingResolution) string {
 	group := "shipped defaults"
 	switch {
 	case source.Scope == "command":
@@ -63,6 +54,12 @@ func sourceGroup(source SettingResolution) string {
 	case source.Role == "scalar settings" || source.Role == "file settings":
 		group = "local overrides"
 	}
+	return source, overridden, group
+}
+
+// ProfileSourceGroup is the source group of one profile's deciding level.
+func ProfileSourceGroup(step ProfileStep) string {
+	_, _, group := ComponentSelectionSource(SettingTrace{Resolutions: []SettingResolution{{Scope: string(step.Scope), Role: step.Role, Status: "effective"}}})
 	return group
 }
 
@@ -169,23 +166,17 @@ func (loaded Loaded) EnvironmentProfileSelectionExplanation() string {
 	return explanation
 }
 
-// profileLevelChanges names what additions and removals decide. A name this
-// release does not know is never rendered.
+// profileLevelChanges names what additions and removals decide, without unknown names.
 func (loaded Loaded) profileLevelChanges() string {
-	names := map[ProfileAction][]string{}
-	for _, name := range slices.Sorted(maps.Keys(loaded.EnvironmentProfiles.Steps)) {
-		steps := loaded.EnvironmentProfiles.Steps[name]
-		if !UnknownProfile(loaded.Context.Paths.ConfigDir, loaded.Catalog, name) {
-			action := steps[len(steps)-1].Action
-			names[action] = append(names[action], name)
+	changes, selection := "", loaded.EnvironmentProfiles
+	for _, change := range [][2]string{{string(ProfileAdded), "with additions"}, {string(ProfileRemoved), "without removed"}} {
+		names := slices.DeleteFunc(slices.Sorted(maps.Keys(selection.Steps)), func(name string) bool {
+			steps := selection.Steps[name]
+			return string(steps[len(steps)-1].Action) != change[0] || UnknownProfile(loaded.Context.Paths.ConfigDir, loaded.Catalog, name)
+		})
+		if len(names) != 0 {
+			changes += " " + change[1] + " [" + strings.Join(names, " ") + "]"
 		}
-	}
-	changes := ""
-	if added := names[ProfileAdded]; len(added) != 0 {
-		changes += " with additions [" + strings.Join(added, " ") + "]"
-	}
-	if removed := names[ProfileRemoved]; len(removed) != 0 {
-		changes += " without removed [" + strings.Join(removed, " ") + "]"
 	}
 	return changes
 }

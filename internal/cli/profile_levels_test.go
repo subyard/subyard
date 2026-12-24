@@ -1,15 +1,36 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
+
+// plannedProfileList plans the yard's profiles without writing settings.
+func plannedProfileList(loaded config.Loaded, profiles []string) (config.Loaded, error) {
+	for _, list := range []struct {
+		names  []string
+		enable bool
+	}{{loaded.EnvironmentProfiles.Effective, false}, {profiles, true}} {
+		for _, name := range list.names {
+			edit, err := loaded.PlanProfileEdit(config.ScopeYard, false, name, list.enable)
+			if err != nil {
+				return config.Loaded{}, err
+			}
+			loaded = edit.Loaded
+		}
+	}
+	return loaded, nil
+}
 
 // profileLevelFiles reads the three local settings files by scope.
 func profileLevelFiles(t *testing.T, yardFile string) map[string]string {
@@ -34,7 +55,7 @@ func TestScopedProfileEditsExactlyTheRequestedLevel(t *testing.T) {
 			before := profileLevelFiles(t, path)
 			for _, step := range []struct{ verb, want string }{
 				{"disable", "ENVIRONMENT_PROFILES_REMOVE='fixture'\n"},
-				{"enable", "ENVIRONMENT_PROFILES_REMOVE=''\n"}, // the default applies again
+				{"enable", ""}, // the default applies again
 			} {
 				prepared, err := prepareScopedProfile(t, cli, step.verb, "fixture", "--scope", scope)
 				if err != nil {
@@ -100,7 +121,8 @@ func TestScopedProfileRefusesAHiddenChangeBeforeAnyWrite(t *testing.T) {
 
 func TestScopedProfileListExplainsLevelsAndTheHidingList(t *testing.T) {
 	list := func(content string) string {
-		_, cli, _, _, _, output := newScopedProfileFixture(t, content)
+		fixture, cli, _, _, _, output := newScopedProfileFixture(t, content)
+		writeProvisionProfile(t, fixture.Root, "extra")
 		prepared, err := prepareScopedProfile(t, cli, "list")
 		if err != nil {
 			t.Fatal(err)
@@ -115,8 +137,30 @@ func TestScopedProfileListExplainsLevelsAndTheHidingList(t *testing.T) {
 	if text := list("ENVIRONMENT_PROFILES=''\n"); !strings.Contains(text, unset) || !strings.Contains(text, "not in ENVIRONMENT_PROFILES (yard scope") || !strings.Contains(text, "overrides: profile default") {
 		t.Fatalf("list does not explain the hiding list:\n%s", text)
 	}
+	const save = "yard -Y default config set ENVIRONMENT_PROFILES_ADD 'extra' --scope yard --local"
+	if text := list("ENVIRONMENT_PROFILES='extra'\n"); !strings.Contains(text, save+"\n      "+unset+"\n") {
+		t.Fatalf("list does not save the profile that only the list names:\n%s", text)
+	}
 	if text := list("ENVIRONMENT_PROFILES_REMOVE=fixture\n"); strings.Contains(text, unset) || !strings.Contains(text, "removed by ENVIRONMENT_PROFILES_REMOVE (yard scope") || !strings.Contains(text, "reason=excluded-by-removal") {
 		t.Fatalf("list does not explain the removal:\n%s", text)
+	}
+}
+
+// An edited full list keeps hiding the lower levels; one operation says so once.
+func TestProfileCommandNamesTheKeptListOnce(t *testing.T) {
+	_, cli, _, _, _, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES='fixture'\n")
+	prompt := &testkit.Prompt{Answers: []bool{true}}
+	cli.options.Prompt = prompt
+	prepared, err := prepareScopedProfile(t, cli, "disable", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Close()
+	if code := cli.runPreparedCommand(context.Background(), prepared, false); code != 0 || len(prompt.Requests) != 1 {
+		t.Fatalf("disable=%d prompts=%d %s", code, len(prompt.Requests), output)
+	}
+	if text := strings.Join(prompt.Requests[0].Consequences, "\n") + output.String(); strings.Count(text, "stays a full list") != 1 {
+		t.Fatalf("notice is not shown once:\n%s", text)
 	}
 }
 
@@ -148,7 +192,7 @@ func TestScopedProfileGitEditIsPushedAndApplied(t *testing.T) {
 	source.run(0, "config", "sync", "connect", remote, "--host-id", "owner-a", "--checkout", filepath.Join(testkit.TempDir(t), "checkout"), "--yes")
 	before := profileLevelFiles(t, path)
 	for _, step := range []struct{ verb, want string }{
-		{"disable", "ENVIRONMENT_PROFILES_REMOVE='fixture'\n"}, {"enable", "ENVIRONMENT_PROFILES_REMOVE=''\n"},
+		{"disable", "ENVIRONMENT_PROFILES_REMOVE='fixture'\n"}, {"enable", ""},
 	} {
 		prepared, err := prepareScopedProfile(t, cli, step.verb, "fixture", "--scope", "shared", "--git")
 		if err != nil {
@@ -172,14 +216,18 @@ func TestScopedProfileGitEditIsPushedAndApplied(t *testing.T) {
 }
 
 func TestProvisionActivationRecordsTheRequestedLevel(t *testing.T) {
-	for scope, relative := range map[config.SettingScope]string{config.ScopeHost: "config.env", config.ScopeShared: "overrides/shared/config.env"} {
+	for scope, relative := range map[config.SettingScope]string{config.ScopeHost: "config.env", config.ScopeShared: "overrides/shared/config.env", config.ScopeYard: "yards/default/config.env"} {
 		t.Run(string(scope), func(t *testing.T) {
 			fixture := newFixture(t, withWorkingDir(""))
+			// Init writes this legacy selection to the yard file under its present name.
+			yardFile := filepath.Join(fixture.Root, "state/yards/default/config.env")
+			writeProfileTestFile(t, yardFile, []byte("AGENTS=''\n"), 0600)
 			for _, name := range []string{"sample", "earlier"} {
 				writeProvisionProfile(t, fixture.Root, name)
 			}
 			target := filepath.Join(fixture.Root, "state", relative)
-			writeProfileTestFile(t, target, []byte("ENVIRONMENT_PROFILES_ADD='earlier'\n"), 0600)
+			before, _ := os.ReadFile(target)
+			writeProfileTestFile(t, target, append(before, "ENVIRONMENT_PROFILES_ADD='earlier'\n"...), 0600)
 			program := fixture.New(Options{InitPlatform: newInitPlatformFixture()})
 			loaded, err := program.loadContext("default")
 			if err != nil {
@@ -193,11 +241,11 @@ func TestProvisionActivationRecordsTheRequestedLevel(t *testing.T) {
 				t.Fatal(err)
 			}
 			content, err := os.ReadFile(target)
-			if err != nil || string(content) != "ENVIRONMENT_PROFILES_ADD='earlier sample'\n" {
+			if err != nil || !strings.Contains(string(content), "ENVIRONMENT_PROFILES_ADD='earlier sample'\n") {
 				t.Fatalf("%s settings = %q, %v", scope, content, err)
 			}
-			yard, err := os.ReadFile(filepath.Join(fixture.Root, "state/yards/default/config.env"))
-			if err == nil && strings.Contains(string(yard), "ENVIRONMENT_PROFILES") || err != nil && !os.IsNotExist(err) {
+			yard, err := os.ReadFile(yardFile)
+			if err != nil || !strings.Contains(string(yard), "CODING_TOOL_INTEGRATIONS=''") || strings.Contains(string(yard), "ENVIRONMENT_PROFILES") != (scope == config.ScopeYard) {
 				t.Fatalf("yard settings = %q, %v", yard, err)
 			}
 		})
@@ -228,4 +276,158 @@ func TestConfigSyncAnnouncesSharedProfiles(t *testing.T) {
 	selected(true)
 	peer.run(0, "config", "set", config.ProfileRemoveSetting, "sample", "--scope", "host", "--local", "--yes")
 	selected(false)
+	peer.run(0, "config", "unset", config.ProfileRemoveSetting, "--scope", "host", "--local", "--yes")
+
+	// Shared additions reach only yard default, also in a sync run for another yard.
+	writeProfileTestFile(t, filepath.Join(fixture.ConfigHome, "yards/named/config.env"), []byte("SSH_PORT=2345\n"), 0600)
+	author.run(0, "config", "unset", config.ProfileAddSetting, "--scope", "shared", "--git", "--yes")
+	peer.run(0, "-Y", "named", "config", "sync", "pull", "--yes")
+	selected(false)
+	text := peer.stdout.String()
+	if !strings.Contains(text, "no longer selected profiles in yard default: sample\n") || !strings.Contains(text, "  yard init: yard init\n") || strings.Contains(text, "-Y named init") {
+		t.Fatalf("pull for another yard does not announce the affected one:\n%s", text)
+	}
+}
+
+// A shared or host addition that yard default cannot take is no refusal when
+// it is saved; the yard's own addition is.
+func TestConfigSetRefusesProfilePlacementOnlyForTheYardItself(t *testing.T) {
+	for scope, want := range map[string]int{"shared": 0, "host": 0, "yard": 1} {
+		fixture := newFixture(t, withCheckoutConfig())
+		writeProvisionProfile(t, fixture.Root, "service")
+		writeProfileTestFile(t, filepath.Join(fixture.Root, "config/profiles/service/profile.conf"), []byte("PROVISION_SCOPE=dedicated\n"), 0600)
+		// The yard's own addition is the last one, so the batch checks the others apart from it.
+		writeProvisionProfile(t, fixture.Root, "sample")
+		writeProfileTestFile(t, filepath.Join(fixture.ConfigHome, "yards/default/config.env"), []byte("ENVIRONMENT_PROFILES_ADD=sample\n"), 0600)
+		result := fixture.Run(Options{}, "config", "set", config.ProfileAddSetting, "service", config.ProfileRemoveSetting, "sample", "--scope", scope, "--local", "--yes")
+		if result.Code != want || want != 0 && !strings.Contains(result.Stderr, "service") {
+			t.Errorf("%s addition = %d, want %d: %s", scope, result.Code, want, result.Stderr)
+		}
+	}
+}
+
+func TestProvisionCommandRecordsTheRequestedLevel(t *testing.T) {
+	fixture := newFixture(t)
+	writeProvisionProfile(t, fixture.Root, "sample")
+	yardFile := filepath.Join(fixture.Root, "state/yards/default/config.env")
+	writeProfileTestFile(t, yardFile, []byte("SSH_PORT=2345\n"), 0600)
+	platform := convergedProvisionInit(t, fixture.Root)
+	incus := lifecycleIncus()
+	instance := incus.Instances["subyard/yard"]
+	instance.Status = "Running"
+	incus.Instances["subyard/yard"] = instance
+	before := profileLevelFiles(t, yardFile)
+	options := Options{Incus: incus, InitPlatform: platform, AdapterRunner: &profileInstallFixture{t: t, platform: platform}}
+	if result := fixture.Run(options, "provision", "sample", "--git", "--yes"); result.Code == 0 || !strings.Contains(result.Stderr, "config set ENVIRONMENT_PROFILES_ADD with --git") {
+		t.Fatalf("provision --git = %d %s", result.Code, result.Stderr)
+	}
+	if after := profileLevelFiles(t, yardFile); !maps.Equal(after, before) {
+		t.Fatalf("refusal wrote settings %q", after)
+	}
+	if result := fixture.Run(options, "provision", "sample", "--scope", "shared", "--yes"); result.Code != 0 {
+		t.Fatalf("provision = %d %s", result.Code, result.Stderr)
+	}
+	before["shared"] = "ENVIRONMENT_PROFILES_ADD='sample'\n"
+	if after := profileLevelFiles(t, yardFile); !maps.Equal(after, before) {
+		t.Fatalf("settings = %q, want %q", after, before)
+	}
+}
+
+// Init may publish only the selection that the operator approved.
+func TestProvisionEndpointRefusesAnotherEffectiveSelection(t *testing.T) {
+	for _, drift := range []bool{false, true} {
+		program, loaded, path, _ := provisionEndpointFixture(t)
+		root := program.options.RepositoryRoot
+		writeProvisionProfile(t, root, "other")
+		program.options.InitPlatform = convergedProvisionInit(t, root)
+		writeCLIFile(t, path, "YARD_KIND=vm\nRESOURCE_RELAY_PORT=42000\n", 0o600)
+		program.env = maps.Clone(program.baseEnv)
+		loaded, err := program.loadContext(loaded.Context.YardName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, _, err := program.prepareProvisionEndpoint(bootstrap.loaded, []string{"sample"}, program.provisionEndpointAddresses)
+		if err != nil || plan == nil {
+			t.Fatalf("endpoint plan=%v err=%v", plan, err)
+		}
+		if err := bootstrap.apply(context.Background(), program); err != nil {
+			t.Fatal(err)
+		}
+		if drift {
+			writeCLIFile(t, filepath.Join(root, "state", "config.env"), "ENVIRONMENT_PROFILES=other\n", 0o600)
+		}
+		if err := plan.acceptProfileBootstrap(program, bootstrap); errors.Is(err, domain.ErrPlanStale) != drift || !drift && err != nil {
+			t.Fatalf("drift=%t: %v", drift, err)
+		}
+	}
+}
+
+// While the release gate is closed, only an edit of the yard's local settings
+// is a repair.
+func TestClosedGateKeepsWiderProfileEditsOut(t *testing.T) {
+	for _, flags := range [][]string{{"--scope", "host"}, {"--scope", "shared"}, {"--git"}} {
+		_, root, home, _, environment := newActivationSelectionRepairFixture(t, activationProfileRepairAssets())
+		path := filepath.Join(home, "yards/default/config.env")
+		writeProfileTestFile(t, path, []byte("ENVIRONMENT_PROFILES='fixture-selected fixture-neighbor'\n"), 0600)
+		before := profileLevelFiles(t, path)
+		var output bytes.Buffer
+		arguments := append([]string{"profile", "disable", "fixture-neighbor", "--yes"}, flags...)
+		if code := runAliasRepairFixture(t, Options{RepositoryRoot: root, Environment: environment, Arguments: arguments, Stdout: &output, Stderr: &output}); code == 0 {
+			t.Fatalf("%v was admitted: %s", flags, &output)
+		}
+		if after := profileLevelFiles(t, path); !maps.Equal(after, before) {
+			t.Fatalf("%v changed settings %q", flags, after)
+		}
+	}
+}
+
+func TestOwnerQueriesExplainProfileLevels(t *testing.T) {
+	fixture, _, _, _ := newOwnerQueryFixture(t)
+	yardFile := filepath.Join(fixture.Root, "state/yards/default/config.env")
+	shared := filepath.Join(fixture.Root, "state", config.GitSettingsRelativePath, "overrides/shared/config.env")
+	profiles := func(git, yard string) (map[string][2]string, *rpcHandler) {
+		writeProfileTestFile(t, shared, []byte(git), 0600)
+		writeProfileTestFile(t, yardFile, []byte(yard), 0600)
+		program := fixture.New(Options{Incus: lifecycleIncus(), AdapterRunner: &testkit.ScriptedAdapter{}})
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := &rpcHandler{cli: program, loaded: loaded}
+		list, err := handler.profileList(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reasons := map[string][2]string{}
+		for _, entry := range list.Profiles {
+			reasons[entry.Name] = [2]string{entry.Reason, entry.SourceGroup}
+		}
+		return reasons, handler
+	}
+	got, handler := profiles("ENVIRONMENT_PROFILES_ADD='legacy'\n", "ENVIRONMENT_PROFILES_ADD='resource-only'\nENVIRONMENT_PROFILES_REMOVE='selected'\n")
+	for name, want := range map[string][2]string{"legacy": {"Git-fallback", "Git settings"}, "resource-only": {"explicit-selection", "local overrides"}, "selected": {"excluded-by-removal", "local overrides"}} {
+		if got[name] != want {
+			t.Errorf("profile %s = %q, want %q", name, got[name], want)
+		}
+	}
+	settings, err := handler.settingsList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{}
+	for _, setting := range settings.Settings {
+		if setting.Value != nil {
+			values[setting.Name] = *setting.Value
+		}
+	}
+	if values[config.ProfileAddSetting] != "legacy resource-only" || values[config.ProfileRemoveSetting] != "selected" {
+		t.Errorf("combined settings = %q, %q", values[config.ProfileAddSetting], values[config.ProfileRemoveSetting])
+	}
+	if got, _ := profiles("", "ENVIRONMENT_PROFILES_ADD='legacy'\n"); got["selected"][0] != "declared-default" || got["resource-only"][0] != "selection-absent" {
+		t.Errorf("reasons beside an addition = %q", got)
+	}
 }

@@ -170,7 +170,7 @@ func TestActivationProfileSelectionRepairEmptySelectionDoesNotExpand(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := config.WithEnvironmentProfiles(before, nil)
+	after, err := plannedProfileList(before, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,11 +192,11 @@ func TestActivationProfileSelectionRepairRejectsNamedDescriptorOnlyExpansion(t *
 	}
 	before.Context.YardName = "neighbor"
 	before.Environment = maps.Clone(before.Environment)
-	before, err = config.WithEnvironmentProfiles(before, nil)
+	before, err = plannedProfileList(before, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := config.WithEnvironmentProfiles(before, []string{"fixture-neighbor"})
+	after, err := plannedProfileList(before, []string{"fixture-neighbor"})
 	if err != nil {
 		t.Fatal(err)
 	}

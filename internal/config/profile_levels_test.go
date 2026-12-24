@@ -11,7 +11,7 @@ import (
 )
 
 func profileTestLevel(scope SettingScope, git bool, assignments ...string) ProfileLevel {
-	level := ProfileLevel{Scope: scope, Role: "scalar settings", Path: "/" + string(scope), Values: map[string]string{}}
+	level := ProfileLevel{Scope: scope, Role: "scalar settings", saved: true, git: git, Path: "/" + string(scope), Values: map[string]string{}}
 	if git {
 		level.Role, level.Path = "Git scalar settings", "/git/"+string(scope)
 	}
@@ -20,6 +20,12 @@ func profileTestLevel(scope SettingScope, git bool, assignments ...string) Profi
 		level.Values[map[string]string{"list": ProfileListSetting, "add": ProfileAddSetting, "remove": ProfileRemoveSetting}[name]] = value
 	}
 	return level
+}
+
+// plannedProfileList plans a full list above every loaded level.
+func plannedProfileList(loaded Loaded, profiles []string) (Loaded, error) {
+	return loaded.withProfileLevels(append(slices.Clone(loaded.EnvironmentProfiles.Levels),
+		ProfileLevel{Scope: ScopeYard, Values: map[string]string{ProfileListSetting: strings.Join(profiles, " ")}}))
 }
 
 func TestProfileLevelsFoldInPrecedenceOrder(t *testing.T) {
@@ -56,7 +62,8 @@ func TestProfileLevelsFoldInPrecedenceOrder(t *testing.T) {
 				t.Fatalf("fold = %q present=%t, want %q", got, fold.present, []string{tc.want, tc.requested, tc.authored})
 			}
 			for profile, steps := range fold.steps {
-				if steps[len(steps)-1].Selects() != slices.Contains(fold.names, profile) {
+				last := steps[len(steps)-1].Action
+				if selects := last != ProfileExcluded && last != ProfileRemoved; selects != slices.Contains(fold.names, profile) {
 					t.Fatalf("last step of %s = %#v does not explain the set %v", profile, steps, fold.names)
 				}
 			}
@@ -78,7 +85,9 @@ func profileLevelsFixture(t *testing.T, yard string, files map[string]string) (L
 	for _, name := range []string{"base", "peer"} {
 		write(filepath.Join(root, "config/profiles", name, "profile.json"), `{"schema_version":1,"default_yards":["default"]}`, 0o644)
 	}
-	write(filepath.Join(root, "config/profiles/extra/profile.conf"), "", 0o644)
+	for _, name := range []string{"extra", "more"} {
+		write(filepath.Join(root, "config/profiles", name, "profile.conf"), "", 0o644)
+	}
 	write(filepath.Join(root, "config/profiles/service/profile.conf"), "PROVISION_SCOPE=dedicated\n", 0o644)
 	for path, content := range files {
 		write(filepath.Join(home, "config", path), content, 0o600)
@@ -147,7 +156,12 @@ func TestPlanProfileEdit(t *testing.T) {
 		{name: "enable of a default writes nothing", scope: ScopeYard, profile: "base", enable: true},
 		{name: "disable of a default removes", scope: ScopeYard, profile: "base", want: "ENVIRONMENT_PROFILES_REMOVE=base"},
 		{name: "enable undoes a removal", content: "ENVIRONMENT_PROFILES_REMOVE='base peer'\n", scope: ScopeYard, profile: "base", enable: true, want: "ENVIRONMENT_PROFILES_REMOVE=peer"},
-		{name: "disable undoes an addition", content: "ENVIRONMENT_PROFILES_ADD=extra\n", scope: ScopeYard, profile: "extra", want: "ENVIRONMENT_PROFILES_ADD="},
+		{name: "disable undoes an addition", content: "ENVIRONMENT_PROFILES_ADD=extra\n", scope: ScopeYard, profile: "extra", want: "unset ENVIRONMENT_PROFILES_ADD="},
+		{name: "the last undone removal is unset", content: "ENVIRONMENT_PROFILES_REMOVE=base\n", scope: ScopeYard, profile: "base", enable: true, want: "unset ENVIRONMENT_PROFILES_REMOVE="},
+		{name: "own list becomes empty", content: "ENVIRONMENT_PROFILES=base\n", scope: ScopeYard, profile: "base", want: "ENVIRONMENT_PROFILES="},
+		{name: "enable below a level that already selects", content: "ENVIRONMENT_PROFILES_ADD=extra\n", scope: ScopeShared, profile: "extra", enable: true, want: "ENVIRONMENT_PROFILES_ADD=extra"},
+		{name: "own list hides a shared disable", content: "ENVIRONMENT_PROFILES=base\n", scope: ScopeShared, profile: "peer", refusal: "drop the full list with yard -Y default config unset ENVIRONMENT_PROFILES --scope yard --local"},
+		{name: "own list hides a shared enable of its own name", content: "ENVIRONMENT_PROFILES='base extra'\n", scope: ScopeShared, profile: "extra", enable: true, refusal: "config set ENVIRONMENT_PROFILES_ADD 'extra' --scope yard --local && yard"},
 		{name: "disable of a shared addition", shared: "ENVIRONMENT_PROFILES_ADD=extra\n", scope: ScopeYard, profile: "extra", want: "ENVIRONMENT_PROFILES_REMOVE=extra"},
 		{name: "own list gains the name", content: "ENVIRONMENT_PROFILES=base\n", scope: ScopeYard, profile: "extra", enable: true, want: "ENVIRONMENT_PROFILES=base extra"},
 		{name: "own list loses the name", content: "ENVIRONMENT_PROFILES='base extra'\n", scope: ScopeYard, profile: "base", want: "ENVIRONMENT_PROFILES=extra"},
@@ -177,10 +191,72 @@ func TestPlanProfileEdit(t *testing.T) {
 			}
 			var got []string
 			for _, assignment := range edit.Assignments {
-				got = append(got, assignment.Name+"="+assignment.Value)
+				prefix := map[bool]string{true: "unset "}[assignment.Unset]
+				got = append(got, prefix+assignment.Name+"="+assignment.Value)
 			}
 			if strings.Join(got, "; ") != tc.want || slices.Contains(edit.Loaded.EnvironmentProfiles.Effective, tc.profile) != tc.enable {
 				t.Fatalf("edit = %q effective %v, want %q", got, edit.Loaded.EnvironmentProfiles.Effective, tc.want)
+			}
+		})
+	}
+}
+
+// Following the printed commands in order drops the list and no profile.
+func TestProfileListRemovalKeepsEveryProfile(t *testing.T) {
+	const gitYard = GitSettingsRelativePath + "/" + yardProfileSettings
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		commands int
+		want     string
+	}{
+		{"nothing is lost", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES='base peer'\n"}, 1, "base peer"},
+		{"own names are saved first", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES='extra base peer'\n"}, 2, "base extra peer"},
+		{"saved additions are repeated", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES='extra base peer'\nENVIRONMENT_PROFILES_ADD=more\n"}, 2, "base extra more peer"},
+		{"a shared removal does not drop a listed default", map[string]string{sharedProfileSettings: "ENVIRONMENT_PROFILES_REMOVE=base\n", yardProfileSettings: "ENVIRONMENT_PROFILES='base peer'\n"}, 2, "base peer"},
+		{"host list", map[string]string{"config.env": "ENVIRONMENT_PROFILES='extra base peer'\n", yardProfileSettings: "ENVIRONMENT_PROFILES_ADD=more\n"}, 2, "base extra more peer"},
+		{"Git list", map[string]string{gitYard: "ENVIRONMENT_PROFILES='extra base peer'\n"}, 2, "base extra peer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			effective := func() (Loaded, string) {
+				loaded, err := profileLevelsFixture(t, "default", tc.files)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return loaded, strings.Join(slices.Sorted(slices.Values(loaded.EnvironmentProfiles.Effective)), " ")
+			}
+			loaded, before := effective()
+			step, commands := loaded.ProfileListRemoval()
+			if before != tc.want || len(commands) != tc.commands || step.Setting != ProfileListSetting {
+				t.Fatalf("effective %q, step %#v, commands %q", before, step, commands)
+			}
+			for _, command := range commands {
+				// Other hosts that share the list must receive the additions too.
+				if !strings.HasSuffix(command, " "+storageFlag(tc.files[gitYard] != "")) {
+					t.Fatalf("%q changes other storage than the list's", command)
+				}
+				words := strings.Fields(strings.SplitN(command, "'", 2)[0])
+				value, setting := strings.Split(command+"''", "'")[1], words[5]
+				scope := strings.Fields(command[strings.Index(command, "--scope"):])
+				path := map[string]string{"yard": yardProfileSettings, "host": "config.env"}[scope[1]]
+				if scope[2] == "--git" {
+					path = GitSettingsRelativePath + "/" + path
+				}
+				assignment := &value
+				if words[4] == "unset" {
+					assignment = nil
+				}
+				content, err := EditPersistentAssignmentContent(path, []byte(tc.files[path]), setting, assignment)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.files[path] = string(content)
+				if _, after := effective(); after != tc.want {
+					t.Fatalf("%q left profiles %q, want %q", command, after, tc.want)
+				}
+			}
+			if loaded, _ := effective(); loaded.EnvironmentProfiles.Present {
+				t.Fatal("the full list is still in place")
 			}
 		})
 	}

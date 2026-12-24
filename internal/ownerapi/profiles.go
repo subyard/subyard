@@ -37,8 +37,7 @@ type Profile struct {
 	Convergence       string   `json:"convergence"`
 	Diagnostic        string   `json:"diagnostic,omitempty"`
 	Resources         []string `json:"resources"`
-	// Provenance lists what each settings level decided, lowest first. The last
-	// entry decides; the earlier ones are overridden.
+	// Provenance lists each settings level's decision; the last one is effective.
 	Provenance []ProfileDecision `json:"provenance,omitempty"`
 }
 
@@ -104,7 +103,7 @@ func (service Service) ProfileList(ctx context.Context) (ProfileList, error) {
 			return result, &Error{Code: codeProfileCatalogInvalid, Message: "shipped profile eligibility is invalid"}
 		}
 		entry.Requested = slices.Contains(loaded.EnvironmentProfiles.Requested, name)
-		entry.Effective, entry.SourceGroup = entry.Selected && entry.Eligible, sourceGroup
+		entry.Effective = entry.Selected && entry.Eligible
 		var last config.ProfileStep
 		for _, step := range loaded.EnvironmentProfiles.Steps[name] {
 			last = step
@@ -112,10 +111,9 @@ func (service Service) ProfileList(ctx context.Context) (ProfileList, error) {
 		}
 		explicit, sourceGroup := explicit, sourceGroup
 		if last.Action != "" {
-			explicit = last.Action != config.ProfileDefault
-			sourceGroup = config.ProfileSourceGroup(last)
-			entry.SourceGroup = sourceGroup
+			explicit, sourceGroup = last.Action != config.ProfileDefault, config.ProfileSourceGroup(last)
 		}
+		entry.SourceGroup = sourceGroup
 		switch {
 		case entry.Eligibility == "policy-disabled":
 			entry.Reason = "policy-disabled"

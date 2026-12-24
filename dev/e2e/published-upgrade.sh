@@ -482,21 +482,46 @@ INSTRUCTION_COPY=/home/dev/.codex/AGENTS.md
 # links the instruction paths that the instruction-copy checks and every rollback to 0.32.0 and
 # older refuse, so the lane disables the profile as the rollback recovery says; its uninstall.sh
 # removes the links. No instruction path is left behind.
+#
+# A release through 0.42.0 ignores ENVIRONMENT_PROFILES_REMOVE and selects the default again after
+# the rollback. The 0.42.0 lane saves the removal and checks that outcome. The others save a full
+# list first, which every release reads and the disable edits in place.
+PROFILE_REMOVAL_CHECKS=0
+if [ "$OLD_VERSION" = 0.42.0 ]; then PROFILE_REMOVAL_CHECKS=1; fi
+effective_default_profiles() {
+  operator_yard -Y default config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p'
+}
 disable_user_dotfiles() {
   local path selected
-  # A release through 0.42.0 ignores ENVIRONMENT_PROFILES_REMOVE and would select the default again
-  # after the rollback. A saved full list is edited in place, and every release reads it.
-  selected="$(operator_yard -Y default config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')"
-  operator_yard -Y default config set ENVIRONMENT_PROFILES "$selected" --scope yard --yes >"$STATE_ROOT/profile-list.log" 2>&1 \
-    || die 'cannot save the full profile list'
+  if [ "$PROFILE_REMOVAL_CHECKS" = 0 ]; then
+    selected="$(effective_default_profiles)"
+    operator_yard -Y default config set ENVIRONMENT_PROFILES "$selected" --scope yard --yes >"$STATE_ROOT/profile-list.log" 2>&1 \
+      || die 'cannot save the full profile list'
+  fi
   operator_yard -Y default profile disable user-dotfiles --yes >"$STATE_ROOT/user-dotfiles-disable.log" 2>&1 \
     || die 'profile disable user-dotfiles failed'
   for path in /home/dev/.claude/CLAUDE.md /home/dev/.codex/AGENTS.md /home/dev/.config/opencode/AGENTS.md; do
     guest_dev sh -c 'case "$(readlink "$1")" in /home/dev/.local/share/subyard-user-dotfiles/*) exit 1 ;; esac' _ "$path" \
       || die "disable kept the user-dotfiles link $path"
   done
-  ! operator_env grep -Eq '^ENVIRONMENT_PROFILES_(ADD|REMOVE)=' "$SETTINGS/yards/default/config.env" \
-    || die 'profile disable did not edit the saved full list'
+  if [ "$PROFILE_REMOVAL_CHECKS" = 1 ]; then
+    operator_env grep -Fxq "ENVIRONMENT_PROFILES_REMOVE='user-dotfiles'" "$SETTINGS/yards/default/config.env" \
+      && ! operator_env grep -q '^ENVIRONMENT_PROFILES=' "$SETTINGS/yards/default/config.env" \
+      || die 'profile disable did not save the removal'
+    expect_user_dotfiles_selected 'the disable' no
+  else
+    ! operator_env grep -Eq '^ENVIRONMENT_PROFILES_(ADD|REMOVE)=' "$SETTINGS/yards/default/config.env" \
+      || die 'profile disable did not edit the saved full list'
+  fi
+}
+
+expect_user_dotfiles_selected() {
+  local stage="$1" want="$2" selected actual=no
+  [ "$PROFILE_REMOVAL_CHECKS" = 1 ] || return 0
+  selected="$(effective_default_profiles)" || die "cannot read the profiles after $stage"
+  case " $selected " in *' user-dotfiles '*) actual=yes ;; esac
+  [ "$actual" = "$want" ] || die "user-dotfiles selected=$actual after $stage, want $want: $selected"
+  ok "user-dotfiles selected=$actual after $stage"
 }
 
 seed_host_instruction_copy() {
@@ -1102,6 +1127,7 @@ else
     && jq -e '(.outcome // .inspection.outcome).status == "ready"' "$STATE_ROOT/rollback-migrate-check.log" >/dev/null \
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
+  expect_user_dotfiles_selected 'the rollback' yes
   expect_pq_value 'rollback' TOKEN=pu-pq-2
   ok "v$OLD_VERSION reads the post-quantum value the candidate wrote"
   [ "$RENAME_CHECKS" = 0 ] || {
@@ -1121,6 +1147,7 @@ else
   [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
     || die 'update after rollback did not reactivate the candidate'
   assert_ready
+  expect_user_dotfiles_selected 'the update after rollback' no
   [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'update after rollback'
   expect_pq_value 'update after rollback' TOKEN=pu-pq-2
   printf 'TOKEN=pu-pq-3' | operator_yard keys rotate "$PQ_CREDENTIAL" --yes >"$STATE_ROOT/pq-rotate.log" 2>&1 \

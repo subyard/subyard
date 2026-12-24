@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -46,17 +47,14 @@ func (reporter provisionReporter) ProfileCompleted(name string) {
 	fmt.Fprintf(reporter.output, "  [ ok ] provisioned %s\n", name)
 }
 
-// provisionRequest is a provision invocation. scope is the settings level that
-// records a newly enabled profile.
 type provisionRequest struct {
 	profile string
 	list    bool
-	scope   config.SettingScope
+	scope   config.SettingScope // records a newly enabled profile
 }
 
 func parseProvisionArguments(arguments []string) (provisionRequest, error) {
-	request := provisionRequest{scope: config.ScopeYard}
-	scoped := false
+	request := provisionRequest{}
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
 		switch argument {
@@ -64,10 +62,10 @@ func parseProvisionArguments(arguments []string) (provisionRequest, error) {
 		case "-l", "--list":
 			request.list = true
 		case "--scope":
-			if index++; scoped || index == len(arguments) || !grammar.ProfileScope(arguments[index]) {
+			if index++; request.scope != "" || index == len(arguments) || !grammar.ProfileScope(arguments[index]) {
 				return request, errors.New("--scope accepts one of shared, host or yard")
 			}
-			scoped, request.scope = true, config.SettingScope(arguments[index])
+			request.scope = config.SettingScope(arguments[index])
 		case "--git":
 			return request, errors.New("provision saves a new profile in local settings; use config set ENVIRONMENT_PROFILES_ADD with --git to save it in Git")
 		case "-h", "--help":
@@ -88,7 +86,7 @@ func parseProvisionArguments(arguments []string) (provisionRequest, error) {
 	if request.list && request.profile != "" {
 		return request, errors.New("--list does not accept a profile")
 	}
-	if scoped && request.profile == "" {
+	if request.scope != "" && request.profile == "" {
 		return request, errors.New("--scope requires a profile")
 	}
 	return request, nil
@@ -165,7 +163,7 @@ func (cli *CLI) prepareProvisionExecution(
 		}
 		bindings[name] = binding
 	}
-	return &provisionExecution{profiles: profiles, bindings: bindings, explicitProfile: want, scope: request.scope}, nil
+	return &provisionExecution{profiles: profiles, bindings: bindings, explicitProfile: want, scope: cmp.Or(request.scope, config.ScopeYard)}, nil
 }
 
 func provisionableProfiles(root string) ([]string, error) {

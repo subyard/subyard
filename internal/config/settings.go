@@ -107,8 +107,7 @@ type settingTracker struct {
 	dead                  []DeadAssignment
 }
 
-// settingUnion is a setting whose levels combine instead of replacing each
-// other: its combined value and the layers that take part in it.
+// settingUnion is the combined value of a setting and the layers that take part in it.
 type settingUnion struct {
 	value  string
 	layers map[settingLayerID]bool

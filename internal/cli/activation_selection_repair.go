@@ -96,7 +96,7 @@ func (cli *CLI) runActivationSelectionRepair(ctx context.Context, yard string, f
 			var removal config.PersistentAssignment
 			definitions, loadErr := profile.Load(cli.options.RepositoryRoot)
 			if loadErr == nil {
-				removal, loadErr = loaded.ProfileRemovalAssignment(id)
+				removal = loaded.ProfileRemovalAssignment(id)
 				name, selected = removal.Name, strings.Fields(removal.Value)
 			}
 			if loadErr == nil && !loaded.Catalog.RetiredProfile(id) && !slices.ContainsFunc(definitions, func(d profile.Definition) bool { return d.Name == id }) {

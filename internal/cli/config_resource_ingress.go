@@ -29,9 +29,7 @@ func (cli *CLI) checkResourceConfigChange(ctx context.Context, loaded config.Loa
 		}
 		affected := false
 		switch request.name {
-		case "ENVIRONMENT_PROFILES":
-			affected = request.action == "unset" || !slices.Contains(strings.Fields(request.value), definition.Profile)
-		case config.ProfileAddSetting, config.ProfileRemoveSetting:
+		case config.ProfileListSetting, config.ProfileAddSetting, config.ProfileRemoveSetting:
 			affected = !loaded.ProfileSelectedWith(request.scope, request.git, request.name, value, definition.Profile)
 		case "YARD_TEMPLATE":
 			affected = request.action == "unset" || request.value != loaded.Environment[request.name]

@@ -180,10 +180,9 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 					ownerapi.ProfileList
 					Source     config.SettingResolution   `json:"source"`
 					Overridden []config.SettingResolution `json:"overridden"`
-					// Levels are the deciding and overridden settings by profile;
-					// ListRemoval drops the saved list that hides lower levels.
+					// ListRemoval are the commands that drop a hiding list and keep its profiles.
 					Levels      map[string][]config.ProfileStep `json:"levels"`
-					ListRemoval string                          `json:"list_removal,omitempty"`
+					ListRemoval []string                        `json:"list_removal,omitempty"`
 				}{list, source, overridden, loaded.EnvironmentProfiles.Steps, listRemoval})
 				return
 			}
@@ -197,8 +196,8 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 					fmt.Fprintf(cli.options.Stdout, "    provisioning required (run: %s provision %s)\n", cli.yardHint(loaded.Context), entry.Name)
 				}
 			}
-			if listRemoval != "" {
-				fmt.Fprintf(cli.options.Stdout, "  %s is a full list: it hides the default profiles and the lower settings levels, shared included.\n    to follow them again, run: %s\n", hiding.Source(), listRemoval)
+			if len(listRemoval) != 0 {
+				fmt.Fprintf(cli.options.Stdout, "  %s is a full list: it hides the default profiles and the lower settings levels, shared included.\n    A list of host scope also sets the other yards of this host.\n    to follow them again and keep every profile, run in this order:\n      %s\n", hiding.Source(), strings.Join(listRemoval, "\n      "))
 			}
 			for _, entry := range overridden {
 				fmt.Fprintf(cli.options.Stdout, "  overridden: %s (%s scope, %s:%d)\n", entry.Status, entry.Scope, entry.Path, entry.Line)
@@ -336,10 +335,12 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	}
 	var content []byte
 	var push *preparedCommand
+	pushState := ""
 	if selectionChanged && request.Git {
 		if push, err = prepared.prepareProfilePush(ctx, scope, edit); err != nil {
 			return err
 		}
+		pushState = push.exactState
 	} else if selectionChanged {
 		if content, err = cli.catalog.EditPersistentAssignmentsContent(path, before.Content, edit.Assignments); err != nil {
 			return err
@@ -390,13 +391,6 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if selectionChanged {
 		consequences = append(consequences, "save "+describeProfileEdit(edit)+" at "+request.Scope+" scope for yard "+loaded.Context.YardName)
 	}
-	if hiding, removal := loaded.ProfileListRemoval(); selectionChanged && edit.List && removal != "" {
-		fmt.Fprintf(cli.options.Stderr, "%s is a full list and stays one; it hides the shared and host profile settings. To follow them, run: %s\n", hiding.Source(), removal)
-	}
-	pushState := ""
-	if push != nil {
-		pushState = push.exactState
-	}
 	if !converged {
 		consequences = append(consequences, request.Verb+" profile "+request.ID+" in yard "+loaded.Context.YardName)
 	}
@@ -406,13 +400,11 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		action = "profile.setup"
 	}
 	prepared.exactState = appoperation.StateDigest(struct {
-		Inputs, Connection, Setup, Yard, Runtime string
-		Push                                     string
-		Edits                                    []config.PersistentAssignment
-		Selection                                config.PersistentFileSnapshot
-		Keys                                     application.ReconcilePlan
-		Artifacts                                []ports.TeardownArtifact
-	}{inputs.binding(), connection, (&initExecution{profileSetup: setups}).stateBinding(), yardBinding, runtimeBinding, pushState, edit.Assignments, before, keysPlan, artifacts})
+		Inputs, Connection, Setup, Yard, Runtime, Push, Edits string
+		Selection                                             config.PersistentFileSnapshot
+		Keys                                                  application.ReconcilePlan
+		Artifacts                                             []ports.TeardownArtifact
+	}{inputs.binding(), connection, (&initExecution{profileSetup: setups}).stateBinding(), yardBinding, runtimeBinding, pushState, describeProfileEdit(edit), before, keysPlan, artifacts})
 	prepared.stepsComplete, prepared.executeNoOp = true, true
 	prepared.steps = func() []domain.OperationStep {
 		var steps []domain.OperationStep
@@ -443,6 +435,9 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 				}
 			} else {
 				add("profile.selection", path, firstNonempty(describeProfileEdit(edit), "profile "+request.ID+" selection"), "read effective yard profile selection", selectionChanged)
+			}
+			if edit.List && selectionChanged && loaded.Context.YardName == "default" {
+				steps[len(steps)-1].Desired += "; it stays a full list that hides the shared and host profile settings (profile list shows how to drop it)"
 			}
 			if !removed {
 				add("profile.runtime", loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName+":"+request.ID, "profile "+request.Verb+" converged", "selected profile owner hook --check", !converged)
@@ -603,12 +598,15 @@ func profileSubject(yard string, request grammar.Profile) releasegate.Subject {
 	return subject
 }
 
-// prepareProfilePush plans the edit as ordinary Git authoring. The profile
-// command shows its steps and executes it under its own confirmation.
+// prepareProfilePush plans the edit as Git authoring that the profile command executes.
 func (prepared *preparedCommand) prepareProfilePush(ctx context.Context, scope config.SettingScope, edit config.ProfileEdit) (*preparedCommand, error) {
 	requests := make([]configAuthoringRequest, 0, len(edit.Assignments))
 	for _, assignment := range edit.Assignments {
-		requests = append(requests, configAuthoringRequest{action: "set", name: assignment.Name, value: assignment.Value, scope: scope, git: true, storage: "--git"})
+		action := "set"
+		if assignment.Unset {
+			action = "unset"
+		}
+		requests = append(requests, configAuthoringRequest{action: action, name: assignment.Name, value: assignment.Value, scope: scope, git: true, storage: "--git"})
 	}
 	push := &preparedCommand{CLI: prepared.CLI, Loaded: prepared.Loaded}
 	if err := push.prepareConfigPush(ctx, configSyncPushOptions{message: configGitAuthoringMessage(requests), authoring: requests}); err != nil {

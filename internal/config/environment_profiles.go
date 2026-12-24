@@ -21,8 +21,7 @@ type EnvironmentProfileSelection struct {
 	// ones a newer release added. They stay requested and are never effective.
 	// Diagnostics count them; the names are not rendered.
 	Unknown []string `json:"-"`
-	// Levels are the settings layers the selection was folded from, in
-	// precedence order; Steps are the decisions of those levels by profile.
+	// Levels are the folded settings layers; Steps are their decisions by profile.
 	Levels []ProfileLevel           `json:"-"`
 	Steps  map[string][]ProfileStep `json:"-"`
 }
@@ -138,8 +137,7 @@ func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment
 	}
 	tracker.environmentProfiles = selection
 	values["ENVIRONMENT_PROFILES"] = strings.Join(selection.Effective, " ")
-	// The effective set carries the result. Hooks and child processes must not
-	// apply the additions and removals to it again.
+	// Hooks and child processes must not apply them to the effective set again.
 	delete(values, ProfileAddSetting)
 	delete(values, ProfileRemoveSetting)
 	return nil

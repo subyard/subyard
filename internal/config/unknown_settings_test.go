@@ -203,7 +203,7 @@ func TestUnknownProfilesAreNeverEffectiveAndSelectNoDefault(t *testing.T) {
 		if explanation := loaded.EnvironmentProfileSelectionExplanation(); strings.Contains(explanation, "futureprofile") || !strings.Contains(explanation, "; 1 unknown to this release and ignored") {
 			t.Fatalf("explanation = %q", explanation)
 		}
-		planned, err := WithEnvironmentProfiles(loaded, append(slices.Clone(selection.Requested), "legacy"))
+		planned, err := plannedProfileList(loaded, append(slices.Clone(selection.Requested), "legacy"))
 		if err != nil || slices.Contains(planned.EnvironmentProfiles.Effective, "futureprofile") || slices.Contains(planned.EnvironmentProfiles.Effective, "declared") {
 			t.Fatalf("planned selection = %#v %v", planned.EnvironmentProfiles, err)
 		}

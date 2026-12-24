@@ -232,9 +232,3 @@ func checkProfileConstraints(configDir, yard string, values environment, availab
 	}
 	return domain.CollectRefusals(refusals...)
 }
-
-// WithEnvironmentProfiles validates a planned full list without writing settings.
-func WithEnvironmentProfiles(loaded Loaded, profiles []string) (Loaded, error) {
-	return loaded.withProfileLevels(append(slices.Clone(loaded.EnvironmentProfiles.Levels),
-		ProfileLevel{Scope: ScopeYard, Values: map[string]string{ProfileListSetting: strings.Join(profiles, " ")}}))
-}

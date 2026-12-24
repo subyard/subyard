@@ -7,10 +7,8 @@ import (
 	"strings"
 )
 
-// The profile set of a yard is folded over the settings layers in precedence
-// order. ENVIRONMENT_PROFILES resets the set at its level; then the level's
-// additions and its removals apply. Without a list the declared defaults of
-// the yard are the initial set.
+// The profile set of a yard starts from its declared defaults. In each settings
+// layer, in precedence order, a list resets it, then additions and removals apply.
 const (
 	ProfileListSetting   = "ENVIRONMENT_PROFILES"
 	ProfileAddSetting    = "ENVIRONMENT_PROFILES_ADD"
@@ -33,6 +31,8 @@ type ProfileLevel struct {
 	Values map[string]string
 	Lines  map[string]int
 	layer  settingLayerID
+	// saved marks an operator's settings file, git one of the Git source.
+	saved, git bool
 }
 
 // ProfileAction is what one level decides about one profile.
@@ -49,18 +49,14 @@ const (
 // ProfileStep records one level's decision. The last step of a profile
 // decides; the earlier ones are overridden.
 type ProfileStep struct {
-	Action  ProfileAction `json:"action"`
-	Setting string        `json:"setting,omitempty"`
-	Scope   SettingScope  `json:"scope,omitempty"`
-	Role    string        `json:"role,omitempty"`
-	Path    string        `json:"path,omitempty"`
-	Line    int           `json:"line,omitempty"`
-	layer   settingLayerID
-}
-
-// Selects reports whether the step leaves the profile in the set.
-func (step ProfileStep) Selects() bool {
-	return step.Action != ProfileExcluded && step.Action != ProfileRemoved
+	Action     ProfileAction `json:"action"`
+	Setting    string        `json:"setting,omitempty"`
+	Scope      SettingScope  `json:"scope,omitempty"`
+	Role       string        `json:"role,omitempty"`
+	Path       string        `json:"path,omitempty"`
+	Line       int           `json:"line,omitempty"`
+	layer      settingLayerID
+	saved, git bool
 }
 
 type profileFold struct {
@@ -76,16 +72,9 @@ func (level ProfileLevel) AppliesTo(yard string) bool {
 	return level.Scope == ScopeYard || yard == "default"
 }
 
-// Git reports whether the level is stored in the Git settings source.
-func (level ProfileLevel) Git() bool { return strings.HasPrefix(level.Role, "Git ") }
-
-func (level ProfileLevel) operator() bool {
-	return level.Role == "scalar settings" || level.Role == "Git scalar settings"
-}
-
 func (level ProfileLevel) step(action ProfileAction, setting string) ProfileStep {
 	return ProfileStep{Action: action, Setting: setting, Scope: level.Scope, Role: level.Role,
-		Path: level.Path, Line: level.Lines[setting], layer: level.layer}
+		Path: level.Path, Line: level.Lines[setting], layer: level.layer, saved: level.saved, git: level.git}
 }
 
 func foldProfileLevels(yard string, defaults []string, levels []ProfileLevel) profileFold {
@@ -97,10 +86,8 @@ func foldProfileLevels(yard string, defaults []string, levels []ProfileLevel) pr
 	for index, level := range levels {
 		if value, assigned := level.Values[ProfileListSetting]; assigned {
 			listed := strings.Fields(value)
-			for _, name := range fold.names {
-				if !slices.Contains(listed, name) {
-					record(name, level.step(ProfileExcluded, ProfileListSetting))
-				}
+			for _, name := range without(fold.names, listed...) {
+				record(name, level.step(ProfileExcluded, ProfileListSetting))
 			}
 			for _, name := range listed {
 				record(name, level.step(ProfileListed, ProfileListSetting))
@@ -110,25 +97,28 @@ func foldProfileLevels(yard string, defaults []string, levels []ProfileLevel) pr
 		if !level.AppliesTo(yard) {
 			continue
 		}
-		// A name in both settings of one level is removed.
-		removed := strings.Fields(level.Values[ProfileRemoveSetting])
 		for _, name := range strings.Fields(level.Values[ProfileAddSetting]) {
-			if slices.Contains(removed, name) {
-				continue
-			}
-			if !slices.Contains(fold.names, name) {
-				fold.names = append(fold.names, name)
-			}
+			fold.names = append(fold.names, without([]string{name}, fold.names...)...)
 			record(name, level.step(ProfileAdded, ProfileAddSetting))
 		}
-		for _, name := range removed {
+		for _, name := range strings.Fields(level.Values[ProfileRemoveSetting]) {
 			if slices.Contains(fold.names, name) {
-				fold.names = slices.DeleteFunc(fold.names, func(selected string) bool { return selected == name })
+				fold.names = without(fold.names, name)
 				record(name, level.step(ProfileRemoved, ProfileRemoveSetting))
 			}
 		}
 	}
 	return fold
+}
+
+// without copies names and leaves out the dropped ones.
+func without(names []string, dropped ...string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(dropped, name) })
+}
+
+// foldProfiles folds planned levels of the loaded yard.
+func (loaded Loaded) foldProfiles(levels []ProfileLevel) profileFold {
+	return foldProfileLevels(loaded.Context.YardName, loaded.Catalog.defaultProfiles(loaded.Context.YardName), levels)
 }
 
 func (fold profileFold) last(name string) ProfileStep {
@@ -165,13 +155,13 @@ func (settings Catalog) defaultProfiles(yard string) []string {
 	return names
 }
 
-// profileLevels lists every operator settings layer, assigned or not, and any
-// other layer that assigns a selection setting.
+// profileLevels lists all six operator layers and any other that assigns a selection setting.
 func (tracker *settingTracker) profileLevels() []ProfileLevel {
 	var levels []ProfileLevel
 	for _, layer := range tracker.layers {
 		level := ProfileLevel{Scope: SettingScope(layer.Scope), Role: layer.Role, Path: layer.Path,
-			Values: map[string]string{}, Lines: map[string]int{}, layer: layer.ID}
+			Values: map[string]string{}, Lines: map[string]int{}, layer: layer.ID,
+			saved: operatorSettingsLayer(layer), git: strings.HasPrefix(layer.Role, "Git ")}
 		for _, name := range profileSelectionSettings {
 			for _, assignment := range tracker.assignments[name] {
 				if assignment.Layer == layer.ID {
@@ -179,15 +169,14 @@ func (tracker *settingTracker) profileLevels() []ProfileLevel {
 				}
 			}
 		}
-		if operatorSettingsLayer(layer) || len(level.Values) != 0 {
+		if level.saved || len(level.Values) != 0 {
 			levels = append(levels, level)
 		}
 	}
 	return levels
 }
 
-// observeProfileLevels keeps which additions and removals take part, for the
-// setting traces: several levels of these settings are effective together.
+// observeProfileLevels records for the setting traces which additions and removals take part.
 func (tracker *settingTracker) observeProfileLevels(yard string, levels []ProfileLevel, fold profileFold) {
 	tracker.unions = map[string]settingUnion{}
 	for _, name := range []string{ProfileAddSetting, ProfileRemoveSetting} {
@@ -199,11 +188,7 @@ func (tracker *settingTracker) observeProfileLevels(yard string, levels []Profil
 				continue
 			}
 			union.layers[level.layer] = true
-			for _, value := range strings.Fields(level.Values[name]) {
-				if !slices.Contains(values, value) {
-					values = append(values, value)
-				}
-			}
+			values = append(values, without(strings.Fields(level.Values[name]), values...)...)
 		}
 		union.value = strings.Join(values, " ")
 		tracker.unions[name] = union
@@ -226,8 +211,7 @@ func (tracker *settingTracker) applyProfileLevels(yard string, values environmen
 func (loaded Loaded) withProfileLevels(levels []ProfileLevel) (Loaded, error) {
 	yard, configDir := loaded.Context.YardName, loaded.Context.Paths.ConfigDir
 	loaded.Environment = cloneEnvironment(loaded.Environment)
-	fold := foldProfileLevels(yard, loaded.Catalog.defaultProfiles(yard), levels)
-	loaded.Environment[ProfileListSetting] = strings.Join(fold.authored(), " ")
+	loaded.Environment[ProfileListSetting] = strings.Join(loaded.foldProfiles(levels).authored(), " ")
 	if err := validateProfileConstraints(configDir, yard, loaded.Environment); err != nil {
 		return Loaded{}, err
 	}
@@ -243,50 +227,45 @@ func (loaded Loaded) withProfileLevels(levels []ProfileLevel) (Loaded, error) {
 	return loaded, nil
 }
 
-// ProfileEdit is the change of one settings level that selects or drops one
-// profile. Without assignments the level already decides so.
+// ProfileEdit selects or drops one profile at one settings level. Without
+// assignments the level already decides so.
 type ProfileEdit struct {
 	Assignments []PersistentAssignment
-	// List reports that the level keeps its own full list, which the edit
-	// changes in place of the additions and removals.
-	List   bool
-	Loaded Loaded
+	List        bool // the level has its own full list, which the edit changes
+	Loaded      Loaded
 }
 
 // PlanProfileEdit plans the smallest edit of one level. A level with a full
 // list keeps it and has the list edited; no level gains one. It refuses an
-// edit that a higher level overrides, before anything is written.
+// edit that a higher level overrides or a higher list hides, before anything
+// is written.
 func (loaded Loaded) PlanProfileEdit(scope SettingScope, git bool, name string, enable bool) (ProfileEdit, error) {
 	yard := loaded.Context.YardName
 	if scope != ScopeYard && yard != "default" {
 		return ProfileEdit{}, fmt.Errorf("profile changes at %s scope apply only to yard default; select it with -Y default or use --scope yard", scope)
 	}
-	levels := slices.Clone(loaded.EnvironmentProfiles.Levels)
 	index := loaded.profileLevelIndex(scope, git)
-	if index < 0 {
-		return ProfileEdit{}, fmt.Errorf("profile settings at %s scope are unavailable", scope)
-	}
-	level := levels[index]
-	level.Values = maps.Clone(level.Values)
-	levels[index] = level
-	defaults := loaded.Catalog.defaultProfiles(yard)
-	_, list := level.Values[ProfileListSetting]
+	levels, values := loaded.editableProfileLevel(index)
+	_, list := values[ProfileListSetting]
 	edit := ProfileEdit{List: list}
 	selected := func(levels []ProfileLevel) bool {
-		return slices.Contains(foldProfileLevels(yard, defaults, levels).names, name)
+		return slices.Contains(loaded.foldProfiles(levels).names, name)
 	}
 	change := func(setting string, add bool) {
-		values := strings.Fields(level.Values[setting])
-		if slices.Contains(values, name) == add {
+		old := strings.Fields(values[setting])
+		if slices.Contains(old, name) == add {
 			return
 		}
+		names := without(old, name)
 		if add {
-			values = append(values, name)
-		} else {
-			values = slices.DeleteFunc(values, func(value string) bool { return value == name })
+			names = append(names, name)
 		}
-		level.Values[setting] = strings.Join(values, " ")
-		edit.Assignments = append(edit.Assignments, PersistentAssignment{Name: setting, Value: level.Values[setting]})
+		// An empty list still selects nothing; an empty addition or removal says nothing.
+		unset := len(names) == 0 && setting != ProfileListSetting
+		if values[setting] = strings.Join(names, " "); unset {
+			delete(values, setting)
+		}
+		edit.Assignments = append(edit.Assignments, PersistentAssignment{Name: setting, Value: strings.Join(names, " "), Unset: unset})
 	}
 	if enable {
 		change(ProfileRemoveSetting, false)
@@ -306,10 +285,23 @@ func (loaded Loaded) PlanProfileEdit(scope SettingScope, git bool, name string, 
 			change(ProfileRemoveSetting, true)
 		}
 	}
-	if selected(levels) != enable {
-		step := foldProfileLevels(yard, defaults, levels).last(name)
+	fold := loaded.foldProfiles(levels)
+	step, hidden := fold.last(name), selected(levels) != enable
+	if !hidden && len(edit.Assignments) != 0 && fold.reset > index {
+		step, hidden = levels[fold.reset].step(ProfileListed, ProfileListSetting), true
+	}
+	if hidden {
+		remedy := "remove that value first"
+		if step.saved {
+			remedy = "change it at that scope"
+			if step.Setting != ProfileListSetting {
+				remedy += ", or remove the whole setting with " + configUnsetCommand(yard, step.Setting, string(step.Scope), step.git)
+			} else if _, commands := loaded.ProfileListRemoval(); len(commands) != 0 {
+				remedy += ", or drop the full list with " + strings.Join(commands, " && ")
+			}
+		}
 		return ProfileEdit{}, fmt.Errorf("%s decides profile %q for yard %s, so a change at %s scope would have no effect here; %s",
-			step.Source(), name, yard, scope, step.unset(yard))
+			step.Source(), name, yard, scope, remedy)
 	}
 	edit.Loaded = loaded
 	if len(edit.Assignments) == 0 {
@@ -322,40 +314,38 @@ func (loaded Loaded) PlanProfileEdit(scope SettingScope, git bool, name string, 
 
 // ProfileRemovalAssignment is the one assignment at the local yard level that
 // drops a profile. Recovery of an interrupted activation edits one setting.
-func (loaded Loaded) ProfileRemovalAssignment(name string) (PersistentAssignment, error) {
-	edit, err := loaded.PlanProfileEdit(ScopeYard, false, name, false)
-	if err != nil || len(edit.Assignments) == 1 {
-		return append(edit.Assignments, PersistentAssignment{})[0], err
+func (loaded Loaded) ProfileRemovalAssignment(name string) PersistentAssignment {
+	setting, values := ProfileRemoveSetting, loaded.EnvironmentProfiles.Levels[loaded.profileLevelIndex(ScopeYard, false)].Values
+	if _, list := values[ProfileListSetting]; list && !slices.Contains(strings.Fields(values[ProfileAddSetting]), name) {
+		setting = ProfileListSetting
 	}
-	values := loaded.EnvironmentProfiles.Levels[loaded.profileLevelIndex(ScopeYard, false)].Values
-	if edit.List && len(edit.Assignments) == 0 {
-		return PersistentAssignment{Name: ProfileListSetting, Value: values[ProfileListSetting]}, nil
+	names := without(strings.Fields(values[setting]), name)
+	if setting == ProfileRemoveSetting {
+		names = append(names, name)
 	}
-	removed := strings.Fields(values[ProfileRemoveSetting])
-	if !slices.Contains(removed, name) {
-		removed = append(removed, name)
-	}
-	return PersistentAssignment{Name: ProfileRemoveSetting, Value: strings.Join(removed, " ")}, nil
+	return PersistentAssignment{Name: setting, Value: strings.Join(names, " ")}
 }
 
 // ProfileSelectedWith reports whether a profile stays selected after one local
 // or Git assignment; a nil value removes the assignment.
 func (loaded Loaded) ProfileSelectedWith(scope SettingScope, git bool, setting string, value *string, profile string) bool {
-	levels := slices.Clone(loaded.EnvironmentProfiles.Levels)
-	if index := loaded.profileLevelIndex(scope, git); index >= 0 {
-		levels[index].Values = maps.Clone(levels[index].Values)
-		delete(levels[index].Values, setting)
-		if value != nil {
-			levels[index].Values[setting] = *value
-		}
+	levels, values := loaded.editableProfileLevel(loaded.profileLevelIndex(scope, git))
+	if delete(values, setting); value != nil {
+		values[setting] = *value
 	}
-	yard := loaded.Context.YardName
-	return slices.Contains(foldProfileLevels(yard, loaded.Catalog.defaultProfiles(yard), levels).names, profile)
+	return slices.Contains(loaded.foldProfiles(levels).names, profile)
+}
+
+// editableProfileLevel copies the levels with one level's values to change.
+func (loaded Loaded) editableProfileLevel(index int) ([]ProfileLevel, map[string]string) {
+	levels := slices.Clone(loaded.EnvironmentProfiles.Levels)
+	levels[index].Values = maps.Clone(levels[index].Values)
+	return levels, levels[index].Values
 }
 
 func (loaded Loaded) profileLevelIndex(scope SettingScope, git bool) int {
 	return slices.IndexFunc(loaded.EnvironmentProfiles.Levels, func(level ProfileLevel) bool {
-		return level.operator() && level.Scope == scope && level.Git() == git
+		return level.saved && level.Scope == scope && level.git == git
 	})
 }
 
@@ -365,45 +355,43 @@ func (step ProfileStep) Source() string {
 		return "profile default"
 	}
 	storage := ""
-	if strings.HasPrefix(step.Role, "Git ") {
+	if step.git {
 		storage = "Git "
 	}
 	return fmt.Sprintf("%s (%s%s scope, %s:%d)", step.Setting, storage, step.Scope, step.Path, step.Line)
 }
 
-// unset names the command that removes the deciding assignment.
-func (step ProfileStep) unset(yard string) string {
-	level := ProfileLevel{Role: step.Role}
-	if !level.operator() {
-		return "remove that value first"
-	}
-	return "change it at that scope, or remove the whole setting with " + configUnsetCommand(yard, step.Setting, string(step.Scope), level.Git())
-}
-
 func configUnsetCommand(yard, name, scope string, git bool) string {
-	storage := "--local"
-	if git {
-		storage = "--git"
-	}
-	return fmt.Sprintf("yard -Y %s config unset %s --scope %s %s", yard, name, scope, storage)
+	return fmt.Sprintf("yard -Y %s config unset %s --scope %s %s", yard, name, scope, storageFlag(git))
 }
 
-// ProfileListRemoval is the command that removes the saved full list that hides
-// the shared, host and default profiles of yard default. It is "" elsewhere:
-// a list of another yard hides nothing there.
-func (loaded Loaded) ProfileListRemoval() (ProfileStep, string) {
-	if loaded.Context.YardName != "default" {
-		return ProfileStep{}, ""
+func storageFlag(git bool) string {
+	if git {
+		return "--git"
 	}
+	return "--local"
+}
+
+// ProfileListRemoval finds the saved full list that hides the shared, host and
+// default profiles of yard default, with the commands that drop it. They first
+// save the profiles that only the list selects as additions of the yard. There
+// are none elsewhere: a list of another yard hides nothing there.
+func (loaded Loaded) ProfileListRemoval() (ProfileStep, []string) {
 	levels := loaded.EnvironmentProfiles.Levels
-	for index := len(levels) - 1; index >= 0; index-- {
-		if _, assigned := levels[index].Values[ProfileListSetting]; assigned {
-			if !levels[index].operator() {
-				return ProfileStep{}, ""
-			}
-			step := levels[index].step(ProfileListed, ProfileListSetting)
-			return step, configUnsetCommand("default", ProfileListSetting, string(step.Scope), levels[index].Git())
-		}
+	fold := loaded.foldProfiles(levels)
+	if loaded.Context.YardName != "default" || fold.reset < 0 || !levels[fold.reset].saved {
+		return ProfileStep{}, nil
 	}
-	return ProfileStep{}, ""
+	step := levels[fold.reset].step(ProfileListed, ProfileListSetting)
+	levels, values := loaded.editableProfileLevel(fold.reset)
+	delete(values, ProfileListSetting)
+	lost := without(without(fold.names, loaded.foldProfiles(levels).names...), loaded.EnvironmentProfiles.Unknown...)
+	var commands []string
+	if index := loaded.profileLevelIndex(ScopeYard, step.git); len(lost) != 0 {
+		// The assignment replaces the yard's additions, so it repeats them.
+		added := without(strings.Fields(levels[index].Values[ProfileAddSetting]), lost...)
+		commands = append(commands, fmt.Sprintf("yard -Y default config set %s '%s' --scope yard %s", ProfileAddSetting,
+			strings.Join(append(added, lost...), " "), storageFlag(step.git)))
+	}
+	return step, append(commands, configUnsetCommand("default", ProfileListSetting, string(step.Scope), step.git))
 }

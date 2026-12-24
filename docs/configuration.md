@@ -705,7 +705,8 @@ A higher level can therefore bring back what a lower one removed. Rules to know:
 - At `shared` and `host` scope the two settings reach only the yard `default`. Another yard,
   including one made from a template, takes them only at its own `yard` scope.
 - A list hides everything below it. Subyard never converts or removes a saved list:
-  `yard profile list` says that it hides the lower levels and prints the command that removes it.
+  `yard profile list` says that it hides the lower levels and prints the commands that
+  [replace it](#replacing-a-full-profile-list) without losing a profile.
 - `ENVIRONMENT_PROFILES` itself is not allowed at `shared` scope, and neither addition nor removal
   can come from the command environment.
 - A profile that this release does not ship, or that this yard's role does not permit, is left out
@@ -728,7 +729,32 @@ the machine that runs the command. Elsewhere `yard config sync` names the newly 
 `yard init` or `yard provision PROFILE` installs them.
 
 Releases through 0.42.0 ignore both settings with a notice: after a rollback, or on a host that is not
-updated yet, additions are absent and removed defaults are selected again.
+updated yet, additions are absent and removed defaults are selected again. To keep the set across a
+rollback, save it as a full list first:
+`yard config set ENVIRONMENT_PROFILES "<effective names>" --scope yard`, with the names that
+`yard config show ENVIRONMENT_PROFILES` prints as effective.
+
+#### Replacing a full profile list
+
+Removing a saved `ENVIRONMENT_PROFILES` list on its own deselects every profile that only the list
+names; their services keep running unselected. Save those names as additions first. Run the commands
+that `yard profile list` prints, in their order, for example:
+
+```sh
+yard -Y default config set ENVIRONMENT_PROFILES_ADD 'android github' --scope yard --local
+yard -Y default config unset ENVIRONMENT_PROFILES --scope yard --local
+```
+
+`config set` replaces the value, so the printed additions include the ones already saved. When the
+list holds nothing beyond the defaults and lower levels, only the second command is printed. Defaults
+that the list left out are selected afterwards; keep one out with
+`yard profile disable PROFILE`.
+
+A list at `host` scope (`--scope host` in the second command) also applies to the other yards of the
+host, including yards made from a template. `yard profile list` covers only the yard `default`. For
+every other yard without its own list, first save the profiles that it needs with
+`yard -Y NAME config set ENVIRONMENT_PROFILES_ADD '<names>' --scope yard`, then remove the host list
+and compare `yard -Y NAME config show ENVIRONMENT_PROFILES` with the set before.
 
 The shipped `test-vms` role has `ALLOWS_CODING_TOOLS=false`. Its inherited tools are
 suppressed, explicit nonempty selections fail, and agent-only utilities such as
@@ -1814,8 +1840,8 @@ yard -Y default provision android
 ```
 
 The Git save commits and pushes immediately. A saved `ENVIRONMENT_PROFILES` list of the yard
-hides the addition; remove it with `yard -Y default config unset ENVIRONMENT_PROFILES
---scope yard` to follow the shared settings. `--apply` refreshes materialized file settings and
+hides the addition; [replace the list](#replacing-a-full-profile-list) to follow the shared
+settings. `--apply` refreshes materialized file settings and
 is not required for scalar profile selection. Remote writes and provisioning run on the selected
 owner host.
 

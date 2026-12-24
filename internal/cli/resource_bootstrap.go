@@ -426,8 +426,7 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 	return nil
 }
 
-// initWritesSelection reports that init publishes the profile edit together
-// with the integration selection, because both change the same file.
+// initWritesSelection reports that init publishes the profile edit with its own, in one file.
 func (bootstrap *profileBootstrap) initWritesSelection() bool {
 	return bootstrap.init != nil && bootstrap.init.integrationSelection != nil && bootstrap.init.integrationSelection.write != nil &&
 		bootstrap.init.integrationSelection.write.Path == bootstrap.selectionPath

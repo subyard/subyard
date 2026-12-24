@@ -254,7 +254,7 @@ func (cli *CLI) configGitScalarsRefusal(loaded config.Loaded, requests []configA
 func configSetAssignments(requests []configAuthoringRequest) []config.PersistentAssignment {
 	assignments := make([]config.PersistentAssignment, 0, len(requests))
 	for _, request := range requests {
-		assignments = append(assignments, config.PersistentAssignment{Name: request.name, Value: request.value})
+		assignments = append(assignments, config.PersistentAssignment{Name: request.name, Value: request.value, Unset: request.action == "unset"})
 	}
 	return assignments
 }

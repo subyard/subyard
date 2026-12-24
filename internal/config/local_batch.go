@@ -257,10 +257,9 @@ func (batch *localBatch) checkConstraints(options LoadOptions, root, configDir, 
 			_, err := walkIntegrationDependencies(values, requested, nil, batch)
 			refusals = append(refusals, refusalCauses(err)...)
 		case ProfileListSetting, ProfileAddSetting:
-			if assignment.Name == ProfileAddSetting && batch.scope != ScopeYard {
-				continue // only eligibility decides about a shared or host addition
-			}
-			if !assignment.Valid || values[assignment.Name] != assignment.Value {
+			// Only eligibility decides about a shared or host addition.
+			checked := assignment.Name == ProfileListSetting || batch.scope == ScopeYard
+			if checked && (!assignment.Valid || values[assignment.Name] != assignment.Value) {
 				authored := cloneEnvironment(values)
 				profiles := slices.DeleteFunc(strings.Fields(assignment.Value), func(name string) bool { return !domain.SafeName(name) })
 				authored[ProfileListSetting] = strings.Join(profiles, " ")

@@ -108,6 +108,7 @@ func (prepared *preparedCommand) attachConfigSync(execution *configSyncExecution
 		copyCLI := cli.child(childOutput)
 		copyCLI.options.Stdout, copyCLI.options.Stderr = output, output
 		applied := fresh
+		before, _ := cli.configSyncLocalYards(loaded)
 		if execution.changed() {
 			applied, err = execution.run(ctx, copyCLI, domain.AdapterRequest{OperationID: prepared.Plan.OperationID})
 			if err != nil {
@@ -129,7 +130,7 @@ func (prepared *preparedCommand) attachConfigSync(execution *configSyncExecution
 				return domain.AdapterResult{}, err
 			}
 		}
-		copyCLI.writeConfigSyncFollowups(loaded, applied, execution.consumers != nil)
+		copyCLI.writeConfigSyncFollowups(loaded, applied, execution.consumers != nil, before)
 		return configPreparedResult(prepared), nil
 	}
 }
