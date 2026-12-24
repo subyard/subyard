@@ -304,6 +304,32 @@ def snapshot(root):
     }
 
 
+def kill_session(session):
+    """Kill every process of an owned session. Adapters run in process groups of their own."""
+    deadline = time.monotonic() + 60
+    while True:
+        alive = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                # The command name may contain spaces; the state follows its closing parenthesis.
+                state, _, _, owner = (entry / "stat").read_text().rpartition(")")[2].split()[:4]
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if int(owner) == session and state not in "ZX":
+                alive.append(int(entry.name))
+        if not alive:
+            return
+        require(time.monotonic() < deadline, f"interrupted session still runs processes: {alive}")
+        for pid in alive:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # A privileged helper cannot be killed here; wait for it to end.
+        time.sleep(0.02)
+
+
 def run_process(command, env, timeout, input_text=None, interrupt_checkpoint=None,
                 allow_failed_checkpoint=False):
     watch = None
@@ -374,7 +400,7 @@ def run_process(command, env, timeout, input_text=None, interrupt_checkpoint=Non
                     if (current is not None and current["checkpoint"] == checkpoint
                             and current["transaction"] != predecessor):
                         write_marker(current)
-                        os.killpg(child.pid, signal.SIGKILL)
+                        kill_session(child.pid)
                         observed = True
                         break
                     os.killpg(child.pid, signal.SIGCONT)

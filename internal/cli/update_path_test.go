@@ -3,7 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -261,6 +264,132 @@ func TestUpdateCommandResumesAnInterruptedHop(t *testing.T) {
 		if err != nil || resumed.Transaction != journal.Transaction || resumed.Checkpoint != releasetransition.JournalComplete {
 			t.Fatalf("plain=%t did not complete the exact journal %s: %+v, %v\n%s", plain, journal.Transaction, resumed, err, output)
 		}
+	}
+}
+
+// finishFirstInstaller publishes the bundle's version with the follow-up engine.
+const finishFirstInstaller = `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in --runtime-root) root=$2; shift 2 ;; --bundle) bundle=$2; shift 2 ;; --publish-only) shift ;; *) shift ;; esac
+done
+version=$(basename "$(dirname "$bundle")")
+destination="$root/releases/$version-f16d05ec6b29"
+install -d -m 0700 "$destination/bin" "$destination/config"
+sed "s/yard-engine 1\\.2\\.3/yard-engine $version/" "$UPDATE_FOLLOWUP_REPOSITORY/followup-engine" > "$destination/bin/yard-engine"
+chmod 0700 "$destination/bin/yard-engine"
+install -m 0600 "$UPDATE_FOLLOWUP_REPOSITORY/config/release-transition.json" "$destination/config/release-transition.json"
+(cd "$destination"; sha256sum ./bin/yard-engine ./config/release-transition.json > runtime-files.sha256)
+printf 'releases/%s-f16d05ec6b29\n' "$version"
+`
+
+// Below the minimum release a newer release never replaces an unfinished
+// update, whether yard update, an offline update or the installer selects it.
+// The commands the refusal prints work as printed: the first finishes the
+// exact unfinished journal, and only the next ones start another update.
+func TestUpdateBelowTheMinimumFinishesItsUnfinishedUpdateFirst(t *testing.T) {
+	const installed, unfinished, newest = "0.26.0", "0.27.0", "1.3.0"
+	cliFixture, root, environment, runtimeRoot := newUpdateFollowupFixture(t)
+	writeCLIFile(t, filepath.Join(root, "scripts", "install-runtime-release.sh"), finishFirstInstaller, 0o700)
+	engine := "#!/bin/sh\n[ \"${1:-}\" = --version ] || exit 64\nprintf 'yard-engine " + installed + "\\n'\n"
+	source := filepath.Join(runtimeRoot, "releases", installed+"-aaaaaaaaaaaa")
+	current := filepath.Join(runtimeRoot, "current")
+	if err := errors.Join(os.Rename(filepath.Join(runtimeRoot, "releases", "release-old"), source), os.Remove(current),
+		os.Symlink("releases/"+filepath.Base(source), current)); err != nil {
+		t.Fatal(err)
+	}
+	writeCLIFile(t, filepath.Join(source, "bin", "yard-engine"), engine, 0o700)
+	writeCLIFile(t, filepath.Join(source, "runtime-files.sha256"), fmt.Sprintf("%x  ./bin/yard-engine\n%x  ./config/release-transition.json\n",
+		sha256.Sum256([]byte(engine)), sha256.Sum256([]byte(cliUpdateFixtureRegistry))), 0o600)
+	original := http.DefaultTransport
+	http.DefaultTransport = latestReleaseTransport{tag: "v" + newest}
+	t.Cleanup(func() { http.DefaultTransport = original })
+	environment = append(environment, "UPDATE_FOLLOWUP_SCENARIO=interrupt")
+	run := func(extra []string, arguments ...string) (int, string) {
+		t.Helper()
+		for index, argument := range arguments {
+			if argument == "--version" {
+				serveFixtureRelease(t, root, arguments[index+1])
+			}
+		}
+		var stdout, stderr bytes.Buffer
+		program := cliFixture.New(Options{RepositoryRoot: root, Environment: append(slices.Clone(environment), extra...),
+			Arguments:  append(slices.Clone(arguments), "--runtime-root", runtimeRoot, "--yes"),
+			WorkingDir: root, Stdin: strings.NewReader(""), Prompt: &testkit.Prompt{}, Stdout: &stdout, Stderr: &stderr})
+		return program.Run(context.Background()), stdout.String() + stderr.String()
+	}
+	journalPath := filepath.Join(environmentValue(environment, "SUBYARD_CONFIG_HOME"), "release-transition", "v2", "journal.json")
+	journal := func() releasetransition.JournalRecord {
+		t.Helper()
+		journal, err := releasetransition.ParseJournal(mustReadCLIFile(t, journalPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return journal
+	}
+	active := func() string {
+		t.Helper()
+		link, err := os.Readlink(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version, _, _ := strings.Cut(strings.TrimPrefix(link, "releases/"), "-")
+		return version
+	}
+
+	if code, output := run(nil, "update", "--version", unfinished); code == 0 || active() != unfinished ||
+		journal().Checkpoint == releasetransition.JournalComplete {
+		t.Fatalf("the first update was not interrupted after activation: code=%d\n%s", code, output)
+	}
+	interrupted, before, activeBefore := journal(), mustReadCLIFile(t, journalPath), active()
+	serveFixtureRelease(t, root, newest)
+	var printed string
+	for name, selection := range map[string]struct {
+		environment []string
+		arguments   []string
+	}{
+		"explicit version": {nil, []string{"update", "--version", newest}},
+		"check":            {nil, []string{"update", "--version", newest, "--check"}},
+		"offline":          {nil, []string{"update", "--version", newest, "--offline"}},
+		"installer":        {[]string{releaseruntime.BootstrapDraftInput + "=" + strings.Repeat("a", 64)}, []string{"update", "--version", newest, "--offline"}},
+	} {
+		code, output := run(selection.environment, selection.arguments...)
+		_, next, found := strings.Cut(output, "an unfinished release transition must first be completed by the installed release that started it; next: ")
+		next, _, _ = strings.Cut(next, "\n")
+		if code == 0 || !found || printed != "" && next != printed {
+			t.Fatalf("%s: code=%d next=%q earlier=%q\n%s", name, code, next, printed, output)
+		}
+		if !bytes.Equal(mustReadCLIFile(t, journalPath), before) || active() != activeBefore {
+			t.Fatalf("%s changed the unfinished update", name)
+		}
+		printed = next
+	}
+
+	commands := strings.Split(printed, " && ")
+	for index, command := range commands {
+		arguments := strings.Fields(command)
+		if len(arguments) < 2 || arguments[0] != "yard" {
+			t.Fatalf("printed command %q in %q", command, printed)
+		}
+		code, output := run(nil, arguments[1:]...)
+		if code != 0 || journal().Checkpoint != releasetransition.JournalComplete {
+			t.Fatalf("printed command %d %q: code=%d\n%s", index, command, code, output)
+		}
+		if index == 0 && (journal().Transaction != interrupted.Transaction || active() != unfinished) {
+			t.Fatalf("%q left journal %s and release %s, want the unfinished %s of %s\n%s",
+				command, journal().Transaction, active(), interrupted.Transaction, unfinished, output)
+		}
+	}
+	if active() != newest {
+		t.Fatalf("%q ended on %s, want %s", printed, active(), newest)
+	}
+}
+
+func serveFixtureRelease(t *testing.T, root, version string) {
+	t.Helper()
+	name := "subyard-" + version + "-linux-" + runtime.GOARCH + ".tar.gz"
+	for _, suffix := range []string{"", ".sha256", ".manifest.json", ".provenance.json"} {
+		writeCLIFile(t, filepath.Join(root, "release", name+suffix), "fixture", 0o600)
 	}
 }
 

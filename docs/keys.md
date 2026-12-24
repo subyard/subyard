@@ -140,8 +140,10 @@ every host that shares them can read them:
   `ageRecipient` is `age1pq1…`. It writes no statement.
 - An existing host keeps its classic identity, recipient and actor. Its first credential write
   (a new value) or `yard keys sync` after the update, or `yard init`, adds `identity/age-pq.txt` and
-  the host's signed statement; `yard update` itself does not touch it. Peers learn it on the next
-  sync or trust, with no re-enrollment. Until then readiness shows it as drift and `yard keys status`
+  the host's signed statement. Updating to another release does not touch it. When `yard update` or
+  `yard migrate` repairs the active release and then runs `yard init` for a running yard with
+  [pending init-owned settings](configuration.md#applying-changes), that init adds it. Peers learn it
+  on the next sync or trust, with no re-enrollment. Until then readiness shows it as drift and `yard keys status`
   as `pq=pending`. If a write or sync cannot create it, it warns, the value is written classic, and
   the next write or sync retries; `yard init` refuses with the problem.
 - A new value (`add`, `import`, `rotate`, `rollback`, `resolve`, a setup change) is PQ when every

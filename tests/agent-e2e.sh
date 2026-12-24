@@ -6574,8 +6574,11 @@ for shape in ('missing-parent','late-parent','missing-journal','unrelated-rename
    result=wait(*args)
    parent_event=bool(result[0])
    return result
-  publisher='''import json,os,pathlib,signal,sys,time
+  publisher='''import json,os,pathlib,signal,subprocess,sys,time
 p,gate=map(pathlib.Path,sys.argv[1:3])
+# Like an adapter, this helper has its own process group and must not outlive the interruption.
+helper=subprocess.Popen(['sleep','300'],process_group=0)
+gate.with_name('helper').write_text(str(helper.pid))
 if sys.argv[3]=='present-journal':
  signal.pause()
  sys.exit(1)
@@ -6597,6 +6600,10 @@ signal.pause()
    result=run([sys.executable,'-c',publisher,str(journal),str(gate),shape],os.environ.copy(),timeout=60,interrupt_checkpoint=(journal,'reconciling',marker))
   assert result.returncode==-signal.SIGKILL,(shape,result)
   assert json.loads(marker.read_text())==expected,shape
+  if shape!='present-journal': # which may be interrupted before its helper starts
+   # A killed orphan may stay a zombie until its new parent reaps it.
+   helper=pathlib.Path('/proc',(root/'helper').read_text(),'stat')
+   assert not helper.exists() or helper.read_text().rpartition(')')[2].split()[0]=='Z',shape
   for artifact in (marker, root/'interrupted.stdout', root/'interrupted.stderr'):
    assert stat.S_IMODE(artifact.stat().st_mode)==0o600,artifact
 print('ok: first atomic journal observation')
