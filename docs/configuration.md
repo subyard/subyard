@@ -397,19 +397,7 @@ you want to apply the change. Host, yard and command values follow the scalar pr
 Restrict write access to the configuration repository to trusted operators.
 
 Upgrade all owner hosts before publishing a shared `DEV_SUDO` assignment. Runtimes before v0.31.0
-reject the shared scope and the values `yes`, `no` and `prompt`. Before downgrading below v0.31.0, remove every
-`DEV_SUDO` assignment, `1` and `0` included, and, if one was Git-backed, sync the removal while
-the runtime still supports it. A yard that runs the default needs nothing more before the
-downgrade: an older runtime reads its installed record. A yard that applied `yes` or `no` must
-also run `yard init` without the assignment before downgrading, because older runtimes refuse an
-installed record of either value. That includes a yard that kept `1` or `0`: release activation
-or `yard init` records them as `yes` and `no`. That init runs as `prompt` and publishes the
-grant, also for a `no` or `0` yard such as one from the Hermes and Amnezia presets. After the
-downgrade, v0.30.0's hooks drop the sudo prompts, so a published grant stays open without prompts
-until the next `yard init`. Run `yard init` for every yard immediately after the downgrade:
-v0.30.0 defaults to no grant and removes it. To keep passwordless sudo, set
-`DEV_SUDO=1` after the downgrade and before that init; set before the downgrade it records `yes`,
-which v0.30.0 refuses.
+reject the shared scope and the values `yes`, `no` and `prompt`.
 
 ### Git identity
 
@@ -1154,31 +1142,6 @@ In a new client, inspect `/status` for the managed file/drop-ins source and `/pe
 the effective rules. A higher-priority enterprise policy or a CLI without native drop-in support
 needs its own native acceptance; file presence does not prove that the client loaded it.
 
-Rollback to 0.31.0 replaces `50-subyard-git-approval.json` and leaves the newer drop-ins
-in place. Claude continues to read those files, so sudo prompts or the shared hook can survive
-that rollback. With both gates off, the surviving hook blocks wrapped Git and sudo forms
-instead of prompting for them. The [0.31.0 provisioner](https://github.com/subyard/subyard/blob/0fd4adec242550461bad568cf3b4193a69248737/config/agents/claude/provision.sh#L359)
-publishes only the Git drop-in.
-
-After rolling back to a release without split policies, such as 0.31.0, remove the
-leftover drop-ins by hand. `48-subyard-update-lock.json` only repeats the update lock, but
-`49-subyard-approval-hook.json` keeps the hook running and `51-subyard-sudo-approval.json`
-keeps the sudo prompts, so `DEV_SUDO` no longer controls them and wrapped forms can be
-blocked. Stop agent sessions before rollback, then back up these files in each affected yard
-before removing them. Preserve operator-owned policies and account for custom installation paths.
-From the owner host:
-
-```sh
-yard shell --root -- rm -f /etc/claude-code/managed-settings.d/48-subyard-update-lock.json \
-  /etc/claude-code/managed-settings.d/49-subyard-approval-hook.json \
-  /etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json
-yard init
-```
-
-Restart agent sessions only after this cleanup. Codex also leaves inert files under `/etc/codex/`:
-`49-subyard-approval-hook.toml`, `50-subyard-git-approval.rules.inc` and
-`51-subyard-sudo-approval.rules.inc`. Back up and remove these Subyard-managed fragments
-before `yard init`; 0.31.0 restores its combined `requirements.toml`.
 The rollback plan and result list the affected yard paths and manual recovery instructions.
 
 Use `claude --permission-mode default` and one-time approval when inspecting native terminal behavior; the yard's

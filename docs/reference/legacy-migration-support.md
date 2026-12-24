@@ -1,58 +1,57 @@
 ---
 title: Legacy migration support and reinstall policy
 status: accepted policy
-updated: 2026-11-27
+updated: 2026-12-24
 ---
 
 # Legacy migration support and reinstall policy
 
 ## Approved support boundary
 
-Direct update requires installed **v0.28.0 or newer**. Sources from v0.11.0 to below v0.28.0
-refuse with `source-anchor-required` before changing active runtime links, journals, settings or data.
-Run the published hop release, then retry the latest release:
+Direct update requires installed **v0.36.0 or newer**. Older sources refuse with
+`source-anchor-required` before changing active runtime links, journals, settings or data, and print
+the complete chain of published releases to take first:
 
-```sh
-yard update --version 0.28.1
-yard update
-```
+| Installed release | Command |
+| --- | --- |
+| v0.28.0 to v0.35.x | `yard update --version 0.42.0 && yard update` |
+| v0.11.0 to v0.27.x | `yard update --version 0.28.1 && yard update --version 0.42.0 && yard update` |
 
-After later boundary moves the refusal prints every hop from the installed version in order,
-for example `yard update --version 0.28.1 && yard update --version <next hop> && yard update`.
+Published v0.42.0 accepts direct updates only from v0.28.0, so older sources pass through v0.28.1.
 
-The **anchor** (v0.28.0, `UpdateAnchorVersion`) is the oldest accepted update source;
-installs that completed on v0.28.0 update directly. The **hop** (v0.28.1, `UpdateHopVersion`) is the
-release the refusal names. It is a fix release of the anchor series, because published v0.28.0 can
-stop an update from an older release at its first running VM yard with a pending disk-backed `/tmp`
-migration. Such a stopped install keeps an unfinished v0.28.0 journal that later releases cannot
-replace: re-run the [installer](../getting-started.md) for v0.28.1, then update normally. Launchers
-before v0.26.0 never reach the later release's refusal; see
+The **anchor** (v0.36.0, `UpdateAnchorVersion`) is the oldest release a direct update accepts and
+the oldest release to which rollback is still possible. It moves when a format boundary closes
+rollback to older releases: post-quantum credential ledgers and stores that name yards by stable ID
+closed it to v0.35.0 and older. The **hop** (v0.42.0, `UpdateHopVersion`) is the release the refusal
+names; it still accepts every source of the previous boundary, whose anchor was v0.28.0 and hop v0.28.1.
+
+Published v0.28.0 can stop an update from an older release at its first running VM yard with a
+pending disk-backed `/tmp` migration. Such an install keeps an unfinished v0.28.0 journal that
+releases after v0.28.x cannot replace: re-run the [installer](../getting-started.md) for v0.28.1,
+then take the rest of the chain. Launchers before v0.26.0 never reach the later release's refusal; see
 [Release migrations](../control-plane.md#release-migrations).
 
 The same boundary applies to the installer over an existing runtime and offline update. Immutable
-staging remains available for cleanup tooling. Rollback is limited by migration epochs: the
-NetworkManager device guard (`power-metadata` epoch 4, see
-[Release migrations](../control-plane.md#release-migrations)) refuses rollback to every published
-release through v0.29.0 as `rollback-incompatible`; rollback stays supported to retained releases
-at the same epochs. Incomplete or contradictory state cannot be repaired by comparing
+staging remains available for cleanup tooling. Declared
+[rollback boundaries](../control-plane.md#declared-rollback-boundaries) refuse rollback to v0.35.0
+and older. Incomplete or contradictory state cannot be repaired by comparing
 versions: exact unfinished transactions retain their sealed owner, artifacts and evidence.
-Any other unfinished transition while the installed release is below v0.28.0 refuses once with
-`next: yard update && yard update --version 0.28.1 && yard update`, or `yard update && yard update`
-when it already targets v0.28.0 or newer: the installed release first finishes its own journal. If
-it cannot, for example when `yard update` reports that the journal-selected release cannot provide
-a valid transition inspection (a v0.28.0 update stopped at a restarted VM yard), run the v0.28.1
-installer or use a later v0.28.x release that owns that recovery; do not uninstall.
+An unfinished transition while the installed release is below v0.36.0 refuses with
+`next: yard update && ` followed by the chain from the release that journal leaves active: the
+installed release first finishes its own journal. If it cannot, for example when `yard update` reports that the
+journal-selected release cannot provide a valid transition inspection, run the installer the refusal
+names, v0.28.1 below v0.28.0 and v0.42.0 from there on, or a later fix release of that series; do not uninstall.
 The anchor does not change `minimumEpochs`, persistent formats or retained history readers.
 
 Sources before **v0.11.0** retain full uninstall followed by the user's separate clean installation.
 This removal route deletes owned data only after its existing explicit confirmation; an update
-refusal never authorizes deletion. `yard update` prints the hop chain but does not walk it;
-there is no new bridge release.
+refusal never authorizes deletion. Launchers older than v0.36.0 print the chain; newer ones
+[walk later chains themselves](../control-plane.md#update-path).
 
 Retirement removes fresh V1 upgrades and journal imports, including unfinished source V1
 recovery. Source-version admission must refuse before changing the active installation and explain the full
-data removal and clean-install path. New rollback targets below the current migration epochs
-(v0.29.0 and older since `power-metadata` epoch 4) also refuse, but keep
+data removal and clean-install path. Rollback targets at or below a declared boundary or below
+the current migration epochs also refuse, but keep
 the current release active and offer no uninstall path. Refusal never deletes evidence. An installation that already completed its transition to supported V2 state
 remains supported, including necessary historical evidence and recovery bindings with legacy
 provenance. The source version, authoritative state and retained bindings must be assessed
@@ -80,7 +79,7 @@ preserved and are listed in the plan and final result. Full removal does not cla
 were deleted. Modern receipt-owned namespaces retain their existing deletion and stale-plan guards.
 
 
-The cutoff concerns legacy migration V1. Fresh v0.28.0+ updates, process V1, Ledger V2,
+The cutoff concerns legacy migration V1. Fresh updates from the anchor or newer, process V1, Ledger V2,
 recovery receipts and checkpoint-reader contracts retain their own compatibility requirements.
 The source-version cutoff does not raise the domain epoch floor or retire V2 checkpoint history.
 
@@ -129,9 +128,8 @@ data; this synthetic boundary does not claim an authenticated historical grant. 
 also verifies that continuation alone never authorizes full removal. Current-owned
 projects retain their ordinary repeatable initialization contract.
 
-Release acceptance runs the direct update from the anchor (v0.28.0, with agents) and from the
-previous published release if it is neither the anchor nor the hop. The hop row keeps the
-supported direct path covered by an agent-free `published:0.28.1` upgrade in Periodic E2E;
+Release acceptance and Periodic E2E run the direct update, with every agent, from the anchor, the
+hop and each `direct` row that no `published_classes` group covers;
 the host-free compatibility job uses the anchor. The immutable installer and archive digests live in
 [`published-upgrade-baselines.tsv`](../../dev/e2e/published-upgrade-baselines.tsv); its fourth column
 labels `anchor` and `hop` (both also direct, exactly one each), `direct` and `refusal` expectations;
@@ -139,13 +137,13 @@ labels `anchor` and `hop` (both also direct, exactly one each), `direct` and `re
 checks. Release preparation refuses if the previous published release is not a direct, anchor or hop
 row or local release tags are unavailable. Candidate versions must sort above their direct baselines.
 
-Published-release tests start at v0.28.0. The host-free compatibility job runs that
+Published-release tests start at the anchor. The host-free compatibility job runs that
 actual released caller's read-only update inspection and update to the packaged candidate,
 checking completed transition state and retained settings/data. CI caches downloads and
 rechecks immutable hashes. Periodic and release acceptance fixtures also install only
-v0.28.0 or newer; earlier source-upgrade/refusal and native legacy-uninstall scenarios
-are retired. The old-source matrix remains frozen in the v0.28.0 tag. Product admission,
-hop guidance, migration and recovery support is unchanged, with synthetic state and
+the anchor or newer; earlier source-upgrade/refusal and native legacy-uninstall scenarios
+are retired. Lanes for v0.28.0 to v0.35.0 remain frozen in the v0.42.0 tag, the older-source matrix in
+the v0.28.0 tag. Readers of finished history stay, with synthetic state and
 frozen format/ownership reader contracts retained in host-free tests.
 
 ### Interrupted full uninstall from v0.30.0 or older
@@ -156,12 +154,12 @@ resumes schema 1. `yard _uninstall-resume` and the saved-plan detection of `tear
 refuse such a plan before any confirmation or change, including permission repair. The refusal
 names the store's retained launcher when it is an executable regular file, since it remains the
 plan's recovery owner, and always v0.32.0 as the fallback: the last release that resumes schema 1. Keep the complete v0.32.0 asset set published permanently,
-as for every release a documented recovery route names. Rollback to v0.30.0 stays supported;
-a plan v0.30.0 saves after rollback is resumed by its own retained launcher.
+as for every release a documented recovery route names. Rollback to these releases is refused.
 
 ## Moving the update boundary
 
-Move the boundary when the supported matrix's cost or age justifies retiring a source path.
+The anchor is the oldest release to which rollback is still possible. Move it when a format boundary
+closes rollback to older releases.
 
 1. Publish the new anchor first. Keep the complete published asset sets (installer, archives,
    checksums, manifests and provenance) of every anchor and hop in the boundary table and every
@@ -200,13 +198,23 @@ Post-activation takeover of an anchor-series journal relies on the candidate sti
 anchor's activated state and on intact migration authority; removing that code makes takeover a
 refusal again. A defective hop is repaired by an anchor-series fix release, not a bridge release.
 
+### Published assets that must stay available
+
+Never delete or change the published assets of these releases:
+
+| Release | Needed by |
+| --- | --- |
+| v0.28.1 | First hop from v0.11.0 to v0.27.x, and the repair of a stopped v0.28.0 update |
+| v0.32.0 | [Interrupted full uninstall](#interrupted-full-uninstall-from-v0300-or-older) started by v0.28.0 to v0.30.0 |
+| v0.42.0 | Hop from v0.28.0 to v0.35.x, and the last hop from older sources |
+
 ### Input for removing pre-anchor code
 
 The boundary itself deletes no product code. A later removal (proved unreachable by build before
 deletion) starts from these facts of the current candidate:
 
 - **Unfinished journals it no longer continues:** every unfinished transition while the installed
-  release is from v0.11.0 to below v0.28.0, whoever started it: explicit `--version` selection refuses with
+  release is from v0.11.0 to below v0.36.0, whoever started it: explicit `--version` selection refuses with
   `source-anchor-required` in the outer caller, before candidate selection. Without `--version`,
   the installed release still finishes its own exact journal and retains its historical retry hints.
   The current engine no longer writes the v0.11.1/v0.21.0 historical replacements or delegates
@@ -220,9 +228,8 @@ deletion) starts from these facts of the current candidate:
   have no V1 files and does not inspect them. Completed V2 evidence and recovery bindings with
   legacy provenance remain readable. An unfinished `legacy-v1-import` journal requires its
   original V1 files and is outside this assumption; current tooling refuses it without writes.
-- **Lowest rollback target:** the first release with `power-metadata` epoch 4 (the NetworkManager
-  device guard). Rollback to v0.29.0 or older refuses before activation as `rollback-incompatible`;
-  rollback between releases at the same epochs stays supported.
+- **Lowest rollback target:** the anchor. Rollback to v0.35.0 or older refuses before activation as
+  `rollback-incompatible`.
 
 ## Existing compatibility inventory
 
@@ -262,11 +269,11 @@ The historical released producers and their retained contracts are:
 | v0.18.6 | Historical completed/interrupted source-repair producer; original-owner recovery stays in the anchor branch |
 | v0.18.1 | Historical process V1/Ledger V2 and checkpoint-reader bridge producer; current anchor refusal |
 | v0.19.0 | Historical independent completed domain history producer; current anchor refusal |
-| v0.21.0 Linux amd64 | Exact published migration-ledger owner-defect proof and separately consented standalone-candidate supersession through v0.25.1, whose registry matches, then the v0.28.1 hop; later candidates refuse the replacement and unknown artifacts fail closed |
+| v0.21.0 Linux amd64 | Exact published migration-ledger owner-defect proof and separately consented standalone-candidate supersession through v0.25.1, whose registry matches, then the v0.28.1 and v0.42.0 hops; later candidates refuse the replacement and unknown artifacts fail closed |
 
 Completed V2 journals and evidence retain their sealed runtime, registry and recovery bindings;
 they do not require reading original V1 files. The [released compatibility check](../../dev/verify-release-upgrades.py)
-pins official v0.28.0 archives on amd64 and arm64. Earlier binaries are no longer active
+pins official v0.36.0 archives on amd64 and arm64. Earlier binaries are no longer active
 test inputs; their migration and original-owner recovery corpora are frozen in the v0.28.0
 tag. Current Go tests retain accepted-history reader and immutable producer-template
 contracts without installing historical releases.
@@ -346,7 +353,7 @@ authority themselves; incompatible history blocks mutation.
 
 The frozen v0.28.0 released-caller acceptance established the matching-epoch bridge,
 synthetic future-epoch advance and epoch-2 rollback refusal using historical callers.
-Current released-caller acceptance starts at v0.28.0; Go contracts retain coverage of
+Current released-caller acceptance starts at the anchor; Go contracts retain coverage of
 checkpoint/projection and unfinished-owner readers.
 Published v0.18.1 has no sealed checkpoint-reader marker; it cannot itself serve as that reader bridge.
 
