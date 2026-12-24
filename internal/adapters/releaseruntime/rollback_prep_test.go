@@ -569,25 +569,25 @@ func TestPreparedDriftRoutesEachYardByRollbackObserve(t *testing.T) {
 	}
 }
 
-// The engine omits yard attribution beyond its wire limit, and the plan
-// stays within the operation step limit: step 2 stays reachable after
-// preparing more yards than a plan has steps.
+// Preparation converts every yard, and step 2 stays reachable when more yards
+// drift than the engine can attribute on the wire. The plan of many yards is
+// TestRollbackPreparationPlansOneStepPerConsequence.
 func TestRollbackPreparationOfEveryYardReachesTheRollback(t *testing.T) {
 	fixture := newPreparedRollbackFixture(t, preparedSample)
-	fixture.formats["named"] = 2
-	for index := 2; index < 300; index++ {
-		yard := fmt.Sprintf("y%03d", index)
-		declareRollbackPrepYard(t, fixture.home, yard)
-		fixture.formats[yard] = 2
-	}
+	fixture.formats["named"], fixture.formats["third"] = 2, 2
+	declareRollbackPrepYard(t, fixture.home, "third")
 	prepared, err := fixture.prepare(t)
-	if err != nil || len(prepared.Steps) != 2 || domain.ValidateOperationSteps(prepared.Steps) != nil ||
-		!strings.HasPrefix(prepared.Steps[0].Observed, "rollback-observe stale in 300 yards: default, named, ") || !strings.HasSuffix(prepared.Steps[0].Consequence, " and 271 more") {
+	if err != nil || len(prepared.Steps) != 2 || prepared.Steps[0].Observed != "rollback-observe stale in 3 yards: default, named, third" {
 		t.Fatalf("plan = %#v, %v", prepared.Steps, err)
 	}
-	if err := prepared.Execute(context.Background()); err != nil || len(fixture.applies) != 300 {
+	if err := prepared.Execute(context.Background()); err != nil || len(fixture.applies) != 3 {
 		t.Fatalf("preparation = %v, %d conversions", err, len(fixture.applies))
 	}
+	var drifting []string
+	for index := range releasetransition.MaxPlanItems + 1 {
+		drifting = append(drifting, fmt.Sprintf("y%03d", index))
+	}
+	fixture.reportEngineDrift(t, drifting...)
 	if rollback, err := fixture.prepare(t); err != nil || rollback.Action != rollbackAction {
 		t.Fatalf("after preparation = %s, %v", rollback.Action, err)
 	}
