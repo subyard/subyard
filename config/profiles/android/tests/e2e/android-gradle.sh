@@ -19,9 +19,10 @@ for platform in android-35 android-37.2; do
 done
 test -x "$sdk/build-tools/36.0.0/aapt2"
 test ! -e "$sdk/platforms/android-36.1"
-# Pinned distribution; AGP 9.2.1 requires Gradle 9.4.1 or newer.
-gradle_version=9.4.1
-gradle_sha256=2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb
+# AGP 9.5 runs connected tests in a Gradle worker that starts without the lease's variables; its adb
+# finds the lease through its ancestors. This is the pinned Gradle for that plugin.
+gradle_version=9.9.4
+gradle_sha256=b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b
 work="$(mktemp -d "${TMPDIR:-/tmp}/subyard-android-gradle.XXXXXX")"
 chmod 0700 "$work"
 printf '%s\n' subyard-android-gradle-v1 > "$work/.marker"
@@ -73,6 +74,7 @@ rm gradle.zip
 # Outside a lease these builds disable the daemon explicitly; inside run the wrapper does.
 gradle=("$work/gradle-$gradle_version/bin/gradle" --console=plain)
 stage='project'
+agp_version=9.5.3
 mkdir -p project/app/src/main/java/org/subyard/gradle project/app/src/androidTest/java/org/subyard/gradle
 cd project
 # Maven Central answers shared CI addresses with HTTP 429; Google's mirror of it serves the
@@ -88,8 +90,8 @@ dependencyResolutionManagement {
 rootProject.name = "subyard-gradle-acceptance"
 include(":app")
 KTS
-cat > build.gradle.kts <<'KTS'
-plugins { id("com.android.application") version "9.2.1" apply false }
+cat > build.gradle.kts <<KTS
+plugins { id("com.android.application") version "$agp_version" apply false }
 KTS
 cat > gradle.properties <<'PROPERTIES'
 org.gradle.jvmargs=-Xmx1536m
@@ -173,7 +175,7 @@ assemble() {
   test -s app/build/outputs/apk/debug/app-debug.apk
   "$sdk/build-tools/36.0.0/aapt2" dump badging app/build/outputs/apk/debug/app-debug.apk > "$work/badging.txt"
   grep -Fq "package: name='org.subyard.gradle'" "$work/badging.txt"
-  printf 'android gradle: AGP 9.2.1 assembleDebug compileSdk=%s=PASS\n' "$label"
+  printf 'android gradle: AGP %s assembleDebug compileSdk=%s=PASS\n' "$agp_version" "$label"
 }
 stage='assemble-defaults'
 assemble 37.2 -PsubyardCompileSdk=37 -PsubyardCompileSdkMinor=2
@@ -304,4 +306,4 @@ suites = [ET.parse(report).getroot() for report in reports]
 assert sum(int(suite.get('tests', 0)) for suite in suites) == 1
 assert all(int(suite.get('failures', 0)) == 0 and int(suite.get('errors', 0)) == 0 for suite in suites)
 PY
-printf 'android gradle: connectedDebugAndroidTest through a lease=PASS\n'
+printf 'android gradle: AGP %s connectedDebugAndroidTest through a lease=PASS\n' "$agp_version"
