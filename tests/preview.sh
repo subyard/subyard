@@ -42,6 +42,12 @@ case "$1" in
     for arg in "$@"; do
       case "$arg" in PUBKEY=*) printf '%s\n' "${arg#PUBKEY=}" > "$TEST_SSH_PROOF.pubkey" ;; esac
     done
+    if [[ "$*" == *RESTRICT_TO_PROXY=* ]]; then
+      environment=()
+      while [ "$1" != -- ]; do [ "$1" != --env ] || environment+=("$2"); shift; done
+      shift
+      exec env "${environment[@]}" PATH="$TEST_GUEST/bin:$PATH" "$@"
+    fi
     if [[ "$*" == *ssh_host_ed25519_key.pub* ]]; then
       printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n'
     else
@@ -68,6 +74,12 @@ esac
 exec /usr/bin/mv "$@"
 MOCK
 chmod 0755 "$TMP/bin/incus" "$TMP/bin/ssh" "$TMP/bin/mv"
+# The key authorization runs for real, in a guest home of this test.
+export TEST_GUEST="$TMP/guest"
+mkdir -p "$TEST_GUEST/bin" "$TEST_GUEST/.ssh"
+printf '#!/bin/sh\necho "dev:x:1:1::%s:"\n' "$TEST_GUEST" > "$TEST_GUEST/bin/getent"
+printf '#!/bin/sh\n' | tee "$TEST_GUEST/bin/install" > "$TEST_GUEST/bin/chown"
+chmod 0755 "$TEST_GUEST/bin/getent" "$TEST_GUEST/bin/install" "$TEST_GUEST/bin/chown"
 export PATH="$TMP/bin:$PATH"
 for name in default demo demo-code; do
   export YARD_NAME="$name"
@@ -78,8 +90,11 @@ for name in default demo demo-code; do
     export SSH_HOST="yard-$name"
     snippet="$HOME/.ssh/subyard-$name.config"
   fi
+  printf 'previous line without newline' > "$TEST_GUEST/.ssh/authorized_keys"
   bash "$ROOT/scripts/07-ssh-access.sh" > "$TMP/access.out" 2>&1 \
     || { cat "$TMP/access.out" >&2; fail "$name SSH setup"; }
+  grep -Fxq "$(cat "$TEST_SSH_PROOF.pubkey")" "$TEST_GUEST/.ssh/authorized_keys" \
+    || fail 'the authorized key was glued to the previous line'
   identity="$SUBYARD_HOME/ssh/id_ed25519"
   [ "$(cat "$TEST_SSH_PROOF.pubkey")" = "$(awk 'NR == 1 {print $1, $2}' "$identity.pub")" ] \
     || fail 'guest did not receive the canonical public key'
