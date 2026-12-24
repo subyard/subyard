@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -170,8 +169,14 @@ func (runtime *Runtime) storePeer(
 
 func (runtime *Runtime) removePeer(name string) error {
 	path, _ := runtime.peerPath(name)
+	peer, peerErr := runtime.peer(name)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if peerErr == nil {
+		if err := runtime.dropPinnedRoute(peer.ActorID); err != nil {
+			return err
+		}
 	}
 	state, _ := runtime.statePath(name)
 	_ = os.Remove(state)
@@ -265,13 +270,16 @@ func (runtime *Runtime) callTarget(
 		}
 		remote = append(remote, arguments...)
 		command := shellquote.Command(remote)
-		args := []string{
-			"-o", "BatchMode=yes", "-o", "ConnectTimeout=" + strconv.Itoa(runtime.sshTimeout),
-			target.Destination, "--", "bash", "-lc", shellquote.Word(command),
+		args, release, err := runtime.sshOptions(ctx, target)
+		if err != nil {
+			return nil, err
 		}
-		return runtime.runWithEnvironment(
+		defer release()
+		args = append(args, target.Destination, "--", "bash", "-lc", shellquote.Word(command))
+		output, err := runtime.runWithEnvironment(
 			ctx, "ssh", args, stdin, runtime.config.TargetEnvironment, nil,
 		)
+		return output, sshFailure(target, arguments, err)
 	default:
 		return nil, fmt.Errorf("unknown credential transport %q", target.Transport)
 	}
@@ -283,17 +291,23 @@ func (runtime *Runtime) callPeer(
 	arguments []string,
 	stdin io.Reader,
 ) ([]byte, error) {
-	role, err := peerRole(peer)
+	target, err := runtime.activeTarget(peer)
 	if err != nil {
 		return nil, err
 	}
-	if role != "active" {
-		return nil, fmt.Errorf("peer %q has no reverse transport; sync it from its controller", peer.Name)
-	}
-	target := Target{
-		Name: peer.Name, Transport: peer.Transport, Destination: peer.Dest, OwnerYardName: peer.OwnerYardName,
-	}
 	return runtime.callTarget(ctx, target, arguments, stdin)
+}
+
+// activeTarget is the route to an enrolled peer that this host may call.
+func (runtime *Runtime) activeTarget(peer domain.CredentialPeer) (Target, error) {
+	role, err := peerRole(peer)
+	if err != nil {
+		return Target{}, err
+	}
+	if role != "active" {
+		return Target{}, fmt.Errorf("peer %q has no reverse transport; sync it from its controller", peer.Name)
+	}
+	return runtime.peerTarget(peer)
 }
 
 func (runtime *Runtime) callPeerContext(
@@ -305,7 +319,11 @@ func (runtime *Runtime) callPeerContext(
 	if !domain.SafeName(contextName) {
 		return nil, errors.New("invalid yard context")
 	}
-	target := Target{Name: contextName, Transport: peer.Transport, Destination: peer.Dest}
+	target, err := runtime.peerTarget(peer)
+	if err != nil {
+		return nil, err
+	}
+	target.Name, target.OwnerYardName = contextName, ""
 	if peer.Transport == "ssh" && contextName != "default" {
 		target.OwnerYardName = contextName
 	}
@@ -317,6 +335,13 @@ func (runtime *Runtime) resolveTarget(ctx context.Context, name string) (Target,
 		return Target{}, errors.New("credential target resolver is unavailable")
 	}
 	return runtime.config.Resolve(ctx, name)
+}
+
+func (runtime *Runtime) resolveTrustTarget(ctx context.Context, name string) (Target, error) {
+	if runtime.config.ResolveTrust == nil {
+		return runtime.resolveTarget(ctx, name)
+	}
+	return runtime.config.ResolveTrust(ctx, name)
 }
 
 // refreshShared verifies new bare ledger history before merging it into the checkout.
@@ -445,11 +470,24 @@ func (runtime *Runtime) gitWithPeerEnvironment(
 ) ([]byte, error) {
 	args := []string{"-C", runtime.shared, "-c", "core.hooksPath=/dev/null"}
 	args = append(args, arguments...)
+	target, err := runtime.peerTarget(peer)
+	if err != nil {
+		return nil, err
+	}
 	extra := map[string]string{}
 	if peer.Transport == "ssh" {
-		extra["GIT_SSH_COMMAND"] = fmt.Sprintf("ssh -o BatchMode=yes -o ConnectTimeout=%d", runtime.sshTimeout)
+		options, release, err := runtime.sshOptions(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		extra = gitSSHEnvironment(target, options)
 	}
-	return runtime.run(ctx, runtime.git, args, nil, extra)
+	output, err := runtime.run(ctx, runtime.git, args, nil, extra)
+	if err != nil && target.Pinned {
+		return nil, fmt.Errorf("git %s with the ledger at %s failed", arguments[0], target.Destination)
+	}
+	return output, err
 }
 
 func (runtime *Runtime) syncPeer(ctx context.Context, peerName string) error {

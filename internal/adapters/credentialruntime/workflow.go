@@ -1241,7 +1241,7 @@ func parseTrust(arguments []string) (string, bool, error) {
 		return "", false, errors.New("keys trust needs @peer")
 	}
 	name := strings.TrimPrefix(values[0], "@")
-	if !domain.SafeName(name) {
+	if !domain.SafeID(name) { // a HostID may hold more than a yard name
 		return "", false, errors.New("invalid credential peer")
 	}
 	manual := false
@@ -1255,17 +1255,18 @@ func parseTrust(arguments []string) (string, bool, error) {
 }
 
 func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (Prepared, error) {
-	name, manual, err := parseTrust(arguments)
+	requested, manual, err := parseTrust(arguments)
 	if err != nil {
 		return Prepared{}, domain.UsageError{Cause: err}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
 	}
-	target, err := runtime.resolveTarget(ctx, name)
+	target, err := runtime.resolveTrustTarget(ctx, requested)
 	if err != nil {
 		return Prepared{}, err
 	}
+	name := target.Name
 	identityBytes, err := runtime.callTarget(ctx, target, []string{"_keys-exchange", "identity"}, nil)
 	if err != nil {
 		return Prepared{}, fmt.Errorf("peer %q has no initialized credential ledger: %w", name, err)
@@ -1286,6 +1287,10 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 		return Prepared{}, err
 	}
 	expectedPeers, err := runtime.peers()
+	if err != nil {
+		return Prepared{}, err
+	}
+	route, err := trustRoute(target, identity, expectedPeers)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -1334,8 +1339,11 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			map[bool]string{true: "yes", false: "no"}[peerPQ]),
 		"exchange public identities and re-encrypt current shared heads for the new recipient",
 		map[bool]string{true: "keep synchronization manual", false: "enable unattended encrypted synchronization"}[manual],
-	}, desired[3:]...), func(ctx context.Context) error {
-		currentTarget, err := runtime.resolveTarget(ctx, name)
+	}, append(route, desired[3:]...)...), func(ctx context.Context) error {
+		currentTarget, err := runtime.resolveTrustTarget(ctx, requested)
+		if err != nil && target.Pinned {
+			return fmt.Errorf("recheck credential peer %q: %w", name, err)
+		}
 		if err != nil || currentTarget != target {
 			return fmt.Errorf("%w: credential peer %q destination changed while awaiting confirmation", domain.ErrPlanStale, name)
 		}
@@ -1360,7 +1368,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
 			}
-			peer, err = runtime.storePeer(name, identity, target.Transport, target.Destination, target.OwnerYardName, manual)
+			peer, err = runtime.storeTrustedPeer(target, identity, manual)
 			if err != nil {
 				return fmt.Errorf("peer trust metadata was rejected: %w", err)
 			}
@@ -1431,6 +1439,8 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 	if err != nil {
 		return Prepared{}, err
 	}
+	// The peer is told after its route record is gone, over the route it has now.
+	target, targetErr := runtime.activeTarget(peer)
 	return runtime.mutation("keys.untrust", true, append([]string{
 		fmt.Sprintf("remove credential peer %q", name),
 		"publish successor revisions without that recipient and remove signing trust",
@@ -1468,7 +1478,11 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 		if err != nil {
 			return err
 		}
-		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil &&
+		err = targetErr
+		if err == nil {
+			_, err = runtime.callTarget(ctx, target, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil)
+		}
+		if err != nil &&
 			strings.Contains(err.Error(), unverifiedHistory) {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q refused history it cannot verify; reciprocal trust remains\n", name)
 		} else if err != nil {
@@ -1624,7 +1638,10 @@ func (runtime *Runtime) resolveMoveTarget(ctx context.Context, plan *movePlan, i
 		}
 		plan.targetActor, plan.targetAssignment = peer.ActorID, assignment
 		plan.targetContext = strings.SplitN(assignment, "/", 2)[1]
-		target := Target{Name: peer.Name, Transport: peer.Transport, Destination: peer.Dest, OwnerYardName: peer.OwnerYardName}
+		target, err := runtime.peerTarget(peer)
+		if err != nil {
+			return err
+		}
 		plan.target, plan.expectedPeer = &target, &peer
 		if plan.assignTo = runtime.targetYardID(ctx, target); plan.assignTo != "" {
 			plan.targetAssignment = peer.ActorID + "/" + plan.assignTo

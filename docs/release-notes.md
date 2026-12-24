@@ -33,6 +33,17 @@
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
   the `endpoint` of a shared resource, which engines already send since 0.39.0.
+- `credential.status` now identifies this host and its peers by key fingerprints, names the connected
+  host behind a peer and classifies the last sync error.
+
+### Credential trust
+
+- `yard keys trust @<HostID>` trusts a host added with `yard host add`, over its pinned SSH key only.
+  `yard remote add` is no longer needed for it; peers trusted that way keep working.
+- The plan of `yard keys untrust` says how many shared credentials it re-encrypts and where untrust
+  may still have to run. The plan of `yard keys resolve` names the revisions it supersedes.
+- After a rollback to 0.42.0 or earlier, a peer trusted by HostID is reached through the ordinary SSH
+  configuration and `known_hosts`, without the pin.
 
 ### Teardown that keeps data
 

@@ -78,21 +78,14 @@ func (cli *CLI) credentialRuntimeWithStreams(
 		Stdin:             stdin,
 		Stdout:            stdout,
 		Stderr:            stderr,
-		Resolve: func(ctx context.Context, name string) (credentialruntime.Target, error) {
-			if !domain.SafeName(name) {
-				return credentialruntime.Target{}, fmt.Errorf("invalid credential target %q", name)
-			}
-			targetLoaded, err := cli.loadInventoryLoaded(name, loaded)
-			if err != nil {
-				return credentialruntime.Target{}, err
-			}
-			if targetLoaded.Context.AccessKind == domain.AccessRemote {
-				return credentialruntime.Target{
-					Name: name, Transport: "ssh", Destination: targetLoaded.Context.OwnerEndpoint,
-					OwnerYardName: targetLoaded.Context.OwnerYardName,
-				}, nil
-			}
-			return credentialruntime.Target{Name: name, Transport: "local"}, nil
+		Resolve: func(_ context.Context, name string) (credentialruntime.Target, error) {
+			return cli.credentialYard(name, loaded)
+		},
+		ResolveTrust: func(ctx context.Context, name string) (credentialruntime.Target, error) {
+			return cli.credentialTrustTarget(ctx, name, loaded)
+		},
+		PinnedSSH: func(ctx context.Context, destination string) ([]string, func(), error) {
+			return cli.hosts().CredentialSSH(ctx, loaded, destination)
 		},
 	})
 }
@@ -249,4 +242,69 @@ func (cli *CLI) runRemoteKeys(ctx context.Context, loaded config.Loaded, definit
 		return cli.runPreparedKeys(ctx, loaded, definition, arguments)
 	}
 	return cli.forwardRemote(ctx, loaded.Context, definition.Name, arguments)
+}
+
+// credentialYard is the credential target that the yard name addresses.
+func (cli *CLI) credentialYard(name string, loaded config.Loaded) (credentialruntime.Target, error) {
+	if !domain.SafeName(name) {
+		return credentialruntime.Target{}, fmt.Errorf("invalid credential target %q", name)
+	}
+	targetLoaded, err := cli.loadInventoryLoaded(name, loaded)
+	if err != nil {
+		return credentialruntime.Target{}, err
+	}
+	if targetLoaded.Context.AccessKind == domain.AccessRemote {
+		return credentialruntime.Target{
+			Name: name, Transport: "ssh", Destination: targetLoaded.Context.OwnerEndpoint,
+			OwnerYardName: targetLoaded.Context.OwnerYardName,
+		}, nil
+	}
+	return credentialruntime.Target{Name: name, Transport: "local"}, nil
+}
+
+// credentialTrustTarget finds what `keys trust @name` addresses: a registered
+// yard keeps its route, and any other name must be the HostID of a connected
+// host. A name that means both is refused unless both lead to the same place.
+func (cli *CLI) credentialTrustTarget(ctx context.Context, name string, loaded config.Loaded) (credentialruntime.Target, error) {
+	var none credentialruntime.Target
+	host, connected, err := cli.hosts().RegisteredHost(loaded, name)
+	if err != nil {
+		return none, err
+	}
+	if domain.SafeName(name) {
+		yard, err := cli.credentialYard(name, loaded)
+		switch {
+		case err == nil && (!connected || yard.Transport == "ssh" && yard.Destination == host.Destination):
+			return yard, nil
+		case err == nil:
+			return none, fmt.Errorf("%q is both a yard on this host's list and the connected host at %s; rename one of them", name, host.Destination)
+		case !errors.Is(err, config.ErrUnknownYard):
+			return none, err
+		}
+	}
+	if !connected {
+		return none, fmt.Errorf("%q is neither a yard nor a connected host; connect it with yard host add, then use the HostID from yard host list", name)
+	}
+	if host, err = cli.hosts().VerifyCredentialHost(ctx, loaded, name); err != nil {
+		return none, err
+	}
+	return credentialruntime.Target{
+		Name: credentialPeerName(name), Transport: "ssh", Destination: host.Destination,
+		HostID: host.HostID, Fingerprint: host.Trust.Fingerprint, Pinned: true,
+	}, nil
+}
+
+// credentialPeerName is the peer name of a HostID, which may hold characters
+// that a peer name cannot.
+func credentialPeerName(hostID string) string {
+	name := strings.Map(func(char rune) rune {
+		if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || char == '_' || char == '-' {
+			return char
+		}
+		return '-'
+	}, strings.ToLower(hostID))
+	if name = strings.TrimLeft(name, "-_"); name == "" {
+		return "host"
+	}
+	return name
 }
