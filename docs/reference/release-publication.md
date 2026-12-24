@@ -57,7 +57,7 @@ alone never selects a legacy policy.
 ### Hosted release checks
 
 After downloading the preparation artifact, `prepare` dispatches `release-vm.yml` asynchronously for
-the 57 exact IDs in `CI_HOSTED_CHECKS`, which with the CI-prepared checks cover every release check.
+the 58 exact IDs in `CI_HOSTED_CHECKS`, which with the CI-prepared checks cover every release check.
 The request needs a branch whose head is the candidate commit and a candidate `release-vm.yml` blob in
 `CI_HOSTED_NESTED_POLICIES`; otherwise `prepare` prints `CI-HOSTED-SKIP all: REASON` and dispatches
 nothing. Repeating preparation discovers the durable request in `ci-hosted.json` instead of
