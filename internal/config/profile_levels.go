@@ -354,7 +354,10 @@ func (step ProfileStep) Source() string {
 	if step.Action == ProfileDefault {
 		return "profile default"
 	}
-	storage := map[bool]string{true: "Git "}[step.git]
+	storage := ""
+	if step.git {
+		storage = "Git "
+	}
 	return fmt.Sprintf("%s (%s%s scope, %s:%d)", step.Setting, storage, step.Scope, step.Path, step.Line)
 }
 
