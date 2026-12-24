@@ -10,12 +10,18 @@ toolchain = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(toolchain)
 
 
-def fixture(directory, name, entry):
+def fixture(directory, name, entry, installed=True):
     directory.mkdir(parents=True, exist_ok=True)
     executable = directory / entry['executable']
     executable.parent.mkdir(parents=True, exist_ok=True)
     executable.write_text('#!/bin/sh\nprintf "%s\\n" "' + entry['version'] + '"\n')
     executable.chmod(0o755)
+    if name == 'platform-tools' and installed:
+        original = directory / toolchain.ADB_ORIGINAL
+        original.parent.mkdir(exist_ok=True)
+        executable.replace(original)
+        executable.write_bytes(toolchain.ADB_WRAPPER.read_bytes())
+        executable.chmod(0o755)
     if name == 'jdk':
         (directory / 'release').write_text('JAVA_RUNTIME_VERSION="' + entry['version'] + '"\nOS_ARCH="x86_64"\n')
     else:

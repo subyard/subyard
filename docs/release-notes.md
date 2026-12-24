@@ -93,6 +93,15 @@
   after `yard init` recreated the yard. A registration counts as leftover only when
   Incus can be read and no instance has its recorded UUID.
 
+## 0.42.1
+
+### Connected tests with Android Gradle plugin 9.5
+
+- `connected*` builds with Android Gradle plugin 9.5 inside `android-broker run` ran 0 tests and still
+  reported success. `adb` now finds the lease's emulator through its parent processes.
+- After the update, run `yard -Y NAME provision android` for each Android yard while no emulator is
+  leased. The update alone does not change the installed SDK.
+
 ## 0.42.0
 
 ### Network status beside a broken yard
