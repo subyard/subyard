@@ -483,13 +483,20 @@ INSTRUCTION_COPY=/home/dev/.codex/AGENTS.md
 # older refuse, so the lane disables the profile as the rollback recovery says; its uninstall.sh
 # removes the links. No instruction path is left behind.
 disable_user_dotfiles() {
-  local path
+  local path selected
+  # A release through 0.42.0 ignores ENVIRONMENT_PROFILES_REMOVE and would select the default again
+  # after the rollback. A saved full list is edited in place, and every release reads it.
+  selected="$(operator_yard -Y default config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')"
+  operator_yard -Y default config set ENVIRONMENT_PROFILES "$selected" --scope yard --yes >"$STATE_ROOT/profile-list.log" 2>&1 \
+    || die 'cannot save the full profile list'
   operator_yard -Y default profile disable user-dotfiles --yes >"$STATE_ROOT/user-dotfiles-disable.log" 2>&1 \
     || die 'profile disable user-dotfiles failed'
   for path in /home/dev/.claude/CLAUDE.md /home/dev/.codex/AGENTS.md /home/dev/.config/opencode/AGENTS.md; do
     guest_dev sh -c 'case "$(readlink "$1")" in /home/dev/.local/share/subyard-user-dotfiles/*) exit 1 ;; esac' _ "$path" \
       || die "disable kept the user-dotfiles link $path"
   done
+  ! operator_env grep -Eq '^ENVIRONMENT_PROFILES_(ADD|REMOVE)=' "$SETTINGS/yards/default/config.env" \
+    || die 'profile disable did not edit the saved full list'
 }
 
 seed_host_instruction_copy() {
