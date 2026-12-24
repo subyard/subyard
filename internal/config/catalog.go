@@ -151,7 +151,7 @@ var catalog = map[string]SettingDefinition{
 		"agent-integration", SettingVersion, SettingYardInit, true,
 		scopes(ScopeShipped, ScopeHost, ScopeYard, ScopeCommand)),
 	// Yes and prompt grant passwordless sudo; prompt, the default, also makes coding agents ask first.
-	"DEV_SUDO": scalar("Passwordless sudo in the yard: yes, no, or prompt so coding agents ask first",
+	"DEV_SUDO": scalar("Whether sudo works in the yard: yes, no, or prompt so coding agents ask first",
 		"yard-security", SettingString, SettingYardInit, true,
 		scopes(ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand), withDefault("prompt"), enum("yes", "no", "prompt"), valueAliases("1", "yes", "0", "no")),
 	"DEV_UID": scalar("User ID of the developer account in the yard",
