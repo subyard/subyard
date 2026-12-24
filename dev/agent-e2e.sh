@@ -407,6 +407,7 @@ ensure_guest_toolchain() {
 
 # Hosted runs set SUBYARD_E2E_KEY_TOOL_ARCHIVES (dev/ci/key-tool-archives.sh): the guest's curl then
 # uses these pinned archives when GitHub refuses the download. A runner lease already has them.
+# Without them the guest still has the direct download, so a failed copy is only a warning.
 KEY_TOOL_PREFIX=/usr/local
 stage_key_tool_archives() {
   local vm="$1" target="$KEY_TOOL_PREFIX/lib/subyard-key-tool-archives"
@@ -416,7 +417,7 @@ stage_key_tool_archives() {
   tar -C "$SUBYARD_E2E_KEY_TOOL_ARCHIVES" -cf - . | guest "$vm" sudo -n sh -c \
     'set -eu; install -d -m 0755 "$1"; tar --no-same-owner -xf - -C "$1"; ln -sfn "$1/curl" "$2/curl"' \
     sh "$target" "$KEY_TOOL_PREFIX/bin" \
-    || { printf 'agent-e2e: VM%s key tool archive transfer failed\n' "$vm" >&2; return 2; }
+    || printf 'agent-e2e: warning: VM%s did not get the key tool archives\n' "$vm" >&2
 }
 
 write_guest_command() {
@@ -481,7 +482,7 @@ prepare_guest() {
   guest "$vm" tar -xzf "$directory/worktree.tar.gz" -C "$directory/src" </dev/null \
     || { printf 'agent-e2e: VM%s worktree extraction failed\n' "$vm" >&2; return 2; }
   ensure_guest_toolchain "$vm" "$directory" "$bundle" "$expected_hash" || return 2
-  stage_key_tool_archives "$vm" || return 2
+  stage_key_tool_archives "$vm"
   PREPARED_DIRECTORY="$directory"
 }
 

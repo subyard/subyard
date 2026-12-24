@@ -55,7 +55,7 @@ done
 printf '%s\n' "$url" >> "$KEY_TOOL_CURL_LOG"
 if [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" -le "${KEY_TOOL_REFUSALS:-0}" ]; then
   printf '%s' "$KEY_TOOL_REFUSAL"
-  exit 22
+  exit "${KEY_TOOL_REFUSAL_EXIT:-22}"
 fi
 printf 200
 case "$url" in
@@ -187,13 +187,23 @@ eval "$(sed -n '/^stage_key_tool_archives() {/,/^}$/p' "$ROOT/dev/agent-e2e.sh")
 guest() { shift; PATH="$TMP/ci-bin:$PATH" "$@"; }
 export SUBYARD_E2E_KEY_TOOL_ARCHIVES="$TMP/runner/lib/subyard-key-tool-archives"
 grep -Fqx "SUBYARD_E2E_KEY_TOOL_ARCHIVES=$SUBYARD_E2E_KEY_TOOL_ARCHIVES" "$TMP/github-env" || fail 'lane controllers do not get the archives'
-KEY_TOOL_PREFIX="$TMP/guest" stage_key_tool_archives 1 || fail 'the archives did not reach the guest'
-for host in runner guest; do
-  hosted_install "$host" "$TMP/$host" 403 || fail "$host: a lasting refusal failed the installer: $(cat "$TMP/$host.out")"
-  [ -x "$TMP/$host-tools/bin/sops" ] && [ ! -s "$KEY_TOOL_SLEEP_LOG" ] || fail "$host: the stored archives were not used at once"
-  [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = 2 ] || fail "$host: the direct download was not tried first"
-done
+(guest() { return 1; }; KEY_TOOL_PREFIX="$TMP/guest" stage_key_tool_archives 1) 2> "$TMP/stage.err" || fail 'a failed archive copy failed the lane'
+grep -Fq 'warning: VM1 did not get the key tool archives' "$TMP/stage.err" || fail 'a failed archive copy was silent'
+KEY_TOOL_PREFIX="$TMP/guest" stage_key_tool_archives 1
+while read -r host http; do
+  name="$host-$http"
+  hosted_install "$name" "$TMP/$host" "$http" || fail "$name: a lasting refusal failed the installer: $(cat "$TMP/$name.out")"
+  [ -x "$TMP/$name-tools/bin/sops" ] && [ ! -s "$KEY_TOOL_SLEEP_LOG" ] || fail "$name: the stored archives were not used at once"
+  [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = 2 ] || fail "$name: the direct download was not tried first"
+done <<'REFUSED'
+runner 403
+guest 403
+runner 429
+runner 503
+REFUSED
 if hosted_install missing-file "$TMP/runner" 404; then fail 'a stored archive hid a missing release file'; fi
+if KEY_TOOL_REFUSAL_EXIT=18 hosted_install truncated "$TMP/runner" 200; then fail 'a stored archive replaced a truncated download'; fi
+[ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = 5 ] || fail 'a truncated download was not retried by the installer'
 printf 'damaged\n' >> "$TMP/guest/lib/subyard-key-tool-archives/sops-v8.8.2.linux.amd64"
 if hosted_install damaged "$TMP/guest" 403; then fail 'a damaged stored archive was installed'; fi
 grep -Fq 'checksum mismatch for SOPS' "$TMP/damaged.out" || fail 'the installer did not verify a stored archive'
