@@ -41,12 +41,16 @@ func (runtime *Runtime) hasPinnedRoute(peer domain.CredentialPeer) (bool, error)
 	if route.SchemaVersion != credentialSchema || route.ActorID != peer.ActorID {
 		return false, fmt.Errorf("pinned route record %s is invalid", path)
 	}
-	return route.Destination == peer.Dest, nil
+	if route.Destination != peer.Dest {
+		return false, fmt.Errorf("trust of credential peer %q at %s was interrupted; run yard keys trust for that host again", peer.Name, route.Destination)
+	}
+	return true, nil
 }
 
 // storeTrustedPeer enrolls the peer reached at target. The pinned route is
 // recorded before the peer file and dropped after it, so an interruption never
-// leaves a peer trusted as a connected host on a route without the pin.
+// leaves a peer trusted as a connected host on a route without the pin: a
+// record that names another destination than the peer refuses every call.
 func (runtime *Runtime) storeTrustedPeer(target Target, identity Identity, manual bool) (domain.CredentialPeer, error) {
 	if target.Pinned {
 		payload, err := json.Marshal(pinnedRoute{SchemaVersion: credentialSchema, ActorID: identity.ActorID, Destination: target.Destination})

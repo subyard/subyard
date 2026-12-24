@@ -240,6 +240,28 @@ func TestTrustOverAYardRouteDropsThePin(t *testing.T) {
 	}
 }
 
+// An interruption between the route record and the peer file leaves them with
+// different destinations; the peer must not become an ordinary ssh one.
+func TestInterruptedMoveOfAPinnedPeerRefusesCallsUntilTrustedAgain(t *testing.T) {
+	fixture := newPinnedFixture(t)
+	moved := fixture.enroll(t)
+	moved.Dest = "agent@old.example"
+	if _, err := fixture.runtime.storePeer(moved.Name, fixture.beta.identity, "ssh", moved.Dest, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.runtime.callPeer(t.Context(), moved, []string{"_keys-exchange", "identity"}, nil); err == nil ||
+		!strings.Contains(err.Error(), "yard keys trust") {
+		t.Fatalf("call after an interrupted trust = %v", err)
+	}
+	if _, err := os.Stat(fixture.log); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ssh ran for the interrupted peer: %v", err)
+	}
+	peer := fixture.enroll(t)
+	if pinned, err := fixture.runtime.hasPinnedRoute(peer); err != nil || !pinned {
+		t.Fatalf("pinned after a rerun = %t, %v", pinned, err)
+	}
+}
+
 func TestPinnedFailuresHaveFixedTexts(t *testing.T) {
 	fixture := newPinnedFixture(t)
 	peer := fixture.enroll(t)
