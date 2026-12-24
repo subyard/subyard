@@ -57,7 +57,7 @@ var specs = map[string]Spec{
 	"check":       {only(VerbRead), options("--json", "--host")},
 	"security":    {only(VerbRead), options("--quiet", "--require-live")},
 	"network":     {map[string]string{"status": VerbRead, "link": VerbWrite, "unlink": VerbWrite, "isolation": VerbWrite, "reconcile": VerbWrite}, options("--json", "value:--port")},
-	"init":        {only("init"), options("--configs", "--reset", "value:--profile", "--continue-legacy", "--adopt")},
+	"init":        {only("init"), options("--configs", "--reset", "value:--profile", "--adopt")},
 	"start":       {only("start"), options()},
 	"status":      {only(VerbRead), options("--all", "--refresh")},
 	"space":       {only(VerbRead), options("--refresh")},

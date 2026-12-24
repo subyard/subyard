@@ -73,44 +73,21 @@ func TestReleaseTransitionIngressFactoryRefusesRuntimeDirectoryWithoutUninstallA
 	}
 }
 
-func TestLegacyKVMTransportFailureRemainsDependency(t *testing.T) {
-	_, execution, native, _ := legacyContinuationInstalledFixture(t)
-	instance := &native.Reconcile.Instance
-	device := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0660", "gid": "108"}
-	instance.LocalDevices["kvm"], instance.Devices["kvm"] = device, device
-	transport := errors.New("transport unavailable")
-	native.ExecSteps = []testkit.IncusExecStep{{Err: transport}}
-	runtime := execution.platform.(reconcileruntime.Runtime)
-	runtime.Executor = native
-	_, _, err := runtime.InspectLegacyContinuation(context.Background())
-	if !errors.Is(err, transport) {
-		t.Fatalf("transport cause lost: %v", err)
-	}
-	var verdict interface{ MigrationRefusal() bool }
-	if errors.As(err, &verdict) && verdict.MigrationRefusal() {
-		t.Fatalf("transport became verdict: %v", err)
-	}
-}
-
-func TestLegacyPublicVerdictsNameFieldsAndDevices(t *testing.T) {
-	for _, scenario := range []string{"identity", "unsupported-device", "missing-device"} {
+func TestYardAdoptionPublicVerdictsNameFieldsAndDevices(t *testing.T) {
+	for _, scenario := range []string{"identity", "missing-device"} {
 		t.Run(scenario, func(t *testing.T) {
-			_, execution, native, _ := legacyContinuationInstalledFixture(t)
+			_, execution, native := adoptionFixture(t)
 			runtime := execution.platform.(reconcileruntime.Runtime)
 			instance := &native.Reconcile.Instance
 			want := "user.subyard.name"
 			if scenario == "identity" {
 				instance.Config[want], instance.LocalConfig[want] = "private-value", "private-value"
-			} else if scenario == "unsupported-device" {
-				want = "foreign-device"
-				device := map[string]string{"type": "disk", "source": "/private-value", "path": "/private-value"}
-				instance.LocalDevices[want], instance.Devices[want] = device, device
 			} else {
-				want = "ssh"
+				want = "srv"
 				delete(instance.LocalDevices, want)
 				delete(instance.Devices, want)
 			}
-			_, _, err := runtime.InspectLegacyContinuation(context.Background())
+			_, _, _, _, err := runtime.InspectYardAdoption(context.Background())
 			var verdict interface {
 				MigrationRefusal() bool
 				ActivationDiagnostic() (string, string)

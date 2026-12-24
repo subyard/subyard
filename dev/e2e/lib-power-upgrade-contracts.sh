@@ -403,13 +403,11 @@ capture_legacy_native_policy() {
   chmod 0600 "$output" "$output.project" "$output.profile" "$output.instance"
 }
 
-assert_upgrade_ownership() { assert_registered_ownership; }
-
 assert_legacy_native_policy() {
   capture_legacy_native_policy "$STATE_ROOT/native-policy.current"
   cmp -s "$STATE_ROOT/native-policy.before" "$STATE_ROOT/native-policy.current" \
     || die 'compatible transition changed the exact legacy native policy or identity'
-  assert_upgrade_ownership
+  assert_registered_ownership
 }
 
 # The device-guard epoch can refuse rollback at the retained registry check,

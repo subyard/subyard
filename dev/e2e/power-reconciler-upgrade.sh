@@ -449,7 +449,7 @@ assert_runtime_links() {
 }
 
 assert_candidate_state() {
-  assert_upgrade_ownership
+  assert_registered_ownership
   assert_runtime_state "$CANDIDATE_VERSION" \
     "$OPERATOR_HOME/.subyard/runtime/$CANDIDATE_RELEASE_TARGET/config/systemd/subyard-power-reconcile.service.in" loaded candidate \
     "$CANDIDATE_RELEASE_TARGET"

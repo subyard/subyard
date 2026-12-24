@@ -686,7 +686,7 @@ persistent data, the `ALLOWS_HOST_ACCESS=false` boundary, a selected resource de
 recipe or receipt, and local and expanded devices that disagree. Identity, project policy,
 inventory, network and instance configuration stay checked. Working resource endpoints are retained: a native endpoint is imported only over a
 shipped default or unset setting, and an operator-set or saved value is never rewritten or
-compared. A refusing assessment, including `--continue-legacy`, reports every problem it can determine,
+compared. A refusing assessment reports every problem it can determine,
 for every registered yard.
 The guest temporary-storage step lists each unmarked yard in the read-only update plan.
 A running yard restarts: active agent sessions, processes and connections are lost, `/tmp`
@@ -808,7 +808,7 @@ fail-closed stop of every running yard after a host network policy failure; it r
 as not initialized with `yard -Y NAME init` as the next step and restores the other yards.
 The first finished init also writes `user.subyard.ever_initialized=true`, which nothing clears;
 a re-init that clears `initialized=true`, and the import of an unmanaged yard, write it too, and
-legacy continuation and adoption accept it as power-owner metadata. A yard that has never
+adoption accepts it as power-owner metadata. A yard that has never
 finished init refuses `start` before any power change with `yard NAME has not completed its first
 init; run yard -Y NAME init`. Its `stop` and `teardown` keep the SSH listener fence and pause every
 installed owner service, since a failed first init may already have installed some. When its
@@ -1048,12 +1048,9 @@ leaf; retained older payloads without that contract keep their historical instal
 The current full bootstrap requires this capability and a successful candidate API inspection
 before activation or entrypoint changes.
 
-Limited legacy continuation assesses selected native declarations against observed device,
-mount and privilege facts, using the ordinary extras policy and owning host-memory validator.
-It grants only bounded normal reconciliation after explicit consent. An already selected named
-provision hook uses its own verified native prerequisites and the ordinary provision planner;
-unrelated selected hooks and native repairs do not expand that operation. Missing prerequisites
-retain the assessed init and ownership boundary.
+An already selected named provision hook uses its own verified native prerequisites and the
+ordinary provision planner; unrelated selected hooks and native repairs do not expand that
+operation. Missing prerequisites retain the assessed init and ownership boundary.
 
 Activation observers do not print diagnostics. Return expected drift as
 `Converged: false`, persistent notices as `V2ActivationObservation.Warnings`, and
@@ -2765,7 +2762,7 @@ existing yard whose name has the ID form gets none either and appears as a relea
 `yard-ids` covers yards that already have an instance or a record; a yard that is only registered
 gets its ID at its first init. It also writes the additive `user.subyard.yard_id` marker on the
 yard's instance and on a project this installation and operator own (`user.subyard.installation`
-`1` or `adopted-v1`, with this operator's UID and homes); it leaves legacy-continuation yards
+`1` or `adopted-v1`, with this operator's UID and homes); it leaves unregistered yards
 unmarked. Init records the ID before its stages and writes the markers after them, so for a yard
 whose last init did not finish `yard-ids` keeps the duplicate rule and the record and leaves the
 markers to that init. Its Desired is the set of yards and markable native objects without ID

@@ -452,7 +452,7 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:integration-selection/special", "vm:disabled-components",
     "profile:test-vms/full-uninstall", "profile:github", "vm:p0-full-uninstall",
     # Split from vm:p0-full, which still checks boundary, transport, cleanup and final state.
-    "vm:p0-power-systemd", "vm:p0-legacy-continuation", "vm:p0-release", "vm:p0-nested-teardown",
+    "vm:p0-power-systemd", "vm:p0-release", "vm:p0-nested-teardown",
     "profile:subyard-dev", "profile:openclaw", "profile:git-fetch", "profile:hermes",
     "profile:telemetry/published-rollback", "profile:user-dotfiles", "profile:user-skills",
     "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",

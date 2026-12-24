@@ -552,6 +552,9 @@ func (cli *CLI) executeTeardown(ctx context.Context, orchestrator *application.O
 	if err == nil && result.Status == "ok" && execution.resetConfig {
 		err = cli.resetTeardownConfiguration(ctx, loaded, execution)
 	}
+	if err == nil && result.Status == "ok" && !execution.keepData {
+		err = retireLegacyRecord(loaded.Context)
+	}
 	return result, err
 }
 

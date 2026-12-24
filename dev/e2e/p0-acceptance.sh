@@ -49,12 +49,12 @@ declare -A P0_DIRTY_VM=()
 P0_FAILURE_LOG_MODE=truncate
 P0_ACTIVE_PHASE_VMS=''
 FULL_AUX_RESULTS_FILE=''
-FULL_P0_LANES=(boundary transport nested-teardown release power-systemd legacy-continuation newer-release release-smoke peer)
+FULL_P0_LANES=(boundary transport nested-teardown release power-systemd newer-release release-smoke peer)
 # VM2 chain of the full matrix, in order. Each stage prepares its own fixtures.
-FULL_AUX_STAGES=(nested-teardown power-systemd legacy-continuation)
+FULL_AUX_STAGES=(nested-teardown power-systemd)
 # Release acceptance runs these full-matrix lanes as their own catalog checks of the same candidate.
 # They must be exactly the VM1 owner stage and the VM2 chain.
-FULL_SPLIT_LANES=(release nested-teardown power-systemd legacy-continuation)
+FULL_SPLIT_LANES=(release nested-teardown power-systemd)
 
 # Reuse one ordinary broker lease for the full matrix. This avoids the retired raw SSH-config
 # export and ensures every direct and bundled command addresses the same disposable allocation.
@@ -107,7 +107,7 @@ The --slot N form runs the release smoke. Use --lane full for the complete compa
 recovery matrix. Targeted lanes are diagnostics; they do not replace the release smoke.
 Release acceptance adds --smoke-covered to --lane full: its required smoke runs on the same
 candidate bundle, so newer-release, release-smoke and peer are not repeated there. It also adds
---split-covered: release, nested-teardown, power-systemd and legacy-continuation run as separate
+--split-covered: release, nested-teardown and power-systemd run as separate
 release checks of the same candidate, so the full run keeps only boundary, transport, cleanup and
 final verification. The collector counts that full run only together with those checks.
 Every lane sets up its own prerequisites on clean VMs and reads no other lane's results.
@@ -120,7 +120,7 @@ list_lanes() {
   assert_split_lanes
   printf '%s\n' \
     smoke boundary nested-teardown full-uninstall transport dependencies real-incus profile-resource release \
-    power-systemd newer-release legacy-continuation yard-maintenance init-settings \
+    power-systemd newer-release yard-maintenance init-settings \
     reboot-verify release-smoke peer
   printf 'full\t%s\n' "${FULL_P0_LANES[*]}"
   printf 'split-covered\t%s\n' "${FULL_SPLIT_LANES[*]}"
@@ -158,7 +158,7 @@ parse_arguments() {
     esac
   done
   case "$P0_LANE" in
-    smoke|boundary|nested-teardown|full-uninstall|transport|dependencies|real-incus|profile-resource|producer-reboot|release|power-systemd|newer-release|legacy-continuation|yard-maintenance|init-settings|reboot-verify|release-smoke|peer|full) ;;
+    smoke|boundary|nested-teardown|full-uninstall|transport|dependencies|real-incus|profile-resource|producer-reboot|release|power-systemd|newer-release|yard-maintenance|init-settings|reboot-verify|release-smoke|peer|full) ;;
     *) die "unknown lane '$P0_LANE'" ;;
   esac
   [ "${P0_SMOKE_COVERED:-0}" = 0 ] || [ "$P0_LANE" = full ] \
@@ -1061,8 +1061,6 @@ full_aux_lane() (
   run_full_aux_stage nested-teardown run_vm 2 nested-teardown
   [ -e "$FULL_POWER_ARM_FILE" ] || arm_full_fixture "$FULL_POWER_ARM_FILE" 2
   run_full_aux_stage power-systemd platform_lane 2 power_systemd_lane
-  [ -e "$FULL_POWER_ARM_FILE" ] || arm_full_fixture "$FULL_POWER_ARM_FILE" 2
-  run_full_aux_stage legacy-continuation platform_lane 2 legacy_continuation_lane
   [ "$FULL_AUX_LAST_STATUS" != passed ] || find "$FULL_POWER_ARM_FILE" -delete
 )
 
@@ -1232,18 +1230,6 @@ yard_maintenance_lane() {
 
 init_settings_lane() {
   run_power_systemd_vm 1 dev/e2e/init-settings.sh
-}
-
-legacy_continuation_lane() {
-  local vm="${1:-1}"
-  POWER_SYSTEMD_LANE_VM="$vm"
-  POWER_SYSTEMD_STARTED=1
-  run_power_systemd_vm "$vm" dev/e2e/legacy-continuation-upgrade.sh prepare "$TOKEN"
-  reboot_vm "$vm"
-  run_power_systemd_vm "$vm" dev/e2e/legacy-continuation-upgrade.sh resume "$TOKEN"
-  reboot_vm "$vm"
-  run_power_systemd_vm "$vm" dev/e2e/legacy-continuation-upgrade.sh finish "$TOKEN"
-  POWER_SYSTEMD_STARTED=0
 }
 
 reboot_verify_lane() {
@@ -1508,7 +1494,6 @@ case "$P0_LANE" in
     run_phase yard-maintenance yard_maintenance_lane
     run_phase cleanup cleanup_lane
     ;;
-  legacy-continuation) split_lane legacy-continuation legacy_continuation_lane ;;
   reboot-verify)
     run_phase capacity-preflight run_vm 1 capacity-preflight
     run_phase reboot-verify-platform run_vm 1 fixture-platform

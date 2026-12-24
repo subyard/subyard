@@ -7,13 +7,13 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
-	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/state"
@@ -67,7 +67,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
-	if request.mode != initReconcile || request.profile != "" || request.adopt || request.continueLegacy {
+	if request.mode != initReconcile || request.profile != "" || request.adopt {
 		if !marker.Exists {
 			// Other modes keep their own account handling, as for a running
 			// yard, and must not depend on identity hints or native bindings.
@@ -110,7 +110,10 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
-	execution := &initExecution{loaded: prepared.Loaded, mode: initReconcile, powerYards: peers}
+	execution, hookRuntime, err := cli.deferredInitExecution(ctx, prepared.Loaded, request, runtime, peers, projects, true)
+	if err != nil {
+		return false, err
+	}
 	if prepared.Loaded.Integrations.AllowsCodingTools {
 		execution.integrationWarnings, err = runtime.IntegrationOwnershipNotices(ctx)
 		if err != nil {
@@ -118,28 +121,6 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 	}
 	prepared.initExecution = execution
-
-	execution.runtimePlan, err = runtime.DeferredIdentityRuntimes()
-	if err != nil {
-		return false, err
-	}
-	execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(runtime.Yard.Paths.ConfigHome, prepared.Loaded.Environment)
-	if err != nil {
-		return false, err
-	}
-	execution.hookPlan, err = runtime.PrepareProjectHooks(ctx, false, true)
-	if err != nil {
-		return false, err
-	}
-	execution.hookPlan.CaptureOwnerProjects(projects)
-	hookRuntime := runtime
-	hookRuntime.HookPlan = execution.hookPlan
-	if err := hookRuntime.PrepareProjectMetadata(ctx); err != nil {
-		return false, err
-	}
-	for _, stage := range application.InitStages(runtime.Yard) {
-		execution.plan.Steps = append(execution.plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
-	}
 	target := runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName
 	description := fmt.Sprintf("temporarily start stopped yard to inspect its protected applied developer identity; if different, rename to %s and /home/%s preserving UID %d, primary GID and retained data; quiesce captured account services and SSH before account changes; preserve desired power", runtime.Yard.DevUser, runtime.Yard.DevUser, runtime.Yard.DevUID)
 	steps := identityPrerequisiteSteps(execution.operationSteps(), target, description)
@@ -198,7 +179,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 		return hookRuntime.CheckProjectHookPlan(ctx, true)
 	}
-	prepared.exactState = appoperation.StateDigest([]string{inputs.binding(), appoperation.StateDigest(instance), appoperation.StateDigest(projects), source, release, appoperation.StateDigest(config.BindPersistentSnapshot(hintBefore))})
+	prepared.exactState = appoperation.StateDigest([]string{inputs.binding(), appoperation.StateDigest(instance), appoperation.StateDigest(projects), source, release, appoperation.StateDigest(config.BindPersistentSnapshot(hintBefore)), execution.adoption.binding(), strconv.FormatBool(execution.legacyLeftover)})
 	prepared.stepsComplete = true
 	prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
@@ -206,6 +187,9 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	}
 	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := check(ctx, true); err != nil {
+			return "", domain.ActionDelta{}, err
+		}
+		if err := execution.adoption.check(ctx, cli, execution); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
 		return prepared.assess(ctx)
@@ -217,6 +201,9 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 		err = func() error {
 			if err := check(ctx, true); err != nil {
+				return err
+			}
+			if err := execution.adoption.check(ctx, cli, execution); err != nil {
 				return err
 			}
 			if err := cli.prepareNetworkManagerPrivileges(ctx, diagnostics, cli.effectiveUID(), "start"); err != nil {

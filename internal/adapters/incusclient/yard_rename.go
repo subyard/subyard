@@ -80,14 +80,15 @@ func (objects yardMarkerObjects) refusals(instance, old, renamed string) error {
 }
 
 // InspectYardMarkers is the rename preflight of RenameYardMarkers: it reports
-// whether the project or instance exists and every refusal the relabel would
-// meet, without writing.
-func (client *Client) InspectYardMarkers(ctx context.Context, project, instance, old, renamed string) (bool, error) {
+// whether the project or instance exists, whether an existing project lacks an
+// installation mark, and every refusal the relabel would meet, without writing.
+func (client *Client) InspectYardMarkers(ctx context.Context, project, instance, old, renamed string) (found, unregistered bool, err error) {
 	_, objects, err := client.readYardMarkers(ctx, project, instance)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return objects.project != nil || objects.instance != nil, objects.refusals(instance, old, renamed)
+	unregistered = objects.project != nil && objects.project.Config["user.subyard.installation"] == ""
+	return objects.project != nil || objects.instance != nil, unregistered, objects.refusals(instance, old, renamed)
 }
 
 // RenameYardMarkers moves the Incus ownership markers of a renamed yard from
