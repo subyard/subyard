@@ -195,6 +195,11 @@ if [ "$RENAME_CHECKS" = 1 ] && [ "$BASELINE_037_OR_NEWER" = 0 ]; then POOL_UPGRA
 # the refusing boundaries, the whole round trip.
 CONFIG_WORKFLOW_CHECKS="$LOCAL_CONFIG_CHECKS"
 if [ "$RENAME_CHECKS" = 1 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then CONFIG_WORKFLOW_CHECKS=1; fi
+# The 0.36.0 lane interrupts its update after activation and stops the yard before finishing it.
+# It is the oldest lane that also rolls back and updates again, and its recorded Claude and Codex
+# commands differ from the candidate's, which a yard stopped during the update meets at its repair.
+INTERRUPTED_UPDATE_CHECKS=0
+if [ "$OLD_VERSION" = 0.36.0 ]; then INTERRUPTED_UPDATE_CHECKS=1; fi
 SETTINGS="$OPERATOR_HOME/.config/subyard"
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
@@ -846,6 +851,59 @@ verify_pq_credentials_on_candidate() {
   ok 'the candidate writes and decrypts new and rotated post-quantum values'
 }
 
+default_power() { # prints the actual and the desired power of the default yard
+  printf '%s %s\n' "$(incus list "$INSTANCE" --project "$PROJECT" --format csv -c s)" \
+    "$(incus config get "$INSTANCE" user.subyard.desired_power --project "$PROJECT")"
+}
+journal_field() { operator_env jq -er "$1" "$V2_JOURNAL"; }
+
+# Kill the update once its journal says the candidate is active and still reconciling, stop the
+# yard, and let the active release finish that same journal: the yard stays stopped and untouched.
+finish_interrupted_update() {
+  local transaction target started=$SECONDS observer="$STATE_ROOT/verify-release-upgrades.py"
+  install -m 0644 "$ROOT/dev/verify-release-upgrades.py" "$observer"
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+    python3 - "$observer" "$OPERATOR_HOME/.local/bin/yard" "$V2_JOURNAL" "$OPERATOR_HOME/.interrupted-update" \
+    >"$STATE_ROOT/interrupted-update.log" 2>&1 <<'PY' || { report_failed_transition; die 'the update was not interrupted while reconciling'; }
+import json, os, pathlib, runpy, signal, sys
+observer, launcher, journal, marker = sys.argv[1:]
+journal = pathlib.Path(journal)
+# The published release's own completed journal is not the interrupted one.
+predecessor = json.loads(journal.read_text())["transaction"]
+result = runpy.run_path(observer)["run_process"](
+    [launcher, "update", "--yes"], os.environ.copy(), timeout=1200,
+    interrupt_checkpoint=(journal, "reconciling", pathlib.Path(marker), predecessor))
+print(result.stdout, result.stderr, sep="\n")
+if result.returncode != -signal.SIGKILL:
+    raise SystemExit(f"the update ended by itself: {result.returncode}")
+PY
+  transaction="$(journal_field .transaction)" target="$(journal_field .goal.target)"
+  [ "$(journal_field .checkpoint)" = reconciling ] \
+    && [ "$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")" = "releases/$target" ] \
+    && [ "$(operator_yard --version)" = "yard $CANDIDATE_VERSION" ] || die 'the interrupted update did not activate the candidate'
+  operator_yard stop --yes >"$STATE_ROOT/interrupted-stop.log" 2>&1 || die 'the yard did not stop during the unfinished update'
+  [ "$(default_power)" = 'STOPPED stopped' ] || die "the stopped yard has power $(default_power)"
+  # As an operator runs it: no version, so only the unfinished update can be selected.
+  operator_yard update --yes >"$STATE_ROOT/resumed-update.log" 2>&1 \
+    || { report_failed_transition; die 'the unfinished update did not finish with the yard stopped'; }
+  [ "$(journal_field .checkpoint)" = complete ] && [ "$(journal_field .transaction)" = "$transaction" ] \
+    && [ "$(operator_yard --version)" = "yard $CANDIDATE_VERSION" ] || die 'the update did not finish its own journal'
+  [ "$(default_power)" = 'STOPPED stopped' ] && [ "$(instance_uuid)" = "$UUID_BEFORE" ] \
+    || die "the finished update changed the stopped yard: $(default_power)"
+  ok "the active release finished the interrupted update with the yard stopped ($((SECONDS - started))s with the update)"
+}
+
+# The started yard still has the published release's agent records; the next update repairs it.
+repair_yard_stopped_during_update() {
+  local started=$SECONDS
+  operator_yard start --yes >"$STATE_ROOT/interrupted-start.log" 2>&1 || die 'the yard stopped during the update did not start'
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+    "$OPERATOR_HOME/.local/bin/yard" update --yes >"$STATE_ROOT/repair-update.log" 2>&1 \
+    || { report_failed_transition; die 'the update did not repair the yard stopped during the earlier one'; }
+  [ "$(default_power)" = 'RUNNING running' ] || die "the repaired yard has power $(default_power)"
+  ok "the next update repaired the yard stopped during the earlier one ($((SECONDS - started))s)"
+}
+
 # Cleanup removes the journal, so a failed update reports its stopping point first.
 report_failed_transition() {
   operator_env jq -c '{checkpoint, goal, steps: [.steps[] | {id, checkpoint}]}' "$V2_JOURNAL" >&2 || true
@@ -917,15 +975,20 @@ info "updating to the frozen candidate $CANDIDATE_VERSION"
 # The published launcher starts the update, as it does for an operator. The host egress
 # record and the power reconciler engine are observed right around it.
 ISO_EGRESS_BEFORE="$(iso_egress_written)" ISO_RECONCILER_BEFORE="$(iso_reconciler_written)"
-operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-  "$OPERATOR_HOME/.local/bin/yard" update --yes \
-  || {
-    report_failed_transition
-    die 'candidate update failed'
-  }
+if [ "$INTERRUPTED_UPDATE_CHECKS" = 1 ]; then
+  finish_interrupted_update
+else
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+    "$OPERATOR_HOME/.local/bin/yard" update --yes \
+    || {
+      report_failed_transition
+      die 'candidate update failed'
+    }
+fi
 ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_written)"
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
+[ "$INTERRUPTED_UPDATE_CHECKS" = 0 ] || repair_yard_stopped_during_update
 assert_ready
 [ "$EXPECTATION" != anchor ] || verify_openlit_leftovers_removed
 # Check the first candidate credential write before reprovisioning can create an identity.
