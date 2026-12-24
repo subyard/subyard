@@ -3,6 +3,7 @@
   "settings": [
     {
       "name": "HERMES_DASHBOARD_ADVERTISE_HOST",
+      "summary": "Host name that clients use to open the Hermes dashboard",
       "type": "string",
       "scopes": [
         "shipped",
@@ -16,6 +17,7 @@
     },
     {
       "name": "HERMES_DASHBOARD_HOST_PORT",
+      "summary": "Host port for the Hermes dashboard",
       "type": "port",
       "scopes": [
         "shipped",

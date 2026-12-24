@@ -3131,6 +3131,16 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(query.settingsList())
+	case rpc.MethodSettingsValidate:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.settingsValidate())
+	case rpc.MethodHostList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostList())
 	case rpc.MethodHostSyncStatus:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

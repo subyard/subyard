@@ -339,8 +339,12 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 			return err
 		}
 	}
+	checkout := "advance registered checkout to the approved configuration commit"
+	if len(request.authoring) != 0 && native.createdCommit {
+		checkout = cli.withConfigEffect(checkout, loaded, request.authoring)
+	}
 	execution := &configSyncExecution{approved: native.preview, action: "config.sync.push", metadata: []domain.OperationStep{
-		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, native.candidate, "advance registered checkout to the approved configuration commit", native.createdCommit),
+		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, native.candidate, checkout, native.createdCommit),
 		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.repairPermissions),
 		configSyncMetadata("upstream", "registered configuration upstream", "fingerprint:"+appoperation.StateDigest(native.expectedRemote), "fingerprint:"+appoperation.StateDigest(native.candidate), "push HEAD to exact upstream without force", native.pushRequired),
 	}}

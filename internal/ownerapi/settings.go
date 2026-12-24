@@ -9,6 +9,7 @@ import (
 
 type Setting struct {
 	Name           string                    `json:"name"`
+	Summary        string                    `json:"summary,omitempty"`
 	Kind           config.SettingKind        `json:"kind"`
 	Type           config.SettingValueType   `json:"type"`
 	Default        *string                   `json:"default,omitempty"`
@@ -67,7 +68,7 @@ func (service Service) SettingsList() (SettingsList, error) {
 			continue
 		}
 		trace := loaded.Settings[definition.Name]
-		entry := Setting{Name: definition.Name, Kind: definition.Kind, Type: definition.Type,
+		entry := Setting{Name: definition.Name, Summary: definition.Summary, Kind: definition.Kind, Type: definition.Type,
 			Aliases: append([]string{}, definition.Aliases...), Scopes: append([]config.SettingScope{}, definition.Scopes...),
 			Syncable: definition.Syncable, Merge: definition.Merge, Application: definition.Application,
 			Owner: definition.Owner, Enum: append([]string{}, definition.Enum...), Minimum: definition.Minimum,

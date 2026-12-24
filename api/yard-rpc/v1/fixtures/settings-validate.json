@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "settings-validate",
+  "result": {
+    "schemaVersion": 1,
+    "yards": [
+      {
+        "yard": "default",
+        "valid": true,
+        "incomplete": false,
+        "refusals": [],
+        "notes": [
+          {
+            "kind": "deprecated",
+            "setting": "DEV_SUDO",
+            "scope": "host",
+            "source": "local",
+            "replacement": "yes"
+          }
+        ],
+        "notesOmitted": 0
+      },
+      {
+        "yard": "research",
+        "valid": false,
+        "incomplete": false,
+        "refusals": [
+          {
+            "code": "block-storage-requires-size",
+            "text": "block storage requires an explicit SRV_VOLUME_SIZE",
+            "next": "set SRV_VOLUME_SIZE for the yard"
+          }
+        ],
+        "notes": [],
+        "notesOmitted": 0
+      },
+      {
+        "yard": "work",
+        "valid": false,
+        "incomplete": true,
+        "refusals": [],
+        "next": "check the setting SSH_PORT; run yard -Y work config validate on the owner to see the full reason",
+        "notes": [],
+        "notesOmitted": 0
+      }
+    ],
+    "inventoryValid": true
+  }
+}

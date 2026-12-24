@@ -12,7 +12,10 @@ import (
 // Setting is a profile-owned scalar configuration declaration. It deliberately
 // mirrors the public catalog fields without importing the config package.
 type Setting struct {
-	Name         string       `json:"name"`
+	Name string `json:"name"`
+	// Summary is one English line for operators. It stays optional because
+	// retained manifests of older releases do not have it.
+	Summary      string       `json:"summary,omitempty"`
 	Type         string       `json:"type"`
 	Scopes       []string     `json:"scopes"`
 	Application  string       `json:"application"`
