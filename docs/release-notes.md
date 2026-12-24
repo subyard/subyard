@@ -18,6 +18,22 @@
 - An old continuation record beside a yard that is already registered no longer stops anything.
   `yard init`, `yard rename`, `yard teardown` and `yard teardown --full` remove it.
 
+### Full uninstall when Incus keeps a yard's project
+
+- When Incus does not delete a yard's project, for example because something else is still in it,
+  `yard teardown` and `yard teardown --full` now stop with the project's name and the reason. The
+  yard's network policy stays in place until the project is gone. The message also lists what the
+  project still holds. Remove what does not belong to the yard, then repeat the command.
+- When Incus does not delete the yard's instance, every teardown, also with `--keep-data`, now stops
+  with its name and the reason, before it removes the yard's SSH access and state. If a full
+  uninstall had already stopped the instance, the repeated command asks for a host reboot first.
+- A repeated `yard teardown --full` no longer refuses such a yard with `operation plan is stale`.
+  A project that was changed in any other way is still refused.
+- A host already stuck there keeps the older release for the saved uninstall. Finish it with this
+  release or a newer one from its unpacked archive, as described in
+  [Finishing a full uninstall that blocks updates](configuration.md#finishing-a-full-uninstall-that-blocks-updates);
+  use this release's number in place of the one shown there.
+
 ### Settings
 
 - `yard config fields` now says in one line what each setting does.
