@@ -15,7 +15,6 @@ import (
 	"sort"
 	"syscall"
 
-	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
 
@@ -27,9 +26,6 @@ type configApplyRepairPermit struct {
 	allLocal            bool
 	configHome          string
 	journal             releasetransition.ProtectedSnapshot
-	ledger              releasetransition.ProtectedSnapshot
-	ledgerProjection    releasetransition.ProtectedSnapshot
-	checkpointed        bool
 	gate                releasetransition.Outcome
 	factsFingerprint    string
 	driftedTargetNames  []string
@@ -222,8 +218,7 @@ func (cli *CLI) prepareActivationRepair(
 	driftedNames = slices.Compact(driftedNames)
 	return &configApplyRepairPermit{
 		yard: yard, allLocal: allLocal, configHome: options.ConfigHome,
-		journal: snapshot, ledger: ledgerSnapshot, ledgerProjection: ledgerState.ProjectionSnapshot,
-		checkpointed: ledgerState.Checkpointed, gate: outcome, factsFingerprint: fingerprint,
+		journal: snapshot, gate: outcome, factsFingerprint: fingerprint,
 		driftedTargetNames:  driftedNames,
 		requestedTargets:    requestedDesired,
 		selectedTargetNames: slices.Clone(selectedNames),
@@ -294,77 +289,11 @@ func configApplyDriftSubset(current, admitted []string) bool {
 	return true
 }
 
-// finishConfigApplyRepair verifies the readiness a repair permit restored. The
-// returned pending configuration remains for yards' own inits; the operation
-// boundary reports it. An init must have resolved its own yard's items.
-func (cli *CLI) finishConfigApplyRepair(
-	ctx context.Context,
-	permit *configApplyRepairPermit,
-) ([]releasetransition.Blocker, error) {
-	if err := cli.checkConfigApplyRepairHistory(permit); err != nil {
-		return nil, err
-	}
-	outcome, inspection, err := cli.inspectMutationGateInspection(ctx, permit.yard)
-	if err != nil {
-		return nil, err
-	}
-	if outcome != nil {
-		if gate, ok := cli.yardScopedGate(outcome, inspection); ok && !gate.State(permit.yard).RepairOnly() {
-			return gate.OtherYardFindings(permit.yard), nil
-		}
-	}
-	if outcome != nil {
-		return nil, fmt.Errorf("materialized configuration did not restore release readiness: %s (%s); next: %s", outcome.Code, outcome.Message, releaseruntime.CurrentReleaseRetry(*outcome))
-	}
-	return nil, nil
-}
-
 // reportStillPending renders pending configuration that waits for yards' inits.
 func reportStillPending(output io.Writer, pending []releasetransition.Blocker) {
 	for _, blocker := range pending {
 		fmt.Fprintf(output, "Still pending: %s; next: %s\n", blocker.Message, blocker.Retry)
 	}
-}
-
-func (cli *CLI) checkConfigApplyRepairHistory(permit *configApplyRepairPermit) error {
-	if permit == nil {
-		return errors.New("config apply release repair permit is required")
-	}
-	store, err := releasetransition.NewPOSIXV2Store(permit.configHome)
-	if err != nil {
-		return err
-	}
-	journal, err := store.ReadCurrentJournal()
-	if err != nil {
-		return err
-	}
-	if journal.Fingerprint != permit.journal.Fingerprint ||
-		!bytes.Equal(journal.Payload, permit.journal.Payload) {
-		return errors.New("config apply changed the completed release journal")
-	}
-	ledger, err := store.ReadLedger()
-	if err != nil {
-		return err
-	}
-	if ledger.Fingerprint != permit.ledgerProjection.Fingerprint ||
-		!bytes.Equal(ledger.Payload, permit.ledgerProjection.Payload) {
-		return errors.New("config apply changed the release ledger compatibility projection")
-	}
-	checkpoint, err := store.ReadMigrationCheckpoint()
-	if err != nil {
-		return err
-	}
-	if checkpoint.Exists != permit.checkpointed {
-		return errors.New("config apply changed the release ledger authority")
-	}
-	if permit.checkpointed {
-		ledger = checkpoint
-	}
-	if ledger.Fingerprint != permit.ledger.Fingerprint ||
-		!bytes.Equal(ledger.Payload, permit.ledger.Payload) {
-		return errors.New("config apply changed the completed release ledger")
-	}
-	return nil
 }
 
 // A typed pending-configuration gate whose every blocker names plain init of a

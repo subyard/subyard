@@ -39,6 +39,7 @@ record release exit_code=0
 printf 'E2E_PHASE phase=cleanup/release state=end duration_seconds=1 exit_code=0\n'
 """
 CLEAN_LANE = ["bash", "-c", LANE_CONTROLLER, "lane"]
+PINS = "dev/e2e/published-upgrade-baselines.tsv"
 FIXTURE_LANE = "0123456789abcdef" * 2
 LANE_HEADER = f"E2E_LANE id={FIXTURE_LANE}\n"
 GRANT = "grant type=subyard-pair vms=1 base=" + "a" * 64
@@ -174,6 +175,7 @@ PY_PROVENANCE
     if optional_vms:
         shutil.copy2(root / "dev/release-acceptance.py", checkout / "dev/release-acceptance.py")
         shutil.copy2(root / "dev/test_declarations.py", checkout / "dev/test_declarations.py")
+        shutil.copy2(root / PINS, checkout / PINS)
     return checkout
 
 
@@ -2112,22 +2114,14 @@ while True: time.sleep(1)
         previous = max((line.split("\t")[0] for line in baselines),
                        key=lambda version: tuple(map(int, version.split("."))))
         self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
+        # The pins, not the catalog, name every required lane; the rollback gate test guards the pins.
+        lanes = [version for version, _, _, role in (line.split("\t") for line in baselines)
+                 if role == "direct" and version not in ("0.29.0", "0.30.0")]
+        self.assertIn(previous, lanes)
         self.assertEqual({entry["id"]: entry["command"][2:] for entry in catalog["checks"]
                           if entry["command"][1] == "dev/e2e/published-upgrade.sh"}, {
             "published-upgrade/anchor": ["anchor", "claude opencode pi"],
-            "published-upgrade/0.31.0": ["0.31.0", "all"],
-            "published-upgrade/0.32.0": ["0.32.0", "all"],
-            "published-upgrade/0.33.0": ["0.33.0", "all"],
-            "published-upgrade/0.34.0": ["0.34.0", "all"],
-            "published-upgrade/0.35.0": ["0.35.0", "all"],
-            "published-upgrade/0.36.0": ["0.36.0", "all"],
-            "published-upgrade/0.37.0": ["0.37.0", "all"],
-            "published-upgrade/0.38.0": ["0.38.0", "all"],
-            "published-upgrade/0.39.0": ["0.39.0", "all"],
-            "published-upgrade/0.39.1": ["0.39.1", "all"],
-            "published-upgrade/0.40.0": ["0.40.0", "all"],
-            "published-upgrade/0.40.1": ["0.40.1", "all"],
-            "published-upgrade/0.41.0": ["0.41.0", "all"],
+            **{f"published-upgrade/{version}": [version, "all"] for version in lanes},
         })
         for role in ("anchor", "hop"):
             pin = getattr(upgrade_verifier, "published_" + role)(root)
@@ -2200,9 +2194,10 @@ while True: time.sleep(1)
             "previous release 99.0.0: missing catalog check with all agents"])
         for previous in ("0.28.0", "0.28.1"):
             self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
-        catalog["checks"] = [entry for entry in catalog["checks"] if entry["id"] != "published-upgrade/0.41.0"]
-        self.assertEqual(published_baseline_refusals(root, catalog, "0.41.0"), [
-            "previous release 0.41.0: missing catalog check with all agents"])
+        latest = list(m.declarations.baseline_lanes(root).values())[-1]
+        catalog["checks"] = [entry for entry in catalog["checks"] if entry["id"] != f"published-upgrade/{latest}"]
+        self.assertEqual(published_baseline_refusals(root, catalog, latest), [
+            f"previous release {latest}: missing catalog check with all agents"])
 
     def test_core_vm_check_wrapper_runs_the_declared_command_on_its_slot(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
@@ -2211,6 +2206,7 @@ while True: time.sleep(1)
             shutil.copy2(root / "dev/e2e/release-vm-check.sh", checkout / "dev/e2e/release-vm-check.sh")
             shutil.copy2(root / "dev/release-acceptance.py", checkout / "dev/release-acceptance.py")
             shutil.copy2(root / "dev/test_declarations.py", checkout / "dev/test_declarations.py")
+            shutil.copy2(root / PINS, checkout / PINS)
             record = checkout / "argv"
             for name in ("dev/agent-e2e.sh", "dev/e2e/fixture.sh"):
                 (checkout / name).write_text('#!/bin/bash\nprintf "%s\\n" "$0" "$@" >> "$RECORD"\n')
@@ -2852,7 +2848,9 @@ class HostedInventory(unittest.TestCase):
         }
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
-        self.assertEqual(len(current), 56)
+        self.assertEqual({type(m.CI_HOSTED_CHECKS), type(m.CI_HOSTED_RUNNER)}, {frozenset})
+        # The published-upgrade lanes follow the baseline pins; every other lane is counted here.
+        self.assertEqual(len(current - m.declarations.baseline_lanes(root).keys()), 42)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.
@@ -2871,6 +2869,21 @@ class HostedInventory(unittest.TestCase):
             # A runnable command outside the controller's reviewed set stays local.
             with patch.object(m, "CI_HOSTED_CHECKS", current - {"profile:github"}):
                 self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous - {"profile:github"}))
+            # A candidate that derives its lanes uses its own pins and refuses one without a catalog lane.
+            pins = frozen / "dev/e2e/published-upgrade-baselines.tsv"
+            rows = (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines(keepends=True)
+            shutil.copyfile(root / "dev/release-acceptance.py", source)
+            newest = "vm:published-upgrade/" + rows[-1].split("\t")[0]
+            pins.write_text("".join(rows[:-1]))
+            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current - {newest}))
+            pins.write_text("".join(rows))
+            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current))
+            document = json.loads(catalog.read_text())
+            document["checks"] = [entry for entry in document["checks"] if entry["id"] != newest]
+            catalog.write_text(json.dumps(document))
+            with self.assertRaisesRegex(ValueError, "unknown CI hosted checks: " + re.escape(newest)):
+                m.hosted_checks(frozen, "0.0.0", inventory)
+            shutil.copyfile(root / m.CORE_VM_CATALOG, catalog)
             source.write_text("CI_HOSTED_CHECKS = frozenset({'vm:unknown'})\n")
             with self.assertRaisesRegex(ValueError, "unknown CI hosted checks: vm:unknown"):
                 m.hosted_checks(frozen, "0.0.0", inventory)

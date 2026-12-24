@@ -553,10 +553,6 @@ func (cli *CLI) readYardContexts(current config.Loaded, locked bool) ([]domain.C
 	return result, unread, namesErr
 }
 
-func (execution *initExecution) prepareStages(ctx context.Context, stages []application.ReconcileStage) error {
-	return execution.prepareStageObservations(ctx, stages, false)
-}
-
 func (execution *initExecution) prepareStageObservations(ctx context.Context, stages []application.ReconcileStage, batchReady bool) error {
 	_, nativeRuntime := execution.platform.(reconcileruntime.Runtime)
 	runtimeStage := slices.IndexFunc(stages, func(stage application.ReconcileStage) bool { return stage.ID == ports.ReconcileStageProfileRuntimes })

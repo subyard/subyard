@@ -46,7 +46,6 @@ type Authority struct {
 // The adapter validates its bytes and pin before creating it.
 type CompatibilityProjection struct {
 	epochs map[string]int
-	pin    string
 }
 
 // Edge proves one exact enabled domain transition. Next selects the canonical
@@ -350,10 +349,9 @@ func NewCompatibilityProjection(epochs map[string]int, pin string) (Compatibilit
 			return CompatibilityProjection{}, fmt.Errorf("invalid compatibility projection epoch")
 		}
 	}
-	return CompatibilityProjection{maps.Clone(epochs), pin}, nil
+	return CompatibilityProjection{maps.Clone(epochs)}, nil
 }
 func (p CompatibilityProjection) Epochs() map[string]int { return maps.Clone(p.epochs) }
-func (p CompatibilityProjection) Pin() string            { return p.pin }
 
 func (e Edge) Validate() error { return (Registry{e.before.registry}).CheckEdge(e) }
 

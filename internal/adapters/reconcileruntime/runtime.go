@@ -1525,10 +1525,6 @@ func (runtime Runtime) testVMsReadiness(ctx context.Context, diagnostic bool) (b
 	return backend.Converged(ctx)
 }
 
-func (runtime Runtime) testVMHostSinkConverged(ctx context.Context) bool {
-	return runtime.testVMHostSinkFailure(ctx) == nil
-}
-
 func (runtime Runtime) testVMHostSinkFailure(ctx context.Context) error {
 	failure := func(reason string, err error) error {
 		return testvmsruntime.NewReadinessError(runtime.Yard.YardName, reason, err)

@@ -48,9 +48,7 @@ Architectural simplification should consolidate places that independently descri
 while preserving identity, confirmation, atomic state and recovery. A language change, daemon or
 general workflow framework does not by itself remove that duplication.
 
-The [Rust release-owner evaluation](rust-release-owner-evaluation.md) is stopped.
-Go remains the production release-transition owner; the reference branch retains the
-evaluation implementation.
+Go is the production release-transition owner.
 
 ## 2. System topology
 

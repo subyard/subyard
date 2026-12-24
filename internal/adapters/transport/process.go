@@ -44,10 +44,6 @@ func (err *ProcessError) GuestExitCode() (int, bool) {
 	return err.ExitCode, err.guestExited
 }
 
-func SSH(program, target string, connectTimeout time.Duration) (Process, error) {
-	return SSHYard(program, target, "", connectTimeout)
-}
-
 func SSHPinned(program, target, knownHostsPath string, connectTimeout time.Duration) (Process, error) {
 	if !filepath.IsAbs(knownHostsPath) || strings.ContainsAny(knownHostsPath, "\r\n") {
 		return Process{}, errors.New("managed known_hosts path must be absolute")

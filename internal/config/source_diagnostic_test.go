@@ -56,7 +56,7 @@ func TestSourceDiagnosticDoesNotRenderMalformedInput(t *testing.T) {
 			path := filepath.Join(root, "config.env")
 			testkit.WriteFile(t, path, []byte("# source location\n"+fixture.content), 0o600)
 			values := environment{}
-			err := applyEnvFileValidated(path, values, ScopeHost, false, nil)
+			err := (Catalog{}).applyEnvFileValidated(path, values, ScopeHost, false, nil)
 			if err == nil {
 				t.Fatal("malformed configuration was accepted")
 			}

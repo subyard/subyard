@@ -1272,11 +1272,6 @@ func discardRetiredSettings(values environment) {
 	}
 }
 
-func IsLegacySetting(name string) bool {
-	_, legacy := legacySettingNames[name]
-	return legacy || isRetiredSetting(name)
-}
-
 func AddLegacySettingAliases(values map[string]string) {
 	for legacy, canonical := range legacySettingNames {
 		values[legacy] = values[canonical]
@@ -1614,12 +1609,8 @@ func zeroOne(values environment, name string, refusals *[]error) bool {
 	}
 }
 
-// validateE2EConfig reports every independent E2E setting refusal; checkCPU is
-// false when E2E_VM_CPU already failed to resolve.
-func validateE2EConfig(values environment, checkCPU bool) error {
-	return validateE2EConfigAvailable(values, checkCPU, func(...string) bool { return true })
-}
-
+// validateE2EConfigAvailable reports every independent E2E setting refusal;
+// checkCPU is false when E2E_VM_CPU already failed to resolve.
 func validateE2EConfigAvailable(values environment, checkCPU bool, available func(...string) bool) error {
 	var refusals []error
 	if value, err := strconv.Atoi(values["E2E_VM_CPU"]); checkCPU && (err != nil || value < 1) {
@@ -1671,10 +1662,6 @@ func validateE2EConfigAvailable(values environment, checkCPU bool, available fun
 		refusals = append(refusals, domain.NewConfigRefusal(domain.ConfigE2EVMImageUnsafe))
 	}
 	return domain.CollectRefusals(refusals...)
-}
-
-func applyEnvFileValidated(path string, values environment, scope SettingScope, syncable bool, observer assignmentObserver) error {
-	return (Catalog{}).applyEnvFileValidated(path, values, scope, syncable, observer)
 }
 
 // LayerAssignment retains the source line for every evaluated assignment,

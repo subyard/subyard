@@ -99,11 +99,10 @@ func TestRefreshConnectionAdoptsTrustedOwnerRename(t *testing.T) {
 	}
 	inventory := fixtureInventory("owner-b", time.Now())
 	transport := &responseTransport{payload: framedResponses(t, []string{Capability}, inventory)}
-	result, err := RefreshConnection(
+	result, err := RefreshConnectionWithAliases(
 		context.Background(), Client{
 			Transport: transport, verifiedFingerprint: trust.Fingerprint,
-		}, store, connection, time.Unix(789, 0).UTC(),
-	)
+		}, store, connection, time.Unix(789, 0).UTC(), nil, nil)
 	if err != nil || result.HostID != "owner-b" {
 		t.Fatalf("refresh = %#v err=%v", result, err)
 	}

@@ -146,7 +146,7 @@ func TestChangedSSHKeyRefreshDoesNotMutateConnectionCacheOrRouting(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ownerinventory.RefreshConnection(context.Background(), client, store, connection, time.Now()); !errors.Is(err, ownerinventory.ErrIntegrity) || !strings.Contains(err.Error(), trust.Fingerprint) ||
+	if _, err := ownerinventory.RefreshConnectionWithAliases(context.Background(), client, store, connection, time.Now(), nil, nil); !errors.Is(err, ownerinventory.ErrIntegrity) || !strings.Contains(err.Error(), trust.Fingerprint) ||
 		!strings.Contains(err.Error(), "yard host repair") {
 		t.Fatalf("changed key refresh = %v", err)
 	}

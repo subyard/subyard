@@ -26,8 +26,6 @@ type renamedSettingsActivation struct {
 
 func (*renamedSettingsActivation) ID() string { return "renamed-settings" }
 
-func (owner *renamedSettingsActivation) activationConfiguration() *CLI { return owner.cli }
-
 func (owner *renamedSettingsActivation) Observe(_ context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
 	return owner.observe(nil)
 }

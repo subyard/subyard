@@ -221,19 +221,9 @@ func scanPersistentEnv(path string, content []byte, visit func(envRecord, string
 	return scanLiteralEnv(bytes.NewReader(content), path, "persistent settings", visit)
 }
 
-// WritePersistentAssignment updates one assignment without rewriting unrelated
-// comments or records. A nil value removes every assignment for name.
-func WritePersistentAssignment(
-	configHome string,
-	path string,
-	name string,
-	value *string,
-) error {
-	return writePersistentAssignment(configHome, path, name, value, nil, nil, Catalog{})
-}
-
-// WritePersistentAssignmentIfUnchanged updates an assignment only when the
-// complete target still matches the bytes and existence observed at preview.
+// WritePersistentAssignmentIfUnchanged updates one assignment without rewriting
+// unrelated comments or records; a nil value removes every assignment for name.
+// It writes only when the complete target still matches the bytes and existence observed at preview.
 // Optional guards run under the configuration root lock before publication.
 func (settings Catalog) WritePersistentAssignmentIfUnchanged(
 	configHome string,

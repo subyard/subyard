@@ -129,8 +129,8 @@ func TestConfigApplyRepairUsesCompletedProtectedGateAndStableLock(t *testing.T) 
 	}
 	defer unlock()
 	testkit.WriteFile(t, fixture.readyMarker, []byte("ready\n"), 0o600)
-	if _, err := fixture.cli.finishConfigApplyRepair(context.Background(), permit); err != nil {
-		t.Fatal(err)
+	if ready, err := fixture.cli.inspectMutationGate(context.Background(), "default"); err != nil || ready != nil {
+		t.Fatalf("repair did not restore release readiness: outcome=%#v err=%v", ready, err)
 	}
 	after, err := os.ReadFile(fixture.journalPath)
 	if err != nil || string(after) != string(before) {
@@ -160,7 +160,7 @@ func TestConfigApplyRepairBindsCheckpointAuthorityAfterConversion(t *testing.T) 
 		t.Fatal(err)
 	}
 	permit, err := fixture.cli.prepareConfigApplyRepair(context.Background(), "default", false, fixture.outcome)
-	if err != nil || permit == nil || !permit.checkpointed {
+	if err != nil || permit == nil {
 		t.Fatalf("checkpoint repair permit=%#v, err=%v", permit, err)
 	}
 	unlock, err := fixture.cli.lockConfigApplyRepair(context.Background(), permit)

@@ -2,8 +2,6 @@ package reconcileruntime
 
 import (
 	"encoding/json"
-	"errors"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 )
@@ -58,7 +56,6 @@ type PreparedInstalledRuntime struct {
 	closed                 atomic.Bool
 	profile, handler       string
 	native                 []installedSourceGuard
-	executionFiles         map[string][]byte
 }
 
 func (p *PreparedInstalledRuntime) Close() error {
@@ -67,35 +64,6 @@ func (p *PreparedInstalledRuntime) Close() error {
 	}
 	p.closed.Store(true)
 	return nil
-}
-
-// stageUsage charges the exact future tree, including the fixed marker and
-// every unique parent directory. Prepare and bind call it before consent or
-// effects; the transport's file ceiling alone is not an execution admission.
-func (p *PreparedInstalledRuntime) stageUsage() (int, int, error) {
-	files := p.files
-	if p.executionFiles != nil {
-		files = p.executionFiles
-	}
-	members := map[string]bool{".stage.json": true}
-	bytes := 0
-	for path, payload := range files {
-		if !validMaterializedLayout(path) || path == ".stage.json" {
-			return 0, 0, errors.New("invalid installed stage path")
-		}
-		members[path] = true
-		bytes += len(payload)
-		for parent := filepath.Dir(path); parent != "."; parent = filepath.Dir(parent) {
-			if _, conflict := files[parent]; conflict {
-				return 0, 0, errors.New("installed execution stage path collision")
-			}
-			members[parent] = true
-		}
-	}
-	if len(members) > 8192 || bytes > 64<<20 {
-		return len(members), bytes, errors.New("installed execution stage capacity")
-	}
-	return len(members), bytes, nil
 }
 
 func (runtime Runtime) installedResourceBinding() string {

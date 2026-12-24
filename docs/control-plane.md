@@ -912,8 +912,7 @@ how many were omitted and the status views that report them in full.
 Go is the production release owner. Historical transitions retain their exact sealed
 owners and frozen process and recovery protocols. Unsupported experimental owner
 metadata is refused before executable probing and cannot enter historical metadata
-compatibility. The stopped [Rust owner evaluation](reference/rust-release-owner-evaluation.md)
-records the decision to keep release ownership in Go.
+compatibility.
 
 When switching releases after source migrations are complete, materialized-config
 activation observes and reconciles all registered local yards, using the same scope
@@ -1414,8 +1413,8 @@ applies both to `yard update --rollback` and explicit older version selection, b
 preparation or release mutation. Independent registry, configuration, VM and profile findings
 remain visible. These blocking boundaries do not make incompatible history readable. A blocking
 declaration is not bypassed by selecting an older version or running bootstrap.
-Keep the newer release active until a repair release supplies a supported down path, or restore
-a complete pre-upgrade backup into a clean installation of the older release. Restoring only
+Keep the newer release active, or restore a complete pre-upgrade backup into a clean
+installation of the older release. Restoring only
 release binaries is insufficient; restore the corresponding settings, history and yard state.
 Newer targets and same-release repair are unaffected. The target's verified version decides:
 a release declares boundaries only below itself, so an unversioned active build applies them too,
@@ -1482,8 +1481,10 @@ including the target reader features and the predecessor declaration of whicheve
 the retiring successor, or carry a `registry` boundary. A format change for an activation ID
 present in both releases needs its existing `prepares_rollback_to` contract (whose handler owns
 `rollback-observe` and `rollback-apply`) or a `profile:ACTIVATION_ID` boundary. Introduced or
-removed runtime owners are skipped, matching runtime admission. Agent integrations have no
-rollback hooks: changes to tracked inputs in the existing integration asset inventory need a
+removed runtime owners are skipped, matching runtime admission. New format changes use the boundary,
+because Subyard writes no
+[reverse migration steps](reference/decisions-and-glossary.md#release-transition-and-integrity).
+Agent integrations have no rollback hooks: changes to tracked inputs in the existing integration asset inventory need a
 reviewed non-blocking `agents` declaration with manual cleanup. This covers integration metadata,
 package provisioning and lifecycle sources, every declared artifact and approval variant, shipped
 configuration defaults, the usage provisioner and `config/projects-changed.sh` (installed as
@@ -3473,8 +3474,9 @@ validated configuration diagnostics when config status requests them.
 
 A runtime may declare a positive integer `format` for its installed state. A runtime without one,
 including every runtime up to v0.30, has format 1. A release that changes that format declares a new
-one, and `prepares_rollback_to` names the one earlier format its handler converts state back to.
-Such a handler also accepts `rollback-observe` and `rollback-apply OPERATION_ID ACTUAL_SHA256
+one and a [rollback boundary](#declared-rollback-boundaries). Only the published telemetry runtime of
+0.31.0–0.36.0 declares `prepares_rollback_to` instead, which names the one earlier format its handler
+converts state back to; update and rollback keep supporting it. Such a handler also accepts `rollback-observe` and `rollback-apply OPERATION_ID ACTUAL_SHA256
 DESIRED_SHA256`. Both follow the output, assessment and verification contract of `observe` and
 `apply`, reported against the prepared format. `rollback-apply` need not be atomic, but it must be
 rerunnable from any state it can leave, and both `rollback-observe` and the active release's `observe`
@@ -3549,6 +3551,12 @@ native observation and a fresh fingerprint CAS before desired authoring. Failed
 application retains the previous inputs. Neither projection nor capture suppresses
 source, ownership, missing-file or native runtime readiness checks, and unfinished
 release transitions retain their complete desired activation contract.
+
+<a id="agent-file-ownership"></a>
+
+Files that Subyard installs for agents in a yard keep owner and group `uid:uid`: both are the
+developer's numeric UID, even when the primary group has another GID. This is a contract.
+
 Provisioning's preview/ccusage ownership markers authorize bounded helper refresh; missing
 artifacts with those markers remain drift. Unprovisioned guests without the markers are absent.
 Preview delivery, capability skills and the pinned ccusage installer are shared with ordinary

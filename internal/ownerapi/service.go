@@ -61,8 +61,3 @@ const (
 	codeSessionToolUnavailable    = "session_tool_unavailable"
 	codeSessionYardUnavailable    = "session_yard_unavailable"
 )
-
-// ErrorCodes lists the safe failures produced by the owner query service.
-func ErrorCodes() []string {
-	return []string{codeHostSyncStatusFailed, codeInvalidParams, codeProfileCatalogInvalid, codeSessionHostKeyUnavailable, codeSessionProjectForbidden, codeSessionProjectUnavailable, codeSessionSshUnavailable, codeSessionToolUnavailable, codeSessionYardUnavailable}
-}

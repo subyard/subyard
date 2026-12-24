@@ -368,7 +368,7 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	original := "ENVIRONMENT_PROFILES=existing\nYARD_IMAGE=cache:image\n"
 	testkit.WriteFile(t, cached, []byte(original), 0o600)
-	if err := configsync.RegisterSource(configHome, testkit.TempDir(t)); err != nil {
+	if err := configsync.RegisterSourceOrigin(configHome, testkit.TempDir(t), ""); err != nil {
 		t.Fatal(err)
 	}
 	platform := newInitPlatformFixture()

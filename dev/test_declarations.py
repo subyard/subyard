@@ -41,6 +41,26 @@ def periodic_baselines(root, core):
             yield "published:" + version, version, expectation
 
 
+# Direct baselines older than this release have no release lane; Periodic E2E covers them.
+FIRST_BASELINE_LANE = (0, 31, 0)
+
+
+def baseline_lanes(root):
+    """The release lanes that the pinned published baselines require, as {check ID: version}.
+
+    They come from the pins, never from the VM catalog, so a lane missing there is refused."""
+    lanes = {}
+    for line in (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines():
+        if not line:
+            continue
+        version, _, _, role = line.split("\t")
+        if role == "anchor":
+            lanes["vm:published-upgrade/anchor"] = role
+        elif role == "direct" and tuple(map(int, version.split("."))) >= FIRST_BASELINE_LANE:
+            lanes["vm:published-upgrade/" + version] = version
+    return lanes
+
+
 CHECK_GROUPS = "dev/e2e/check-groups.json"
 BATCH_FIELDS = {"tier", "runner_minutes", "setup_minutes", "timeout_minutes", "checks"}
 

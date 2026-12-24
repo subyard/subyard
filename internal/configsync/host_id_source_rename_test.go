@@ -48,7 +48,7 @@ func TestHostRenameRefusesHistoricalUnmigratedSSHPortsWithoutMutation(t *testing
 			if variant == "yard-pin-only" {
 				writeSyncTestFile(t, filepath.Join(fixture.configHome, "yards/demo/config.env"), "SSH_PORT=2234\n", 0o600)
 			}
-			if err := RegisterSource(fixture.configHome, fixture.source); err != nil {
+			if err := RegisterSourceOrigin(fixture.configHome, fixture.source, ""); err != nil {
 				t.Fatal(err)
 			}
 			index, err := os.ReadFile(filepath.Join(fixture.source, ".git/index"))
@@ -116,7 +116,7 @@ func renameSourceFixture(t *testing.T) *syncFixture {
 	if err := Apply(plan); err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterSource(fixture.configHome, fixture.source); err != nil {
+	if err := RegisterSourceOrigin(fixture.configHome, fixture.source, ""); err != nil {
 		t.Fatal(err)
 	}
 	return fixture
@@ -313,7 +313,7 @@ func (s sourceRenameRecovery) signature(t *testing.T) sourceRenameSignature {
 }
 
 // recover runs recovery of the pending journal under the configuration lock, as
-// RecoverHostIDRename does, with a checkpoint.
+// recoverHostIDRename does, with a checkpoint.
 func (s sourceRenameRecovery) recover(t *testing.T, checkpoint func(string) error) error {
 	t.Helper()
 	unlock, err := config.LockRoot(s.fixture.configHome, true)
@@ -391,7 +391,7 @@ func TestRegisteredHostRenameRecoveryResumesAtEveryInterruption(t *testing.T) {
 			return interrupt.Outcome{Err: s.recover(t, in.Hook("source-rename"))}
 		},
 		Resume: func(t *testing.T, s sourceRenameRecovery) interrupt.Outcome {
-			return interrupt.Outcome{Err: RecoverHostIDRename(s.fixture.configHome)}
+			return interrupt.Outcome{Err: recoverHostIDRename(s.fixture.configHome)}
 		},
 		Signature: func(t *testing.T, s sourceRenameRecovery) any { return s.signature(t) },
 		Completed: func(t *testing.T, s sourceRenameRecovery, o interrupt.Outcome) {
@@ -443,7 +443,7 @@ func TestRegisteredHostRenameRecoveryKeepsLocalEditAfterSourceCommit(t *testing.
 	}
 	writeSyncTestFile(t, filepath.Join(s.fixture.configHome, "config.env"), "YARD_IMAGE=images:ubuntu/24.04\n", 0o600)
 	for range 2 {
-		if err := RecoverHostIDRename(s.fixture.configHome); err != nil {
+		if err := recoverHostIDRename(s.fixture.configHome); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -475,7 +475,7 @@ func TestRegisteredHostRenameRecoveryAcceptsRefreshedPublishedIndex(t *testing.T
 	if _, pending, err := AssessHostIDRenameRecovery(s.fixture.configHome); err != nil || !pending {
 		t.Fatalf("recovery pending=%v: %v", pending, err)
 	}
-	if err := RecoverHostIDRename(s.fixture.configHome); err != nil {
+	if err := recoverHostIDRename(s.fixture.configHome); err != nil {
 		t.Fatal(err)
 	}
 	s.assertConverged(t)
@@ -585,7 +585,7 @@ func TestHostRenameRecoveryPreservesLocalEditBeforeSourceCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSyncTestFile(t, filepath.Join(s.fixture.configHome, "config.env"), "YARD_IMAGE=images:ubuntu/24.04\n", 0o600)
-	if err := RecoverHostIDRename(s.fixture.configHome); !errors.Is(err, ErrPlanStale) {
+	if err := recoverHostIDRename(s.fixture.configHome); !errors.Is(err, ErrPlanStale) {
 		t.Fatalf("recovery=%v", err)
 	}
 	assertSyncTestFile(t, HostIDPath(s.fixture.configHome), "owner-a\n", 0o600)
@@ -634,14 +634,14 @@ func TestHostRenameIndexPublicationRefusesForeignReplacement(t *testing.T) {
 		t.Fatal("foreign replacement was published into index")
 	}
 	assertSyncTestFile(t, HostIDPath(s.fixture.configHome), "owner-a\n", 0o600)
-	if err := RecoverHostIDRename(s.fixture.configHome); err == nil {
+	if err := recoverHostIDRename(s.fixture.configHome); err == nil {
 		t.Fatal("foreign replacement did not block native recovery")
 	}
 	assertSyncTestFile(t, lockPath, "foreign replacement\n", 0o600)
 	if err := os.Remove(lockPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecoverHostIDRename(s.fixture.configHome); err != nil {
+	if err := recoverHostIDRename(s.fixture.configHome); err != nil {
 		t.Fatal(err)
 	}
 	s.assertConverged(t)

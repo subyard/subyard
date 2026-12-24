@@ -35,10 +35,6 @@ func ReadSourceRecord(configHome string) (SourceRecord, bool, error) {
 	return readSourceRecord(configHome)
 }
 
-func RegisterSource(configHome, checkout string) error {
-	return RegisterSourceOrigin(configHome, checkout, "")
-}
-
 func RegisterSourceOrigin(configHome, checkout, origin string) error {
 	clean, err := validateRecordedCheckout(checkout)
 	if err != nil {
