@@ -3,6 +3,7 @@
   "settings": [
     {
       "name": "USER_SKILL_SOURCES",
+      "summary": "Git repositories with skills for coding agents, separated by spaces",
       "type": "string",
       "scopes": ["shipped", "shared", "host", "yard", "command"],
       "application": "yard-init",

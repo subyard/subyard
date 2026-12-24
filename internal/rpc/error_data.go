@@ -63,7 +63,7 @@ type RefusalAction struct {
 // It returns the plain error when there is nothing typed to attach.
 func RefusalError(code ErrorCode, message string, data ErrorData) *Error {
 	fault := &Error{Code: code, Message: message}
-	data = data.bounded()
+	data = data.Bounded()
 	if len(data.Refusals) == 0 {
 		return fault
 	}
@@ -84,16 +84,16 @@ func DecodeErrorData(fault *Error) (ErrorData, bool) {
 		data.SchemaVersion != errorDataSchema {
 		return ErrorData{}, false
 	}
-	data = data.bounded()
+	data = data.Bounded()
 	return data, len(data.Refusals) != 0
 }
 
-// bounded caps the list, cleans every text and keeps only refusals every client
+// Bounded caps the list, cleans every text and keeps only refusals every client
 // accepts, without mutating the caller's slices. It is the single place the
 // bounds and the client validation rules are applied: a refusal with an unknown
 // source, an invalid code or an empty text is dropped and marks the data
 // incomplete; an action whose verb or command is invalid becomes prose in Next.
-func (data ErrorData) bounded() ErrorData {
+func (data ErrorData) Bounded() ErrorData {
 	if data.Omitted < 0 {
 		data.Omitted = 0
 	}

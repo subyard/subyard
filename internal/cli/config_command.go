@@ -214,7 +214,7 @@ func (cli *CLI) writeConfigFields(loaded config.Loaded, requested string) int {
 		return 0
 	}
 	writer := tabwriter.NewWriter(cli.options.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(writer, "SETTING\tKIND\tTYPE\tDEFAULT\tSCOPES\tSYNCABLE\tMERGE\tAPPLIES\tOWNER")
+	fmt.Fprintln(writer, "SETTING\tKIND\tTYPE\tDEFAULT\tSCOPES\tSYNCABLE\tMERGE\tAPPLIES\tOWNER\tSUMMARY")
 	for _, definition := range config.ResolvedSettingCatalog(loaded) {
 		defaultValue := "<none>"
 		if definition.HasDefault {
@@ -222,10 +222,10 @@ func (cli *CLI) writeConfigFields(loaded config.Loaded, requested string) int {
 				definition.Default, definition.Sensitive, true,
 			)
 		}
-		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			definition.Name, definition.Kind, definition.Type,
 			defaultValue, settingScopeList(definition.Scopes), yesNo(definition.Syncable),
-			definition.Merge, definition.Application, definition.Owner)
+			definition.Merge, definition.Application, definition.Owner, definition.Summary)
 	}
 	_ = writer.Flush()
 	fmt.Fprintln(cli.options.Stdout,
@@ -542,7 +542,7 @@ func (cli *CLI) writeConfigSyncFollowups(
 	if needsInit {
 		names := sortedSet(initYards)
 		if initAll {
-			names = cli.configSyncLocalYards(loaded)
+			names, _ = cli.configSyncLocalYards(loaded)
 		}
 		for _, name := range names {
 			if pendingNew[name] {
@@ -558,21 +558,25 @@ func (cli *CLI) writeConfigSyncFollowups(
 	}
 }
 
-func (cli *CLI) configSyncLocalYards(loaded config.Loaded) []string {
+// configSyncLocalYards names the local yards that load; complete is false when
+// others may exist.
+func (cli *CLI) configSyncLocalYards(loaded config.Loaded) (result []string, complete bool) {
 	names, err := config.YardNames(
 		loaded.Context.Paths.ConfigHome,
 	)
 	if err != nil {
-		return []string{"default"}
+		return []string{"default"}, false
 	}
-	var result []string
+	complete = true
 	for _, name := range names {
 		target, err := cli.loadInventoryLoaded(name, loaded)
-		if err == nil && target.Context.AccessKind != domain.AccessRemote {
+		if err != nil {
+			complete = false
+		} else if target.Context.AccessKind != domain.AccessRemote {
 			result = append(result, name)
 		}
 	}
-	return result
+	return result, complete
 }
 
 func configSyncPathYard(path string) (string, bool) {
@@ -595,6 +599,9 @@ func sortedSet(values map[string]struct{}) []string {
 
 func writeSettingDefinition(output io.Writer, definition config.SettingDefinition) {
 	fmt.Fprintf(output, "setting: %s\n", definition.Name)
+	if definition.Summary != "" {
+		fmt.Fprintf(output, "summary: %s\n", definition.Summary)
+	}
 	fmt.Fprintf(output, "kind: %s\n", definition.Kind)
 	fmt.Fprintf(output, "type: %s\n", definition.Type)
 	defaultValue := "<none>"

@@ -7,7 +7,7 @@
   "native": [{"package": "cmd/telemetry", "path": "bin/subyard-telemetry"}],
   "advisories": {"storage-capacity": "telemetry is short of space; inside the yard run /usr/local/lib/subyard-telemetry/subyard-telemetry stats --data-dir /var/lib/subyard/telemetry for the cause and the fix"},
   "settings": [
-    {"name": "TELEMETRY_DISK_BUDGET", "type": "size", "scopes": ["shipped", "host", "yard", "command"],
+    {"name": "TELEMETRY_DISK_BUDGET", "summary": "Disk space for telemetry before the oldest raw data is removed", "type": "size", "scopes": ["shipped", "host", "yard", "command"],
      "application": "next-command", "syncable": true, "default": "30GiB"}
   ]
 }

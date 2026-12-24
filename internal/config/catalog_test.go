@@ -332,3 +332,17 @@ func TestCatalogExportsDoNotChangeValidationOrDeclarations(t *testing.T) {
 		t.Fatal("core catalog aliases caller")
 	}
 }
+
+// Profile manifests may omit a summary, because an engine also reads the
+// manifests of older retained releases. Every shipped setting must have one.
+func TestShippedSettingsHaveSummaries(t *testing.T) {
+	settings, err := LoadCatalog(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, definition := range settings.SettingCatalog() {
+		if strings.TrimSpace(definition.Summary) == "" {
+			t.Errorf("%s (%s) has no summary", definition.Name, definition.Owner)
+		}
+	}
+}

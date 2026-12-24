@@ -1,5 +1,5 @@
 {
-  "revision": 6,
+  "revision": 7,
   "rpcVersion": 1,
   "capabilities": {
     "snapshot": {
@@ -233,6 +233,24 @@
         "owner-services"
       ],
       "deprecated": null
+    },
+    "settings-review-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "host-list-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -313,6 +331,12 @@
     },
     "session.prepare": {
       "capability": "session-prepare-v1"
+    },
+    "settings.validate": {
+      "capability": "settings-review-v1"
+    },
+    "host.list": {
+      "capability": "host-list-v1"
     }
   },
   "errorCodes": {

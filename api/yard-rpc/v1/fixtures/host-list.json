@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "host-list",
+  "result": {
+    "schemaVersion": 1,
+    "hostId": "example-owner",
+    "hosts": [
+      {
+        "hostId": "example-build",
+        "endpoint": "operator@build.example",
+        "key": "pinned",
+        "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "cachedAt": "2026-01-02T03:04:05Z",
+        "yardCount": 2
+      },
+      {
+        "hostId": "example-spare",
+        "endpoint": "spare.example",
+        "key": "unpinned",
+        "yardCount": 0
+      }
+    ]
+  }
+}

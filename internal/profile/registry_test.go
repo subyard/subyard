@@ -105,6 +105,7 @@ func TestProfileExtensionRejectsInvalidAndDuplicateDeclarations(t *testing.T) {
 		{Name: "BAD", Type: "port", Scopes: []string{"yard"}, Application: "yard-init", Minimum: 0, Maximum: 65536},
 		{Name: "BAD", Type: "integer", Scopes: []string{"yard"}, Application: "yard-init", Minimum: 2, Maximum: 4, Default: stringPointer("5")},
 		{Name: "BAD", Type: "string", Scopes: []string{"yard"}, Application: "yard-init", Enum: []string{"x", "x"}},
+		{Name: "BAD", Summary: "reversed \u202e text", Type: "string", Scopes: []string{"yard"}, Application: "yard-init"},
 	}
 	for i, setting := range invalid {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
