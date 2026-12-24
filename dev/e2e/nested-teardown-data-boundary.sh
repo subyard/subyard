@@ -853,6 +853,18 @@ outer_dev bash -euc '
   [ "$inner_zone" = /usr/share/zoneinfo/America/New_York ] \
     || { echo "inner yard did not inherit the outer timezone: $inner_zone" >&2; exit 1; }
   sudo -n incus project show subyard >/dev/null
+  # The first init on this new inner host isolated its yard: forgetting the
+  # yard changes the retained project and profile, never the data.
+  [ -n "$(sudo -n incus profile device get default eth0 security.acls --project subyard)" ] \
+    || { echo "inner yard is not isolated" >&2; exit 1; }
+  sudo -n incus exec yard --project subyard -- sh -c "echo kept > /srv/keep-data-marker"
+  sg incus-admin -c "exec $teardown_command --keep-data"
+  if sudo -n incus info yard --project subyard >/dev/null 2>&1; then
+    echo "teardown --keep-data left the inner yard" >&2; exit 1
+  fi
+  kept_pool=$(sudo -n incus storage get default source)
+  [ "$(sudo -n cat "$kept_pool/custom/subyard_yard-srv/keep-data-marker")" = kept ] \
+    || { echo "teardown --keep-data lost the yard data" >&2; exit 1; }
   sg incus-admin -c "exec $teardown_command"
   ! sudo -n incus project show subyard >/dev/null 2>&1
   [ -f "$HOME/.subyard/workspaces/active.code-workspace" ]

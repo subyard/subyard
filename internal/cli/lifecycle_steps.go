@@ -225,8 +225,15 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 			return errors.New("unused shared teardown infrastructure remains after apply")
 		}
 		if preserve {
-			if !exists || current.Binding != original.Binding {
-				return errors.New("teardown did not preserve an approved retained resource")
+			expected := original.Binding
+			if removal := execution.networkRemoval(); removal != nil {
+				if expected, err = removal.RetainedBinding(original); err != nil {
+					return err
+				}
+			}
+			if !exists || current.Binding != expected {
+				return fmt.Errorf("teardown did not preserve an approved retained resource: kind=%s name=%s pool=%s state=%s",
+					original.Kind, original.Name, original.Pool, map[bool]string{true: "changed", false: "missing"}[exists])
 			}
 		} else if exists && original.Kind != "network" && original.Kind != "pool" && original.Kind != "host-profile" {
 			return fmt.Errorf("teardown did not remove an approved resource: kind=%s name=%s pool=%s", original.Kind, original.Name, original.Pool)
