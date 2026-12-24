@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Profiles for all machines, one host or one yard
+
+- Two new settings, `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, add or remove a
+  profile at `shared`, `host` or `yard` scope without saving a full list. At `shared` and `host` scope
+  they reach only the yard `default`. For example,
+  `yard profile enable git-fetch --scope shared --git` selects a profile on every machine that syncs the
+  settings repository, and `yard profile disable git-fetch --scope host` leaves one host out.
+- `yard profile enable`, `yard profile disable` and `yard provision PROFILE` write these settings, so the
+  yard keeps following the defaults. A saved `ENVIRONMENT_PROFILES` list stays as it is and is edited as
+  before. `yard profile list` shows which level decides about each profile, says when a list hides the
+  lower levels and prints the command that removes it.
+- After a rollback to 0.42.0 or older both settings are ignored: additions are absent and removed
+  default profiles are selected again. A host that shares the settings and is not updated behaves the
+  same.
+
 ### Yards registered through a symbolic link
 
 - A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,

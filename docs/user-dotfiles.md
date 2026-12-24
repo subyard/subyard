@@ -95,14 +95,13 @@ not know this profile or its settings. Before rolling back to one of them, in ea
 uses the profile:
 
 Run `yard -Y NAME profile disable user-dotfiles` to run the repository's `uninstall.sh` and keep
-the clone. Move any file or link left at `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or
+the clone. This can save `ENVIRONMENT_PROFILES_REMOVE`, which these releases refuse; the rollback
+preflight names the command that removes it. Move any file or link left at `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or
 `~/.config/opencode/AGENTS.md` away. Follow the rollback preflight's remedies for incompatible
 configuration.
 
 After updating again, restore the settings you removed, then run
-`yard -Y NAME profile enable user-dotfiles`. Disabling wrote the yard's remaining selection to
-its `ENVIRONMENT_PROFILES`. To restore a previously inherited selection, use
-`yard -Y NAME config unset ENVIRONMENT_PROFILES --scope yard` in place of enabling the profile.
+`yard -Y NAME profile enable user-dotfiles`.
 
 Out of scope: merging, rebasing, switching or resetting a clone that cannot fast-forward,
 deciding whether a source is trusted, and what the repository's scripts do.
