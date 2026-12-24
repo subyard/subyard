@@ -2664,6 +2664,14 @@ class HostedChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "complete PASS"):
                     helper.export(self.remote, self.directory / (outcome + "-evidence"), "profile:sample")
                 self.assertFalse((self.directory / (outcome + "-evidence")).exists())
+        # The export step names a missing PASS in one line, without a traceback over the check's own error.
+        receipt["checks"]["vm:p0-release"] = {"status": "pending"}
+        m.a.save(self.remote, receipt)
+        refused = subprocess.run([sys.executable, "-B", str(ROOT / "dev/ci/release-vm.py"), "--output", str(self.remote),
+                                  "--destination", str(self.directory / "refused"), "--check", "vm:p0-release"],
+                                 capture_output=True, text=True)
+        self.assertEqual(refused.returncode, 1)
+        self.assertRegex(refused.stderr, r"\ANo PASS evidence for vm:p0-release: [^\n]+\n\Z")
 
     def test_p0_failure_logs_and_early_probe_tail_are_retained_without_other_evidence(self):
         spec = importlib.util.spec_from_file_location("hosted_export", ROOT / "dev/ci/release-vm.py")

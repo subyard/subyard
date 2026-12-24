@@ -493,11 +493,14 @@ CI_HOSTED_POLICIES = frozenset({
     "f7f01b7da3478cabd211ea7459ae206d609267b2",
     # Nested checks skip Intel runners under Hyper-V instead of CPU models.
     "f570c03d9b38e11f37d62231f488890b708c2b6f",
+    # Jobs keep the pinned age and SOPS archives for a refused download; commands unchanged.
+    "102e1f57534521632f7a409c0df827bab7635953",
 })
 # release-vm.yml blobs that accept the nested and attempt inputs.
 CI_HOSTED_NESTED_POLICIES = frozenset({
     "f7f01b7da3478cabd211ea7459ae206d609267b2",
     "f570c03d9b38e11f37d62231f488890b708c2b6f",
+    "102e1f57534521632f7a409c0df827bab7635953",
 })
 
 

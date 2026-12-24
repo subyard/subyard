@@ -405,6 +405,20 @@ ensure_guest_toolchain() {
     || { printf 'agent-e2e: VM%s Go toolchain %s installation failed\n' "$vm" "$version" >&2; return 2; }
 }
 
+# Hosted runs set SUBYARD_E2E_KEY_TOOL_ARCHIVES (dev/ci/key-tool-archives.sh): the guest's curl then
+# uses these pinned archives when GitHub refuses the download. A runner lease already has them.
+KEY_TOOL_PREFIX=/usr/local
+stage_key_tool_archives() {
+  local vm="$1" target="$KEY_TOOL_PREFIX/lib/subyard-key-tool-archives"
+  [ -n "${SUBYARD_E2E_KEY_TOOL_ARCHIVES:-}" ] || return 0
+  ! guest "$vm" test -x "$target/curl" </dev/null || return 0
+  # shellcheck disable=SC2016 # expanded by the guest shell
+  tar -C "$SUBYARD_E2E_KEY_TOOL_ARCHIVES" -cf - . | guest "$vm" sudo -n sh -c \
+    'set -eu; install -d -m 0755 "$1"; tar --no-same-owner -xf - -C "$1"; ln -sfn "$1/curl" "$2/curl"' \
+    sh "$target" "$KEY_TOOL_PREFIX/bin" \
+    || { printf 'agent-e2e: VM%s key tool archive transfer failed\n' "$vm" >&2; return 2; }
+}
+
 write_guest_command() {
 	local vm="$1" directory="$2"; shift 2
 	printf '#!/usr/bin/env bash\nset -euo pipefail\n'
@@ -467,6 +481,7 @@ prepare_guest() {
   guest "$vm" tar -xzf "$directory/worktree.tar.gz" -C "$directory/src" </dev/null \
     || { printf 'agent-e2e: VM%s worktree extraction failed\n' "$vm" >&2; return 2; }
   ensure_guest_toolchain "$vm" "$directory" "$bundle" "$expected_hash" || return 2
+  stage_key_tool_archives "$vm" || return 2
   PREPARED_DIRECTORY="$directory"
 }
 

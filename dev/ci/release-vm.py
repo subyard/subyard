@@ -308,4 +308,7 @@ if __name__ == "__main__":
     else:
         if args.check not in a.CI_HOSTED_CHECKS:
             parser.error("unknown hosted evidence check")
-        export(args.output.resolve(), args.destination.resolve(), args.check)
+        try:
+            export(args.output.resolve(), args.destination.resolve(), args.check)
+        except ValueError as error:
+            raise SystemExit(f"No PASS evidence for {args.check}: {error}. The check step has the reason.") from None

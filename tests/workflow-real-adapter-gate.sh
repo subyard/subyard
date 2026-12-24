@@ -498,6 +498,10 @@ for document, jobs in ((hosted_vm, {"check": hosted_run_name, "nested": hosted_r
         assert upload["with"]["if-no-files-found"] == "error"
         assert not upload["with"]["name"].startswith("ci-hosted-")
         assert select_step(job, name=run_name)["timeout-minutes"] in {340, 110}
+        # A refused age or SOPS download must not fail a job that sets up yards.
+        archives = select_step(job, uses="./.github/actions/key-tool-archives")
+        assert archives.get("if") == select_step(job, name=run_name).get("if"), job_id
+        assert job["steps"].index(archives) < job["steps"].index(select_step(job, name=run_name)), job_id
 a = module("acceptance", "dev/release-acceptance.py")
 hosted_blob = a.git_blob_sha((root / ".github/workflows/release-vm.yml").read_bytes())
 assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
@@ -507,8 +511,10 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "dcccabd1926c795ef9749c89e770a89875eeaf50",
                                 "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
                                 "f7f01b7da3478cabd211ea7459ae206d609267b2",
+                                "f570c03d9b38e11f37d62231f488890b708c2b6f",
                                 hosted_blob}
-assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2", hosted_blob}
+assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2",
+                                       "f570c03d9b38e11f37d62231f488890b708c2b6f", hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job.
 # A CI_HOSTED_RUNNER check runs its KVM guests on the hosted runner itself, on any CPU.
@@ -838,7 +844,7 @@ copy_step = select_step(periodic_jobs["nested"], id="copy")
 assert nested_steps.index(copy_step) == nested_steps.index(cpu_step) + 1
 assert copy_step["if"] == cpu_condition
 gated = nested_steps[nested_steps.index(copy_step) + 1:]
-assert gated[0]["name"] == "Check out the source" and len(gated) == 6
+assert gated[0]["name"] == "Check out the source" and len(gated) == 7
 assert all("steps.copy.outputs.run == 'true'" in step["if"] and "steps.cpu.outputs" not in step["if"] for step in gated)
 assert periodic_jobs["nested"]["permissions"] == {"contents": "read", "actions": "read"}
 copy_script = copy_step["run"]
