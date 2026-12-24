@@ -43,6 +43,13 @@
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
 
+### Integration status of a remote yard
+
+- `yard integration status ID` for a remote yard no longer ends with `owner returned an invalid
+  integration status` when the yard runs its own copy of that agent and the integration is not
+  selected. It now shows `unmanaged`, as on the owner. The computer you run the command on needs
+  this release.
+
 ### Desktop clients
 
 - Yard RPC contract revision 7 adds `settings.validate`, which checks the configuration of every
