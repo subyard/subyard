@@ -340,7 +340,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `access.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -431,7 +431,10 @@ stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effe
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
-pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
+pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
+(`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
+revoking are exact plans of the `access` command. The guest can edit that file, so the owner bounds
+and parses it as untrusted input and computes the fingerprints itself. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
 it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
