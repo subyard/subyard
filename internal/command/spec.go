@@ -65,6 +65,7 @@ var specs = map[string]Spec{
 	"logs":        {only(VerbRead), options("-f", "value:-n", "--updates", "--audit", "--rpc")},
 	"usage":       {only(VerbRead), options()},
 	"keys":        {verbs(VerbWrite, "trust", "untrust", "add", "import", "list", "status", "history", "sync", "auto-sync", "materialize", "rotate", "rollback", "revoke", "delete", "resolve", "move"), options("value:--kind", "value:--zone", "value:--consumer", "value:--file", "--local-only", "--exclusive", "--dry-run", "--manual-only", "--all", "--now")},
+	"access":      {map[string]string{"add": VerbWrite, "list": VerbRead, "revoke": VerbWrite}, options("value:--key", "value:--label", "--json")},
 	"ssh-agent":   {map[string]string{"unlock": VerbWrite, "status": VerbRead, "lock": VerbRead}, options("value:--key", "value:--ttl", "--json")},
 	"shell":       {only("shell"), options("--root")},
 	"provision":   {only(VerbWrite), options("-l", "--list")},

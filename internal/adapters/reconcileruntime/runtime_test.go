@@ -1258,6 +1258,13 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 	assertStage(t, runtime, "ssh", false, "retained owner SSH route of an earlier release")
 	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}}
 	assertStage(t, runtime, "ssh", true, "guest authorizes canonical public key")
+	probes := incus.ExecCalls
+	bridge := incus.Reconcile.HostBridgeConfig
+	incus.Reconcile.HostBridgeConfig = map[string]string{"ipv4.address": "10.7.0.1/24"}
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {Result: ports.InstanceExecResult{Stdout: []byte(
+		`from="10.0.0.1",no-agent-forwarding ` + accessTestKey + " subyard-access:laptop\n")}}}
+	assertStage(t, runtime, "ssh", false, "an added key is bound to the previous bridge address")
+	incus.ExecCalls, incus.Reconcile.HostBridgeConfig = probes, bridge
 	routeProbe := incus.ExecCalls[len(incus.ExecCalls)-1].Request
 	if strings.Join(routeProbe.Command[:3], " ") != "sh -eu -c" || !strings.Contains(routeProbe.Command[3], "/etc/subyard/ssh.json") {
 		t.Fatalf("retired owner SSH route probe = %q", routeProbe.Command)

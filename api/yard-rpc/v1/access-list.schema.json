@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "access-list.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "yard": {
+      "type": "string",
+      "maxLength": 8192
+    },
+    "source": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "computers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}$"
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "active",
+              "stale",
+              "changed"
+            ]
+          }
+        },
+        "required": [
+          "fingerprint",
+          "type",
+          "label",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 1024
+    },
+    "otherKeys": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "yard",
+    "source",
+    "computers",
+    "otherKeys"
+  ],
+  "additionalProperties": false
+}

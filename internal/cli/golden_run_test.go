@@ -99,6 +99,10 @@ keys status
 keys bogus
 keys sync --bogus
 keys add
+access --help
+access list
+access add --key broken --label two_words!
+access revoke
 ssh-agent --help
 ssh-agent status
 ssh-agent status --json

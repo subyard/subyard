@@ -192,6 +192,30 @@ interactive_or_payload_command: credentials require dedicated owner-local transp
 === {"exact":true} keys move
 invalid_params: keys move needs a credential ID and @peer
 
+=== access
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== access add
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== access list
+plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== access revoke
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== {"exact":true} access
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== {"exact":true} access add
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== {"exact":true} access list
+plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+
+=== {"exact":true} access revoke
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
 === ssh-agent
 interactive_or_payload_command: ssh-agent
 

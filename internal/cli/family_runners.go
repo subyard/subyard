@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 )
@@ -26,6 +27,9 @@ func (cli *CLI) runFamily(inv *invocation, loaded config.Loaded, projectRun *pro
 		return cli.runSSHAgent(ctx, loaded, definition, commandArguments), true
 	case command.FamilyUpdate:
 		return cli.runUpdate(ctx, loaded, definition, commandArguments), true
+	case command.FamilyAccess:
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s access %s\n", cli.options.Program, grammar.AccessUsage)
+		return 0, true
 	case command.FamilyIntegration:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s integration enable|disable <id> | status [id] [--json]\n", cli.options.Program)
 		return 0, true
