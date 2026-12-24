@@ -433,12 +433,15 @@ CI_COUNTED_POLICIES = frozenset({
     "0ef67f88483eef59ffd15a1801e2be133aecb26f",
     # host-free-verify also runs every profile preflight (see CI_PREFLIGHT_POLICIES) within 90 minutes.
     "79380f0e9a349c5581363a98565fa65271cdbf19",
+    # host-free-verify builds its test engine above the 0.36.0 update anchor; commands otherwise unchanged.
+    "4e31965eb7dd76882fbb6221f2c3601e8daec452",
 })
 
 
 # release.yml Git blobs whose host-free-verify job also runs every declared profile preflight.
 CI_PREFLIGHT_POLICIES = frozenset({
     "79380f0e9a349c5581363a98565fa65271cdbf19",
+    "4e31965eb7dd76882fbb6221f2c3601e8daec452",
 })
 
 
@@ -633,7 +636,7 @@ def ci_prepared_result(name, candidate_id):
 
 def prepared_test_engine(root):
     """Build the source launcher's engine once, as dev/test-profiles.sh does; None on failure."""
-    version = os.environ.get("SUBYARD_TEST_BUILD_VERSION", "0.29.0-test")
+    version = os.environ.get("SUBYARD_TEST_BUILD_VERSION", "0.42.0-test")
     build = subprocess.run(["bash", str(root / "dev/build-engine.sh")], cwd=root,
                            env=dict(os.environ, YARD_BUILD_VERSION=version))
     return None if build.returncode else str(root / ".build/yard")

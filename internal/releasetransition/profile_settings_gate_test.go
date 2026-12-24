@@ -213,9 +213,9 @@ func profileSettingsGate(previous, upgraded map[string]map[string]string, known 
 // the preset of the published release did not, so yards that release
 // registered lack it: the package must declare it introduced, as a rename
 // target, or give the setting a default or make it optional. An introduced
-// value must reach the upgraded yard unless the yard already assigned the name,
-// and the release must read it after a rollback. Profiles of that release
-// without a preset registered no preset values and are skipped.
+// value must reach the upgraded yard unless the yard already assigned the name.
+// Profiles of that release without a preset registered no preset values and are
+// skipped.
 func presetIntroductionGate(presets, currentPresets, previous, upgraded map[string]map[string]string, defaulted func(string) bool, renamed []profile.RenamedSetting, introduced []profile.IntroducedSetting, version string) error {
 	var refusals []error
 	for _, name := range slices.Sorted(maps.Keys(presets)) {
@@ -231,9 +231,6 @@ func presetIntroductionGate(presets, currentPresets, previous, upgraded map[stri
 			case slices.Contains(introduced, profile.IntroducedSetting{Profile: name, Name: setting, Value: value}):
 				if _, assigned := previous[name][setting]; !assigned && upgraded[name][setting] != value {
 					refusals = append(refusals, fmt.Errorf("profile %s yard of %s does not receive introduced %s=%s", name, version, setting, value))
-				}
-				if !config.RollbackReadableSetting(semver.MustParse(version), setting) {
-					refusals = append(refusals, fmt.Errorf("profile %s introduces %s, which %s cannot read after a rollback; use a setting name that release reads", name, setting, version))
 				}
 			case slices.ContainsFunc(renamed, func(rename profile.RenamedSetting) bool { return rename.Profile == name && rename.To == setting }), defaulted(setting):
 			default:
@@ -418,9 +415,6 @@ func TestPresetIntroductionGateRequiresDeclaration(t *testing.T) {
 	introduced = append(introduced, profile.IntroducedSetting{Profile: "sample", Name: "SAMPLE_ADDED", Value: "1"})
 	if err := presetIntroductionGate(presets, current, previous, upgraded, defaulted, renamed, introduced, "0.33.0"); err != nil {
 		t.Fatal(err)
-	}
-	if err := presetIntroductionGate(presets, current, previous, upgraded, defaulted, renamed, introduced, "0.31.0"); err == nil {
-		t.Fatal("an introduced name 0.31.0 cannot read after a rollback passed")
 	}
 	upgraded["sample"]["RESOURCE_ADDED_PORT"] = ""
 	if err := presetIntroductionGate(presets, current, previous, upgraded, defaulted, renamed, introduced, "0.33.0"); err == nil {

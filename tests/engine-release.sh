@@ -1402,7 +1402,7 @@ grep -Fq 'published release identity conflicts' "$TMP/damaged-reuse.err" \
 assert_publication_cleanup
 
 # Exercise the real standalone bridge on a forward-only registry boundary.
-# Package a supported pre-retirement predecessor: the published v0.30.0
+# Package a pre-retirement predecessor above the update anchor: the published v0.30.0
 # registry up to power epoch 3, whose retained history the candidate admits.
 forward_predecessor="$TMP/forward-predecessor"
 registry="$ROOT/config/release-transition.json"
@@ -1410,7 +1410,7 @@ cp "$registry" "$TMP/forward-registry.json"
 jq '.currentEpochs["power-metadata"] = 3 |
     .migrations |= map(select(.id != "introduce-nm-device-guard-v4"))' \
   "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" > "$registry"
-"$ROOT/dev/package-engine.sh" --output-dir "$forward_predecessor" --version 0.28.1-bridge.test >/dev/null
+"$ROOT/dev/package-engine.sh" --output-dir "$forward_predecessor" --version 0.36.1-bridge.test >/dev/null
 cp "$registry" "$TMP/forward-predecessor-registry.json"
 cp "$TMP/forward-registry.json" "$registry"
 (
@@ -1422,7 +1422,7 @@ cp "$TMP/forward-registry.json" "$registry"
   chmod 02700 "$HOME/runtime-parent"
   seed_completed_history "$TMP/forward-predecessor-registry.json"
   YARD_ENGINE_PATH=/does-not-exist YARD_RELEASE_BASE_URL="file://$forward_predecessor" "$forward_predecessor/subyard-install.sh" \
-    --version 0.28.1-bridge.test --yes > "$TMP/forward-bridge-base.log"
+    --version 0.36.1-bridge.test --yes > "$TMP/forward-bridge-base.log"
   predecessor="$(readlink "$YARD_RUNTIME_ROOT/current")"
   read -r bundle_digest _ < "$bundle_two.sha256"
   selected="releases/1.1.0-test-${bundle_digest:0:12}"

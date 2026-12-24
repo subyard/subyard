@@ -159,7 +159,7 @@ func TestInterruptedAnchorHopHasNoRecoveryCommandCycle(t *testing.T) {
 			}
 			writeReleaseTransitionTestFile(t, filepath.Join(home, "release-transition/v2/ledger.json"), ledger, 0600)
 			hopVersion := releaseruntime.UpdateHopVersion
-			candidateVersion := "0.29.0-test"
+			candidateVersion := "0.42.0-test"
 			rollback := state == "rollback"
 			oldVersion := "0.27.0"
 			old, hop, candidate := releasetransition.ReleaseID(oldVersion+"-aaaaaaaaaaaa"), releasetransition.ReleaseID(hopVersion+"-bbbbbbbbbbbb"), releasetransition.ReleaseID(candidateVersion+"-cccccccccccc")

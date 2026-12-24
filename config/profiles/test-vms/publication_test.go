@@ -221,7 +221,7 @@ func TestDisabledBackendHistoricalMarkerEntersAdoptionAsFound(t *testing.T) {
 // settings this release resolves. A marker that a supported earlier release
 // published with its shipped defaults must still project, so changing the
 // shipped default of a published setting breaks continuation of every such
-// yard. The fields below are the defaults the v0.28.0 anchor published.
+// yard. The fields below are the defaults the v0.36.0 anchor published.
 func TestAnchorPublishedDefaultsProjectUnderShippedDefaults(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", "..", ".."))
 	definitions, err := profile.Load(root)

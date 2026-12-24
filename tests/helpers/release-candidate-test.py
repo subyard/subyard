@@ -52,7 +52,7 @@ class SupportedUpdateTest(unittest.TestCase):
                 (runtime/'current').symlink_to('releases/source')
                 fixture = SimpleNamespace(root=root, config=config, runtime=runtime, project_marker=marker,
                     retained=retained, retained_hash=module['digest'](retained), journal=journal,
-                    env={}, version='99.0.0', baseline_version='0.28.0', old_launcher=root/'old-yard',
+                    env={}, version='99.0.0', baseline_version='0.36.0', old_launcher=root/'old-yard',
                     run=lambda _: 'yard ' + ('wrong' if failure == 'version' else '99.0.0'))
                 calls = []
                 def run(command, environment, timeout):
@@ -80,9 +80,9 @@ class CandidateArchiveTest(unittest.TestCase):
             root = Path(temporary)
             release = root/'.subyard-acceptance/release'
             release.mkdir(parents=True)
-            archive = release/'subyard-0.28.0-linux-amd64.tar.gz'
+            archive = release/'subyard-0.36.0-linux-amd64.tar.gz'
             metadata = release.parent/'candidate.json'
-            payload = b'#!/bin/sh\nprintf "yard-engine 0.28.0\\n"\n'
+            payload = b'#!/bin/sh\nprintf "yard-engine 0.36.0\\n"\n'
             def package(bad_manifest=False):
                 files = {'bin/yard':payload, 'bin/yard-engine':payload}
                 files['runtime-files.sha256'] = ''.join(
@@ -94,7 +94,7 @@ class CandidateArchiveTest(unittest.TestCase):
                         entry.size = len(body)
                         entry.mode = 0o755 if name.startswith('bin/') else 0o644
                         bundle.addfile(entry,io.BytesIO(body))
-                metadata.write_text(json.dumps(dict(version='0.28.0',runtime_file=archive.name,
+                metadata.write_text(json.dumps(dict(version='0.36.0',runtime_file=archive.name,
                     runtime_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())))
             def prepare():
                 return subprocess.run(['bash','-c','. "$1"; release_candidate_prepare "$2"',
@@ -104,7 +104,7 @@ class CandidateArchiveTest(unittest.TestCase):
                 result = prepare()
                 self.assertEqual(result.returncode,0,result.stderr)
                 engine = Path(result.stdout.strip())
-                self.assertEqual(subprocess.check_output([str(engine)],text=True),'yard-engine 0.28.0\n')
+                self.assertEqual(subprocess.check_output([str(engine)],text=True),'yard-engine 0.36.0\n')
                 self.assertFalse((release.parent/'runtime.next').exists())
             before = engine.read_bytes()
             archive.write_bytes(archive.read_bytes()+b'tampered')

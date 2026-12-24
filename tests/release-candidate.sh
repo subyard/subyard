@@ -298,7 +298,7 @@ with tempfile.TemporaryDirectory(prefix='subyard-compat-scratch-', dir='/tmp') a
     assert globals_['archive_footprint'](archive) == (32, 2)
     baseline = base / 'baseline'
     baseline.mkdir()
-    baseline_archive = baseline / 'subyard-0.28.0-linux-amd64.tar.gz'
+    baseline_archive = baseline / 'subyard-0.36.0-linux-amd64.tar.gz'
     baseline_archive.write_bytes(archive.read_bytes())
     process = Mock(side_effect=AssertionError('subprocess started before capacity refusal'))
     for resource, available in (
@@ -321,7 +321,7 @@ with tempfile.TemporaryDirectory(prefix='subyard-compat-scratch-', dir='/tmp') a
             statvfs.reset_mock()
             refused_root = base / 'refused-fixture'
             try:
-                globals_['Fixture'](refused_root, release, 'candidate', baseline, 'amd64', '0.28.0')
+                globals_['Fixture'](refused_root, release, 'candidate', baseline, 'amd64', '0.36.0')
                 raise AssertionError('fixture install ignored capacity shortage')
             except RuntimeError as error:
                 assert 'insufficient /tmp ' + resource in str(error)

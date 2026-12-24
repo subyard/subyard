@@ -58,6 +58,8 @@ PREPARATION_WORKFLOW_POLICIES = {
     "0ef67f88483eef59ffd15a1801e2be133aecb26f": PREPARATION_JOBS,
     # host-free-verify also runs every profile preflight within 90 minutes; preparation jobs are unchanged.
     "79380f0e9a349c5581363a98565fa65271cdbf19": PREPARATION_JOBS,
+    # host-free-verify builds its test engine above the 0.36.0 update anchor; preparation jobs are unchanged.
+    "4e31965eb7dd76882fbb6221f2c3601e8daec452": PREPARATION_JOBS,
 }
 
 
