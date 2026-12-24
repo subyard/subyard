@@ -310,9 +310,10 @@ func TestPackagesRejectUnsafeNativeReferences(t *testing.T) {
 	}
 }
 
-// Several loaders may read one walk. Each still refuses a package file or
-// directory that was replaced after the walk, even by identical bytes, and a
-// package that now sits below another parent.
+// Several loaders may read one walk. A walked file that a loader reads is
+// refused when it, its directory or a parent was replaced after the walk, even
+// by identical bytes. LoadRenamedSettings reads walked files only for a
+// declaration with "introduced"; it finds the declaration itself anew.
 func TestWalkedPackagesRefuseAReplacedSource(t *testing.T) {
 	for _, change := range []string{"none", "same bytes", "symlink", "package directory", "parent directory"} {
 		t.Run(change, func(t *testing.T) {
