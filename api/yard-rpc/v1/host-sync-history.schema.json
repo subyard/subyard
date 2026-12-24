@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "host-sync-history.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "registration": {
+      "type": "string",
+      "maxLength": 8192,
+      "examples": [
+        "configured",
+        "not-configured",
+        "broken"
+      ]
+    },
+    "available": {
+      "type": "boolean"
+    },
+    "head": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "upstream": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "ahead": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "behind": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "fetch": {
+      "type": "string",
+      "maxLength": 128,
+      "examples": [
+        "offline-cached",
+        "fresh",
+        "failed",
+        "unavailable"
+      ]
+    },
+    "fetchFailure": {
+      "type": "string",
+      "maxLength": 128,
+      "examples": [
+        "network",
+        "auth",
+        "key-locked",
+        "host-key",
+        "other"
+      ]
+    },
+    "lastFetch": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "time": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "subjectTruncated": {
+            "type": "boolean"
+          },
+          "writerHostId": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "scope": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "manifest",
+                    "shared",
+                    "host",
+                    "yard"
+                  ]
+                },
+                "hostId": {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                "yard": {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                "change": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "added",
+                    "modified",
+                    "deleted"
+                  ]
+                },
+                "selected": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "scope",
+                "change",
+                "selected"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 64
+          },
+          "pathsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "kind": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "scalar",
+                    "file"
+                  ]
+                },
+                "scope": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "shared",
+                    "host",
+                    "yard"
+                  ]
+                },
+                "hostId": {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                "yard": {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                "change": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "added",
+                    "modified",
+                    "deleted"
+                  ]
+                },
+                "before": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "after": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "valueAvailable": {
+                  "type": "boolean"
+                },
+                "valueTruncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "kind",
+                "scope",
+                "change",
+                "valueAvailable"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 64
+          },
+          "settingsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "time",
+          "subject",
+          "subjectTruncated",
+          "paths",
+          "pathsOmitted",
+          "settings",
+          "settingsOmitted"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 100
+    },
+    "more": {
+      "type": "boolean"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "registration",
+    "available",
+    "head",
+    "upstream",
+    "ahead",
+    "behind",
+    "fetch",
+    "lastFetch",
+    "commits",
+    "more",
+    "truncated"
+  ],
+  "additionalProperties": false
+}

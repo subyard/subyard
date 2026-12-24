@@ -151,6 +151,7 @@ engine compatibility surface, not a client fallback.
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
+| `host.sync.history` | `range`, optional `offset`, `limit`, `refresh` | `host-sync-history.schema.json`, capability `host-sync-history-v1` |
 | `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1` |
 
 `release.readiness` may include `warnings`: at most 33 strings, each bounded to
@@ -197,6 +198,8 @@ assessment inputs. The plan expires after five minutes; a request deadline does
 not extend its lifetime. Ordered native steps must be nonempty and valid.
 
 Show the owner's assessment, confirmation policy, consequences and exact steps.
+A step's `decision` says whether it changes something: `skip` means that it does not,
+whatever its other fields show.
 Plans with `confirmation:"never"`, including no-ops, carry `confirmed:true`; this
 records the owner's confirmation policy and does not execute the plan.
 Execution requires `confirmed:true` and the returned digest. The owner consumes a
@@ -283,7 +286,43 @@ cached Git relation/dirty counts, sanitized remote, applied commit, generation
 and recovery state. A broken registration or unavailable checkout remains typed
 state. Credential summaries contain only record/conflict counts and safe peer
 trust/success/failure status; private payloads and raw errors never enter results.
-Cached Git state does not establish the current remote HEAD.
+Cached Git state does not establish the current remote HEAD. `git.paths` names at
+most 64 changed files, conflicted ones first, each with its `state`: `conflicted`,
+`staged`, `unstaged` or `untracked`; a file that is staged and changed again is
+`staged`. `pathsOmitted` counts the others, also those whose name has control
+characters, is not UTF-8 or is longer than 1,024 bytes.
+
+`host.sync.history` lists commits of the registered checkout, newest first. `range`
+is `outgoing` (what a push would send), `incoming` (what a pull would bring) or
+`history` (the first-parent log). `offset` is 0 to 10,000, `limit` 1 to 100, by
+default 50. A page can hold fewer commits than `limit`: while `more` is true,
+continue at `offset` plus the number of commits received, and start again when `head`
+or `upstream` changed between pages. `truncated:true` means that a read limit ended
+the page early; if the page has one commit, its lists can be incomplete.
+
+`head` and `upstream` are commit IDs; `upstream` is empty without an upstream, and
+then only `history` has commits. By default the answer is offline, from cached refs.
+`refresh:true`, only with `offset` 0, fetches the registered remote into a private
+temporary copy and leaves the checkout unchanged, so later pages without `refresh`
+read the older cached refs; ask for enough commits at once. `fetch` is
+`offline-cached`, `fresh`, `failed` or `unavailable` (no usable registered remote).
+After a failure the answer uses cached refs, and `fetchFailure` is `network`, which
+includes a timeout, `auth`, `key-locked`, `host-key` or `other`. `auth` can also
+mean a locked key: OpenSSH reports a key that needs a passphrase and is in no agent
+as a plain refusal. `key-locked` means that the agent refused to use the key.
+
+Each commit is compared with its first parent. `paths` lists at most 64 files of the
+managed layout with their scope, owner host and yard; `selected` says whether this
+host reads the file. `pathsOmitted` counts the others, and files outside that layout
+are never named. `settings` lists at most 64 settings that the commit adds, modifies
+or deletes, by their current names; `settingsOmitted` counts the others and each
+settings file that cannot be read. `before` and `after` are present only when
+`valueAvailable` is true, cut to 512 bytes with `valueTruncated:true`. File settings,
+settings that this release does not know, and values that are sensitive, a path or
+invalid for the setting have no value. `time` is the commit time. The Git author is
+never returned. `writerHostId` is the HostID that a commit written by Subyard states
+in its `Subyard-Host` trailer. It is a statement of the commit, not proof of who wrote
+it: anyone who can push can write any name. It is absent without one valid trailer.
 
 `session.prepare` is read-only session preparation, with `kind` equal to `shell`,
 `resources` or `vscode`. Scope defaults to `yard`; explicit `host` is required for

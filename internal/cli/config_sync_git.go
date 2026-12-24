@@ -17,11 +17,14 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ownerapi"
 )
 
 const maxConfigGitDiagnosticBytes = 4096
 const configGitStatusTimeout = 15 * time.Second
 const configGitCandidatePrefix = ".subyard-config-git-candidate-"
+
+var errConfigGitFetch = errors.New("fetch isolated Git candidate")
 
 type configGitState struct {
 	Checkout       string
@@ -37,6 +40,7 @@ type configGitState struct {
 	Unstaged       int
 	Untracked      int
 	Conflicts      int
+	Paths          []ownerapi.SyncPath `json:"-"`
 	Ahead          int
 	Behind         int
 	Relation       string
@@ -93,7 +97,7 @@ func (cli *CLI) prepareConfigGitCandidate(
 		ctx, candidate.checkout, "fetch", "--quiet", "--prune", "--", "origin",
 	); err != nil {
 		candidate.cleanup()
-		return nil, fmt.Errorf("fetch isolated Git candidate: %w", err)
+		return nil, fmt.Errorf("%w: %w", errConfigGitFetch, err)
 	}
 	head, err := cli.configGitOutput(
 		ctx, candidate.checkout, "rev-parse", "--verify", "HEAD",
@@ -456,6 +460,30 @@ func (cli *CLI) refreshConfigGitStatus(ctx context.Context, state *configGitStat
 	state.Relation = configGitRelation(state.Ahead, state.Behind)
 }
 
+// fetchConfigGitHistory fetches the registered upstream into a private
+// candidate, as config sync status does, and leaves the checkout unchanged.
+func (cli *CLI) fetchConfigGitHistory(ctx context.Context, record configsync.SourceRecord) ownerapi.GitFetch {
+	state := cli.inspectConfigGit(ctx, record.Checkout)
+	verifyConfigGitRegistration(record, &state)
+	if state.Problem != nil || state.RemoteName == "" || state.RemoteRaw == "" {
+		return ownerapi.GitFetch{Result: "unavailable"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, configGitStatusTimeout)
+	defer cancel()
+	candidate, err := cli.prepareConfigGitCandidate(ctx, record.Checkout, state)
+	if err == nil {
+		return ownerapi.GitFetch{Result: "fresh", Checkout: candidate.checkout, Upstream: candidate.remoteCommit, Release: candidate.cleanup}
+	}
+	failure := "other"
+	switch {
+	case ctx.Err() != nil:
+		failure = "network"
+	case errors.Is(err, errConfigGitFetch):
+		failure = configsync.FetchFailure(err.Error())
+	}
+	return ownerapi.GitFetch{Result: "failed", Failure: failure}
+}
+
 func writeConfigGitState(output io.Writer, state configGitState) {
 	remote := state.RemoteURL
 	if remote == "" {
@@ -532,11 +560,18 @@ func parseConfigGitPorcelain(state *configGitState, output []byte) {
 		x, y := record[0], record[1]
 		if x == '?' && y == '?' {
 			state.Untracked++
+			state.Paths = append(state.Paths, ownerapi.SyncPath{Path: string(record[3:]), State: "untracked"})
 			continue
+		}
+		pathState := "unstaged"
+		if x != ' ' {
+			pathState = "staged"
 		}
 		if configGitConflictCode(string(record[:2])) {
 			state.Conflicts++
+			pathState = "conflicted"
 		}
+		state.Paths = append(state.Paths, ownerapi.SyncPath{Path: string(record[3:]), State: pathState})
 		if x != ' ' && x != '?' {
 			state.Staged++
 		}

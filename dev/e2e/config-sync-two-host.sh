@@ -248,6 +248,37 @@ acceptance_status() {
   printf 'ok: %s commit=%s generation=%s clean/up-to-date/live-converged\n' "$name" "$head" "$generation"
 }
 
+# One installed session names the peer's commit after a refresh over SSH, and
+# leaves the registered checkout behind.
+acceptance_history() {
+  local value="$1" peer head body header offset=0 index size
+  peer="$([ "$name" = host-a ] && printf host-b || printf host-a)"
+  head="$(git -C "$checkout" rev-parse HEAD)"
+  : >"$root/history.request"
+  for body in '{"version":1,"type":"request","id":"negotiate","method":"rpc.negotiate"}' \
+    '{"version":1,"type":"request","id":"history","method":"host.sync.history","params":{"range":"incoming","refresh":true}}'; do
+    printf -v header '%08x' "${#body}"
+    printf '%b' "\\x${header:0:2}\\x${header:2:2}\\x${header:4:2}\\x${header:6:2}" >>"$root/history.request"
+    printf '%s' "$body" >>"$root/history.request"
+  done
+  "$yard" rpc --stdio <"$root/history.request" >"$root/history.response" || fail "$name history session failed"
+  : >"$root/history.json"
+  for index in 1 2; do
+    header="$(od -An -tx1 -j "$offset" -N 4 "$root/history.response" | tr -d ' \n')"
+    [ "${#header}" = 8 ] || fail "$name history response $index is incomplete"
+    size=$((16#$header))
+    dd if="$root/history.response" iflag=skip_bytes,count_bytes skip="$((offset + 4))" count="$size" status=none >>"$root/history.json"
+    offset=$((offset + 4 + size))
+  done
+  jq -se --arg head "$head" --arg peer "$peer" --arg value "$value" 'map(select(.id == "history"))[0].result |
+    .fetch == "fresh" and .head == $head and .behind == 1 and .commits[0].id == .upstream and
+    .commits[0].writerHostId == $peer and
+    any(.commits[0].settings[]; .name == "YARD_IMAGE" and .after == $value)' "$root/history.json" >/dev/null \
+    || fail "$name history does not show the incoming change"
+  [ "$(git -C "$checkout" rev-parse '@{upstream}')" = "$head" ] || fail "$name history changed the checkout"
+  printf 'ok: %s history shows the incoming change written by %s\n' "$name" "$peer"
+}
+
 acceptance_snapshot() {
   local target="$1"
   (cd "$SUBYARD_CONFIG_HOME" && find . -type f -print0 | sort -z | xargs -0 sha256sum) >"$target.live"
@@ -380,6 +411,7 @@ EOF
       previous="$(jq -r '.generation' "$SUBYARD_CONFIG_HOME/.sync/manifest.json")"
       if "$yard" config sync status >"$root/before-pull.status"; then fail "$name was not behind before pull"; fi
       grep -Fq 'relation: behind 1' "$root/before-pull.status" || fail "$name missing behind relation"
+      acceptance_history "$value"
       "$yard" config sync pull --apply --yes >/dev/null
       acceptance_status "$value"
       [ "$(cat "$root/generation")" -gt "$previous" ] || fail "$name pull generation did not advance"

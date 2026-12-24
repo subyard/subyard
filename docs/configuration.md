@@ -1671,7 +1671,8 @@ available local diagnostics and exits non-zero. Automation is manual.
 one confirmation, then refreshes the Git cache transactionally. `sync push` transports already
 committed checkout changes to the exact upstream without force; it never exports local overrides
 or creates a commit. Its optional `-m`/`--message` argument remains accepted for compatibility.
-Use typed writers with `--git` to create and push a setting change. Dirty, conflicted, detached,
+Use typed writers with `--git` to create and push a setting change. A commit that Subyard writes ends
+with a `Subyard-Host: <HostID>` line that names the host that made it. Dirty, conflicted, detached,
 upstream-less or diverged checkouts fail closed; Subyard does not stash, merge, rebase, reset or
 resolve conflicts.
 Git scalar edits require a clean checkout at its upstream commit and a cache that matches

@@ -340,7 +340,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `host.sync.history`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -433,7 +433,11 @@ provenance, preserving multiline and list representations. `settings.validate`
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
 pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
-it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
+it does not fetch or expose checkout paths, credentials or payloads. `host.sync.history`
+(`host-sync-history-v1`) lists the commits of that checkout and the settings they change. Its bounded
+Git reader in `internal/configsync` ignores the operator's Git configuration and runs no command that
+the checkout's own configuration names; only an explicit `refresh` contacts the registered remote,
+with the operator's Git configuration, as `config sync status` does. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
 launching a tool or authorizing an additional SSH key. Desktop mutations continue through the same
 single-use owner exact plan rather than a parallel domain API.

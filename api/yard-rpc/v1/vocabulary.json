@@ -251,6 +251,14 @@
         "owner-services"
       ],
       "deprecated": null
+    },
+    "host-sync-history-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -337,6 +345,9 @@
     },
     "host.list": {
       "capability": "host-list-v1"
+    },
+    "host.sync.history": {
+      "capability": "host-sync-history-v1"
     }
   },
   "errorCodes": {

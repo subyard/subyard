@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "host-sync-history",
+  "result": {
+    "schemaVersion": 1,
+    "registration": "configured",
+    "available": true,
+    "head": "1111111111111111111111111111111111111111",
+    "upstream": "2222222222222222222222222222222222222222",
+    "ahead": 1,
+    "behind": 1,
+    "fetch": "failed",
+    "fetchFailure": "network",
+    "lastFetch": "2026-01-02T03:04:05Z",
+    "commits": [
+      {
+        "id": "2222222222222222222222222222222222222222",
+        "time": "2026-01-02T03:00:00Z",
+        "subject": "Move the build yard port",
+        "subjectTruncated": false,
+        "writerHostId": "example-build",
+        "paths": [
+          {
+            "path": "hosts/example-owner/yards/build/config.env",
+            "scope": "yard",
+            "hostId": "example-owner",
+            "yard": "build",
+            "change": "modified",
+            "selected": true
+          }
+        ],
+        "pathsOmitted": 0,
+        "settings": [
+          {
+            "name": "SSH_PORT",
+            "kind": "scalar",
+            "scope": "yard",
+            "hostId": "example-owner",
+            "yard": "build",
+            "change": "modified",
+            "before": "2222",
+            "after": "2223",
+            "valueAvailable": true
+          },
+          {
+            "name": "SETTING_OF_A_NEWER_RELEASE",
+            "kind": "scalar",
+            "scope": "yard",
+            "hostId": "example-owner",
+            "yard": "build",
+            "change": "added",
+            "valueAvailable": false
+          }
+        ],
+        "settingsOmitted": 0
+      }
+    ],
+    "more": false,
+    "truncated": false
+  }
+}

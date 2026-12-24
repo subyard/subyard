@@ -68,6 +68,13 @@
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
   the `endpoint` of a shared resource, which engines already send since 0.39.0.
+- `host.sync.history` lists the commits that a push would send, that a pull would bring or that the
+  configuration repository already has, with the settings each one changes. `host.sync.status` names
+  the changed files that block a sync.
+- Commits that Subyard writes to the configuration repository now end with a `Subyard-Host: HOSTID`
+  line, which shows which computer made the change.
+- Plans of `yard config sync connect`, `pull` and `push` no longer show a change for a step that
+  changes nothing. A pull with only local commits showed the checkout moving to an older commit.
 
 ### Teardown that keeps data
 
