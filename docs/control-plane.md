@@ -433,11 +433,12 @@ provenance, preserving multiline and list representations. `settings.validate`
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
 pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
-it does not fetch or expose checkout paths, credentials or payloads. `host.sync.history`
-(`host-sync-history-v1`) lists the commits of that checkout and the settings they change. Its bounded
-Git reader in `internal/configsync` ignores the operator's Git configuration and runs no command that
-the checkout's own configuration names; only an explicit `refresh` contacts the registered remote,
-with the operator's Git configuration, as `config sync status` does. `session.prepare`
+it names the changed files of the checkout, but does not fetch or expose the checkout's location,
+credentials or payloads. `host.sync.history` (`host-sync-history-v1`) lists the commits of that
+checkout and the settings they change. Its bounded Git reader in `internal/configsync` ignores the
+operator's Git configuration and runs no command that the checkout's own configuration names; only
+an explicit `refresh` contacts the registered remote, with the operator's Git configuration, as
+`config sync status` does, but without a passphrase or password prompt. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
 launching a tool or authorizing an additional SSH key. Desktop mutations continue through the same
 single-use owner exact plan rather than a parallel domain API.

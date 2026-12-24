@@ -470,9 +470,11 @@ func (cli *CLI) fetchConfigGitHistory(ctx context.Context, record configsync.Sou
 	}
 	ctx, cancel := context.WithTimeout(ctx, configGitStatusTimeout)
 	defer cancel()
-	candidate, err := cli.prepareConfigGitCandidate(ctx, record.Checkout, state)
+	candidate, err := cli.child(childQueryFetch).prepareConfigGitCandidate(ctx, record.Checkout, state)
 	if err == nil {
-		return ownerapi.GitFetch{Result: "fresh", Checkout: candidate.checkout, Upstream: candidate.remoteCommit, Release: candidate.cleanup}
+		return ownerapi.GitFetch{Result: "fresh", Checkout: candidate.checkout, Release: candidate.cleanup, State: configsync.HistoryState{
+			Head: state.Head, Upstream: candidate.remoteCommit, LastFetch: cli.configGitLastFetch(ctx, candidate.checkout),
+			Ahead: candidate.ahead, Behind: candidate.behind}}
 	}
 	failure := "other"
 	switch {

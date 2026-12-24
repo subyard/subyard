@@ -21,6 +21,20 @@ func TestFetchFailureClasses(t *testing.T) {
 	}
 }
 
+func TestHistoryLogDropsACutTrailer(t *testing.T) {
+	record := "c\x00p q\x001700000000\x00subject\x00owner"
+	for _, test := range []struct {
+		output string
+		cut    bool
+		want   string
+	}{{record, false, "owner"}, {record, true, ""}, {record + "\x00d", true, "owner"}} {
+		commits := parseHistoryLog([]byte(test.output), test.cut)
+		if len(commits) != 1 || commits[0].WriterHostID != test.want || commits[0].parent != "p" || commits[0].Subject != "subject" {
+			t.Errorf("%q cut=%t: %+v", test.output, test.cut, commits)
+		}
+	}
+}
+
 func TestParseSourcePath(t *testing.T) {
 	for path, want := range map[string]SourcePath{
 		"subyard-config.json":                          {Scope: "manifest"},

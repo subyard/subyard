@@ -56,10 +56,11 @@ type GitState struct {
 
 // GitFetch is one fetch of the registered upstream: fresh, failed with a
 // class of failure, or unavailable. A fresh one names a private checkout that
-// holds the upstream commit until Release.
+// holds the commits of State until Release.
 type GitFetch struct {
-	Result, Failure, Checkout, Upstream string
-	Release                             func()
+	Result, Failure, Checkout string
+	State                     configsync.HistoryState
+	Release                   func()
 }
 
 // Native query failures stay independent of the wire transport. The RPC

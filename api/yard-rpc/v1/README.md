@@ -298,25 +298,27 @@ is `outgoing` (what a push would send), `incoming` (what a pull would bring) or
 default 50. A page can hold fewer commits than `limit`: while `more` is true,
 continue at `offset` plus the number of commits received, and start again when `head`
 or `upstream` changed between pages. `truncated:true` means that a read limit ended
-the page early; if the page has one commit, its lists can be incomplete.
+the page early; if the page has one commit, its lists can be incomplete. Settings files
+are read before other files, so a long list of other files does not hide a setting.
 
 `head` and `upstream` are commit IDs; `upstream` is empty without an upstream, and
 then only `history` has commits. By default the answer is offline, from cached refs.
-`refresh:true`, only with `offset` 0, fetches the registered remote into a private
-temporary copy and leaves the checkout unchanged, so later pages without `refresh`
-read the older cached refs; ask for enough commits at once. `fetch` is
-`offline-cached`, `fresh`, `failed` or `unavailable` (no usable registered remote).
-After a failure the answer uses cached refs, and `fetchFailure` is `network`, which
-includes a timeout, `auth`, `key-locked`, `host-key` or `other`. `auth` can also
-mean a locked key: OpenSSH reports a key that needs a passphrase and is in no agent
-as a plain refusal. `key-locked` means that the agent refused to use the key.
+`refresh:true` fetches the registered remote into a private temporary copy and leaves
+the checkout unchanged. To read the following pages of that answer, send `refresh:true`
+with each of them: every such page fetches again, and a page without it reads the older
+cached refs. `fetch` is `offline-cached`, `fresh`, `failed` or `unavailable` (no usable
+registered remote). After a failure the answer uses cached refs, and `fetchFailure` is
+`network`, `auth`, `key-locked`, `host-key` or `other`. `network` includes a fetch that
+ran out of time for any reason. The fetch never asks for a passphrase or a password, so
+`auth` can also mean a locked key: OpenSSH reports a key that needs a passphrase and is
+in no agent as a plain refusal. `key-locked` means that the agent refused to use the key.
 
 Each commit is compared with its first parent. `paths` lists at most 64 files of the
 managed layout with their scope, owner host and yard; `selected` says whether this
 host reads the file. `pathsOmitted` counts the others, and files outside that layout
 are never named. `settings` lists at most 64 settings that the commit adds, modifies
 or deletes, by their current names; `settingsOmitted` counts the others and each
-settings file that cannot be read. `before` and `after` are present only when
+settings file that cannot be read, and is at least 1 if a read limit left some out. `before` and `after` are present only when
 `valueAvailable` is true, cut to 512 bytes with `valueTruncated:true`. File settings,
 settings that this release does not know, and values that are sensitive, a path or
 invalid for the setting have no value. `time` is the commit time. The Git author is

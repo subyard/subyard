@@ -326,6 +326,211 @@ func TestSyncHistoryRefresh(t *testing.T) {
 	}
 }
 
+// Every page of a refreshed range reads its own private copy, also when the
+// temporary directory is behind a symbolic link.
+func TestSyncHistoryRefreshPages(t *testing.T) {
+	_, handler, checkout, publisher := connectedConfigSource(t)
+	for index := range 3 {
+		writeConfigCommandFile(t, filepath.Join(publisher, "shared/config.env"), fmt.Sprintf("E2E_VM_CPU=%d\n", index+1))
+		commitConfigSource(t, publisher, fmt.Sprintf("remote %d", index))
+	}
+	runConfigSyncGit(t, publisher, "push", "-q")
+	published := strings.TrimSpace(configSourceGitOutput(t, publisher, "rev-parse", "HEAD"))
+	temporary := testkit.TempDir(t)
+	link := filepath.Join(testkit.TempDir(t), "link")
+	if err := os.Symlink(temporary, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", link)
+	left := func() []os.DirEntry {
+		t.Helper()
+		entries, err := os.ReadDir(temporary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries
+	}
+	for offset, want := range []string{"remote 2", "remote 1", "remote 0"} {
+		history, _ := syncHistory(t, handler, fmt.Sprintf(`{"range":"incoming","limit":1,"offset":%d,"refresh":true}`, offset))
+		if !slices.Equal(historySubjects(history), []string{want}) || history.More != (offset < 2) || history.Fetch != "fresh" || history.LastFetch == "never" ||
+			history.Head != strings.TrimSpace(configSourceGitOutput(t, checkout, "rev-parse", "HEAD")) || history.Upstream != published || history.Ahead != 0 || history.Behind != 3 {
+			t.Errorf("page %d: %+v", offset, history)
+		}
+	}
+
+	// A request canceled right after the fetch removes its copy too.
+	ctx, cancel := context.WithCancel(context.Background())
+	service := handler.ownerQueries()
+	fetch := service.FetchGit
+	service.FetchGit = func(ctx context.Context, record configsync.SourceRecord) ownerapi.GitFetch {
+		fetched := fetch(ctx, record)
+		if fetched.Result != "fresh" || len(left()) != 1 {
+			t.Errorf("fetched: %+v, copies: %v", fetched, left())
+		}
+		cancel()
+		return fetched
+	}
+	if _, err := service.HostSyncHistory(ctx, ownerapi.SyncHistoryParams{Range: "incoming", Refresh: true}); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled: %v", err)
+	}
+	if entries := left(); len(entries) != 0 {
+		t.Errorf("private copies are left: %v", entries)
+	}
+}
+
+func TestSyncHistoryRefreshOpensNoPrompt(t *testing.T) {
+	_, handler, checkout, _ := connectedConfigSource(t)
+	directory := testkit.TempDir(t)
+	log := filepath.Join(directory, "log")
+	ssh := filepath.Join(directory, "ssh")
+	writeConfigCommandFile(t, ssh, "#!/bin/sh\necho \"$SSH_ASKPASS_REQUIRE,$GIT_ASKPASS\" >>'"+log+"'\necho 'Permission denied (publickey).' >&2\nexit 255\n", 0o700)
+	handler.cli.env["GIT_SSH_COMMAND"] = ssh
+	handler.cli.env["GIT_ASKPASS"], handler.cli.env["SSH_ASKPASS_REQUIRE"] = "asks", "force"
+	remote := "ssh://git@git.invalid/private-config.git"
+	runConfigSyncGit(t, checkout, "remote", "set-url", "origin", remote)
+	home := handler.loaded.Context.Paths.ConfigHome
+	if err := os.Remove(configsync.SourceRecordPath(home)); err != nil {
+		t.Fatal(err)
+	}
+	if err := configsync.RegisterSourceOrigin(home, checkout, remote); err != nil {
+		t.Fatal(err)
+	}
+	if history, _ := syncHistory(t, handler, `{"range":"history","refresh":true}`); history.Fetch != "failed" || history.FetchFailure != "auth" {
+		t.Errorf("refused: %+v", history)
+	}
+	if asked, err := os.ReadFile(log); err != nil || string(asked) != "never,\n" {
+		t.Errorf("the fetch may ask: %q %v", asked, err)
+	}
+	if handler.cli.env["GIT_ASKPASS"] != "asks" || handler.cli.env["SSH_ASKPASS_REQUIRE"] != "force" {
+		t.Error("a history fetch changed the session's environment")
+	}
+}
+
+// commitHistoryFlood commits files, together with so many added paths that
+// their list exceeds the 4 MiB read. Each path is prefix, a long name and suffix.
+func commitHistoryFlood(t *testing.T, checkout, subject, prefix, suffix string, files map[string]string) {
+	t.Helper()
+	for path, content := range files {
+		writeConfigCommandFile(t, filepath.Join(checkout, path), content)
+	}
+	runConfigSyncGit(t, checkout, "add", "-A")
+	blob := strings.TrimSpace(configSourceGitOutput(t, checkout, "hash-object", "-w", "subyard-config.json"))
+	var index strings.Builder
+	for number := range 5000 {
+		fmt.Fprintf(&index, "100644 %s\t%s%s%d%s\n", blob, prefix, strings.Repeat("+", 900), number, suffix)
+	}
+	for _, arguments := range [][]string{{"update-index", "--add", "--replace", "--index-info"}, {"commit", "-q", "-m", subject}} {
+		command := exec.Command("git", append([]string{"-C", checkout, "-c", "user.name=Subyard Test", "-c", "user.email=test@invalid"}, arguments...)...)
+		command.Stdin = strings.NewReader(index.String())
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", arguments, err, output)
+		}
+	}
+}
+
+// Anyone who can push can write a commit with a huge path list. It must not
+// hide the settings that the commit changes.
+func TestSyncHistoryPathsDoNotHideSettings(t *testing.T) {
+	for name, test := range map[string]struct {
+		prefix, suffix string
+		settings       []string
+		omitted        int
+	}{
+		"other files":                     {"aaa/", "", []string{"DEV_UID", "YARD_IMAGE", "file"}, 0},
+		"a directory named like settings": {"hosts/aaa/config.env/", "", []string{"DEV_UID", "YARD_IMAGE", "file"}, 0},
+		"a directory for shared settings": {"shared/config.env/", "", []string{"DEV_UID", "file"}, 0},
+		// Settings files that do not fit are counted.
+		"settings files": {"hosts/!", "/config.env", nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, handler, checkout, _ := connectedConfigSource(t)
+			mapping := config.SyncableFileMappings(handler.loaded)[0]
+			files := map[string]string{"hosts/owner-a/config.env": "DEV_UID=2296\n", "shared/overrides/agents/" + mapping.Relative: "x\n"}
+			if test.prefix != "shared/config.env/" {
+				files["shared/config.env"] = "YARD_IMAGE=images:debian/12\n"
+			}
+			commitHistoryFlood(t, checkout, "flood", test.prefix, test.suffix, files)
+			runConfigSyncGit(t, checkout, "-c", "user.name=Subyard Test", "-c", "user.email=test@invalid", "commit", "-q", "--allow-empty", "-m", "newest")
+
+			// The page ends before the commit whose list is cut.
+			first, _ := syncHistory(t, handler, `{"range":"history"}`)
+			if !slices.Equal(historySubjects(first), []string{"newest"}) || !first.More || !first.Truncated {
+				t.Errorf("first page: %q more=%t truncated=%t", historySubjects(first), first.More, first.Truncated)
+			}
+			second, _ := syncHistory(t, handler, `{"range":"history","offset":1}`)
+			if !slices.Equal(historySubjects(second), []string{"flood"}) || !second.More || !second.Truncated {
+				t.Fatalf("second page: %q more=%t truncated=%t", historySubjects(second), second.More, second.Truncated)
+			}
+			var got []string
+			for _, setting := range second.Commits[0].Settings {
+				if setting.Kind == config.SettingFile {
+					setting.Name = "file"
+				}
+				got = append(got, setting.Name)
+			}
+			if !slices.Equal(got, test.settings) || second.Commits[0].SettingsOmitted != test.omitted {
+				t.Errorf("settings=%q omitted=%d", got, second.Commits[0].SettingsOmitted)
+			}
+		})
+	}
+}
+
+func TestSyncHistoryComparesMergesWithTheFirstParent(t *testing.T) {
+	_, handler, checkout, _ := connectedConfigSource(t)
+	branch := strings.TrimSpace(configSourceGitOutput(t, checkout, "symbolic-ref", "--short", "HEAD"))
+	runConfigSyncGit(t, checkout, "checkout", "-q", "-b", "side")
+	writeConfigCommandFile(t, filepath.Join(checkout, "shared/config.env"), "E2E_VM_CPU=3\n")
+	commitConfigSource(t, checkout, "side change")
+	runConfigSyncGit(t, checkout, "checkout", "-q", branch)
+	writeConfigCommandFile(t, filepath.Join(checkout, "hosts/owner-a/config.env"), "DEV_UID=2296\n")
+	commitConfigSource(t, checkout, "main change")
+	runConfigSyncGit(t, checkout, "-c", "user.name=Subyard Test", "-c", "user.email=test@invalid", "merge", "-q", "--no-ff", "-m", "merge", "side")
+	history, _ := syncHistory(t, handler, `{"range":"history"}`)
+	if !slices.Equal(historySubjects(history), []string{"merge", "main change", "initial"}) {
+		t.Fatalf("history: %q", historySubjects(history))
+	}
+	if settings := history.Commits[0].Settings; len(settings) != 1 || settings[0].Name != "E2E_VM_CPU" {
+		t.Errorf("the merge changes %+v", settings)
+	}
+	if history, _ := syncHistory(t, handler, `{"range":"outgoing"}`); len(history.Commits) != 3 {
+		t.Errorf("outgoing: %q", historySubjects(history))
+	}
+}
+
+func TestSyncHistoryCountsUnreadableSettingsFiles(t *testing.T) {
+	_, handler, checkout, _ := connectedConfigSource(t)
+	for subject, content := range map[string]string{
+		"above the size bound": "E2E_VM_CPU=3\n# " + strings.Repeat("x", 1<<20) + "\n",
+		"not settings":         "E2E_VM_CPU=3\nnot an assignment\n",
+	} {
+		writeConfigCommandFile(t, filepath.Join(checkout, "shared/config.env"), content)
+		commitConfigSource(t, checkout, subject)
+		history, _ := syncHistory(t, handler, `{"range":"history","limit":1}`)
+		if commit := history.Commits[0]; commit.Subject != subject || len(commit.Settings) != 0 || commit.SettingsOmitted != 1 || len(commit.Paths) != 1 {
+			t.Errorf("%s: %+v", subject, commit)
+		}
+	}
+}
+
+func TestSyncHistoryIgnoresTheCallersGitSettings(t *testing.T) {
+	_, handler, _, _ := connectedConfigSource(t)
+	home := testkit.TempDir(t)
+	writeConfigCommandFile(t, filepath.Join(home, ".gitconfig"), "not a Git configuration\n")
+	for name, values := range map[string]map[string]string{
+		"inherited variables":  {"GIT_DIR": filepath.Join(home, "missing"), "GIT_WORK_TREE": home},
+		"global configuration": {"HOME": home, "XDG_CONFIG_HOME": home},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for name, value := range values {
+				t.Setenv(name, value)
+			}
+			if history, _ := syncHistory(t, handler, `{"range":"history"}`); !slices.Equal(historySubjects(history), []string{"initial"}) {
+				t.Errorf("history: %+v", history)
+			}
+		})
+	}
+}
+
 func TestSyncHistoryRefusals(t *testing.T) {
 	fixture, handler, _, _ := connectedConfigSource(t)
 	refusal := func(params string) rpc.ErrorCode {
@@ -338,7 +543,7 @@ func TestSyncHistoryRefusals(t *testing.T) {
 		return fault.Code
 	}
 	for _, params := range []string{`{}`, `{"range":"HEAD~1"}`, `{"range":"history","offset":-1}`, `{"range":"history","offset":10001}`, `{"range":"history","limit":0}`,
-		`{"range":"history","limit":101}`, `{"range":"incoming","offset":1,"refresh":true}`, `{"range":"history","path":"x"}`} {
+		`{"range":"history","limit":101}`, `{"range":"history","path":"x"}`} {
 		if code := refusal(params); code != rpc.CodeInvalidParams {
 			t.Errorf("%s: %s", params, code)
 		}
@@ -400,6 +605,10 @@ func TestSyncHistoryNamesTheWritingHost(t *testing.T) {
 		if history, _ := syncHistory(t, handler, `{"range":"history","limit":1}`); history.Commits[0].WriterHostID != want {
 			t.Errorf("trailer %q names %q", trailer, history.Commits[0].WriterHostID)
 		}
+	}
+	runConfigSyncGit(t, checkout, "config", "trailer.separators", "=")
+	if history, _ := syncHistory(t, handler, `{"range":"history"}`); history.Commits[len(history.Commits)-2].WriterHostID != "owner-a" {
+		t.Error("the checkout's trailer separators hide the writing host")
 	}
 }
 

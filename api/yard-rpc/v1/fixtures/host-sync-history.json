@@ -17,7 +17,7 @@
       {
         "id": "2222222222222222222222222222222222222222",
         "time": "2026-01-02T03:00:00Z",
-        "subject": "Move the build yard port",
+        "subject": "Change the build yard image",
         "subjectTruncated": false,
         "writerHostId": "example-build",
         "paths": [
@@ -33,14 +33,14 @@
         "pathsOmitted": 0,
         "settings": [
           {
-            "name": "SSH_PORT",
+            "name": "YARD_IMAGE",
             "kind": "scalar",
             "scope": "yard",
             "hostId": "example-owner",
             "yard": "build",
             "change": "modified",
-            "before": "2222",
-            "after": "2223",
+            "before": "images:debian/12",
+            "after": "images:debian/13",
             "valueAvailable": true
           },
           {

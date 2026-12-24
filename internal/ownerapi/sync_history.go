@@ -41,8 +41,6 @@ func (params SyncHistoryParams) Validate() error {
 		return invalid("offset must be from 0 to 10000")
 	case params.Limit != nil && (*params.Limit < 1 || *params.Limit > maxHistoryLimit):
 		return invalid("limit must be from 1 to 100")
-	case params.Refresh && params.Offset != 0:
-		return invalid("refresh is only valid with offset 0")
 	}
 	return nil
 }
@@ -122,7 +120,7 @@ func (service Service) HostSyncHistory(ctx context.Context, params SyncHistoryPa
 	}
 	result.Registration = "configured"
 	checkout := filepath.Clean(record.Checkout)
-	state, err := configsync.ReadHistoryState(ctx, checkout, "")
+	state, err := configsync.ReadHistoryState(ctx, checkout)
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
@@ -131,25 +129,26 @@ func (service Service) HostSyncHistory(ctx context.Context, params SyncHistoryPa
 	}
 	if params.Refresh {
 		fetched := service.FetchGit(ctx, record)
-		if ctx.Err() != nil {
-			return result, ctx.Err()
-		}
 		if fetched.Release != nil {
 			defer fetched.Release()
 		}
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
 		result.Fetch, result.FetchFailure = fetched.Result, fetched.Failure
 		if fetched.Result == "fresh" {
-			if state, err = configsync.ReadHistoryState(ctx, fetched.Checkout, fetched.Upstream); err != nil {
-				return result, failed
-			}
-			checkout = fetched.Checkout
+			checkout, state = fetched.Checkout, fetched.State
 		}
 	}
 	limit := defaultHistoryLimit
 	if params.Limit != nil {
 		limit = *params.Limit
 	}
-	page, err := configsync.ReadHistory(ctx, checkout, state, params.Range, params.Offset, limit)
+	files := map[string]string{}
+	for _, mapping := range config.SyncableFileMappings(service.Loaded) {
+		files[mapping.Relative] = mapping.Name
+	}
+	page, err := configsync.ReadHistory(ctx, checkout, state, params.Range, params.Offset, limit, slices.Sorted(maps.Keys(files)))
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
@@ -159,10 +158,6 @@ func (service Service) HostSyncHistory(ctx context.Context, params SyncHistoryPa
 	result.Available, result.Head, result.Upstream = true, state.Head, state.Upstream
 	result.Ahead, result.Behind, result.LastFetch = state.Ahead, state.Behind, state.LastFetch
 	result.More, result.Truncated = page.More, page.Truncated
-	files := map[string]string{}
-	for _, mapping := range config.SyncableFileMappings(service.Loaded) {
-		files[mapping.Relative] = mapping.Name
-	}
 	size := 0
 	for _, commit := range page.Commits {
 		entry := service.historyCommit(commit, status.HostID, files)
@@ -189,6 +184,9 @@ func (service Service) historyCommit(commit configsync.HistoryCommit, hostID str
 	entry := SyncHistoryCommit{ID: commit.ID, Time: commit.Time, WriterHostID: commit.WriterHostID,
 		Paths: []SyncHistoryPath{}, Settings: []SyncHistorySetting{}}
 	entry.Subject, entry.SubjectTruncated = cutText(subject, maxHistorySubject)
+	if commit.SettingsCut {
+		entry.SettingsOmitted++
+	}
 	add := func(setting SyncHistorySetting) {
 		if len(entry.Settings) == maxHistoryItems || len(setting.Name) > maxNoteText {
 			entry.SettingsOmitted++

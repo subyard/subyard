@@ -36,6 +36,8 @@ type HistoryCommit struct {
 	ID, Subject, WriterHostID string
 	Time                      time.Time
 	Files                     []HistoryFile
+	// SettingsCut means that settings files are missing from Files.
+	SettingsCut bool
 
 	parent string
 }
@@ -86,17 +88,14 @@ func ParseSourcePath(path string) (SourcePath, bool) {
 	return source, safeRelative(source.Asset) && !forbiddenPath(source.Asset)
 }
 
-// ReadHistoryState reads refs only. An empty upstream selects the branch's own.
-func ReadHistoryState(ctx context.Context, checkout, upstream string) (HistoryState, error) {
+// ReadHistoryState reads refs only.
+func ReadHistoryState(ctx context.Context, checkout string) (HistoryState, error) {
 	info, err := os.Lstat(checkout)
 	if err != nil || !info.IsDir() {
 		return HistoryState{}, errors.New("checkout is not a real directory")
 	}
-	if upstream == "" {
-		upstream = "@{upstream}"
-	}
 	// Without an upstream Git fails after it printed the other lines.
-	output, _, gitErr := historyGit(ctx, checkout, "", "rev-parse", "--show-toplevel", "--git-path", "FETCH_HEAD", "HEAD^{commit}", upstream+"^{commit}")
+	output, _, gitErr := historyGit(ctx, checkout, "", "rev-parse", "--show-toplevel", "--git-path", "FETCH_HEAD", "HEAD^{commit}", "@{upstream}^{commit}")
 	lines := strings.Split(string(output), "\n")
 	if ctx.Err() != nil {
 		return HistoryState{}, ctx.Err()
@@ -137,7 +136,9 @@ type HistoryPage struct {
 
 // ReadHistory lists at most limit commits of one range: "outgoing" and
 // "incoming" compare with the upstream, "history" follows first parents.
-func ReadHistory(ctx context.Context, checkout string, state HistoryState, span string, offset, limit int) (HistoryPage, error) {
+// assets are the versioned files that are settings: together with every
+// config.env they are read before, and thus not displaced by, other paths.
+func ReadHistory(ctx context.Context, checkout string, state HistoryState, span string, offset, limit int, assets []string) (HistoryPage, error) {
 	arguments := []string{"log", "-z", "--no-patch", "--no-show-signature", "--no-ext-diff", "--no-textconv", "--no-color", "--no-notes", "--encoding=UTF-8",
 		"--format=%H%x00%P%x00%ct%x00%s%x00%(trailers:key=" + WriterTrailer + ",valueonly,separator=%x2C)",
 		"--skip=" + strconv.Itoa(offset), "--max-count=" + strconv.Itoa(limit+1)}
@@ -159,10 +160,25 @@ func ReadHistory(ctx context.Context, checkout string, state HistoryState, span 
 	page := HistoryPage{Commits: parseHistoryLog(output, cut), Truncated: cut}
 	page.More = cut && len(page.Commits) != 0
 	page.keep(limit)
-	for _, read := range []func(context.Context, string, []HistoryCommit) (int, error){readHistoryFiles, readHistorySettings} {
-		whole, err := read(ctx, checkout, page.Commits)
+	var settings []string
+	// Without its wildcard "share[d]" would also match below a directory of that name.
+	for _, scope := range []string{":(glob)share[d]/", ":(glob)hosts/*/", ":(glob)hosts/*/yards/*/"} {
+		settings = append(settings, scope+"config.env")
+		for _, asset := range assets {
+			settings = append(settings, scope+"overrides/agents/"+asset)
+		}
+	}
+	for pass, read := range []func() (int, error){
+		func() (int, error) { return readHistoryFiles(ctx, checkout, page.Commits, settings) },
+		func() (int, error) { return readHistoryFiles(ctx, checkout, page.Commits, nil) },
+		func() (int, error) { return readHistorySettings(ctx, checkout, page.Commits) },
+	} {
+		whole, err := read()
 		if err != nil {
 			return HistoryPage{}, err
+		}
+		if pass == 0 && whole == 0 && len(page.Commits) != 0 {
+			page.Commits[0].SettingsCut = true
 		}
 		page.Truncated = page.Truncated || whole < len(page.Commits)
 		page.keep(max(whole, 1))
@@ -196,18 +212,23 @@ func parseHistoryLog(output []byte, cut bool) (commits []HistoryCommit) {
 	return commits
 }
 
-// readHistoryFiles returns how many commits have their complete path list.
-func readHistoryFiles(ctx context.Context, checkout string, commits []HistoryCommit) (int, error) {
+// readHistoryFiles adds the changed files that match, without those a former
+// call added. It returns how many commits have their complete list.
+func readHistoryFiles(ctx context.Context, checkout string, commits []HistoryCommit, pathspecs []string) (int, error) {
 	if len(commits) == 0 {
 		return 0, nil
 	}
 	var input strings.Builder
-	positions := map[string]int{}
+	positions, known := map[string]int{}, map[string]bool{}
 	for index, commit := range commits {
+		for _, file := range commit.Files {
+			known[commit.ID+file.Path] = true
+		}
 		positions[commit.ID] = index
 		input.WriteString(strings.TrimSpace(commit.ID+" "+commit.parent) + "\n")
 	}
-	output, cut, err := historyGit(ctx, checkout, input.String(), "diff-tree", "--stdin", "-z", "-r", "--root", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+	output, cut, err := historyGit(ctx, checkout, input.String(), append([]string{"diff-tree", "--stdin", "-z", "-r", "--root", "--raw", "--no-abbrev", "--no-renames",
+		"--no-ext-diff", "--no-textconv", "--no-color", "--"}, pathspecs...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -224,6 +245,9 @@ func readHistoryFiles(ctx context.Context, checkout string, commits []HistoryCom
 		fields := strings.Fields(meta)
 		if index++; index == len(tokens) || len(fields) != 5 {
 			break
+		}
+		if known[commits[current].ID+tokens[index]] {
+			continue
 		}
 		file := HistoryFile{Path: tokens[index], Change: "modified"}
 		switch fields[4] {
@@ -325,7 +349,7 @@ func objectID(value string) bool {
 func historyGit(ctx context.Context, checkout, input string, arguments ...string) (output []byte, cut bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, historyGitTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, "git", append([]string{"-C", checkout, "--no-pager", "--no-replace-objects", "--literal-pathspecs",
+	command := exec.CommandContext(ctx, "git", append([]string{"-C", checkout, "--no-pager", "--no-replace-objects",
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", "trailer.separators=:"}, arguments...)...)
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "GIT_") {
