@@ -50,7 +50,8 @@ the suite manifests to exactly one part, so a new test needs no other registrati
 the parts; refresh it from CI logs when one part runs clearly longer. Part 1 also runs the syntax,
 preflight and manifest checks, ShellCheck and the adapter contracts. The profiles job runs
 profile permission checks before its build and runs the full profile suites including the
-installer prerequisite. Local and Release verification use the full `make verify` entrypoint.
+installer prerequisite. Local verification uses the full `make verify` entrypoint; Release
+preparation runs the same checks once across its parallel host-free parts.
 
 The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
 and `release/**` and over the base-to-head commit range on pull requests.
