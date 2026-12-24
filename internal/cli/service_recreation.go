@@ -126,9 +126,9 @@ func (cli *CLI) serviceYardUninitialized(target configTarget, instance ports.Ins
 	return cli.noteYardUninitialized(target, instance)
 }
 
-// serviceRuntimeMissing names the commands that reinstall a service runtime
-// whose settings remain; a registration left by an interrupted teardown is
-// removed first. Without a registration the pool is no longer recorded, so
+// serviceRuntimeMissing names the command that reinstalls a service runtime
+// whose settings remain; it replaces a registration left by an interrupted
+// teardown. Without a registration the pool is no longer recorded, so
 // the default pool is named.
 func (cli *CLI) serviceRuntimeMissing(definition profile.Definition, yard string) (string, error) {
 	service := definition.InfrastructureService
@@ -138,7 +138,7 @@ func (cli *CLI) serviceRuntimeMissing(definition profile.Definition, yard string
 	}
 	if len(records) != 0 {
 		pool := records[0].Pool
-		return fmt.Sprintf("service %s has no runtime in yard %s but keeps its registration; run %s, then %s", service.ID, yard, serviceRemoveCommand(service.ID, pool), serviceInstallCommand(service.ID, yard, pool)), nil
+		return fmt.Sprintf("service %s has no runtime in yard %s but keeps its registration; run %s", service.ID, yard, serviceInstallCommand(service.ID, yard, pool)), nil
 	}
 	return fmt.Sprintf("service %s has no runtime in yard %s; run %s", service.ID, yard, serviceInstallCommand(service.ID, yard, "default")), nil
 }

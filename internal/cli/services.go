@@ -22,6 +22,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ownerservice"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 )
 
@@ -30,6 +31,7 @@ type serviceSelection struct {
 	record      ownerservice.Registration
 	registry    ownerservice.Registry
 	publication string
+	gone        bool // The recorded instance no longer exists; only the registration is left.
 }
 
 type serviceArguments struct{ action, id, owner, pool, yard, expectedOwner string }
@@ -190,7 +192,14 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 			if record.Owner == owner && record.Yard == prepared.Loaded.Context.YardName && record.Project == prepared.Loaded.Context.IncusProject && record.Instance == prepared.Loaded.Context.YardInstanceName {
 				selection := &serviceSelection{definition: definition, record: record, registry: registry, publication: filepath.Join(home, definition.InfrastructureService.RouteRoot, "services")}
 				if err := cli.checkServiceSelection(ctx, prepared.Loaded, selection); err != nil {
-					return err
+					gone, goneErr := cli.serviceInstanceGone(ctx, prepared.Loaded, selection)
+					if goneErr != nil {
+						return goneErr
+					}
+					if !gone {
+						return err
+					}
+					selection.gone = true
 				}
 				selected = append(selected, selection)
 			}
@@ -202,7 +211,11 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 	steps, execute, refresh := prepared.steps, prepared.execute, prepared.refresh
 	guard := func(ctx context.Context) error {
 		for _, selection := range selected {
-			if err := cli.checkServiceSelection(ctx, prepared.Loaded, selection); err != nil {
+			if selection.gone {
+				if err := cli.requireServiceInstanceGone(ctx, prepared.Loaded, selection); err != nil {
+					return err
+				}
+			} else if err := cli.checkServiceSelection(ctx, prepared.Loaded, selection); err != nil {
 				return err
 			}
 		}
@@ -212,8 +225,12 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 		if err := guard(ctx); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		return refresh(ctx)
+		action, delta, err := refresh(ctx)
+		// A teardown that already removed the instance still owes this removal.
+		delta.Changed = delta.Changed || slices.ContainsFunc(selected, func(selection *serviceSelection) bool { return selection.gone })
+		return action, delta, err
 	}
+	prepared.assess = prepared.refresh
 	prepared.steps = func() []domain.OperationStep {
 		result := steps()
 		for index, selection := range selected {
@@ -241,7 +258,8 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 		return result, nil
 	}
 	for _, selection := range selected {
-		if err := prepared.bindServiceOperation(ctx, selection); err != nil {
+		err := prepared.bindServiceOperation(ctx, selection)
+		if err != nil && !(selection.gone && errors.Is(err, ports.ErrInstanceNotFound)) {
 			return err
 		}
 	}
@@ -473,7 +491,7 @@ func (cli *CLI) serviceRuntime(ctx context.Context, loaded config.Loaded, defini
 		return "", "", err
 	}
 	project, id := state.ProjectConfig, yards.LocalID(loaded.Context)
-	if !state.ProjectFound || !state.InstanceFound || project["user.subyard.installation"] != "1" && project["user.subyard.installation"] != domain.AdoptedInstallation || project["user.subyard.operator_uid"] != strconv.Itoa(os.Getuid()) || project["user.subyard.data_home"] != loaded.Context.Paths.DataHome || project["user.subyard.config_home"] != loaded.Context.Paths.ConfigHome || !domain.YardMarkerOwned(project, "user.subyard.yard_name", loaded.Context.YardName, id) || project["user.subyard.instance_name"] != loaded.Context.YardInstanceName || state.Instance.Config["user.subyard.managed"] != "true" || !domain.YardMarkerOwned(state.Instance.Config, "user.subyard.name", loaded.Context.YardName, id) {
+	if !state.InstanceFound || !serviceProjectOwned(state, loaded) || state.Instance.Config["user.subyard.managed"] != "true" || !domain.YardMarkerOwned(state.Instance.Config, "user.subyard.name", loaded.Context.YardName, id) {
 		return "", "", serviceRuntimeUnproven("service runtime ownership is unproven")
 	}
 	uuid := state.Instance.Config["volatile.uuid"]
@@ -487,13 +505,22 @@ func (cli *CLI) serviceRuntime(ctx context.Context, loaded config.Loaded, defini
 	return uuid, appoperation.StateDigest(ownership), nil
 }
 
+func serviceProjectOwned(state ports.ReconcileState, loaded config.Loaded) bool {
+	project := state.ProjectConfig
+	return state.ProjectFound && (project["user.subyard.installation"] == "1" || project["user.subyard.installation"] == domain.AdoptedInstallation) && project["user.subyard.operator_uid"] == strconv.Itoa(os.Getuid()) && project["user.subyard.data_home"] == loaded.Context.Paths.DataHome && project["user.subyard.config_home"] == loaded.Context.Paths.ConfigHome && domain.YardMarkerOwned(project, "user.subyard.yard_name", loaded.Context.YardName, yards.LocalID(loaded.Context)) && project["user.subyard.instance_name"] == loaded.Context.YardInstanceName
+}
+
 func (selection *serviceSelection) step() domain.OperationStep {
 	record := selection.record
 	target := fmt.Sprintf("owner=%s service=%s pool=%s project=%s instance=%s runtime_uuid=%s registration_generation=%s", record.Owner, record.Service, record.Pool, record.Project, record.Instance, record.UUID, record.Generation)
-	return domain.OperationStep{ID: "service", Target: target, Observed: "captured infrastructure service binding", Desired: "same owner runtime and registration", Decision: domain.StepConditional, Preconditions: []string{"registration generation, native UUID and installation ownership are unchanged"}, Verify: "verify the exact owner service registration before effects", Consequence: target}
+	observed := "captured infrastructure service binding"
+	if selection.gone {
+		observed = "registration whose recorded instance is gone"
+	}
+	return domain.OperationStep{ID: "service", Target: target, Observed: observed, Desired: "same owner runtime and registration", Decision: domain.StepConditional, Preconditions: []string{"registration generation, native UUID and installation ownership are unchanged"}, Verify: "verify the exact owner service registration before effects", Consequence: target}
 }
 
-func (cli *CLI) checkServiceSelection(ctx context.Context, loaded config.Loaded, selection *serviceSelection) error {
+func (cli *CLI) checkServiceRecord(selection *serviceSelection) error {
 	_, _, owner, ownerErr := cli.servicePaths()
 	if ownerErr != nil {
 		return ownerErr
@@ -505,6 +532,14 @@ func (cli *CLI) checkServiceSelection(ctx context.Context, loaded config.Loaded,
 	if err != nil || current != selection.record {
 		return fmt.Errorf("%w: infrastructure service registration changed", domain.ErrPlanStale)
 	}
+	return nil
+}
+
+func (cli *CLI) checkServiceSelection(ctx context.Context, loaded config.Loaded, selection *serviceSelection) error {
+	if err := cli.checkServiceRecord(selection); err != nil {
+		return err
+	}
+	current := selection.record
 	uuid, ownership, err := cli.serviceRuntime(ctx, loaded, selection.definition)
 	if err != nil {
 		return err
@@ -526,10 +561,41 @@ func (cli *CLI) checkServiceOwner(expected string) error {
 	return nil
 }
 
-func (cli *CLI) serviceRuntimeAbsent(ctx context.Context, loaded config.Loaded, selection *serviceSelection) (bool, error) {
+// serviceInstanceGone proves that a registration outlived its instance, as
+// after a teardown that failed late. Only complete Incus reads prove it: the
+// project is absent or still this yard's, and no instance has the recorded UUID.
+func (cli *CLI) serviceInstanceGone(ctx context.Context, loaded config.Loaded, selection *serviceSelection) (bool, error) {
+	if err := cli.checkServiceRecord(selection); err != nil {
+		return false, err
+	}
+	record := selection.record
+	if loaded.Context.AccessKind != domain.AccessLocal || record.Yard != loaded.Context.YardName {
+		return false, nil
+	}
 	incus, _ := cli.statusPorts()
-	state, err := incus.ReconcileState(ctx, selection.record.Project, selection.record.Instance, loaded.Context.IncusBridge, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"])
-	return !state.ProjectFound && !state.InstanceFound, err
+	state, err := incus.ReconcileState(ctx, record.Project, record.Instance, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge)
+	if err != nil {
+		return false, err
+	}
+	if state.ProjectFound && (record.Project != loaded.Context.IncusProject || record.Instance != loaded.Context.YardInstanceName || !serviceProjectOwned(state, loaded)) {
+		return false, nil
+	}
+	instances, err := incus.ListInstances(ctx)
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(instances, func(instance ports.InstanceInfo) bool {
+		uuid := instance.Config["volatile.uuid"]
+		return uuid == record.UUID || uuid == "" && instance.Project == record.Project
+	}), nil
+}
+
+func (cli *CLI) requireServiceInstanceGone(ctx context.Context, loaded config.Loaded, selection *serviceSelection) error {
+	gone, err := cli.serviceInstanceGone(ctx, loaded, selection)
+	if err == nil && !gone {
+		err = fmt.Errorf("%w: infrastructure service runtime changed", domain.ErrPlanStale)
+	}
+	return err
 }
 
 func (prepared *preparedCommand) prepareServiceUnregister(selection *serviceSelection) error {
@@ -542,19 +608,12 @@ func (prepared *preparedCommand) prepareServiceUnregister(selection *serviceSele
 	prepared.steps = func() []domain.OperationStep {
 		step := selection.step()
 		step.Decision = domain.StepApply
-		step.Desired = "registration and publication absent; native runtime already absent"
+		step.Desired = "registration and publication absent; the yard and its data unchanged"
 		return []domain.OperationStep{step}
 	}
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
-		if err := prepared.CLI.checkServiceOwner(selection.record.Owner); err != nil {
+		if err := prepared.CLI.requireServiceInstanceGone(ctx, prepared.Loaded, selection); err != nil {
 			return domain.AdapterResult{}, err
-		}
-		absent, err := prepared.CLI.serviceRuntimeAbsent(ctx, prepared.Loaded, selection)
-		if err != nil {
-			return domain.AdapterResult{}, err
-		}
-		if !absent {
-			return domain.AdapterResult{}, domain.ErrPlanStale
 		}
 		if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
 			return domain.AdapterResult{}, err
@@ -583,6 +642,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	pool := request.pool
 	var selection *serviceSelection
 	var ownerRepairBefore *ownerservice.Registration
+	var replaced *serviceSelection // A registration left by a runtime that is gone.
 	if request.action == "register" || request.action == "install" {
 		var record ownerservice.Registration
 		before, resolveErr := registry.Resolve(owner, request.id, pool)
@@ -608,6 +668,16 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 			pool = record.Pool
 			if record.Yard != prepared.Loaded.Context.YardName {
 				return domain.ErrPlanStale
+			}
+			if request.action == "install" {
+				stale := &serviceSelection{definition: definition, record: record, registry: registry, publication: publication, gone: true}
+				gone, err := cli.serviceInstanceGone(ctx, prepared.Loaded, stale)
+				if err != nil {
+					return err
+				}
+				if gone {
+					replaced, record = stale, ownerservice.Registration{}
+				}
 			}
 		} else if pool == "" {
 			pool = "default"
@@ -660,11 +730,11 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 			return err
 		}
 		if request.action == "remove" {
-			absent, err := cli.serviceRuntimeAbsent(ctx, prepared.Loaded, selection)
+			selection.gone, err = cli.serviceInstanceGone(ctx, prepared.Loaded, selection)
 			if err != nil {
 				return err
 			}
-			if absent {
+			if selection.gone {
 				return prepared.prepareServiceUnregister(selection)
 			}
 		}
@@ -788,6 +858,10 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 			step.Decision = domain.StepApply
 			step.Desired = "registered exact infrastructure runtime"
 		}
+		if replaced != nil {
+			old := replaced.step()
+			step.Observed = old.Observed + ": " + old.Target
+		}
 		if request.action == "remove" {
 			step.Desired = "exact service registration and publication absent"
 		}
@@ -803,7 +877,11 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 		}
 		if request.action == "install" {
 			current, resolveErr := registry.Resolve(owner, request.id, pool)
-			if selection.record.UUID == "" {
+			if replaced != nil {
+				if err := cli.requireServiceInstanceGone(ctx, prepared.Loaded, replaced); err != nil {
+					return domain.AdapterResult{}, err
+				}
+			} else if selection.record.UUID == "" {
 				var absent *ownerservice.ResolutionError
 				if !errors.As(resolveErr, &absent) || absent.Code != "service_absent" {
 					return domain.AdapterResult{}, domain.ErrPlanStale
@@ -846,6 +924,11 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 				return result, domain.ErrPlanStale
 			}
 			selection.record.UUID, selection.record.Ownership = uuid, ownership
+			if replaced != nil {
+				if err := registry.Remove(replaced.record, publication); err != nil {
+					return result, err
+				}
+			}
 			if err := registry.Save(selection.record); err != nil {
 				return result, err
 			}

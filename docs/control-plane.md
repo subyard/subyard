@@ -3716,8 +3716,8 @@ the operator is left untouched. An unproven, foreign, remote or multiply registe
 with a warning naming `yard service remove`, then `yard service install`; later gates keep that
 refusal. Failed Incus or registry reads block the stage with a retry. Matching settings without a
 runtime, including after a failed install, warn on every readiness check with
-`yard service install ID --yard YARD [--pool POOL]`; a registration left by an interrupted teardown
-adds `yard service remove ID [--pool POOL]` first. An unfinished init warns the same way. Such a
+`yard service install ID --yard YARD [--pool POOL]`, also when an interrupted teardown left a
+registration. An unfinished init warns the same way. Such a
 runtime keeps its declared state in the plan, so a retried update resumes an interrupted
 transition and finishes with that warning. Rollback to an older release
 updates the runtime in place through that release's own activation.
@@ -3764,7 +3764,11 @@ public publication remains unavailable until repeating registration repairs that
 existing prepared lifecycle. Service address resolution precedes workspace configuration inspection;
 remote owners use their registered trusted connection and the same exact owner plan/execute protocol.
 Plans bind registration generation and native runtime identity. Ordinary teardown retires captured
-service metadata after native cleanup; full uninstall includes the registry and profile publication paths.
+service metadata after native cleanup. When that cleanup removed the instance but failed later, a
+repeated teardown or `yard service remove` retires the leftover registration, and
+`yard service install` replaces it, also after init recreated the yard with a new UUID. This needs
+complete Incus reads showing that the yard's project is absent or still owned by it and that no
+instance has the recorded UUID; otherwise the command refuses. Full uninstall includes the registry and profile publication paths.
 Retained runtime admission refuses loss of an installed service declaration/publication contract.
 
 The optional binding handler observes through `--project NAME --instance NAME`. It emits

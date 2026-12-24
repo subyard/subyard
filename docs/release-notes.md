@@ -9,12 +9,11 @@
   isolation on by default, and in earlier releases when it was turned on by hand. The teardown had
   succeeded and the data was kept. A retained resource that is really missing or changed is still
   refused, and the error now names it.
-- After that error, only a yard registered for the `test-vms` service needs repair. The failed run
-  left its registration, which makes `yard teardown`, `yard service remove` and `yard service install`
-  refuse, also after `yard init`. Remove both files of the registration, then install the service
-  again. For the default pool, data directory and yard name:
-  `rm ~/.subyard/services/test-vms/default.json ~/.subyard/e2e/routes/services/test-vms/default.json`,
-  then `yard service install test-vms --yard test-yard`.
+- After that error a `test-vms` yard kept its service registration, and teardown, `yard service
+  remove` and `yard service install` refused it. Repeating the teardown now completes the cleanup.
+  `yard service install test-vms --yard YARD` also replaces the leftover registration, including
+  after `yard init` recreated the yard. A registration counts as leftover only when
+  Incus can be read and no instance has its recorded UUID.
 
 ## 0.42.0
 
