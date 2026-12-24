@@ -95,8 +95,9 @@ type Runtime struct {
 	appliedIntegrationInspection bool
 	profileDiagnostics           bool
 	persistProjection            map[string]string
-	LegacyContinuation           *domain.LegacyContinuation
-	RepositoryRoot               string
+	// InitProven lets yard adoption accept an interrupted initialization.
+	InitProven     bool
+	RepositoryRoot string
 	// LogicalRepositoryRoot labels durable recipes while RepositoryRoot may be
 	// the helper's own retained descriptor used only for physical source reads.
 	LogicalRepositoryRoot string
@@ -222,7 +223,7 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 		if !state.InstanceFound {
 			return false, nil
 		}
-		_, _, policyErr := runtime.extrasNativePolicy(state, desired, true, nil)
+		policyErr := runtime.extrasNativePolicy(state, desired, true, nil)
 		return policyErr == nil, nil
 	case ports.ReconcileStageSecurity:
 		return runtime.securityConverged(ctx)
@@ -285,14 +286,8 @@ func (runtime Runtime) ObserveStage(ctx context.Context, stage ports.ReconcileSt
 }
 
 func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStageID) error {
-	if err := runtime.checkLegacyContinuation(ctx); err != nil {
-		return err
-	}
 	switch stage {
 	case ports.ReconcileStageProject:
-		if runtime.LegacyContinuation != nil {
-			return runtime.checkLegacyContinuation(ctx)
-		}
 		return runtime.runScript(ctx, runtime.Stderr, "02-create-project.sh", "--yes")
 	case ports.ReconcileStageInstance:
 		return runtime.applyInstanceStage(ctx)
@@ -394,9 +389,6 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 // integration or project-hook reconciliation. Callers may restore project data
 // before continuing with the ordinary provision stage.
 func (runtime Runtime) ProvisionBase(ctx context.Context) error {
-	if err := runtime.checkLegacyContinuation(ctx); err != nil {
-		return err
-	}
 	endpoint, err := runtime.preparePreview(ctx)
 	if err != nil {
 		return err
@@ -535,12 +527,7 @@ func (runtime Runtime) projectConverged(ctx context.Context) (bool, error) {
 		state.ProjectConfig["user.subyard.operator_uid"] != strconv.Itoa(os.Getuid()) ||
 		state.ProjectConfig["user.subyard.data_home"] != runtime.environmentValue("SUBYARD_HOME") ||
 		state.ProjectConfig["user.subyard.config_home"] != runtime.environmentValue("SUBYARD_CONFIG_HOME") {
-		if runtime.LegacyContinuation == nil {
-			return false, nil
-		}
-		if err := runtime.checkLegacyContinuation(ctx); err != nil {
-			return false, err
-		}
+		return false, nil
 	}
 	lowLevel := reporting || runtime.Yard.YardKind == domain.YardVM
 	current := state.Instance.LocalConfig["raw.qemu.conf"]
@@ -1245,9 +1232,6 @@ func (runtime Runtime) serviceRecreationNetworkGuard() hostruntime.NetworkGuard 
 }
 
 func (runtime Runtime) Teardown(ctx context.Context) error {
-	if runtime.LegacyContinuation != nil {
-		return errors.New("legacy continuation cannot authorize reset or teardown")
-	}
 	if runtime.TeardownResources == nil || runtime.TeardownArtifacts == nil {
 		return errors.New("approved exact reset teardown inventory is required")
 	}

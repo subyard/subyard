@@ -67,7 +67,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
-	if request.mode != initReconcile || request.profile != "" || request.adopt || request.continueLegacy {
+	if request.mode != initReconcile || request.profile != "" || request.adopt {
 		if !marker.Exists {
 			// Other modes keep their own account handling, as for a running
 			// yard, and must not depend on identity hints or native bindings.

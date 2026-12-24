@@ -49,7 +49,13 @@ func (fake *adoptionIncus) AdoptProject(_ context.Context, _ string, before, met
 }
 func adoptionFixture(t *testing.T) (*CLI, *initExecution, *adoptionIncus) {
 	t.Helper()
-	program, execution, incus, _ := legacyContinuationInstalledFixture(t)
+	program, execution, fake, _ := installedAdoptionFixture(t)
+	return program, execution, fake
+}
+
+func installedAdoptionFixture(t *testing.T, implicitDefault ...bool) (*CLI, *initExecution, *adoptionIncus, string) {
+	t.Helper()
+	program, execution, incus, path := installedUnmarkedFixture(t, implicitDefault...)
 	fake := &adoptionIncus{Incus: incus}
 	runtime := execution.platform.(reconcileruntime.Runtime)
 	runtime.Environment = environmentList(structuredCommandContext(execution.loaded), nil)
@@ -66,7 +72,7 @@ func adoptionFixture(t *testing.T) (*CLI, *initExecution, *adoptionIncus) {
 	runtime.Incus = fake
 	execution.platform = runtime
 	program.options.Incus = fake
-	return program, execution, fake
+	return program, execution, fake, path
 }
 
 func canonicalAdoptionVMFixture(runtime *reconcileruntime.Runtime, instance *ports.InstanceInfo) {
@@ -82,7 +88,7 @@ func canonicalAdoptionVMFixture(runtime *reconcileruntime.Runtime, instance *por
 	delete(instance.Devices, "ssh")
 }
 
-func TestYardAdoptionPublishesOnlyMetadataAndRetiresExactContinuation(t *testing.T) {
+func TestYardAdoptionPublishesOnlyMetadataAndRemovesTheLegacyRecord(t *testing.T) {
 	for _, stopped := range []bool{false, true} {
 		t.Run(map[bool]string{false: "running", true: "stopped"}[stopped], func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
@@ -91,25 +97,16 @@ func TestYardAdoptionPublishesOnlyMetadataAndRetiresExactContinuation(t *testing
 				fake.Reconcile.Instance.Config["user.subyard.desired_power"] = "stopped"
 				fake.Reconcile.Instance.LocalConfig["user.subyard.desired_power"] = "stopped"
 			}
-			if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{continueLegacy: true}); err != nil {
-				t.Fatal(err)
-			}
-			if err := execution.legacyContinuation.publish(execution); err != nil {
-				t.Fatal(err)
-			}
-			execution.legacyContinuation = nil
-			runtime := execution.platform.(reconcileruntime.Runtime)
-			runtime.LegacyContinuation = nil
-			execution.platform = runtime
+			writeLegacyRecord(t, execution, nil)
 			before := fake.Reconcile.Instance
-			if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true}); err != nil {
+			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 				t.Fatal(err)
 			}
 			_, delta, err := execution.actionPlan()
 			if err != nil || !delta.Changed || execution.operationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
 				t.Fatal("adoption not assessed read-only", err)
 			}
-			if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); err != nil {
+			if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(before, fake.Reconcile.Instance) || fake.writes != 1 || len(fake.ConfigUpdates) != 0 {
@@ -118,20 +115,17 @@ func TestYardAdoptionPublishesOnlyMetadataAndRetiresExactContinuation(t *testing
 			if fake.Reconcile.ProjectConfig["user.subyard.installation"] != domain.AdoptedInstallation || fake.Reconcile.ProjectConfig["user.subyard.owner_create"] != "" {
 				t.Fatal("adoption invented creation ownership")
 			}
-			snapshot, err := readLegacyContinuation(execution.loaded.Context)
-			if err != nil || snapshot.Exists {
-				t.Fatal("continuation survived verified adoption", err)
-			}
-			execution.legacyContinuation = nil
-			if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{}); err != nil || execution.legacyContinuation != nil {
-				t.Fatal("normal init still needs continuation", err)
+			requireNoLegacyRecord(t, execution)
+			execution.adoption = nil
+			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || execution.adoption != nil {
+				t.Fatal("normal init still needs adoption", err)
 			}
 		})
 	}
 }
 
 func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
-	for _, scenario := range []string{"drift", "retirement-interrupted", "retirement-replaced", "foreign-metadata", "snapshot", "bucket", "feature-namespace", "shared-profile", "shared-volume", "bucket-alias", "image-alias", "invalid-feature"} {
+	for _, scenario := range []string{"drift", "retirement-interrupted", "foreign-metadata", "snapshot", "bucket", "feature-namespace", "shared-profile", "shared-volume", "bucket-alias", "image-alias", "invalid-feature"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
 			for scenarioName, feature := range map[string]struct{ key, value string }{"bucket-alias": {"features.storage.buckets", "1"}, "image-alias": {"features.images", "yes"}, "invalid-feature": {"features.storage.buckets", "unexpected"}} {
@@ -145,17 +139,8 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 			if scenario == "shared-volume" {
 				delete(fake.Reconcile.ProjectConfig, "features.storage.volumes")
 			}
-			if strings.HasPrefix(scenario, "retirement-") {
-				if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{continueLegacy: true}); err != nil {
-					t.Fatal(err)
-				}
-				if err := execution.legacyContinuation.publish(execution); err != nil {
-					t.Fatal(err)
-				}
-				execution.legacyContinuation = nil
-				runtime := execution.platform.(reconcileruntime.Runtime)
-				runtime.LegacyContinuation = nil
-				execution.platform = runtime
+			if scenario == "retirement-interrupted" {
+				writeLegacyRecord(t, execution, nil)
 			}
 			if scenario == "foreign-metadata" {
 				fake.Reconcile.ProjectConfig["user.subyard.operator_uid"] = "foreign"
@@ -169,8 +154,8 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 			if scenario == "feature-namespace" {
 				fake.Reconcile.ProjectConfig["features.networks"] = "true"
 			}
-			err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true})
-			if scenario != "drift" && !strings.HasPrefix(scenario, "retirement-") {
+			err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			if scenario != "drift" && scenario != "retirement-interrupted" {
 				if err == nil || fake.writes != 0 {
 					t.Fatal("unsafe yard admitted", err)
 				}
@@ -179,42 +164,22 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "retirement-replaced" {
-				before := execution.legacyContinuation.before
-				fake.afterWrite = func() {
-					if err := config.CompareAndSwapLocalSettingsFile(execution.loaded.Context.Paths.ConfigHome, execution.legacyContinuation.path, before, before.Content); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); err == nil {
-					t.Fatal("retired concurrent record replacement")
-				}
-				fake.afterWrite = nil
-				execution.legacyContinuation = nil
-				if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true}); err != nil {
-					t.Fatal(err)
-				}
-				if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
 			if scenario == "drift" {
 				fake.Reconcile.Instance.Config["volatile.uuid"] = "replacement"
-				if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+				if err := execution.adoption.apply(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 					t.Fatal("post-consent drift wrote metadata", err)
 				}
 				return
 			}
-			// Publish atomically, then interrupt before continuation retirement.
-			if err := fake.AdoptProject(context.Background(), "", execution.legacyContinuation.projectBefore, execution.legacyContinuation.adoptionConfig); err != nil {
+			// Publish atomically, then interrupt before the legacy record is removed.
+			if err := fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata); err != nil {
 				t.Fatal(err)
 			}
-			execution.legacyContinuation = nil
-			if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true}); err != nil {
+			execution.adoption = nil
+			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 				t.Fatal("published adoption cannot recover", err)
 			}
-			if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); err != nil {
+			if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -222,97 +187,31 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 }
 
 func TestYardAdoptionRequiresExplicitLocalScope(t *testing.T) {
-	for _, args := range [][]string{{"--adopt", "--continue-legacy"}, {"--adopt", "--reset"}, {"--adopt", "--configs"}, {"--adopt", "--profile", "sample"}, {"--adopt", "--adopt"}} {
+	for _, args := range [][]string{{"--adopt", "--reset"}, {"--adopt", "--configs"}, {"--adopt", "--profile", "sample"}, {"--adopt", "--adopt"}} {
 		if _, err := parseInitArguments(args); err == nil {
 			t.Fatal("expanded adoption parsed", args)
 		}
 	}
 	program, execution, fake := adoptionFixture(t)
-	if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{}); err == nil || !strings.Contains(err.Error(), "--continue-legacy") || fake.writes != 0 {
+	if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err == nil || !strings.Contains(err.Error(), "use yard -Y default init --adopt") || fake.writes != 0 {
 		t.Fatal("ordinary init expanded authority", err)
 	}
-	if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true}); err != nil {
+	if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 		t.Fatal(err)
 	}
-	before, err := config.ReadPersistentFileSnapshot(execution.loaded.Context.Paths.ConfigHome, execution.legacyContinuation.registrationPath)
+	before, err := config.ReadPersistentFileSnapshot(execution.loaded.Context.Paths.ConfigHome, execution.adoption.registrationPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := config.CompareAndSwapLocalSettingsFile(execution.loaded.Context.Paths.ConfigHome, execution.legacyContinuation.registrationPath, before, append(before.Content, []byte("\n# drift\n")...)); err != nil {
+	if err := config.CompareAndSwapLocalSettingsFile(execution.loaded.Context.Paths.ConfigHome, execution.adoption.registrationPath, before, append(before.Content, []byte("\n# drift\n")...)); err != nil {
 		t.Fatal(err)
 	}
-	if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+	if err := execution.adoption.apply(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 		t.Fatal("changed protected registration admitted", err)
 	}
 }
 
 var _ ports.ProjectAdopter = (*adoptionIncus)(nil)
-
-func TestYardAdoptionKeepsContinuationVMMetadataClosed(t *testing.T) {
-	for _, key := range []string{"volatile.vsock_id", "volatile.vm.definition"} {
-		t.Run(key, func(t *testing.T) {
-			runtime, fake := legacyContinuationFixture(t)
-			fake.Reconcile.Instance.Config[key] = "native-runtime"
-			fake.Reconcile.Instance.LocalConfig[key] = "native-runtime"
-			if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
-				t.Fatal("continuation admitted VM-only metadata on a container")
-			}
-			if len(fake.ConfigUpdates) != 0 || len(fake.PowerUpdates) != 0 {
-				t.Fatal("continuation refusal changed native state")
-			}
-		})
-	}
-}
-
-func TestYardAdoptionRetainsValidatedContinuationDuringVerification(t *testing.T) {
-	for _, scenario := range []string{"existing-grant", "published-retry", "fresh-refused"} {
-		t.Run(scenario, func(t *testing.T) {
-			program, execution, fake := adoptionFixture(t)
-			if scenario != "fresh-refused" {
-				if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{continueLegacy: true}); err != nil {
-					t.Fatal(err)
-				}
-				if err := execution.legacyContinuation.publish(execution); err != nil {
-					t.Fatal(err)
-				}
-			}
-			fake.Reconcile.Instance.Config["user.subyard.initialized"] = "false"
-			fake.Reconcile.Instance.LocalConfig["user.subyard.initialized"] = "false"
-			runtime := execution.platform.(reconcileruntime.Runtime)
-			runtime.LegacyContinuation = nil
-			execution.platform, execution.legacyContinuation = runtime, nil
-			err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true})
-			if scenario == "fresh-refused" {
-				if err == nil || fake.writes != 0 {
-					t.Fatal("fresh adoption bypassed initialized identity guard", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal("valid continuation assessment failed", err)
-			}
-			if scenario == "published-retry" {
-				if err := fake.AdoptProject(context.Background(), runtime.Yard.IncusProject, execution.legacyContinuation.projectBefore, execution.legacyContinuation.adoptionConfig); err != nil {
-					t.Fatal(err)
-				}
-				execution.legacyContinuation = nil
-				if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true}); err != nil {
-					t.Fatal("published adoption cannot recover", err)
-				}
-			}
-			if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); err != nil {
-				t.Fatal("verified continuation was lost after publication", err)
-			}
-			record, err := readLegacyContinuation(execution.loaded.Context)
-			if err != nil || record.Exists {
-				t.Fatal("verified adoption did not retire continuation", err)
-			}
-			if fake.Reconcile.Instance.Config["user.subyard.initialized"] != "false" || fake.Reconcile.Instance.LocalConfig["user.subyard.initialized"] != "false" || len(fake.PowerUpdates) != 0 || len(fake.ConfigUpdates) != 0 {
-				t.Fatal("adoption changed lifecycle or workload state")
-			}
-		})
-	}
-}
 
 type adoptionHookExecutor struct{}
 
@@ -324,9 +223,14 @@ func (adoptionHookExecutor) Exec(ctx context.Context, project, instance string, 
 }
 
 func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
-	for _, scenario := range []string{"decline", "accept", "stopped", "partial-retry", "repeat", "skip-drift", "stale-native"} {
+	for _, scenario := range []string{"decline", "accept", "stopped", "partial-retry", "repeat", "skip-drift", "stale-native", "legacy-record", "legacy-record-decline", "legacy-leftover"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
+			arguments := []string{"--adopt"}
+			if strings.HasPrefix(scenario, "legacy-") {
+				arguments = nil
+				writeLegacyRecord(t, execution, nil)
+			}
 			runtime := execution.platform.(reconcileruntime.Runtime)
 			runtime.Executor = adoptionHookExecutor{}
 			fake.ServerInfo.Version = "6.0.7"
@@ -353,7 +257,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 					// the native fixture owns their actual installed adapters.
 					fake.Reconcile.HostPoolFound = false
 				}
-				prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.loaded, Arguments: []string{"--adopt"}}
+				prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.loaded, Arguments: slices.Clone(arguments)}
 				prepared.policy = commandPolicy(definition, execution.loaded.Context, nil, nil)
 				if err := prepared.prepareInit(context.Background(), nil); err != nil {
 					t.Fatal(err)
@@ -376,9 +280,6 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 				if steps[0].ID != "init.adopt" || !slices.ContainsFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.extras" }) || steps[len(steps)-1].ID != "init.finalize" {
 					t.Fatal("combined effects absent from initial operation plan", steps)
 				}
-				if slices.ContainsFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.legacy-continuation" }) {
-					t.Fatal("adoption would publish a continuation grant")
-				}
 				return prepared
 			}
 			prepared := prepare()
@@ -388,15 +289,15 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 			if scenario == "stale-native" {
 				fake.Reconcile.Instance.Config["volatile.uuid"] = "replacement"
 			}
-			result := program.runPreparedCommand(context.Background(), prepared, scenario != "decline")
+			result := program.runPreparedCommand(context.Background(), prepared, !strings.HasSuffix(scenario, "decline"))
 			switch scenario {
-			case "decline", "stale-native":
+			case "decline", "legacy-record-decline", "stale-native":
 				if result == 0 || fake.writes != 0 || len(normal.applied) != 0 || normal.projectHooks != 0 {
 					t.Fatal("unapproved init mutated", result, output.String())
 				}
 				return
 			case "partial-retry", "skip-drift":
-				if result == 0 || fake.writes != 1 || !strings.Contains(output.String(), "registration is complete; initialization did not finish; rerun yard init --adopt") {
+				if result == 0 || fake.writes != 1 || !strings.Contains(output.String(), "registration is complete; initialization did not finish; rerun yard init:") {
 					t.Fatal("partial failure lost truthful retry", result, output.String())
 				}
 				if scenario == "skip-drift" {
@@ -428,10 +329,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 			if len(fake.PowerUpdates) != 0 {
 				t.Fatal("adoption changed desired power")
 			}
-			snapshot, err := readLegacyContinuation(execution.loaded.Context)
-			if err != nil || snapshot.Exists {
-				t.Fatal("adoption manufactured continuation", err)
-			}
+			requireNoLegacyRecord(t, execution)
 		})
 	}
 }
@@ -506,14 +404,14 @@ func TestYardAdoptionAdmitsConfiguredNativeKinds(t *testing.T) {
 }
 
 func TestYardAdoptionVMVerifiedDiskBusMetadata(t *testing.T) {
-	for _, scenario := range []string{"9p", "virtiofs", "stopped", "unknown-device", "undeclared-disk", "wrong-type", "local-disk-any-state", "profile-disk", "profile-invalid-bus", "container-local-disk", "container-profile-disk", "legacy", "disk-policy-drift"} {
+	for _, scenario := range []string{"9p", "virtiofs", "stopped", "unknown-device", "undeclared-disk", "wrong-type", "local-disk-any-state", "profile-disk", "profile-invalid-bus", "container-local-disk", "container-profile-disk", "disk-policy-drift"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
 			runtime := execution.platform.(reconcileruntime.Runtime)
 			runtime.Environment = append(runtime.Environment, "HOST_MOUNTS=fixture-mount:/mnt/fixture:ro:0755")
-			canonicalLegacyInstanceFixture(runtime, fake.Incus)
+			canonicalInstanceFixture(runtime, fake.Incus)
 			instance := &fake.Reconcile.Instance
-			if !strings.HasPrefix(scenario, "container") && scenario != "legacy" {
+			if !strings.HasPrefix(scenario, "container") {
 				canonicalAdoptionVMFixture(&runtime, instance)
 			}
 			key, value := "volatile.fixture-mount.io.bus", "9p"
@@ -543,12 +441,6 @@ func TestYardAdoptionVMVerifiedDiskBusMetadata(t *testing.T) {
 				instance.Devices["fixture-mount"]["readonly"] = "false"
 			}
 			instance.Config[key], instance.LocalConfig[key] = value, value
-			if scenario == "legacy" {
-				if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
-					t.Fatal("legacy continuation admitted VM disk metadata")
-				}
-				return
-			}
 			state, _, _, _, err := runtime.InspectYardAdoption(context.Background())
 			// Volatile state of a local device is taken as found. Only a VM profile disk
 			// has a resolved bus here, and its value stays checked.
@@ -561,10 +453,7 @@ func TestYardAdoptionVMVerifiedDiskBusMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal("verified native VM disk metadata refused", err)
 			}
-			before, err := runtime.LegacyContinuationSecurityBinding(state)
-			if err != nil {
-				t.Fatal(err)
-			}
+			before := appoperation.StateDigest(state)
 			instance.Config[key], instance.LocalConfig[key] = "virtiofs", "virtiofs"
 			if value == "virtiofs" {
 				instance.Config[key], instance.LocalConfig[key] = "9p", "9p"
@@ -573,9 +462,8 @@ func TestYardAdoptionVMVerifiedDiskBusMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			after, err := runtime.LegacyContinuationSecurityBinding(state)
-			if err != nil || before == after {
-				t.Fatal("native disk bus drift escaped exact security binding", err)
+			if before == appoperation.StateDigest(state) {
+				t.Fatal("native disk bus drift escaped exact security binding")
 			}
 		})
 	}
@@ -584,9 +472,9 @@ func TestYardAdoptionVMVerifiedDiskBusMetadata(t *testing.T) {
 func TestYardAdoptionVMRuntimeMetadata(t *testing.T) {
 	const adjustment, offset, reset = "volatile.vm.rtc_adjustment", "volatile.vm.rtc_offset", "volatile.vm.needs_reset"
 	for _, test := range []struct {
-		name                     string
-		values                   map[string]string
-		allow, container, legacy bool
+		name             string
+		values           map[string]string
+		allow, container bool
 	}{
 		{name: "absent", allow: true},
 		{name: "zero", values: map[string]string{adjustment: "0", offset: "0"}, allow: true},
@@ -602,8 +490,6 @@ func TestYardAdoptionVMRuntimeMetadata(t *testing.T) {
 		{name: "reset-suffix", values: map[string]string{reset + ".extra": "true"}},
 		{name: "container-rtc", values: map[string]string{adjustment: "0", offset: "0"}, container: true},
 		{name: "container-reset", values: map[string]string{reset: "true"}, container: true},
-		{name: "legacy-rtc", values: map[string]string{adjustment: "0", offset: "0"}, container: true, legacy: true},
-		{name: "legacy-reset", values: map[string]string{reset: "true"}, container: true, legacy: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
@@ -615,12 +501,6 @@ func TestYardAdoptionVMRuntimeMetadata(t *testing.T) {
 			for key, value := range test.values {
 				instance.Config[key], instance.LocalConfig[key] = value, value
 			}
-			if test.legacy {
-				if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
-					t.Fatal("legacy continuation admitted VM runtime metadata")
-				}
-				return
-			}
 			state, _, _, _, err := runtime.InspectYardAdoption(context.Background())
 			if !test.allow {
 				if err == nil {
@@ -631,25 +511,21 @@ func TestYardAdoptionVMRuntimeMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal("native VM runtime metadata refused", err)
 			}
-			before, err := runtime.LegacyContinuationSecurityBinding(state)
-			if err != nil {
-				t.Fatal(err)
-			}
+			before := appoperation.StateDigest(state)
 			instance.Config[offset], instance.LocalConfig[offset] = "1", "1"
 			state, _, _, _, err = runtime.InspectYardAdoption(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
-			after, err := runtime.LegacyContinuationSecurityBinding(state)
-			if err != nil || before == after {
-				t.Fatal("VM RTC drift escaped exact security binding", err)
+			if before == appoperation.StateDigest(state) {
+				t.Fatal("VM RTC drift escaped exact security binding")
 			}
 		})
 	}
 }
 
 func TestYardAdoptionSSHNativeBoundary(t *testing.T) {
-	for _, scenario := range []string{"vm-relay", "vm-proxy", "container-proxy", "container-missing", "container-modified", "legacy-proxy", "legacy-missing", "legacy-modified"} {
+	for _, scenario := range []string{"vm-relay", "vm-proxy", "container-proxy", "container-missing", "container-modified"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
 			runtime := execution.platform.(reconcileruntime.Runtime)
@@ -669,20 +545,9 @@ func TestYardAdoptionSSHNativeBoundary(t *testing.T) {
 				instance.LocalDevices["ssh"]["connect"] = "tcp:127.0.0.1:23"
 				instance.Devices["ssh"]["connect"] = "tcp:127.0.0.1:23"
 			}
-			var err error
-			if strings.HasPrefix(scenario, "legacy-") {
-				_, _, err = runtime.InspectLegacyContinuation(context.Background())
-			} else {
-				_, _, _, _, err = runtime.InspectYardAdoption(context.Background())
-			}
-			// Adoption retains the transport as found and init converges it; only
-			// non-adopt continuation still requires its exact closed shape.
-			allow := !strings.HasPrefix(scenario, "legacy-") || scenario == "legacy-proxy"
-			if allow && err != nil {
+			// Adoption retains the transport as found and init converges it.
+			if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err != nil {
 				t.Fatal("normal transport shape refused", err)
-			}
-			if !allow && err == nil {
-				t.Fatal("unexpected SSH proxy boundary admitted")
 			}
 		})
 	}
@@ -764,7 +629,7 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 				delete(fake.Reconcile.Instance.LocalDevices, name)
 			}
 			before := appoperation.StateDigest(fake.Reconcile.Instance)
-			err = program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true})
+			err = program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
 			// Registry integrity and inconsistent effective devices still refuse.
 			// An operator-owned broader state directory is not a refusal.
 			refused := slices.Contains([]string{"expanded", "inherited", "collision", "symlink", "malformed"}, scenario)
@@ -786,12 +651,12 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 				record.ImportedAt = "changed-after-assessment"
 				payload, _ = json.Marshal(record)
 				testkit.WriteFile(t, path, payload, 0600)
-				if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+				if err := execution.adoption.apply(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 					t.Fatalf("registry change not rejected: %v", err)
 				}
 				return
 			}
-			if err := execution.legacyContinuation.applyAdoption(context.Background(), program, execution); err != nil {
+			if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
 				t.Fatal(err)
 			}
 			if appoperation.StateDigest(fake.Reconcile.Instance) != before || fake.writes != 1 {
@@ -874,27 +739,10 @@ func TestYardAdoptionTakesExistingDevicesAsFound(t *testing.T) {
 			if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err != nil {
 				t.Fatal("existing device stopped adoption: ", err)
 			}
-			if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
-				t.Fatal("non-adopt continuation admitted the same device")
-			}
 			if appoperation.StateDigest(*instance) != before || fake.writes != 0 || len(fake.ConfigUpdates) != 0 {
 				t.Fatal("inspection changed native state")
 			}
 		})
-	}
-}
-
-func TestYardAdoptionHistoricalDeviceRefusalRemainsOnlyInContinuation(t *testing.T) {
-	_, execution, fake := adoptionFixture(t)
-	runtime := execution.platform.(reconcileruntime.Runtime)
-	device := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:15555", "connect": "tcp:127.0.0.1:5555"}
-	fake.Reconcile.Instance.LocalDevices["adb-emu"], fake.Reconcile.Instance.Devices["adb-emu"] = device, maps.Clone(device)
-	if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err := runtime.InspectLegacyContinuation(context.Background())
-	if err == nil || err.Error() != `legacy continuation refuses unsupported local device "adb-emu"` {
-		t.Fatalf("continuation lost its closed first refusal: %v", err)
 	}
 }
 
@@ -1148,26 +996,6 @@ func TestRegisteredOwnerIngressEntersManagementAsFound(t *testing.T) {
 	}
 }
 
-// Continuation has no owner-ingress concept: these keys stay unsupported on its path.
-func TestLegacyContinuationStaysClosedToOwnerIngressMetadata(t *testing.T) {
-	for _, key := range []string{"user.subyard.startup.sample-udp", "user.subyard.resource.sample-udp"} {
-		t.Run(key, func(t *testing.T) {
-			_, fake, runtime, _ := registeredIngressOwner(t)
-			instance := &fake.Reconcile.Instance
-			value := "enabled"
-			if strings.Contains(key, "resource") {
-				value = "v1:pending:" + strings.Repeat("0", 64)
-			}
-			instance.LocalConfig[key], instance.Config[key] = value, value
-			_, _, err := runtime.InspectLegacyContinuation(context.Background())
-			want := `legacy continuation refuses unsupported instance configuration key "` + key + `"`
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("got %v, want %s", err, want)
-			}
-		})
-	}
-}
-
 func registeredRefusalOwner(t *testing.T, execution *initExecution, fake *adoptionIncus) (*migration.RegisteredYardMigration, reconcileruntime.Runtime, resource.ProxyContract) {
 	t.Helper()
 	runtime := execution.platform.(reconcileruntime.Runtime)
@@ -1255,17 +1083,17 @@ func TestRegisteredMigrationReportsEverySimultaneousRefusal(t *testing.T) {
 	instance.LocalConfig["security.privileged"], instance.Config["security.privileged"] = "true", "true"
 	fake.Reconcile.ProjectConfig["features.networks"] = "true"
 	fake.Reconcile.ProjectConfig["restricted.fixture"] = "allow"
-	fake.TeardownResources[2].SnapshotCount = 1
+	fake.TeardownResources[2].SnapshotCount, fake.TeardownResources[2].Snapshots = 1, []string{"before-upgrade"}
 	fake.TeardownResources = append(fake.TeardownResources, ports.TeardownResource{Kind: "bucket", Name: "unproven", Pool: "default", Binding: "bucket"})
 	want := []string{
-		`yard default: legacy continuation refuses unknown or incomplete native inventory: "bucket/default/unproven"`,
-		`legacy continuation refuses unknown project permissions`,
-		`legacy continuation refuses unsupported instance configuration key "security.privileged"`,
+		`yard default: registered resource "sample-server": has foreign or inherited receipt`,
+		`yard adoption refuses an uninventoried project feature namespace`,
 		`yard adoption refuses srv device that is missing or differs from persistent volume default/yard-srv: reattaching it would change the data mounted in the yard`,
 		`srv.source  differs -> yard-srv`,
-		`yard adoption refuses an uninventoried project feature namespace`,
-		`yard adoption refuses unproven snapshots`,
-		`registered resource "sample-server": has foreign or inherited receipt`,
+		`yard adoption refuses unsupported instance configuration key "security.privileged"`,
+		`yard adoption refuses unknown or incomplete native inventory: "bucket/default/unproven"`,
+		`yard adoption refuses unknown project permissions`,
+		`yard adoption refuses unproven snapshots of instance yard: before-upgrade; delete them if they are no longer needed, then run the same command again`,
 	}
 	before := appoperation.StateDigest(*instance)
 	first := ""
@@ -1314,7 +1142,7 @@ func TestAdoptionRefusalsSurviveOperatorStderr(t *testing.T) {
 		program := &CLI{options: Options{Program: "yard-engine", Stderr: &stderr}, env: map[string]string{}, callState: callState{localMetadataDiagnostics: local}}
 		program.errorf("release transition: %v", err)
 		output := stderr.String()
-		if !strings.HasPrefix(output, "yard-engine: release transition: ") || strings.Count(output, "\n") != 1 || !strings.Contains(output, "legacy continuation native identity") || !strings.Contains(output, "yard adoption refuses srv device") {
+		if !strings.HasPrefix(output, "yard-engine: release transition: ") || strings.Count(output, "\n") != 1 || !strings.Contains(output, "yard adoption native identity") || !strings.Contains(output, "yard adoption refuses srv device") {
 			t.Fatalf("local=%t lost a refusal: %q", local, output)
 		}
 		if strings.Contains(output, "user.subyard.name: observed") != local {
@@ -1336,24 +1164,8 @@ func TestYardAdoptionAllowsAbsentSelectedTelemetry(t *testing.T) {
 	if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runtime.InspectLegacyContinuation(context.Background()); err == nil {
-		t.Fatal("continuation admitted unconverged telemetry")
-	}
 	if appoperation.StateDigest(fake.Reconcile.Instance) != before || fake.writes != 0 {
 		t.Fatal("telemetry adoption mutated workload")
-	}
-}
-
-func TestYardAdoptionRebuildKeepsNormalInitAuthority(t *testing.T) {
-	program, execution, _ := adoptionFixture(t)
-	if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{adopt: true}); err != nil {
-		t.Fatal(err)
-	}
-	program.options.InitPlatform = nil
-	execution.rebuildPlatform(program)
-	runtime := execution.platform.(reconcileruntime.Runtime)
-	if runtime.LegacyContinuation != nil {
-		t.Fatal("adoption acquired a legacy continuation grant during privilege setup")
 	}
 }
 
@@ -1562,7 +1374,7 @@ func TestRegisteredMigrationOwnerStateDiagnostics(t *testing.T) {
 				}
 				for index := range targets {
 					if scenario == "network" {
-						targets[index].Runtime.NetworkPolicy = legacyContinuationNetworkFixture{physical: true}
+						targets[index].Runtime.NetworkPolicy = unmarkedNetworkFixture{physical: true}
 					}
 					if scenario == "dependency" {
 						targets[index].Runtime.SourceReader = func(config.MaterializedAsset) ([]byte, error) { return nil, dependency }
@@ -1590,7 +1402,7 @@ func TestRegisteredMigrationOwnerStateDiagnostics(t *testing.T) {
 			message, retry := refusal.ActivationDiagnostic()
 			want := "yard adoption refuses an uninventoried project feature namespace"
 			if scenario == "network" {
-				want = "legacy project network policy must already be converged"
+				want = "existing project network policy must already be converged"
 			}
 			if !strings.Contains(message, "yard default:") || !strings.Contains(message, want) || strings.Contains(message, "private") || strings.Contains(retry, "install a compatible release") {
 				t.Fatalf("owner diagnostic: %q / %q", message, retry)

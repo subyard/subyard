@@ -2852,7 +2852,7 @@ class HostedInventory(unittest.TestCase):
         }
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
-        self.assertEqual(len(current), 57)
+        self.assertEqual(len(current), 56)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

@@ -758,7 +758,7 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 		return action, delta, err
 	}
 	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		if err := execution.legacyContinuation.check(ctx, cli, execution); err != nil {
+		if err := execution.adoption.check(ctx, cli, execution); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
 		if err := execution.inputBaseline.check(ctx, cli); err != nil {
@@ -811,8 +811,8 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (result domain.AdapterResult, runErr error) {
 		defer func() {
-			if runErr != nil && execution.adopting() && execution.legacyContinuation.published {
-				runErr = fmt.Errorf("yard registration is complete; initialization did not finish; rerun yard init --adopt: %w", runErr)
+			if runErr != nil && execution.adopting() && execution.adoption.published {
+				runErr = fmt.Errorf("yard registration is complete; initialization did not finish; rerun yard init: %w", runErr)
 			}
 		}()
 		if cli.options.InitPlatform == nil && execution.mode != initConfigs && !execution.hooksOnly() {

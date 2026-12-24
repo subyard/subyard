@@ -223,19 +223,20 @@ func assertRenamed(t *testing.T, f *fixture, id string) {
 
 func TestRenameRefusesEveryIndependentProblemInStableOrder(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{filepath.Join(f.home, "yards", "taken"), filepath.Join(f.home, "activation-pending", "v1", "vpn")} {
+	for _, path := range []string{filepath.Join(f.home, "yards", "taken"), filepath.Join(f.home, "activation-pending", "v1", "vpn"), filepath.Join(f.home, "ownership", "legacy-continuations")} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	testkit.WriteFile(t, filepath.Join(f.home, "activation-pending", "v1", "vpn", "owner.json"), []byte("{}"), 0o600)
 	testkit.WriteFile(t, config.DeveloperIdentityMarkerPath(f.home, "vpn"), []byte("{}"), 0o600)
+	testkit.WriteFile(t, filepath.Join(f.home, "ownership", "legacy-continuations", "vpn.json"), []byte("{}"), 0o600)
 	facts := f.facts("taken")
 	facts.InstanceMarker = "other"
 	facts.Refusals = []error{errors.New("caller refusal")}
 	_, err := Prepare(facts)
 	// domain.CollectRefusals orders refusals by their text.
-	want := []string{"caller refusal", "belongs to yard other", "already used by", "pending developer identity", "pending activation work"}
+	want := []string{"caller refusal", "belongs to yard other", "already used by", "pending developer identity", "pending activation work", "legacy continuation record; run yard -Y vpn init first"}
 	if err == nil {
 		t.Fatal("rename was admitted")
 	}

@@ -213,7 +213,7 @@ func (fake *fullOwnershipFixture) ReconcileState(ctx context.Context, project, i
 }
 
 func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *testing.T) {
-	for _, kind := range []string{"same-uid-other-data", "same-uid-other-config", "other-operator", "unproven-legacy", "owned-partial", "owned-unregistered", "foreign-missing-roots", "adopted"} {
+	for _, kind := range []string{"same-uid-other-data", "same-uid-other-config", "other-operator", "unproven-legacy", "unproven-recorded", "owned-partial", "owned-unregistered", "foreign-missing-roots", "adopted"} {
 		t.Run(kind, func(t *testing.T) {
 			program, loaded, incus, _, fixture := teardownResetFixture(t)
 			incus.Reconcile.ProjectFound = true
@@ -235,6 +235,11 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 			body, _ := json.Marshal(installation)
 			fixture.Write(filepath.Join(installation.DataHome, uninstall.ManifestName), string(body), 0600)
 			owner := ports.InstallationYard{Project: loaded.Context.IncusProject, OperatorUID: strconv.Itoa(os.Getuid()), DataHome: installation.DataHome, ConfigHome: installation.ConfigHome, HostBase: loaded.Context.Paths.HostBase}
+			record := legacyRecordPath(loaded.Context)
+			if kind == "unproven-recorded" || kind == "adopted" {
+				requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(record), 0700))
+				fixture.Write(record, "{}", 0600)
+			}
 			partialProfile, _ := json.Marshal(map[string]any{"name": "default", "config": map[string]string{}, "devices": map[string]any{}, "description": "partial profile"})
 			switch kind {
 			case "adopted":
@@ -265,7 +270,7 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 				owner.ConfigHome += "-other"
 			case "other-operator":
 				owner.OperatorUID = strconv.Itoa(os.Getuid() + 1)
-			case "unproven-legacy":
+			case "unproven-legacy", "unproven-recorded":
 				owner.Project = ""
 			case "owned-unregistered":
 				partial := loaded.Context
@@ -307,6 +312,10 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 					if tree.Path == loaded.Context.Paths.HostBase {
 						t.Fatal("unrecorded adopted host namespace scheduled for deletion")
 					}
+				}
+				owned, _, err := fullRootNamespaces(installation.ConfigHome, installation, execution, nil)
+				if relative, _ := filepath.Rel(installation.ConfigHome, filepath.Dir(record)); err != nil || !slices.Contains(owned, relative) {
+					t.Fatal("leftover legacy record is not part of the removal", err)
 				}
 			} else if kind == "owned-partial" || kind == "owned-unregistered" {
 				if fake.inventories == 0 || len(execution.Yards) != 1 {
@@ -352,6 +361,9 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 				}
 				if kind == "unproven-legacy" && (err == nil || !strings.Contains(err.Error(), "no exact installation ownership")) {
 					t.Fatal("unprovable legacy ownership not diagnosed", err)
+				}
+				if kind == "unproven-recorded" && (err == nil || !strings.Contains(err.Error(), "run yard -Y default init to register it")) {
+					t.Fatal("recorded unregistered project lacks its next step", err)
 				}
 				if kind == "foreign-missing-roots" {
 					approved := false

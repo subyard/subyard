@@ -304,7 +304,7 @@ func (fake unfinishedFirstIncus) Instance(ctx context.Context, project, name str
 	return instance, err
 }
 
-func TestYardIDsActivationLeavesLegacyContinuationNativeStateUnmarked(t *testing.T) {
+func TestYardIDsActivationLeavesUnregisteredNativeStateUnmarked(t *testing.T) {
 	owner, incus, home, _ := yardIDsFixture(t, "")
 	ctx := context.Background()
 	if err := owner.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil {
@@ -373,12 +373,12 @@ func TestInitRefusesNewYardNamesOfTheYardIDForm(t *testing.T) {
 }
 
 func TestStrictNativeInspectorsAcceptTheStableYardIDMarker(t *testing.T) {
-	t.Run("legacy continuation instance", func(t *testing.T) {
+	t.Run("unregistered instance", func(t *testing.T) {
 		for value, accepted := range map[string]bool{yardIDOne: true, "work": false} {
 			_, fake, runtime, _ := registeredIngressOwner(t)
 			instance := &fake.Reconcile.Instance
 			instance.LocalConfig[domain.YardIDKey], instance.Config[domain.YardIDKey] = value, value
-			_, _, err := runtime.InspectLegacyContinuation(context.Background())
+			_, _, _, _, err := runtime.InspectYardAdoption(context.Background())
 			refused := err != nil && strings.Contains(err.Error(), `unsupported instance configuration key "`+domain.YardIDKey+`"`)
 			if refused == accepted {
 				t.Fatalf("%s: %v", value, err)

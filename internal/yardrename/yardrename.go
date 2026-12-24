@@ -253,7 +253,7 @@ func Prepare(facts Facts) (Plan, error) {
 			}
 		}
 		if exists(filepath.Join(home, "ownership", "legacy-continuations", facts.Old+".json")) {
-			refuse("yard %s continues a legacy installation; renaming it is not supported", facts.Old)
+			refuse("yard %s still has a legacy continuation record; run yard -Y %s init first", facts.Old, facts.Old)
 		}
 		if facts.InstanceFound && facts.InstanceMarker != "" && facts.InstanceMarker != facts.Old {
 			refuse("instance %s/%s belongs to yard %s (user.subyard.name)", facts.Project, facts.Instance, domain.MigrationDiagnosticValue(facts.InstanceMarker))

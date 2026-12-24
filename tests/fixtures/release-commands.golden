@@ -9,7 +9,6 @@
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--image", "ubuntu-26.04"], "id": "vm:p0-release-smoke/ubuntu-26.04"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-full"], "id": "vm:p0-full"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-power-systemd"], "id": "vm:p0-power-systemd"}
-{"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-legacy-continuation"], "id": "vm:p0-legacy-continuation"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-release"], "id": "vm:p0-release"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-nested-teardown"], "id": "vm:p0-nested-teardown"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-full-uninstall"], "id": "vm:p0-full-uninstall"}
@@ -69,7 +68,6 @@
 [core VM launch inputs]
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "full", "--smoke-covered", "--split-covered"], "id": "p0-full", "timeout_seconds": 14400}
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd"], "id": "p0-power-systemd", "timeout_seconds": 5400}
-{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation"], "id": "p0-legacy-continuation", "timeout_seconds": 5400}
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "release"], "id": "p0-release", "timeout_seconds": 10800}
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "nested-teardown"], "id": "p0-nested-teardown", "timeout_seconds": 5400}
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "full-uninstall"], "id": "p0-full-uninstall", "timeout_seconds": 5400}
@@ -130,7 +128,6 @@
 {"id": "vm:integration-selection/special", "job": "check"}
 {"id": "vm:p0-full", "job": "check"}
 {"id": "vm:p0-full-uninstall", "job": "check"}
-{"id": "vm:p0-legacy-continuation", "job": "check"}
 {"id": "vm:p0-nested-teardown", "job": "check"}
 {"id": "vm:p0-power-systemd", "job": "check"}
 {"id": "vm:p0-release", "job": "check"}

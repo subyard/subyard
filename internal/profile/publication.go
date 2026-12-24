@@ -181,7 +181,7 @@ func (definition Definition) ProjectInstancePublication(local, effective, enviro
 	if err := definition.InstancePublication.validate(definition.Name); err != nil {
 		return nil, err
 	}
-	// Continuation stays closed to the marker only adoption takes as found.
+	// `yard init` stays closed to the historical marker that the release migration takes as found.
 	projection, err := definition.observeRecipe(local, effective, environment, func(name, value string) error {
 		if value != environment[name] {
 			return errors.New("native publication settings differ from the protected context")

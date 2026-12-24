@@ -146,10 +146,9 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 				if err != nil {
 					return nil, err
 				}
-				if err := cli.prepareLegacyContinuation(ctx, execution, initArguments{mode: initReconcile}); err != nil {
+				if err := cli.prepareYardAdoption(ctx, execution, initArguments{mode: initReconcile}, false); err != nil {
 					return nil, err
 				}
-				runtime = execution.platform.(reconcileruntime.Runtime)
 				owned, err := runtime.CheckStage(ctx, ports.ReconcileStageProject)
 				if err != nil {
 					return nil, err
@@ -307,9 +306,6 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 		return err
 	}
 	if bootstrap.ready != nil {
-		if err := bootstrap.ready.legacyContinuation.check(ctx, cli, bootstrap.ready); err != nil {
-			return err
-		}
 		runtime := bootstrap.ready.platform.(reconcileruntime.Runtime)
 		owned, err := runtime.CheckStage(ctx, ports.ReconcileStageProject)
 		if err != nil {

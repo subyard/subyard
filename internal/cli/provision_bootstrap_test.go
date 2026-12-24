@@ -45,7 +45,7 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			writeProvisionProfile(t, root, "sample")
 			writeProvisionProfile(t, root, "other")
 			fixture.Write("state/config.env", "ENVIRONMENT_PROFILES='sample other'\n")
-			runtime, incus := legacyContinuationFixture(t)
+			runtime, incus := unmarkedYardFixture(t)
 			runtime.RepositoryRoot = root
 			// Neither profile uses the test-VM service, so init removed the route mount.
 			removeServiceRoute(incus.Reconcile.Instance)
@@ -75,7 +75,7 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			}
 			bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil)
 			if scenario == "missing" || scenario == "unmarked" {
-				if err == nil || !strings.Contains(err.Error(), "continuation consent") {
+				if err == nil || !strings.Contains(err.Error(), "init --adopt") {
 					t.Fatalf("missing native prerequisite skipped ownership assessment: %v", err)
 				}
 				return
@@ -167,8 +167,8 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 	}
 }
 
-func TestSelectedProvisionReusesLimitedContinuation(t *testing.T) {
-	program, execution, incus, path := legacyContinuationInstalledFixture(t)
+func TestSelectedProvisionLeavesRegistrationToInit(t *testing.T) {
+	program, execution, incus, path := installedUnmarkedFixture(t)
 	writeConfigCommandFile(t, path, "SSH_PORT=2240\nENVIRONMENT_PROFILES=fixture-selected\n")
 	delete(program.baseEnv, "ENVIRONMENT_PROFILES")
 	delete(program.env, "ENVIRONMENT_PROFILES")
@@ -179,27 +179,17 @@ func TestSelectedProvisionReusesLimitedContinuation(t *testing.T) {
 	runtime := execution.platform.(reconcileruntime.Runtime)
 	runtime.Environment = environmentList(loaded.Environment, nil)
 	runtime.HostDeviceRoot = testkit.TempDir(t)
-	canonicalLegacyInstanceFixture(runtime, incus)
+	canonicalInstanceFixture(runtime, incus)
 	// The selection does not use the test-VM service; init removed its route mount.
 	removeServiceRoute(incus.Reconcile.Instance)
 	execution.loaded, execution.platform = loaded, runtime
-	if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{mode: initReconcile, continueLegacy: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := execution.legacyContinuation.publish(execution); err != nil {
-		t.Fatal(err)
-	}
+	writeLegacyRecord(t, execution, nil)
 	program.options.InitPlatform = runtime
-	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil)
-	if err != nil || bootstrap.ready == nil || bootstrap.init != nil {
-		t.Fatalf("limited grant did not authorize the selected hook: %v", err)
+	if _, err := program.prepareProfileBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil); err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") {
+		t.Fatalf("provision used or replaced the missing registration: %v", err)
 	}
-	if err := bootstrap.refresh(context.Background(), program); err != nil {
-		t.Fatal(err)
-	}
-	incus.Reconcile.Instance.Config["volatile.uuid"] = "replacement"
-	if err := bootstrap.apply(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
-		t.Fatalf("replacement passed grant revalidation: %v", err)
+	if _, err := os.Lstat(legacyRecordPath(loaded.Context)); err != nil {
+		t.Fatal("provision consumed the record", err)
 	}
 }
 

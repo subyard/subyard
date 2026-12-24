@@ -43,7 +43,7 @@ func (cli *CLI) admitDeveloperIdentity(ctx context.Context, yard string, family 
 		return false, nil
 	}
 	request, parseErr := parseInitArguments(arguments)
-	if len(markers) != 1 || family != command.FamilyInit || parseErr != nil || request.mode != initReconcile || request.profile != "" || request.adopt || request.continueLegacy || markers[0].Yard != yard {
+	if len(markers) != 1 || family != command.FamilyInit || parseErr != nil || request.mode != initReconcile || request.profile != "" || request.adopt || markers[0].Yard != yard {
 		return false, fmt.Errorf("developer identity transition is pending; finish plain init for yard %s before another mutation", markers[0].Yard)
 	}
 	loaded, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: firstNonempty(cli.baseEnv["SUBYARD_OPERATOR_HOME"], cli.baseEnv["HOME"]), YardName: yard, Environment: cli.baseEnv})

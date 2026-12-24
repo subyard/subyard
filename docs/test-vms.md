@@ -222,15 +222,6 @@ When a selected check needs real GNU/Linux hosts, use an allocated `test-vms` sl
 The operator owns outer-yard start, stop and teardown; the
 root broker owns inner slot create, start and stop; agents acquire leases only.
 
-The independent continuation-grant lane is
-`dev/e2e/p0-acceptance.sh --slot "$slot" --lane legacy-continuation`.
-It reuses the power fixture's marked operator, authenticated published upgrade,
-host-runtime restoration and two-reboot transport. After the installed upgrade,
-it explicitly seeds a synthetic unmarked native project, confirms
-`init --continue-legacy`, and verifies the unchanged protected grant, native UUID
-and policy through repeated init and compatible rollback/forward. It is separate
-from `reboot-verify` and is also included in the full P0 matrix.
-
 The focused temporary-storage fixture uses one standard disposable VM and creates
 its container and 1 GiB nested VM sequentially. It needs nested KVM, passwordless
 root helpers in that allocation, and at least 6 GiB free on `/var/tmp`. Run its
@@ -873,7 +864,6 @@ retain host-free contracts.
 | `release` | VM1 fixture with two-VM allocation/preflight; bounded nested install/boot deadlines | fresh candidate yards, current and legacy convergence | targeted diagnostic; covered by the full owner chain; release acceptance runs it as `vm:p0-release` |
 | `power-systemd` | VM1 when targeted; VM2 worker in full; real Incus, Ubuntu 24.04/systemd 255; 900-second image-cache fill, 600-second local launch, 300-second restart and bounded TERM-to-KILL Incus commands | test-owned image alias, marker-owned synthetic incompatible-unit parser project plus snapshotted/restored host power runtime | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-power-systemd` |
 | `reboot-verify` | VM1, real Incus and cached image preparation; published-anchor upgrade, refused anchor rollback and a candidate-built compatible rollback/roll-forward fixture; two boot checks with bounded power reconciliation: the desired-running yard is restored after the first and the desired-stopped yard stays stopped after the second | marked upgrade fixture, two guest reboots, snapshotted/restored host power runtime | targeted transport/recovery diagnostic |
-| `legacy-continuation` | VM1 when targeted; VM2 worker in full; frozen installed candidate and two bounded reboots | explicitly synthetic unmarked native project, protected continuation grant and snapshotted/restored host power runtime | targeted grant lifecycle acceptance; required in full; release acceptance runs it as `vm:p0-legacy-continuation` |
 | `yard-maintenance` | Hosted `runner` in Periodic E2E and release acceptance on Ubuntu 24.04; VM1 on the other images. Frozen candidate and pinned 0.28.0 → 0.28.1 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
 | `init-settings` | VM1, frozen candidate; one container yard | `config set` to plain `init` without `migrate`, config apply/status and a configured guest file hash, ordinary commands before it, failed-hook retry and same-UID/GID `DEV_USER` rename with a native cut, stopped-yard recovery and a second rename | targeted; run for init-owned settings, release readiness or developer identity changes |
 | `release-smoke` | VM1, shared published anchor, candidate package and one reboot | marked yard/project plus retained operator and guest data | singleton retained-data/reboot evidence; also required in smoke and full |
@@ -1386,7 +1376,7 @@ to the two reboots; the fixture restores the previous host runtime afterward. It
 additional systemd parser fixtures from `power-systemd`. The exact published v0.28.0,
 the inclusive direct-update anchor, remains the published upgrade baseline.
 Its verified update registers the local yard through the release journal, so repeated plain
-init and both reboots must retain that ownership without a legacy continuation grant. The
+init and both reboots must retain that ownership without a legacy continuation record. The
 first-release chains use staged candidate tooling to refuse their retained pre-anchor rollback
 without changing links or protected state. Published releases sit below the candidate's
 `power-metadata` epoch, so rollback to the anchor must be refused with `code=rollback-incompatible`
@@ -1426,8 +1416,8 @@ SUBYARD_P0_WAIT_SECONDS=1200 \
 Release acceptance runs `vm:p0-full` as `--lane full --smoke-covered`: its required
 `p0-release-smoke` runs on the same candidate bundle, so the full check reports newer-release,
 release smoke and peer as covered instead of repeating them. It also adds `--split-covered`:
-release, nested teardown, power-systemd and legacy-continuation run as the separate
-`vm:p0-release`, `vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation`
+release, nested teardown and power-systemd run as the separate
+`vm:p0-release`, `vm:p0-nested-teardown` and `vm:p0-power-systemd`
 checks of the same candidate (hosted in release preparation), so the full check keeps only boundary,
 transport, cleanup and final verification on its two VMs; the collector counts it only together
 with those checks, and a run with that flag reports itself as `partial`. A standalone `--lane full`
@@ -1459,11 +1449,11 @@ The cache fill and local launch both emit progress. Their independent positive-i
 operation and limit. The fixture never starts a second remote pull or launch after a timeout.
 
 The full matrix keeps the historical owner, real-Incus contract, release and broker-migration chain on VM1.
-VM2 independently runs nested teardown, power-systemd and legacy-continuation in that order, each
+VM2 independently runs nested teardown and power-systemd in that order, each
 preparing its own container image;
 with `--split-covered` the matrix does not run. A standalone split lane runs its own capacity preflight,
 cleanup and final verification; the boundary proof stays with `vm:p0-full`.
-Independent power-systemd, legacy-continuation, reboot-verify and release-smoke lanes reconcile Incus and cache
+Independent power-systemd, reboot-verify and release-smoke lanes reconcile Incus and cache
 their container image without repeating the real-Incus contract's container/VM launches and Go tests.
 The owner fixture packages its candidate once and reuses those exact assets across its independent
 predecessor installations, active/inactive broker checks and rollback scenarios.

@@ -42,7 +42,7 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 	if err != nil {
 		return false, err
 	}
-	plain := request.mode == initReconcile && request.profile == "" && !request.adopt && !request.continueLegacy
+	plain := request.mode == initReconcile && request.profile == "" && !request.adopt
 	if !plain && !markerBefore.Exists {
 		// Only plain init renames. Other modes keep their own account handling
 		// and must not depend on reading the guest; a pending rename still fences them.

@@ -701,7 +701,7 @@ ssh_transport_identity_prepare "$SUBYARD_HOME" >/dev/null
 
 func TestBaseProvisionDefersNestedIntegrationProjectHooksUntilRestore(t *testing.T) {
 	previewLoopbackFixture(t)
-	for _, scenario := range []string{"base-only", "full-stage-before-restore", "base-failure", "network-failure", "legacy-identity"} {
+	for _, scenario := range []string{"base-only", "full-stage-before-restore", "base-failure", "network-failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := testkit.TempDir(t)
 			for path, content := range map[string]string{
@@ -733,9 +733,6 @@ func TestBaseProvisionDefersNestedIntegrationProjectHooksUntilRestore(t *testing
 				Profiles:    []profile.Definition{},
 				Yard:        domain.Context{YardName: "example", IncusProject: "test", YardInstanceName: "yard", YardKind: domain.YardVM, DevUser: "dev", DevUID: os.Getuid()},
 				Environment: []string{"BASE_READY=" + filepath.Join(root, "base-ready"), "SSH_READY=" + filepath.Join(root, "ssh-ready"), "FAIL_BASE=" + failBase}}
-			if scenario == "legacy-identity" {
-				runtime.LegacyContinuation = &domain.LegacyContinuation{}
-			}
 			// Exercise the real stage -> integration reconciliation -> project
 			// hook chain, with a guest boundary that refuses a missing wrapper.
 			var err error

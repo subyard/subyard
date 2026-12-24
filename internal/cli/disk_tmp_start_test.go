@@ -106,7 +106,7 @@ func TestStartCompletesPendingDiskTmpAndReportsFailures(t *testing.T) {
 				program.options.NetworkPolicy = relay.service
 				program.options.AdapterRunner = nil
 				program.effectiveUID = func() int { return 0 }
-				program.options.InitPlatform = reconcileruntime.Runtime{RepositoryRoot: root, Incus: native, Executor: native, Yard: loaded.Context, NetworkPolicy: legacyContinuationNetworkFixture{}}
+				program.options.InitPlatform = reconcileruntime.Runtime{RepositoryRoot: root, Incus: native, Executor: native, Yard: loaded.Context, NetworkPolicy: unmarkedNetworkFixture{}}
 				testkit.WriteFile(t, filepath.Join(root, "scripts/06-network.sh"), []byte("#!/bin/sh\nexit 0\n"), 0700)
 				if outcome != "running-failure" {
 					testkit.WriteFile(t, filepath.Join(root, "scripts/guest-disk-tmp.sh"), []byte("policy"), 0600)

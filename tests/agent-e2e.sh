@@ -125,7 +125,7 @@ done
     [ "$(lane_vm_count)" = 2 ] || fail "two-host P0 lane lost its pair: $P0_LANE"
   done
   for P0_LANE in boundary nested-teardown transport dependencies real-incus profile-resource producer-reboot release \
-    power-systemd newer-release legacy-continuation yard-maintenance init-settings reboot-verify full-uninstall; do
+    power-systemd newer-release yard-maintenance init-settings reboot-verify full-uninstall; do
     [ "$(lane_vm_count)" = 1 ] || fail "single-host P0 lane requested a pair: $P0_LANE"
   done
   P0_LANE=nested-teardown P0_NESTED_VM=2
@@ -1904,9 +1904,9 @@ while IFS= read -r lane; do
   grep -Fq "\`$lane\`" <<<"$lane_table" \
     || fail "public P0 lane table omitted $lane"
 done <<<"$lane_inventory"
-grep -Fxq $'full\tboundary transport nested-teardown release power-systemd legacy-continuation newer-release release-smoke peer' <<<"$lane_inventory" \
+grep -Fxq $'full\tboundary transport nested-teardown release power-systemd newer-release release-smoke peer' <<<"$lane_inventory" \
   || fail 'continuous P0 gate lane inventory changed'
-grep -Fxq $'split-covered\trelease nested-teardown power-systemd legacy-continuation' <<<"$lane_inventory" \
+grep -Fxq $'split-covered\trelease nested-teardown power-systemd' <<<"$lane_inventory" \
   || fail 'P0 lane listing lost the lanes release acceptance runs as separate checks'
 
 (
@@ -4950,7 +4950,6 @@ full_matrix_case() { # <name> <failing stages> <VMs whose recovery fails> <expec
     step() { printf "%s\n" "$1" >> "$CALLS"; case "$FAILING" in *" $1 "*) return "$2" ;; esac; }
     run_vm() { step "$2" 31; }
     power_systemd_lane() { step power-systemd 33; }
-    legacy_continuation_lane() { step legacy-continuation 34; }
     cleanup_armed_full_fixtures() { find "$FULL_POWER_ARM_FILE" -delete 2>/dev/null || true; }
     recover_vm() { printf "recover-vm%s\n" "$1" >> "$CALLS"; case "$DIRTY" in *" $1 "*) return 1 ;; esac; }
     write_evidence() { printf "%s %s %s\n" "$1" "$2" "$3" >> "$LOCAL_TEMP/evidence"; }
@@ -4971,31 +4970,29 @@ full_matrix_case() { # <name> <failing stages> <VMs whose recovery fails> <expec
     && [ "$(cat "$dir/evidence")" = "$5" ] && [ "$(sed '/^$/d' "$dir/failures")" = "$6" ] \
     || fail "full matrix $name: calls=$(cat "$dir/calls") evidence=$(cat "$dir/evidence") failures=$(cat "$dir/failures") log=$(cat "$dir/log")"
 }
-full_matrix_case passing '' '' $'nested-teardown\nfixture-platform\npower-systemd\nfixture-platform\nlegacy-continuation' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix/legacy-continuation passed 0\nparallel-matrix passed 0' ''
+full_matrix_case passing '' '' $'nested-teardown\nfixture-platform\npower-systemd' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix passed 0' ''
 [ ! -e "$TMP/full-matrix-passing/full-power-vm" ] \
   || fail 'passing full matrix retained an armed fixture'
-full_matrix_case owner-and-stage 'owner power-systemd' '' \
-  $'nested-teardown\nfixture-platform\npower-systemd\nrecover-vm2\nfixture-platform\nlegacy-continuation' \
-  $'parallel-matrix/release failed 31\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd failed 33\nparallel-matrix/legacy-continuation passed 0\nparallel-matrix failed 1' \
-  $'parallel-matrix/release:31\nparallel-matrix/power-systemd:33'
+full_matrix_case owner-and-stage 'owner nested-teardown' '' \
+  $'nested-teardown\nrecover-vm2\nfixture-platform\npower-systemd' \
+  $'parallel-matrix/release failed 31\nparallel-matrix/nested-teardown failed 31\nparallel-matrix/power-systemd passed 0\nparallel-matrix failed 1' \
+  $'parallel-matrix/release:31\nparallel-matrix/nested-teardown:31'
 grep -qx recover-vm1 "$TMP/full-matrix-owner-and-stage/calls" \
   || fail 'failed full owner did not recover VM1 before later phases'
-# Each stage prepares its own platform: a failed preparation fails only its stage.
-full_matrix_case platform fixture-platform '' \
-  $'nested-teardown\nfixture-platform\nrecover-vm2\nfixture-platform\nrecover-vm2' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd failed 31\nparallel-matrix/legacy-continuation failed 31\nparallel-matrix failed 1' \
-  $'parallel-matrix/power-systemd:31\nparallel-matrix/legacy-continuation:31'
+# The stage prepares its own platform: a failed preparation fails that stage.
+full_matrix_case platform fixture-platform '' $'nested-teardown\nfixture-platform\nrecover-vm2' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd failed 31\nparallel-matrix failed 1' \
+  'parallel-matrix/power-systemd:31'
 [ "$(cat "$TMP/full-matrix-platform/dirty")" = '' ] || fail 'platform failure marked a recovered VM dirty'
 full_matrix_case unrecovered nested-teardown 2 $'nested-teardown\nrecover-vm2' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown failed 31\nparallel-matrix/power-systemd blocked null\nparallel-matrix/legacy-continuation blocked null\nparallel-matrix failed 1' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown failed 31\nparallel-matrix/power-systemd blocked null\nparallel-matrix failed 1' \
   'parallel-matrix/nested-teardown:31'
 [ "$(cat "$TMP/full-matrix-unrecovered/dirty")" = 2 ] || fail 'unverified VM2 did not block later phases'
 # The last stage has no later stage to report its unverified VM.
-full_matrix_case unrecovered-last legacy-continuation 2 \
-  $'nested-teardown\nfixture-platform\npower-systemd\nfixture-platform\nlegacy-continuation\nrecover-vm2' \
-  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd passed 0\nparallel-matrix/legacy-continuation failed 34\nparallel-matrix failed 1' \
-  'parallel-matrix/legacy-continuation:34'
+full_matrix_case unrecovered-last power-systemd 2 $'nested-teardown\nfixture-platform\npower-systemd\nrecover-vm2' \
+  $'parallel-matrix/release passed 0\nparallel-matrix/nested-teardown passed 0\nparallel-matrix/power-systemd failed 33\nparallel-matrix failed 1' \
+  'parallel-matrix/power-systemd:33'
 [ "$(cat "$TMP/full-matrix-unrecovered-last/dirty")" = 2 ] || fail 'unverified VM2 after the last stage did not block later phases'
 # The split lanes must be exactly the VM2 tail; a new VM2 stage or a renamed lane refuses.
 for split_mutation in none extra-stage missing-split foreign-lane; do
@@ -5008,23 +5005,20 @@ for split_mutation in none extra-stage missing-split foreign-lane; do
     case "$split_mutation" in
       extra-stage) FULL_AUX_STAGES+=(future-stage) ;;
       missing-split) FULL_SPLIT_LANES=(power-systemd) ;;
-      foreign-lane) FULL_P0_LANES=(boundary transport nested-teardown release power-systemd) ;;
+      foreign-lane) FULL_P0_LANES=(boundary transport nested-teardown release) ;;
     esac
     assert_split_lanes
   ) || split_rc=$?
   if [ "$split_mutation" = none ]; then expected_split_rc=0; else expected_split_rc=2; fi
   [ "$split_rc" = "$expected_split_rc" ] || fail "split lane assertion mutation $split_mutation returned $split_rc"
 done
-# Each standalone split lane keeps the full run's monitors and final verification.
+# The standalone split lane keeps the full run's monitors and final verification.
 (
   run_phase() { printf '%s\n' "$*"; }
   split_lane() { printf 'split_lane %s\n' "$*"; }
-  for split_entry in power-systemd:power_systemd_lane legacy-continuation:legacy_continuation_lane; do
-    split_name="${split_entry%%:*}"
-    dispatch="$(sed -n "s/^  $split_name) \(.*\) ;;\$/\1/p" "$ROOT/dev/e2e/p0-acceptance.sh")"
-    [ "$(eval "$dispatch")" = "split_lane ${split_entry//:/ }" ] \
-      || fail "standalone $split_name lost its split-lane final verification"
-  done
+  dispatch="$(sed -n 's/^  power-systemd) \(.*\) ;;$/\1/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
+  [ "$(eval "$dispatch")" = 'split_lane power-systemd power_systemd_lane' ] \
+    || fail 'standalone power-systemd lost its split-lane final verification'
   eval "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" split_lane)"
   capture_final_baseline() { printf 'baseline\n'; }
   start_capacity_monitors() { printf 'monitors\n'; }
@@ -5035,13 +5029,13 @@ done
 ) || fail 'split lane final verification contract failed'
 reboot_lane_function="$(sed -n '/^reboot_verify_lane() {/,/^}/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
 power_systemd_lane_body="$(sed -n '/^power_systemd_lane() {/,/^}/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
-legacy_continuation_lane_function="$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" legacy_continuation_lane split_lane)"
-for reboot_scenario in reboot-verify:none power-systemd:none legacy-continuation:none reboot-verify:prepare reboot-verify:reboot reboot-verify:login reboot-verify:resume reboot-verify:finish legacy-continuation:prepare legacy-continuation:reboot legacy-continuation:resume legacy-continuation:finish; do
+split_lane_function="$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" split_lane)"
+for reboot_scenario in reboot-verify:none power-systemd:none reboot-verify:prepare reboot-verify:reboot reboot-verify:login reboot-verify:resume reboot-verify:finish; do
   reboot_failure="${reboot_scenario#*:}"
   reboot_fixture_log="$TMP/reboot-fixture-$reboot_scenario.log"
   set +e
   REBOOT_LANE_DISPATCH="$reboot_lane_dispatch" REBOOT_LANE_FUNCTION="$reboot_lane_function" \
-    LEGACY_CONTINUATION_LANE_FUNCTION="$legacy_continuation_lane_function" \
+    SPLIT_LANE_FUNCTION="$split_lane_function" \
     POWER_LANE_FUNCTION="$power_systemd_lane_body" REBOOT_FAILURE="$reboot_failure" \
     REBOOT_LANE="${reboot_scenario%%:*}" bash -c '
       set -euo pipefail
@@ -5065,9 +5059,7 @@ for reboot_scenario in reboot-verify:none power-systemd:none legacy-continuation
           "1 dev/e2e/power-reconciler-systemd-255.sh") printf "systemd255\n"; return ;;
           "1 dev/e2e/power-reconciler-systemd.sh") printf "systemd\n"; return ;;
         esac
-        expected_script=dev/e2e/power-reconciler-upgrade.sh
-        [ "$REBOOT_LANE" != legacy-continuation ] || expected_script=dev/e2e/legacy-continuation-upgrade.sh
-        [ "$1" = 1 ] && [ "$2" = "$expected_script" ] && [ "$4" = 123 ] || exit 42
+        [ "$1" = 1 ] && [ "$2" = dev/e2e/power-reconciler-upgrade.sh ] && [ "$4" = 123 ] || exit 42
         [ "$platform" = 1 ] && [ "$POWER_SYSTEMD_STARTED" = 1 ] || exit 43
         printf "%s\n" "$3"
         [ "$REBOOT_FAILURE" != "$3" ] || exit 45
@@ -5098,7 +5090,7 @@ for reboot_scenario in reboot-verify:none power-systemd:none legacy-continuation
       find() { [ "$*" = "capacity-logs -depth -delete" ] || exit 49; }
       CAPACITY_LOG_DIR=capacity-logs
       trap '\''printf "exit=%s armed=%s\n" "$?" "$POWER_SYSTEMD_STARTED"'\'' EXIT
-      eval "$LEGACY_CONTINUATION_LANE_FUNCTION"
+      eval "$SPLIT_LANE_FUNCTION"
       eval "$REBOOT_LANE_FUNCTION"
       eval "$POWER_LANE_FUNCTION"
       eval "$REBOOT_LANE_DISPATCH"
@@ -5110,9 +5102,7 @@ for reboot_scenario in reboot-verify:none power-systemd:none legacy-continuation
       || fail 'standalone reboot lane did not prepare its own power fixture before rebooting'
     reboot_expected=$'capacity\nplatform\n'
     [ "${reboot_scenario%%:*}" != power-systemd ] || reboot_expected+=$'systemd255\nsystemd\n'
-    reboot_expected+=$'prepare\nreboot\n'
-    [ "${reboot_scenario%%:*}" = legacy-continuation ] || reboot_expected+=$'login\n'
-    reboot_expected+=$'resume\nreboot\nfinish\ncleanup\n'
+    reboot_expected+=$'prepare\nreboot\nlogin\nresume\nreboot\nfinish\ncleanup\n'
     [ "${reboot_scenario%%:*}" = reboot-verify ] || reboot_expected+=$'final-verify\n'
     reboot_expected+='exit=0 armed=0'
     [ "$(cat "$reboot_fixture_log")" = "$reboot_expected" ] \
@@ -5218,93 +5208,12 @@ done
       || fail 'selection group refresh changed command arguments'
   done
 ) || fail 'selection installer group contract failed'
-# Continuation-only ownership has its own live fixture, separate from registration.
-# shellcheck disable=SC2034 # globals are consumed by the extracted owning helpers
-legacy_continuation_fixture_contract() (
-  set -euo pipefail
-  scenario="$1"
-  STATE_ROOT="$TMP/continuation-$scenario" OPERATOR_HOME="$TMP/continuation-$scenario/operator"
-  PROJECT=legacy INSTANCE=yard
-  grant="$OPERATOR_HOME/.config/subyard/ownership/legacy-continuations/default.json"
-  install -d -m 0700 "${grant%/*}"
-  printf 'fixture-uuid\n' > "$STATE_ROOT/uuid"
-  for name in assert_legacy_continuation establish_legacy_continuation verify_legacy_full_removal_refusal verify_continuation_init; do
-    eval "$(fixture_functions "$ROOT/dev/e2e/legacy-continuation-upgrade.sh" "$name")"
-  done
-  die() { printf '%s\n' "$*" >&2; exit 2; }
-  operator_uid() { id -u; }
-  operator_env() { "$@"; }
-  write_fixture_value() { printf '%s\n' "$2" > "$1"; }
-  assert_project_owned() { :; }
-  assert_candidate_state() { :; }
-  incus() {
-    case "$*" in
-      'project get legacy user.subyard.installation') cat "$STATE_ROOT/ownership" 2>/dev/null || true ;;
-      'config get yard volatile.uuid --project legacy') cat "$STATE_ROOT/uuid" ;;
-      'info yard --project legacy') [ ! -e "$STATE_ROOT/removed" ] ;;
-      *) die 'unexpected continuation native operation' ;;
-    esac
-  }
-  operator_yard() {
-    case "$*" in
-      'init --continue-legacy --yes')
-        [ "$scenario" != enrollment-fail ] || return 45
-        jq -n --argjson uid "$(id -u)" '{schema:1,scope:"normal-reconcile",operatorUid:$uid,instanceUuid:"fixture-uuid"}' > "$grant"
-        chmod 0600 "$grant"
-        ;;
-      'init --yes')
-        [ "$scenario" != init-fail ] || return 47
-        printf 'init\n' >> "$STATE_ROOT/inits"
-        case "$scenario" in
-          grant-change) printf 'changed\n' >> "$grant" ;;
-          mode-change) chmod 0644 "$grant" ;;
-          ownership-change) printf 'adopted-v1\n' > "$STATE_ROOT/ownership" ;;
-          uuid-change) printf 'replacement\n' > "$STATE_ROOT/uuid" ;;
-        esac
-        ;;
-      'teardown --full --yes')
-        [ "$scenario" != full-removal-accepted ] || return 0
-        if [ "$scenario" = full-removal-wrong-reason ]; then printf 'different refusal\n'; return 1; fi
-        if [ "$scenario" = full-removal-change ]; then touch "$STATE_ROOT/removed"; fi
-        printf 'legacy continuation grants no full removal ownership\n'
-        return 1
-        ;;
-      *) die 'unexpected continuation CLI operation' ;;
-    esac
-  }
-  establish_legacy_continuation
-  verify_continuation_init
-  [ "$(wc -l < "$STATE_ROOT/inits")" = 3 ] || die 'continuation lost repeated plain init'
-  assert_legacy_continuation
-  touch "$STATE_ROOT/passed"
-)
-for continuation_scenario in success enrollment-fail init-fail grant-change mode-change ownership-change uuid-change \
-  full-removal-accepted full-removal-wrong-reason full-removal-change; do
-  continuation_log="$TMP/continuation-$continuation_scenario.log"
-  continuation_rc=0
-  # Keep errexit inside the fixture; the parent captures its native result.
-  set +e
-  (set -e; legacy_continuation_fixture_contract "$continuation_scenario") > "$continuation_log" 2>&1
-  continuation_rc=$?
-  set -e
-  continuation_expected=2
-  case "$continuation_scenario" in success) continuation_expected=0 ;; enrollment-fail) continuation_expected=45 ;; init-fail) continuation_expected=47 ;; esac
-  [ "$continuation_rc" = "$continuation_expected" ] \
-    || { cat "$continuation_log" >&2; fail "continuation fixture concealed $continuation_scenario: native exit $continuation_rc"; }
-  if [ "$continuation_scenario" = success ]; then
-    [ -f "$TMP/continuation-$continuation_scenario/passed" ] || fail 'continuation success did not finish'
-  else
-    [ ! -e "$TMP/continuation-$continuation_scenario/passed" ] || fail 'continuation finished after refusal'
-  fi
-done
-
 # Keep the authentic legacy predecessor refusal distinct from compatible rollback.
 # shellcheck disable=SC2034 # context globals are consumed by extracted owning helpers
 power_rollback_fixture_contract() {
   (
     set -euo pipefail
-    local scenario="$1" fixture="$TMP/power-rollback-$1" continuation=0
-    if [[ "$scenario" = continuation-* ]]; then continuation=1; scenario="${scenario#continuation-}"; fi
+    local scenario="$1" fixture="$TMP/power-rollback-$1"
     . "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
     STATE_ROOT="$fixture/state" OPERATOR_HOME="$fixture/operator"
     RELEASE_ROOT="$STATE_ROOT/candidate" COMPATIBLE_RELEASE_ROOT="$STATE_ROOT/compatible-release"
@@ -5316,10 +5225,7 @@ power_rollback_fixture_contract() {
     V2_STATE_ROOT="$OPERATOR_HOME/.config/subyard/release-transition/v2"
     V2_LEDGER="$V2_STATE_ROOT/ledger.json" V2_JOURNAL="$V2_STATE_ROOT/journal.json"
     PROJECT=legacy INSTANCE=yard
-    local grant="$OPERATOR_HOME/.config/subyard/ownership/legacy-continuations/default.json"
-    install -d -m 0700 "$STATE_ROOT" "$V2_STATE_ROOT" "${grant%/*}" "$OPERATOR_HOME/.config/subyard/migrations"
-    printf 'retained grant\n' > "$grant"
-    chmod 0600 "$grant"
+    install -d -m 0700 "$STATE_ROOT" "$V2_STATE_ROOT" "$OPERATOR_HOME/.config/subyard/migrations"
     printf 'retained v1\n' > "$OPERATOR_HOME/.config/subyard/migrations/state.json"
     printf 'retained ledger\n' > "$V2_LEDGER"
     printf 'retained checkpoint\n' > "$V2_STATE_ROOT/history-checkpoint.json"
@@ -5334,19 +5240,11 @@ power_rollback_fixture_contract() {
     ok() { case "$*" in 'refused anchor rollback, compatible rollback'*) touch "$STATE_ROOT/passed" ;; esac; }
     readlink() { cat "$STATE_ROOT/current"; }
     load_release_targets() { :; }
-    assert_legacy_continuation() { [ "$(cat "$grant")" = 'retained grant' ] && [ "$(stat -c %a "$grant")" = 600 ] || die 'grant changed'; }
     assert_published_v1_history_unchanged() { [ "$(cat "$OPERATOR_HOME/.config/subyard/migrations/state.json")" = 'retained v1' ] || die 'v1 changed'; }
     assert_runtime_links() { [ "$(cat "$STATE_ROOT/current")" = "$1" ] && [ "$(cat "$STATE_ROOT/previous")" = "$2" ] || die 'wrong actual runtime links'; }
     assert_runtime_state() { [ "$(cat "$STATE_ROOT/current")" = "$5" ] || die 'wrong runtime executable target'; }
     assert_candidate_state() { [ "$(cat "$STATE_ROOT/current")" = "$CANDIDATE_RELEASE_TARGET" ] || die 'candidate not active'; }
     assert_v2_transition() { [ "$1" = activate-previous ] && [ "$2" = "$expected_compatible" ] || die 'wrong rollback journal target'; }
-    verify_legacy_full_removal_refusal() {
-      assert_legacy_continuation
-      if [ "$scenario" = full-removal-change ]; then
-        jq '.config["restricted.devices.gpu"]="allow"' "$STATE_ROOT/project" > "$STATE_ROOT/project.next"
-        mv "$STATE_ROOT/project.next" "$STATE_ROOT/project"
-      fi
-    }
     incus() {
       case "$*" in
         "query /1.0/projects/$PROJECT") cat "$STATE_ROOT/project" ;;
@@ -5370,10 +5268,6 @@ power_rollback_fixture_contract() {
       fi
     }
     assert_registered_ownership() { :; }
-    if [ "$continuation" = 1 ]; then
-      printf 'retained grant hash\n' > "$STATE_ROOT/legacy-continuation.sha256"
-      eval "$(fixture_functions "$ROOT/dev/e2e/legacy-continuation-upgrade.sh" assert_upgrade_ownership)"
-    fi
     operator_yard() {
       local current previous next=''
       current="$(cat "$STATE_ROOT/current")" previous="$(cat "$STATE_ROOT/previous")"
@@ -5420,8 +5314,6 @@ power_rollback_fixture_contract() {
       printf '%s\n' "$current" > "$STATE_ROOT/previous"
       printf '%s\n' "$next" > "$STATE_ROOT/current"
       printf '%s\n' "$*" >> "$STATE_ROOT/updates"
-      if [ "$scenario" = grant-change ]; then printf 'changed grant\n' > "$grant"; fi
-      if [ "$scenario" = mode-change ]; then chmod 0644 "$grant"; fi
       if [ "$scenario" = compatible-policy-change ]; then
         jq '.config["restricted.devices.gpu"]="allow"' "$STATE_ROOT/project" > "$STATE_ROOT/project.next"
         mv "$STATE_ROOT/project.next" "$STATE_ROOT/project"
@@ -5434,14 +5326,13 @@ power_rollback_fixture_contract() {
 }
 for power_rollback_scenario in success unexpected-accept wrong-reason links-change ledger-change journal-change \
   checkpoint-change history-change native-change compatible-noop other-blocker blocked-check wrong-target no-plan \
-  compatible-policy-change rollback-fail rollforward-fail continuation-success continuation-grant-change \
-  continuation-mode-change continuation-rollback-fail continuation-rollforward-fail; do
+  compatible-policy-change rollback-fail rollforward-fail; do
   power_rollback_log="$TMP/power-rollback-$power_rollback_scenario.log"
   set +e
   power_rollback_fixture_contract "$power_rollback_scenario" > "$power_rollback_log" 2>&1
   power_rollback_rc=$?
   set -e
-  if [[ "$power_rollback_scenario" = success || "$power_rollback_scenario" = continuation-success ]]; then
+  if [ "$power_rollback_scenario" = success ]; then
     if [ "$power_rollback_rc" != 0 ]; then
       cat "$power_rollback_log" >&2
       fail 'power fixture lost authentic incompatible refusal or compatible rollback/forward'

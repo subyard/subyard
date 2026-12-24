@@ -34,7 +34,7 @@ func (owner *yardIDsActivation) activationConfiguration() *CLI { return owner.cl
 
 // yardIDTarget is one local yard's identity record and native ID markers.
 // instance and project are set only for an instance of this yard in a project
-// this installation owns; a legacy-continuation yard has neither.
+// this installation owns; an unregistered yard has neither.
 type yardIDTarget struct {
 	name, local           string
 	snapshot              config.PersistentFileSnapshot

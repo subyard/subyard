@@ -116,11 +116,10 @@ var cliAdapterImports = map[string][]string{
 	"config_diagnostics.go":             {"reconcileruntime"},
 	"config_prepared.go":                {"configmaterial"},
 	"disk_tmp.go":                       {"reconcileruntime"},
-	"init_adoption.go":                  {"reconcileruntime"},
+	"init_adoption.go":                  {"reconcileruntime", "releaseruntime"},
 	"init_developer_identity.go":        {"reconcileruntime"},
 	"init.go":                           {"reconcileruntime"},
 	"init_identity_inspection.go":       {"reconcileruntime"},
-	"init_legacy_continuation.go":       {"reconcileruntime", "releaseruntime"},
 	"init_observations.go":              {"incusclient", "reconcileruntime"},
 	"init_profile_provision.go":         {"hostruntime"},
 	"init_profiles.go":                  {"credentialruntime"},
@@ -194,7 +193,6 @@ func TestTestVMsRuntimeImportersArePinned(t *testing.T) {
 	expected := []string{
 		"cmd/yard/main.go",
 		"internal/adapters/reconcileruntime/extras.go",
-		"internal/adapters/reconcileruntime/legacy_continuation.go",
 		"internal/adapters/reconcileruntime/runtime.go",
 		"internal/cli/test_vms.go",
 	}

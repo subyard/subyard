@@ -55,9 +55,6 @@ func (bootstrap *profileBootstrap) stateBinding() string {
 	if bootstrap.init != nil {
 		init = bootstrap.init.stateBinding()
 	}
-	if bootstrap.ready != nil {
-		init = bootstrap.ready.legacyContinuation.binding()
-	}
 	return appoperation.StateDigest(struct {
 		Profile, Command, Path, Profiles, Init, Native string
 		Before                                         config.PersistentFileSnapshot

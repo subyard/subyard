@@ -127,7 +127,7 @@ func (client *Client) TeardownInventory(ctx context.Context, project string) ([]
 		if result[len(result)-1].RestartBinding, err = ports.TeardownRestartBinding(observed, instance.Config, networkDevices); err != nil {
 			return nil, err
 		}
-		result[len(result)-1].SnapshotCount = len(snapshots)
+		result[len(result)-1].SnapshotCount, result[len(result)-1].Snapshots = len(snapshots), snapshots
 	}
 	if config.Config["features.profiles"] != "false" {
 		profiles, err := scoped.GetProfiles()
@@ -192,7 +192,7 @@ func (client *Client) TeardownInventory(ctx context.Context, project string) ([]
 			if err := add("volume", volume.Name, pool.Name, map[string]any{"name": volume.Name, "type": volume.Type, "content_type": volume.ContentType, "config": volume.Config, "description": volume.Description, "snapshots": snapshots}); err != nil {
 				return nil, err
 			}
-			result[len(result)-1].SnapshotCount = len(snapshots)
+			result[len(result)-1].SnapshotCount, result[len(result)-1].Snapshots = len(snapshots), snapshots
 		}
 	}
 	sort.Slice(result, func(i, j int) bool {
