@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.42.0
 
 ### Network status beside a broken yard
 
