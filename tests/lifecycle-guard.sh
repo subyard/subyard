@@ -269,9 +269,9 @@ fi
 
 reset_case
 MOCK_VSCODE_RC=9
-if "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
-  fail "stop accepted an unknown VS Code state"
-fi
+rc=0
+"$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] || fail "an unknown VS Code state ended with $rc, not the plain refusal"
 grep -Fq 'could not verify' "$TMP/out" || fail "unknown-state failure is unclear"
 if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail "unknown-state guard reached incus stop"; fi
 grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail "unknown-state stop did not restore SSH"

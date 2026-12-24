@@ -243,7 +243,8 @@ An ordinary `stop` with an open SSH connection fails with the refusal
 `yard-ssh-active` (source `host`). It carries the repair `ssh-agent lock` when a
 temporary SSH key grant is active; otherwise an application on some computer holds
 the connection. `ssh-agent lock` is the only plannable form of `ssh-agent`. Its plan
-binds the grant it saw, so it never revokes a later one.
+binds the grant it saw, so it never revokes a later one. Like every planned change it
+waits for a change of the yard that is still running.
 
 ## Narrow owner queries
 
@@ -303,9 +304,10 @@ has up to 16 `findings` with an `id`, a `reason` and an optional `repair`; an un
 state has a `diagnostic`. `freshness` says how far to trust the records: `current`,
 `stale` (old), `outdated` (the yard, its host or the engine changed since) or
 `absent` (nothing recorded). Unless it is `current`, the query starts a background
-refresh; ask again later. Records and repairs of an outdated or stale
-result can be wrong, and the repair's plan checks the present state. Reasons and
-diagnostics are printable ASCII of at most 240 bytes. They come from profile checks
+refresh; ask again later. Records and repairs of an outdated or stale result can be
+wrong, and the repair's plan checks the present state. A security finding has a fixed
+`reason`: the check's message can name paths of the owner, and `security` prints it
+there. Reasons and diagnostics are printable ASCII of at most 240 bytes. They come from profile checks
 that also read the yard, so treat them as unverified text. `sshAgent` is the
 temporary SSH key grant as `ssh-agent status --json` prints it, absent when it cannot
 be read.

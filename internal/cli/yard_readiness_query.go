@@ -45,7 +45,11 @@ type readinessDiagnostic struct {
 	Text string `json:"text"`
 }
 
-var diagnosticReason = regexp.MustCompile(`\breason=([a-z-]+)`)
+var diagnosticReason = regexp.MustCompile(`\breason=([a-z-]{1,64})`)
+
+// securityReason stands for the message of a security check, which can name
+// owner paths and accounts. The terminal's security command shows it.
+const securityReason = "A security check fails"
 
 func (handler *rpcHandler) yardReadiness(ctx context.Context) (yardReadiness, error) {
 	yard := handler.loaded.Context
@@ -72,8 +76,11 @@ func (handler *rpcHandler) yardReadiness(ctx context.Context) (yardReadiness, er
 			record.Profile, record.Name, _ = strings.Cut(source, ".")
 		}
 		for _, finding := range recorded.Findings {
-			record.Findings = append(record.Findings, readinessFinding{ID: finding.ID, Reason: finding.Reason,
-				Repair: handler.repair(yard.YardName, strings.Fields(finding.Repair))})
+			reported := readinessFinding{ID: finding.ID, Reason: securityReason}
+			if record.Kind == "resource" {
+				reported.Reason, reported.Repair = finding.Reason, handler.readinessRepair(record, finding.Repair)
+			}
+			record.Findings = append(record.Findings, reported)
 		}
 		if recorded.Diagnostic != "" {
 			record.Diagnostic = &readinessDiagnostic{Code: "unavailable", Text: recorded.Diagnostic}
@@ -84,4 +91,20 @@ func (handler *rpcHandler) yardReadiness(ctx context.Context) (yardReadiness, er
 		result.Records = append(result.Records, record)
 	}
 	return result, nil
+}
+
+// readinessRepair is the recorded repair of a resource finding: init, migrate
+// or a verb of that same resource, as its readiness contract allows.
+func (handler *rpcHandler) readinessRepair(record readinessRecord, repair string) *rpc.Repair {
+	words := strings.Fields(repair)
+	if repair != "init" && repair != "migrate" {
+		if len(words) != 2 {
+			return nil
+		}
+		resource, found := handler.cli.resources.Lookup(words[0])
+		if !found || resource.Command != words[0] || resource.Profile != record.Profile || resource.Name != record.Name {
+			return nil
+		}
+	}
+	return handler.repair(handler.loaded.Context.YardName, words)
 }

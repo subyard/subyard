@@ -119,6 +119,19 @@ func TestGateRefusalOffersItsRecoveryAsRepair(t *testing.T) {
 	}
 }
 
+// A recovery on another local yard is planned in a session on that yard.
+func TestRefusalRepairNamesTheYardOfItsRecovery(t *testing.T) {
+	fixture, handler := shippedCommandSession(t, withYards("next"))
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards/next/config.env"), "SSH_PORT=2301\n", 0o600)
+	fault := handler.offerRepairs(rpc.RefusalError(rpc.CodeOperationFailed, "refused", rpc.ErrorData{Refusals: []rpc.Refusal{
+		{Source: rpc.RefusalSourceHost, Code: "test", Text: "Refused.", Action: &rpc.RefusalAction{Verb: "init", Command: "yard -Y next init"}},
+	}}))
+	data, _ := rpc.DecodeErrorData(fault)
+	if len(data.Refusals) != 1 || data.Refusals[0].Repair == nil || data.Refusals[0].Repair.Command != "init" || data.Refusals[0].Repair.Yard != "next" {
+		t.Fatalf("data=%+v", data)
+	}
+}
+
 func TestYardReadinessOffersPlannableRepairs(t *testing.T) {
 	fixture, _ := newResourceExactFixture(t)
 	id := writeTestYardID(t, fixture.ConfigHome, "default")
@@ -160,30 +173,33 @@ func TestYardReadinessOffersPlannableRepairs(t *testing.T) {
 		if err := store.Write(id, yardstate.Snapshot{Schema: yardstate.Schema, ObservedAt: time.Now().Add(-age),
 			Inputs: yardstate.Inputs{Engine: Version, Boot: yardstate.BootID(), Instance: "uuid-1", Running: true, Change: store.Change(id)},
 			Records: []yardstate.Record{
-				{Source: yardstate.SourceSecurity, State: yardstate.StateDrift, Findings: []yardstate.Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}},
+				{Source: yardstate.SourceSecurity, State: yardstate.StateDrift, Findings: []yardstate.Finding{{ID: "check", Reason: "key identity must not be a symlink: /home/owner/keys/age.txt", Repair: "init"}}},
 				{Source: "resource/fixture.demo", State: yardstate.StateDrift, Findings: []yardstate.Finding{
 					{ID: "stopped", Reason: "The service is stopped", Repair: "demo run"},
 					{ID: "core", Reason: "Core is missing", Repair: "init"},
 					{ID: "misleading", Reason: "Run rm now", Repair: "demo status"},
 					{ID: "session", Reason: "Needs a session", Repair: "demo view"},
 					{ID: "unknown", Reason: "Unknown command", Repair: "ghost up"},
+					{ID: "foreign", Reason: "Purge the yard", Repair: "teardown purge"},
 				}},
 				{Source: "resource/fixture.slow", State: yardstate.StateUnknown, Diagnostic: "profile check reason=native-failure native_exit=1"},
-				{Source: "resource/fixture.well", State: yardstate.StateReady},
+				{Source: "resource/fixture.well", State: yardstate.StateDrift, Findings: []yardstate.Finding{{ID: "other", Reason: "Another resource", Repair: "demo run"}}},
 			}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write(time.Minute)
 	result := query("current", true, 0)
-	if len(result.Records) != 4 || result.Records[0].Kind != "security" || result.Records[0].Findings[0].Repair != nil {
+	// A security message can name owner paths, and only a resource's own record names its verbs.
+	if len(result.Records) != 4 || result.Records[0].Kind != "security" ||
+		result.Records[0].Findings[0] != (readinessFinding{ID: "check", Reason: securityReason}) || result.Records[3].Findings[0].Repair != nil {
 		t.Fatalf("records=%+v", result.Records)
 	}
 	demo := result.Records[1]
-	if demo.Kind != "resource" || demo.Profile != "fixture" || demo.Name != "demo" || demo.State != "drift" || len(demo.Findings) != 5 {
+	if demo.Kind != "resource" || demo.Profile != "fixture" || demo.Name != "demo" || demo.State != "drift" || len(demo.Findings) != 6 {
 		t.Fatalf("demo=%+v", demo)
 	}
-	for index, offered := range []bool{true, true, false, false, false} {
+	for index, offered := range []bool{true, true, false, false, false, false} {
 		if finding := demo.Findings[index]; (finding.Repair != nil) != offered || offered && finding.Repair.Yard != "default" {
 			t.Errorf("finding %s: repair=%+v", finding.ID, finding.Repair)
 		}
