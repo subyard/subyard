@@ -195,11 +195,6 @@ if [ "$RENAME_CHECKS" = 1 ] && [ "$BASELINE_037_OR_NEWER" = 0 ]; then POOL_UPGRA
 # the refusing boundaries, the whole round trip.
 CONFIG_WORKFLOW_CHECKS="$LOCAL_CONFIG_CHECKS"
 if [ "$RENAME_CHECKS" = 1 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then CONFIG_WORKFLOW_CHECKS=1; fi
-# The 0.36.0 lane interrupts its update after activation and stops the yard before finishing it.
-# It is the oldest lane that also rolls back and updates again, and its recorded Claude and Codex
-# commands differ from the candidate's, which a yard stopped during the update meets at its repair.
-INTERRUPTED_UPDATE_CHECKS=0
-if [ "$OLD_VERSION" = 0.36.0 ]; then INTERRUPTED_UPDATE_CHECKS=1; fi
 SETTINGS="$OPERATOR_HOME/.config/subyard"
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
@@ -859,49 +854,83 @@ journal_field() { operator_env jq -er "$1" "$V2_JOURNAL"; }
 
 # Kill the update once its journal says the candidate is active and still reconciling, stop the
 # yard, and let the active release finish that same journal: the yard stays stopped and untouched.
-finish_interrupted_update() {
-  local transaction target started=$SECONDS observer="$STATE_ROOT/verify-release-upgrades.py"
+# The started yard still has the published release's integrations; the next update repairs it.
+update_interrupted_with_stopped_yard() {
+  local transaction target started=$SECONDS observer="$STATE_ROOT/verify-release-upgrades.py" log
   install -m 0644 "$ROOT/dev/verify-release-upgrades.py" "$observer"
+  log="$STATE_ROOT/interrupted-update.log"
   operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-    python3 - "$observer" "$OPERATOR_HOME/.local/bin/yard" "$V2_JOURNAL" "$OPERATOR_HOME/.interrupted-update" \
-    >"$STATE_ROOT/interrupted-update.log" 2>&1 <<'PY' || { report_failed_transition; die 'the update was not interrupted while reconciling'; }
-import json, os, pathlib, runpy, signal, sys
-observer, launcher, journal, marker = sys.argv[1:]
+    python3 - "$observer" "$OPERATOR_HOME/.local/bin/yard" "$V2_JOURNAL" >"$log" 2>&1 <<'PY' \
+    || { cat "$log" >&2; report_failed_transition; die 'the update was not interrupted while reconciling'; }
+import json, os, pathlib, runpy, signal, sys, tempfile
+observer, launcher, journal = sys.argv[1:]
 journal = pathlib.Path(journal)
-# The published release's own completed journal is not the interrupted one.
+# The completed journal of the release that starts the update is not the interrupted one.
 predecessor = json.loads(journal.read_text())["transaction"]
-result = runpy.run_path(observer)["run_process"](
-    [launcher, "update", "--yes"], os.environ.copy(), timeout=1200,
-    interrupt_checkpoint=(journal, "reconciling", pathlib.Path(marker), predecessor))
-print(result.stdout, result.stderr, sep="\n")
+with tempfile.TemporaryDirectory() as directory:
+    marker = pathlib.Path(directory) / "interrupted"
+    try:
+        result = runpy.run_path(observer)["run_process"](
+            [launcher, "update", "--yes"], os.environ.copy(), timeout=1200,
+            interrupt_checkpoint=(journal, "reconciling", marker, predecessor))
+    finally:
+        for output in pathlib.Path(directory).glob("interrupted.std*"):
+            print(output.read_text())
 if result.returncode != -signal.SIGKILL:
     raise SystemExit(f"the update ended by itself: {result.returncode}")
 PY
   transaction="$(journal_field .transaction)" target="$(journal_field .goal.target)"
-  [ "$(journal_field .checkpoint)" = reconciling ] \
-    && [ "$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")" = "releases/$target" ] \
-    && [ "$(operator_yard --version)" = "yard $CANDIDATE_VERSION" ] || die 'the interrupted update did not activate the candidate'
-  operator_yard stop --yes >"$STATE_ROOT/interrupted-stop.log" 2>&1 || die 'the yard did not stop during the unfinished update'
-  [ "$(default_power)" = 'STOPPED stopped' ] || die "the stopped yard has power $(default_power)"
+  [ "$(journal_field .checkpoint)" = reconciling ] && [ "releases/$target" = "$CANDIDATE_RELEASE_TARGET" ] \
+    && [ "$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
+    || { cat "$log" >&2; die 'the interrupted update did not activate the candidate'; }
+  log="$STATE_ROOT/interrupted-stop.log"
+  operator_yard stop --yes >"$log" 2>&1 \
+    || { cat "$log" >&2; die 'the yard did not stop during the unfinished update'; }
+  [ "$(default_power)" = 'STOPPED stopped' ] || { cat "$log" >&2; die "the stopped yard has power $(default_power)"; }
   # As an operator runs it: no version, so only the unfinished update can be selected.
-  operator_yard update --yes >"$STATE_ROOT/resumed-update.log" 2>&1 \
-    || { report_failed_transition; die 'the unfinished update did not finish with the yard stopped'; }
+  log="$STATE_ROOT/resumed-update.log"
+  operator_yard update --yes >"$log" 2>&1 \
+    || { cat "$log" >&2; report_failed_transition; die 'the unfinished update did not finish with the yard stopped'; }
   [ "$(journal_field .checkpoint)" = complete ] && [ "$(journal_field .transaction)" = "$transaction" ] \
-    && [ "$(operator_yard --version)" = "yard $CANDIDATE_VERSION" ] || die 'the update did not finish its own journal'
+    && [ "$(operator_yard --version)" = "yard $CANDIDATE_VERSION" ] \
+    || { cat "$log" >&2; die 'the update did not finish its own journal'; }
   [ "$(default_power)" = 'STOPPED stopped' ] && [ "$(instance_uuid)" = "$UUID_BEFORE" ] \
-    || die "the finished update changed the stopped yard: $(default_power)"
+    || { cat "$log" >&2; die "the finished update changed the stopped yard: $(default_power)"; }
   ok "the active release finished the interrupted update with the yard stopped ($((SECONDS - started))s with the update)"
+
+  started=$SECONDS log="$STATE_ROOT/interrupted-start.log"
+  operator_yard start --yes >"$log" 2>&1 \
+    || { cat "$log" >&2; die 'the yard stopped during the update did not start'; }
+  log="$STATE_ROOT/interrupted-check.log"
+  operator_env "$OPERATOR_HOME/.local/bin/yard" migrate --check --json >"$log" 2>"$STATE_ROOT/interrupted-check.stderr" || true
+  jq -e '(.outcome // .inspection.outcome).status | . and . != "ready"' "$log" >/dev/null \
+    || { cat "$log" "$STATE_ROOT/interrupted-check.stderr" >&2; die 'the started yard has nothing for the next update to repair'; }
+  log="$STATE_ROOT/repair-update.log"
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+    "$OPERATOR_HOME/.local/bin/yard" update --yes >"$log" 2>&1 \
+    || { cat "$log" >&2; report_failed_transition; die 'the update did not repair the yard stopped during the earlier one'; }
+  [ "$(default_power)" = 'RUNNING running' ] || { cat "$log" >&2; die "the repaired yard has power $(default_power)"; }
+  ok "the next update repaired the yard stopped during the earlier one ($((SECONDS - started))s)"
 }
 
-# The started yard still has the published release's agent records; the next update repairs it.
-repair_yard_stopped_during_update() {
-  local started=$SECONDS
-  operator_yard start --yes >"$STATE_ROOT/interrupted-start.log" 2>&1 || die 'the yard stopped during the update did not start'
-  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-    "$OPERATOR_HOME/.local/bin/yard" update --yes >"$STATE_ROOT/repair-update.log" 2>&1 \
-    || { report_failed_transition; die 'the update did not repair the yard stopped during the earlier one'; }
-  [ "$(default_power)" = 'RUNNING running' ] || die "the repaired yard has power $(default_power)"
-  ok "the next update repaired the yard stopped during the earlier one ($((SECONDS - started))s)"
+# Names each declared boundary (any component but the agents notices) that refuses a rollback.
+rollback_refusals() { # <version>
+  # shellcheck disable=SC2016 # jq binds $version itself.
+  operator_env jq -er --arg version "$1" '
+    def semver: split(".") | map(tonumber);
+    [.boundaries[]? | select(.component != "agents" and (.throughVersion | semver) >= ($version | semver))
+      | "\(.component) through \(.throughVersion)"] | join("\n")' \
+    "$OPERATOR_HOME/.subyard/runtime/$CANDIDATE_RELEASE_TARGET/config/release-rollback.json" </dev/null
+}
+# The oldest published baseline that can roll back differs most from the candidate.
+oldest_rollback_baseline() {
+  local version role refusals
+  while IFS=$'\t' read -r version _ _ role; do
+    case "$role" in anchor|direct) ;; *) continue ;; esac
+    refusals="$(rollback_refusals "$version")" || return 1
+    [ -n "$refusals" ] || { printf '%s\n' "$version"; return 0; }
+  done < <(sort -V "$ROOT/dev/e2e/published-upgrade-baselines.tsv")
+  return 1
 }
 
 # Cleanup removes the journal, so a failed update reports its stopping point first.
@@ -975,28 +1004,19 @@ info "updating to the frozen candidate $CANDIDATE_VERSION"
 # The published launcher starts the update, as it does for an operator. The host egress
 # record and the power reconciler engine are observed right around it.
 ISO_EGRESS_BEFORE="$(iso_egress_written)" ISO_RECONCILER_BEFORE="$(iso_reconciler_written)"
-if [ "$INTERRUPTED_UPDATE_CHECKS" = 1 ]; then
-  finish_interrupted_update
-else
-  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-    "$OPERATOR_HOME/.local/bin/yard" update --yes \
-    || {
-      report_failed_transition
-      die 'candidate update failed'
-    }
-fi
+operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+  "$OPERATOR_HOME/.local/bin/yard" update --yes \
+  || {
+    report_failed_transition
+    die 'candidate update failed'
+  }
 ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_written)"
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
-# Check the first candidate credential write before reprovisioning can create an identity.
-# The repair of a yard stopped during the update reprovisions it.
-if [ "$INTERRUPTED_UPDATE_CHECKS" = 1 ]; then
-  verify_pq_credentials_on_candidate
-  repair_yard_stopped_during_update
-fi
 assert_ready
 [ "$EXPECTATION" != anchor ] || verify_openlit_leftovers_removed
-[ "$INTERRUPTED_UPDATE_CHECKS" = 1 ] || verify_pq_credentials_on_candidate
+# Check the first candidate credential write before reprovisioning can create an identity.
+verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
 disable_user_dotfiles
@@ -1034,11 +1054,7 @@ ok 'update reached Ready with the same instance and guest data'
 # declares a refusing rollback boundary (any component but the agents notices) through its
 # version: those boundaries refuse older releases without changing the links.
 runtime="$OPERATOR_HOME/.subyard/runtime"
-# shellcheck disable=SC2016 # jq binds $version itself.
-refusing_boundaries="$(operator_env jq -er --arg version "$OLD_VERSION" '
-  def semver: split(".") | map(tonumber);
-  [.boundaries[]? | select(.component != "agents" and (.throughVersion | semver) >= ($version | semver))
-    | "\(.component) through \(.throughVersion)"] | join("\n")' "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-rollback.json")" \
+refusing_boundaries="$(rollback_refusals "$OLD_VERSION")" \
   || die 'cannot read the candidate rollback boundaries'
 [ -z "$ROLLBACK_SCENARIO" ] || [ -z "$refusing_boundaries" ] || die 'the rollback scenario needs a rollback target'
 if [ -n "$refusing_boundaries" ]; then
@@ -1085,9 +1101,14 @@ else
     verify_isolated_boot_reconcile
   }
   [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'rollback'
-  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-    "$OPERATOR_HOME/.local/bin/yard" update --yes \
-    || { report_failed_transition; die 'update after rollback failed'; }
+  interrupted_baseline="$(oldest_rollback_baseline)" || die 'no published baseline can roll back'
+  if [ "$OLD_VERSION" = "$interrupted_baseline" ] && [ -z "$ROLLBACK_SCENARIO" ]; then
+    update_interrupted_with_stopped_yard
+  else
+    operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+      "$OPERATOR_HOME/.local/bin/yard" update --yes \
+      || { report_failed_transition; die 'update after rollback failed'; }
+  fi
   [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
     || die 'update after rollback did not reactivate the candidate'
   assert_ready
