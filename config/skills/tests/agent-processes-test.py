@@ -76,6 +76,7 @@ class Test(unittest.TestCase):
             shutil.copy(os.path.realpath('/usr/bin/python3'), self.root / name)
         for name in ('client', 'daemon'):
             (self.root / name).write_text(CLIENT)
+        (self.root / 'tool').write_text("import os, time\nprint(os.getpid(), file=open('pid', 'a'), flush=True)\ntime.sleep(600)\n")
 
     def install(self, changes):
         text = SOURCE.read_text()
@@ -219,7 +220,6 @@ class Test(unittest.TestCase):
         self.assert_alive(after)
 
     def test_client_binary_as_a_plain_tool_ends_with_its_agent(self):
-        (self.root / 'tool').write_text("import os, time\nprint(os.getpid(), file=open('pid', 'a'), flush=True)\ntime.sleep(600)\n")
         agent = self.agent()
         self.run_in(agent, "setsid bash -c 'exec -a ugrep ./claude tool' > /dev/null 2>&1 &")
         tool = self.jobs('pid')[0]
@@ -263,7 +263,7 @@ class Test(unittest.TestCase):
         self.assert_ends(own)
 
     def check_late_start(self):
-        """What already has its own group when an outer agent gets one stays out of it, through /clear and the end."""
+        """An outer agent that starts late takes neither other agents nor what has a group of its own."""
         os.mkfifo(self.root / 'input')
         requests = open(os.open(self.root / 'input', os.O_RDWR), 'w')
         self.addCleanup(requests.close)
@@ -271,19 +271,26 @@ class Test(unittest.TestCase):
         def ask_inner(command):
             requests.write(json.dumps(command) + '\n')
             requests.flush()
-        ask_inner(f"echo '{{}}' | {self.hook_command}; setsid {self.job('before')} &")
+        ask_inner(f"""{self.job('child')} & until [ -s child ]; do sleep .01; done
+            echo '{{}}' | {self.hook_command}; setsid {self.job('before')} &""")
         outer = self.agent(source=None)
         self.run_in(outer, f"""export XDG_RUNTIME_DIR=/run/user/$UID; systemd-run --user --scope -q {self.job('scoped')} &
             ./claude client < input > /dev/null 2>&1 & echo $! > inner; {self.job('early')} &
-            until [ -s scoped ] && [ -s before ] && [ -s early ]; do sleep .01; done; echo '{{}}' | {self.hook_command}""")
-        inner, scoped, before, early = (self.jobs(name)[0] for name in ('inner', 'scoped', 'before', 'early'))
+            ./claude tool > /dev/null 2>&1 &
+            until [ -s scoped ] && [ -s before ] && [ -s early ] && [ -s pid ]; do sleep .01; done
+            echo '{{}}' | {self.hook_command}""")
+        inner, scoped, child, before, early, _ = (
+            self.jobs(name)[0] for name in ('inner', 'scoped', 'child', 'before', 'early', 'pid'))
+        # The second inner agent has no group yet: only its own hook may give it one.
+        unowned = (self.root / 'pid').read_text().strip()
+        self.assertEqual(Path(f'/proc/{unowned}/cgroup').read_text(), f'0::{own_cgroup()}\n')
         ask_inner(f'setsid {self.job("after")} &')
         after, left = self.jobs('after')[0], self.leave(outer, 'left')
         self.clear(outer)
         self.assert_ends(left, early)
-        self.assert_alive(inner, scoped, before, after)
+        self.assert_alive(inner, scoped, child, before, after)
         self.end(inner)
-        self.assert_ends(before, after)
+        self.assert_ends(child, before, after)
         self.kill(outer)
         self.assert_alive(scoped)
 
@@ -293,6 +300,19 @@ class Test(unittest.TestCase):
     def test_late_start_in_a_user_scope_leaves_other_groups_alone(self):
         self.install({'os.access(f"{base}/cgroup.procs", os.W_OK)': 'False'})
         self.check_late_start()
+
+    def test_agent_is_owned_although_moving_its_children_timed_out(self):
+        self.install({'os.access(f"{base}/cgroup.procs", os.W_OK)': 'False',
+                      '        manager("AttachProcessesToUnit"':
+                      '        raise subprocess.TimeoutExpired("busctl", 3)\n        manager("AttachProcessesToUnit"'})
+        agent = self.agent(source=None)
+        self.run_in(agent, f"""{self.job('early')} & until [ -s early ]; do sleep .01; done
+            echo '{{}}' | {self.hook_command}""")
+        self.assertIn(f'agent {agent.pid}: owned', self.status())
+        early, left = self.jobs('early')[0], self.leave(agent, 'left')
+        self.kill(agent)
+        self.assert_ends(left)
+        self.assert_alive(early)
 
     def test_failed_start_stays_unowned(self):
         self.install({f'"{FS}"': repr(str(self.root / 'fs')), '/run/user/': '/nonexistent/'})
@@ -371,15 +391,16 @@ class Test(unittest.TestCase):
     def test_dead_watcher_is_reported_and_replaced(self):
         agent = self.agent()
         self.assertIn(f'agent {agent.pid}: owned', self.status())
-        watcher = self.watcher(agent)
+        watcher, before, place = self.watcher(agent), self.leave(agent, 'before'), self.group(agent)
         self.end(watcher)
         self.assert_ends(watcher)
         self.assertIn(f'agent {agent.pid}: not owned', self.status())
-        self.hook(agent, 'clear')
+        self.hook(agent, 'compact')
         self.assertIn(f'agent {agent.pid}: owned', self.status())
-        left, group = self.leave(agent, 'left'), Path(FS + self.group(agent).strip().partition('::')[2])
-        agent.kill()
-        self.assert_ends(left, self.watcher(agent))
+        self.assertEqual(self.group(agent), place)
+        left, group = self.leave(agent, 'left'), Path(FS + place.strip().partition('::')[2])
+        self.kill(agent)
+        self.assert_ends(before, left)
         self.assertFalse(group.exists())
 
     def test_status_lists_what_a_shared_server_left(self):

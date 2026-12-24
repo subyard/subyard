@@ -236,7 +236,11 @@ def enter(name):
     # Any other group belongs to someone else: an inner agent, or a job in a scope of its own.
     with contextlib.suppress(subprocess.TimeoutExpired):  # the agent is inside and gets its watcher anyway
         for _ in range(3):
-            late = [one for one in tree({pid}, parents()) - {os.getpid()} if cgroup(one) == origin and stat(one)[0] not in "ZX"]
+            parent = parents()
+            own = tree({pid}, parent)
+            # An inner agent gets a group through its own hook, perhaps at this moment.
+            inner = tree({one for one in own - {pid} if is_agent(one)}, parent)
+            late = [one for one in own - inner - {os.getpid()} if cgroup(one) == origin and stat(one)[0] not in "ZX"]
             if not late:
                 break
             move(late)
