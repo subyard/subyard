@@ -24,47 +24,34 @@ import (
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
-// The verdict table is the gate's contract. Columns are the selected yard's
-// state, then another yard's: o open, p pending findings only, r limited to
-// repair. Cells: ok, refuse, repair (admitted as the selected yard's repair),
-// skip (an optional action left out), repair+skip.
-func TestVerdictTable(t *testing.T) {
+// The subjects commands build from their parsed requests, decided by the gate.
+// The gate's own table is releasegate's TestVerdictTable. Columns are the
+// selected yard's state, then another yard's: o open, p pending findings only,
+// r limited to repair. Cells: ok, refuse, repair (admitted as the selected
+// yard's repair).
+func TestCommandSubjectVerdicts(t *testing.T) {
 	other := "other"
 	subjects := []struct {
 		name    string
 		subject releasegate.Subject
 	}{
-		{"undeclared", releasegate.Subject{}},
-		{"selected writer", releasegate.Subject{Declared: true}},
-		{"selected writer kept by pending", releasegate.Subject{Declared: true, Pending: true}},
 		{"plain init", initSubject(initArguments{mode: initReconcile})},
 		{"init --configs", initSubject(initArguments{mode: initConfigs})},
 		{"local yard setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "yard"}})},
 		{"local host setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "host"}})},
 		{"Git setting", configAuthoringSubject("selected", []configAuthoringRequest{{scope: "yard", git: true}})},
-		{"link to another yard", releasegate.Subject{Declared: true, Host: true, Pending: true, Acts: []releasegate.YardAction{{Yard: other}}}},
-		{"link from the selected yard", releasegate.Subject{Declared: true, Host: true, Pending: true, Acts: []releasegate.YardAction{{Yard: "selected"}, {Yard: other}}}},
-		{"policy change of another yard", releasegate.Subject{Declared: true, Host: true, Pending: true, Acts: []releasegate.YardAction{{Yard: other, RefusePending: true}}}},
-		{"apply --all-local", releasegate.Subject{Declared: true, Member: releasegate.MemberConfig, Acts: []releasegate.YardAction{{Yard: other, Optional: true}}}},
 		{"sync writing another yard", configSyncSubject([]string{"yards/other/config.env"}, nil)},
 		{"sync refreshing another yard", configSyncSubject([]string{"yards/selected/config.env"}, []string{"other"})},
 	}
 	columns := []string{"oo", "op", "or", "po", "pp", "pr", "ro", "rp", "rr"}
 	want := map[string][]string{
-		"undeclared":                      {"ok", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse"},
-		"selected writer":                 {"ok", "ok", "ok", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse"},
-		"selected writer kept by pending": {"ok", "ok", "ok", "ok", "ok", "ok", "refuse", "refuse", "refuse"},
-		"plain init":                      {"ok", "ok", "ok", "ok", "ok", "ok", "repair", "repair", "repair"},
-		"init --configs":                  {"ok", "ok", "ok", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse"},
-		"local yard setting":              {"ok", "ok", "ok", "refuse", "refuse", "refuse", "repair", "repair", "repair"},
-		"local host setting":              {"ok", "refuse", "ok", "refuse", "refuse", "refuse", "repair", "refuse", "repair"},
-		"Git setting":                     {"ok", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse"},
-		"link to another yard":            {"ok", "ok", "refuse", "ok", "ok", "refuse", "ok", "ok", "refuse"},
-		"link from the selected yard":     {"ok", "ok", "refuse", "ok", "ok", "refuse", "refuse", "refuse", "refuse"},
-		"policy change of another yard":   {"ok", "refuse", "refuse", "ok", "refuse", "refuse", "ok", "refuse", "refuse"},
-		"apply --all-local":               {"ok", "skip", "skip", "refuse", "refuse", "refuse", "repair", "repair+skip", "repair+skip"},
-		"sync writing another yard":       {"ok", "refuse", "ok", "refuse", "refuse", "refuse", "repair", "refuse", "repair"},
-		"sync refreshing another yard":    {"ok", "refuse", "refuse", "refuse", "refuse", "refuse", "repair", "refuse", "refuse"},
+		"plain init":                   {"ok", "ok", "ok", "ok", "ok", "ok", "repair", "repair", "repair"},
+		"init --configs":               {"ok", "ok", "ok", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse"},
+		"local yard setting":           {"ok", "ok", "ok", "refuse", "refuse", "refuse", "repair", "repair", "repair"},
+		"local host setting":           {"ok", "refuse", "ok", "refuse", "refuse", "refuse", "repair", "refuse", "repair"},
+		"Git setting":                  {"ok", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse", "refuse"},
+		"sync writing another yard":    {"ok", "refuse", "ok", "refuse", "refuse", "refuse", "repair", "refuse", "repair"},
+		"sync refreshing another yard": {"ok", "refuse", "refuse", "refuse", "refuse", "refuse", "repair", "refuse", "refuse"},
 	}
 	state := func(code byte) *releasegate.YardState {
 		switch code {
@@ -97,34 +84,13 @@ func TestVerdictTable(t *testing.T) {
 			switch {
 			case len(verdict.Refusals) != 0:
 				got = "refuse"
-			case verdict.Repair && len(verdict.Skip) != 0:
-				got = "repair+skip"
 			case verdict.Repair:
 				got = "repair"
-			case len(verdict.Skip) != 0:
-				got = "skip"
 			}
 			if got != expected[index] {
 				t.Errorf("%s with %s: %s, want %s (%v)", row.name, column, got, expected[index], verdict.Err())
 			}
 		}
-	}
-	// Every kind of repair finding gates alike.
-	for _, finding := range []releasegate.YardState{{Drift: true}, {Failed: true}, {Config: true}, {Unreachable: true}} {
-		gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"selected": &finding}, Order: []string{"selected"}}
-		if verdict := gate.Verdict("selected", initSubject(initArguments{mode: initReconcile})); !verdict.Repair || verdict.Err() != nil {
-			t.Errorf("finding %+v is not repaired by init: %v", finding, verdict.Err())
-		}
-		if verdict := gate.Verdict("selected", releasegate.Subject{Declared: true}); verdict.Err() == nil {
-			t.Errorf("finding %+v admits a non-repair", finding)
-		}
-	}
-	// Refusals come in a stable order: selected, written yards, then acted-on yards.
-	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"selected": {Failed: true}, "a": {Pending: true}, "b": {Failed: true}}, Order: []string{"a", "b", "selected"}}
-	verdict := gate.Verdict("selected", releasegate.Subject{Declared: true, Scope: releasegate.ScopeNamed, Named: []string{"a"}, Acts: []releasegate.YardAction{{Yard: "b"}}})
-	if len(verdict.Refusals) != 3 || !strings.Contains(verdict.Refusals[0].Error(), "yard selected") ||
-		!strings.Contains(verdict.Refusals[1].Error(), "yard a") || !strings.Contains(verdict.Refusals[2].Error(), "yard b") {
-		t.Fatalf("refusal order: %v", verdict.Err())
 	}
 }
 
