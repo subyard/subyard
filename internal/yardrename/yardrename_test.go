@@ -232,7 +232,7 @@ func TestRenameRefusesEveryIndependentProblemInStableOrder(t *testing.T) {
 	testkit.WriteFile(t, config.DeveloperIdentityMarkerPath(f.home, "vpn"), []byte("{}"), 0o600)
 	testkit.WriteFile(t, filepath.Join(f.home, "ownership", "legacy-continuations", "vpn.json"), []byte("{}"), 0o600)
 	facts := f.facts("taken")
-	facts.InstanceMarker = "other"
+	facts.InstanceMarker, facts.Unregistered = "other", true
 	facts.Refusals = []error{errors.New("caller refusal")}
 	_, err := Prepare(facts)
 	// domain.CollectRefusals orders refusals by their text.

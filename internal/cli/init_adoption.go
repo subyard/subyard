@@ -64,7 +64,7 @@ func checkLegacyRecord(record config.PersistentFileSnapshot, yard domain.Context
 		return errors.New("it is not valid JSON")
 	}
 	if stored.Schema != 1 || stored.Scope != "normal-reconcile" || stored.OperatorUID != os.Getuid() || stored.HostID != hostID ||
-		stored.InstanceUUID == "" || stored.InstanceUUID != instanceUUID ||
+		stored.InstanceUUID != instanceUUID ||
 		stored.Context.IncusProject != yard.IncusProject || stored.Context.YardInstanceName != yard.YardInstanceName ||
 		stored.Context.Paths.ConfigHome != yard.Paths.ConfigHome || stored.Context.Paths.DataHome != yard.Paths.DataHome {
 		return errors.New("it belongs to another owner or instance")
@@ -72,16 +72,11 @@ func checkLegacyRecord(record config.PersistentFileSnapshot, yard domain.Context
 	return nil
 }
 
-// retireLegacyRecord removes the record of a registered or deleted yard. One it
-// cannot read safely stays; nothing consults it any more.
+// retireLegacyRecord removes the record of a registered or deleted yard, also
+// one that cannot be read: it authorizes nothing there.
 func retireLegacyRecord(yard domain.Context) error {
-	path := legacyRecordPath(yard)
-	record, err := readInitSelectionSnapshot(yard.Paths.ConfigHome, path)
-	if err != nil || !record.Exists {
-		return nil
-	}
-	if err := config.RemovePersistentFileSnapshot(yard.Paths.ConfigHome, path, record); err != nil {
-		return fmt.Errorf("remove the unused legacy record %s: %w", path, err)
+	if err := os.Remove(legacyRecordPath(yard)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the unused legacy continuation record: %w", err)
 	}
 	return nil
 }
@@ -154,7 +149,8 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 	record, recordErr := readInitSelectionSnapshot(runtime.Yard.Paths.ConfigHome, legacyRecordPath(runtime.Yard))
 	mark := state.ProjectConfig["user.subyard.installation"]
 	if registered := !state.ProjectFound || mark == "1" || mark == domain.AdoptedInstallation; registered && (!request.adopt || cli.registeredInitMigrated) {
-		execution.legacyLeftover = ordinary && record.Exists
+		_, missing := os.Lstat(legacyRecordPath(runtime.Yard))
+		execution.legacyLeftover = ordinary && !errors.Is(missing, os.ErrNotExist)
 		return nil
 	}
 	local := request.mode == initReconcile && request.profile == "" && execution.bootstrap == nil && runtime.Yard.AccessKind == domain.AccessLocal

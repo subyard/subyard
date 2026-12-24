@@ -326,14 +326,18 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		}
 		return nil
 	}
+	var refusals []error
 	for _, name := range names {
 		loaded, err := cli.loadInventoryLoaded(name, current)
 		if err != nil {
-			return fmt.Errorf("inspect full uninstall yard %s: %w", name, err)
+			err = fmt.Errorf("inspect full uninstall yard %s: %w", name, err)
+		} else {
+			err = addYard(loaded)
 		}
-		if err := addYard(loaded); err != nil {
-			return err
-		}
+		refusals = append(refusals, err)
+	}
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		return err
 	}
 
 	for _, yard := range installationYards {

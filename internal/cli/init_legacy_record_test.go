@@ -46,11 +46,11 @@ func setInterrupted(fake *adoptionIncus) {
 }
 
 func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
-	for _, scenario := range []string{"initialized", "interrupted-init", "interrupted-registration"} {
+	for _, scenario := range []string{"initialized", "interrupted-init", "failed-registration", "failed-verification"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
 			writeLegacyRecord(t, execution, nil)
-			if scenario != "initialized" {
+			if scenario == "interrupted-init" {
 				setInterrupted(fake)
 			}
 			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || !execution.adopting() {
@@ -63,11 +63,28 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 			if step := execution.operationSteps()[0]; step.ID != "init.adopt" || !strings.Contains(step.Desired, "yard teardown --full may then delete this project") {
 				t.Fatal("printed plan hides the consequence of registration:", step)
 			}
-			if scenario == "interrupted-registration" {
-				requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
-				execution.adoption = nil
-				if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || execution.adopting() || !execution.legacyLeftover {
-					t.Fatal("plain init cannot resume after registration", err)
+			if strings.HasPrefix(scenario, "failed-") {
+				uuid := fake.Reconcile.Instance.Config["volatile.uuid"]
+				if scenario == "failed-registration" {
+					fake.adoptErr = errors.New("injected registration failure")
+				} else {
+					fake.afterWrite = func() { fake.Reconcile.Instance.Config["volatile.uuid"] = "replacement" }
+				}
+				if err := execution.adoption.apply(context.Background(), program, execution); err == nil {
+					t.Fatal("unverified registration accepted")
+				}
+				if _, err := os.Lstat(legacyRecordPath(execution.loaded.Context)); err != nil {
+					t.Fatal("record lost before verified registration", err)
+				}
+				fake.adoptErr, fake.afterWrite, execution.adoption = nil, nil, nil
+				fake.Reconcile.Instance.Config["volatile.uuid"] = uuid
+				if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil {
+					t.Fatal("plain init cannot resume", err)
+				}
+			}
+			if scenario == "failed-verification" {
+				if execution.adopting() || !execution.legacyLeftover {
+					t.Fatal("registered project is not resumed as registered")
 				}
 				if _, delta, err := execution.actionPlan(); err != nil || !delta.Changed || execution.hooksOnly() {
 					t.Fatal("leftover record is not a planned change", err)
@@ -85,16 +102,30 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 }
 
 func TestLegacyRecordProvesOnlyItsOwnYard(t *testing.T) {
+	field := func(name string, value any) func(*testing.T, *initExecution) {
+		return func(t *testing.T, e *initExecution) { writeLegacyRecord(t, e, map[string]any{name: value}) }
+	}
+	yard := func(edit func(*domain.Context)) func(*testing.T, *initExecution) {
+		return func(t *testing.T, e *initExecution) {
+			stored := domain.AdoptionContext(e.loaded.Context)
+			edit(&stored)
+			writeLegacyRecord(t, e, map[string]any{"context": stored})
+		}
+	}
 	for name, change := range map[string]func(*testing.T, *initExecution){
-		"schema": func(t *testing.T, e *initExecution) { writeLegacyRecord(t, e, map[string]any{"schema": 2}) },
-		"scope":  func(t *testing.T, e *initExecution) { writeLegacyRecord(t, e, map[string]any{"scope": "other"}) },
-		"operator": func(t *testing.T, e *initExecution) {
-			writeLegacyRecord(t, e, map[string]any{"operatorUid": os.Getuid() + 1})
-		},
-		"host":     func(t *testing.T, e *initExecution) { writeLegacyRecord(t, e, map[string]any{"hostId": "other"}) },
-		"instance": func(t *testing.T, e *initExecution) { writeLegacyRecord(t, e, map[string]any{"instanceUuid": "other"}) },
-		"context": func(t *testing.T, e *initExecution) {
-			writeLegacyRecord(t, e, map[string]any{"context": domain.Context{}})
+		"schema":      field("schema", 2),
+		"scope":       field("scope", "other"),
+		"operator":    field("operatorUid", os.Getuid()+1),
+		"host":        field("hostId", "other"),
+		"instance":    field("instanceUuid", "other"),
+		"size":        field("resources", strings.Repeat("x", 16384)),
+		"project":     yard(func(c *domain.Context) { c.IncusProject = "other" }),
+		"native-name": yard(func(c *domain.Context) { c.YardInstanceName = "other" }),
+		"config-home": yard(func(c *domain.Context) { c.Paths.ConfigHome = "/other" }),
+		"data-home":   yard(func(c *domain.Context) { c.Paths.DataHome = "/other" }),
+		"mode": func(t *testing.T, e *initExecution) {
+			writeLegacyRecord(t, e, nil)
+			requireDiagnosticNoError(t, os.Chmod(legacyRecordPath(e.loaded.Context), 0640))
 		},
 		"malformed": func(t *testing.T, e *initExecution) {
 			writeLegacyRecord(t, e, nil)
@@ -122,6 +153,7 @@ func TestLegacyRecordProvesOnlyItsOwnYard(t *testing.T) {
 				t.Fatal("unproven record blocks explicit adoption", err)
 			}
 			requireDiagnosticNoError(t, execution.adoption.apply(context.Background(), program, execution))
+			requireNoLegacyRecord(t, execution)
 		})
 	}
 }

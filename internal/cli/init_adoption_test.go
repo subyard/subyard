@@ -31,9 +31,13 @@ type adoptionIncus struct {
 	*testkit.Incus
 	writes     int
 	afterWrite func()
+	adoptErr   error
 }
 
 func (fake *adoptionIncus) AdoptProject(_ context.Context, _ string, before, metadata map[string]string) error {
+	if fake.adoptErr != nil {
+		return fake.adoptErr
+	}
 	if !maps.Equal(before, fake.Reconcile.ProjectConfig) {
 		return domain.ErrPlanStale
 	}
@@ -223,13 +227,23 @@ func (adoptionHookExecutor) Exec(ctx context.Context, project, instance string, 
 }
 
 func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
-	for _, scenario := range []string{"decline", "accept", "stopped", "partial-retry", "repeat", "skip-drift", "stale-native", "legacy-record", "legacy-record-decline", "legacy-leftover"} {
+	for _, scenario := range []string{"decline", "accept", "stopped", "partial-retry", "repeat", "skip-drift", "stale-native", "legacy-record", "legacy-record-decline", "legacy-leftover", "legacy-leftover-unreadable"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
 			arguments := []string{"--adopt"}
 			if strings.HasPrefix(scenario, "legacy-") {
 				arguments = nil
 				writeLegacyRecord(t, execution, nil)
+			}
+			leftover := strings.HasPrefix(scenario, "legacy-leftover")
+			if leftover {
+				requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
+				requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
+				execution.adoption = nil
+				if record := legacyRecordPath(execution.loaded.Context); scenario == "legacy-leftover-unreadable" {
+					requireDiagnosticNoError(t, os.Rename(record, record+".target"))
+					requireDiagnosticNoError(t, os.Symlink(record+".target", record))
+				}
 			}
 			runtime := execution.platform.(reconcileruntime.Runtime)
 			runtime.Executor = adoptionHookExecutor{}
@@ -277,6 +291,21 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 					t.Fatal(err)
 				}
 				steps := prepared.initExecution.operationSteps()
+				if leftover {
+					planned := prepared.initExecution
+					if !slices.Contains(planned.consequences(), "remove the unused legacy continuation record of this registered yard") {
+						t.Fatal("plan hides the removal of the leftover record", planned.consequences())
+					}
+					bound := planned.stateBinding()
+					planned.legacyLeftover = false
+					if planned.stateBinding() == bound {
+						t.Fatal("plan does not bind the removal of the leftover record")
+					}
+					planned.legacyLeftover = true
+					normal.converged[ports.ReconcileStageProject] = true
+					planned.platform = normal
+					return prepared
+				}
 				if steps[0].ID != "init.adopt" || !slices.ContainsFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.extras" }) || steps[len(steps)-1].ID != "init.finalize" {
 					t.Fatal("combined effects absent from initial operation plan", steps)
 				}

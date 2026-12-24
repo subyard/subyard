@@ -193,7 +193,11 @@ For the combined existing-yard adoption and initialization regression, run
 `dev/release-acceptance.py prepare`, and pass its candidate bundle to the existing
 agent controller. The one-VM command is
 `dev/agent-e2e.sh --slot "$slot" --vm-count 1 --vm 1 --purpose yard-adoption -- timeout --signal=TERM --kill-after=60 1800 bash dev/e2e/yard-adoption.sh`.
-The fixture installs that candidate and sequentially exercises a container and VM,
+The fixture first installs published 0.41.0, lets its `init --continue-legacy` write a
+continuation record for a synthetic unmarked project, updates to the candidate and checks
+that `teardown --full` refuses, plain `init` registers the same instance and removes the
+record, and `teardown --full` then succeeds. It then installs the candidate afresh and
+sequentially exercises a container and VM,
 seeding only their project ownership metadata. It checks UUID, disk data, active
 workload continuity, desired stopped state, and initialization in the same command.
 This seeded native regression does not prove an authenticated historical upgrade.

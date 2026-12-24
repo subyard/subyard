@@ -12,6 +12,7 @@
 - An instance or volume snapshot stops the registration. The message names it; delete the snapshot
   if you no longer need it and run `yard init` again.
 - An old continuation record beside a yard that is already registered no longer stops anything.
+  `yard init`, `yard rename`, `yard teardown` and `yard teardown --full` remove it.
 
 ## 0.42.0
 

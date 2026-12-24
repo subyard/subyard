@@ -6,7 +6,7 @@ if [ "${1:-}" = --preflight ]; then
   for command in go python3 bash; do command -v "$command" >/dev/null; done
   bash -n "$0"
   go test ./internal/cli ./internal/adapters/incusclient ./internal/config ./internal/adapters/testvmsruntime \
-    -run 'TestYardAdoption|TestHostMemoryRecoverableStatesConverge|TestProjectAdoption|TestTeardownInventoryProves|TestRemovePersistentFileSnapshot|TestFullTeardownClassifiesNativeOwnership' -count=1
+    -run 'TestYardAdoption|TestPlainInitRegisters|TestLegacyRecord|TestHostMemoryRecoverableStatesConverge|TestProjectAdoption|TestTeardownInventoryProves|TestRemovePersistentFileSnapshot|TestFullTeardownClassifiesNativeOwnership' -count=1
   exit
 fi
 RUN_ID="${SUBYARD_E2E_RUN_ID:?run through dev/agent-e2e.sh}"
@@ -27,6 +27,81 @@ native_owner() {
 }
 yard() { native_owner "$launcher" -Y "$name" "$@"; }
 guest() { incus exec "$instance" --project "$project" -- "$@"; }
+use_installation() { # state directory, launcher directory
+  export SUBYARD_OPERATOR_HOME="$1/home" SUBYARD_CONFIG_HOME="$1/config" SUBYARD_HOME="$1/data" YARD_RUNTIME_ROOT="$2/runtime"
+  install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
+  persist_storage_path "$default_storage_path"
+}
+write_yard_config() { # port kind profiles
+  install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$name"
+  cat > "$SUBYARD_CONFIG_HOME/yards/$name/config.env" <<EOF
+SSH_PORT=$1
+YARD_KIND=$2
+YARD_IMAGE=images:debian/13/cloud
+YARD_IMAGE_FALLBACK=images:debian/13/cloud
+CODING_TOOL_INTEGRATIONS=
+ENVIRONMENT_PROFILES=$3
+DEV_USER=dev
+DEV_UID=1001
+HOST_BASE=$STATE/host-$kind
+RESTRICTED_DISK_PATHS=$STATE/host-$kind
+FORWARD_SSH_AGENT=0
+LIMITS_CPU=1
+LIMITS_MEMORY=1GiB
+EOF
+  chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$name/config.env"
+}
+# Model the unmarked native boundary without claiming an authenticated old release.
+unmark_project() {
+  local seed
+  seed="$(incus query "/1.0/projects/$project" | jq -c '{description,config:(.config|with_entries(select(.key|startswith("user.subyard.")|not)))}')"
+  incus query --request PUT "/1.0/projects/$project" --data "$seed" >/dev/null
+}
+# The last release with init --continue-legacy writes a real continuation record;
+# the candidate's plain init registers that yard and removes the record.
+legacy_record_conversion() {
+  local version=0.41.0 base="$STATE/legacy" kind=legacy installer_sha256 bundle_sha256 candidate image record uuid
+  IFS=$'\t' read -r installer_sha256 bundle_sha256 < <(awk -F '\t' -v version="$version" '$1 == version {print $2 "\t" $3}' \
+    "$ROOT/dev/e2e/published-upgrade-baselines.tsv")
+  use_installation "$base" "$base"
+  export YARD_BIN_DIR="$base/bin" YARD_SHELL_RC="$base/bashrc" YARD_LOGIN_RC="$base/profile" YARD_RELEASE_CACHE="$base/releases"
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --connect-timeout 15 --max-time 180 \
+    "https://github.com/Subyard/Subyard/releases/download/v$version/subyard-install.sh" -o "$base/subyard-install.sh"
+  [ "$(sha256sum "$base/subyard-install.sh" | cut -d' ' -f1)" = "$installer_sha256" ] || die 'published installer checksum changed'
+  native_owner bash "$base/subyard-install.sh" --version "$version" --yes
+  [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "releases/$version-${bundle_sha256:0:12}" ] || die 'published runtime differs from its pin'
+  launcher="$YARD_BIN_DIR/yard"
+  name="${STATE##*.}"
+  name="legacy-${name,,}"
+  project="subyard-$name" instance="yard-$name"
+  record="$SUBYARD_CONFIG_HOME/ownership/legacy-continuations/$name.json"
+  write_yard_config $((25000 + $$ % 10000)) container ''
+  NAMES+=("$name")
+  yard init --yes
+  uuid="$(incus config get "$instance" volatile.uuid --project "$project")"
+  # Continuation refused a project that still held the cached base image.
+  for image in $(incus image list --project "$project" -f json | jq -r '.[].fingerprint'); do
+    incus image delete "$image" --project "$project"
+  done
+  unmark_project
+  yard init --continue-legacy --yes
+  [ -f "$record" ] || die 'published release wrote no continuation record'
+  candidate="$(jq -er .version "$ROOT/.subyard-acceptance/candidate.json")"
+  YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" native_owner "$launcher" update --version "$candidate" --yes
+  if yard teardown --full --yes > "$STATE/legacy-teardown.log" 2>&1; then die 'full removal accepted an unregistered recorded project'; fi
+  grep -Fq "run yard -Y $name init to register it" "$STATE/legacy-teardown.log" \
+    || { tail -n 20 "$STATE/legacy-teardown.log" >&2; die 'full removal refusal lacks its next step'; }
+  if ! incus info "$instance" --project "$project" >/dev/null || [ ! -f "$record" ]; then die 'refused full removal changed the yard'; fi
+  yard init --yes
+  [ "$(incus project get "$project" user.subyard.installation)" = adopted-v1 ] || die 'plain init did not register the recorded yard'
+  [ "$(incus config get "$instance" volatile.uuid --project "$project")" = "$uuid" ] || die 'conversion replaced instance'
+  if [ -e "$record" ] || [ -L "$record" ]; then die 'conversion kept the continuation record'; fi
+  yard teardown --full --yes
+  ! incus project show "$project" >/dev/null 2>&1 || die 'full removal left the converted project'
+  launcher=''
+  unset 'NAMES[-1]' YARD_BIN_DIR YARD_SHELL_RC YARD_LOGIN_RC YARD_RELEASE_CACHE
+  printf 'evidence: legacy_record_conversion=PASS baseline=%s seconds=%s\n' "$version" "$((SECONDS - started))"
+}
 persist_storage_path() {
   python3 - "$SUBYARD_CONFIG_HOME/config.env" "$1" <<'PY'
 import os,shlex,sys
@@ -77,16 +152,16 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-for command in incus jq sudo sg python3 systemctl; do command -v "$command" >/dev/null || die "$command is required"; done
+for command in incus jq sudo sg python3 systemctl curl; do command -v "$command" >/dev/null || die "$command is required"; done
 sudo -n true || die 'disposable VM requires passwordless root helpers'
 prepare_operator_user_bus
 bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
-export SUBYARD_OPERATOR_HOME="$STATE/home" SUBYARD_CONFIG_HOME="$STATE/config" SUBYARD_HOME="$STATE/data"
-export YARD_RUNTIME_ROOT="$STATE/candidate/runtime" SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
+export SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
 default_storage_path="$(incus storage get default source)"
 unset STORAGE_PATH
-install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
-persist_storage_path "$default_storage_path"
+started=$SECONDS
+legacy_record_conversion
+use_installation "$STATE" "$STATE/candidate"
 launcher="$(native_owner bash -c '
   set -euo pipefail
   . "$1/tests/helpers/release-candidate.sh"
@@ -106,27 +181,11 @@ for kind in container vm; do
   name="adopt-$kind-${suffix,,}"
   project="subyard-$name" instance="yard-$name"
   ! incus project show "$project" >/dev/null 2>&1 || die 'fixture project already exists'
-  install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$name"
   port=$((35000 + $$ % 10000))
   [ "$kind" != vm ] || port=$((port + 1))
   fixture_profiles=''
   [ "$kind" != container ] || fixture_profiles="$telemetry_profile"
-  cat > "$SUBYARD_CONFIG_HOME/yards/$name/config.env" <<EOF
-SSH_PORT=$port
-YARD_KIND=$kind
-YARD_IMAGE=images:debian/13/cloud
-YARD_IMAGE_FALLBACK=images:debian/13/cloud
-CODING_TOOL_INTEGRATIONS=
-ENVIRONMENT_PROFILES=$fixture_profiles
-DEV_USER=dev
-DEV_UID=1001
-HOST_BASE=$STATE/host-$kind
-RESTRICTED_DISK_PATHS=$STATE/host-$kind
-FORWARD_SSH_AGENT=0
-LIMITS_CPU=1
-LIMITS_MEMORY=1GiB
-EOF
-  chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$name/config.env"
+  write_yard_config "$port" "$kind" "$fixture_profiles"
   if [ "$kind" = vm ]; then
     pool_target="adopt-${suffix,,}" bridge_target="ad-${suffix,,}"
     ! incus storage show "$pool_target" >/dev/null 2>&1 || die 'fixture pool already exists'
@@ -172,9 +231,7 @@ EOF
     incus config unset "$instance" user.subyard.host_memory --project "$project"
     incus query "/1.0/instances/$instance?project=$project" | jq -e '(.config | has("user.subyard.host_memory") | not) and (.devices | has("subyard-host-memory") | not)' >/dev/null || die 'telemetry fixture was not initially absent'
   fi
-  # Model the unmarked native boundary without claiming an authenticated old release.
-  project_seed_config="$(incus query "/1.0/projects/$project" | jq -c '{description,config:(.config|with_entries(select(.key|startswith("user.subyard.")|not)))}')"
-  incus query --request PUT "/1.0/projects/$project" --data "$project_seed_config" >/dev/null
+  unmark_project
   if yard init --yes > "$STATE/plain-$kind.log" 2>&1; then die 'plain init silently adopted project'; fi
   yard init --adopt --yes
   [ "$(incus config get "$instance" volatile.uuid --project "$project")" = "$uuid" ] || die 'adoption replaced instance'

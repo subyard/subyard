@@ -63,7 +63,9 @@ type Facts struct {
 	Environment       map[string]string
 	Project, Instance string
 	InstanceFound     bool
-	InstanceMarker    string
+	// Unregistered says the native project exists without an installation mark.
+	Unregistered   bool
+	InstanceMarker string
 	// Profiles have owner services with per-yard state under the old name.
 	Profiles []string
 	// Keyed are the stores that still name the old yard; see ObserveStores.
@@ -145,6 +147,10 @@ func (plan Plan) Consequences() []string {
 			strings.Join(plan.Profiles, ", "), plan.Old, plan.New))
 	}
 	return result
+}
+
+func legacyRecord(configHome, yard string) string {
+	return filepath.Join(configHome, "ownership", "legacy-continuations", yard+".json")
 }
 
 // Prepare plans a rename and collects every independent refusal.
@@ -252,7 +258,7 @@ func Prepare(facts Facts) (Plan, error) {
 				refuse("yard %s shares its stable yard ID with another yard; run yard migrate to give each its own", facts.Old)
 			}
 		}
-		if exists(filepath.Join(home, "ownership", "legacy-continuations", facts.Old+".json")) {
+		if exists(legacyRecord(home, facts.Old)) && facts.Unregistered {
 			refuse("yard %s still has a legacy continuation record; run yard -Y %s init first", facts.Old, facts.Old)
 		}
 		if facts.InstanceFound && facts.InstanceMarker != "" && facts.InstanceMarker != facts.Old {
@@ -268,7 +274,7 @@ func Prepare(facts Facts) (Plan, error) {
 			config.YardResetMarkerPath(home, facts.New),
 			config.DeveloperIdentityMarkerPath(home, facts.New),
 			filepath.Join(home, "activation-pending", "v1", facts.New),
-			filepath.Join(home, "ownership", "legacy-continuations", facts.New+".json"),
+			legacyRecord(home, facts.New),
 			config.AppliedIdentityHintPath(home, facts.New),
 			domain.NameArtifacts(facts.OperatorHome, facts.DataHome, facts.New).SSHSnippet,
 		} {
@@ -330,8 +336,9 @@ func Prepare(facts Facts) (Plan, error) {
 	plan.SSHSnippet = exists(artifacts.SSHSnippet)
 	// The space cache is derived and rebuilt under the new name; its lock
 	// file stays, since a concurrent holder may still have it open.
-	// The record of a source rename that config sync kept pending ends here.
-	for _, path := range append([]string{config.AppliedIdentityHintPath(home, facts.Old), config.PendingYardSourceRenamePath(home, facts.Old)}, artifacts.SpaceCache...) {
+	// The record of a source rename that config sync kept pending ends here,
+	// like the unused legacy continuation record of a registered project.
+	for _, path := range append([]string{config.AppliedIdentityHintPath(home, facts.Old), config.PendingYardSourceRenamePath(home, facts.Old), legacyRecord(home, facts.Old)}, artifacts.SpaceCache...) {
 		if strings.HasSuffix(path, ".lock") {
 			continue
 		}

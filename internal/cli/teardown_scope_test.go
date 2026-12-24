@@ -240,6 +240,12 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 				requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(record), 0700))
 				fixture.Write(record, "{}", 0600)
 			}
+			if kind == "unproven-recorded" {
+				other := filepath.Join(installation.ConfigHome, "yards", "other", "config.env")
+				requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(other), 0700))
+				fixture.Write(other, "SSH_PORT=3334\n", 0600)
+				fixture.Write(filepath.Join(filepath.Dir(record), "other.json"), "{}", 0600)
+			}
 			partialProfile, _ := json.Marshal(map[string]any{"name": "default", "config": map[string]string{}, "devices": map[string]any{}, "description": "partial profile"})
 			switch kind {
 			case "adopted":
@@ -362,8 +368,8 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 				if kind == "unproven-legacy" && (err == nil || !strings.Contains(err.Error(), "no exact installation ownership")) {
 					t.Fatal("unprovable legacy ownership not diagnosed", err)
 				}
-				if kind == "unproven-recorded" && (err == nil || !strings.Contains(err.Error(), "run yard -Y default init to register it")) {
-					t.Fatal("recorded unregistered project lacks its next step", err)
+				if kind == "unproven-recorded" && (err == nil || !strings.Contains(err.Error(), "run yard -Y default init to register it") || !strings.Contains(err.Error(), "run yard -Y other init to register it")) {
+					t.Fatal("recorded unregistered projects lack their next steps", err)
 				}
 				if kind == "foreign-missing-roots" {
 					approved := false

@@ -1951,7 +1951,7 @@ between, run plain `yard init` again. Until then `yard teardown --full` refuses
 the yard and names `yard init` as the next step.
 
 A record beside an already registered project has no effect; `yard init`,
-`yard teardown` and `yard teardown --full` remove it. A yard without a record
+`yard rename`, `yard teardown` and `yard teardown --full` remove it. A yard without a record
 still needs `yard init --adopt`.
 
 ### Disposable profile caches
