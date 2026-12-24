@@ -148,6 +148,8 @@ engine compatibility surface, not a client fallback.
 | `system.ping` | `{}` | `core-results.schema.json#/$defs/ping` |
 | `profile.list` | `{}` | `profile-list.schema.json`, capability `profile-list-v1` |
 | `settings.list` | `{}` | `settings-list.schema.json`, capability `settings-list-v1` |
+| `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
+| `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1` |
 
@@ -169,6 +171,11 @@ check (`absent`, `outdated`, `stale` or `current`), its `observedAt`, the
 `findings` and `unknown` counts, `securityFail`, and a `digest` that changes
 when the findings do. Reasons stay in the yard's detailed status. An owner
 asked for its inventory starts a refresh of a check that is not current.
+
+In `yard.status`, a `facts.shared` row may carry `endpoint`: the published owner
+IPv4 ingress as `IPV4:PORT/PROTOCOL`, while the resource is up. Engines emit it
+since 0.39.0, but the closed schemas up to revision 6 do not declare it. A client
+that validates against such a schema must drop unknown members first.
 
 `profile.list` includes unselected profiles. Its `eligibility` reason can be
 `allowed`, `dedicated-role-required`, `exclusive-role`, `lifecycle-only` or
@@ -216,7 +223,8 @@ operation families. The query projections add no mutation methods.
 ## Narrow owner queries
 
 The catalog, sync and session queries require a local owner-bound session. Calling them in a
-controller context for a remote yard returns `remote_owner_required`. Each result
+controller context for a remote yard returns `remote_owner_required`. `host.list`
+answers in every session, from the registry of the engine that runs it. Each result
 has `schemaVersion:1`. Strings are bounded to 8,192 bytes, arrays to 1,024 entries,
 and the encoded result reserves 4,096 bytes for its envelope within the frame
 limit; excess produces `query_too_large`.
@@ -245,11 +253,29 @@ settings. Sensitive settings are omitted. File settings and scalar executable,
 absolute-path and regular-file values/defaults are unavailable; contents and
 package/source paths are not returned. Safe scalar values, defaults, validation
 bounds, allowed scopes, application mode and layer provenance support native
-authoring. `editable` reports whether persistent scalar authoring is declared;
+authoring. `summary` is one English line that says what the setting does; it is
+absent when the owner has none. `editable` reports whether persistent scalar authoring is declared;
 the exact plan still validates scope, role, current state and action guards.
 Values, defaults and provenance values preserve native typed scalar syntax:
 multiline values may contain LF, and list values may use whitespace separators.
 Clients must retain those representations; native authoring validates their types.
+
+`settings.validate` reads the configuration sources of every local yard and checks
+them as `yard config validate --all-local` does. It also answers in an
+`owner-services` session, where the workspace configuration does not load.
+`refusals` have the shape and bounds of configuration refusals in error data.
+`incomplete:true` means that some causes have no typed refusal; `next` then names
+the exact repair, or the command that prints the full reason on the owner. `notes`
+list assignments that load but are `dead`, `deprecated` or `ignored`, with their
+setting, scope and source; `notesOmitted` counts the others. `inventoryValid:false`
+means that the local yards could not all be listed. Results carry no assigned
+values and no paths.
+
+`host.list` returns `hostId`, the host whose registry this is, and its connected
+hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its
+`fingerprint`, and the time and yard count of the cached inventory. Without a
+usable cache `cachedAt` is absent. The query contacts no host and refreshes no
+cache.
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,
@@ -292,7 +318,8 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync` and `keys sync`). Host-free tests require the current
+`config unset`, `config sync`, `keys sync` and `host add`, `remove`, `repair` and
+`rename`). Host-free tests require the current
 fixtures and those from the latest released revision to reach operation
 preparation, exercising the commands, subcommands and flags that clients use. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative

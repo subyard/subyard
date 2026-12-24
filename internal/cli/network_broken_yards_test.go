@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -210,6 +211,69 @@ func TestChangesRefuseBesideUnreadableYards(t *testing.T) {
 	refused("public ingress", err)
 	if len(host.Events) != 0 {
 		t.Errorf("the host changed: %v", host.Events)
+	}
+}
+
+// A yard whose registration is a link or no regular file is registered but not
+// read: reports name it, and a change that could close its ingress or take its
+// port refuses. A directory without settings registers nothing.
+func TestUnreadRegistrationsAreNotAbsent(t *testing.T) {
+	const file, directory = "yards/beta/config.env (local yard settings): must be a regular file", "yards/beta (local yard directory): must be a real directory"
+	link := func(target, path string) error { return errors.Join(os.Rename(path, target), os.Symlink(target, path)) }
+	for _, test := range []struct {
+		name string
+		// replace changes beta's settings file, or its directory.
+		replace func(settings, moved string) error
+		reason  string
+	}{
+		{"linked file", func(settings, moved string) error { return link(moved, settings) }, file},
+		{"dangling link", func(settings, moved string) error { return errors.Join(link(moved, settings), os.Remove(moved)) }, file},
+		{"directory in place of the file", func(settings, moved string) error {
+			return errors.Join(os.Rename(settings, moved), os.Mkdir(settings, 0o700))
+		}, file},
+		{"linked directory", func(settings, moved string) error { return link(moved, filepath.Dir(settings)) }, directory},
+		{"directory linked to a file", func(settings, moved string) error {
+			return errors.Join(os.Rename(filepath.Dir(settings), moved), os.Symlink(filepath.Join(moved, "config.env"), filepath.Dir(settings)))
+		}, directory},
+		{"directory without settings", func(settings, moved string) error { return os.Rename(settings, moved) }, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, host, options := brokenYardsFixture(t)
+			settings := filepath.Join(fixture.ConfigHome, "yards", "beta", "config.env")
+			if err := test.replace(settings, filepath.Join(fixture.ConfigHome, "moved")); err != nil {
+				t.Fatal(err)
+			}
+			selected, status := fixture.Run(options, "-Y", "beta", "network", "status"), fixture.Run(options, "network", "status")
+			if test.reason == "" {
+				if !strings.Contains(selected.Stderr, "unknown yard") || status.Code != 0 || !strings.Contains(status.Stdout, "converged=true") {
+					t.Errorf("selected: %s\nstatus: exit=%d %s", selected.Stderr, status.Code, status.Stdout)
+				}
+				return
+			}
+			if selected.Code != 2 || !strings.Contains(selected.Stderr, test.reason) {
+				t.Errorf("selected: exit=%d %s", selected.Code, selected.Stderr)
+			}
+			if status.Code != 1 || !strings.Contains(status.Stdout, "converged=unknown") || !strings.Contains(status.Stdout, "yard beta could not be checked: "+test.reason) ||
+				!strings.Contains(status.Stdout, "(next: correct the named configuration source, then run config validate)") {
+				t.Errorf("status: exit=%d %s", status.Code, status.Stdout)
+			}
+			for _, args := range []string{"network link default alpha --yes", "network reconcile --yes", "-Y beta init --yes", "-Y fresh init --yes", "teardown --full --yes"} {
+				if run := fixture.Run(options, strings.Fields(args)...); run.Code == 0 || !strings.Contains(run.Stderr, ": must be a re") {
+					t.Errorf("%s: exit=%d stderr=%q", args, run.Code, run.Stderr)
+				}
+			}
+			program := fixture.New(options)
+			loaded, err := program.loadContext("alpha")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ports, err := program.resourceReservedPorts(loaded, resource.Definition{Proxy: &resource.ProxyContract{}}); err == nil {
+				t.Errorf("the ports of beta are missing from %v", ports)
+			}
+			if len(host.Events) != 0 {
+				t.Errorf("the host changed: %v", host.Events)
+			}
+		})
 	}
 }
 

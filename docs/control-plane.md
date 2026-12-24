@@ -340,7 +340,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -428,7 +428,10 @@ The [Yard RPC v1 schemas and golden frames](../api/yard-rpc/v1/README.md) descri
 language-neutral desktop contract. `profile.list` (`profile-list-v1`) projects the current profile
 catalog, selection provenance, role eligibility and observed native convergence without starting a
 stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effective settings and
-provenance, preserving multiline and list representations. `host.sync.status`
+provenance, preserving multiline and list representations. `settings.validate`
+(`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
+own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
+pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
 it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
@@ -2423,7 +2426,7 @@ yard network isolation off --yes
 ```
 
 A registered yard that does not load, for example because both `yards/NAME.env` and
-`yards/NAME/config.env` exist, or whose registration differs from its saved network binding does not
+`yards/NAME/config.env` exist or its settings file is a symbolic link, or whose registration differs from its saved network binding does not
 stop `yard network status` and `yard security`: they check the other yards and name each such yard
 once, with its reason and next step. Whatever depends on that yard is unknown: status prints
 `converged=unknown`, or `converged=false` when another yard drifted, and `--json` keeps
@@ -3491,7 +3494,8 @@ how update and rollback use the declared formats.
 Releases up to v0.30 decode `profile.json` strictly and cannot read a release that declares `format`.
 Their own `yard update --rollback` refuses such a retained release as unable to verify installed
 runtime activation, and changes nothing. From such a release, the way back is the forward
-`yard update --version VERSION`.
+`yard update --version VERSION`. The same applies to releases up to 0.42.0 and a release whose
+profile settings declare `summary`.
 
 Unpublished `.subyard-config.*` files left by an interrupted materializer are outside its explicit
 artifact inventory. Later observation and replacement ignore them, including similarly named
@@ -3668,6 +3672,14 @@ version or pending/invalid V1/V2 journals. CLI scope selection precedes teardown
 only selected-yard teardown uses that gate. Full removal retains its independent installation
 ownership, confirmation, session, stale inventory and saved-cleanup recovery checks.
 
+A teardown that removes data reads the yard's project again after the physical removal and before
+the network policy cleanup. If Incus kept the project, the teardown stops there with its name and
+the reason, so an isolated project is never left with its earlier network access. A resumed full
+uninstall accepts a remaining project once its instance is gone, if the project and its default
+profile match the saved plan. Only what an earlier attempt itself changes may differ: removed `eth0`
+and `root` profile devices, and the network access and NIC that the policy cleanup restores. Any
+other difference is refused as a stale plan.
+
 Shipped profiles may contribute a `full_cleanup` executable and a bounded
 `full_cleanup_environment` allowlist. The read-only `--assess` response declares exact artifact
 bindings, system/user unit groups, owned data namespaces and preservation diagnostics. Core
@@ -3797,7 +3809,8 @@ An older installed broker can be registered and observed without restart; fencin
 before using old command names, preventing fallback to a historical owner's selected-yard routing.
 Owner-service SSH transport uses trusted installation paths independently of the controller's workspace
 configuration. If the RPC session yard is invalid, the existing stdio endpoint advertises a reduced
-capability set and accepts only declared owner-service plan, execute and discard calls. Other reads
+capability set. It answers `settings.validate` and `host.list` and accepts only declared
+owner-service plan, execute and discard calls. Other reads
 and mutations requiring an unadvertised capability return `capability_missing` before native effects;
 undeclared methods return `method_not_found`. Planning a non-service command in this reduced context
 still returns `owner_configuration_invalid`. A service plan resolves its real runtime context before

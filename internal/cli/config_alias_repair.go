@@ -342,18 +342,6 @@ func (cli *CLI) runConfigSourceRepair(ctx context.Context, yard string, request 
 	return 0
 }
 
-// configValidateRetry is config validate's repair for one configuration refusal.
-func configValidateRetry(home, name string, err error) string {
-	retry := config.SourceAliasRepairRetry(home, name, err)
-	if next := config.Diagnose(home, err).Next; retry == "" && len(next) != 0 {
-		retry = strings.Join(next, "; ")
-	}
-	if retry == "" {
-		retry = "restore the identified source or use its supported schema migration, then run config validate"
-	}
-	return retry
-}
-
 func (cli *CLI) runConfigValidate(yard string, arguments []string) int {
 	all, structured := false, false
 	for _, argument := range arguments {
@@ -414,12 +402,9 @@ func (cli *CLI) runConfigValidate(yard string, arguments []string) int {
 		rows = append(rows, row{Diagnostic: "local registration inventory is invalid or unavailable",
 			Retry: "restore access to the local registration inventory, then run config validate --all-local"})
 	}
-	for _, name := range names {
-		loaded, err := config.Load(config.LoadOptions{RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: values["SUBYARD_OPERATOR_HOME"], YardName: name, Environment: values})
-		if err == nil && all && loaded.Context.AccessKind != domain.AccessLocal {
-			continue
-		}
-		result := row{Yard: name, Valid: err == nil}
+	for _, source := range config.CheckSources(config.LoadOptions{RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: values["SUBYARD_OPERATOR_HOME"], Environment: values}, names, all) {
+		loaded, err := source.Loaded, source.Err
+		result := row{Yard: source.Yard, Valid: err == nil}
 		for _, assignment := range loaded.DeadAssignments() {
 			result.Dead = append(result.Dead, assignment.String())
 		}
@@ -432,7 +417,7 @@ func (cli *CLI) runConfigValidate(yard string, arguments []string) int {
 		if err != nil {
 			failed = true
 			result.Diagnostic = (configProspectiveError{home, err}).Error()
-			result.Retry = configValidateRetry(home, name, err)
+			result.Retry = config.SourceRetry(home, source.Yard, err)
 		}
 		rows = append(rows, result)
 	}

@@ -260,6 +260,9 @@ func integrationConfigurationFingerprint(loaded config.Loaded) string {
 	}{values, loaded.Integrations.Requested, loaded.Integrations.AllowsCodingTools})
 }
 
+// integrationObservedStates are the values of integrationStatus.Observed that an owner may return.
+var integrationObservedStates = []string{"ready", "pending", "conflict", "stopped", "missing", "unknown", "unmanaged"}
+
 type integrationStatus struct {
 	Yard          string                      `json:"yard"`
 	ID            string                      `json:"id,omitempty"`

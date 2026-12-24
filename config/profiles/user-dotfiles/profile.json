@@ -3,6 +3,7 @@
   "settings": [
     {
       "name": "USER_DOTFILES_SOURCE",
+      "summary": "Git repository with your dotfiles",
       "type": "string",
       "scopes": ["shipped", "shared", "host", "yard", "command"],
       "application": "yard-init",
@@ -12,6 +13,7 @@
     },
     {
       "name": "USER_DOTFILES_INSTALL_COMMAND",
+      "summary": "Command that installs your dotfiles after they are fetched",
       "type": "string",
       "scopes": ["shipped", "shared", "host", "yard", "command"],
       "application": "yard-init",

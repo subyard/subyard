@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Yards registered through a symbolic link
+
+- A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
+  or whose settings file is not a regular file, is no longer treated as unregistered. Before, a
+  network change could close its approved public ingress, and another yard could be given its port.
+- Links are still not followed. `yard network status` and `yard security` name the yard with the reason
+  and check the others. Commands that need every yard, such as `yard update`, `yard migrate`, network
+  changes, `yard init` of another yard and `yard teardown --full`, refuse before any change, and
+  `yard yards` and `yard list` cannot refresh this host's inventory. Replace the link with the file or
+  directory itself.
+- This also applies when Git settings define the yard: the linked local file was silently ignored.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.
@@ -17,6 +29,45 @@
   if you no longer need it and run `yard init` again.
 - An old continuation record beside a yard that is already registered no longer stops anything.
   `yard init`, `yard rename`, `yard teardown` and `yard teardown --full` remove it.
+
+### Full uninstall when Incus keeps a yard's project
+
+- When Incus does not delete a yard's project, for example because something else is still in it,
+  `yard teardown` and `yard teardown --full` now stop with the project's name and the reason. The
+  yard's network policy stays in place until the project is gone. The message also lists what the
+  project still holds. Remove what does not belong to the yard, then repeat the command.
+- When Incus does not delete the yard's instance, every teardown, also with `--keep-data`, now stops
+  with its name and the reason, before it removes the yard's SSH access and state. If a full
+  uninstall had already stopped the instance, the repeated command asks for a host reboot first.
+- A repeated `yard teardown --full` no longer refuses such a yard with `operation plan is stale`.
+  A project that was changed in any other way is still refused.
+- A host already stuck there keeps the older release for the saved uninstall. Finish it with this
+  release or a newer one from its unpacked archive, as described in
+  [Finishing a full uninstall that blocks updates](configuration.md#finishing-a-full-uninstall-that-blocks-updates);
+  use this release's number in place of the one shown there.
+
+### Settings
+
+- `yard config fields` now says in one line what each setting does.
+- The plan of `yard config set` and `config unset` now says when the change takes effect: with the
+  next command, or after `yard init` or `yard config apply` of the yards it names.
+- After a rollback to 0.42.0 or earlier, `yard update --rollback` cannot return to this release,
+  because the older release does not read its profile descriptions. Return with
+  `yard update --version VERSION`.
+
+### Integration status of a remote yard
+
+- `yard integration status ID` for a remote yard no longer ends with `owner returned an invalid
+  integration status` when the yard runs its own copy of that agent and the integration is not
+  selected. It now shows `unmanaged`, as on the owner. The computer you run the command on needs
+  this release.
+
+### Desktop clients
+
+- Yard RPC contract revision 7 adds `settings.validate`, which checks the configuration of every
+  local yard even when it does not load, `host.list`, which lists the connected hosts and their
+  pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
+  the `endpoint` of a shared resource, which engines already send since 0.39.0.
 
 ### Teardown that keeps data
 

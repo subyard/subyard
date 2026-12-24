@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,8 +20,8 @@ type isolatedYardIncus struct {
 	volume string
 }
 
-func (fake *isolatedYardIncus) TeardownInventory(context.Context, string) ([]ports.TeardownResource, error) {
-	yard := yardnetworktest.Clone(fake.host.Snapshot.Yards[0])
+func (fake *isolatedYardIncus) TeardownInventory(_ context.Context, project string) ([]ports.TeardownResource, error) {
+	yard := yardnetworktest.Clone(*projectYard(fake.host, project))
 	if yard.ProjectConfig["restricted.networks.access"] == "" {
 		delete(yard.ProjectConfig, "restricted.networks.access")
 	}
@@ -39,6 +40,10 @@ func (fake *isolatedYardIncus) TeardownInventory(context.Context, string) ([]por
 		resources = append(resources, ports.TeardownResource{Kind: "volume", Name: "yard-srv", Pool: "default", Binding: fake.volume})
 	}
 	return resources, nil
+}
+
+func projectYard(host *yardnetworktest.Host, project string) *yardnetwork.ObservedYard {
+	return &host.Snapshot.Yards[slices.IndexFunc(host.Snapshot.Yards, func(yard yardnetwork.ObservedYard) bool { return yard.Project == project })]
 }
 
 // Forgetting an isolated yard restores its project network access and profile

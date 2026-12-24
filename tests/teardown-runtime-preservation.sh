@@ -62,6 +62,69 @@ MOCK
   done
 )
 
+(
+  # A project that Incus keeps stops the real leaf with Incus's reason, before
+  # it touches shared resources, and with the project's default profile intact.
+  # shellcheck source=tests/helpers/test-context.sh
+  . "$ROOT/tests/helpers/test-context.sh"
+  setup_test_context "$TMP/project-context"
+  cat > "$TMP/project-engine" <<'MOCK'
+#!/bin/sh
+case "$*" in
+  "_teardown-guard list profile") echo default ;;
+  "_teardown-guard remove-shared "*) echo shared >> "$PROJECT_TRACE" ;;
+  *) exit 0 ;;
+esac
+MOCK
+  chmod 0700 "$TMP/project-engine"
+  export SUBYARD_DISPATCHER_PATH="$TMP/project-engine" PROJECT_TRACE="$TMP/project-trace"
+  export SUBYARD_TEARDOWN_KEEP_DATA=0 SUBYARD_TEARDOWN_KEEP_SHARED=0 SUBYARD_TEARDOWN_FULL=1
+  id() { if [ "$*" = -u ]; then printf '0\n'; else command id "$@"; fi; }
+  incus() {
+    case "$1:${2:-}" in
+      info:|list:*|project:show) return 0 ;;
+      project:get) printf 'false\n' ;;
+      project:delete) printf 'Error: Only empty projects can be removed.\n' >&2; return 1 ;;
+      profile:*|network:*|storage:*) printf '%s\n' "$*" >> "$PROJECT_TRACE"; return 1 ;;
+      *) return 1 ;;
+    esac
+  }
+  export -f id incus
+  rc=0
+  bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2> "$TMP/project-error" || rc=$?
+  [ "$rc" = 1 ] && grep -Fq "project '$INCUS_PROJECT': Error: Only empty projects can be removed." "$TMP/project-error" \
+    || fail 'teardown did not report the project that Incus kept'
+  [ ! -e "$PROJECT_TRACE" ] || fail "teardown went on around the remaining project: $(cat "$PROJECT_TRACE")"
+
+  # An instance that Incus keeps stops it before the yard's access and state go,
+  # also when the data stays. A repeat that deletes the instance goes on.
+  cat > "$TMP/project-engine" <<'MOCK'
+#!/bin/sh
+case "$*" in
+  "_teardown-guard list instance") echo yard ;;
+  "_teardown-guard remove-artifact-as "*) echo access >> "$PROJECT_TRACE"; exit 1 ;;
+  *) exit 0 ;;
+esac
+MOCK
+  incus() {
+    case "$1:${2:-}" in
+      info:|list:*|project:show) return 0 ;;
+      delete:-f) [ "$INSTANCE_STAYS" = 0 ] || { printf 'Error: Instance is busy\n' >&2; return 1; } ;;
+      *) return 1 ;;
+    esac
+  }
+  export -f incus
+  export SUBYARD_TEARDOWN_KEEP_DATA=1 INSTANCE_STAYS=1
+  install -d "$SUBYARD_STATE_DIR"
+  rc=0
+  bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2> "$TMP/project-error" || rc=$?
+  [ "$rc" = 1 ] && grep -Fq "instance 'yard' in project '$INCUS_PROJECT': Error: Instance is busy" "$TMP/project-error" \
+    || fail 'teardown did not report the instance that Incus kept'
+  [ ! -e "$PROJECT_TRACE" ] && [ -d "$SUBYARD_STATE_DIR" ] || fail 'teardown removed the access or state of a living yard'
+  INSTANCE_STAYS=0 bash "$TMP/pool-scripts/teardown-physical.sh" >/dev/null 2>&1 || true
+  [ "$(cat "$PROJECT_TRACE")" = access ] || fail 'a repeated teardown did not go on after the instance was deleted'
+)
+
 data_home="$TMP/shared-home"
 install -d "$data_home/workspaces" "$data_home/runtime/current/bin" "$data_home/logs"
 printf 'outer workspace\n' > "$data_home/workspaces/active.code-workspace"

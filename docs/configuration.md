@@ -14,7 +14,7 @@ yard config paths
 ```
 
 `config fields` is the public typed field reference. It reports the shipped default, kind, type,
-allowed scopes, syncability, merge mode, application mode and domain owner from the same catalog
+allowed scopes, syncability, merge mode, application mode, domain owner and a one-line summary from the same catalog
 used by the production resolver. Optional profiles declare their typed scalar fields and defaults
 in shipped `profile.json`; these declarations join the core catalog for each operation. `config show` lists effective non-secret settings, their winning
 scope and source, and how they are consumed. Passing one setting name shows every applicable layer
@@ -50,6 +50,8 @@ Run `yard config paths` to resolve these roles for the current installation and 
 Immutable shipped defaults stay in the installed runtime and do not belong in the configuration root.
 
 Managed configuration paths must be real (not symbolic links), operator-owned files and directories.
+A yard whose local settings file or `yards/NAME` directory is a link is registered but broken: it is
+refused with the reason, also when Git settings define the yard.
 Subyard rejects any managed path that is writable by its group or by other users. The operator may
 choose the group and other read bits for existing files; Subyard does not treat those read bits as a
 confidentiality policy. New sensitive files are created with mode `0600` by default, without
