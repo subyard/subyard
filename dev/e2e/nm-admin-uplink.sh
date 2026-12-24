@@ -5,6 +5,7 @@
 #            NetworkManager restart does not count), then init, start, a repair that waits for
 #            another reboot, the boot restore and teardown. Init runs with a decimal-comma
 #            numeric locale; legacy comma records bind across reboots and canonicalize on init.
+#            A later managed=1 section for veths refuses the start until it is removed.
 #            A foreign Incus bridge stays managed while a pending yard's bridge is guarded at boot.
 # A watchdog restores the uplink address if it changes and fails the lane.
 set -euo pipefail
@@ -340,6 +341,14 @@ fresh-resume)
   sudo -n ip link del eth9; sudo -n ip tuntap del tap1234abcd mode tap
   pass 'a veth named eth9 and an Incus-style tap device are born unmanaged'
   yard stop --yes >"$STATE/stop.log" 2>&1 || die 'stop failed'
+  printf '[device-e2e-later]\nmatch-device=type:veth\nmanaged=1\n' | sudo -n tee "$conf_dir/zzz-e2e-later.conf" >/dev/null
+  sudo -n nmcli general reload conf
+  if yard start --yes >"$STATE/start-refused.log" 2>&1; then die 'start accepted a later managed=1 section'; fi
+  grep -Fq '[device-e2e-later] has priority over [device-subyard]' "$STATE/start-refused.log" \
+    || die 'the start refusal did not name the later section'
+  sudo -n rm -f /etc/NetworkManager/conf.d/zzz-e2e-later.conf
+  sudo -n nmcli general reload conf
+  pass 'a later managed=1 section for veths refuses the start, naming it'
   yard start --yes >"$STATE/start-again.log" 2>&1 || die 'start after stop failed'
   settle
   yard_devices_unmanaged 'restarted yard'
