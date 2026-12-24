@@ -26,7 +26,7 @@ import (
 // condition RenameYardMarkers enforces after it, so a committed rename
 // converges.
 type Markers interface {
-	InspectYardMarkers(ctx context.Context, project, instance, old, renamed string) (bool, error)
+	InspectYardMarkers(ctx context.Context, project, instance, old, renamed string) (found, unregistered bool, err error)
 	RenameYardMarkers(ctx context.Context, project, instance, old, renamed string) error
 }
 
@@ -233,8 +233,8 @@ func (renames Renames) Facts(ctx context.Context, yard, target string) (yardrena
 			facts.Refusals = append(facts.Refusals, errors.New("yard rename requires the Incus yard marker runtime"))
 		} else {
 			// The project markers move even when the instance is absent.
-			found, err := markers.InspectYardMarkers(ctx, facts.Project, facts.Instance, yard, target)
-			facts.InstanceFound = found
+			found, unregistered, err := markers.InspectYardMarkers(ctx, facts.Project, facts.Instance, yard, target)
+			facts.InstanceFound, facts.Unregistered = found, unregistered
 			if err != nil {
 				facts.Refusals = append(facts.Refusals, err)
 			}

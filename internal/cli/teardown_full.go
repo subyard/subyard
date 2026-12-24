@@ -22,7 +22,6 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
-	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -55,25 +54,6 @@ func (prepared *preparedCommand) bindFullInstallation() error {
 
 func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, execution *fullTeardown) error {
 	execution.full, execution.revokeAgent = true, true
-	// A normal-reconcile grant is not evidence that deleting its config/data or
-	// native workloads is authorized, even when bootstrap inventory exists.
-	legacyRoot := filepath.Join(current.Context.Paths.ConfigHome, "ownership", "legacy-continuations")
-	_ = safefs.RepairPath(legacyRoot, 0o077)
-	if info, err := os.Lstat(legacyRoot); err == nil {
-		if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-			return errors.New("unsafe legacy continuation namespace; preserve its records before full removal")
-		}
-		entries, err := os.ReadDir(legacyRoot)
-		if err != nil {
-			return err
-		}
-		if len(entries) > 0 {
-			return errors.New("legacy continuation grants no full removal ownership; preserve legacy workloads and their protected continuation record")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
 	installation, err := uninstall.ReadInstallation(current.Context.Paths.DataHome, uint32(os.Getuid()))
 	if uninstall.InstallationAbsent(err) {
 		runtimeRoot := runtimeRootForRepository(cli.options.RepositoryRoot, firstNonempty(current.Environment["YARD_RUNTIME_ROOT"], filepath.Join(current.Context.Paths.DataHome, "runtime")))
@@ -281,6 +261,10 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 				return err
 			}
 			if native.ProjectFound {
+				// The record belongs to a project no ownership evidence covers yet.
+				if _, err := os.Lstat(legacyRecordPath(loaded.Context)); !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("project %s is not registered to this installation but has a legacy continuation record; run yard -Y %s init to register it, then repeat full removal", loaded.Context.IncusProject, loaded.Context.YardName)
+				}
 				if err := cli.inspectLegacyFullYardProvenance(ctx, loaded, installation); err != nil {
 					return fmt.Errorf("project %s has no exact installation ownership: %w; preserve its resources and restore proven ownership before full removal", loaded.Context.IncusProject, err)
 				}
@@ -342,14 +326,18 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		}
 		return nil
 	}
+	var refusals []error
 	for _, name := range names {
 		loaded, err := cli.loadInventoryLoaded(name, current)
 		if err != nil {
-			return fmt.Errorf("inspect full uninstall yard %s: %w", name, err)
+			err = fmt.Errorf("inspect full uninstall yard %s: %w", name, err)
+		} else {
+			err = addYard(loaded)
 		}
-		if err := addYard(loaded); err != nil {
-			return err
-		}
+		refusals = append(refusals, err)
+	}
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		return err
 	}
 
 	for _, yard := range installationYards {

@@ -652,8 +652,8 @@ of every attempt as `ci-hosted`. Wrong SHA, failed jobs, unknown workflow polici
 stale attempts and missing cleanup refuse import and leave the check open. Publication rechecks GitHub execution facts.
 Nested-VM checks run in the Intel-gated `nested` job and its retry chain described in
 [hosted release checks](#hosted-release-checks). The matrix lanes of `vm:p0-full` (release, nested
-teardown, power-systemd and legacy-continuation) are the hosted `vm:p0-release`,
-`vm:p0-nested-teardown`, `vm:p0-power-systemd` and `vm:p0-legacy-continuation` checks, which its
+teardown and power-systemd) are the hosted `vm:p0-release`,
+`vm:p0-nested-teardown` and `vm:p0-power-systemd` checks, which its
 `--split-covered` run does not repeat. A check that
 exceeds the 350-minute job limit must be split; it cannot leave `CI_HOSTED_CHECKS` and still gate a release.
 See [release publication](release-publication.md) for identity and policy rules. The local

@@ -33,7 +33,7 @@ func (runtime Runtime) InspectYardAdoption(ctx context.Context) (ports.Reconcile
 		return state, nil, nil, nil, err
 	}
 	// Verified asset handles are process-local labels; publish only persisted identity.
-	identity, err := json.Marshal(domain.ContinuationContext(runtime.Yard))
+	identity, err := json.Marshal(domain.AdoptionContext(runtime.Yard))
 	if err != nil {
 		return state, nil, nil, nil, err
 	}
@@ -120,11 +120,13 @@ func (runtime Runtime) InspectYardAdoption(ctx context.Context) (ports.Reconcile
 	// A verified prior publication may be followed by an interrupted ordinary
 	// init, which marks the instance uninitialized until finalization. Only the
 	// complete matching adopted metadata above authorizes this retry state.
-	state, resources, err := runtime.inspectLegacyYard(ctx, state, true, stamped)
+	state, resources, err := runtime.inspectUnmarkedYard(ctx, state, stamped)
 	refusals = append(refusals, err)
 	for _, resource := range resources {
 		if resource.SnapshotCount != 0 {
-			refusals = append(refusals, runtime.adoptionRefusal("yard adoption refuses unproven snapshots"))
+			reason := "yard adoption refuses unproven snapshots; remove or export them, then run the same command again"
+			cause := fmt.Errorf("yard adoption refuses unproven snapshots of %s %s: %s; delete them if they are no longer needed, then run the same command again", resource.Kind, resource.Name, strings.Join(resource.Snapshots, ", "))
+			refusals = append(refusals, domain.MigrationStateRefusal(runtime.Yard.YardName, cause, reason, resource.Snapshots...))
 		}
 	}
 	if err := domain.CollectRefusals(refusals...); err != nil {
@@ -148,7 +150,7 @@ func adoptedContextLabelsOnly(stamped, rendered string) bool {
 	if err != nil || string(canonical) != stamped {
 		return false
 	}
-	normalized, err := json.Marshal(domain.ContinuationContext(value))
+	normalized, err := json.Marshal(domain.AdoptionContext(value))
 	return err == nil && string(normalized) == rendered
 }
 

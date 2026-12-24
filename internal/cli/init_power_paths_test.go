@@ -227,32 +227,22 @@ func TestInitPathFactsKeepShortTextAndBindLongPaths(t *testing.T) {
 			yard := domain.Context{IncusProject: "subyard", YardInstanceName: "yard", Paths: domain.RuntimePaths{
 				DataHome: filepath.Join(scenario.root, "data"), ConfigHome: filepath.Join(scenario.root, "config"),
 			}}
-			grant := domain.LegacyContinuation{Context: yard, HostID: "owner", OperatorUID: 1000, InstanceUUID: "native-id",
-				RuntimeRoot: filepath.Join(scenario.root, "runtime")}
 			write := &config.PowerPathsWrite{Path: filepath.Join(yard.Paths.ConfigHome, "config.env"), Assignments: []string{
 				"SUBYARD_POWER_RECONCILER_PATH=" + filepath.Join(scenario.root, "power"),
 				"SUBYARD_POWER_UNIT_PATH=" + filepath.Join(scenario.root, "power.service"),
 			}}
-			execution := initExecution{loaded: config.Loaded{Context: yard}, hostID: grant.HostID, powerPaths: write,
-				legacyContinuation: &initLegacyContinuation{grant: grant}}
+			execution := initExecution{loaded: config.Loaded{Context: yard}, hostID: "owner", powerPaths: write}
 			steps := execution.operationSteps()
 			if err := domain.ValidateOperationSteps(steps); err != nil {
 				t.Fatal(err)
 			}
-			const legacyPrefix = "normal reconciliation only; owner owner UID 1000; "
-			const legacySuffix = "; retain workloads and unproven destructive ownership"
 			const powerPrefix = "persist effective command power paths as desired host settings: "
 			const powerSuffix = "; retain them if later initialization fails"
-			legacy := legacyPrefix + "data " + yard.Paths.DataHome + "; config " + yard.Paths.ConfigHome + "; runtime " + grant.RuntimeRoot + legacySuffix
 			power := powerPrefix + strings.Join(write.Assignments, "; ") + powerSuffix
 			if scenario.long {
-				legacy = legacyPrefix + "data, config and runtime paths" + legacySuffix + "; fingerprint:" + appoperation.StateDigest(grant)
 				power = powerPrefix + "SUBYARD_POWER_RECONCILER_PATH; SUBYARD_POWER_UNIT_PATH" + powerSuffix + "; fingerprint:" + appoperation.StateDigest(write.Assignments)
 			}
-			if step := steps[0]; step.ID != "init.legacy-continuation" || step.Desired != legacy {
-				t.Fatalf("legacy step = %#v", step)
-			}
-			if step := steps[1]; step.ID != "init.power-paths" || step.Target != write.Path || step.Desired != power ||
+			if step := steps[0]; step.ID != "init.power-paths" || step.Target != write.Path || step.Desired != power ||
 				step.Consequence != "persist effective command power paths; retain them if later initialization fails" {
 				t.Fatalf("power step = %#v", step)
 			}

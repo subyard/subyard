@@ -22,10 +22,9 @@ import (
 // evaluates declarations against observed native devices, never the reverse.
 // Source and convergence refusals are independent; every one is reported. A
 // device whose host node could not be read has no convergence finding.
-func (runtime Runtime) extrasNativePolicy(state ports.ReconcileState, extras map[string]string, complete bool, sources *[]any) (map[string]map[string]string, map[string]string, error) {
+func (runtime Runtime) extrasNativePolicy(state ports.ReconcileState, extras map[string]string, complete bool, sources *[]any) error {
 	devices, unread, refusals := runtime.extrasDevices(state, extras, sources)
-	configuration := extrasCapabilityConfiguration(extras)
-	for key, value := range configuration {
+	for key, value := range extrasCapabilityConfiguration(extras) {
 		if !complete && value == "" {
 			continue
 		}
@@ -46,10 +45,7 @@ func (runtime Runtime) extrasNativePolicy(state ports.ReconcileState, extras map
 			refusals = append(refusals, fmt.Errorf("unselected profile device %q remains", name))
 		}
 	}
-	if err := domain.CollectRefusals(refusals...); err != nil {
-		return nil, nil, err
-	}
-	return devices, configuration, nil
+	return domain.CollectRefusals(refusals...)
 }
 
 // extrasDevices returns every yx-* device the extras leaf wants, named as
@@ -177,7 +173,7 @@ func (runtime Runtime) ProfileProvisionReady(ctx context.Context, name string) (
 		State   ports.ReconcileState
 		Sources []any
 	}{State: state}
-	if _, _, err := runtime.extrasNativePolicy(state, extras, false, &observation.Sources); err != nil {
+	if err := runtime.extrasNativePolicy(state, extras, false, &observation.Sources); err != nil {
 		return false, state, nil
 	}
 	if extras["SUBYARD_EXTRAS_HOST_MEMORY"] == "1" {

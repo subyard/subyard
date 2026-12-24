@@ -39,10 +39,9 @@ const forwardedSSHAgentConsequence = "SSH agent forwarding enables git push and 
 	"exercise it; agent ask-rules are a UX safeguard, not a security boundary"
 
 type initArguments struct {
-	adopt          bool
-	continueLegacy bool
-	mode           initMode
-	profile        string
+	adopt   bool
+	mode    initMode
+	profile string
 	// consentFD carries a config apply parent's consent to init --configs.
 	consentFD int
 }
@@ -57,8 +56,10 @@ type initBootstrap struct {
 
 type initExecution struct {
 	// approvedPersist binds provisioning to the persist plan confirmed by init.
-	approvedPersist      *string
-	legacyContinuation   *initLegacyContinuation
+	approvedPersist *string
+	adoption        *initYardAdoption
+	// legacyLeftover says a registered yard still has a legacy record to remove.
+	legacyLeftover       bool
 	resourceCommand      string
 	resourceArguments    []string
 	provisionProfile     string
@@ -206,10 +207,7 @@ func parseInitArguments(arguments []string) (initArguments, error) {
 			}
 			request.adopt = true
 		case "--continue-legacy":
-			if request.continueLegacy {
-				return initArguments{}, errors.New("--continue-legacy may be specified only once")
-			}
-			request.continueLegacy = true
+			return initArguments{}, errors.New("--continue-legacy was removed; run yard init instead")
 		case "--configs":
 			if request.mode == initReset || request.profile != "" {
 				return initArguments{}, errors.New("--configs, --reset and --profile cannot be used together")
@@ -242,11 +240,8 @@ func parseInitArguments(arguments []string) (initArguments, error) {
 	if request.consentFD >= 0 && request.mode != initConfigs {
 		return initArguments{}, errors.New("--config-consent-fd is only for init --configs")
 	}
-	if request.continueLegacy && (request.mode != initReconcile || request.profile != "") {
-		return initArguments{}, errors.New("--continue-legacy cannot be combined with --configs, --reset or --profile")
-	}
-	if request.adopt && (request.continueLegacy || request.mode != initReconcile || request.profile != "") {
-		return initArguments{}, errors.New("--adopt cannot be combined with --continue-legacy, --configs, --reset or --profile")
+	if request.adopt && (request.mode != initReconcile || request.profile != "") {
+		return initArguments{}, errors.New("--adopt cannot be combined with --configs, --reset or --profile")
 	}
 	return request, nil
 }
@@ -265,18 +260,14 @@ func (cli *CLI) loadInitContext(
 	}
 	if request.profile == "" {
 		loaded, err := cli.loadContext(yard)
-		if errors.Is(err, config.ErrUnknownYard) && explicit && yard != "" && yard != "default" && request.mode == initReconcile && !request.continueLegacy && !request.adopt {
+		if errors.Is(err, config.ErrUnknownYard) && explicit && yard != "" && yard != "default" && request.mode == initReconcile && !request.adopt {
 			if domain.YardIDShape(yard) {
 				return config.Loaded{}, nil, errYardNameIDShape
 			}
 			return cli.loadEmptyNamedYard(yard)
 		}
-		if err == nil && (request.continueLegacy || request.adopt) && loaded.Context.AccessKind != domain.AccessLocal {
-			flag := "--continue-legacy"
-			if request.adopt {
-				flag = "--adopt"
-			}
-			return config.Loaded{}, nil, fmt.Errorf("%s must run locally through the installed owner launcher", flag)
+		if err == nil && request.adopt && loaded.Context.AccessKind != domain.AccessLocal {
+			return config.Loaded{}, nil, errors.New("--adopt must run locally through the installed owner launcher")
 		}
 		return loaded, nil, err
 	}
@@ -770,7 +761,7 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 	if err != nil {
 		return nil, err
 	}
-	if err := cli.prepareLegacyContinuation(ctx, execution, request); err != nil {
+	if err := cli.prepareYardAdoption(ctx, execution, request, ordinary); err != nil {
 		return nil, err
 	}
 	if mode == initConfigs {
@@ -844,10 +835,10 @@ func (execution *initExecution) consequences() []string {
 	}
 	hostIDConsequences := execution.profileProvisionConsequences()
 	if execution.adopting() {
-		hostIDConsequences = append(hostIDConsequences, "register the assessed existing yard, then reconcile the approved init stages", "retain adopted provenance; unproven shared infrastructure and host namespaces gain no deletion ownership", "retire only the exact assessed legacy continuation record after verified registration")
+		hostIDConsequences = append(hostIDConsequences, "register the assessed existing yard, then reconcile the approved init stages", "allow a later yard teardown --full to delete this project with its workloads and data; unproven shared infrastructure and host namespaces gain no deletion ownership", "remove any legacy continuation record of this yard after verified registration")
 	}
-	if execution.legacyContinuation != nil && !execution.adopting() && !execution.legacyContinuation.before.Exists {
-		hostIDConsequences = append(hostIDConsequences, "grant normal reconciliation of the assessed existing legacy instance; no project creation, reset or full removal ownership")
+	if execution.legacyLeftover {
+		hostIDConsequences = append(hostIDConsequences, "remove the unused legacy continuation record of this registered yard")
 	}
 	hostIDConsequences = append(hostIDConsequences, integrationAdoptionConsequences(execution.loaded.Context.YardName, execution.integrationAdoption)...)
 	hostIDConsequences = append(hostIDConsequences, execution.profileSetup.consequences()...)
@@ -917,7 +908,7 @@ func (execution *initExecution) actionPlan() (domain.ActionID, domain.ActionDelt
 		return "", domain.ActionDelta{}, errors.New("init execution is required")
 	}
 	action := domain.ActionID("yard.init.reconcile")
-	changed := execution.powerPaths != nil || execution.adopting() || execution.legacyContinuation != nil && !execution.legacyContinuation.before.Exists || execution.profileSetup != nil || execution.profileProvisionChanged() || execution.plan.Pending() != 0 || execution.bootstrap != nil || execution.hostIDPending || execution.integrationSelection != nil || execution.orphanIngress != nil || execution.orphanIngressDeferred
+	changed := execution.powerPaths != nil || execution.adopting() || execution.legacyLeftover || execution.profileSetup != nil || execution.profileProvisionChanged() || execution.plan.Pending() != 0 || execution.bootstrap != nil || execution.hostIDPending || execution.integrationSelection != nil || execution.orphanIngress != nil || execution.orphanIngressDeferred
 	switch execution.mode {
 	case initReconcile:
 		if execution.hooksOnly() {
@@ -1007,7 +998,7 @@ func (execution *initExecution) retireResolvedPendingRecords(ctx context.Context
 }
 
 func (execution *initExecution) hooksOnly() bool {
-	return execution.powerPaths == nil && !execution.adopting() && (execution.legacyContinuation == nil || execution.legacyContinuation.before.Exists) && execution.profileSetup == nil && !execution.profileProvisionChanged() && execution.mode == initReconcile && execution.plan.Pending() == 0 &&
+	return execution.powerPaths == nil && !execution.adopting() && !execution.legacyLeftover && execution.profileSetup == nil && !execution.profileProvisionChanged() && execution.mode == initReconcile && execution.plan.Pending() == 0 &&
 		execution.bootstrap == nil && !execution.hostIDPending && execution.integrationSelection == nil && execution.orphanIngress == nil && !execution.orphanIngressDeferred
 }
 
@@ -1192,11 +1183,9 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		}
 	}
 	if execution.adopting() {
-		if err := execution.legacyContinuation.applyAdoption(ctx, cli, execution); err != nil {
+		if err := execution.adoption.apply(ctx, cli, execution); err != nil {
 			return err
 		}
-	} else if err := execution.legacyContinuation.publish(execution); err != nil {
-		return err
 	}
 	if cli.options.InitPlatform == nil && execution.mode == initReconcile {
 		if err := execution.refreshOrphanIngress(ctx, cli); err != nil {
@@ -1347,6 +1336,9 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 	if err := finalizer.Apply(ctx, execution.approvedFinalize); err != nil {
 		return errors.Join(err, retired)
 	}
+	if execution.legacyLeftover {
+		retired = errors.Join(retired, retireLegacyRecord(execution.loaded.Context))
+	}
 	return retired
 }
 
@@ -1393,7 +1385,7 @@ func (execution *initExecution) checkBeforeInitWritesWithAssessment(ctx context.
 		// No provisioning, privilege prompt or repair-lock wait intervened.
 		return nil
 	}
-	if err := execution.legacyContinuation.check(ctx, cli, execution); err != nil {
+	if err := execution.adoption.check(ctx, cli, execution); err != nil {
 		return err
 	}
 	if err := execution.checkNativePlans(ctx, true); err != nil {
@@ -1549,9 +1541,6 @@ func (execution *initExecution) rebuildPlatform(cli *CLI) {
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
 		runtime.RuntimePlan = execution.runtimePlan
 		runtime.HookPlan = execution.hookPlan
-		if execution.legacyContinuation != nil && !execution.adopting() {
-			runtime.LegacyContinuation = &execution.legacyContinuation.grant
-		}
 		runtime.InitProfile = execution.requestedProfile
 		if execution.mode == initReset {
 			runtime.TeardownResources = slices.Clone(execution.teardownResources)

@@ -116,6 +116,8 @@ type TeardownResource struct {
 	// RestartBinding is an instance's TeardownRestartBinding. Only a full
 	// uninstall saves it, outside the resource.
 	RestartBinding string `json:"-"`
+	// Snapshots names the counted snapshots for diagnostics; Binding covers them.
+	Snapshots []string `json:"-"`
 	// Observed holds the bound fields of a project or profile, so that the
 	// binding after an approved change to them can be computed. It may hold
 	// private settings and is never saved or shown.

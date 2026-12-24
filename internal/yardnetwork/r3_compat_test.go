@@ -16,7 +16,7 @@ import (
 
 // The frozen fixtures under testdata are records in the form the next release
 // writes after it keys the network policy by stable yard ID: yards a and b by
-// ID, yard c (unmarked, as a legacy-continuation yard) by name, and a removed
+// ID, yard c (unmarked, as an unregistered yard) by name, and a removed
 // yard that no local yard records. This release must read them after a
 // rollback, through the operator's identity records and through the instance
 // markers the boot reconciler reads.

@@ -59,7 +59,7 @@ fi
 operator_uid="$(id -u "${SUBYARD_USER:-$(id -un)}")"
 existing_installation="$(incus project get "$INCUS_PROJECT" user.subyard.installation)"
 if [ "$created_project" = 0 ] && [ -z "$existing_installation" ]; then
-  die "existing project has no proven installation ownership; preserve its workloads and restore its original ownership record"
+  die "existing project has no proven installation ownership; preserve its workloads and run yard init again to assess its registration"
 fi
 if [ -n "$existing_installation" ]; then
   { [ "$existing_installation" = 1 ] || [ "$existing_installation" = adopted-v1 ]; } \

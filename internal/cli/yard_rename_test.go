@@ -31,6 +31,8 @@ type renameIncus struct {
 	relabeled []string
 	// projects names the yard each project's markers belong to.
 	projects map[string]string
+	// unregistered says the project has no installation mark.
+	unregistered bool
 	// persistPending marks every persist mapping as an interrupted transfer.
 	persistPending bool
 }
@@ -73,7 +75,7 @@ func (incus *renameIncus) RenameYardMarkers(_ context.Context, project, instance
 
 // InspectYardMarkers mirrors the adapter preflight over the fake instances
 // and project markers.
-func (incus *renameIncus) InspectYardMarkers(_ context.Context, project, instance, old, renamed string) (bool, error) {
+func (incus *renameIncus) InspectYardMarkers(_ context.Context, project, instance, old, renamed string) (bool, bool, error) {
 	var refusals []error
 	_, projectFound := incus.projects[project]
 	if owner := incus.projects[project]; owner != "" && owner != old && owner != renamed {
@@ -85,7 +87,7 @@ func (incus *renameIncus) InspectYardMarkers(_ context.Context, project, instanc
 			refusals = append(refusals, fmt.Errorf("instance %s/%s belongs to yard %s (user.subyard.name)", project, instance, owner))
 		}
 	}
-	return found || projectFound, domain.CollectRefusals(refusals...)
+	return found || projectFound, incus.unregistered, domain.CollectRefusals(refusals...)
 }
 
 func yardRenameFixture(t *testing.T) (*cliFixture, *renameIncus, string) {
@@ -101,6 +103,14 @@ func yardRenameFixture(t *testing.T) (*cliFixture, *renameIncus, string) {
 
 func TestYardRenameCheckAndRename(t *testing.T) {
 	fixture, incus, id := yardRenameFixture(t)
+	record := filepath.Join(fixture.ConfigHome, "ownership", "legacy-continuations", "vpn.json")
+	requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(record), 0700))
+	fixture.Write(record, "unreadable", 0600)
+	incus.unregistered = true
+	if refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes"); refused.Code == 0 || !strings.Contains(refused.Stderr, "legacy continuation record; run yard -Y vpn init first") {
+		t.Fatalf("rename of an unregistered recorded yard = %+v", refused)
+	}
+	incus.unregistered = false
 	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
 	if check.Code != 0 || !strings.Contains(check.Stdout, "can be renamed to work") || len(incus.relabeled) != 0 {
 		t.Fatalf("check = %+v, relabeled %v", check, incus.relabeled)
@@ -111,6 +121,9 @@ func TestYardRenameCheckAndRename(t *testing.T) {
 	run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
 	if run.Code != 0 || !strings.Contains(run.Stdout, "Yard renamed: vpn -> work") {
 		t.Fatalf("rename = %+v", run)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(record)); err != nil || len(entries) != 0 {
+		t.Fatalf("leftover legacy record outlived the old name: %v, %v", entries, err)
 	}
 	if len(incus.relabeled) != 1 || incus.relabeled[0] != "subyard-vpn/yard-vpn:vpn->work" {
 		t.Fatalf("relabeled = %v", incus.relabeled)

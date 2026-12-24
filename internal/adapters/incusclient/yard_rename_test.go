@@ -52,10 +52,10 @@ func TestInspectYardMarkersCollectsEveryRefusalAndRenameToleratesAbsence(t *test
 	t.Cleanup(func() { _ = server.Close() })
 	client := New(server.SocketPath, "projects")
 	// A project whose instance is gone still has markers to relabel.
-	server.SetProject("subyard-vpn", map[string]any{"name": "subyard-vpn", "config": map[string]string{"user.subyard.yard_name": "vpn"}})
-	found, err := client.InspectYardMarkers(context.Background(), "subyard-vpn", "yard-vpn", "vpn", "work")
-	if err != nil || !found {
-		t.Fatalf("project without instance = %v, %v", found, err)
+	server.SetProject("subyard-vpn", map[string]any{"name": "subyard-vpn", "config": map[string]string{"user.subyard.yard_name": "vpn", "user.subyard.installation": "1"}})
+	found, unregistered, err := client.InspectYardMarkers(context.Background(), "subyard-vpn", "yard-vpn", "vpn", "work")
+	if err != nil || !found || unregistered {
+		t.Fatalf("project without instance = %v, %v, %v", found, unregistered, err)
 	}
 	if err := client.RenameYardMarkers(context.Background(), "subyard-vpn", "yard-vpn", "vpn", "work"); err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestInspectYardMarkersCollectsEveryRefusalAndRenameToleratesAbsence(t *test
 	if updates := server.ProjectUpdates(); len(updates) != 1 || updates[0].Config["user.subyard.yard_name"] != "work" {
 		t.Fatalf("project updates = %+v", updates)
 	}
-	if found, err := client.InspectYardMarkers(context.Background(), "subyard-gone", "yard-gone", "gone", "next"); err != nil || found {
+	if found, unregistered, err := client.InspectYardMarkers(context.Background(), "subyard-gone", "yard-gone", "gone", "next"); err != nil || found || unregistered {
 		t.Fatalf("absent yard = %v, %v", found, err)
 	}
 	if err := client.RenameYardMarkers(context.Background(), "subyard-gone", "yard-gone", "gone", "next"); err != nil {
@@ -76,12 +76,12 @@ func TestInspectYardMarkersCollectsEveryRefusalAndRenameToleratesAbsence(t *test
 		"name": "yard-lab", "project": "subyard-lab", "type": "container", "status": "Running",
 		"config": map[string]string{"user.subyard.name": "third"}, "expanded_config": map[string]string{"user.subyard.name": "third"},
 	})
-	_, err = client.InspectYardMarkers(context.Background(), "subyard-lab", "yard-lab", "lab", "work")
-	if err == nil || !strings.Contains(err.Error(), "user.subyard.yard_name") || !strings.Contains(err.Error(), "invalid installation context") || !strings.Contains(err.Error(), "user.subyard.name") {
+	_, unregistered, err = client.InspectYardMarkers(context.Background(), "subyard-lab", "yard-lab", "lab", "work")
+	if err == nil || !unregistered || !strings.Contains(err.Error(), "user.subyard.yard_name") || !strings.Contains(err.Error(), "invalid installation context") || !strings.Contains(err.Error(), "user.subyard.name") {
 		t.Fatalf("preflight = %v, want the project, context and instance refusals", err)
 	}
 	server.SetProject("subyard-ctx", map[string]any{"name": "subyard-ctx", "config": map[string]string{"user.subyard.context": "{not json"}})
-	if _, err := client.InspectYardMarkers(context.Background(), "subyard-ctx", "yard-ctx", "ctx", "work"); err == nil || !strings.Contains(err.Error(), "invalid installation context") {
+	if _, _, err := client.InspectYardMarkers(context.Background(), "subyard-ctx", "yard-ctx", "ctx", "work"); err == nil || !strings.Contains(err.Error(), "invalid installation context") {
 		t.Fatalf("invalid context preflight = %v", err)
 	}
 }
