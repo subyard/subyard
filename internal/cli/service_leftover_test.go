@@ -13,16 +13,24 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/command"
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerservice"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-// leftoverIncus can fail only the instance listing.
+// leftoverIncus can fail only one of the reads that prove an instance gone.
 type leftoverIncus struct {
 	*testkit.Incus
-	listErr error
+	stateErr, listErr error
+}
+
+func (incus *leftoverIncus) ReconcileState(ctx context.Context, project, instance, pool, volume, network string) (ports.ReconcileState, error) {
+	if incus.stateErr != nil {
+		return ports.ReconcileState{}, incus.stateErr
+	}
+	return incus.Incus.ReconcileState(ctx, project, instance, pool, volume, network)
 }
 
 func (incus *leftoverIncus) ListInstances(ctx context.Context) ([]ports.InstanceInfo, error) {
@@ -195,6 +203,7 @@ func TestLeftoverServiceRegistrationNeedsProof(t *testing.T) {
 		change func(*leftoverFixture)
 	}{
 		{"unreachable", "instance-gone", func(f *leftoverFixture) { f.incus.Err = unavailable }},
+		{"unreadable state", "instance-gone", func(f *leftoverFixture) { f.incus.stateErr = unavailable }},
 		{"unreadable list", "instance-gone", func(f *leftoverFixture) { f.incus.listErr = unavailable }},
 		{"missing UUID", "recreated", func(f *leftoverFixture) { f.create("") }},
 		{"foreign project", "instance-gone", func(f *leftoverFixture) {
@@ -259,6 +268,36 @@ func TestLeftoverServiceRegistrationOfAnotherOwnerIsKept(t *testing.T) {
 				fixture.requireRecord(t, record)
 			})
 		}
+	}
+}
+
+// The proof reads the recorded project on this host, so it holds only for a
+// local yard whose native target is still the recorded one.
+func TestLeftoverServiceRegistrationNeedsTheRecordedTarget(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		gone   bool
+		change func(*config.Loaded)
+	}{
+		{"recorded target", true, func(*config.Loaded) {}},
+		{"remote yard", false, func(loaded *config.Loaded) { loaded.Context.AccessKind = domain.AccessRemote }},
+		{"other project", false, func(loaded *config.Loaded) { loaded.Context.IncusProject = "other" }},
+		{"other instance", false, func(loaded *config.Loaded) { loaded.Context.YardInstanceName = "other" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newLeftoverFixture(t, "instance-gone")
+			loaded, err := fixture.program.loadContext("default")
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.change(&loaded)
+			// The project's own markers follow the yard's current target.
+			fixture.incus.Reconcile.ProjectConfig["user.subyard.instance_name"] = loaded.Context.YardInstanceName
+			gone, err := fixture.program.serviceInstanceGone(t.Context(), loaded, fixture.selection)
+			if err != nil || gone != test.gone {
+				t.Fatalf("gone = %t, %v; want %t", gone, err, test.gone)
+			}
+		})
 	}
 }
 

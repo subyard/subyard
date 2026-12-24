@@ -569,7 +569,7 @@ func (cli *CLI) serviceInstanceGone(ctx context.Context, loaded config.Loaded, s
 		return false, err
 	}
 	record := selection.record
-	if loaded.Context.AccessKind != domain.AccessLocal || record.Yard != loaded.Context.YardName {
+	if loaded.Context.AccessKind != domain.AccessLocal {
 		return false, nil
 	}
 	incus, _ := cli.statusPorts()
