@@ -11,7 +11,7 @@ Test selection still follows the skill's risk-based policy.
 | Task | Read |
 | --- | --- |
 | Documentation, formatting, or mechanical changes with unchanged behavior | No testing-guide or VM-guide sections are required; inspect the diff and use relevant syntax, link, or format validation. |
-| Behavior changes | [Keep tests proportional](#keep-tests-proportional), the affected row in [Coverage ownership](#coverage-ownership), and [Run the core checks](#run-the-core-checks). |
+| Behavior changes, new tests | [Keep tests proportional](#keep-tests-proportional), the affected row in [Coverage ownership](#coverage-ownership), and [Run the core checks](#run-the-core-checks). |
 | Long checks or observer work | [Execution and reporting principles](#execution-and-reporting-principles), including only your client's [Codex mechanics](#codex-mechanics) or [Claude Code mechanics](#claude-code-mechanics). |
 | VM checks | [Running tests](test-vms.md#running-tests), [Test lanes and gates](test-vms.md#test-lanes-and-gates), and [Fixture preflight](test-vms.md#fixture-preflight). |
 | Release preparation, acceptance, or publication | [Release publication](reference/release-publication.md), including the [agent release workflow](reference/release-publication.md#agent-release-workflow). |
@@ -113,6 +113,22 @@ Go build/module caches are reused without adding tool dependencies to `go.mod`.
 
 Use the skill's [risk-based selection policy](../.agents/skills/subyard-dev-flow/SKILL.md#choose-checks-by-risk)
 for both adding tests and choosing which existing checks to run.
+
+Rules for a new test:
+
+1. Assert the result at the package's public boundary: files, exit code, refusal, question, or no
+   change.
+2. Do not test what a type, constructor, generator or linter already guarantees.
+3. Each behavior has one owning level. Testing it at a second level needs a stated reason.
+4. Name the product change that would make the test fail. If you cannot, do not add the test.
+5. Do not assert source text, extracted functions or copies of constants, except in an explicit
+   source-level contract.
+6. Tests of the test tooling cover only the honesty of its verdict, such as exit codes, candidate
+   identity and lease cleanup, not its wording.
+7. Put scale and combination matrices on pure functions; run one representative case with real
+   processes.
+8. Build the smallest environment that shows the behavior. Load the shipped configuration only to
+   test that configuration.
 
 A fixture must not repeat a product command until it succeeds. Fix nondeterminism in the
 product and assert the first invocation's result. Bounded waits for observable conditions
