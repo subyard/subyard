@@ -29,12 +29,16 @@ type accessList struct {
 	Computers []yardaccess.Entry `json:"computers"`
 	// OtherKeys counts keys that access does not manage, without the owner's own.
 	OtherKeys int `json:"otherKeys"`
+	// Omitted counts managed lines beyond those listed.
+	Omitted int `json:"omitted,omitempty"`
 }
 
 // accessState is one observation of a running yard.
 type accessState struct {
 	file          yardaccess.File
 	source, owner string
+	// fault classifies the first failed check for RPC clients.
+	fault rpc.ErrorCode
 }
 
 // observeAccess reads the yard and reports every reason it cannot be managed.
@@ -42,39 +46,47 @@ func (cli *CLI) observeAccess(ctx context.Context, loaded config.Loaded) (access
 	var observed accessState
 	yard := loaded.Context
 	incus, executor := cli.statusPorts()
+	var refusals []error
+	refuse := func(code rpc.ErrorCode, err error) {
+		if err != nil && observed.fault == "" {
+			observed.fault = code
+		}
+		refusals = append(refusals, err)
+	}
 	native, err := incus.ReconcileState(ctx, yard.IncusProject, yard.YardInstanceName,
 		loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], yard.IncusBridge)
 	if err != nil {
-		return observed, fmt.Errorf("inspect yard %q: %w", yard.YardName, err)
+		refuse(rpc.CodeIncusDisconnected, fmt.Errorf("inspect yard %q: %w", yard.YardName, err))
+	} else {
+		observed.source, err = yardaccess.Source(yard.YardKind, native.HostBridgeConfig)
+		refuse(rpc.CodeSessionYardUnavailable, err)
+		switch {
+		case !native.InstanceFound:
+			refuse(rpc.CodeSessionYardUnavailable, fmt.Errorf("yard %q does not exist; run yard init", yard.YardName))
+		case !strings.EqualFold(native.Instance.Status, "running"):
+			refuse(rpc.CodeSessionYardUnavailable, fmt.Errorf("yard %q is not running; start it first", yard.YardName))
+		default:
+			observed.file, err = yardaccess.Read(ctx, executor, yard)
+			refuse(rpc.CodeOperationFailed, err)
+		}
 	}
-	var refusals []error
 	owner, ok := sshidentity.CanonicalPublicKey(yard.Paths.DataHome)
 	if key, err := yardaccess.ParseKey(owner); ok && err == nil {
 		observed.owner = key.Fingerprint
 	} else {
-		refusals = append(refusals, errors.New("this host's own SSH key for its yards is missing or damaged; run yard init"))
-	}
-	observed.source, err = yardaccess.Source(yard.YardKind, native.HostBridgeConfig)
-	refusals = append(refusals, err)
-	switch {
-	case !native.InstanceFound:
-		refusals = append(refusals, fmt.Errorf("yard %q does not exist; run yard init", yard.YardName))
-	case !strings.EqualFold(native.Instance.Status, "running"):
-		refusals = append(refusals, fmt.Errorf("yard %q is not running; start it first", yard.YardName))
-	default:
-		observed.file, err = yardaccess.Read(ctx, executor, yard)
-		refusals = append(refusals, err)
+		refuse(rpc.CodeSessionSshUnavailable, errors.New("this host's own SSH key for its yards is missing or damaged; run yard init"))
 	}
 	return observed, domain.CollectRefusals(refusals...)
 }
 
-func (cli *CLI) queryAccess(ctx context.Context, loaded config.Loaded) (accessList, error) {
+func (cli *CLI) queryAccess(ctx context.Context, loaded config.Loaded) (accessList, rpc.ErrorCode, error) {
 	observed, err := cli.observeAccess(ctx, loaded)
 	if err != nil {
-		return accessList{}, err
+		return accessList{}, observed.fault, err
 	}
-	computers, others := observed.file.Entries(observed.source, observed.owner)
-	return accessList{SchemaVersion: 1, Yard: loaded.Context.YardName, Source: observed.source, Computers: computers, OtherKeys: others}, nil
+	computers, omitted, others := observed.file.Entries(observed.source, observed.owner)
+	return accessList{SchemaVersion: 1, Yard: loaded.Context.YardName, Source: observed.source,
+		Computers: computers, OtherKeys: others, Omitted: omitted}, "", nil
 }
 
 func (handler *rpcHandler) accessList(ctx context.Context) (accessList, error) {
@@ -82,9 +94,9 @@ func (handler *rpcHandler) accessList(ctx context.Context) (accessList, error) {
 	if err != nil {
 		return accessList{}, err
 	}
-	list, err := query.cli.queryAccess(ctx, query.loaded)
+	list, fault, err := query.cli.queryAccess(ctx, query.loaded)
 	if err != nil {
-		return accessList{}, &rpc.Error{Code: rpc.CodeSessionYardUnavailable, Message: err.Error()}
+		return accessList{}, &rpc.Error{Code: fault, Message: err.Error()}
 	}
 	return list, nil
 }
@@ -98,16 +110,17 @@ func (cli *CLI) printAccess(list accessList, machine bool) {
 	if len(list.Computers) == 0 {
 		fmt.Fprintf(out, "No computer was let into yard %s with %s access add.\n", list.Yard, cli.options.Program)
 	}
-	// The list can come from another owner; print its text as untrusted.
 	for _, entry := range list.Computers {
-		fmt.Fprintf(out, "%-24s %-8s %s %s\n", yardaccess.Printable(entry.Label), yardaccess.Printable(entry.Status),
-			yardaccess.Printable(entry.Fingerprint), yardaccess.Printable(entry.Type))
+		fmt.Fprintf(out, "%-24s %-8s %s %s\n", entry.Label, entry.Status, entry.Fingerprint, entry.Type)
 		switch entry.Status {
 		case yardaccess.StatusStale:
 			fmt.Fprintln(out, "  does not work: the address of this host on the yard's bridge changed; run yard init")
 		case yardaccess.StatusChanged:
 			fmt.Fprintln(out, "  the line was edited in the yard; revoke it, or add the key again to restore it")
 		}
+	}
+	if list.Omitted != 0 {
+		fmt.Fprintf(out, "%d more line(s) are not shown.\n", list.Omitted)
 	}
 	if list.OtherKeys != 0 {
 		fmt.Fprintf(out, "%d other key(s) in the yard's authorized_keys are not managed here.\n", list.OtherKeys)
@@ -120,11 +133,8 @@ func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *initBoots
 	if err != nil {
 		return domain.UsageError{Cause: err}
 	}
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		return errors.New("remote access requires an owner-built operation plan")
-	}
 	if request.Verb == "list" {
-		list, err := cli.queryAccess(ctx, loaded)
+		list, _, err := cli.queryAccess(ctx, loaded)
 		if err != nil {
 			return err
 		}
@@ -210,8 +220,18 @@ func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *initBoots
 		} else {
 			fmt.Fprintf(cli.options.Stdout, "  [ ok ] %s no longer opens yard %s through access\n", key.Fingerprint, loaded.Context.YardName)
 		}
+		if change.Unmarked {
+			fmt.Fprintf(cli.options.Stdout, "  [warn] %s\n", unmanagedAccess[request.Verb])
+		}
 	}
 	return nil
+}
+
+// unmanagedAccess is what a line added by hand for the same key means. The
+// terminal shows it in the plan's desired state and, with --yes too, in the result.
+var unmanagedAccess = map[string]string{
+	"add":    "a line added by hand also admits this key, with its own limits",
+	"revoke": "the computer KEEPS access through a line added by hand in ~/.ssh/authorized_keys in the yard",
 }
 
 func accessStep(yard domain.Context, request grammar.Access, key yardaccess.Key, source string, change yardaccess.Change) domain.OperationStep {
@@ -223,15 +243,20 @@ func accessStep(yard domain.Context, request grammar.Access, key yardaccess.Key,
 	}
 	if request.Verb == "add" {
 		step.Desired = fmt.Sprintf("%s key %s, label %q, source %s, no agent forwarding", key.Type, key.Fingerprint, request.Label, source)
-		step.Consequence = fmt.Sprintf("let the computer with %s key %s into yard %s as %s, labelled %q; only through this host's SSH relay (source %s) and without agent forwarding",
+		step.Consequence = fmt.Sprintf("let the computer with %s key %s into yard %s as %s, labelled %q, through this host's SSH relay (source %s) and without agent forwarding",
 			key.Type, key.Fingerprint, yard.YardName, yard.DevUser, request.Label, source)
 	} else {
-		step.Desired = "no managed line for key " + key.Fingerprint
-		step.Consequence = fmt.Sprintf("take access to yard %s from key %s (%s); SSH connections that are already open stay until they close",
-			yard.YardName, key.Fingerprint, yardaccess.Describe(change.Marked))
-		if change.Unmarked {
-			step.Consequence += "; the computer KEEPS access through another line for this key, not managed here: remove it from ~/.ssh/authorized_keys in the yard"
+		// Without a marked line there is no plan.
+		if len(change.Marked) != 0 {
+			key.Type = change.Marked[0].Type
 		}
+		step.Desired = fmt.Sprintf("no managed line for %s key %s", key.Type, key.Fingerprint)
+		step.Consequence = fmt.Sprintf("take access to yard %s from %s key %s, labelled %s; SSH connections that are already open stay until they close",
+			yard.YardName, key.Type, key.Fingerprint, yardaccess.Labels(change.Marked))
+	}
+	if change.Unmarked {
+		step.Desired += "; " + unmanagedAccess[request.Verb]
+		step.Consequence += "; " + unmanagedAccess[request.Verb]
 	}
 	if !change.Changed {
 		step.Decision = domain.StepSkip
@@ -257,6 +282,12 @@ func (prepared *preparedCommand) prepareRemoteAccess(ctx context.Context, sessio
 	var list accessList
 	if err := session.Call(ctx, rpc.MethodAccessList, prepared.CLI.ensureOperationID(), struct{}{}, &list); err != nil {
 		return false, err
+	}
+	// Text from another owner is untrusted; the yard has a local name here.
+	list.Yard, list.Source = prepared.Loaded.Context.YardName, yardaccess.Printable(list.Source)
+	for index, entry := range list.Computers {
+		list.Computers[index] = yardaccess.Entry{Fingerprint: yardaccess.Printable(entry.Fingerprint), Type: yardaccess.Printable(entry.Type),
+			Label: yardaccess.Printable(entry.Label), Source: yardaccess.Printable(entry.Source), Status: yardaccess.Printable(entry.Status)}
 	}
 	prepared.displayOnly = func() { prepared.CLI.printAccess(list, request.JSON) }
 	return true, nil

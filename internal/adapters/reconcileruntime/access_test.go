@@ -46,6 +46,17 @@ func TestSSHStageRenewsAccessOfAVMYard(t *testing.T) {
 		t.Errorf("contents=%q", contents)
 	}
 
+	// A failed write leaves the file and does not stop init.
+	testkit.WriteFile(t, path, []byte(byHand+line), 0o600)
+	guest.Truncate = 10
+	if err := runtime.ApplyStage(context.Background(), ports.ReconcileStageSSH); err != nil || !strings.Contains(diagnostics.String(), "were not renewed") {
+		t.Errorf("err=%v diagnostics=%s", err, &diagnostics)
+	}
+	if contents, _ := os.ReadFile(path); string(contents) != byHand+line {
+		t.Errorf("contents=%q", contents)
+	}
+	diagnostics.Reset()
+
 	// A file that access refuses to follow does not stop init.
 	if err := os.Rename(path, path+".real"); err != nil {
 		t.Fatal(err)
@@ -53,7 +64,7 @@ func TestSSHStageRenewsAccessOfAVMYard(t *testing.T) {
 	if err := os.Symlink(path+".real", path); err != nil {
 		t.Fatal(err)
 	}
-	if err := runtime.ApplyStage(context.Background(), ports.ReconcileStageSSH); err != nil || !strings.Contains(diagnostics.String(), "were not checked") {
+	if err := runtime.ApplyStage(context.Background(), ports.ReconcileStageSSH); err != nil || !strings.Contains(diagnostics.String(), "were not renewed") {
 		t.Errorf("err=%v diagnostics=%s", err, &diagnostics)
 	}
 }

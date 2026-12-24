@@ -58,6 +58,10 @@
     "otherKeys": {
       "type": "integer",
       "minimum": 0
+    },
+    "omitted": {
+      "type": "integer",
+      "minimum": 1
     }
   },
   "required": [

@@ -199,7 +199,7 @@ invalid_params: usage: access add --key <public key> --label <name> | list [--js
 invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
 
 === access list
-plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
 
 === access revoke
 invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
@@ -211,7 +211,7 @@ invalid_params: usage: access add --key <public key> --label <name> | list [--js
 invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
 
 === {"exact":true} access list
-plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
 
 === {"exact":true} access revoke
 invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>

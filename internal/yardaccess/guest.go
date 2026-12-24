@@ -53,7 +53,7 @@ func run(ctx context.Context, executor ports.InstanceExecutor, yard domain.Conte
 	defer cancel()
 	result, err := executor.Exec(ctx, yard.IncusProject, yard.YardInstanceName, ports.InstanceExecRequest{
 		Command: append([]string{"/usr/sbin/runuser", "-u", yard.DevUser, "--", "sh", "-eu", "-c", script, "sh"}, arguments...),
-		Stdin:   stdin,
+		Stdin:   stdin, MaxOutput: maxFileBytes + 1,
 	})
 	switch result.ExitCode {
 	case 0:

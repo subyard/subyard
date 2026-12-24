@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"golang.org/x/crypto/ssh"
@@ -26,7 +27,8 @@ const (
 	loopbackSource = "127.0.0.1,::1"
 	maxKeyBytes    = 16 << 10
 	maxFileBytes   = 256 << 10
-	maxLabelRunes  = 64
+	maxLabelBytes  = 64
+	maxEntries     = 1024
 
 	// StatusActive is a line that admits its key through the yard's relay.
 	StatusActive = "active"
@@ -133,7 +135,14 @@ func render(source, label string, key Key) string {
 	return `from="` + source + `",no-agent-forwarding ` + key.text + " " + marker + label
 }
 
-func (file File) lines() []line {
+// ours reports a source that this package writes for the kind of yard that has
+// the current source: a container's is fixed, a VM's is one IPv4 address.
+func ours(written, current string) bool {
+	address, err := netip.ParseAddr(written)
+	return written == current || current != loopbackSource && err == nil && address.Is4()
+}
+
+func (file File) lines(source string) []line {
 	var lines []line
 	for _, raw := range bytes.SplitAfter(file.contents, []byte("\n")) {
 		if len(raw) == 0 {
@@ -145,7 +154,7 @@ func (file File) lines() []line {
 			parsed.key = &key
 			parsed.label, parsed.marked = strings.CutPrefix(comment, marker)
 			options := optionsPattern.FindSubmatch(raw)
-			if parsed.marked && options != nil && labelPattern.MatchString(parsed.label) &&
+			if parsed.marked && options != nil && ours(string(options[1]), source) && labelPattern.MatchString(parsed.label) &&
 				string(bytes.TrimSuffix(raw, []byte("\n"))) == render(string(options[1]), parsed.label, key) {
 				parsed.source = string(options[1])
 			}
@@ -170,28 +179,38 @@ func (line line) entry(source string) Entry {
 
 // Printable bounds guest text and drops what a terminal could act on.
 func Printable(text string) string {
-	runes := []rune(strings.Map(func(r rune) rune {
+	text = strings.Map(func(r rune) rune {
 		if unicode.IsPrint(r) && r != unicode.ReplacementChar {
 			return r
 		}
 		return -1
-	}, text))
-	return strings.TrimSpace(string(runes[:min(len(runes), maxLabelRunes)]))
+	}, text)
+	if len(text) > maxLabelBytes {
+		end := maxLabelBytes
+		for !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end]
+	}
+	return strings.TrimSpace(text)
 }
 
-// Entries lists the marked lines, and counts the other keys besides the owner's.
-func (file File) Entries(source, owner string) (entries []Entry, others int) {
+// Entries lists the marked lines up to a fixed number, and counts the omitted
+// ones and the other keys besides the owner's.
+func (file File) Entries(source, owner string) (entries []Entry, omitted, others int) {
 	entries = []Entry{}
-	for _, line := range file.lines() {
+	for _, line := range file.lines(source) {
 		switch {
 		case line.key == nil:
+		case line.marked && len(entries) == maxEntries:
+			omitted++
 		case line.marked:
 			entries = append(entries, line.entry(source))
 		case line.key.Fingerprint != owner:
 			others++
 		}
 	}
-	return entries, others
+	return entries, omitted, others
 }
 
 // Change is the planned contents of the file for one key.
@@ -207,7 +226,7 @@ type Change struct {
 // Without plans the removal of the key's marked lines.
 func (file File) Without(fingerprint, source string) Change {
 	var change Change
-	for _, line := range file.lines() {
+	for _, line := range file.lines(source) {
 		if line.key != nil && line.key.Fingerprint == fingerprint {
 			if line.marked {
 				change.Marked = append(change.Marked, line.entry(source))
@@ -241,7 +260,7 @@ func (file File) With(key Key, label, source string) Change {
 // marked line stays: rewriting it could widen what someone narrowed.
 func (file File) Renewed(source string) Change {
 	var change Change
-	for _, line := range file.lines() {
+	for _, line := range file.lines(source) {
 		if line.source != "" && line.source != source {
 			change.Changed = true
 			line.raw = []byte(render(source, line.label, *line.key) + "\n")
@@ -263,17 +282,34 @@ func digest(contents []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Describe is one line about the entries for an operation plan.
+// Describe states the entries for an operation plan.
 func Describe(entries []Entry) string {
 	if len(entries) == 0 {
 		return "no managed line for this key"
 	}
-	text := fmt.Sprintf("label %q, %s", entries[0].Label, entries[0].Status)
-	if entries[0].Source != "" {
-		text += ", source " + entries[0].Source
+	return join(entries, 480, func(entry Entry) string {
+		text := fmt.Sprintf("label %q, %s", entry.Label, entry.Status)
+		if entry.Source != "" {
+			text += ", source " + entry.Source
+		}
+		return text
+	})
+}
+
+// Labels names the entries for an operation plan.
+func Labels(entries []Entry) string {
+	return join(entries, 140, func(entry Entry) string { return fmt.Sprintf("%q", entry.Label) })
+}
+
+// join keeps a plan fact within its limit however many lines the guest wrote.
+func join(entries []Entry, limit int, text func(Entry) string) string {
+	var joined string
+	for index, entry := range entries {
+		next := joined + "; " + text(entry)
+		if index != 0 && len(next) > limit {
+			return fmt.Sprintf("%s; and %d more", joined[2:], len(entries)-index)
+		}
+		joined = next
 	}
-	if len(entries) > 1 {
-		text += fmt.Sprintf(", and %d more lines for this key", len(entries)-1)
-	}
-	return text
+	return strings.TrimPrefix(joined, "; ")
 }

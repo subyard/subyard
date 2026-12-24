@@ -10,7 +10,7 @@ Usage: yard access add --key <public key> --label <name> | list [--json] | revok
 exit: 1
 --- stdout
 --- stderr
-yard: prepare access: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory
+yard: prepare access: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
 --- effects
 --- audit
 
@@ -18,7 +18,7 @@ yard: prepare access: inspect yard "default": get server extensions: Get "http:/
 exit: 1
 --- stdout
 --- stderr
-yard: prepare access: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; the key must be one line with a bare OpenSSH public key, such as the contents of id_ed25519.pub, without options; the label must have 1-64 letters, digits, dots, underscores, hyphens or @, and start with a letter or digit
+yard: prepare access: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init; the key must be one line with a bare OpenSSH public key, such as the contents of id_ed25519.pub, without options; the label must have 1-64 letters, digits, dots, underscores, hyphens or @, and start with a letter or digit
 --- effects
 file $DATA created dir
 file $DATA/logs created dir

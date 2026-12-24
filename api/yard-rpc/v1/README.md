@@ -286,8 +286,12 @@ bare public key without options; LABEL has 1-64 letters, digits, `.`, `_`, `-` o
 `@`. `status` is `active`, `stale` (the owner's bridge address changed, so the key
 does not work until `init` runs) or `changed` (someone edited the line in the yard).
 `otherKeys` counts authorized keys that are not managed here, without the owner's
-own. The guest can edit the file, so treat labels as untrusted text. The yard must
-run; otherwise the query returns `session_yard_unavailable`.
+own; `omitted` counts managed lines beyond the listed 1024. The guest can edit the
+file, so treat labels as untrusted text. The query fails with
+`incus_disconnected` when Incus cannot be read, `session_yard_unavailable` when the
+yard is missing, stopped or has no bridge address, `session_ssh_unavailable` when
+the owner's own key is missing or damaged, and `operation_failed` when the file in
+the yard cannot be read. The message names every reason, the code the first one.
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,

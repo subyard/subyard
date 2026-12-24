@@ -259,6 +259,23 @@ func TestOfficialClientExecUsesAsyncWebsocketsAndFlushesOutput(t *testing.T) {
 	}
 }
 
+func TestOfficialClientExecDropsOutputBeyondTheLimit(t *testing.T) {
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	server.QueueExec(testkit.IncusServerExecStep{
+		Stdout: bytes.Repeat([]byte("x"), 1<<20), Stderr: bytes.Repeat([]byte("y"), 1<<20),
+	})
+	result, err := New(server.SocketPath).Exec(context.Background(), "subyard", "yard", ports.InstanceExecRequest{
+		Command: []string{"cat"}, MaxOutput: 100,
+	})
+	if err != nil || len(result.Stdout) != 100 || len(result.Stderr) != 100 {
+		t.Fatalf("stdout=%d stderr=%d err=%v", len(result.Stdout), len(result.Stderr), err)
+	}
+}
+
 func TestOfficialClientExecMapsStartOperationExitAndCancellation(t *testing.T) {
 	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {

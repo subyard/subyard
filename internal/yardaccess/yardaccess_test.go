@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -86,14 +87,14 @@ func TestHostileFileKeepsForeignLines(t *testing.T) {
 	}
 	file := File{contents: []byte(strings.Join(foreignLines, "\n") + "\n" + strings.Join(marked, "\n")), present: true}
 
-	entries, others := file.Entries(source, owner.Fingerprint)
+	entries, omitted, others := file.Entries(source, owner.Fingerprint)
 	want := []Entry{
 		{mine.Fingerprint, "ssh-ed25519", "laptop", source, StatusActive},
 		{other.Fingerprint, "ssh-ed25519", "old", "10.9.9.9", StatusStale},
 		{other.Fingerprint, "ssh-ed25519", "widened", "", StatusChanged},
 		{foreign.Fingerprint, "ssh-ed25519", "x[31m" + strings.Repeat("y", 59), "", StatusChanged},
 	}
-	if !slices.Equal(entries, want) || others != 3 {
+	if !slices.Equal(entries, want) || omitted != 0 || others != 3 {
 		t.Fatalf("entries=%+v others=%d", entries, others)
 	}
 	prefix := strings.Join(foreignLines, "\n") + "\n"
@@ -112,7 +113,7 @@ func TestHostileFileKeepsForeignLines(t *testing.T) {
 	check("renew", file.Renewed(source), marked[0], render(source, "old", other), marked[2], marked[3])
 	check("add over old lines", file.With(other, "new", source), marked[0], marked[3], render(source, "new", other)+"\n")
 	respaced := strings.Replace(marked[1], " ssh-", "  ssh-", 1)
-	if entries, _ := (File{contents: []byte(respaced)}).Entries(source, ""); len(entries) != 1 || entries[0].Status != StatusChanged {
+	if entries, _, _ := (File{contents: []byte(respaced)}).Entries(source, ""); len(entries) != 1 || entries[0].Status != StatusChanged {
 		t.Errorf("a line in another form passes for one of ours: %+v", entries)
 	}
 	if change := file.Without(owner.Fingerprint, source); change.Changed || !change.Unmarked {
@@ -120,6 +121,60 @@ func TestHostileFileKeepsForeignLines(t *testing.T) {
 	}
 	if change := file.With(mine, "laptop", source); change.Changed {
 		t.Error("a repeated add plans a change")
+	}
+}
+
+// A line counts as ours only with a source that we write for this kind of yard.
+func TestSourcesOfOtherShapesAreChangedLines(t *testing.T) {
+	key := testKey(t, 2)
+	for _, row := range []struct{ current, written, status string }{
+		{"10.0.0.1", "10.0.0.1", StatusActive}, {"10.0.0.1", "10.9.9.9", StatusStale},
+		{"10.0.0.1", "10.0.0.1,10.9.9.9", StatusChanged}, {"10.0.0.1", loopbackSource, StatusChanged},
+		{"10.0.0.1", "fd00::1", StatusChanged}, {"10.0.0.1", "10.9.9", StatusChanged},
+		{loopbackSource, loopbackSource, StatusActive}, {loopbackSource, "127.0.0.1", StatusChanged},
+		{loopbackSource, "10.0.0.1", StatusChanged},
+	} {
+		file := File{contents: []byte(render(row.written, "laptop", key) + "\n")}
+		entries, _, _ := file.Entries(row.current, "")
+		if len(entries) != 1 || entries[0].Status != row.status || file.Renewed(row.current).Changed != (row.status == StatusStale) {
+			t.Errorf("%+v: %+v", row, entries)
+		}
+	}
+}
+
+func TestAddingAgainLeavesOneCurrentLine(t *testing.T) {
+	const source = "10.0.0.1"
+	key, other := testKey(t, 2), testKey(t, 3)
+	current, kept := render(source, "laptop", key)+"\n", render(source, "other", other)+"\n"
+	for name, before := range map[string]string{
+		"stale":     render("10.9.9.9", "laptop", key) + "\n",
+		"changed":   `from="*" ` + key.text + " " + marker + "laptop\n",
+		"duplicate": current + current,
+	} {
+		change := (File{contents: []byte(before + kept)}).With(key, "laptop", source)
+		if !change.Changed || string(change.next) != kept+current {
+			t.Errorf("%s: changed=%v %q", name, change.Changed, change.next)
+		}
+	}
+}
+
+func TestManyLinesStayWithinBounds(t *testing.T) {
+	key := testKey(t, 2)
+	line := `from="*" ` + key.text + " " + marker + strings.Repeat("\U0001f511\"", 30) + "\n"
+	file := File{contents: []byte(strings.Repeat(line, maxEntries+7))}
+	entries, omitted, _ := file.Entries(loopbackSource, "")
+	if len(entries) != maxEntries || omitted != 7 {
+		t.Errorf("entries=%d omitted=%d", len(entries), omitted)
+	}
+	marked := file.Without(key.Fingerprint, loopbackSource).Marked
+	for text, limit := range map[string]int{Describe(marked): domain.MaxOperationStepTextBytes, Labels(marked): 170} {
+		if len(text) > limit || !utf8.ValidString(text) || !strings.Contains(text, " more") {
+			t.Errorf("%d bytes: %s", len(text), text)
+		}
+	}
+	two := []Entry{{Label: "a"}, {Label: "b"}}
+	if Labels(two) != `"a"; "b"` {
+		t.Errorf("labels=%s", Labels(two))
 	}
 }
 
@@ -186,6 +241,16 @@ func TestGuestFile(t *testing.T) {
 		}
 		if err := file.Write(ctx, guest, yard, change); err != nil {
 			t.Errorf("retry: %v", err)
+		}
+	})
+	t.Run("grown file is not written", func(t *testing.T) {
+		guest, path := setup(t)
+		if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, path, bytes.Repeat([]byte("#\n"), maxFileBytes/2), 0o600)
+		if err := add(guest); err == nil || !strings.Contains(err.Error(), "would become larger") || guest.Calls != 1 {
+			t.Errorf("err=%v calls=%d", err, guest.Calls)
 		}
 	})
 	t.Run("concurrent edit wins", func(t *testing.T) {

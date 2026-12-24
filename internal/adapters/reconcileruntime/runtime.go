@@ -349,7 +349,8 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 		if err := runtime.runScript(ctx, runtime.Stderr, "07-ssh-access.sh", "--yes"); err != nil {
 			return err
 		}
-		return runtime.renewAccess(ctx)
+		runtime.renewAccess(ctx)
+		return nil
 	case ports.ReconcileStageProvision:
 		if err := runtime.ProvisionBase(ctx); err != nil {
 			return err
@@ -2141,7 +2142,7 @@ func (runtime Runtime) sshConverged(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, change, err := runtime.accessRenewal(ctx, state); err == nil && change.Changed {
+	if _, change, err := runtime.accessRenewal(ctx); err == nil && change.Changed {
 		return false, nil
 	}
 	script, err := os.ReadFile(filepath.Join(runtime.RepositoryRoot, "scripts", "ssh-agent-environment.sh"))

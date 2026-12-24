@@ -16,7 +16,7 @@ import (
 // test user in a private home directory.
 type DeveloperGuest struct {
 	Home string
-	// Truncate cuts the input of the next command, as a lost connection does.
+	// Truncate cuts the input of the next command that has one, as a lost connection does.
 	Truncate int
 	Calls    int
 	path     string
@@ -41,7 +41,7 @@ func (guest *DeveloperGuest) Exec(ctx context.Context, _, _ string, request port
 		return ports.InstanceExecResult{}, errors.New("the guest command does not run as the developer")
 	}
 	stdin := request.Stdin
-	if guest.Truncate > 0 {
+	if guest.Truncate > 0 && len(stdin) != 0 {
 		stdin, guest.Truncate = stdin[:min(guest.Truncate, len(stdin))], 0
 	}
 	command := exec.CommandContext(ctx, request.Command[4], request.Command[5:]...)

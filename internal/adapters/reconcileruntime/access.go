@@ -5,21 +5,24 @@ import (
 	"fmt"
 
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/yardaccess"
 )
 
 // accessRenewal plans the current source address for the keys that yard access
 // added. Only a VM yard's source can change: it is the owner's bridge address.
-func (runtime Runtime) accessRenewal(ctx context.Context, state ports.ReconcileState) (yardaccess.File, yardaccess.Change, error) {
+func (runtime Runtime) accessRenewal(ctx context.Context) (file yardaccess.File, change yardaccess.Change, err error) {
 	if runtime.Yard.YardKind != domain.YardVM {
-		return yardaccess.File{}, yardaccess.Change{}, nil
+		return file, change, nil
+	}
+	state, err := runtime.reconcileState(ctx)
+	if err != nil {
+		return file, change, err
 	}
 	source, err := yardaccess.Source(runtime.Yard.YardKind, state.HostBridgeConfig)
 	if err != nil {
-		return yardaccess.File{}, yardaccess.Change{}, err
+		return file, change, err
 	}
-	file, err := yardaccess.Read(ctx, runtime.Executor, runtime.accessYard())
+	file, err = yardaccess.Read(ctx, runtime.Executor, runtime.accessYard())
 	return file, file.Renewed(source), err
 }
 
@@ -31,22 +34,14 @@ func (runtime Runtime) accessYard() domain.Context {
 	return yard
 }
 
-// renewAccess keeps added keys working after the bridge address changed. A file
-// that access cannot manage holds none of its keys and must not stop init.
-func (runtime Runtime) renewAccess(ctx context.Context) error {
-	if runtime.Yard.YardKind != domain.YardVM {
-		return nil
+// renewAccess keeps added keys working after the bridge address changed. A
+// failure affects only those keys and must not stop init.
+func (runtime Runtime) renewAccess(ctx context.Context) {
+	file, change, err := runtime.accessRenewal(ctx)
+	if err == nil {
+		err = file.Write(ctx, runtime.Executor, runtime.accessYard(), change)
 	}
-	state, err := runtime.reconcileState(ctx)
-	if err != nil {
-		return err
+	if err != nil && runtime.Stderr != nil {
+		fmt.Fprintf(runtime.Stderr, "  [warn] keys added with yard access were not renewed: %v\n", err)
 	}
-	file, change, err := runtime.accessRenewal(ctx, state)
-	if err != nil {
-		if runtime.Stderr != nil {
-			fmt.Fprintf(runtime.Stderr, "  [warn] keys added with yard access were not checked: %v\n", err)
-		}
-		return nil
-	}
-	return file.Write(ctx, runtime.Executor, runtime.accessYard(), change)
 }

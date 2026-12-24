@@ -433,8 +433,8 @@ provenance, preserving multiline and list representations. `settings.validate`
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
 pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
 (`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
-revoking are exact plans of the `access` command. The guest can edit that file, so the owner bounds
-and parses it as untrusted input and computes the fingerprints itself. `host.sync.status`
+revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
+at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
 it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
