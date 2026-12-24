@@ -645,6 +645,8 @@ prepare_candidate() {
   assert_runtime_state "$OLD_VERSION" "$OLD_UNIT_FIXTURE" "$old_load" released \
     "$OLD_RELEASE_TARGET"
   ok 'actual supported anchor runtime and live power unit verified'
+  # The first init of a new host enables isolation only since 0.39.0; an update must not.
+  assert_never_isolated 'published anchor'
 
   info 'running the candidate-owned supported update from the published predecessor'
   verify_bridge_plan_is_read_only
@@ -655,6 +657,7 @@ prepare_candidate() {
   assert_candidate_state
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
   ok 'supported update reached the V2 power fixed point'
+  assert_never_isolated 'candidate update'
 }
 
 # The release smoke reuses the same disposable operator, durable reboot state and

@@ -180,7 +180,7 @@ HOP_LANE=0
 if [ "$EXPECTATION" = hop ]; then HOP_LANE=1; fi
 # Two isolated yards of the published release, one renamed with the candidate; the rollback target
 # reads the renamed registration. A run with a rollback scenario repeats the baseline of a catalog
-# lane, so it is the one that never enables isolation: its update must not turn it on. Its
+# lane without isolated yards, so it also checks that its update leaves isolation off. Its
 # baseline must be older than 0.39.0, whose first init enables isolation on a new host.
 ISOLATED_YARD_CHECKS=1
 if [ -n "$ROLLBACK_SCENARIO" ] || [ "$PUBLISHED_MODE" = refusal ]; then ISOLATED_YARD_CHECKS=0; fi
@@ -593,17 +593,6 @@ iso_assignment() { # the assigned yard of the credential's newest record
 iso_restart() { # <name> <native>
   operator_yard -Y "$1" stop --yes >"$STATE_ROOT/stop-$1.log" 2>&1 && operator_yard -Y "$1" start --yes >"$STATE_ROOT/start-$1.log" 2>&1 \
     && iso_wait_network "$2" || die "restart of yard $1 failed"
-}
-
-# The host never had isolated yards: no stored policy, isolation off, nothing bound.
-assert_never_isolated() { # <label>
-  local policy status
-  policy="$(incus project get default user.subyard.network_policy)" || die "$1: cannot read the network policy"
-  [ -z "$policy" ] || die "$1: the host has a network policy"
-  status="$(operator_yard network status --json)" || die "$1: network status failed"
-  jq -e '.isolation == false and ((.bindings // []) | length == 0)' <<<"$status" >/dev/null \
-    || die "$1: isolation is on for a host that never enabled it"
-  ok "$1: isolation is off on a host that never enabled it"
 }
 
 seed_isolated_yards() {

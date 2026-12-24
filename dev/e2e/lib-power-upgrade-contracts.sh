@@ -75,6 +75,17 @@ materialize_unit() {
   printf '\n[Service]\nEnvironment=SUBYARD_PUBLICATION_CONTRACTS=%s\n' "$contracts" >> "$output"
 }
 
+# The host never had isolated yards: no stored policy, isolation off, nothing bound.
+assert_never_isolated() { # <label>
+  local policy status
+  policy="$(incus project get default user.subyard.network_policy)" || die "$1: cannot read the network policy"
+  [ -z "$policy" ] || die "$1: the host has a network policy"
+  status="$(operator_yard network status --json)" || die "$1: network status failed"
+  jq -e '.isolation == false and ((.bindings // []) | length == 0)' <<<"$status" >/dev/null \
+    || die "$1: isolation is on for a host that never enabled it"
+  ok "$1: isolation is off on a host that never enabled it"
+}
+
 assert_activation_only_journal() {
   local checkpoint="$1" transaction="$2" authorization="$3"
   local target="${CANDIDATE_RELEASE_TARGET#releases/}"
