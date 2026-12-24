@@ -263,26 +263,29 @@ func (cli *CLI) credentialYard(name string, loaded config.Loaded) (credentialrun
 }
 
 // credentialTrustTarget finds what `keys trust @name` addresses: a registered
-// yard keeps its route, and any other name must be the HostID of a connected
-// host. A name that means both is refused unless both lead to the same place.
+// yard keeps its route, also while the list of connected hosts is unreadable,
+// and any other name must be the HostID of a connected host. A name that means
+// both is refused unless both lead to the same place.
 func (cli *CLI) credentialTrustTarget(ctx context.Context, name string, loaded config.Loaded) (credentialruntime.Target, error) {
-	var none credentialruntime.Target
-	host, connected, err := cli.hosts().RegisteredHost(loaded, name)
-	if err != nil {
-		return none, err
-	}
+	var none, yard credentialruntime.Target
+	yardErr := error(config.ErrUnknownYard)
 	if domain.SafeName(name) {
-		yard, err := cli.credentialYard(name, loaded)
-		switch {
-		case err == nil && (!connected || yard.Transport == "ssh" && yard.Destination == host.Destination):
-			return yard, nil
-		case err == nil:
-			return none, fmt.Errorf("%q is both a yard on this host's list and the connected host at %s; rename one of them", name, host.Destination)
-		case !errors.Is(err, config.ErrUnknownYard):
-			return none, err
+		if yard, yardErr = cli.credentialYard(name, loaded); yardErr != nil && !errors.Is(yardErr, config.ErrUnknownYard) {
+			return none, yardErr
 		}
 	}
-	if !connected {
+	host, connected, err := cli.hosts().RegisteredHost(loaded, name)
+	switch {
+	case yardErr == nil && (err != nil || !connected):
+		return yard, nil
+	case yardErr == nil && yard.Transport == "ssh" && yard.Destination == host.Destination:
+		yard.HostID = host.HostID
+		return yard, nil
+	case yardErr == nil:
+		return none, fmt.Errorf("%q is both a yard on this host's list and the connected host at %s; rename one of them", name, host.Destination)
+	case err != nil:
+		return none, err
+	case !connected:
 		return none, fmt.Errorf("%q is neither a yard nor a connected host; connect it with yard host add, then use the HostID from yard host list", name)
 	}
 	if host, err = cli.hosts().VerifyCredentialHost(ctx, loaded, name); err != nil {

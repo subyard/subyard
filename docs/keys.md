@@ -39,7 +39,9 @@ rollback the same peer is reached through the ordinary SSH configuration and `kn
 such a release can be trusted by HostID like any other.
 
 A safe-name remote-yard context made with the older `yard remote add` keeps working as `@peer`, with
-the keys in `known_hosts`. That command and project `sync` remain secret-free.
+the keys in `known_hosts`. When such a yard and a connected host at the same destination share a name,
+`trust` takes the route of the yard and drops an existing pin; the plan says so. That command and
+project `sync` remain secret-free.
 
 One confirmed `yard keys trust @peer` exchanges both owner hosts' public age recipients and signing identities, creating reciprocal cryptographic trust without transferring
 either private identity. The side with the known local/SSH route is `active` and initiates automatic

@@ -50,11 +50,15 @@ case "$*" in
     *trust-import*) exit 0 ;;
     *pq-statements*) echo 'unknown keys exchange action "pq-statements"' >&2; exit 2 ;;
     *retired-actors*) echo 'unknown keys exchange action "retired-actors"' >&2; exit 2 ;;
-    *) echo 'private remote text must-not-escape' >&2; exit 1 ;;
+    *) echo 'no ledger here' >&2; exit 1 ;;
 esac
 `), 0o700)
 	t.Setenv("PATH", directory+":"+os.Getenv("PATH"))
 	runtime.config.TargetEnvironment = os.Environ()
+	// The operator's Git configuration sends the host's repositories elsewhere.
+	gitConfig := filepath.Join(directory, "gitconfig")
+	testkit.WriteFile(t, gitConfig, []byte("[url \"operator@rewritten.example:\"]\n\tinsteadOf = "+pinnedTestDestination+":\n"), 0o600)
+	runtime.config.Environment = append(runtime.config.Environment, "PATH="+os.Getenv("PATH"), "GIT_CONFIG_GLOBAL="+gitConfig)
 	runtime.config.ResolveTrust = func(context.Context, string) (Target, error) {
 		if !fixture.registered {
 			return Target{}, errors.New("host is not connected")
@@ -96,6 +100,9 @@ func (fixture *pinnedFixture) calls(t *testing.T) string {
 		if strings.Contains(line, pinnedTestDestination) && !strings.HasPrefix(line, "-o PinnedFixture=yes ") {
 			t.Errorf("a call left the pinned route: %s", line)
 		}
+		if strings.Contains(line, "rewritten.example") {
+			t.Errorf("the operator's Git configuration moved a call: %s", line)
+		}
 	}
 	return string(payload)
 }
@@ -117,14 +124,14 @@ func TestTrustByHostIDUsesOnlyThePinnedRoute(t *testing.T) {
 	}
 	// The fixture host has no ledger to synchronize, so the first sync fails.
 	err = prepared.Execute(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "enrollment kept") || strings.Contains(err.Error(), "must-not-escape") {
-		t.Fatalf("trust = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "enrollment kept") {
+		t.Fatalf("trust =%v", err)
 	}
 	peer, err := runtime.peer("build")
 	if err != nil || peer.Dest != pinnedTestDestination {
 		t.Fatalf("peer = %+v, %v", peer, err)
 	}
-	if state, err := runtime.readState("build"); err != nil || state.Error == "" || strings.Contains(state.Error, "must-not-escape") {
+	if state, err := runtime.readState("build"); err != nil || state.Error == "" {
 		t.Fatalf("sync state = %+v, %v", state, err)
 	}
 	calls := fixture.calls(t)
@@ -164,6 +171,10 @@ func TestTrustByHostIDRefusesAChangeAfterThePlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			change(fixture)
+			// An exact plan is prepared again before execution and compared by its binding.
+			if again, err := fixture.runtime.Prepare(t.Context(), "", []string{"trust", "@Build.One"}); err == nil && again.Binding == prepared.Binding {
+				t.Error("the plan binding ignores the changed host")
+			}
 			if err := prepared.Execute(t.Context()); err == nil {
 				t.Fatal("the changed host was trusted")
 			}
@@ -203,7 +214,26 @@ func TestPinnedPeerNeverFallsBack(t *testing.T) {
 	if _, err := runtime.gitWithPeerEnvironment(t.Context(), peer, "fetch", "-q", pinnedTestDestination+":/srv/shared.git"); err == nil {
 		t.Fatal("the fixture host has no repository")
 	}
-	fixture.calls(t)
+	if _, err := runtime.callPeerContext(t.Context(), peer, "second", []string{"_keys-exchange", "identity"}); err != nil {
+		t.Fatal(err)
+	}
+	head, err := runtime.publish(t.Context(), sharedLedger, revisionSpec{
+		Label: "fixture", Kind: "token", Zone: "qa", Consumer: "fixture-env", State: "active",
+		RecipientActors: []string{runtime.actorID(), peer.ActorID}, Exclusive: true, Syncable: true,
+		AuthorityHost: runtime.actorID(), AssignedYard: runtime.ownKey(), AssignmentEpoch: 1,
+	}, []byte("TOKEN=synthetic\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.Prepare(t.Context(), "", []string{"move", head.CredentialID, "@build"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := fixture.calls(t)
+	for _, call := range []string{"git-upload-pack", "second", "yard-id"} {
+		if !strings.Contains(calls, call) {
+			t.Errorf("no %s call over the pinned route:\n%s", call, calls)
+		}
+	}
 
 	fixture.registered = false
 	if _, err := runtime.callPeer(t.Context(), peer, []string{"_keys-exchange", "identity"}, nil); err == nil {
@@ -226,12 +256,64 @@ func TestPinnedPeerNeverFallsBack(t *testing.T) {
 	if _, err := os.Lstat(record); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("untrust kept the route record: %v", err)
 	}
+	// An operation that read the peer before the untrust finds no record.
+	if _, err := runtime.callPeer(t.Context(), peer, []string{"_keys-exchange", "identity"}, nil); err == nil {
+		t.Fatal("an untrusted peer was called")
+	}
+	fixture.calls(t)
+}
+
+func TestTrustEnrollsNothingWithoutTheRouteRecord(t *testing.T) {
+	fixture := newPinnedFixture(t)
+	routes := filepath.Join(fixture.runtime.config.Root, "routes")
+	testkit.WriteFile(t, routes, nil, 0o600)
+	target, err := fixture.runtime.resolveTrustTarget(t.Context(), "Build.One")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.runtime.storeTrustedPeer(target, fixture.beta.identity, true); err == nil {
+		t.Fatal("the peer was stored without its route record")
+	}
+	if peers, err := fixture.runtime.peers(); err != nil || len(peers) != 0 {
+		t.Fatalf("peers after a failed route record = %+v, %v", peers, err)
+	}
+}
+
+func TestUntrustOfALeftoverNameKeepsThePin(t *testing.T) {
+	fixture := newPinnedFixture(t)
+	runtime := fixture.runtime
+	peer := fixture.enroll(t)
+	leftover := peer // an interrupted rename keeps the old name of the actor
+	leftover.Name, leftover.Dest = "old", "agent@old.example"
+	payload, err := json.Marshal(leftover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(runtime.peersDirectory, "old.json"), payload, 0o600)
+	if err := runtime.removePeer("old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.callPeer(t.Context(), peer, []string{"_keys-exchange", "identity"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	fixture.calls(t)
 }
 
 func TestTrustOverAYardRouteDropsThePin(t *testing.T) {
 	fixture := newPinnedFixture(t)
 	peer := fixture.enroll(t)
-	target := Target{Name: "build", Transport: "ssh", Destination: pinnedTestDestination}
+	target := Target{Name: "build", Transport: "ssh", Destination: pinnedTestDestination, HostID: "build"}
+	fixture.runtime.config.ResolveTrust = func(context.Context, string) (Target, error) { return target, nil }
+	prepared, err := fixture.runtime.Prepare(t.Context(), "", []string{"trust", "@build", "--manual-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := strings.Join(prepared.Consequences, "\n")
+	for _, want := range []string{"use the route of the yard, without the pinned SSH key", "drop the pinned SSH key"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("the trust plan lacks %q:\n%s", want, plan)
+		}
+	}
 	if _, err := fixture.runtime.storeTrustedPeer(target, fixture.beta.identity, true); err != nil {
 		t.Fatal(err)
 	}
@@ -262,18 +344,17 @@ func TestInterruptedMoveOfAPinnedPeerRefusesCallsUntilTrustedAgain(t *testing.T)
 	}
 }
 
-func TestPinnedFailuresHaveFixedTexts(t *testing.T) {
+func TestPinnedFailuresHaveTheirClass(t *testing.T) {
 	fixture := newPinnedFixture(t)
 	peer := fixture.enroll(t)
 	for _, tt := range []struct{ answer, want, class string }{
-		{"echo 'connect: must-not-escape' >&2; exit 255", "over its pinned SSH key", "unreachable"},
-		{"echo 'Host key verification failed. must-not-escape' >&2; exit 255", "yard host repair", "other"},
-		{"echo 'must-not-escape: credential ledger is busy' >&2; exit 1", ledgerBusy, "busy"},
-		{"echo must-not-escape >&2; exit 1", "refused _keys-exchange bare-path", "other"},
+		{"echo 'connect: refused' >&2; exit 255", credential.SyncErrorUnreachable + ": connect: refused", "unreachable"},
+		{"echo 'Host key verification failed.' >&2; exit 255", "is not the pinned one; check the host, then run yard host repair", "other"},
+		{"echo 'yard: credential ledger is busy' >&2; exit 1", ledgerBusy, "busy"},
 	} {
 		testkit.WriteFile(t, fixture.answer, []byte(tt.answer+"\n"), 0o600)
 		_, err := fixture.runtime.callPeer(t.Context(), peer, []string{"_keys-exchange", "bare-path"}, nil)
-		if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "must-not-escape") {
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: error = %v, want %q", tt.answer, err, tt.want)
 			continue
 		}

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	"github.com/Subyard/Subyard/internal/credential"
@@ -98,10 +97,19 @@ func (runtime *Runtime) peerTarget(peer domain.CredentialPeer) (Target, error) {
 
 // trustRoute describes the route a trust plan enrolls and the enrollment it
 // replaces, and refuses a name that another host's keys already have.
-func trustRoute(target Target, identity Identity, peers []domain.CredentialPeer) ([]string, error) {
+func (runtime *Runtime) trustRoute(target Target, identity Identity, peers []domain.CredentialPeer) ([]string, error) {
 	var lines []string
 	if target.Pinned {
 		lines = append(lines, fmt.Sprintf("reach host %s at %s only over its pinned SSH key %s", target.HostID, target.Destination, target.Fingerprint))
+	} else {
+		if target.HostID != "" {
+			lines = append(lines, fmt.Sprintf("%s is a remote yard and a connected host: use the route of the yard, without the pinned SSH key of the host", target.HostID))
+		}
+		if _, err := os.Lstat(runtime.pinnedRoutePath(identity.ActorID)); err == nil {
+			lines = append(lines, "drop the pinned SSH key from the current route to this peer")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 	for _, peer := range peers {
 		if peer.Name == target.Name && peer.ActorID != identity.ActorID {
@@ -143,32 +151,15 @@ func gitSSHEnvironment(target Target, options []string) map[string]string {
 }
 
 // sshFailure is the error of a peer call over ssh. It names a failed
-// connection, which the last sync reports as unreachable. Over a pinned route
-// it repeats no text of ssh or the host, only the answers this ledger acts on.
-func sshFailure(target Target, arguments []string, err error) error {
+// connection, which the last sync reports as unreachable, and a server key
+// other than the pinned one.
+func sshFailure(target Target, err error) error {
 	var tool *toolError
-	if !errors.As(err, &tool) {
+	if !errors.As(err, &tool) || tool.exitCode != 255 {
 		return err
 	}
-	unreachable := tool.exitCode == 255
-	switch {
-	case !target.Pinned && unreachable:
-		return fmt.Errorf("%s: %w", credential.SyncErrorUnreachable, err)
-	case !target.Pinned:
-		return err
-	case transport.HostKeyChanged(tool.message):
+	if target.Pinned && transport.HostKeyChanged(tool.message) {
 		return fmt.Errorf("the SSH server key at %s is not the pinned one; check the host, then run yard host repair", target.Destination)
-	case unreachable:
-		return fmt.Errorf("%s: no answer from %s over its pinned SSH key", credential.SyncErrorUnreachable, target.Destination)
 	}
-	answers := []string{ledgerBusy, unverifiedHistory}
-	if len(arguments) > 1 {
-		answers = append(answers, fmt.Sprintf("unknown keys exchange action %q", arguments[1]))
-	}
-	for _, answer := range answers {
-		if strings.Contains(tool.message, answer) {
-			return fmt.Errorf("the host at %s answered: %s", target.Destination, answer)
-		}
-	}
-	return fmt.Errorf("the host at %s refused %s; run yard keys status there", target.Destination, strings.Join(arguments[:min(2, len(arguments))], " "))
+	return fmt.Errorf("%s: %w", credential.SyncErrorUnreachable, err)
 }

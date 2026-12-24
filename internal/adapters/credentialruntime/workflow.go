@@ -199,7 +199,7 @@ func (runtime *Runtime) help(context.Context) error {
 	fmt.Fprint(runtime.config.Stdout, `Usage: yard keys <command> [args]
 
 Host-side encrypted credential ledger:
-  trust @peer [--manual-only]
+  trust @<HostID>|@peer [--manual-only]
   untrust @peer
   add <label> [--kind K] [--zone Z] [--consumer C] [--file PATH] [--local-only] [--exclusive]
   import <file> [--label L] [--kind K] [--zone Z] [--consumer C] [--dry-run]
@@ -1290,7 +1290,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if err != nil {
 		return Prepared{}, err
 	}
-	route, err := trustRoute(target, identity, expectedPeers)
+	route, err := runtime.trustRoute(target, identity, expectedPeers)
 	if err != nil {
 		return Prepared{}, err
 	}

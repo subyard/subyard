@@ -174,8 +174,13 @@ func (runtime *Runtime) removePeer(name string) error {
 		return err
 	}
 	if peerErr == nil {
-		if err := runtime.dropPinnedRoute(peer.ActorID); err != nil {
+		// An interrupted rename leaves the actor under a second name that needs the record.
+		if _, remains, err := runtime.peerByActor(peer.ActorID); err != nil {
 			return err
+		} else if !remains {
+			if err := runtime.dropPinnedRoute(peer.ActorID); err != nil {
+				return err
+			}
 		}
 	}
 	state, _ := runtime.statePath(name)
@@ -279,7 +284,7 @@ func (runtime *Runtime) callTarget(
 		output, err := runtime.runWithEnvironment(
 			ctx, "ssh", args, stdin, runtime.config.TargetEnvironment, nil,
 		)
-		return output, sshFailure(target, arguments, err)
+		return output, sshFailure(target, err)
 	default:
 		return nil, fmt.Errorf("unknown credential transport %q", target.Transport)
 	}
@@ -483,11 +488,7 @@ func (runtime *Runtime) gitWithPeerEnvironment(
 		defer release()
 		extra = gitSSHEnvironment(target, options)
 	}
-	output, err := runtime.run(ctx, runtime.git, args, nil, extra)
-	if err != nil && target.Pinned {
-		return nil, fmt.Errorf("git %s with the ledger at %s failed", arguments[0], target.Destination)
-	}
-	return output, err
+	return runtime.run(ctx, runtime.git, args, nil, extra)
 }
 
 func (runtime *Runtime) syncPeer(ctx context.Context, peerName string) error {

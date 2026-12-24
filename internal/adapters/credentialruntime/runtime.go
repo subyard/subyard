@@ -37,6 +37,7 @@ type Target struct {
 	Destination   string
 	OwnerYardName string
 	// HostID and Fingerprint name the connected host that ResolveTrust proved.
+	// An unpinned target has HostID when its yard name is also that host's.
 	HostID, Fingerprint string
 	// Pinned accepts only the server key pinned for the host at Destination.
 	Pinned bool

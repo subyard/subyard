@@ -48,7 +48,7 @@ func TestKeysTrustFindsAConnectedHostByHostID(t *testing.T) {
 			HostID: "Remote.Owner", Fingerprint: trust.Fingerprint, Pinned: true},
 		// A yard keeps its route, also when the host it lives on is connected.
 		"default": {Name: "default", Transport: "local"},
-		"same":    {Name: "same", Transport: "ssh", Destination: "same.example", OwnerYardName: "inner"},
+		"same":    {Name: "same", Transport: "ssh", Destination: "same.example", OwnerYardName: "inner", HostID: "same"},
 	} {
 		if got, err := program.credentialTrustTarget(context.Background(), name, loaded); err != nil || got != want {
 			t.Errorf("@%s = %+v, %v; want %+v", name, got, err, want)
@@ -77,6 +77,15 @@ func TestKeysTrustFindsAConnectedHostByHostID(t *testing.T) {
 	}
 	if hosts := []string{status.Peers[0].HostID, status.Peers[1].HostID, status.Peers[2].HostID}; hosts[0] != "Remote.Owner" || hosts[1]+hosts[2] != "" {
 		t.Fatalf("peer hosts = %q", hosts)
+	}
+
+	// A damaged registry stops a HostID, never a yard.
+	fixture.Write(filepath.Join(store.Root, "connections", "work.json"), "{", 0o600)
+	if got, err := program.credentialTrustTarget(context.Background(), "same", loaded); err != nil || got.Destination != "same.example" {
+		t.Errorf("yard with a damaged host registry = %+v, %v", got, err)
+	}
+	if got, err := program.credentialTrustTarget(context.Background(), "Remote.Owner", loaded); err == nil || !strings.Contains(err.Error(), "read connected hosts") {
+		t.Errorf("HostID with a damaged host registry = %+v, %v", got, err)
 	}
 }
 
