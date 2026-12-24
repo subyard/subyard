@@ -168,7 +168,7 @@ func TestLookupAndListRejectUnsafeRegisteredDataPlane(t *testing.T) {
 	}
 }
 
-func TestLookupFallsBackFromSymlinkedHigherPrecedenceEntry(t *testing.T) {
+func TestLookupRefusesASymlinkedLocalEntryAboveGit(t *testing.T) {
 	runtime := remoteFixture(t)
 	target := filepath.Join(testkit.TempDir(t), "target.env")
 	writeRemoteFile(t, target, "ACCESS_KIND=remote\nOWNER_ENDPOINT=unsafe.example\n", 0o600)
@@ -182,10 +182,8 @@ func TestLookupFallsBackFromSymlinkedHigherPrecedenceEntry(t *testing.T) {
 	git := filepath.Join(runtime.ConfigHome, ".sync", "settings", "yards", "demo", "config.env")
 	writeRemoteFile(t, git, "ACCESS_KIND=remote\nOWNER_ENDPOINT=owner.example\n", 0o600)
 
-	record, exists, err := runtime.Lookup(context.Background(), "demo")
-	if err != nil || !exists || record.Path != git ||
-		record.Spec.OwnerEndpoint != "owner.example" {
-		t.Fatalf("unexpected fallback lookup: record=%#v exists=%v err=%v", record, exists, err)
+	if record, _, err := runtime.Lookup(context.Background(), "demo"); err == nil || !strings.Contains(err.Error(), "must be a regular file") {
+		t.Fatalf("lookup = %#v, %v; want the linked entry refused", record, err)
 	}
 }
 

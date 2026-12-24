@@ -141,7 +141,8 @@ func candidateLocalYards(configHome string, source sourceSnapshot, excluded map[
 		if !entry.IsDir() {
 			var flat bool
 			name, flat = strings.CutSuffix(name, ".env")
-			if !flat {
+			// A linked yard directory is refused below, as a linked file is.
+			if !flat && entry.Type()&os.ModeSymlink == 0 {
 				continue
 			}
 		}

@@ -2428,7 +2428,7 @@ yard network isolation off --yes
 ```
 
 A registered yard that does not load, for example because both `yards/NAME.env` and
-`yards/NAME/config.env` exist, or whose registration differs from its saved network binding does not
+`yards/NAME/config.env` exist or its settings file is a symbolic link, or whose registration differs from its saved network binding does not
 stop `yard network status` and `yard security`: they check the other yards and name each such yard
 once, with its reason and next step. Whatever depends on that yard is unknown: status prints
 `converged=unknown`, or `converged=false` when another yard drifted, and `--json` keeps
@@ -3673,6 +3673,14 @@ Full uninstall does not require migration readiness or execute a migration, rega
 version or pending/invalid V1/V2 journals. CLI scope selection precedes teardown release admission;
 only selected-yard teardown uses that gate. Full removal retains its independent installation
 ownership, confirmation, session, stale inventory and saved-cleanup recovery checks.
+
+A teardown that removes data reads the yard's project again after the physical removal and before
+the network policy cleanup. If Incus kept the project, the teardown stops there with its name and
+the reason, so an isolated project is never left with its earlier network access. A resumed full
+uninstall accepts a remaining project once its instance is gone, if the project and its default
+profile match the saved plan. Only what an earlier attempt itself changes may differ: removed `eth0`
+and `root` profile devices, and the network access and NIC that the policy cleanup restores. Any
+other difference is refused as a stale plan.
 
 Shipped profiles may contribute a `full_cleanup` executable and a bounded
 `full_cleanup_environment` allowlist. The read-only `--assess` response declares exact artifact

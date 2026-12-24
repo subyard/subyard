@@ -102,7 +102,7 @@ func TestYardRegistryIgnoresCheckoutOverlay(t *testing.T) {
 	}
 }
 
-func TestYardRegistryIgnoresUnsafeAndSymlinkEntries(t *testing.T) {
+func TestYardRegistryIgnoresUnsafeNamesAndRefusesLinks(t *testing.T) {
 	configHome := filepath.Join(testkit.TempDir(t), "config")
 	yards := filepath.Join(configHome, "yards")
 	if err := os.MkdirAll(yards, 0o700); err != nil {
@@ -115,12 +115,15 @@ func TestYardRegistryIgnoresUnsafeAndSymlinkEntries(t *testing.T) {
 	}
 	testkit.WriteFile(t, filepath.Join(yards, "bad name.env"), []byte("SSH_PORT=1\n"), 0o600)
 
-	got, err := YardNames(configHome)
+	if _, err := YardNames(configHome); err == nil || !strings.Contains(err.Error(), "linked.env (yard settings): must be a regular file") {
+		t.Fatalf("YardNames() error = %v, want the linked registration", err)
+	}
+	got, err := LocalBatchYardNames(configHome)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"default"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("YardNames() = %v, want %v", got, want)
+	if want := []string{"default", "linked"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("LocalBatchYardNames() = %v, want %v", got, want)
 	}
 }
 
@@ -136,8 +139,8 @@ func TestFindYardRegistrationFileRejectsSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := FindYardRegistrationFile(configHome, "demo"); !errors.Is(err, ErrUnknownYard) {
-		t.Fatalf("FindYardRegistrationFile() error = %v, want unknown yard", err)
+	if _, err := FindYardRegistrationFile(configHome, "demo"); err == nil || errors.Is(err, ErrUnknownYard) {
+		t.Fatalf("FindYardRegistrationFile() error = %v, want a refused registration", err)
 	}
 	if _, err := Load(LoadOptions{RepositoryRoot: "../..", OperatorHome: configHome, YardName: "demo", NativeTargetOnly: true, Environment: map[string]string{"SUBYARD_CONFIG_HOME": configHome}}); err == nil {
 		t.Fatal("address-only load accepted symlink registration")
@@ -170,7 +173,7 @@ func TestFindYardRegistrationFileRejectsSyntheticDefault(t *testing.T) {
 	}
 }
 
-func TestYardRegistryFallsBackFromUnsafeHigherPrecedenceEntry(t *testing.T) {
+func TestYardRegistryRefusesUnsafeLocalEntryAboveGit(t *testing.T) {
 	configHome := filepath.Join(testkit.TempDir(t), "config")
 	installedNested := filepath.Join(configHome, "yards", "demo", "config.env")
 	git := filepath.Join(configHome, GitSettingsRelativePath, "yards", "demo", "config.env")
@@ -188,15 +191,12 @@ func TestYardRegistryFallsBackFromUnsafeHigherPrecedenceEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	names, err := YardNames(configHome)
-	if err != nil {
-		t.Fatal(err)
+	// The Git copy alone would silently drop the local settings.
+	if _, err := YardNames(configHome); err == nil {
+		t.Fatal("YardNames() ignored the linked local settings")
 	}
-	if want := []string{"default", "demo"}; !reflect.DeepEqual(names, want) {
-		t.Fatalf("YardNames() = %v, want %v", names, want)
-	}
-	if got, err := FindYardRegistrationFile(configHome, "demo"); err != nil || got != git {
-		t.Fatalf("FindYardRegistrationFile() = %q, %v; want fallback %q", got, err, git)
+	if got, err := FindYardRegistrationFile(configHome, "demo"); err == nil {
+		t.Fatalf("FindYardRegistrationFile() = %q, want a refusal", got)
 	}
 }
 
