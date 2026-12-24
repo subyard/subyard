@@ -2,6 +2,13 @@
 
 ## 0.42.0
 
+### Teardown that keeps data
+
+- `yard teardown --keep-data` of an isolated yard no longer ends with `teardown did not preserve an
+  approved retained resource`. The teardown had succeeded and the data was kept; nothing needs repair.
+  New hosts were affected since 0.39.0, which turned isolation on by default. A retained resource that
+  is really missing or changed is still refused, and the error now names it.
+
 ### Network status beside a broken yard
 
 - `yard network status` and `yard security` no longer stop at a yard whose registration does not
