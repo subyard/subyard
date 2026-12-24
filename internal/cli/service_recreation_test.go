@@ -79,11 +79,11 @@ type recreationIncus struct {
 	reconcileErr error
 }
 
-func (incus *recreationIncus) ReconcileState(ctx context.Context, project, instance, bridge, pool, volume string) (ports.ReconcileState, error) {
+func (incus *recreationIncus) ReconcileState(ctx context.Context, project, instance, pool, volume, network string) (ports.ReconcileState, error) {
 	if incus.reconcileErr != nil {
 		return ports.ReconcileState{}, incus.reconcileErr
 	}
-	return incus.Incus.ReconcileState(ctx, project, instance, bridge, pool, volume)
+	return incus.Incus.ReconcileState(ctx, project, instance, pool, volume, network)
 }
 
 // recreationPlatform records the approved stop that precedes teardown.
@@ -367,7 +367,7 @@ func TestServiceRecreationReplacesInPlaceUpdateOfProvenRuntime(t *testing.T) {
 				}
 				return
 			case "record-left":
-				if !after.Converged || len(after.Warnings) != 1 || after.Warnings[0] != "service fixture-service has no runtime in yard fixture-runtime but keeps its registration; run yard service remove fixture-service, then yard service install fixture-service --yard fixture-runtime" {
+				if !after.Converged || len(after.Warnings) != 1 || after.Warnings[0] != "service fixture-service has no runtime in yard fixture-runtime but keeps its registration; run yard service install fixture-service --yard fixture-runtime" {
 					t.Fatalf("missing runtime with a registration: %+v", after)
 				}
 				return
@@ -512,7 +512,7 @@ func TestServiceStageApplicabilityLeavesAbsentAndUnfinishedRuntimes(t *testing.T
 		{"stopped", "Stopped", "stopped", "true", "inactive", false, ""},
 		{"stopped-without-intent", "Stopped", "", "true", "inactive", false, ""},
 		{"unfinished-init", "Running", "running", "false", "inactive", false, "service fixture-service in yard fixture-runtime has not finished installing; run " + install},
-		{"absent", "", "", "", "absent", false, "service fixture-service has no runtime in yard fixture-runtime but keeps its registration; run yard service remove fixture-service, then " + install},
+		{"absent", "", "", "", "absent", false, "service fixture-service has no runtime in yard fixture-runtime but keeps its registration; run " + install},
 	} {
 		instance := incus.Instances[key]
 		if test.status == "" {
@@ -543,7 +543,7 @@ func TestServiceStageApplicabilityLeavesAbsentAndUnfinishedRuntimes(t *testing.T
 		t.Fatalf("unfinished pool hint: %+v %v", applicability, err)
 	}
 	delete(incus.Instances, key)
-	if applicability, err := stage.inspectApplicability(context.Background()); err != nil || strings.Join(applicability.warnings, "\n") != "service fixture-service has no runtime in yard fixture-runtime but keeps its registration; run yard service remove fixture-service --pool gpu, then "+install+" --pool gpu" {
+	if applicability, err := stage.inspectApplicability(context.Background()); err != nil || strings.Join(applicability.warnings, "\n") != "service fixture-service has no runtime in yard fixture-runtime but keeps its registration; run "+install+" --pool gpu" {
 		t.Fatalf("missing runtime pool hint: %+v %v", applicability, err)
 	}
 	unfinished.Config["user.subyard.initialized"] = "true"

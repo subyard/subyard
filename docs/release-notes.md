@@ -14,6 +14,19 @@
 - An old continuation record beside a yard that is already registered no longer stops anything.
   `yard init`, `yard rename`, `yard teardown` and `yard teardown --full` remove it.
 
+### Teardown that keeps data
+
+- `yard teardown --keep-data` of an isolated yard no longer ends with `teardown did not preserve an
+  approved retained resource`. Every isolated yard was affected: on new hosts since 0.39.0 turned
+  isolation on by default, and in earlier releases when it was turned on by hand. The teardown had
+  succeeded and the data was kept. A retained resource that is really missing or changed is still
+  refused, and the error now names it.
+- After that error a `test-vms` yard kept its service registration, and teardown, `yard service
+  remove` and `yard service install` refused it. Repeating the teardown now completes the cleanup.
+  `yard service install test-vms --yard YARD` also replaces the leftover registration, including
+  after `yard init` recreated the yard. A registration counts as leftover only when
+  Incus can be read and no instance has its recorded UUID.
+
 ## 0.42.0
 
 ### Network status beside a broken yard

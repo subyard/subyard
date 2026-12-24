@@ -98,9 +98,11 @@ func (client *Client) TeardownInventory(ctx context.Context, project string) ([]
 		result = append(result, ports.TeardownResource{Kind: kind, Name: name, Pool: pool, Binding: binding})
 		return nil
 	}
-	if err := add("project", project, "", map[string]any{"name": config.Name, "config": config.Config, "description": config.Description}); err != nil {
+	observed := map[string]any{"name": config.Name, "config": map[string]string(config.Config), "description": config.Description}
+	if err := add("project", project, "", observed); err != nil {
 		return nil, err
 	}
+	result[len(result)-1].Observed = observed
 	instances, err := scoped.GetInstances(api.InstanceTypeAny)
 	if err != nil {
 		return nil, normalizeError("read teardown instances", err)
@@ -135,9 +137,11 @@ func (client *Client) TeardownInventory(ctx context.Context, project string) ([]
 			return nil, normalizeError("read teardown profiles", err)
 		}
 		for _, profile := range profiles {
-			if err := add("profile", profile.Name, "", map[string]any{"name": profile.Name, "config": profile.Config, "devices": profile.Devices, "description": profile.Description}); err != nil {
+			observed := map[string]any{"name": profile.Name, "config": profile.Config, "devices": map[string]map[string]string(profile.Devices), "description": profile.Description}
+			if err := add("profile", profile.Name, "", observed); err != nil {
 				return nil, err
 			}
+			result[len(result)-1].Observed = observed
 		}
 	}
 	if config.Config["features.images"] == "true" {

@@ -93,6 +93,13 @@ func TestNewReleaseServiceRegistrationUsesNativeProofAfterReconcile(t *testing.T
 	for _, scenario := range []string{"one", "UUID", "publish-failure", "broken-config", "broken-config+UUID", "unobserved-unselected", "lock-held", "lock-inherited"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, incus, selection, fixture := declaredServiceActivationFixture(t)
+			loaded, err := program.loadContext("default")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads := &leftoverIncus{Incus: incus}
+			reads.requireStorage(t, loaded)
+			program.options.Incus = reads
 			var output bytes.Buffer
 			program.options.Stderr = &output
 			home := environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME")

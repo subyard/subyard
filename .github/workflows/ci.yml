@@ -131,8 +131,8 @@ jobs:
             fi
           done
           exit 1
-      - name: Check published config readability
-        run: TMPDIR=/tmp go test -tags publishedconfig -count=1 ./internal/adapters/releaseruntime -run '^TestPublishedConfigLoads$'
+      - name: Check published config readability and upgrade class contracts
+        run: TMPDIR=/tmp go test -tags publishedconfig -count=1 ./internal/adapters/releaseruntime -run '^TestPublished(ConfigLoads|ClassContracts)$'
       - name: Go verification
         run: |
           set -o pipefail

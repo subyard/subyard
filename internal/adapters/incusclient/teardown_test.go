@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func TestTeardownRejectsSharedDefaultProject(t *testing.T) {
@@ -198,5 +199,54 @@ func TestTeardownInventoryRecognizesARestartedInstance(t *testing.T) {
 	}
 	if payload, err := json.Marshal(approved); err != nil || strings.Contains(string(payload), approved.RestartBinding) {
 		t.Fatalf("restart binding entered the guard inventory: %v", err)
+	}
+}
+
+// The retained project and profile carry the observation the network removal
+// plan needs to compute their binding after its cleanup.
+func TestTeardownInventoryBindsTheNetworkPolicyCleanup(t *testing.T) {
+	ctx := t.Context()
+	fake := newNetworkIncusServer(t)
+	fake.projects["project-a"] = fakeProject{ETag: "project-v1", Description: "fixture", Config: map[string]string{
+		"features.images": "false", "features.storage.volumes": "false", "restricted": "true", "restricted.networks.access": "incusbr0",
+	}}
+	fake.profiles["project-a/default"] = fakeProfile{ETag: "profile-v1", Description: "fixture", Config: map[string]string{}, Devices: map[string]map[string]string{
+		"eth0": {"type": "nic", "network": "incusbr0", "security.acls": "fixture-acl"},
+		"root": {"type": "disk", "path": "/", "pool": "default"},
+	}}
+	client := New(fake.socket)
+	yard := yardnetwork.Yard{Name: "yard", Project: "project-a", Instance: "yard", Network: "incusbr0"}
+	original := map[string]string{"type": "nic", "network": "incusbr0"}
+	plan := yardnetwork.RemovalPlan{Yard: yard, Stored: yardnetwork.StoredPolicy{Policy: yardnetwork.Policy{
+		Bindings: []yardnetwork.Binding{{Yard: yard, OriginalNIC: original}},
+	}}}
+	before, err := client.TeardownInventory(ctx, yard.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := yardnetwork.ObservedYard{Yard: yard, ProjectFound: true, ProfileFound: true, ProjectETag: "project-v1", ProfileETag: "profile-v1"}
+	if err := client.WriteProfileNIC(ctx, observed, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.WriteProjectNetworks(ctx, observed, ""); err != nil {
+		t.Fatal(err)
+	}
+	after, err := client.TeardownInventory(ctx, yard.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 2 || len(after) != 2 {
+		t.Fatalf("inventory has %d and %d resources, want the profile and the project", len(before), len(after))
+	}
+	for index, kind := range []string{"profile", "project"} {
+		if before[index].Kind != kind || after[index].Kind != kind {
+			t.Fatalf("resource %d is not the %s", index, kind)
+		}
+		retained, err := plan.RetainedBinding(before[index])
+		if err != nil {
+			t.Errorf("%s: %v", kind, err)
+		} else if before[index].Binding == after[index].Binding || retained != after[index].Binding {
+			t.Errorf("%s: retained binding does not match the cleaned resource", kind)
+		}
 	}
 }

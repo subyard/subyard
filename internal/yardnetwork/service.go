@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/previewroute"
 	"github.com/Subyard/Subyard/internal/resource"
 )
@@ -1018,6 +1019,42 @@ func (s Service) PrepareRemoval(ctx context.Context, y Yard) (RemovalPlan, error
 		}
 	}
 	return plan, nil
+}
+
+// RetainedBinding is the binding resource must have after the removal when the
+// teardown keeps it. The policy cleanup restores what isolation changed in the
+// yard's project and default profile: the network access and the eth0 device.
+func (plan RemovalPlan) RetainedBinding(resource ports.TeardownResource) (string, error) {
+	index := slices.IndexFunc(plan.Stored.Policy.Bindings, func(b Binding) bool { return b.Yard == plan.Yard })
+	if index < 0 {
+		return resource.Binding, nil
+	}
+	original := plan.Stored.Policy.Bindings[index]
+	restored := maps.Clone(resource.Observed)
+	switch {
+	case resource.Kind == "project" && resource.Name == plan.Yard.Project:
+		config, ok := restored["config"].(map[string]string)
+		if !ok {
+			return "", fmt.Errorf("teardown inventory omitted the project settings: kind=%s name=%s", resource.Kind, resource.Name)
+		}
+		config = maps.Clone(config)
+		delete(config, "restricted.networks.access")
+		if original.OriginalAccess != "" {
+			config["restricted.networks.access"] = original.OriginalAccess
+		}
+		restored["config"] = config
+	case resource.Kind == "profile" && resource.Name == "default":
+		devices, ok := restored["devices"].(map[string]map[string]string)
+		if !ok || devices == nil {
+			return "", fmt.Errorf("teardown inventory omitted the default profile devices: kind=%s name=%s", resource.Kind, resource.Name)
+		}
+		devices = maps.Clone(devices)
+		devices["eth0"] = original.OriginalNIC
+		restored["devices"] = devices
+	default:
+		return resource.Binding, nil
+	}
+	return ports.TeardownBinding(resource.Kind, restored)
 }
 
 // WithRemoval serializes deletion and policy cleanup with every policy apply/start.
