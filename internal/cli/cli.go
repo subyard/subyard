@@ -48,6 +48,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -483,7 +484,13 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	if err := validateFamilyBindings(); err != nil {
 		return nil, err
 	}
-	settings, err := config.LoadCatalog(root)
+	// The settings catalog and the resource registry read one walk of the
+	// shipped packages; it is dropped here, so later operations walk again.
+	packages, err := profile.Packages(root)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := config.LoadCatalogFrom(root, packages)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +503,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 			return nil, fmt.Errorf("profile runtime activation ID conflicts with core: %s", definition.Runtime.ActivationID)
 		}
 	}
-	resources, err := resource.Load(root)
+	resources, err := resource.LoadFrom(packages)
 	if err != nil {
 		return nil, err
 	}
@@ -3124,6 +3131,16 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(query.settingsList())
+	case rpc.MethodSettingsValidate:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.settingsValidate())
+	case rpc.MethodHostList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostList())
 	case rpc.MethodHostSyncStatus:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

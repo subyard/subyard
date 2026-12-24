@@ -3839,7 +3839,9 @@ func TestConfigSyncPushRejectsConcurrentRemoteAdvanceWithoutForce(t *testing.T) 
 		prompt.requests[0].Summary != "Push versioned configuration" ||
 		prompt.requests[0].Default != domain.ConfirmationDefaultYes ||
 		!strings.Contains(strings.Join(prompt.requests[0].Consequences, "\n"),
-			"update versioned configuration manifest metadata") {
+			"update versioned configuration manifest metadata") ||
+		!strings.Contains(strings.Join(prompt.requests[0].Consequences, "\n"),
+			"DEV_UID takes effect after yard init of default; until then a running yard keeps the old value") {
 		t.Fatalf("concurrent push requests=%#v", prompt.requests)
 	}
 	versioned := configSourceGitOutput(

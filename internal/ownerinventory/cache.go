@@ -32,6 +32,12 @@ func (snapshot Snapshot) journaled() *Snapshot {
 // the journaled projection. A plan built from it binds what is stored.
 func (snapshot Snapshot) Recorded() Snapshot { return *snapshot.journaled() }
 
+// invalidatedAt replaces the fetch time of a snapshot that must be fetched again.
+var invalidatedAt = time.Unix(1, 0).UTC()
+
+// Invalidated reports a snapshot whose fetch time Invalidate removed.
+func (snapshot Snapshot) Invalidated() bool { return snapshot.FetchedAt.Equal(invalidatedAt) }
+
 type Cache struct {
 	Root   string
 	failIO func(string) error
@@ -92,7 +98,7 @@ func (cache Cache) Invalidate(hostID string) error {
 	if err != nil {
 		return err
 	}
-	snapshot.FetchedAt = time.Unix(1, 0).UTC()
+	snapshot.FetchedAt = invalidatedAt
 	return cache.Write(snapshot)
 }
 

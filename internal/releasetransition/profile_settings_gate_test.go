@@ -257,7 +257,7 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	renamed, introduced, err := profile.LoadRenamedSettings(root)
+	renamed, introduced, err := profile.LoadRenamedSettings(packages)
 	if err != nil {
 		t.Fatal(err)
 	}

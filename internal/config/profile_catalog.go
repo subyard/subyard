@@ -24,7 +24,17 @@ type Catalog struct {
 }
 
 func LoadCatalog(root string) (Catalog, error) {
-	definitions, err := profile.Load(root)
+	packages, err := profile.Packages(root)
+	if err != nil {
+		return Catalog{}, err
+	}
+	return LoadCatalogFrom(root, packages)
+}
+
+// LoadCatalogFrom is LoadCatalog over the profile packages of root that the
+// same operation already walked.
+func LoadCatalogFrom(root string, packages []profile.Package) (Catalog, error) {
+	definitions, err := profile.LoadFrom(packages)
 	if err != nil {
 		return Catalog{}, err
 	}
@@ -65,7 +75,7 @@ func LoadCatalog(root string) (Catalog, error) {
 			integrations = append(integrations, profile.IntegrationDefinition{SchemaVersion: 1, Name: component.ID, Retired: true, RetiredSettings: slices.Clone(component.Settings)})
 		}
 	}
-	renamed, introduced, err := profile.LoadRenamedSettings(root)
+	renamed, introduced, err := profile.LoadRenamedSettings(packages)
 	if err != nil {
 		return Catalog{}, err
 	}
@@ -117,7 +127,7 @@ func BuildCatalog(profiles []profile.Metadata, agents []profile.IntegrationMetad
 		settings := slices.Clone(owner.Settings)
 		for _, input := range owner.Inputs {
 			value := input.Value
-			settings = append(settings, profile.Setting{Name: input.Name, Type: input.Type, Scopes: []string{"shipped"}, Application: "yard-init", Default: &value})
+			settings = append(settings, profile.Setting{Name: input.Name, Summary: "Shipped input of this integration", Type: input.Type, Scopes: []string{"shipped"}, Application: "yard-init", Default: &value})
 		}
 		owners = append(owners, settingsOwner{"integration:" + owner.Name, settings})
 	}
@@ -127,7 +137,7 @@ func BuildCatalog(profiles []profile.Metadata, agents []profile.IntegrationMetad
 				return Catalog{}, fmt.Errorf("profile %s setting %s collides with an existing setting", owner.Name, setting.Name)
 			}
 			definition := SettingDefinition{
-				Name: setting.Name, Kind: SettingScalar, Type: SettingValueType(setting.Type),
+				Name: setting.Name, Summary: setting.Summary, Kind: SettingScalar, Type: SettingValueType(setting.Type),
 				Syncable: setting.Syncable, Merge: "replace", Owner: owner.Name,
 				Optional: setting.Optional, Minimum: setting.Minimum, Maximum: setting.Maximum,
 				HostListener: setting.HostListener, DefaultFrom: setting.DefaultFrom, Enum: slices.Clone(setting.Enum),

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "host-list.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "hostId": {
+      "type": "string",
+      "maxLength": 8192
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "hostId": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "endpoint": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "pinned",
+              "unpinned"
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "cachedAt": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 64
+          },
+          "yardCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "hostId",
+          "endpoint",
+          "key",
+          "yardCount"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 1024
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "hostId",
+    "hosts"
+  ],
+  "additionalProperties": false
+}

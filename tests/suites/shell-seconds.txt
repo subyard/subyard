@@ -1,0 +1,26 @@
+# Measured CI seconds that balance `tests/run.sh --shell --part I/N`. They decide only which part
+# runs a check: a check without a line counts as 5 seconds and still runs in exactly one part.
+# `part-1` is the work only part 1 does: syntax, preflight, and the CI job's ShellCheck and
+# adapter contract steps.
+370 part-1
+465 engine-release.sh
+140 install-incus-data-home.sh
+122 power-reconciler-systemd-255-launch.sh
+92 agent-e2e.sh
+47 claude-agent-policy.sh
+47 yard-keys.sh
+36 release-publication.sh
+32 release-acceptance.sh
+32 workflow-real-adapter-gate.sh
+28 cli-contract.sh
+26 lib-power-network.sh
+25 create-subyard-limits.sh
+22 test-runner.sh
+21 incus-agent-wait.sh
+21 lifecycle-guard.sh
+19 create-subyard-docker-apparmor.sh
+19 run-temp.sh
+18 full-uninstall.sh
+18 retired-components.sh
+17 agent-e2e-acquire-session.sh
+12 docker-forwarding-convergence.sh

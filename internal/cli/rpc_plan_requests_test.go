@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -17,10 +18,10 @@ import (
 
 // rpcPlanRequestSession is a host-free owner session where every operation.plan request
 // fixture can plan: the release gate is ready, the shipped keys command is declared, a
-// named-yard preset exists and the sample profile has a configuration.
+// named-yard preset exists, the sample profile has a configuration and one owner host can be added.
 func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 	t.Helper()
-	fixture := blockedGateAdmissionFixture(t, "keys|")
+	fixture := blockedGateAdmissionFixture(t, "keys|", "host|")
 	writeCLIFile(t, fixture.readyMarker, "ready\n", 0o600)
 	root := fixture.cli.options.RepositoryRoot
 	script, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config/projects-changed.sh"))
@@ -40,6 +41,9 @@ func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 	keys := filepath.Join(testkit.TempDir(t), "keys")
 	handler.loaded.Environment["SUBYARD_KEYS_ROOT"] = keys
 	installCLICredentialStore(t, keys)
+	// This host has an identity, and owner-alias answers as a new owner host.
+	testkit.WriteFile(t, configsync.HostIDPath(handler.loaded.Context.Paths.ConfigHome), []byte("local-owner\n"), 0o600)
+	hostAddSSHFixture(t, inventoryResult("owner-a", "default", "").Inventory)
 	return handler
 }
 
@@ -51,6 +55,8 @@ var rpcPlanRequestsInPreparation = map[string]string{
 	"request-plan-config-sync-pull":    "no source is registered",
 	"request-plan-config-sync-push":    "no source is registered",
 	"request-plan-keys-sync":           "pinned SOPS is missing",
+	"request-plan-host-remove":         `OwnerHost "owner-b" is not registered`,
+	"request-plan-host-repair":         `OwnerHost "owner-b" is not registered`,
 }
 
 // rpcPlanRequestFixtures lists operation.plan request fixtures from the current contract and the

@@ -37,6 +37,7 @@ import (
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"golang.org/x/sys/unix"
 )
 
@@ -2392,57 +2393,25 @@ func TestOlderOwnerDashboardStatusUsesShippedRenderingMetadata(t *testing.T) {
 	}
 }
 
-func TestDashboardStatusRetainsPublishedRPCV1AgentSchema(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1/core-results.schema.json"))
+// The facts schemas are closed, so every field the engine emits must be declared.
+func TestStatusFactsMatchPublishedRPCV1Schema(t *testing.T) {
+	schema, err := rpcSchemaCompiler(t).Compile(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1/core-results.schema.json") + "#/$defs/status/properties/facts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var schema any
-	if err := json.Unmarshal(source, &schema); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"$defs", "status", "properties", "facts", "properties", "agents", "items"} {
-		object, ok := schema.(map[string]any)
-		if !ok {
-			t.Fatalf("schema path %s is not an object", key)
-		}
-		schema = object[key]
-	}
-	agentSchema := schema.(map[string]any)
-	if agentSchema["additionalProperties"] != false {
-		t.Fatal("published agent schema must remain closed")
-	}
-	payload, err := json.Marshal(domain.AgentStatus{Name: "sample-dashboard", State: "up", Hint: "owned", URL: "http://127.0.0.1:18080/", DashboardPort: 18080, DashboardGuestPort: 8764, DashboardScheme: "http", DashboardPath: "/"})
+	payload, err := json.Marshal(domain.StatusFacts{
+		Agents: []domain.AgentStatus{{Name: "sample-dashboard", State: "up", Hint: "owned", URL: "http://127.0.0.1:18080/", DashboardPort: 18080, DashboardGuestPort: 8764, DashboardScheme: "http", DashboardPath: "/"}},
+		Shared: []domain.SharedResourceStatus{{Profile: "sample", Name: "service", State: "up", Hint: "owned", URL: "http://127.0.0.1:18081/", Endpoint: "192.0.2.12:8080/tcp"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var emitted map[string]any
-	if err := json.Unmarshal(payload, &emitted); err != nil {
+	emitted, err := jsonschema.UnmarshalJSON(bytes.NewReader(payload))
+	if err != nil {
 		t.Fatal(err)
 	}
-	properties := agentSchema["properties"].(map[string]any)
-	for key, value := range emitted {
-		property, allowed := properties[key].(map[string]any)
-		if !allowed {
-			t.Fatalf("emitted field %s violates the closed v1 agent schema", key)
-		}
-		switch property["type"] {
-		case "string":
-			if _, ok := value.(string); !ok {
-				t.Fatalf("%s must be a string", key)
-			}
-		case "integer":
-			if number, ok := value.(float64); !ok || number != float64(int(number)) {
-				t.Fatalf("%s must be an integer", key)
-			}
-		default:
-			t.Fatalf("unsupported schema type for %s", key)
-		}
-	}
-	for _, required := range agentSchema["required"].([]any) {
-		if _, ok := emitted[required.(string)]; !ok {
-			t.Fatalf("required field %s missing", required)
-		}
+	if err := schema.Validate(emitted); err != nil {
+		t.Fatal(err)
 	}
 }
 

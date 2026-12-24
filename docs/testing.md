@@ -11,7 +11,7 @@ Test selection still follows the skill's risk-based policy.
 | Task | Read |
 | --- | --- |
 | Documentation, formatting, or mechanical changes with unchanged behavior | No testing-guide or VM-guide sections are required; inspect the diff and use relevant syntax, link, or format validation. |
-| Behavior changes | [Keep tests proportional](#keep-tests-proportional), the affected row in [Coverage ownership](#coverage-ownership), and [Run the core checks](#run-the-core-checks). |
+| Behavior changes, new tests | [Keep tests proportional](#keep-tests-proportional), the affected row in [Coverage ownership](#coverage-ownership), and [Run the core checks](#run-the-core-checks). |
 | Long checks or observer work | [Execution and reporting principles](#execution-and-reporting-principles), including only your client's [Codex mechanics](#codex-mechanics) or [Claude Code mechanics](#claude-code-mechanics). |
 | VM checks | [Running tests](test-vms.md#running-tests), [Test lanes and gates](test-vms.md#test-lanes-and-gates), and [Fixture preflight](test-vms.md#fixture-preflight). |
 | Release preparation, acceptance, or publication | [Release publication](reference/release-publication.md), including the [agent release workflow](reference/release-publication.md#agent-release-workflow). |
@@ -43,9 +43,14 @@ Periodic E2E probes on `ci-probe/**` use their own push trigger.
 
 The `verify` check requires success from `verify-go`, `verify-shell` and `verify-profiles`.
 Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go` or
-`./tests/run.sh --shell` to select their checks. The profiles job runs profile permission
-checks before its build and runs the full profile suites including the installer prerequisite.
-Local and Release verification use the full `make verify` entrypoint.
+`./tests/run.sh --shell` to select their checks. `verify-shell` is a matrix of parallel parts, each
+running `--part I/N`; the `verify` check needs every part. The runner assigns each shell check of
+the suite manifests to exactly one part, so a new test needs no other registration.
+[`shell-seconds.txt`](../tests/suites/shell-seconds.txt) holds measured durations that only balance
+the parts; refresh it from CI logs when one part runs clearly longer. Part 1 also runs the syntax,
+preflight and manifest checks, ShellCheck and the adapter contracts. The profiles job runs
+profile permission checks before its build and runs the full profile suites including the
+installer prerequisite. Local and Release verification use the full `make verify` entrypoint.
 
 The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
 and `release/**` and over the base-to-head commit range on pull requests.
@@ -108,6 +113,22 @@ Go build/module caches are reused without adding tool dependencies to `go.mod`.
 
 Use the skill's [risk-based selection policy](../.agents/skills/subyard-dev-flow/SKILL.md#choose-checks-by-risk)
 for both adding tests and choosing which existing checks to run.
+
+Rules for a new test:
+
+1. Assert the result at the package's public boundary: files, exit code, refusal, question, or no
+   change.
+2. Do not test what a type, constructor, generator or linter already guarantees.
+3. Each behavior has one owning level. Testing it at a second level needs a stated reason.
+4. Name the product change that would make the test fail. If you cannot, do not add the test.
+5. Do not assert source text, extracted functions or copies of constants, except in an explicit
+   source-level contract.
+6. Tests of the test tooling cover only the honesty of its verdict, such as exit codes, candidate
+   identity and lease cleanup, not its wording.
+7. Put scale and combination matrices on pure functions; run one representative case with real
+   processes.
+8. Build the smallest environment that shows the behavior. Load the shipped configuration only to
+   test that configuration.
 
 A fixture must not repeat a product command until it succeeds. Fix nondeterminism in the
 product and assert the first invocation's result. Bounded waits for observable conditions
@@ -764,6 +785,7 @@ small native fixtures; mass Git-root generation belongs only to the
 Use `./tests/run.sh --shell TEST.sh ...` for selected manifest entries. CI passes
 `--shuffle SEED` to the core shell and profile runners. Both print the seed for replay.
 The core runner shuffles across unit, contract and integration suites after preflight and build.
+`./tests/run.sh --shell --part I/N` runs one CI part; it takes no test names.
 
 The runner prints one start/result line per check and a final `SUMMARY` with its
 status, check count, elapsed seconds and original exit code. Successful check output
@@ -781,7 +803,7 @@ result. Durations use Bash's elapsed seconds and may be zero for short checks. S
 invocations never overwrite each other's results. Local core logs keep the newest 10 runs
 under `.build/test-runs`.
 On failure, CI uploads each affected job's verification console output and any core logs
-and summaries as `ci-host-free-<go|shell|profiles>-<attempt>`. Release uploads its full
+and summaries as `ci-host-free-<go|shell-<part>|profiles>-<attempt>`. Release uploads its full
 `make verify` output, core logs and summaries as `release-host-free-<attempt>`. Both retain
 these artifacts for seven days. Read the summary first and open only the relevant log when
 a check fails.

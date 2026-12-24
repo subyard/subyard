@@ -165,6 +165,29 @@ cmp -s "$tmp/shuffled.order" "$tmp/replay.order" || fail 'same seed changed exec
 cmp -s <(sort "$tmp/shuffled.order") <(sort "$tmp/default.order") || fail 'shuffle changed the selected checks'
 ! cmp -s "$tmp/shuffled.order" "$tmp/default.order" || fail 'seed 1 did not change the default order'
 
+# The parts of the shell checks are disjoint and cover the whole selection, also for a check
+# without a measured duration.
+printf '40 part-1\n30 unit.sh\n20 contract.sh\n' > "$fixture/tests/suites/shell-seconds.txt"
+run_fixture whole-shell --shell
+part_checks() { awk -F '\t' '$1 == "check" && $3 !~ /^(go-toolchain|build|checkout-unchanged)$/ { print $3 }' "$(summary_path "$1")"; }
+part_checks whole-shell | sort > "$tmp/whole-shell.checks"
+for parts in 2 3; do
+  : > "$tmp/parts.checks"
+  for ((part = 1; part <= parts; part++)); do
+    run_fixture "part-$part" --shell --part "$part/$parts" --shuffle "$part"
+    part_checks "part-$part" > "$tmp/part-$part.checks"
+    grep -q '^tests/' "$tmp/part-$part.checks" || fail "part $part/$parts has no test"
+    cat "$tmp/part-$part.checks" >> "$tmp/parts.checks"
+  done
+  cmp -s <(sort "$tmp/parts.checks") "$tmp/whole-shell.checks" || fail "$parts parts do not run each shell check once"
+done
+for arguments in '--shell --part 0/2' '--shell --part 3/2' '--shell --part 1' '--part 1/2' '--go --part 1/2' '--shell --part 1/2 unit.sh'; do
+  rc=0
+  # shellcheck disable=SC2086 # Each case is a list of plain words.
+  run_fixture part-refusal $arguments || rc=$?
+  [ "$rc" -eq 2 ] || fail "accepted: $arguments"
+done
+
 # Permission failures stop before any expensive Go/build stages.
 printf '#!/usr/bin/env bash\nexit 31\n' > "$fixture/tests/preflight.sh"
 rc=0

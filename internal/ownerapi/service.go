@@ -38,6 +38,9 @@ type Service struct {
 	ProfileCheck    func() ProfileCheck
 	InspectGit      func(context.Context, configsync.SourceRecord) GitState
 	Credentials     ports.CredentialMetadataReader
+	// ConfigRefusals renders the typed refusals of a configuration error within
+	// the bounds of RPC error data and reports whether a cause is left out.
+	ConfigRefusals func(error) (refusals []SettingsRefusal, incomplete bool)
 }
 
 // GitState contains inspected registration facts before the public remote redaction.
