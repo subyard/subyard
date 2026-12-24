@@ -33,16 +33,8 @@ FIXTURE_READY=0
 INSTALLED_RELEASE=''
 UPGRADE_FROM="${SUBYARD_E2E_ORCA_UPGRADE_FROM:-}"
 UPGRADE_INSTALLER_SHA256="${SUBYARD_E2E_ORCA_UPGRADE_INSTALLER_SHA256:-}"
-UPGRADE_TARGET="${SUBYARD_E2E_ORCA_UPGRADE_TARGET:-}"
 HANDLER_ACCEPTANCE="${SUBYARD_E2E_ORCA_HANDLER_ACCEPTANCE:-}"
-STUCK_RECOVERY="${SUBYARD_E2E_ORCA_STUCK_RECOVERY:-0}"
-if [ "$STUCK_RECOVERY" = 1 ] && [ -z "$UPGRADE_FROM" ]; then
-  IFS=$'\t' read -r UPGRADE_FROM UPGRADE_INSTALLER_SHA256 _ _ < <(
-    published_anchor
-  )
-fi
-# Handler acceptance rolls back to its predecessor, so it defaults to the newest published release:
-# the anchor is below the declared rollback boundaries, and the newest one pins the previous Orca.
+# Handler acceptance defaults to the newest published release: it pins the previous Orca.
 if [ -n "$HANDLER_ACCEPTANCE" ] && [ -z "$UPGRADE_FROM" ]; then
   IFS=$'\t' read -r UPGRADE_FROM UPGRADE_INSTALLER_SHA256 _ _ < <(
     sort -t $'\t' -k1,1V "$ROOT/dev/e2e/published-upgrade-baselines.tsv" | tail -n 1
@@ -105,19 +97,6 @@ if [ -n "$UPGRADE_FROM" ]; then
   [[ "$UPGRADE_INSTALLER_SHA256" =~ ^[0-9a-f]{64}$ ]] || die 'the published installer SHA-256 is required'
   EXISTING_YARD=1
 fi
-if [ -n "$UPGRADE_TARGET" ]; then
-  [ -n "$UPGRADE_FROM" ] || die 'an exact upgrade target requires a published predecessor'
-  [[ "$UPGRADE_TARGET" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-    || die 'upgrade target must be an exact published version'
-fi
-case "$STUCK_RECOVERY" in
-  0) ;;
-  1)
-    [ -z "$HANDLER_ACCEPTANCE" ] && [ -n "$UPGRADE_TARGET" ] \
-      || die 'stuck recovery needs the published stuck target and no handler acceptance'
-    ;;
-  *) die 'SUBYARD_E2E_ORCA_STUCK_RECOVERY must be 0 or 1' ;;
-esac
 case "$HANDLER_ACCEPTANCE" in
   ''|direct) ;;
   *) die 'SUBYARD_E2E_ORCA_HANDLER_ACCEPTANCE must be direct' ;;
@@ -1491,94 +1470,6 @@ if [ -n "$UPGRADE_FROM" ]; then
   case "$pairing" in orca://pair\?code=*) ;; *) die 'published Orca did not return a pairing link' ;; esac
   install_stock_orca_client
   client_status "$pairing" upgrade-client
-
-  if [ "$STUCK_RECOVERY" = 1 ]; then
-    # shellcheck source=config/profiles/orca/tests/e2e/orca-stuck-recovery.bash
-    . "$ROOT/config/profiles/orca/tests/e2e/orca-stuck-recovery.bash"
-    run_stuck_recovery
-    printf 'ok: stuck %s recovered through the newer candidate with exact removed-project cleanup\n' "$UPGRADE_TARGET"
-    exit 0
-  fi
-  if [ -n "$UPGRADE_TARGET" ]; then
-    stage 'seeding missing-checkout records before the exact published upgrade'
-    e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
-      /tmp/orca-projects-helper.py --mode 0755
-    upgrade_source="$STATE/host/handler-upgrade-source"
-    mkdir -p "$upgrade_source"
-    printf 'handler upgrade fixture\n' >"$upgrade_source/README"
-    yard sync "$upgrade_source" --name handler-upgrade --yes >/dev/null
-    gone=/srv/workspaces/handler-upgrade/src/gone
-    keep_session=/srv/workspaces/handler-upgrade/src/keep-session
-    guest_dev git init -q "$gone"
-    guest_dev git init -q "$keep_session"
-    yard orca sync --yes >/dev/null
-    orca_repo_id "$gone" >/dev/null || die 'gone checkout was not registered by the predecessor'
-    keep_id="$(orca_repo_id "$keep_session")" || die 'keep-session checkout was not registered by the predecessor'
-    keep_tab="$(orca_rpc session.tabs.createTerminal \
-      "$(jq -cn --arg selector "id:$keep_id::$keep_session" \
-        '{worktree:$selector,activate:false,clientMutationId:"orca-handler-upgrade-keep"}')")"
-    keep_tab_id="$(jq -er '.tab.id' <<<"$keep_tab")" \
-      || die 'saved keep-session tab was not created'
-    helper_before="$(orca_registration_hash)" || die 'predecessor helper could not be fingerprinted'
-    hook_before="$(orca_hook_hash)" || die 'predecessor hook could not be fingerprinted'
-    service_before="$(guest_root systemctl is-active subyard-orca.service)"
-    endpoint_before="$(setting_value ORCA_HOST_PORT)"
-    guest_dev rm -rf -- "$gone" "$keep_session"
-    yard orca sync --yes >/dev/null
-    orca_catalog_has "$gone" || die 'predecessor unexpectedly pruned the missing gone checkout'
-    orca_catalog_has "$keep_session" || die 'predecessor lost the saved-session checkout'
-
-    stage "updating published Subyard $UPGRADE_FROM to published $UPGRADE_TARGET without Orca repair"
-    YARD_RELEASE_BASE_URL="https://github.com/subyard/subyard/releases/download/v$UPGRADE_TARGET" \
-      yard update --version "$UPGRADE_TARGET" --yes >"$STATE/upgrade.out" 2>"$STATE/upgrade.err" \
-      || die 'exact published release upgrade failed'
-    [ "$(yard --version)" = "yard $UPGRADE_TARGET" ] || die 'exact target release is not active'
-    target_root="$SUBYARD_HOME/runtime/$(readlink "$SUBYARD_HOME/runtime/current")"
-    helper_target="$(release_orca_helper_hash "$target_root")" \
-      || die 'target release helper could not be fingerprinted'
-    helper_after_update="$(orca_registration_hash)" || die 'post-update helper could not be fingerprinted'
-    hook_after_update="$(orca_hook_hash)" || die 'post-update hook could not be fingerprinted'
-    [ "$helper_after_update" = "$helper_before" ] \
-      || die 'legacy update unexpectedly changed the installed Orca helper'
-    [ "$hook_after_update" = "$hook_before" ] \
-      || die 'legacy update unexpectedly changed the installed Orca hook'
-    [ "$helper_after_update" != "$helper_target" ] \
-      || die 'legacy update did not reproduce stale installed Orca helpers'
-    yard orca sync --yes >/dev/null
-    orca_catalog_has "$gone" || die 'stale helper unexpectedly pruned the gone checkout'
-    orca_catalog_has "$keep_session" || die 'stale helper lost the saved-session checkout'
-
-    yard init --yes >/dev/null
-    [ "$(orca_registration_hash)" = "$helper_before" ] \
-      || die 'legacy init unexpectedly repaired the installed Orca helper'
-    [ "$(orca_hook_hash)" = "$hook_before" ] \
-      || die 'legacy init unexpectedly repaired the installed Orca hook'
-    yard orca sync --yes >/dev/null
-    orca_catalog_has "$gone" || die 'legacy init changed stale-helper cleanup behavior'
-
-    stage 'repairing through target Orca up and checking RPC cleanup guards'
-    yard orca up --yes >/dev/null
-    [ "$(orca_registration_hash)" = "$helper_target" ] \
-      || die 'target Orca up did not install the target helper contract'
-    [ "$(orca_hook_hash)" = "$hook_before" ] \
-      || die 'published target installed an unexpected generated hook'
-    [ "$(guest_root systemctl is-active subyard-orca.service)" = "$service_before" ] \
-      || die 'upgrade scenario changed the Orca service state'
-    [ "$(setting_value ORCA_HOST_PORT)" = "$endpoint_before" ] \
-      || die 'upgrade scenario changed the Orca endpoint'
-    yard orca sync --yes >"$STATE/repaired-sync.out" 2>"$STATE/repaired-sync.err"
-    orca_catalog_has "$gone" && die 'target helper retained the empty missing checkout'
-    [ "$(orca_repo_id "$keep_session")" = "$keep_id" ] \
-      || die 'target helper changed the keep-session repository identity'
-    orca_rpc session.tabs.listAll | jq -e --arg id "$keep_tab_id" \
-      '.snapshots | any(.tabs | any(.id == $id))' >/dev/null \
-      || die 'target helper lost the saved session tab'
-    printf 'orca-handler-upgrade-evidence: from=%s target=%s helper-before=%s helper-after-update=%s target-helper=%s hook-before=%s hook-after-update=%s gone-before=retained gone-after=pruned keep-session=retained\n' \
-      "$UPGRADE_FROM" "$UPGRADE_TARGET" "$helper_before" "$helper_after_update" "$helper_target" \
-      "$hook_before" "$hook_after_update"
-    printf 'ok: published Orca helper delivery defect reproduced and repair behavior verified\n'
-    exit 0
-  fi
 
   if [ -n "$HANDLER_ACCEPTANCE" ]; then
     run_candidate_handler_acceptance "$HANDLER_ACCEPTANCE"

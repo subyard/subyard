@@ -13,7 +13,7 @@ IFS=$'\t' read -r OLD_VERSION OLD_INSTALLER_SHA256 OLD_BUNDLE_SHA256 _ < <(
   published_anchor
 )
 OLD_UNIT_FIXTURE=''
-CANDIDATE_VERSION="0.29.0-power-systemd.$TOKEN"
+CANDIDATE_VERSION="0.43.0-power-systemd.$TOKEN"
 if [ -f "$ROOT/.subyard-acceptance/candidate.json" ]; then
   CANDIDATE_VERSION="$(jq -er '.version' "$ROOT/.subyard-acceptance/candidate.json")"
 fi
@@ -24,12 +24,6 @@ OPERATOR_HOME="/home/$OPERATOR"
 OPERATOR_HOME_MARKER="$OPERATOR_HOME/.subyard-p0-power-systemd-home"
 RELEASE_ROOT="$STATE_ROOT/candidate"
 INSTALLER="$STATE_ROOT/subyard-install-v$OLD_VERSION.sh"
-# Published releases sit below the candidate's power-metadata epoch, so the compatible
-# rollback cycle uses a separate standard package built from the candidate source, as the
-# release smoke does. Its release target is known once the update has activated it.
-COMPATIBLE_VERSION="$CANDIDATE_VERSION-p0.compatible.$TOKEN"
-COMPATIBLE_RELEASE_ROOT="$STATE_ROOT/compatible-release"
-COMPATIBLE_RELEASE_TARGET=''
 SUDOERS="/etc/sudoers.d/$MARKER"
 SUDOERS_TEMP=''
 PROJECT=subyard
@@ -437,8 +431,7 @@ assert_runtime_state() {
     || die 'update changed boot.autostart=false'
   [ "$(incus config get "$INSTANCE" user.subyard.desired_power --project "$PROJECT")" = \
     running ] || die 'update changed desired=running'
-  # Published baselines predate check --host: their bare check is the host preflight.
-  if [ "$version" = "$OLD_VERSION" ]; then operator_yard check; else operator_yard check --host; fi
+  operator_yard check --host
 }
 
 assert_runtime_links() {
@@ -622,7 +615,6 @@ prepare_candidate() {
   chmod -R a+rX "$RELEASE_ROOT"
 
   info 'installing exact published anchor runtime'
-  prepare_compatible_release
   curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 \
     "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" \
     -o "$INSTALLER"
@@ -663,25 +655,6 @@ prepare_candidate() {
   assert_candidate_state
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
   ok 'supported update reached the V2 power fixed point'
-}
-
-prepare_compatible_release() {
-  "$ROOT/dev/package-engine.sh" --output-dir "$COMPATIBLE_RELEASE_ROOT" \
-    --version "$COMPATIBLE_VERSION" >/dev/null
-  chmod -R a+rX "$COMPATIBLE_RELEASE_ROOT"
-}
-
-# A supported V2 source may have no V1 state; preserve that absence as well as bytes.
-assert_published_v1_history_unchanged() {
-  local path="$OPERATOR_HOME/.config/subyard/migrations/state.json"
-  if [ "$(cat "$STATE_ROOT/refusal-3.mode")" = absent ]; then
-    operator_env test ! -e "$path" && operator_env test ! -L "$path" \
-      || die 'transition created retired V1 state'
-  else
-    [ "$(operator_env stat -c '%a:%u:%g:%d:%i' "$path")" = "$(cat "$STATE_ROOT/refusal-3.mode")" ] \
-      && operator_env cat "$path" | cmp -s "$STATE_ROOT/refusal-3.bytes" - \
-      || die 'transition changed retained V1 state'
-  fi
 }
 
 # The release smoke reuses the same disposable operator, durable reboot state and
@@ -738,7 +711,7 @@ case "$MODE" in
       exit 0
     fi
     finish_candidate_flow
-    printf 'ok: exact published anchor upgrade, refused anchor rollback and compatible rollback/roll-forward passed\n'
+    printf 'ok: exact published anchor upgrade, anchor rollback and roll-forward passed\n'
     ;;
   login)
     assert_state_root
@@ -771,6 +744,6 @@ case "$MODE" in
     operator_yard start --yes
     assert_post_reboot_candidate
     finish_candidate_flow
-    printf 'ok: exact published anchor upgrade survived two reboots, refused anchor rollback and compatible rollback/roll-forward\n'
+    printf 'ok: exact published anchor upgrade survived two reboots, anchor rollback and roll-forward\n'
     ;;
 esac

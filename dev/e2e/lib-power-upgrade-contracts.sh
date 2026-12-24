@@ -138,8 +138,7 @@ exercise_activation_only_repair() {
     || die 'completed candidate transaction is unavailable'
   sudo -n install -m 0600 "$V2_LEDGER" "$ACTIVATION_LEDGER_BASELINE"
   materialize_unit "$OPERATOR_HOME/.subyard/runtime/$CANDIDATE_RELEASE_TARGET/config/systemd/subyard-power-reconcile.service.in" "$candidate_unit"
-  # The anchor ships the same unit as the candidate, so derive a minimal drift
-  # from the candidate's own unit instead of relying on an older release.
+  # Derive a minimal drift from the candidate's own unit.
   sed 's/^RestartSec=30s$/RestartSec=31s/' "$candidate_unit" > "$drift_unit"
   sudo -n install -o root -g root -m 0644 "$drift_unit" "$UNIT"
   sudo -n systemctl daemon-reload
@@ -220,24 +219,19 @@ assert_v2_transition() {
   local runtime="$OPERATOR_HOME/.subyard/runtime" artifact_digest registry_digest record
   artifact_digest="$(operator_env sha256sum "$runtime/releases/$target/runtime-files.sha256" | awk '{print $1}')" \
     || die 'target artifact manifest is unavailable'
-  registry_digest="$(operator_env sha256sum "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-transition.json" | awk '{print $1}')" \
-    || die 'candidate transition owner registry is unavailable'
+  registry_digest="$(operator_env sha256sum "$runtime/releases/$target/config/release-transition.json" | awk '{print $1}')" \
+    || die 'target transition owner registry is unavailable'
   operator_env jq -e '
     .schemaVersion == 2 and
-    .domains["owner-registration"] == {
-      "epoch": 3, "applied": ["canonicalize-test-yard-owner-v2", "register-existing-local-yards-v3"]
-    } and
-    .domains["power-metadata"] == {"epoch": 3, "applied": ["introduce-owner-publication-state-v1", "complete-registered-guest-disk-tmp-v3"]} and
-    .domains["project-state"] == {"epoch": 1, "applied": []} and
-    .domains.settings == {
-      "epoch": 3, "applied": ["canonicalize-test-vms-settings-v2", "localize-ssh-port-settings-v3"]
+    .domains == {
+      "owner-registration": {"epoch": 3, "applied": []},
+      "power-metadata": {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]},
+      "project-state": {"epoch": 1, "applied": []},
+      "settings": {"epoch": 3, "applied": []}
     }
   ' "$OPERATOR_HOME/.config/subyard/release-transition/v2/ledger.json" >/dev/null \
     && operator_env jq -e '
-      # ledger.json stays the legacy projection for released readers (power-metadata epoch 3);
-      # the compacted checkpoint carries the device-guard epoch.
-      .legacyProjection.epochs["power-metadata"] == 3 and
-      .domains["power-metadata"].epoch == 4
+      .legacyProjection.epochs["power-metadata"] == 4 and .domains["power-metadata"].epoch == 4
     ' "$OPERATOR_HOME/.config/subyard/release-transition/v2/history-checkpoint.json" >/dev/null \
     || {
       # Capture allowlisted migration facts before marker-owned cleanup removes them.
@@ -408,135 +402,33 @@ assert_upgrade_ownership() { assert_registered_ownership; }
 assert_legacy_native_policy() {
   capture_legacy_native_policy "$STATE_ROOT/native-policy.current"
   cmp -s "$STATE_ROOT/native-policy.before" "$STATE_ROOT/native-policy.current" \
-    || die 'compatible transition changed the exact legacy native policy or identity'
+    || die 'rollback and roll-forward changed the exact native policy or identity'
   assert_upgrade_ownership
 }
 
-# The device-guard epoch can refuse rollback at the retained registry check,
-# the compatibility blocker, or the earlier source provenance check. The
-# registry refusal may also report the one installed runtime the retained
-# release cannot activate there: github-runtime.
-classify_epoch_rollback_refusal() { # <log> <label>
-  local registry_reason="the selected release's migration registry differs from the active release's registry"
-  local registry_retry='keep the current release active and resolve all reported release compatibility requirements before retrying'
-  local binding_reason='the retained release cannot verify installed runtime activation'
-  local binding_detail='retained release cannot activate installed profile runtime github-runtime'
-  local nl=$'\n' log progress fields registry_refusal
-  progress="(Installed version: [^[:space:];]+$nl)?(Inspecting the installed release[.][.][.]$nl)?"
-  fields='active=[^[:space:];]+ previous=[^[:space:];]+ target=[^[:space:];]+ transaction=[^[:space:];]+'
-  registry_refusal="^${progress}yard: update: release transition operator-action-required: code=rollback-incompatible $fields; $registry_reason(; next: $registry_retry|; $binding_reason; next: $registry_retry; $binding_detail)$"
-  if grep -Eq '(^|[[:space:]])code=rollback-incompatible([[:space:];]|$)' "$1" \
-    && grep -Eq 'declared rollback boundary for registry through |rollback is blocked by a declared release boundary' "$1"; then
-    printf 'evidence: %s refused by the declared registry rollback boundary\n' "$2"
-  elif grep -Fq "$registry_reason" "$1"; then
-    log="$(<"$1")"
-    if [[ ! "$log" =~ $registry_refusal ]]; then
-      cat "$1" >&2
-      die "$2 did not report a standalone retained-release registry refusal"
-    fi
-    printf 'evidence: %s refused by the retained-release registry check\n' "$2"
-  elif ! grep -Eq '(^|[[:space:]])code=rollback-incompatible([[:space:];]|$)' "$1"; then
-    cat "$1" >&2
-    die "$2 failed for an unexpected reason"
-  elif grep -Fq 'the retained release cannot safely accept the current migration ledger' "$1"; then
-    printf 'evidence: %s refused by the rollback-compatibility blocker\n' "$2"
-  elif grep -Fq 'source release has invalid or foreign V2 registry provenance' "$1"; then
-    printf 'LIMIT: %s refused by the source provenance check before the rollback-compatibility blocker ran\n' "$2"
-  else
-    cat "$1" >&2
-    die "$2 was refused by another rollback-incompatible blocker"
-  fi
-}
-
-verify_legacy_rollback_refusal() {
-  local path index=0
-  local -a paths=("$V2_STATE_ROOT/history-checkpoint.json" "$V2_LEDGER" "$V2_JOURNAL"
-    "$OPERATOR_HOME/.config/subyard/migrations/state.json")
-  capture_legacy_native_policy "$STATE_ROOT/native-policy.before"
-  for path in "${paths[@]}"; do
-    # V2 predecessors may lack V1 evidence: preserve it when present, never manufacture it.
-    if [ "$index" = 3 ] && operator_env test ! -e "$path" && operator_env test ! -L "$path"; then
-      printf 'absent\n' > "$STATE_ROOT/refusal-$index.mode"
-    else
-      operator_env stat -c '%a:%u:%g:%d:%i' "$path" > "$STATE_ROOT/refusal-$index.mode"
-      operator_env cat "$path" > "$STATE_ROOT/refusal-$index.bytes"
-    fi
-    index=$((index + 1))
-  done
-  if operator_yard update --rollback --yes > "$STATE_ROOT/predecessor-rollback.log" 2>&1; then
-    die "incompatible published v$OLD_VERSION rollback unexpectedly succeeded"
-  fi
-  classify_epoch_rollback_refusal "$STATE_ROOT/predecessor-rollback.log" 'published predecessor rollback'
-  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
-  index=0
-  for path in "${paths[@]}"; do
-    if [ "$index" = 3 ]; then
-      assert_published_v1_history_unchanged
-    else
-      [ "$(operator_env stat -c '%a:%u:%g:%d:%i' "$path")" = "$(cat "$STATE_ROOT/refusal-$index.mode")" ] \
-        && operator_env cat "$path" | cmp -s "$STATE_ROOT/refusal-$index.bytes" - \
-        || die 'refused rollback changed protected history or grant'
-    fi
-    index=$((index + 1))
-  done
-  assert_legacy_native_policy
-  ok "incompatible published v$OLD_VERSION rollback refused without mutation"
-}
-
-# Rollback to the published anchor crosses the candidate's power-metadata epoch and is refused
-# without mutation; the rollback cycle then runs against a candidate-built compatible release.
+# The anchor is the oldest release rollback can reach: roll the rebooted host back to it and
+# forward again without changing migration history or the native policy.
 finish_candidate_flow() {
-  local rollback_catalog rollback_ledger checked_target runtime="$OPERATOR_HOME/.subyard/runtime"
+  local rollback_catalog rollback_ledger
   load_release_targets
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
-  verify_legacy_rollback_refusal
-  info "updating to the candidate-built compatible $COMPATIBLE_VERSION through verified public updates"
-  # A same-epoch target: the public inspection names it exactly, with a plan and no blockers.
-  operator_env env YARD_RELEASE_BASE_URL="file://$COMPATIBLE_RELEASE_ROOT" \
-    "$OPERATOR_HOME/.local/bin/yard" update --version "$COMPATIBLE_VERSION" --check --json \
-    > "$STATE_ROOT/compatible-check.json"
-  checked_target="$(jq -er --arg version "$COMPATIBLE_VERSION" --arg active "${CANDIDATE_RELEASE_TARGET#releases/}" '
-    select(.outcome.active == $active and (.outcome.target | type == "string" and startswith($version + "-")) and
-      (.plan | type == "string" and startswith("plan-v1-")) and ((.blockers // []) | length == 0)) | .outcome.target
-  ' "$STATE_ROOT/compatible-check.json")" \
-    || die 'public update inspection did not name the exact unblocked compatible target'
-  operator_env env YARD_RELEASE_BASE_URL="file://$COMPATIBLE_RELEASE_ROOT" \
-    "$OPERATOR_HOME/.local/bin/yard" update --version "$COMPATIBLE_VERSION" --yes
-  COMPATIBLE_RELEASE_TARGET="$(operator_env readlink "$runtime/current")"
-  [ "$COMPATIBLE_RELEASE_TARGET" = "releases/$checked_target" ] \
-    || die "the compatible update activated $COMPATIBLE_RELEASE_TARGET, not the inspected releases/$checked_target"
-  assert_runtime_links "$COMPATIBLE_RELEASE_TARGET" "$CANDIDATE_RELEASE_TARGET"
-  assert_runtime_state "$COMPATIBLE_VERSION" \
-    "$runtime/$COMPATIBLE_RELEASE_TARGET/config/systemd/subyard-power-reconcile.service.in" loaded candidate \
-    "$COMPATIBLE_RELEASE_TARGET"
-  assert_legacy_native_policy
-  assert_published_v1_history_unchanged
-  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
-    "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
-  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$COMPATIBLE_RELEASE_TARGET"
-  assert_candidate_state
-  assert_legacy_native_policy
+  capture_legacy_native_policy "$STATE_ROOT/native-policy.before"
   rollback_catalog="$(operator_env jq -er '.catalogDigest | select(type == "string" and test("^[a-f0-9]{64}$"))' "$V2_JOURNAL")"
   rollback_ledger="$(operator_env sha256sum "$V2_LEDGER" | awk '{print $1}')"
-  info "rolling back to the compatible $COMPATIBLE_VERSION runtime"
+  info "rolling back to the published $OLD_VERSION runtime"
   operator_yard update --rollback --yes
-  assert_runtime_links "$COMPATIBLE_RELEASE_TARGET" "$CANDIDATE_RELEASE_TARGET"
-  assert_runtime_state "$COMPATIBLE_VERSION" \
-    "$runtime/$COMPATIBLE_RELEASE_TARGET/config/systemd/subyard-power-reconcile.service.in" loaded candidate \
-    "$COMPATIBLE_RELEASE_TARGET"
-  assert_published_v1_history_unchanged
-  assert_v2_transition activate-previous "$COMPATIBLE_RELEASE_TARGET" "$rollback_catalog"
+  assert_runtime_links "$OLD_RELEASE_TARGET" "$CANDIDATE_RELEASE_TARGET"
+  assert_runtime_state "$OLD_VERSION" "$OLD_UNIT_FIXTURE" loaded released "$OLD_RELEASE_TARGET"
+  assert_v2_transition activate-previous "$OLD_RELEASE_TARGET" "$rollback_catalog"
   [ "$(operator_env sha256sum "$V2_LEDGER" | awk '{print $1}')" = "$rollback_ledger" ] \
     || die 'rollback changed the exact v2 migration ledger bytes'
-  assert_legacy_native_policy
+  assert_upgrade_ownership
   operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
-  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$COMPATIBLE_RELEASE_TARGET"
+  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
   assert_candidate_state
   assert_legacy_native_policy
   operator_yard init --yes
   assert_legacy_native_policy
-  assert_published_v1_history_unchanged
-  ok 'refused anchor rollback, compatible rollback and candidate roll-forward retained upgrade ownership'
+  ok 'anchor rollback and candidate roll-forward retained history, native policy and ownership'
 }
-

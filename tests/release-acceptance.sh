@@ -117,9 +117,9 @@ def published_baseline_refusals(source, catalog, previous=None):
         allowed = ("refusal",) if mode == "refusal" else ("anchor", "hop", "direct")
         if role not in allowed:
             errors.append(f"{entry['id']}: {mode} source {version} has role {role}")
-    if previous is not None and pins.get(previous) not in ("anchor", "hop"):
-        if pins.get(previous) != "direct":
-            errors.append(f"previous release {previous}: expected direct baseline")
+    if previous is not None and pins.get(previous) != "anchor":
+        if pins.get(previous) not in ("hop", "direct"):
+            errors.append(f"previous release {previous}: expected hop or direct baseline")
         if not any(entry["command"] == ["bash", "dev/e2e/published-upgrade.sh", previous, "all"]
                    for entry in catalog["checks"]):
             errors.append(f"previous release {previous}: missing catalog check with all agents")
@@ -2116,12 +2116,12 @@ while True: time.sleep(1)
         self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
         # The pins, not the catalog, name every required lane; the rollback gate test guards the pins.
         lanes = [version for version, _, _, role in (line.split("\t") for line in baselines)
-                 if role == "direct" and version not in ("0.29.0", "0.30.0")
+                 if role in ("hop", "direct")
                  and version not in m.declarations.covered_baselines(m.declarations.baseline_rows(root), declarations)]
         self.assertIn(previous, lanes)
         self.assertEqual({entry["id"]: entry["command"][2:] for entry in catalog["checks"]
                           if entry["command"][1] == "dev/e2e/published-upgrade.sh"}, {
-            "published-upgrade/anchor": ["anchor", "claude opencode pi"],
+            "published-upgrade/anchor": ["anchor", "all"],
             **{f"published-upgrade/{version}": [version, "all"] for version in lanes},
         })
         for role in ("anchor", "hop"):
@@ -2223,12 +2223,12 @@ while True: time.sleep(1)
                     self.assertEqual(sorted(m.declarations.baseline_lanes(source).values()), lanes)
                     self.assertEqual(list(m.declarations.periodic_baselines(source, core)), [])
 
-    def test_previous_release_requires_direct_row_and_all_agent_check(self):
+    def test_previous_release_requires_update_source_row_and_all_agent_check(self):
         catalog = {"checks": m.core_vm_catalog(root)}
         self.assertEqual(published_baseline_refusals(root, catalog, "99.0.0"), [
-            "previous release 99.0.0: expected direct baseline",
+            "previous release 99.0.0: expected hop or direct baseline",
             "previous release 99.0.0: missing catalog check with all agents"])
-        for previous in ("0.28.0", "0.28.1"):
+        for previous in ("0.36.0", "0.42.0"):
             self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
         latest = list(m.declarations.baseline_lanes(root).values())[-1]
         catalog["checks"] = [entry for entry in catalog["checks"] if entry["id"] != f"published-upgrade/{latest}"]
@@ -2879,7 +2879,7 @@ class HostedInventory(unittest.TestCase):
         nested = m.hosted_nested_checks(root, inventory)
         added = {
             "vm:integration-selection/default", "profile:user-dotfiles", "profile:user-skills",
-            "vm:published-upgrade/0.34.0", "vm:published-upgrade/0.35.0", "vm:published-upgrade/0.36.0",
+            "vm:published-upgrade/0.37.0", "vm:published-upgrade/0.41.0",
             "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client", *nested,
         }
         current = set(m.hosted_checks(root, "0.0.0", inventory))
@@ -2913,8 +2913,8 @@ class HostedInventory(unittest.TestCase):
             rows = pins.read_text().splitlines(keepends=True)
             shutil.copyfile(root / "dev/release-acceptance.py", source)
             newest = "vm:published-upgrade/" + rows[-1].split("\t")[0]
-            pins.write_text("".join(row for row in rows if not row.startswith("0.36.0\t")))
-            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current - {"vm:published-upgrade/0.36.0"}))
+            pins.write_text("".join(row for row in rows if not row.startswith("0.37.0\t")))
+            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current - {"vm:published-upgrade/0.37.0"}))
             pins.write_text("".join(rows))
             self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current))
             document = json.loads(catalog.read_text())

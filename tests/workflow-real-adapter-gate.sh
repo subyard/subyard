@@ -157,7 +157,7 @@ assert {"verify", "compatibility"} <= ci.keys()
 assert {"workflow_dispatch", "schedule"} <= triggers(deep).keys()
 deep_runs = runs(deep["jobs"]["deep-go"]["steps"]).splitlines()
 for command in (
-    "make build VERSION=0.29.0-test",
+    "make build VERSION=0.42.0-test",
     "umask 0022 && go test -race -shuffle=on -count=2 -timeout=60m ./...",
     "go test ./internal/command -run '^$' -fuzz '^FuzzParseDoesNotPanic$' -fuzztime=60s",
     "go test ./internal/observation -run '^$' -fuzz '^FuzzValidateJSON$' -fuzztime=60s",
@@ -171,7 +171,7 @@ for document in (ci_workflow, release):
     assert settings["actions/checkout"]["persist-credentials"] is False
     assert settings["actions/setup-go"]["go-version-file"] == "go.mod"
     native_runs = runs(native["steps"]).splitlines()
-    for command in ("make build VERSION=0.29.0-test", ".build/yard version",
+    for command in ("make build VERSION=0.42.0-test", ".build/yard version",
                     "go test -count=1 -timeout=20m ./cmd/... ./internal/..."):
         assert command in native_runs, command
     for step in native["steps"]:
@@ -237,7 +237,7 @@ for lane, command, standalone, extra in (
     ("go", "./tests/run.sh --go", "make cli-docs-check", "make lint 2>&1 | tee .build/ci-logs/lint.log"),
     ("shell", './tests/run.sh --shell --shuffle "$GITHUB_RUN_ID"', "bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"),
     ("profiles", "}", "bash dev/test-profiles.sh --e2e --list",
-     'make build VERSION=0.29.0-test &&\n'
+     'make build VERSION=0.42.0-test &&\n'
      '    bash dev/test-profiles.sh --shuffle "$GITHUB_RUN_ID"'),
 ):
     job = ci[f"verify-{lane}"]
@@ -1742,11 +1742,10 @@ for name, duration, needs in (("yard-network-policy", "90m", ["host-network", "r
     assert plan["checks"]["include"].count(controllers[check_id]) == 1
 assert not (set(guest_vms) | set(controllers)) & set(commands)
 nm_checks = [entry for entry in plan["checks"]["include"] if entry["id"].startswith("periodic:nm-guard/")]
-assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "tier": "vm", "needs": ["host-network", "reboot"],
+assert nm_checks == [{"id": "periodic:nm-guard/fresh", "tier": "vm", "needs": ["host-network", "reboot"],
                       "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                   "bash", "dev/e2e/nm-admin-uplink.sh", "--slot", "1",
-                                  "--lane", lane]}
-                     for lane in ("fresh", "upgrade")]
+                                  "--lane", "fresh"]}]
 assert not {entry["id"] for entry in nm_checks} & set(commands)
 container_pool = {"id": "periodic:container-pool", "tier": "system-container",
                   "command": ["bash", "dev/ci/container-pool.sh", "--slot", "1"]}
@@ -1764,7 +1763,7 @@ manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-sto
 manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
-                  "periodic:operator-extras-upgrade", "profile:github/installed-worker"}
+                  "profile:github/installed-worker"}
 manual_runner = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch" and entry["tier"] == "runner"}
 manual_lanes = manual_regular | manual_nested
 profile_dispatch = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch"}
@@ -1910,9 +1909,9 @@ selected = json.loads(subprocess.check_output(
     env=dict(os.environ, ONLY="", LEASE_IMAGE=debian, MATRIX="false", GITHUB_STEP_SUMMARY="/dev/null")))
 assert selected == {kind: {"include": []} for kind in plan}, selected
 # Image-independent checks run by default only on some images; other images run them when named.
-first_only = {"vm:published-upgrade/anchor", "periodic:zabbly-download-smoke", "profile:github/release-activation",
+first_only = {"periodic:zabbly-download-smoke", "profile:github/release-activation",
               *(entry["id"] for group in plan.values() for entry in group["include"] if entry["id"].startswith("published:"))}
-assert len(first_only) == 6
+assert len(first_only) == 2
 # Profile service lanes skip the newest image; test-VM pool and nested profile lanes keep it.
 lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get("manual")
             and entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
@@ -1926,7 +1925,7 @@ for other, expected in ((images[1], first_only | manual_runner), (images[2], fir
     assert {entry["id"] for group in other_plan.values() for entry in group["include"]
             if entry.get("manual")} == expected | always_manual
     expected |= always_manual
-    for only in ("", "published:0.29.0 periodic:zabbly-download-smoke profile:hermes",
+    for only in ("", "vm:published-upgrade/anchor periodic:zabbly-download-smoke profile:hermes",
                  " ".join(sorted(manual_lanes))):
         selected = json.loads(subprocess.check_output(
             ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
@@ -2054,7 +2053,7 @@ baselines = [(fields[0], fields[3]) for line in (root / "dev/e2e/published-upgra
              if line and (fields := line.split("\t"))[3] != "pin"]
 assert {name for name in entries if name.startswith("published:")} == {
     "published:" + version for version, role in baselines if version not in covered
-    if "vm:published-upgrade/" + (role if role in ("anchor", "hop") else version) not in commands}
+    if "vm:published-upgrade/" + ("anchor" if role == "anchor" else version) not in commands}
 # No planned check is nonblocking; a check declared optional would still not fail the run.
 assert not [entry for group in plan.values() for entry in group["include"] if entry.get("optional")]
 assert not {"vm:p0-source-upgrade", *("vm:published-upgrade/" + v for v in ("0.11.0", "0.17.3", "0.27.0"))} & set(commands)

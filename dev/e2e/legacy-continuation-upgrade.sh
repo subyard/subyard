@@ -114,7 +114,7 @@ case "$MODE" in
     finish_candidate_flow
     assert_legacy_continuation
     verify_legacy_full_removal_refusal
-    printf 'ok: continuation grant, UUID and native policy survived repeated init, two reboots and compatible rollback/forward\n'
+    printf 'ok: continuation grant, UUID and native policy survived repeated init, two reboots, rollback and roll-forward\n'
     ;;
   *) die 'expected prepare, resume or finish mode' ;;
 esac

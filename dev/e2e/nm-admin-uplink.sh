@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 # NetworkManager guard acceptance on one disposable VM with real reboots.
-#   upgrade: published 0.29.0 init stops after its guard (bad image), so the boot reconciler is
-#            absent; that guard replaced the administrator's list and NetworkManager took the
-#            uplink. The candidate update refuses and names the hand-back; after it, the update
-#            rewrites the guard without a reload and asks for a reboot. Docker and libvirt
-#            bridges, a restart experiment, the reboot, candidate init and start, a new veth,
-#            a later managed=1 section, teardown and a final reboot follow.
 #   fresh:   an except-only administrator list, an NM-managed br0 and a Docker-style bridge
 #            through a fresh candidate install whose first init stops for a reboot (a
 #            NetworkManager restart does not count), then init, start, a repair that waits for
@@ -15,12 +9,9 @@
 # A watchdog restores the uplink address if it changes and fails the lane.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OLD_VERSION=0.29.0
-OLD_INSTALLER_SHA256=cbf54fbfc846c2e936c53a0d7efa6366f83220e906dfb893f0671a057b29400d
-OLD_BUNDLE_SHA256=9d9031ea8bd7c310d97a3d2060109c88754cc44f864d41b2f5c558710e77c3df
 
 usage() {
-  printf 'Usage: dev/e2e/nm-admin-uplink.sh --preflight | --slot N --lane upgrade|fresh [--image debian-13|ubuntu-24.04|ubuntu-26.04]\n' >&2
+  printf 'Usage: dev/e2e/nm-admin-uplink.sh --preflight | --slot N --lane fresh [--image debian-13|ubuntu-24.04|ubuntu-26.04]\n' >&2
   exit 2
 }
 
@@ -51,7 +42,7 @@ controller_main() {
   local slot='' lane='' phase
   { [ "$#" = 4 ] || [ "$#" = 6 ]; } && [ "$1" = --slot ] && [ "$3" = --lane ] || usage
   slot="$2" lane="$4"
-  case "$lane" in upgrade|fresh) ;; *) usage ;; esac
+  [ "$lane" = fresh ] || usage
   # shellcheck source=dev/agent-e2e.sh
   . "$ROOT/dev/agent-e2e.sh"
   if [ "$#" = 6 ]; then
@@ -74,10 +65,8 @@ controller_main() {
   start_lease_keeper
   NM_LANE_TOKEN="$LEASE_GENERATION"
   [[ "$NM_LANE_TOKEN" =~ ^[1-9][0-9]*$ ]] || die 'invalid lease generation'
-  phases=(prepare resume final)
-  [ "$lane" = upgrade ] || phases=(fresh-prepare fresh-resume fresh-final)
-  for phase in "${phases[@]}"; do
-    case "$phase" in prepare|fresh-prepare) ;; *) controller_reboot ;; esac
+  for phase in fresh-prepare fresh-resume fresh-final; do
+    [ "$phase" = fresh-prepare ] || controller_reboot
     run_guest 1 "$NM_LANE_BUNDLE" "$NM_LANE_HASH" bash dev/e2e/nm-admin-uplink.sh "$phase" "$NM_LANE_TOKEN"
     cleanup_guest 1
   done
@@ -122,10 +111,7 @@ owner() {
   sg incus-admin -c "exec $command"
 }
 yard() {
-  case "$MODE" in
-    fresh-*) owner env -u LC_ALL LC_MESSAGES=C LC_NUMERIC=de_DE.UTF-8 "$launcher" -Y "$name" "$@" ;;
-    *) owner "$launcher" -Y "$name" "$@" ;;
-  esac
+  owner env -u LC_ALL LC_MESSAGES=C LC_NUMERIC=de_DE.UTF-8 "$launcher" -Y "$name" "$@"
 }
 seed_legacy_comma_record() {
   local boot file hash state kind canonical comma installed_identity
@@ -178,7 +164,6 @@ assert_foreign_bridge() { # <phase>
     || die "$1: foreign bridge e2ebr1 changed to $state with $address"
 }
 settle() { sleep "${1:-8}"; }
-nm_reloads_since() { sudo -n journalctl -u NetworkManager --since "@$1" --no-pager -q 2>/dev/null | grep -Eci 'config: (signal|update)|reload' || true; }
 load_uplink() { # shellcheck disable=SC1091
   . "$STATE/uplink.env"
 }
@@ -259,267 +244,6 @@ sudo -n true || die 'passwordless sudo is required on the disposable VM'
 CANDIDATE_VERSION="$(jq -er '.version' "$ROOT/.subyard-acceptance/candidate.json")"
 
 case "$MODE" in
-prepare)
-  install -d -m 0700 "$STATE" "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
-  UP="$(ip -4 route show default | awk '!found {for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); found=1; break }}')"
-  UP_GATEWAY="$(ip -4 route show default | awk 'NR == 1 {print $3}')"
-  UP_ADDRESS="$(ip -4 -o addr show dev "$UP" scope global | awk 'NR == 1 {print $4}')"
-  [ -n "$UP" ] && [ -n "$UP_ADDRESS" ] && [ -n "$UP_GATEWAY" ] || die 'cannot identify the VM uplink'
-  printf 'UP=%q\nUP_ADDRESS=%q\nUP_GATEWAY=%q\n' "$UP" "$UP_ADDRESS" "$UP_GATEWAY" > "$STATE/uplink.env"
-  # Docker- and libvirt-style bridges that persist across reboots, owned by networkd.
-  for bridge in docker0:172.17.0.1/16 virbr0:192.168.122.1/24; do
-    printf '[NetDev]\nName=%s\nKind=bridge\n' "${bridge%%:*}" | sudo -n tee "/etc/systemd/network/50-e2e-${bridge%%:*}.netdev" >/dev/null
-    printf '[Match]\nName=%s\n[Network]\nAddress=%s\nConfigureWithoutCarrier=yes\n' "${bridge%%:*}" "${bridge#*:}" \
-      | sudo -n tee "/etc/systemd/network/50-e2e-${bridge%%:*}.network" >/dev/null
-  done
-  sudo -n networkctl reload
-  sleep 3
-  [ -n "$(address_of docker0)" ] && [ -n "$(address_of virbr0)" ] || die 'networkd did not create docker0 and virbr0'
-  # The administrator keeps the uplink out of NetworkManager; a static profile with the uplink's own
-  # address lets the released guard's takeover keep the VM reachable.
-  sudo -n install -d -m 0755 "$conf_dir"
-  # The list also has a glob Subyard cannot decide for an NM-managed device (the docker* variant).
-  printf '[keyfile]\nunmanaged-devices=interface-name:%s;interface-name:docker*\n' "$UP" | sudo -n tee "$admin_conf" >/dev/null
-  # The fixture platform runs before NetworkManager exists, so it writes no guard.
-  bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
-  watchdog_start
-  # Let the administrator list alone control the uplink before the released guard replaces it.
-  if [ -f /run/udev/rules.d/90-netplan.rules ]; then
-    printf 'SUBSYSTEM=="net", ENV{INTERFACE}=="%s", ENV{NM_UNMANAGED}=""\n' "$UP" \
-      | sudo -n tee /etc/udev/rules.d/91-subyard-e2e-uplink.rules >/dev/null
-    sudo -n udevadm control --reload
-    sudo -n udevadm trigger --action=change --settle "/sys/class/net/$UP"
-  fi
-  install_network_manager
-  uplink_admins 'NetworkManager install'
-  sudo -n nmcli connection add type ethernet ifname "$UP" con-name e2e-uplink autoconnect yes \
-    ipv4.method manual ipv4.addresses "$UP_ADDRESS" ipv4.gateway "$UP_GATEWAY" ipv6.method ignore >/dev/null
-  # The released guard listed every host bridge, so the undecidable case needs a non-bridge
-  # device NetworkManager runs: a dummy.
-  sudo -n nmcli connection add type dummy ifname dum0 con-name e2e-dum0 autoconnect yes \
-    ipv4.method manual ipv4.addresses 198.19.5.1/24 ipv6.method ignore >/dev/null
-  settle
-  [ "$(device_state dum0)" = connected ] || die "NetworkManager did not run dum0 ($(device_state dum0))"
-  pass "NetworkManager leaves the administrator's uplink $UP unmanaged and runs dum0"
-
-  export STORAGE_PATH
-  STORAGE_PATH="$(sudo -n /usr/bin/incus storage get default source)"
-  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
-    "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" -o "$STATE/subyard-install.sh"
-  [ "$(sha256sum "$STATE/subyard-install.sh" | awk '{print $1}')" = "$OLD_INSTALLER_SHA256" ] || die 'published installer checksum changed'
-  owner env YARD_RELEASE_VERSION="$OLD_VERSION" YARD_RELEASE_CACHE="$STATE/releases" YARD_BIN_DIR="$STATE/bin" \
-    YARD_SHELL_RC="$STATE/bashrc" YARD_LOGIN_RC="$STATE/profile" \
-    bash "$STATE/subyard-install.sh" --version "$OLD_VERSION" --yes >"$STATE/install.log" 2>&1 || die 'published install failed'
-  archive="$(find "$STATE/releases" -name "subyard-$OLD_VERSION-linux-amd64.tar.gz" -type f -print -quit)"
-  [ -n "$archive" ] && [ "$(sha256sum "$archive" | awk '{print $1}')" = "$OLD_BUNDLE_SHA256" ] || die 'published archive checksum changed'
-  # The published init writes its guard in the Incus stage, then stops at the missing image.
-  write_yard_config images:subyard-e2e/does-not-exist
-  if yard init --yes >"$STATE/published-init.log" 2>&1; then die 'the published init unexpectedly succeeded'; fi
-  grep -q '^\[device-subyard\]' "$guard" && grep -q '^unmanaged-devices=' "$guard" || die 'the published init wrote no released guard'
-  [ ! -e /etc/systemd/system/subyard-power-reconcile.service ] || die 'the published partial init installed the boot reconciler'
-  settle
-  if [ "$(device_state "$UP")" = unmanaged ]; then
-    unmanaged="$(udevadm info --query=property --path="/sys/class/net/$UP" | grep '^NM_UNMANAGED=')" || unmanaged='NM_UNMANAGED is unset or unavailable'
-    evidence "udev $UP: $unmanaged"
-    die 'the released guard did not let NetworkManager take the uplink'
-  fi
-  case ",$(effective_unmanaged)," in *",interface-name:$UP,"*) die 'the released guard kept the administrator list' ;; esac
-  for bridge in docker0 virbr0; do [ "$(device_state "$bridge")" = unmanaged ] || die "released guard: $bridge is managed"; done
-  pass "published $OLD_VERSION partial init: the released guard let NetworkManager take $UP; no boot reconciler"
-
-  guard_hash="$(sha256sum "$guard")"
-  invocation="$(systemctl show -p InvocationID --value NetworkManager)"
-  if owner env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-    "$launcher" update --version "$CANDIDATE_VERSION" --yes >"$STATE/update-refused.log" 2>&1; then
-    die 'the update migrated while NetworkManager manages the administrator uplink'
-  fi
-  grep -Fq "NetworkManager manages $UP" "$STATE/update-refused.log" \
-    && grep -Fq "sudo nmcli device set $UP managed no" "$STATE/update-refused.log" \
-    || die 'the update refusal did not name the uplink and its hand-back'
-  [ "$(sha256sum "$guard")" = "$guard_hash" ] || die 'the refused update changed the guard'
-  [ "$(systemctl show -p InvocationID --value NetworkManager)" = "$invocation" ] || die 'the refused update restarted NetworkManager'
-  pass 'the update refused, naming the uplink and the hand-back command, and changed nothing'
-
-  sudo -n nmcli device set "$UP" managed no
-  settle 3
-  # The released guard's takeover may briefly reconfigure the uplink; that is the reproduced
-  # defect, not the candidate. From the hand-back on, any watchdog restore fails the lane.
-  if [ -s "$STATE/watchdog.log" ]; then
-    sed 's/^/evidence: watchdog during the released takeover: /' "$STATE/watchdog.log"
-    sudo -n truncate -s 0 "$STATE/watchdog.log"
-  fi
-  [ "$(device_state "$UP")" = unmanaged ] && [ "$(address_of "$UP")" = "$UP_ADDRESS" ] || die 'the hand-back lost the uplink'
-  before_table="$(managedness)"
-  since="$(date +%s)"
-  # The refused update left the candidate active and its transition recovering; one plain
-  # update finishes it, and that single run must succeed on its own.
-  owner "$launcher" update --yes >"$STATE/update.log" 2>&1 || die 'the update failed after the hand-back'
-  grep -Fq 'Next: reboot the host once' "$STATE/update.log" || die 'the update did not ask for the reboot'
-  [ "$(owner "$launcher" version)" = "yard $CANDIDATE_VERSION" ] || die 'candidate is not active'
-  settle 3
-  grep -q '^unmanaged-devices' "$guard" && die 'the update kept the released guard'
-  grep -q '^\[device-subyard\]' "$guard" || die 'the update wrote no guard section'
-  grep -Eq 'interface-name:incusbr0(,|$)' "$guard" || die 'the migration omitted the partial yard bridge'
-  [ ! -e /etc/systemd/system/subyard-power-reconcile.service ] || die 'the guard-only migration installed the boot reconciler'
-  # The released guard already kept the partial yard bridge unmanaged. The migration is `held`
-  # until the reboot loads the replacement file.
-  [ "$(cut -d ' ' -f1 "$state_record")" = "$(cat /proc/sys/kernel/random/boot_id)" ] \
-    && [ "$(cut -d ' ' -f4,5 "$state_record")" = 'held migration' ] || die "the update record: $(cat "$state_record" 2>/dev/null)"
-  [ "$(systemctl show -p InvocationID --value NetworkManager)" = "$invocation" ] || die 'the update restarted NetworkManager'
-  [ "$(nm_reloads_since "$since")" = 0 ] || die "the update reloaded NetworkManager: $(sudo -n journalctl -u NetworkManager --since "@$since" -q | tail -5)"
-  [ "$(managedness)" = "$before_table" ] || die 'the update changed a device managed state'
-  if owner "$launcher" update --rollback --yes >"$STATE/rollback.log" 2>&1; then
-    die 'rollback to the released guard was accepted'
-  fi
-  sed 's/^/evidence: rollback: /' "$STATE/rollback.log"
-  # Registry compatibility can refuse the published release before the guard's epoch blocker runs.
-  grep -Fq 'code=rollback-incompatible' "$STATE/rollback.log" || die 'rollback was refused without code=rollback-incompatible'
-  if grep -Fq 'declared rollback boundary for registry through 0.31.0' "$STATE/rollback.log"; then
-    evidence 'rollback refused by the declared registry boundary'
-  elif grep -Fq 'the retained release cannot safely accept the current migration ledger' "$STATE/rollback.log"; then
-    evidence 'rollback refused by the rollback-compatibility blocker'
-  elif grep -Fq "the selected release's migration registry differs from the active release's registry" "$STATE/rollback.log"; then
-    evidence 'rollback refused by the retained-release registry check'
-  elif grep -Fq 'source release has invalid or foreign V2 registry provenance' "$STATE/rollback.log"; then
-    evidence 'LIMIT: rollback refused by the source provenance check, which runs before the rollback-compatibility blocker for every published target before this epoch; that blocker is proven host-free'
-  else
-    die 'rollback was refused for an unexpected reason'
-  fi
-  jq -e '.currentEpochs["power-metadata"] == 4 and ([.migrations[] | select(.id == "introduce-nm-device-guard-v4" and .fromEpoch == 3 and .toEpoch == 4)] | length == 1)' \
-    "$ROOT/config/release-transition.json" >/dev/null || die 'the candidate registry lacks the device guard boundary'
-  [ "$(owner "$launcher" version)" = "yard $CANDIDATE_VERSION" ] || die 'the refused rollback changed the active release'
-  pass 'rollback to the published release is refused before activation'
-  owner "$launcher" status >"$STATE/status.log" 2>&1 || true
-  grep -Fq 'Reminder: reboot the host once' "$STATE/status.log" || die 'yard status shows no reboot reminder'
-  owner "$launcher" check --host >"$STATE/check.log" 2>&1 || true
-  grep -Fq 'reboot the host once' "$STATE/check.log" || die 'yard check --host shows no reboot reminder'
-  grep -Fq "cannot decide whether the administrator's unmanaged-devices list" "$STATE/update.log" \
-    && grep -Eq 'manages: ([^ ]+, )*dum0' "$STATE/update.log" \
-    && grep -Fq 'Do not reload or restart NetworkManager before the reboot' "$STATE/update.log" \
-    || die "the update gave no notice for the docker* list and the NM-managed dum0; devices before the update: $before_table; now: $(nmcli -t -f DEVICE,TYPE,STATE device | tr '\n' ' '); list: $(effective_unmanaged)"
-  [ "$(device_state dum0)" = connected ] || die 'the migration touched dum0'
-  pass 'after the hand-back the update rewrote the guard without a reload or restart; status and check ask for a reboot; the docker* list gave a notice for dum0'
-
-  # Waiting for the reboot blocks nothing: the released section in memory covers the yard.
-  write_yard_config images:debian/13/cloud
-  yard init --yes >"$STATE/pre-reboot-init.log" 2>&1 || die 'init failed while the migration waits for the reboot'
-  yard start --yes >"$STATE/pre-reboot-start.log" 2>&1 || die 'start failed while the migration waits for the reboot'
-  yard stop --yes >"$STATE/pre-reboot-stop.log" 2>&1 || die 'stop failed while the migration waits for the reboot'
-  yard start --yes >"$STATE/pre-reboot-start2.log" 2>&1 || die 'restart failed while the migration waits for the reboot'
-  settle
-  [ "$(systemctl show -p InvocationID --value NetworkManager)" = "$invocation" ] || die 'init or start restarted NetworkManager'
-  uplink_admins 'init and start before the reboot'
-  yard_devices_unmanaged 'yard before the reboot'
-  pass 'init, start, stop and start work before the reboot without touching NetworkManager'
-
-  # Would a NetworkManager restart do instead of a reboot? Observe, without asserting.
-  {
-    printf 'before restart:\n'; nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device
-    for device in "$UP" docker0 virbr0 incusbr0; do printf '  %s %s\n' "$device" "$(address_of "$device")"; done
-  } > "$STATE/restart-experiment.txt"
-  sudo -n systemctl restart NetworkManager
-  settle 10
-  {
-    printf 'after restart:\n'; nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device
-    for device in "$UP" docker0 virbr0 incusbr0; do printf '  %s %s\n' "$device" "$(address_of "$device")"; done
-    printf 'uplink owner after restart: %s\n' "$(nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION device show "$UP" | tr '\n' ' ')"
-  } >> "$STATE/restart-experiment.txt"
-  sed 's/^/evidence: restart-experiment: /' "$STATE/restart-experiment.txt"
-  watchdog_clean
-  pass 'restart experiment recorded'
-  ;;
-
-resume)
-  load_uplink
-  watchdog_start
-  [ -e "$state_record" ] && [ "$(cut -d ' ' -f1 "$state_record")" != "$(cat /proc/sys/kernel/random/boot_id)" ] \
-    || die "the persistent record did not survive the reboot or names this boot: $(cat "$state_record" 2>/dev/null)"
-  owner "$launcher" status >"$STATE/status-after.log" 2>&1 || true
-  ! grep -Fq 'Reminder: reboot the host once' "$STATE/status-after.log" || die 'yard status still asks for a reboot'
-  uplink_admins 'after the reboot'
-  ! nmcli -t -f NAME,DEVICE connection show --active | grep >/dev/null ":$UP$" || die 'an NetworkManager profile is active on the uplink'
-  [ "$(effective_unmanaged)" = "interface-name:$UP,interface-name:docker*" ] || die "effective unmanaged-devices is not exactly the administrator's: $(effective_unmanaged)"
-  for bridge in docker0 virbr0; do
-    [ -n "$(address_of "$bridge")" ] || die "$bridge lost its address after the reboot"
-    evidence "after reboot $bridge is $(device_state "$bridge") with $(address_of "$bridge")"
-  done
-  pass 'after the reboot the uplink is the administrator'"'"'s and docker0/virbr0 keep their addresses'
-
-  for _ in $(seq 1 60); do
-    sudo -n /usr/bin/incus list --all-projects -f csv -c ns 2>/dev/null | grep >/dev/null ",RUNNING$" && break
-    sleep 3
-  done
-  sudo -n /usr/bin/incus list --all-projects -f csv -c ns | grep >/dev/null ",RUNNING$" || die 'the boot reconciler did not restore the running yard'
-  yard_devices_unmanaged 'yard restored at boot'
-  [ "$(device_state dum0)" = connected ] || die 'the reboot lost dum0'
-  pass 'the boot reconciler restored the running yard with its veth unmanaged'
-  before_table="$(managedness)"
-  yard init --yes >"$STATE/candidate-init.log" 2>&1 || die 'candidate init failed'
-  yard start --yes >"$STATE/start.log" 2>&1 || die 'candidate start failed'
-  settle
-  uplink_admins 'candidate init and start'
-  yard_devices_unmanaged 'running yard'
-  [ -n "$(address_of incusbr0)" ] || die 'the yard bridge has no address'
-  for line in $before_table; do
-    case "$line" in incusbr0:*|veth*) continue ;; esac
-    grep -Fxq "$line" <<< "$(managedness)" || die "init changed the managed state of ${line%%:*}"
-  done
-  [ -e /etc/systemd/system/subyard-power-reconcile.service ] || die 'candidate init did not install the boot reconciler'
-  pass 'candidate init and start keep every other device; the yard bridge and veths are unmanaged'
-
-  sudo -n ip link add vethe2e0 type veth peer name vethe2e1
-  sudo -n ip tuntap add tap1234abcd mode tap
-  sudo -n ip link set vethe2e0 up; sudo -n ip link set tap1234abcd up
-  settle 4
-  for device in vethe2e0 vethe2e1 tap1234abcd; do
-    [ "$(device_state "$device")" = unmanaged ] || die "new device $device was born $(device_state "$device")"
-  done
-  sudo -n ip link del vethe2e0; sudo -n ip tuntap del tap1234abcd mode tap
-  pass 'a new veth pair and an Incus-style tap device are born unmanaged'
-
-  yard stop --yes >"$STATE/stop.log" 2>&1 || die 'yard stop failed'
-  printf '[device-e2e-later]\nmatch-device=type:veth\nmanaged=1\n' | sudo -n tee "$conf_dir/zzz-e2e-later.conf" >/dev/null
-  sudo -n nmcli general reload conf
-  if yard start --yes >"$STATE/start-refused.log" 2>&1; then die 'start accepted a later managed=1 section'; fi
-  grep -Fq '[device-e2e-later] has priority over [device-subyard]' "$STATE/start-refused.log" \
-    || die 'the start refusal did not name the later section'
-  sudo -n rm -f "$conf_dir/zzz-e2e-later.conf"
-  sudo -n nmcli general reload conf
-  yard start --yes >"$STATE/start-again.log" 2>&1 || die 'start failed after removing the later section'
-  pass 'a later managed=1 section for veths refuses the start, naming it'
-
-  # Teardown can delete the selected yard's unused incusbr0. Use a separate
-  # Incus bridge outside the yard and the administrator's unmanaged list.
-  sudo -n /usr/bin/incus network create e2ebr1 ipv4.address=198.18.9.1/24 ipv4.nat=false ipv6.address=none >/dev/null
-  settle 4
-  bridge_state="$(device_state e2ebr1)"
-  bridge_address="$(address_of e2ebr1)"
-  evidence "before teardown: e2ebr1 state=$bridge_state address=$bridge_address"
-  [[ -n "$bridge_state" && "$bridge_state" != unmanaged && "$bridge_address" = 198.18.9.1/24 ]] \
-    || die 'the foreign bridge must be managed and addressed before teardown'
-  yard teardown --yes >"$STATE/teardown.log" 2>&1 || die 'teardown failed'
-  settle
-  [ -f "$admin_conf" ] || die 'teardown removed the administrator file'
-  [[ ! -e "$guard" && ! -e "$state_record" ]] || die 'teardown kept the guard or its record after the last yard'
-  bridge_after="$(device_state e2ebr1)"
-  address_after="$(address_of e2ebr1)"
-  evidence "after teardown: e2ebr1 state=$bridge_after address=$address_after"
-  [[ -n "$bridge_after" && "$bridge_after" != unmanaged && "$address_after" = "$bridge_address" ]] \
-    || die 'teardown changed the managedness or address of the foreign bridge e2ebr1'
-  uplink_admins 'teardown'
-  [ "$(effective_unmanaged)" = "interface-name:$UP,interface-name:docker*" ] || die 'teardown changed the administrator list'
-  watchdog_clean
-  pass 'teardown removed the last yard guard and left the foreign bridge and administrator uplink intact'
-  ;;
-
-final)
-  load_uplink
-  uplink_admins 'after the final reboot'
-  [ "$(effective_unmanaged)" = "interface-name:$UP,interface-name:docker*" ] || die 'the final boot has a different unmanaged-devices list'
-  [[ ! -e "$guard" && ! -e "$state_record" ]] || die 'the last yard guard came back after reboot'
-  pass 'after the final reboot the uplink and unmanaged-devices list are the administrator'"'"'s alone'
-  ;;
-
 fresh-prepare)
   install -d -m 0700 "$STATE" "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
   UP="$(ip -4 route show default | awk '!found {for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); found=1; break }}')"
