@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "settings-validate.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "yards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "yard": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "incomplete": {
+            "type": "boolean"
+          },
+          "refusals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "next": {
+                  "type": "string",
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "code",
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 32
+          },
+          "next": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "dead",
+                    "deprecated",
+                    "ignored"
+                  ]
+                },
+                "setting": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "scope": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "shared",
+                    "host",
+                    "yard",
+                    "command"
+                  ]
+                },
+                "source": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "local",
+                    "git",
+                    "command"
+                  ]
+                },
+                "replacement": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
+              },
+              "required": [
+                "kind",
+                "setting",
+                "scope",
+                "source"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 64
+          },
+          "notesOmitted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "yard",
+          "valid",
+          "incomplete",
+          "refusals",
+          "notes",
+          "notesOmitted"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 1024
+    },
+    "inventoryValid": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "yards",
+    "inventoryValid"
+  ],
+  "additionalProperties": false
+}

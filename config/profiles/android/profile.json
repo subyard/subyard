@@ -7,6 +7,7 @@
   "settings": [
     {
       "name": "ADB_CONSOLE_EMULATOR_PORT",
+      "summary": "Console port of the emulator in the yard",
       "type": "port",
       "scopes": [
         "shipped",
@@ -23,6 +24,7 @@
     },
     {
       "name": "ADB_CONSOLE_PROXY_PORT",
+      "summary": "Host port reserved for the emulator console",
       "type": "port",
       "scopes": [
         "shipped",
@@ -40,6 +42,7 @@
     },
     {
       "name": "ADB_EMULATOR_PORT",
+      "summary": "ADB port of the emulator in the yard",
       "type": "port",
       "scopes": [
         "shipped",
@@ -55,6 +58,7 @@
     },
     {
       "name": "ADB_PROXY_PORT",
+      "summary": "Host port reserved for ADB access to the emulator",
       "type": "port",
       "scopes": [
         "shipped",
@@ -71,6 +75,7 @@
     },
     {
       "name": "ANDROID_WEB_HOST_PORT",
+      "summary": "Host port for the emulator viewer; empty derives it from SSH_PORT",
       "type": "port",
       "scopes": [
         "shipped",
@@ -90,6 +95,7 @@
     },
     {
       "name": "EMULATOR_GPU",
+      "summary": "How the emulator renders graphics",
       "type": "string",
       "scopes": [
         "shipped",
@@ -107,6 +113,7 @@
     },
     {
       "name": "EMULATOR_POOL_SIZE",
+      "summary": "Number of emulators that can run at the same time",
       "type": "integer",
       "scopes": [
         "shipped",

@@ -282,6 +282,7 @@ func (prepared *preparedCommand) attachLocalConfigScalars(ctx context.Context, r
 		Verify: "read the persistent target and compare the approved content fingerprint", Consequence: action + " " + settingNames + " in persistent " + string(request.scope) + " settings"}
 	if changed {
 		step.Decision = domain.StepApply
+		step.Consequence = cli.withConfigEffect(step.Consequence, loaded, requests)
 	}
 	if len(requests) == 1 {
 		prepared.exactState = appoperation.StateDigest(struct {

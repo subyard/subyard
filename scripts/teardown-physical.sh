@@ -120,7 +120,10 @@ if [ "$have_incus" = 1 ] && incus project show "$INCUS_PROJECT" >/dev/null 2>&1;
   while IFS= read -r inst; do
     [ -n "$inst" ] || continue
     guard_resource instance "$inst"
-    if incus delete -f "$inst" "${PROJ[@]}"; then ok "deleted instance '$inst'"; else warn "could not delete instance '$inst'"; fi
+    # A living instance keeps its SSH access, yard state and data.
+    reason="$(incus delete -f "$inst" "${PROJ[@]}" 2>&1)" \
+      || die "could not delete instance '$inst' in project '$INCUS_PROJECT': ${reason:-Incus gave no reason}"
+    ok "deleted instance '$inst'"
   done < <(approved_names instance)
   ok "no instances left in '$INCUS_PROJECT'"
 else
@@ -151,16 +154,16 @@ if [ "$KEEP_DATA" = 0 ]; then
       guard_resource profile "$prof"
       incus profile delete "$prof" "${PROJ[@]}" >/dev/null 2>&1 && ok "deleted profile '$prof'" || true
     done < <(approved_names profile)
+    # Incus deletes the default profile with its project. Until then its devices
+    # stay: the network policy of a project that Incus keeps needs its NIC.
     if approved_names profile | grep -x >/dev/null default; then
-    guard_resource profile default
-    incus profile device remove default eth0 "${PROJ[@]}" >/dev/null 2>&1 || true
-    incus profile device remove default root "${PROJ[@]}" >/dev/null 2>&1 || true
+      guard_resource profile default
     fi
     guard_resource project "$INCUS_PROJECT"
-    if incus project delete "$INCUS_PROJECT" >/dev/null 2>&1; then
+    if reason="$(incus project delete "$INCUS_PROJECT" 2>&1)"; then
       ok "deleted project '$INCUS_PROJECT'"
     else
-      warn "could not delete project '$INCUS_PROJECT' (inspect: sudo incus project show $INCUS_PROJECT)"
+      die "could not delete project '$INCUS_PROJECT': ${reason:-Incus gave no reason} (inspect: sudo incus project show $INCUS_PROJECT)"
     fi
   else
     ok "project '$INCUS_PROJECT' absent"

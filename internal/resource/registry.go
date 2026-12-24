@@ -194,6 +194,11 @@ func Load(root string) (Registry, error) {
 	if err != nil {
 		return Registry{}, err
 	}
+	return LoadFrom(packages)
+}
+
+// LoadFrom is Load over profile packages the same operation already walked.
+func LoadFrom(packages []profile.Package) (Registry, error) {
 	specs := []ResourceSpec{}
 	bindings := []string{}
 	for _, pkg := range packages {

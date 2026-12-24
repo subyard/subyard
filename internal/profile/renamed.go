@@ -37,13 +37,9 @@ type IntroducedSetting struct {
 // copied assignment is the same literal the preset holds.
 var plainPresetAssignment = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)=([A-Za-z0-9._:/@,+-]*)$`)
 
-// LoadRenamedSettings reads every shipped profile's rename and introduction
-// declarations in package order. Packages without one declare neither.
-func LoadRenamedSettings(root string) ([]RenamedSetting, []IntroducedSetting, error) {
-	packages, err := Packages(root)
-	if err != nil {
-		return nil, nil, err
-	}
+// LoadRenamedSettings reads the rename and introduction declarations of walked
+// packages in package order. Packages without one declare neither.
+func LoadRenamedSettings(packages []Package) ([]RenamedSetting, []IntroducedSetting, error) {
 	result, introduced := []RenamedSetting{}, []IntroducedSetting{}
 	from, to := map[string]bool{}, map[string]bool{}
 	for _, pkg := range packages {

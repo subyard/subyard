@@ -92,13 +92,23 @@ func (definition Definition) Selected(yard string, environment map[string]string
 // Load uses only immutable shipped packages. No external registry or operator
 // code is loaded, and absence of a descriptor preserves existing profile hooks.
 func Load(root string) ([]Definition, error) {
-	packages, err := loadDeclarations(root, "profiles", "profile.json")
+	packages, err := Packages(root)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]Definition, 0, len(packages))
-	metadataInputs := make([]Metadata, 0, len(packages))
-	for _, shipped := range packages {
+	return LoadFrom(packages)
+}
+
+// LoadFrom is Load over packages the same operation already walked. The caller
+// never keeps a walk for a later operation.
+func LoadFrom(packages []Package) ([]Definition, error) {
+	declarations, err := packageDeclarations(packages)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]Definition, 0, len(declarations))
+	metadataInputs := make([]Metadata, 0, len(declarations))
+	for _, shipped := range declarations {
 		path, data := shipped.path, shipped.data
 		metadata, err := Decode(shippedName(path), data)
 		if err != nil {

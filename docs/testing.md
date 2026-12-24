@@ -11,7 +11,7 @@ Test selection still follows the skill's risk-based policy.
 | Task | Read |
 | --- | --- |
 | Documentation, formatting, or mechanical changes with unchanged behavior | No testing-guide or VM-guide sections are required; inspect the diff and use relevant syntax, link, or format validation. |
-| Behavior changes | [Keep tests proportional](#keep-tests-proportional), the affected row in [Coverage ownership](#coverage-ownership), and [Run the core checks](#run-the-core-checks). |
+| Behavior changes, new tests | [Keep tests proportional](#keep-tests-proportional), the affected row in [Coverage ownership](#coverage-ownership), and [Run the core checks](#run-the-core-checks). |
 | Long checks or observer work | [Execution and reporting principles](#execution-and-reporting-principles), including only your client's [Codex mechanics](#codex-mechanics) or [Claude Code mechanics](#claude-code-mechanics). |
 | VM checks | [Running tests](test-vms.md#running-tests), [Test lanes and gates](test-vms.md#test-lanes-and-gates), and [Fixture preflight](test-vms.md#fixture-preflight). |
 | Release preparation, acceptance, or publication | [Release publication](reference/release-publication.md), including the [agent release workflow](reference/release-publication.md#agent-release-workflow). |
@@ -43,9 +43,14 @@ Periodic E2E probes on `ci-probe/**` use their own push trigger.
 
 The `verify` check requires success from `verify-go`, `verify-shell` and `verify-profiles`.
 Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go` or
-`./tests/run.sh --shell` to select their checks. The profiles job runs profile permission
-checks before its build and runs the full profile suites including the installer prerequisite.
-Local and Release verification use the full `make verify` entrypoint.
+`./tests/run.sh --shell` to select their checks. `verify-shell` is a matrix of parallel parts, each
+running `--part I/N`; the `verify` check needs every part. The runner assigns each shell check of
+the suite manifests to exactly one part, so a new test needs no other registration.
+[`shell-seconds.txt`](../tests/suites/shell-seconds.txt) holds measured durations that only balance
+the parts; refresh it from CI logs when one part runs clearly longer. Part 1 also runs the syntax,
+preflight and manifest checks, ShellCheck and the adapter contracts. The profiles job runs
+profile permission checks before its build and runs the full profile suites including the
+installer prerequisite. Local and Release verification use the full `make verify` entrypoint.
 
 The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
 and `release/**` and over the base-to-head commit range on pull requests.
@@ -108,6 +113,22 @@ Go build/module caches are reused without adding tool dependencies to `go.mod`.
 
 Use the skill's [risk-based selection policy](../.agents/skills/subyard-dev-flow/SKILL.md#choose-checks-by-risk)
 for both adding tests and choosing which existing checks to run.
+
+Rules for a new test:
+
+1. Assert the result at the package's public boundary: files, exit code, refusal, question, or no
+   change.
+2. Do not test what a type, constructor, generator or linter already guarantees.
+3. Each behavior has one owning level. Testing it at a second level needs a stated reason.
+4. Name the product change that would make the test fail. If you cannot, do not add the test.
+5. Do not assert source text, extracted functions or copies of constants, except in an explicit
+   source-level contract.
+6. Tests of the test tooling cover only the honesty of its verdict, such as exit codes, candidate
+   identity and lease cleanup, not its wording.
+7. Put scale and combination matrices on pure functions; run one representative case with real
+   processes.
+8. Build the smallest environment that shows the behavior. Load the shipped configuration only to
+   test that configuration.
 
 A fixture must not repeat a product command until it succeeds. Fix nondeterminism in the
 product and assert the first invocation's result. Bounded waits for observable conditions
@@ -300,6 +321,7 @@ including the Periodic aliases for split P0 lanes.
 | Guest temporary storage | `go:adapters/reconcileruntime`: `TestDiskTmpGuestPolicy`, `TestDiskTmpPolicyWaitsForGuestBoot`, `TestDiskTmpPendingDistinguishesReboot`, `TestDiskTmpCheckReportsEveryIndependentFinding`, `TestDiskTmpAgeingKeepsReferencedEntries`, `TestDiskTmpPolicyRollsBackToPublishedRelease`, `TestProvisionDiagnosticNamesEveryUnmetCondition` | `tests/create-subyard-docker-apparmor.sh`: ordinary creation, post-restart boot completion before VM network inspection, remote fixture image inputs in an isolated project, configured cloud-image user provisioning and existing-yard preservation; `tests/release-candidate.sh`: fresh native bootstrap context, failed inspection refusal and container/VM restart identities | `dev/e2e/disk-tmp-acceptance.sh`, Periodic-only nested `periodic:disk-tmp-acceptance`: installed minimal container/VM creation, safe active-tmpfs transition, native reboot, runtime ageing of unreferenced entries and policy rollback | Common guest storage policy/readiness changes |
 | Disk-/tmp migration restarts | `go:migration`: safety before stop, approved session-interrupting stop, stopped-yard no-op, marker completion and identity/cancellation guards; `go:cli`: pre-execution decline, marker-derived readiness and retry; `go:releasetransition`: interrupted per-yard rows | `tests/agent-e2e.sh`: single-history dispatch and owned cleanup; `go:adapters/incusclient`: sealed-engine CPU helper | `dev/e2e/p0-acceptance.sh --slot N --lane yard-maintenance`: published anchor → hop update, then explicitly synthetic pending-marker/foreign-policy drift on both running VM yards and the frozen candidate's zero-step update and its current-release retry: upfront disclosure and decline, approved live SSH session interruption and the VM start policy grant, isolated guest preflight failure, ready warnings, UUID/data preservation, read-only check and marker-only retry | Disk-/tmp migration, CPU helper, selected guest init admission or maintenance lane changes |
 | Same-host network policy: links, isolation, spoofing and reboot | `go:yardnetwork`: planner, policy, ingress and service contracts including clean bounded stops | `tests/init-network-convergence.sh`, `tests/lib-power-network.sh`: shell network convergence and boot ordering | `dev/e2e/yard-network-policy.sh --slot N`, Periodic-only `periodic:yard-network-policy`: on a fresh VM, which it refuses otherwise: installed frozen candidate, three real yards, isolation enabled by the first init on a new host, saved and isolated links, spoofing refusal, host reboot with resumed policy, isolated and final teardown | Network policy, ACL, NIC binding or network power changes |
+| Full uninstall when Incus keeps a yard's project | `go:cli`: `TestFullTeardownFinishesAfterTheProjectWasLeft`: the first failure, the resume and refused foreign changes, also after an earlier release's policy cleanup | `tests/teardown-runtime-preservation.sh`: the physical leaf stops with Incus's reason; `go:adapters/incusclient`: the saved state rebuilds the approved bindings | `p0:nested-teardown` and `vm:p0-full-uninstall` remove projects whose default profile still has its devices | Project deletion, its order with the network policy cleanup, or what a resumed full uninstall accepts |
 | Teardown that keeps data | `go:cli`: `TestTeardownKeepDataAcceptsOnlyTheNetworkPolicyCleanup`; the `TestLeftoverServiceRegistration*` tests cover the service registration that a late teardown failure leaves | `go:adapters/incusclient`: teardown inventory and physical guard bindings | `p0:nested-teardown`: `--keep-data` of an isolated inner yard exits 0 and keeps its `/srv` data, then an ordinary teardown removes the rest | Teardown verification or inventory, what the network policy restores at removal, service registration, or the proof that its recorded instance is gone |
 | Host NetworkManager guard and admin uplink | `go:adapters/hostruntime`: the shared `tests/fixtures/nm-guard-vectors` rule, `nm-guard-formats`, `nm-guard-static` and `nm-guard-state` fixtures, the unread refusal, missing, foreign and unreadable records, the file identity binding, a linked guard read as `unbound`, the `unbound` init-then-reboot remedy, bridge state and route errors reported together, reboot reminder; `go:adapters/reconcileruntime`: the separate `network-guard` stage; `go:releasetransition`: the `nm-device-guard-v1` rollback boundary | `tests/lib-power-network.sh`: the same fixtures and `tests/fixtures/nm-list-selects.txt`, a failure on any NetworkManager reload or restart, the unread first write and stop with a missing or foreign record, the reboot that loads it, bridge names refreshing only the identity, hand restores and retargeted links read as `unbound`, a crash between publish and record, the early stop after an unread or truncated-guard migration and a failed record write, `managed=1` and edited-out repairs recorded unread, NetworkManager starting during the write, failed record and boot ID reads, failed link reads that void migration evidence, failed reads reported with independent refusals, persisted yard-owned bridge names and live pins for the selected yard, failed inventories, refusals together without changes, failed nmcli reads, inactive NetworkManager, teardown, provable and undecidable migration lists; `tests/install-incus-data-home.sh`: no reload or restart; `tests/init-network-convergence.sh`: planning drift | `dev/e2e/nm-admin-uplink.sh --slot N --lane fresh`: first init stop, `eth9` veth, tap, start refused by a later `managed=1` section, guest restart, managed foreign bridge and guarded pending yard bridge across reboot, teardown | NetworkManager guard, its validators or route-device checks |
 | Evidence reuse and gate completeness | `tests/release-acceptance.sh`: command/source/assets/helper/environment binding, tamper, incomplete and inherited-chain refusal | Existing `import`/`transfer`, validated by `load_bound`; execution prints direct/inherited reuse reason | Required fresh/continuous/full gates remain separate | Evidence/runner/dependency changes; T1; an equal executable alone is insufficient |
@@ -759,6 +781,7 @@ small native fixtures; mass Git-root generation belongs only to the
 Use `./tests/run.sh --shell TEST.sh ...` for selected manifest entries. CI passes
 `--shuffle SEED` to the core shell and profile runners. Both print the seed for replay.
 The core runner shuffles across unit, contract and integration suites after preflight and build.
+`./tests/run.sh --shell --part I/N` runs one CI part; it takes no test names.
 
 The runner prints one start/result line per check and a final `SUMMARY` with its
 status, check count, elapsed seconds and original exit code. Successful check output
@@ -776,7 +799,7 @@ result. Durations use Bash's elapsed seconds and may be zero for short checks. S
 invocations never overwrite each other's results. Local core logs keep the newest 10 runs
 under `.build/test-runs`.
 On failure, CI uploads each affected job's verification console output and any core logs
-and summaries as `ci-host-free-<go|shell|profiles>-<attempt>`. Release uploads its full
+and summaries as `ci-host-free-<go|shell-<part>|profiles>-<attempt>`. Release uploads its full
 `make verify` output, core logs and summaries as `release-host-free-<attempt>`. Both retain
 these artifacts for seven days. Read the summary first and open only the relevant log when
 a check fails.

@@ -235,7 +235,7 @@ for age, endpoint in (("1470", "cancel"), ("1560", "force-cancel")):
 
 for lane, command, standalone, extra in (
     ("go", "./tests/run.sh --go", "make cli-docs-check", "make lint 2>&1 | tee .build/ci-logs/lint.log"),
-    ("shell", './tests/run.sh --shell --shuffle "$GITHUB_RUN_ID"', "bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"),
+    ("shell", './tests/run.sh --shell --part "$PART" --shuffle "$GITHUB_RUN_ID"', "bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"),
     ("profiles", "}", "bash dev/test-profiles.sh --e2e --list",
      'make build VERSION=0.42.0-test &&\n'
      '    bash dev/test-profiles.sh --shuffle "$GITHUB_RUN_ID"'),
@@ -246,9 +246,21 @@ for lane, command, standalone, extra in (
         assert contract in runs(job["steps"]), (lane, contract)
     diagnostics = select_step(job, name="Preserve failed host-free diagnostics")
     assert diagnostics["if"] == "failure()"
-    assert diagnostics["with"]["name"] == "ci-host-free-" + lane + "-${{ github.run_attempt }}"
+    artifact = "shell-${{ matrix.part }}" if lane == "shell" else lane
+    assert diagnostics["with"]["name"] == "ci-host-free-" + artifact + "-${{ github.run_attempt }}"
     if lane != "profiles":
         assert ".build/test-runs/" in diagnostics["with"]["path"].splitlines()
+
+# The parts together cover every core shell check, and each other step runs in one of them.
+# `needs.verify-shell.result` is success only when every part succeeded.
+shell_job = ci["verify-shell"]
+shell_parts = shell_job["strategy"]["matrix"]["part"]
+assert shell_job["strategy"]["matrix"].keys() == {"part"} and shell_parts == list(range(1, len(shell_parts) + 1))
+assert "if" not in shell_job and "continue-on-error" not in shell_job
+core_shell = select_step(shell_job, name="Core shell verification")
+assert core_shell["env"]["PART"] == "${{ matrix.part }}/${{ strategy.job-total }}" and "if" not in core_shell
+for once in ("bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"):
+    assert select_step(shell_job, run=once)["if"] == "matrix.part == 1", once
 
 gate = ci["verify"]
 assert set(gate["needs"]) == {"verify-go", "verify-shell", "verify-profiles"}

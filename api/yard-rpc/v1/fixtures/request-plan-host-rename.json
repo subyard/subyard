@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-host-rename",
+  "operationId": "operation-host-rename",
+  "method": "operation.plan",
+  "params": {
+    "command": "host",
+    "arguments": [
+      "rename",
+      "owner-renamed"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

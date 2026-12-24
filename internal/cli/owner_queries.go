@@ -63,6 +63,14 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 				Context: structuredCommandContext(handler.loaded),
 			}
 		},
+		ConfigRefusals: func(err error) ([]ownerapi.SettingsRefusal, bool) {
+			data := configRefusalData(err).Bounded()
+			refusals := make([]ownerapi.SettingsRefusal, 0, len(data.Refusals))
+			for _, refusal := range data.Refusals {
+				refusals = append(refusals, ownerapi.SettingsRefusal{Code: refusal.Code, Text: refusal.Text, Next: refusal.Next})
+			}
+			return refusals, data.Incomplete || data.Omitted != 0
+		},
 		InspectGit: func(ctx context.Context, record configsync.SourceRecord) ownerapi.GitState {
 			state := handler.cli.inspectConfigGit(ctx, record.Checkout)
 			verifyConfigGitRegistration(record, &state)
@@ -96,6 +104,25 @@ func (handler *rpcHandler) settingsList() (ownerapi.SettingsList, error) {
 	}
 	result, err := handler.ownerQueries().SettingsList()
 	return result, ownerQueryError(err)
+}
+
+// settingsValidate reads the sources itself, so it also answers when the
+// session's own configuration does not load.
+func (handler *rpcHandler) settingsValidate() (ownerapi.SettingsValidation, error) {
+	if err := handler.requireQueryOwner(); err != nil {
+		return ownerapi.SettingsValidation{}, err
+	}
+	return handler.ownerQueries().SettingsValidate(handler.cli.configSourceEnvironment()), nil
+}
+
+// hostList answers from the registry of the engine that runs the session,
+// whatever yard the session is bound to.
+func (handler *rpcHandler) hostList() (ownerapi.HostList, error) {
+	result, err := handler.ownerQueries().HostList()
+	if err != nil {
+		return ownerapi.HostList{}, &rpc.Error{Code: rpc.CodeOwnerInventoryFailed, Message: "the host identity or the registry of connected hosts is unavailable or invalid"}
+	}
+	return result, nil
 }
 func (handler *rpcHandler) hostSyncStatus(ctx context.Context) (ownerapi.HostSyncStatus, error) {
 	if err := handler.requireQueryOwner(); err != nil {

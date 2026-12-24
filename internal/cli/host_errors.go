@@ -193,7 +193,8 @@ func (cli *CLI) publishAfterCommand(ctx context.Context, definition command.Defi
 		if loaded.Context.Paths.OperatorHome == "" {
 			loaded.Context.Paths.OperatorHome = firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"])
 		}
-		for _, name := range cli.configSyncLocalYards(loaded) {
+		names, _ := cli.configSyncLocalYards(loaded)
+		for _, name := range names {
 			if target, err := cli.loadInventoryLoaded(name, loaded); err == nil {
 				cli.publishHostErrors(ctx, target.Context)
 			}
