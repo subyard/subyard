@@ -20,13 +20,21 @@ case "${1:-}" in
   --go) selection=go; shift ;;
   --shell) selection=shell; shift ;;
 esac
-usage() { printf 'Usage: %s [--go|--shell] [--shuffle SEED] [TEST.sh ...]\n' "$0" >&2; exit 2; }
+usage() { printf 'Usage: %s [--go|--shell] [--part I/N] [--shuffle SEED] [TEST.sh ...]\n' "$0" >&2; exit 2; }
+part=1 parts=1
+if [ "${1:-}" = --part ]; then
+  # One of N disjoint parts of the shell checks; all N together run each check once.
+  [[ "${2:-}" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ && "$selection" = shell ]] || usage
+  part="${BASH_REMATCH[1]}" parts="${BASH_REMATCH[2]}"
+  [ "$part" -le "$parts" ] || usage
+  shift 2
+fi
 seed=''
 if [ "${1:-}" = --shuffle ]; then
   [[ "${2:-}" =~ ^[0-9]+$ && "$selection" != go ]] || usage
   seed="$2"; shift 2
 fi
-[ "$#" -eq 0 ] || [ "$selection" = shell ] || usage
+[ "$#" -eq 0 ] || [[ "$selection" = shell && "$parts" -eq 1 ]] || usage
 declare -A requested=()
 for test_name in "$@"; do
   [[ "$test_name" =~ ^[a-zA-Z0-9_-]+\.sh$ ]] && grep -Fxq -- "$test_name" "$ROOT"/tests/suites/{preflight,unit,contract,integration}.list \
@@ -190,7 +198,7 @@ selected_test() {
   [ "${#requested[@]}" -eq 0 ] || [ -n "${requested[$1]:-}" ]
 }
 
-if [ "$selection" != go ]; then
+if [ "$selection" != go ] && [ "$part" -eq 1 ]; then
   run_check syntax check_syntax
   while IFS= read -r test_name; do
     case "$test_name" in '' | '# '*) continue ;; esac
@@ -223,7 +231,7 @@ if [ "$selection" != shell ]; then
   run_check observation-fuzz go -C "$ROOT" test ./internal/observation -run '^$' -fuzz '^FuzzValidateJSON$' -fuzztime=1000x
 fi
 [ "$selection" != go ] || { run_check checkout-unchanged check_checkout_unchanged; exit 0; }
-run_check manifests check_manifests
+[ "$part" -ne 1 ] || run_check manifests check_manifests
 
 shell_plan() {
   local suite test_name
@@ -236,7 +244,29 @@ shell_plan() {
   done
 }
 
+# Every line goes to exactly one part, the longest first to the least loaded one.
+part_plan() {
+  python3 -c 'import sys
+part, parts = int(sys.argv[1]), int(sys.argv[2])
+seconds = {}
+with open(sys.argv[3], encoding="utf-8") as source:
+    for line in source:
+        if line.strip() and not line.startswith("#"):
+            value, name = line.split()
+            seconds[name] = int(value)
+checks = sys.stdin.read().splitlines()
+weight = {check: seconds.get(check.split("\t")[1], 5) for check in checks}
+loads = [seconds.get("part-1", 0)] + [0] * (parts - 1)
+owner = {}
+for check in sorted(checks, key=lambda check: (-weight[check], check)):
+    owner[check] = loads.index(min(loads))
+    loads[owner[check]] += weight[check]
+print("\n".join(check for check in checks if owner[check] == part - 1))' \
+    "$part" "$parts" "$ROOT/tests/suites/shell-seconds.txt"
+}
+
 plan="$(shell_plan)"
+[ "$parts" -eq 1 ] || plan="$(part_plan <<< "$plan")"
 if [ -n "$seed" ] && [ -n "$plan" ]; then
   plan="$(python3 -c 'import random, sys
 checks = sys.stdin.read().splitlines()

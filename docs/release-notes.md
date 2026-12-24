@@ -13,6 +13,10 @@
   host's inventory. Replace the link with the file or directory itself.
 - This also applies when Git settings define the yard: the linked local file was silently ignored.
 
+### Faster commands
+
+- Every `yard` command reads the shipped profile packages once at start instead of three times.
+
 ### `yard init --continue-legacy` removed
 
 - `--continue-legacy` is gone. A yard that was initialized with it needs nothing special: after the
