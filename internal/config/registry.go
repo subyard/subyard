@@ -133,8 +133,16 @@ func LocalYardSettingsFile(yardsDir, name string, readers ...func(string) (bool,
 		exists = readers[0]
 	}
 	paths := LocalYardSettingsCandidates(yardsDir, name)
-	return selectSettingsFile(paths[0], paths[1],
+	path, err := selectSettingsFile(paths[0], paths[1],
 		"yards/"+name+"/config.env", "yards/"+name+".env", exists)
+	if err != nil {
+		// Behind a link to a file, the failed read does not name the link.
+		directory := filepath.Join(yardsDir, name)
+		if info, linkErr := os.Lstat(directory); linkErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", linkedYardDirectory(directory)
+		}
+	}
+	return path, err
 }
 
 // ReadLocalYardSettingsSnapshot selects the local file in the caller's view
@@ -175,6 +183,10 @@ func yardRegistrationCandidates(configHome, name, local string, reset bool) []st
 	return candidates
 }
 
+func linkedYardDirectory(path string) error {
+	return sourceError(path, 0, "", "yard directory", "must be a real directory, not a symbolic link. Replace the link with the directory itself", nil)
+}
+
 func findFirstYardFile(candidates []string, name string) (string, error) {
 	for _, candidate := range candidates {
 		if filepath.Base(candidate) == "config.env" {
@@ -186,7 +198,7 @@ func findFirstYardFile(candidates []string, name string) (string, error) {
 				return "", err
 			}
 			if info.Mode()&os.ModeSymlink != 0 {
-				return "", sourceError(filepath.Dir(candidate), 0, "", "yard directory", "must be a real directory, not a symbolic link. Replace the link with the directory itself", nil)
+				return "", linkedYardDirectory(filepath.Dir(candidate))
 			}
 			if !info.IsDir() {
 				continue

@@ -8,9 +8,10 @@
   or whose settings file is not a regular file, is no longer treated as unregistered. Before, a
   network change could close its approved public ingress, and another yard could be given its port.
 - Links are still not followed. `yard network status` and `yard security` name the yard with the reason
-  and check the others. Commands that need every yard, such as network changes, `yard init` of
-  another yard and `yard teardown --full`, refuse, and `yard yards` and `yard list` cannot refresh this
-  host's inventory. Replace the link with the file or directory itself.
+  and check the others. Commands that need every yard, such as `yard update`, `yard migrate`, network
+  changes, `yard init` of another yard and `yard teardown --full`, refuse before any change, and
+  `yard yards` and `yard list` cannot refresh this host's inventory. Replace the link with the file or
+  directory itself.
 - This also applies when Git settings define the yard: the linked local file was silently ignored.
 
 ### Faster commands

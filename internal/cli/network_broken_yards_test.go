@@ -232,6 +232,9 @@ func TestUnreadRegistrationsAreNotAbsent(t *testing.T) {
 			return errors.Join(os.Rename(settings, moved), os.Mkdir(settings, 0o700))
 		}, file},
 		{"linked directory", func(settings, moved string) error { return link(moved, filepath.Dir(settings)) }, directory},
+		{"directory linked to a file", func(settings, moved string) error {
+			return errors.Join(os.Rename(filepath.Dir(settings), moved), os.Symlink(filepath.Join(moved, "config.env"), filepath.Dir(settings)))
+		}, directory},
 		{"directory without settings", func(settings, moved string) error { return os.Rename(settings, moved) }, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {

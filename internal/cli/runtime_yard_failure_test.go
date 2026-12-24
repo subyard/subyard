@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -277,6 +278,23 @@ func TestRuntimeOwnerRetiresStalePendingRecords(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("stale record was kept: %v", err)
+	}
+}
+
+// An update refuses beside a yard whose settings file is a link: older
+// releases ignored that yard, so its host first meets the refusal here.
+func TestUpdateInspectionNamesALinkedYard(t *testing.T) {
+	scenario := newYardFailureScenario(t, true, true, "default", "named")
+	settings := filepath.Join(scenario.request.ConfigHome, "yards", "named", "config.env")
+	if err := errors.Join(os.Rename(settings, settings+".moved"), os.Symlink(settings+".moved", settings)); err != nil {
+		t.Fatal(err)
+	}
+	response := scenario.invoke(t, releasetransition.ProcessInspect, nil)
+	if response.Inspection == nil || !slices.ContainsFunc(response.Inspection.Blockers, func(blocker releasetransition.Blocker) bool {
+		return strings.Contains(blocker.Message, "yards/named/config.env (local yard settings): must be a regular file") && blocker.Retry != ""
+	}) {
+		payload, _ := json.Marshal(response)
+		t.Fatalf("inspection: %s", payload)
 	}
 }
 
