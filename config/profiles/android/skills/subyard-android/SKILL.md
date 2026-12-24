@@ -25,6 +25,7 @@ android-broker run --device phone --api 35 -- ./gradlew :app:connectedDebugAndro
 to avoid a daemon retaining a previous lease's ADB port. With `acquire`, use `--no-daemon`.
 Keep `ANDROID_SERIAL`, `ADB_SERVER_SOCKET` (adb CLI) and `ANDROID_ADB_SERVER_PORT`
 (AGP/ddmlib loopback port): the serial alone does not identify an allocation.
+A green `connected*` build with 0 tests means the tests did not run: check the count in the result XML.
 `adb forward`/`adb reverse` ports stay inside the emulator's private network.
 
 To show the operator your screen, `acquire --lease-file ABSOLUTE_PATH`, keep renewing it and run
