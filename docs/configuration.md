@@ -50,6 +50,8 @@ Run `yard config paths` to resolve these roles for the current installation and 
 Immutable shipped defaults stay in the installed runtime and do not belong in the configuration root.
 
 Managed configuration paths must be real (not symbolic links), operator-owned files and directories.
+A yard whose local settings file or `yards/NAME` directory is a link is registered but broken: it is
+refused with the reason, also when Git settings define the yard.
 Subyard rejects any managed path that is writable by its group or by other users. The operator may
 choose the group and other read bits for existing files; Subyard does not treat those read bits as a
 confidentiality policy. New sensitive files are created with mode `0600` by default, without

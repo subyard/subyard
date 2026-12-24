@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 func installLegacySync(t *testing.T, fixture *syncFixture) Manifest {
@@ -384,5 +385,21 @@ func TestConfigSyncManifestCannotOwnOtherStorageRoles(t *testing.T) {
 			assertSyncTestFile(t, filepath.Join(fixture.configHome, "config.env"), "DEV_UID=2233\n", 0o600)
 			assertSyncTestFile(t, HostIDPath(fixture.configHome), "owner-a\n", 0o600)
 		})
+	}
+}
+
+func TestSyncRefusesALinkedYardDirectory(t *testing.T) {
+	fixture := newSyncFixture(t, "owner-a")
+	fixture.writeSource("shared/config.env", "YARD_IMAGE=images:debian/13\n")
+	fixture.commit("initial")
+	yards := filepath.Join(fixture.configHome, "yards")
+	if err := os.MkdirAll(yards, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(testkit.TempDir(t), filepath.Join(yards, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildPlan(fixture.options(false)); err == nil || !strings.Contains(err.Error(), "unsafe configuration directory") {
+		t.Fatalf("BuildPlan() error = %v, want the linked yard directory refused", err)
 	}
 }

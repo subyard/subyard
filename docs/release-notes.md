@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Yards registered through a symbolic link
+
+- A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
+  or whose settings file is not a regular file, is no longer treated as unregistered. Before, a
+  network change could close its approved public ingress, and another yard could be given its port.
+- Links are still not followed. `yard network status` and `yard security` name the yard with the reason
+  and check the others. Commands that need every yard, such as network changes, `yard init` of
+  another yard and `yard teardown --full`, refuse, and `yard yards` and `yard list` cannot refresh this
+  host's inventory. Replace the link with the file or directory itself.
+- This also applies when Git settings define the yard: the linked local file was silently ignored.
+
 ### `yard init --continue-legacy` removed
 
 - `--continue-legacy` is gone. A yard that was initialized with it needs nothing special: after the
