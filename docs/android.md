@@ -264,7 +264,7 @@ caller's other options; Gradle honors it over `org.gradle.daemon=true` in a proj
 choice; other `org.gradle.daemon.*` properties do not count.
 The build, or Gradle's single-use daemon when the project's JVM arguments require one, stays inside the
 lease and exits with it; the yard's Gradle caches are still reused. `acquire` does not change Gradle
-settings: with an explicit lease, pass `--no-daemon`.
+settings: with an explicit lease, `--no-daemon` is required.
 
 AGP 9.5 runs connected tests in a separate Gradle worker that starts without the variables above, so
 its `adb` would use the default server on port 5037 and find no device. The SDK's `platform-tools/adb`
@@ -274,9 +274,10 @@ is therefore a small wrapper around the unmodified `platform-tools/.subyard/adb`
 parent process, of the same user, that has a lease. Without one, `adb` runs as usual. With `acquire`,
 this works when Gradle itself starts with the printed variables. Inside a container only the
 container's own processes count.
-A Gradle daemon kept by choice stays with the lease it started in: after that lease ends, `adb` in its
-workers reports `the emulator lease this process was started in has ended` and fails, also when a
-build in another lease reuses the daemon.
+A Gradle daemon kept by choice stays with the lease it started in. While that lease lives, a build in
+another lease that reuses the daemon runs its connected tests on the first lease's emulator; the serial
+is the same in every lease and does not show it. After that lease ends, `adb` in the daemon's workers
+reports `the emulator lease this process was started in has ended` and fails.
 
 When its workers find no device, AGP can still report `BUILD SUCCESSFUL` with 0 tests. After a green
 `connected*` build, check the number of tests in the result XML under

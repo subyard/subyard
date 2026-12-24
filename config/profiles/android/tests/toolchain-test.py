@@ -110,6 +110,19 @@ def selected_checks():
             path.write_bytes(content + b'#')
             assert not toolchain.verify(destination, 'platform-tools', replacement)
             path.write_bytes(content)
+        # Even a receipt that matches such a payload cannot stand in for a runnable original.
+        installed_receipt = (destination / '.subyard-toolchain.json').read_text()
+        original.chmod(0o644)
+        assert not toolchain.verify(destination, 'platform-tools', replacement)
+        content = original.read_bytes()
+        original.unlink()
+        (destination / '.subyard-toolchain.json').write_text(json.dumps(dict(
+            receipt, payload_sha256=toolchain.payload_digest(destination))))
+        assert not toolchain.verify(destination, 'platform-tools', replacement)
+        original.write_bytes(content)
+        original.chmod(0o755)
+        (destination / '.subyard-toolchain.json').write_text(installed_receipt)
+        assert toolchain.verify(destination, 'platform-tools', replacement)
         # Another wrapper is refused even with a matching receipt, as is an SDK without one.
         wrapper.write_text('#!/bin/sh\n')
         (destination / '.subyard-toolchain.json').write_text(json.dumps(dict(
