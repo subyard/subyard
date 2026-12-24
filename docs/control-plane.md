@@ -340,7 +340,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -428,7 +428,10 @@ The [Yard RPC v1 schemas and golden frames](../api/yard-rpc/v1/README.md) descri
 language-neutral desktop contract. `profile.list` (`profile-list-v1`) projects the current profile
 catalog, selection provenance, role eligibility and observed native convergence without starting a
 stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effective settings and
-provenance, preserving multiline and list representations. `host.sync.status`
+provenance, preserving multiline and list representations. `settings.validate`
+(`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
+own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
+pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
 it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
@@ -3800,7 +3803,8 @@ An older installed broker can be registered and observed without restart; fencin
 before using old command names, preventing fallback to a historical owner's selected-yard routing.
 Owner-service SSH transport uses trusted installation paths independently of the controller's workspace
 configuration. If the RPC session yard is invalid, the existing stdio endpoint advertises a reduced
-capability set and accepts only declared owner-service plan, execute and discard calls. Other reads
+capability set. It answers `settings.validate` and `host.list` and accepts only declared
+owner-service plan, execute and discard calls. Other reads
 and mutations requiring an unadvertised capability return `capability_missing` before native effects;
 undeclared methods return `method_not_found`. Planning a non-service command in this reduced context
 still returns `owner_configuration_invalid`. A service plan resolves its real runtime context before

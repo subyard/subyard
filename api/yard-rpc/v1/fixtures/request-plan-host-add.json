@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-host-add",
+  "operationId": "operation-host-add",
+  "method": "operation.plan",
+  "params": {
+    "command": "host",
+    "arguments": [
+      "add",
+      "owner-alias"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

@@ -329,6 +329,9 @@
                   },
                   "url": {
                     "type": "string"
+                  },
+                  "endpoint": {
+                    "type": "string"
                   }
                 },
                 "required": [

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Settings
+
+- `yard config fields` now says in one line what each setting does.
+- The plan of `yard config set` and `config unset` now says when the change takes effect: with the
+  next command, or after `yard init` or `yard config apply` of the yards it names.
+- After a rollback to 0.42.0 or earlier, `yard update --rollback` cannot return to this release,
+  because the older release does not read its profile descriptions. Return with
+  `yard update --version VERSION`.
+
+### Desktop clients
+
+- Yard RPC contract revision 7 adds `settings.validate`, which checks the configuration of every
+  local yard even when it does not load, `host.list`, which lists the connected hosts and their
+  pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
+  the `endpoint` of a shared resource, which engines already send since 0.39.0.
+
 ### Teardown that keeps data
 
 - `yard teardown --keep-data` of an isolated yard no longer ends with `teardown did not preserve an
