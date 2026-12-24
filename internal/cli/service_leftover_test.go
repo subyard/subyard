@@ -24,9 +24,29 @@ import (
 type leftoverIncus struct {
 	*testkit.Incus
 	stateErr, listErr error
+	// checkStorage sees the pool, volume and network of every state read.
+	checkStorage func(pool, volume, network string)
+}
+
+// requireStorage refuses a state read of other storage or another network
+// than the yard's.
+func (incus *leftoverIncus) requireStorage(t *testing.T, loaded config.Loaded) {
+	t.Helper()
+	want := [3]string{loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge}
+	if slices.Contains(want[:2], want[2]) {
+		t.Fatalf("fixture cannot tell the targets apart: %q", want)
+	}
+	incus.checkStorage = func(pool, volume, network string) {
+		if got := [3]string{pool, volume, network}; got != want {
+			t.Errorf("state read of %q, want %q", got, want)
+		}
+	}
 }
 
 func (incus *leftoverIncus) ReconcileState(ctx context.Context, project, instance, pool, volume, network string) (ports.ReconcileState, error) {
+	if incus.checkStorage != nil {
+		incus.checkStorage(pool, volume, network)
+	}
 	if incus.stateErr != nil {
 		return ports.ReconcileState{}, incus.stateErr
 	}
@@ -117,6 +137,7 @@ func (fixture *leftoverFixture) run(t *testing.T, arguments []string, between fu
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture.incus.requireStorage(t, loaded)
 	definition := command.Definition{Name: "service", Family: command.FamilyService, Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 	if arguments[0] != "service" {
 		definition, _ = fixture.program.manifest.Lookup(arguments[0])

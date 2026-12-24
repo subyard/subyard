@@ -79,11 +79,11 @@ type recreationIncus struct {
 	reconcileErr error
 }
 
-func (incus *recreationIncus) ReconcileState(ctx context.Context, project, instance, bridge, pool, volume string) (ports.ReconcileState, error) {
+func (incus *recreationIncus) ReconcileState(ctx context.Context, project, instance, pool, volume, network string) (ports.ReconcileState, error) {
 	if incus.reconcileErr != nil {
 		return ports.ReconcileState{}, incus.reconcileErr
 	}
-	return incus.Incus.ReconcileState(ctx, project, instance, bridge, pool, volume)
+	return incus.Incus.ReconcileState(ctx, project, instance, pool, volume, network)
 }
 
 // recreationPlatform records the approved stop that precedes teardown.

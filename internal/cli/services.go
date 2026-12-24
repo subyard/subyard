@@ -486,7 +486,7 @@ func (cli *CLI) serviceRuntime(ctx context.Context, loaded config.Loaded, defini
 		return "", "", serviceRuntimeUnproven("runtime does not match its declared infrastructure service")
 	}
 	incus, _ := cli.statusPorts()
-	state, err := incus.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Context.IncusBridge, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"])
+	state, err := incus.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge)
 	if err != nil {
 		return "", "", err
 	}
@@ -692,7 +692,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 		selection = &serviceSelection{definition: definition, record: record, registry: registry, publication: publication}
 		if request.action == "install" && record.UUID == "" {
 			incus, _ := cli.statusPorts()
-			native, err := incus.ReconcileState(ctx, record.Project, record.Instance, prepared.Loaded.Context.IncusBridge, prepared.Loaded.Environment["SRV_POOL"], prepared.Loaded.Environment["SRV_VOLUME"])
+			native, err := incus.ReconcileState(ctx, record.Project, record.Instance, prepared.Loaded.Environment["SRV_POOL"], prepared.Loaded.Environment["SRV_VOLUME"], prepared.Loaded.Context.IncusBridge)
 			if err != nil {
 				return err
 			}

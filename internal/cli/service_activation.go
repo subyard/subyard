@@ -105,7 +105,7 @@ func (cli *CLI) bindServiceRegistrationActivation(request releasetransition.Proc
 						}
 						selected = true
 						incus, _ := cli.statusPorts()
-						state, err := incus.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Context.IncusBridge, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"])
+						state, err := incus.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge)
 						if err == nil && !state.InstanceFound {
 							continue
 						}
