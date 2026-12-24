@@ -10,6 +10,7 @@
   "settings": [
     {
       "name": "ORCA_ADVERTISE_HOST",
+      "summary": "Host name that clients use to reach Orca",
       "type": "string",
       "scopes": [
         "shipped",
@@ -23,6 +24,7 @@
     },
     {
       "name": "ORCA_HOST_PORT",
+      "summary": "Host port for Orca",
       "type": "port",
       "scopes": [
         "shipped",

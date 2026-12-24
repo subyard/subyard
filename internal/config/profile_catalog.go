@@ -117,7 +117,7 @@ func BuildCatalog(profiles []profile.Metadata, agents []profile.IntegrationMetad
 		settings := slices.Clone(owner.Settings)
 		for _, input := range owner.Inputs {
 			value := input.Value
-			settings = append(settings, profile.Setting{Name: input.Name, Type: input.Type, Scopes: []string{"shipped"}, Application: "yard-init", Default: &value})
+			settings = append(settings, profile.Setting{Name: input.Name, Summary: "Shipped input of this integration", Type: input.Type, Scopes: []string{"shipped"}, Application: "yard-init", Default: &value})
 		}
 		owners = append(owners, settingsOwner{"integration:" + owner.Name, settings})
 	}
@@ -127,7 +127,7 @@ func BuildCatalog(profiles []profile.Metadata, agents []profile.IntegrationMetad
 				return Catalog{}, fmt.Errorf("profile %s setting %s collides with an existing setting", owner.Name, setting.Name)
 			}
 			definition := SettingDefinition{
-				Name: setting.Name, Kind: SettingScalar, Type: SettingValueType(setting.Type),
+				Name: setting.Name, Summary: setting.Summary, Kind: SettingScalar, Type: SettingValueType(setting.Type),
 				Syncable: setting.Syncable, Merge: "replace", Owner: owner.Name,
 				Optional: setting.Optional, Minimum: setting.Minimum, Maximum: setting.Maximum,
 				HostListener: setting.HostListener, DefaultFrom: setting.DefaultFrom, Enum: slices.Clone(setting.Enum),

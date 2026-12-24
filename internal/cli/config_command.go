@@ -214,7 +214,7 @@ func (cli *CLI) writeConfigFields(loaded config.Loaded, requested string) int {
 		return 0
 	}
 	writer := tabwriter.NewWriter(cli.options.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(writer, "SETTING\tKIND\tTYPE\tDEFAULT\tSCOPES\tSYNCABLE\tMERGE\tAPPLIES\tOWNER")
+	fmt.Fprintln(writer, "SETTING\tKIND\tTYPE\tDEFAULT\tSCOPES\tSYNCABLE\tMERGE\tAPPLIES\tOWNER\tSUMMARY")
 	for _, definition := range config.ResolvedSettingCatalog(loaded) {
 		defaultValue := "<none>"
 		if definition.HasDefault {
@@ -222,10 +222,10 @@ func (cli *CLI) writeConfigFields(loaded config.Loaded, requested string) int {
 				definition.Default, definition.Sensitive, true,
 			)
 		}
-		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			definition.Name, definition.Kind, definition.Type,
 			defaultValue, settingScopeList(definition.Scopes), yesNo(definition.Syncable),
-			definition.Merge, definition.Application, definition.Owner)
+			definition.Merge, definition.Application, definition.Owner, definition.Summary)
 	}
 	_ = writer.Flush()
 	fmt.Fprintln(cli.options.Stdout,
@@ -595,6 +595,9 @@ func sortedSet(values map[string]struct{}) []string {
 
 func writeSettingDefinition(output io.Writer, definition config.SettingDefinition) {
 	fmt.Fprintf(output, "setting: %s\n", definition.Name)
+	if definition.Summary != "" {
+		fmt.Fprintf(output, "summary: %s\n", definition.Summary)
+	}
 	fmt.Fprintf(output, "kind: %s\n", definition.Kind)
 	fmt.Fprintf(output, "type: %s\n", definition.Type)
 	defaultValue := "<none>"

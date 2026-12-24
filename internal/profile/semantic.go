@@ -347,6 +347,9 @@ func (definition *Definition) validateExtensions() error {
 			return errors.New("invalid or duplicate profile setting name")
 		}
 		seen[setting.Name] = true
+		if len(setting.Summary) > 160 || !textSafe(setting.Summary) {
+			return errors.New("invalid profile setting summary")
+		}
 		if setting.Application != "next-command" && setting.Application != "yard-init" && setting.Application != "config-apply" {
 			return errors.New("invalid profile setting application")
 		}
