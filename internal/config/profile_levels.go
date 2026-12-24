@@ -354,10 +354,7 @@ func (step ProfileStep) Source() string {
 	if step.Action == ProfileDefault {
 		return "profile default"
 	}
-	storage := ""
-	if step.git {
-		storage = "Git "
-	}
+	storage := map[bool]string{true: "Git "}[step.git]
 	return fmt.Sprintf("%s (%s%s scope, %s:%d)", step.Setting, storage, step.Scope, step.Path, step.Line)
 }
 
@@ -385,7 +382,7 @@ func (loaded Loaded) ProfileListRemoval() (ProfileStep, []string) {
 	step := levels[fold.reset].step(ProfileListed, ProfileListSetting)
 	levels, values := loaded.editableProfileLevel(fold.reset)
 	delete(values, ProfileListSetting)
-	lost := without(without(fold.names, loaded.foldProfiles(levels).names...), loaded.EnvironmentProfiles.Unknown...)
+	lost := without(fold.names, loaded.foldProfiles(levels).names...)
 	var commands []string
 	if index := loaded.profileLevelIndex(ScopeYard, step.git); len(lost) != 0 {
 		// The assignment replaces the yard's additions, so it repeats them.

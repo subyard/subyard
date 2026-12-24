@@ -745,7 +745,8 @@ yard -Y default config set ENVIRONMENT_PROFILES_ADD 'android github' --scope yar
 yard -Y default config unset ENVIRONMENT_PROFILES --scope yard --local
 ```
 
-`config set` replaces the value, so the printed additions include the ones already saved. When the
+`config set` replaces the value, so the printed additions include the ones already saved. They also
+include listed names that this release does not know, for the release that does. When the
 list holds nothing beyond the defaults and lower levels, only the second command is printed. Defaults
 that the list left out are selected afterwards; keep one out with
 `yard profile disable PROFILE`.

@@ -212,6 +212,7 @@ func TestProfileListRemovalKeepsEveryProfile(t *testing.T) {
 	}{
 		{"nothing is lost", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES='base peer'\n"}, 1, "base peer"},
 		{"own names are saved first", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES='extra base peer'\n"}, 2, "base extra peer"},
+		{"a name this release does not know is kept", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES='newer extra base peer'\n"}, 2, "base extra peer"},
 		{"saved additions are repeated", map[string]string{yardProfileSettings: "ENVIRONMENT_PROFILES='extra base peer'\nENVIRONMENT_PROFILES_ADD=more\n"}, 2, "base extra more peer"},
 		{"a shared removal does not drop a listed default", map[string]string{sharedProfileSettings: "ENVIRONMENT_PROFILES_REMOVE=base\n", yardProfileSettings: "ENVIRONMENT_PROFILES='base peer'\n"}, 2, "base peer"},
 		{"host list", map[string]string{"config.env": "ENVIRONMENT_PROFILES='extra base peer'\n", yardProfileSettings: "ENVIRONMENT_PROFILES_ADD=more\n"}, 2, "base extra more peer"},
@@ -226,6 +227,7 @@ func TestProfileListRemovalKeepsEveryProfile(t *testing.T) {
 				return loaded, strings.Join(slices.Sorted(slices.Values(loaded.EnvironmentProfiles.Effective)), " ")
 			}
 			loaded, before := effective()
+			unknown := loaded.EnvironmentProfiles.Unknown
 			step, commands := loaded.ProfileListRemoval()
 			if before != tc.want || len(commands) != tc.commands || step.Setting != ProfileListSetting {
 				t.Fatalf("effective %q, step %#v, commands %q", before, step, commands)
@@ -255,9 +257,41 @@ func TestProfileListRemovalKeepsEveryProfile(t *testing.T) {
 					t.Fatalf("%q left profiles %q, want %q", command, after, tc.want)
 				}
 			}
-			if loaded, _ := effective(); loaded.EnvironmentProfiles.Present {
-				t.Fatal("the full list is still in place")
+			if loaded, _ := effective(); loaded.EnvironmentProfiles.Present || !slices.Equal(loaded.EnvironmentProfiles.Unknown, unknown) {
+				t.Fatalf("list present=%t, unknown names %q, want %q", loaded.EnvironmentProfiles.Present, loaded.EnvironmentProfiles.Unknown, unknown)
 			}
 		})
+	}
+}
+
+// The list of another yard hides no shared or host profile settings.
+func TestProfileListRemovalIsOnlyForYardDefault(t *testing.T) {
+	for _, path := range []string{"yards/named/config.env", "config.env"} {
+		loaded, err := profileLevelsFixture(t, "named", map[string]string{path: "ENVIRONMENT_PROFILES='extra'\n"})
+		if err != nil || !loaded.EnvironmentProfiles.Present {
+			t.Fatalf("list in %s: present=%t, %v", path, loaded.EnvironmentProfiles.Present, err)
+		}
+		if _, commands := loaded.ProfileListRemoval(); len(commands) != 0 {
+			t.Errorf("list in %s of another yard prints %q", path, commands)
+		}
+	}
+}
+
+func TestProfileRemovalAssignmentEditsTheYardsOwnList(t *testing.T) {
+	for _, tc := range []struct{ host, yard, want string }{
+		{"", "ENVIRONMENT_PROFILES='base extra peer'\n", "ENVIRONMENT_PROFILES=base peer"},
+		{"", "ENVIRONMENT_PROFILES='extra'\n", "ENVIRONMENT_PROFILES="},
+		{"", "ENVIRONMENT_PROFILES='base'\nENVIRONMENT_PROFILES_ADD='extra'\n", "ENVIRONMENT_PROFILES_REMOVE=extra"},
+		{"ENVIRONMENT_PROFILES='base extra'\n", "ENVIRONMENT_PROFILES_REMOVE='peer'\n", "ENVIRONMENT_PROFILES_REMOVE=peer extra"},
+	} {
+		files := map[string]string{"config.env": tc.host, yardProfileSettings: tc.yard}
+		loaded, err := profileLevelsFixture(t, "default", files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit := loaded.ProfileRemovalAssignment("extra")
+		if got := edit.Name + "=" + edit.Value; got != tc.want {
+			t.Errorf("removal beside host %q and yard %q = %q, want %q", tc.host, tc.yard, got, tc.want)
+		}
 	}
 }

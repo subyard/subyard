@@ -367,20 +367,68 @@ func TestProvisionEndpointRefusesAnotherEffectiveSelection(t *testing.T) {
 }
 
 // While the release gate is closed, only an edit of the yard's local settings
-// is a repair.
+// is a repair. No level here refuses the edit for another reason.
 func TestClosedGateKeepsWiderProfileEditsOut(t *testing.T) {
+	for _, flags := range [][]string{nil, {"--scope", "host"}, {"--scope", "shared"}, {"--git"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			harness := newRepairHarnessWith(t, func(scenario yardFailureScenario, _ string) { observeFailing(t, scenario, "default", true) })
+			path := filepath.Join(harness.scenario.request.ConfigHome, "yards/default/config.env")
+			writeProfileTestFile(t, path, []byte("ENVIRONMENT_PROFILES_ADD='sample'\n"), 0600)
+			writeProfileTestFile(t, filepath.Join(harness.scenario.request.ConfigHome, "overrides/shared/config.env"), []byte("ENVIRONMENT_PROFILES_ADD='owned'\n"), 0600)
+			before := profileLevelFiles(t, path)
+			code, output := harness.run(t, func() {}, append([]string{"profile", "disable", "owned"}, flags...)...)
+			changed := !maps.Equal(profileLevelFiles(t, path), before)
+			if repair := flags == nil; (code == 0) != repair || changed != repair || strings.Contains(output, "release gate: ") == repair {
+				t.Fatalf("code=%d changed=%t\n%s", code, changed, output)
+			}
+		})
+	}
+}
+
+// An interrupted activation repairs only the yard's local selection.
+func TestInterruptedActivationKeepsWiderProfileEditsOut(t *testing.T) {
 	for _, flags := range [][]string{{"--scope", "host"}, {"--scope", "shared"}, {"--git"}} {
 		_, root, home, _, environment := newActivationSelectionRepairFixture(t, activationProfileRepairAssets())
 		path := filepath.Join(home, "yards/default/config.env")
-		writeProfileTestFile(t, path, []byte("ENVIRONMENT_PROFILES='fixture-selected fixture-neighbor'\n"), 0600)
+		writeProfileTestFile(t, path, []byte("SSH_PORT=2222\n"), 0600)
+		writeProfileTestFile(t, filepath.Join(home, "overrides/shared/config.env"), []byte("ENVIRONMENT_PROFILES_ADD='fixture-neighbor'\n"), 0600)
 		before := profileLevelFiles(t, path)
 		var output bytes.Buffer
 		arguments := append([]string{"profile", "disable", "fixture-neighbor", "--yes"}, flags...)
-		if code := runAliasRepairFixture(t, Options{RepositoryRoot: root, Environment: environment, Arguments: arguments, Stdout: &output, Stderr: &output}); code == 0 {
-			t.Fatalf("%v was admitted: %s", flags, &output)
+		code := runAliasRepairFixture(t, Options{RepositoryRoot: root, Environment: environment, Arguments: arguments, Stdout: &output, Stderr: &output})
+		if code == 0 || !strings.Contains(output.String(), "release gate: ") || !maps.Equal(profileLevelFiles(t, path), before) {
+			t.Fatalf("%v: code=%d settings=%q\n%s", flags, code, profileLevelFiles(t, path), &output)
 		}
-		if after := profileLevelFiles(t, path); !maps.Equal(after, before) {
-			t.Fatalf("%v changed settings %q", flags, after)
+	}
+}
+
+// The printed commands may carry a name that only a newer release knows.
+func TestListRemovalCommandsAcceptAnUnknownName(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig())
+	path := filepath.Join(fixture.ConfigHome, "yards/default/config.env")
+	writeProfileTestFile(t, path, []byte("ENVIRONMENT_PROFILES='newer'\n"), 0600)
+	_, commands := loadConfigCommandContext(t, fixture.Root, fixture.Environment, "default").ProfileListRemoval()
+	for _, command := range commands {
+		arguments := strings.Fields(strings.ReplaceAll(command, "'", ""))[1:]
+		if result := fixture.Run(Options{}, append(arguments, "--yes")...); result.Code != 0 {
+			t.Fatalf("%q = %d %s", command, result.Code, result.Stderr)
+		}
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "ENVIRONMENT_PROFILES_ADD='newer'\n" {
+		t.Fatalf("settings = %q, %v", content, err)
+	}
+}
+
+func TestGitAuthoringMessageNamesEachAction(t *testing.T) {
+	request := func(action, name string) configAuthoringRequest {
+		return configAuthoringRequest{action: action, name: name, scope: config.ScopeShared}
+	}
+	for want, requests := range map[string][]configAuthoringRequest{
+		"set A, B in shared settings":       {request("set", "A"), request("set", "B")},
+		"unset A, set B in shared settings": {request("unset", "A"), request("set", "B")},
+	} {
+		if got := configGitAuthoringMessage(requests); got != want {
+			t.Errorf("message = %q, want %q", got, want)
 		}
 	}
 }

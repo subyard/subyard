@@ -591,8 +591,7 @@ func (cli *CLI) checkProfileCandidate(candidate config.Loaded) error {
 func profileSubject(yard string, request grammar.Profile) releasegate.Subject {
 	subject := releasegate.VerbSubject(request.Verb, releasegate.MemberProfileDisable)
 	if request.Git || request.Scope != string(config.ScopeYard) {
-		wide := configAuthoringSubject(yard, []configAuthoringRequest{{git: request.Git, scope: config.SettingScope(request.Scope)}})
-		subject.Scope = wide.Scope
+		subject.Scope = configAuthoringSubject(yard, []configAuthoringRequest{{git: request.Git, scope: config.SettingScope(request.Scope)}}).Scope
 		subject.Unfit = fmt.Errorf("profile %s outside the yard's local settings is not a repair", request.Verb)
 	}
 	return subject
