@@ -4,6 +4,7 @@ package releaseruntime
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -107,6 +108,54 @@ func TestPublishedConfigLoads(t *testing.T) {
 				t.Fatalf("config/ (shipped settings and catalog): %v", err)
 			}
 		})
+	}
+}
+
+// TestPublishedClassContracts owns the list of contracts in which the members of a
+// published_classes group must be equal, in bytes and modes, to share one upgrade lane.
+// Members are equal in the listed contracts only; other files may differ.
+func TestPublishedClassContracts(t *testing.T) {
+	const repository = "../../.."
+	contracts := []string{
+		"bin", "config/agents", "config/installation-capabilities.json", "config/migrations.json",
+		"config/release-checkpoint.json", "config/release-transition.json", "config/release-update-path.json",
+	}
+	data, err := os.ReadFile(repository + "/dev/e2e/release-vm-checks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Classes [][]string `json:"published_classes"`
+	}
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	for _, members := range catalog.Classes {
+		var expected map[string]string
+		for i, version := range members {
+			ref := "refs/tags/v" + version
+			// A tree or blob ID covers its content; ls-tree adds the mode.
+			arguments := append([]string{"-C", repository, "ls-tree", "--full-tree", ref, "--"}, contracts...)
+			output, err := exec.CommandContext(t.Context(), "git", arguments...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: fetch tags: git fetch --tags (%v: %s)", ref, err, bytes.TrimSpace(output))
+			}
+			actual := map[string]string{}
+			for line := range strings.Lines(string(output)) {
+				entry, path, _ := strings.Cut(strings.TrimSpace(line), "\t")
+				actual[path] = entry
+			}
+			if i == 0 {
+				expected = actual
+			}
+			for _, path := range contracts {
+				if actual[path] == "" {
+					t.Errorf("v%s has no %s", version, path)
+				} else if actual[path] != expected[path] {
+					t.Errorf("%s differs between v%s and v%s: v%s needs its own upgrade lane", path, members[0], version, version)
+				}
+			}
+		}
 	}
 }
 

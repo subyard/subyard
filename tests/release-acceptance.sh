@@ -2116,7 +2116,8 @@ while True: time.sleep(1)
         self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
         # The pins, not the catalog, name every required lane; the rollback gate test guards the pins.
         lanes = [version for version, _, _, role in (line.split("\t") for line in baselines)
-                 if role == "direct" and version not in ("0.29.0", "0.30.0")]
+                 if role == "direct" and version not in ("0.29.0", "0.30.0")
+                 and version not in m.declarations.covered_baselines(m.declarations.baseline_rows(root), declarations)]
         self.assertIn(previous, lanes)
         self.assertEqual({entry["id"]: entry["command"][2:] for entry in catalog["checks"]
                           if entry["command"][1] == "dev/e2e/published-upgrade.sh"}, {
@@ -2186,6 +2187,41 @@ while True: time.sleep(1)
             policy.write_text('const UpdateAnchorVersion = "2.0.0"\nconst UpdateHopVersion = "2.0.1"\n')
             self.assertEqual(published_baseline_refusals(source, {"checks": []}), [
                 "cannot parse the update boundaries in internal/adapters/releaseruntime/source_policy.go"])
+
+    def test_published_classes_refuse_members_that_one_lane_cannot_cover(self):
+        template = next(entry for entry in m.declarations.load_core(root)["checks"] if entry["id"] == "vm:published-upgrade/anchor")
+        group = ["9.1.0", "9.2.0", "9.3.0"]
+        label = "published class 9.1.0-9.3.0: "
+        for name, members, lanes, newest, through, expected in (
+                ("valid", group, ["9.1.0", "9.4.0"], "9.4.0", "9.3.0", []),
+                ("skipped member", ["9.1.0", "9.3.0"], ["9.1.0", "9.4.0"], "9.4.0", "9.0.0", ["skips baseline 9.2.0"]),
+                ("representative without its lane", group, ["9.4.0"], "9.4.0", "9.0.0", ["missing vm:published-upgrade/9.1.0"]),
+                ("covered member with a lane", group, ["9.1.0", "9.2.0", "9.4.0"], "9.4.0", "9.0.0", [
+                    "9.2.0 is covered by the 9.1.0 lane; remove vm:published-upgrade/9.2.0"]),
+                ("boundary inside", group, ["9.1.0", "9.4.0"], "9.4.0", "9.2.0", [
+                    "registry rollback boundary through 9.2.0 lies inside the group"]),
+                ("previous release without its lane", group, ["9.1.0"], "9.3.0", "9.0.0", ["missing vm:published-upgrade/9.3.0"]),
+                ("previous release with its lane", group, ["9.1.0", "9.3.0"], "9.3.0", "9.0.0", [])):
+            with self.subTest(name), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+                source = Path(temporary)
+                for directory in ("dev/e2e", "config"):
+                    (source / directory).mkdir(parents=True)
+                (source / PINS).write_text("".join(
+                    f"{version}\t{'a' * 64}\t{'b' * 64}\tdirect\n" for version in [*group, "9.4.0"] if version <= newest))
+                (source / "config/release-rollback.json").write_text(json.dumps({"boundaries": [
+                    {"component": "registry", "throughVersion": through}]}))
+                (source / "config/release-update-path.json").write_text(json.dumps({"boundaries": [
+                    {"anchor": "9.0.0", "hop": "9.0.0"}]}))
+                (source / m.CORE_VM_CATALOG).write_text(json.dumps({"schema_version": 3, "published_classes": [members], "checks": [
+                    template | {"id": "vm:published-upgrade/" + version} for version in lanes]}))
+                if expected:
+                    with self.assertRaises(ValueError) as refused:
+                        m.declarations.load_core(source)
+                    self.assertEqual(str(refused.exception), f"{m.CORE_VM_CATALOG}: " + "; ".join(label + text for text in expected))
+                else:
+                    core = m.declarations.load_core(source)
+                    self.assertEqual(sorted(m.declarations.baseline_lanes(source).values()), lanes)
+                    self.assertEqual(list(m.declarations.periodic_baselines(source, core)), [])
 
     def test_previous_release_requires_direct_row_and_all_agent_check(self):
         catalog = {"checks": m.core_vm_catalog(root)}
@@ -2859,6 +2895,9 @@ class HostedInventory(unittest.TestCase):
             catalog = frozen / m.CORE_VM_CATALOG
             catalog.parent.mkdir(parents=True)
             shutil.copyfile(root / m.CORE_VM_CATALOG, catalog)
+            (frozen / "config").mkdir()
+            for name in (PINS, "config/release-rollback.json", "config/release-update-path.json"):
+                shutil.copyfile(root / name, frozen / name)
             source = frozen / "dev/release-acceptance.py"
             previous = current - added
             source.write_text(f"CI_HOSTED_CHECKS = frozenset({previous!r})\nraise AssertionError('candidate executed')\n")
@@ -2870,12 +2909,12 @@ class HostedInventory(unittest.TestCase):
             with patch.object(m, "CI_HOSTED_CHECKS", current - {"profile:github"}):
                 self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous - {"profile:github"}))
             # A candidate that derives its lanes uses its own pins and refuses one without a catalog lane.
-            pins = frozen / "dev/e2e/published-upgrade-baselines.tsv"
-            rows = (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines(keepends=True)
+            pins = frozen / PINS
+            rows = pins.read_text().splitlines(keepends=True)
             shutil.copyfile(root / "dev/release-acceptance.py", source)
             newest = "vm:published-upgrade/" + rows[-1].split("\t")[0]
-            pins.write_text("".join(rows[:-1]))
-            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current - {newest}))
+            pins.write_text("".join(row for row in rows if not row.startswith("0.36.0\t")))
+            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current - {"vm:published-upgrade/0.36.0"}))
             pins.write_text("".join(rows))
             self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(current))
             document = json.loads(catalog.read_text())
