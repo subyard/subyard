@@ -51,7 +51,10 @@ func TestPublishedConfigLoads(t *testing.T) {
 			_, profileErr := profile.Load(root)
 			_, integrationErr := profile.LoadIntegrations(root)
 			_, retiredErr := profile.LoadRetired(root)
-			_, _, renamedErr := profile.LoadRenamedSettings(root)
+			packages, renamedErr := profile.Packages(root)
+			if renamedErr == nil {
+				_, _, renamedErr = profile.LoadRenamedSettings(packages)
+			}
 			_, resourceErr := resource.Load(root)
 			for _, check := range []struct {
 				path string

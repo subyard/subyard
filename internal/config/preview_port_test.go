@@ -46,6 +46,24 @@ func TestWebPreviewRejectsInvalidAndCollidingHostPort(t *testing.T) {
 	}
 }
 
+// Shipped defaults do not pass the setting validation of operator layers.
+func TestWebPreviewChecksTheShippedHostPort(t *testing.T) {
+	for port, valid := range map[string]bool{"80": false, "1023": false, "1024": true, "65535": true, "65536": false, "032222": false} {
+		t.Run(port, func(t *testing.T) {
+			root := syntheticResourceRoot(t)
+			testkit.WriteFile(t, filepath.Join(root, "config", "ports.env"), []byte("WEB_PREVIEW_HOST_PORT="+port+"\n"), 0o600)
+			loaded, err := Load(LoadOptions{RepositoryRoot: root, OperatorHome: testkit.TempDir(t)})
+			if valid {
+				if err != nil || loaded.Environment["WEB_PREVIEW_HOST_PORT"] != port {
+					t.Fatalf("shipped preview port = %q, %v", loaded.Environment["WEB_PREVIEW_HOST_PORT"], err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "WEB_PREVIEW_HOST_PORT must be a canonical port in range 1024..65535") {
+				t.Fatalf("invalid shipped preview port was accepted: %v", err)
+			}
+		})
+	}
+}
+
 func TestWebPreviewHostPortReservesSelectedProfileListeners(t *testing.T) {
 	root := syntheticResourceRoot(t)
 	for _, selected := range []string{"", "fixture"} {

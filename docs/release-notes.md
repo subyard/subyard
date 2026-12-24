@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Faster commands
+
+- Every `yard` command reads the shipped profile packages once at start instead of three times.
+
 ### `yard init --continue-legacy` removed
 
 - `--continue-legacy` is gone. A yard that was initialized with it needs nothing special: after the

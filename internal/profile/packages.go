@@ -470,29 +470,29 @@ type shippedDeclaration struct {
 	data []byte
 }
 
-// Both package kinds share one immutable source authority and path boundary.
-func loadDeclarations(root, kind, filename string) ([]shippedDeclaration, error) {
-	if kind == "profiles" {
-		packages, err := Packages(root)
+// packageDeclarations reads the descriptors of walked packages. Each read
+// verifies the file and its parents against the walk that captured them.
+func packageDeclarations(packages []Package) ([]shippedDeclaration, error) {
+	declarations := []shippedDeclaration{}
+	for _, pkg := range packages {
+		if pkg.Descriptor == nil {
+			continue
+		}
+		if pkg.Descriptor.Identity.Size > 64<<10 {
+			return nil, errors.New("shipped declaration must be bounded")
+		}
+		data, err := pkg.Descriptor.Read()
 		if err != nil {
 			return nil, err
 		}
-		declarations := []shippedDeclaration{}
-		for _, pkg := range packages {
-			if pkg.Descriptor == nil {
-				continue
-			}
-			if pkg.Descriptor.Identity.Size > 64<<10 {
-				return nil, errors.New("shipped declaration must be bounded")
-			}
-			data, err := pkg.Descriptor.Read()
-			if err != nil {
-				return nil, err
-			}
-			declarations = append(declarations, shippedDeclaration{pkg.Descriptor.Path, data})
-		}
-		return declarations, nil
+		declarations = append(declarations, shippedDeclaration{pkg.Descriptor.Path, data})
 	}
+	return declarations, nil
+}
+
+// loadDeclarations reads the declarations of packages that no profile walk
+// covers, through the same source authority and path boundary.
+func loadDeclarations(root, kind, filename string) ([]shippedDeclaration, error) {
 	root, err := filepath.Abs(repositoryPath(root))
 	if err != nil {
 		return nil, err

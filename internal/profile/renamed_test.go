@@ -26,7 +26,11 @@ func TestIntroducedSettingsComeFromTheCurrentPreset(t *testing.T) {
 		}
 		testkit.WriteFile(t, filepath.Join(directory, "yard.env"), []byte("ENVIRONMENT_PROFILES=sample\nRESOURCE_NEW_PORT=443\nRESOURCE_QUOTED_PORT=\"443\"\nRESOURCE_FOREIGN_PORT=1\nLIMITS_CPU=2\n"), 0o600)
 		testkit.WriteFile(t, filepath.Join(directory, RenamedSettingsFile), []byte(declaration), 0o600)
-		_, introduced, err := LoadRenamedSettings(root)
+		packages, err := Packages(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, introduced, err := LoadRenamedSettings(packages)
 		return introduced, err
 	}
 	introduced, err := load(`{"schema_version":1,"introduced":["RESOURCE_NEW_PORT"]}`)
