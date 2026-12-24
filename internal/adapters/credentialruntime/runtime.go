@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -427,7 +428,7 @@ func (runtime *Runtime) withLock(ctx context.Context, run func() error) error {
 
 // ledgerBusy marks a peer-invoked exchange action that found this ledger
 // locked; the calling peer treats it as "deliver on a later sync".
-const ledgerBusy = "credential ledger is busy"
+const ledgerBusy = credential.SyncErrorLedgerBusy
 
 // withPeerLock serves an exchange action that a peer calls while it holds its
 // own ledger lock. Two mutually active peers that sync each other at once

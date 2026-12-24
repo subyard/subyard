@@ -538,7 +538,7 @@ func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.Creden
 }
 
 // deliveryPending is the sync state of a peer that was busy during a sync.
-const deliveryPending = "delivery pending: the peer was busy; the next sync retries"
+const deliveryPending = credential.SyncErrorDeliveryPending
 
 func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.CredentialPeer) (head string, pending bool, err error) {
 	if err := runtime.peerUnchanged(peer); err != nil {

@@ -251,6 +251,14 @@
         "owner-services"
       ],
       "deprecated": null
+    },
+    "credential-trust-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
     }
   },
   "methods": {

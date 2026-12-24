@@ -35,7 +35,8 @@ into its ledger before it moves to it; a refusal keeps the new enrollment and na
 passive side still has to trust.
 
 `yard keys untrust @peer` acts on this host and the removed peer only, so run it on every host that
-trusts that peer; it lists the other peers where it still has to run. It publishes successors without
+trusts that peer; its plan names the other peers where it may still have to run and how many shared
+credentials it re-encrypts. It publishes successors without
 that recipient, keeps the peer's public keys and the shared ledger commit at its retirement, and asks
 the peer to drop its trust in this host, which keeps this host's keys and commit the same way. The
 peer's revisions in that commit keep counting. A revision not yet in this host's ledger when it ran
