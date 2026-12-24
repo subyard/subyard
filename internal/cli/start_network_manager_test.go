@@ -152,6 +152,18 @@ func TestStartThatCompletesDiskTmpAsksForRootFirst(t *testing.T) {
 	}
 }
 
+// Without NetworkManager the restart of the completion reads no settings as root.
+func TestStartThatCompletesDiskTmpNeedsNoRootWithoutNetworkManager(t *testing.T) {
+	start := newStartNetworkManagerFixture(t)
+	testkit.WriteFile(t, filepath.Join(start.bin, "systemctl"), []byte("#!/bin/sh\nprintf 'inactive\\n'\nexit 3\n"), 0o700)
+	delete(start.incus.Instances["subyard/yard"].Config, "user.subyard.disk_tmp")
+	start.program.Run(context.Background()) // the fixture cannot complete /tmp itself
+	state, err := os.ReadFile(start.power)
+	if _, requested := os.Stat(filepath.Join(start.bin, "sudo.log")); err != nil || string(state) != "RUNNING\n" || !os.IsNotExist(requested) {
+		t.Fatalf("power=%q root request log: %v\n%s", state, requested, start.output.String())
+	}
+}
+
 func TestStartOfRunningYardWithPendingDiskTmpNeedsNoRoot(t *testing.T) {
 	start := newStartNetworkManagerFixture(t)
 	delete(start.incus.Instances["subyard/yard"].Config, "user.subyard.disk_tmp")

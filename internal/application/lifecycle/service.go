@@ -359,7 +359,8 @@ func (service Service) PrepareRoot(ctx context.Context, execution *Execution, pr
 }
 
 // rootSteps lists what a start is known to do as root, apart from reading NetworkManager's
-// settings. A new root step of start belongs here.
+// settings and activating a startup resource, which Execute asks for. A new root step of start
+// belongs here.
 func (service Service) rootSteps(ctx context.Context, execution *Execution, privileges Privileges) ([]string, error) {
 	var steps []string
 	if execution.Observed.Config["user.subyard.vm_cpu_weight"] != "" {

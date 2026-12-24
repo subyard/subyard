@@ -106,8 +106,8 @@ func (reporter lifecycleReporter) StopRecorded(yard domain.Context) {
 }
 
 func (reporter lifecycleReporter) PublicationRetryPending(yard domain.Context, addresses []string, cause error) {
-	fmt.Fprintf(reporter.output, "warning: yard %s: publication on %s waits for its address and its retry is not scheduled: %v; run yard -Y %s start in an operator terminal\n",
-		yard.YardName, strings.Join(addresses, ", "), cause, yard.YardName)
+	fmt.Fprintf(reporter.output, "warning: yard %s: publication on %s waits for its address and its retry is not scheduled: %v; run yard -Y %s start in an operator terminal, or yard -Y %s init if that fails too\n",
+		yard.YardName, strings.Join(addresses, ", "), cause, yard.YardName, yard.YardName)
 }
 
 func (reporter lifecycleReporter) DiskTmpActive(yard domain.Context) {
