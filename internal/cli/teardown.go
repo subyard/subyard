@@ -407,7 +407,7 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 		snapshot.Resources = filtered
 	}
 	if execution.snapshot() != nil {
-		if err := checkTeardownSnapshot(execution.snapshot(), snapshot); err != nil {
+		if err := checkTeardownSnapshot(execution.resumeSnapshot(snapshot), snapshot); err != nil {
 			if execution.staleUntilReboot(snapshot) {
 				return fmt.Errorf("%w; yard %s was only started or stopped since the plan was saved; reboot this host, then run the same command again", err, loaded.Context.YardName)
 			}
@@ -608,6 +608,9 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 				return err
 			}
 			applied, err := cli.applyTeardownYard(ctx, orchestrator, loaded, plan, execution, diagnostics)
+			if err == nil && !execution.keepData {
+				err = cli.checkProjectRemoved(ctx, loaded.Context.IncusProject)
+			}
 			if err != nil {
 				return err
 			}

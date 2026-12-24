@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
@@ -111,6 +113,90 @@ func checkTeardownSnapshot(before, after *teardownSnapshot) error {
 		return fmt.Errorf("%w: teardown project ownership changed", domain.ErrPlanStale)
 	}
 	return nil
+}
+
+// resumeSnapshot is the approved snapshot a resumed full uninstall compares
+// with live. An earlier attempt may have left the yard's project behind after it
+// deleted the instance, removed the default profile's eth0 and root devices and
+// restored what the network policy had changed. Exactly those changes are
+// accepted in the project and its default profile; the saved plan stays as is.
+func (execution *teardownExecution) resumeSnapshot(live *teardownSnapshot) *teardownSnapshot {
+	approved, removal := execution.snapshot(), execution.networkRemoval()
+	if !execution.full || !execution.resumed || removal == nil ||
+		slices.ContainsFunc(live.Resources, func(resource ports.TeardownResource) bool { return resource.Kind == "instance" }) {
+		return approved
+	}
+	accepted := *approved
+	accepted.Resources = slices.Clone(approved.Resources)
+	for index, original := range approved.Resources {
+		found := slices.IndexFunc(live.Resources, func(resource ports.TeardownResource) bool {
+			return resource.Kind == original.Kind && resource.Pool == original.Pool && resource.Name == original.Name
+		})
+		if found < 0 || live.Resources[found].Binding == original.Binding {
+			continue
+		}
+		current := live.Resources[found]
+		// The plan saves no observation. The approved binding proves the one
+		// rebuilt from the saved state and the live description.
+		original.Observed = map[string]any{"name": original.Name, "description": current.Observed["description"]}
+		devices := maps.Clone(approved.State.ProfileDevices)
+		switch {
+		case original.Kind == "project":
+			original.Observed["config"] = approved.State.ProjectConfig
+		case original.Kind == "profile" && original.Name == "default":
+			original.Observed["config"], original.Observed["devices"] = approved.State.ProfileConfig, devices
+		default:
+			continue
+		}
+		if binding, err := ports.TeardownBinding(original.Kind, original.Observed); err != nil || binding != original.Binding {
+			continue
+		}
+		if original.Kind == "profile" {
+			remaining, _ := current.Observed["devices"].(map[string]map[string]string)
+			for _, name := range []string{"eth0", "root"} {
+				if _, kept := remaining[name]; !kept {
+					delete(devices, name)
+				}
+			}
+		}
+		if stripped, err := ports.TeardownBinding(original.Kind, original.Observed); err != nil || stripped != current.Binding {
+			if restored, err := removal.RetainedBinding(original); err != nil || restored != current.Binding {
+				continue
+			}
+		}
+		accepted.Resources[index].Binding = current.Binding
+		if original.Kind == "project" {
+			accepted.State.ProjectConfig, _ = current.Observed["config"].(map[string]string)
+		}
+	}
+	return &accepted
+}
+
+// checkProjectRemoved stops a removal that left the yard's project behind before
+// it goes on to the network policy, which would open the project's network
+// access and change the project the saved plan names.
+func (cli *CLI) checkProjectRemoved(ctx context.Context, project string) error {
+	incusPort, _ := cli.statusPorts()
+	resources, err := incusPort.TeardownInventory(ctx, project)
+	if err != nil {
+		return err
+	}
+	found, holds := false, []string{}
+	for _, resource := range resources {
+		if resource.Kind == "project" {
+			found = true
+		} else if resource.Kind != "profile" || resource.Name != "default" {
+			holds = append(holds, resource.Kind+" "+resource.Name)
+		}
+	}
+	if !found {
+		return nil
+	}
+	reason := "Incus did not delete it"
+	if len(holds) > 0 {
+		reason = "it still holds " + strings.Join(holds, ", ")
+	}
+	return fmt.Errorf("teardown did not remove project %s: %s; inspect it with sudo incus project show %s, then run the same command again", project, reason, project)
 }
 
 // staleUntilReboot reports that a stale yard differs from the approved one only
