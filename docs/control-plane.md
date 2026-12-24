@@ -233,8 +233,9 @@ context, after its own policy-lock check succeeds. Planning never uses that elev
 NetworkManager planning reads its effective configuration directly and cannot use cached sudo
 credentials. An ordinary `yard start` that needs no other root step also reads it directly when this
 account can open every NetworkManager directory and file it can see; otherwise it asks for root and
-names what is closed. Other approved lifecycle readers retain their explicitly authorized
-noninteractive readback.
+names what is closed. Steps known to need root (VM CPU weight, `/tmp` completion, a deferred
+publication) are asked for before the first change. Other approved lifecycle readers retain their
+explicitly authorized noninteractive readback.
 
 Profile resource commands use the separate `.res` interface below because profiles own those
 commands and mechanics.
@@ -2700,7 +2701,8 @@ authorize automatic boot adoption.
 An expected publication wait uses the existing 30-second temporary-failure retry, including
 when the yard is already running. When the exact address returns, the reconciler validates
 the saved device against its current owning receipt and atomically restores it without
-restarting the yard. Explicit start schedules this retry after committing running intent.
+restarting the yard. Explicit start schedules this retry after committing running intent; when it
+cannot, the start continues with a warning, and another `yard start` schedules it.
 Publication restore failures do not enter the security-critical running-runtime failure
 path. Host network and policy guards continue to fail closed.
 

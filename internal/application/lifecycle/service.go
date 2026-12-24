@@ -38,9 +38,9 @@ type Service struct {
 
 // Privileges acquires the host privileges of a change, asking when it must.
 type Privileges interface {
-	// PrepareNetworkManager prepares the check of NetworkManager's settings. root asks for
-	// root even when this account can read them.
-	PrepareNetworkManager(ctx context.Context, root bool) error
+	NetworkManagerActive(context.Context) (bool, error)
+	// PrepareNetworkManager prepares the check of NetworkManager's settings.
+	PrepareNetworkManager(context.Context) error
 	PrepareSudo(context.Context) error
 	SudoPreauthorized() bool
 }
@@ -53,6 +53,8 @@ type Reporter interface {
 	Stopped(domain.Context)
 	// StopRecorded: the yard was already stopped; only its desired power changed.
 	StopRecorded(domain.Context)
+	// PublicationRetryPending: publications wait for addresses and nothing retries them.
+	PublicationRetryPending(yard domain.Context, addresses []string, cause error)
 	DiskTmpActive(domain.Context)
 	DiskTmpPending(yard domain.Context, cause error)
 	WaitingForProfiles()
@@ -105,7 +107,7 @@ func (service Service) Execute(ctx context.Context, execution *Execution, startu
 		}
 		if service.NativePolicy {
 			if err := run.Privileges.PrepareSudo(ctx); err != nil {
-				return domain.AdapterResult{}, err
+				return domain.AdapterResult{}, fmt.Errorf("start needs root to activate its startup resource: %w", err)
 			}
 		}
 	}
@@ -246,16 +248,11 @@ func (service Service) ChangePower(
 		return result, err
 	}
 	if execution.Action == "start" && service.NativeAdapters {
-		// Completing disk-backed /tmp restarts the started yard with root steps. Ask before the
-		// first start: a refusal after the stop would leave the yard down.
-		completesDiskTmp := execution.Changed && execution.Observed.Config["user.subyard.disk_tmp"] != "v1"
-		if err := run.Privileges.PrepareNetworkManager(ctx, completesDiskTmp); err != nil {
+		if err := service.PrepareRoot(ctx, execution, run.Privileges); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if execution.Observed.Config["user.subyard.vm_cpu_weight"] != "" {
-			if err := service.PrepareVMCPUPrivileges(ctx, execution, run.Privileges); err != nil {
-				return domain.AdapterResult{}, err
-			}
+		if err := run.Privileges.PrepareNetworkManager(ctx); err != nil {
+			return domain.AdapterResult{}, err
 		}
 	}
 	power, err := PowerService(service.Incus)
@@ -286,22 +283,29 @@ func (service Service) ChangePower(
 	if execution.Action == "stop" {
 		stopCommitLock = service.stopCommitLock()
 	}
+	var unscheduled []string // addresses of publications whose retry could not be scheduled
+	var retryErr error
 	orchestrator.Runner = application.LifecycleRunner{
 		Power:    power,
 		Physical: physical, Yard: yard, StopCommitLock: stopCommitLock,
 		AfterCommit: func(ctx context.Context, yard domain.Context) error {
 			instance, err := power.Instances.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
-			if err != nil || len(ownerpublication.Deferred(instance)) == 0 {
+			waiting := ownerpublication.Deferred(instance)
+			if err != nil || len(waiting) == 0 {
 				return err
 			}
-			retryResult, _, retryErr := physical.Run(ctx, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Adapter: "lifecycle", Action: "start", Arguments: []string{"start", "--publication-retry-only"}, Context: contextValues}, nil)
-			if retryErr != nil {
-				return retryErr
+			retryResult, diagnostics, err := physical.Run(ctx, domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Adapter: "lifecycle", Action: "start", Arguments: []string{"start", "--publication-retry-only"}, Context: contextValues}, nil)
+			if err == nil && retryResult.Status != "ok" {
+				err = errors.New("publication retry scheduling failed")
 			}
-			if retryResult.Status != "ok" {
-				return errors.New("publication retry scheduling failed")
+			if err != nil && ctx.Err() == nil {
+				// The yard is up and its power committed. This start can defer a publication
+				// itself, too late to ask for root.
+				run.Reporter.Diagnostics(diagnostics)
+				unscheduled, retryErr = waiting, err
+				return nil
 			}
-			return nil
+			return err
 		},
 	}
 	request := domain.AdapterRequest{
@@ -331,6 +335,9 @@ func (service Service) ChangePower(
 	if err == nil && result.Status == "ok" {
 		if execution.Action == "start" {
 			run.Reporter.Started(yard)
+			if retryErr != nil {
+				run.Reporter.PublicationRetryPending(yard, unscheduled, retryErr)
+			}
 		} else {
 			run.Reporter.Stopped(yard)
 		}
@@ -338,32 +345,71 @@ func (service Service) ChangePower(
 	return result, err
 }
 
-// PrepareVMCPUPrivileges acquires the privileges of host CPU scheduling unless
-// a running yard already has it.
-func (service Service) PrepareVMCPUPrivileges(ctx context.Context, execution *Execution, privileges Privileges) error {
-	if !execution.Changed {
-		scheduler, ok := service.Incus.(interface {
-			VMCPUConverged(context.Context, string, string, bool) (bool, error)
-		})
-		if !ok {
-			return errors.New("native VM host CPU scheduling is unavailable")
-		}
-		yard := service.Loaded.Context
-		ready, err := scheduler.VMCPUConverged(ctx, yard.IncusProject, yard.YardInstanceName, false)
+// PrepareRoot asks for root when a start has root steps, before its first change: a refusal
+// after that would leave the start half done.
+func (service Service) PrepareRoot(ctx context.Context, execution *Execution, privileges Privileges) error {
+	steps, err := service.rootSteps(ctx, execution, privileges)
+	if err != nil || len(steps) == 0 {
+		return err
+	}
+	if err := privileges.PrepareSudo(ctx); err != nil {
+		return fmt.Errorf("start needs root to %s: %w", strings.Join(steps, " and to "), err)
+	}
+	return nil
+}
+
+// rootSteps lists what a start is known to do as root, apart from reading NetworkManager's
+// settings. A new root step of start belongs here.
+func (service Service) rootSteps(ctx context.Context, execution *Execution, privileges Privileges) ([]string, error) {
+	var steps []string
+	if execution.Observed.Config["user.subyard.vm_cpu_weight"] != "" {
+		ready, err := service.vmCPUConverged(ctx, execution)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		execution.vmCPUReady = ready
-		if execution.approvedSteps != nil {
-			if err := domain.CheckOperationSteps(execution.approvedSteps, execution.Steps(yard)); err != nil {
-				return err
-			}
-		}
-		if ready {
-			return nil
+		if !ready {
+			steps = append(steps, "apply the VM CPU weight")
 		}
 	}
-	return privileges.PrepareSudo(ctx)
+	if execution.Changed && execution.Observed.Config["user.subyard.disk_tmp"] != "v1" {
+		// The completion restarts the yard, and that start reads NetworkManager's settings as root.
+		active, err := privileges.NetworkManagerActive(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			steps = append(steps, "complete disk-backed /tmp")
+		}
+	}
+	if waiting := ownerpublication.Deferred(*execution.Observed); len(waiting) != 0 {
+		steps = append(steps, "schedule the publication retry for "+strings.Join(waiting, ", "))
+	}
+	return steps, nil
+}
+
+// vmCPUConverged: a running yard already has its host CPU scheduling.
+func (service Service) vmCPUConverged(ctx context.Context, execution *Execution) (bool, error) {
+	if execution.Changed {
+		return false, nil
+	}
+	scheduler, ok := service.Incus.(interface {
+		VMCPUConverged(context.Context, string, string, bool) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("native VM host CPU scheduling is unavailable")
+	}
+	yard := service.Loaded.Context
+	ready, err := scheduler.VMCPUConverged(ctx, yard.IncusProject, yard.YardInstanceName, false)
+	if err != nil {
+		return false, err
+	}
+	execution.vmCPUReady = ready
+	if execution.approvedSteps != nil {
+		if err := domain.CheckOperationSteps(execution.approvedSteps, execution.Steps(yard)); err != nil {
+			return false, err
+		}
+	}
+	return ready, nil
 }
 
 // PowerService commits the power of instances of incus.

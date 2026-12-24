@@ -28,15 +28,8 @@ type NetworkManagerUserReader struct {
 
 // Read returns the configuration, or an error that names every closed source.
 func (reader NetworkManagerUserReader) Read(ctx context.Context) ([]byte, error) {
-	var closed []error
-	for _, directory := range []string{"usr/lib", "run", "etc"} {
-		closed = append(closed, closedConfigDirectory(filepath.Join("/", reader.Root, directory, "NetworkManager/conf.d"))...)
-	}
-	for _, name := range []string{"nm-system-settings.conf", "NetworkManager.conf"} {
-		closed = append(closed, closedConfigFile(filepath.Join("/", reader.Root, "etc/NetworkManager", name)))
-	}
-	if err := domain.CollectRefusals(closed...); err != nil {
-		return nil, fmt.Errorf("cannot read NetworkManager's settings without root: %w", err)
+	if err := reader.closedSources(); err != nil {
+		return nil, err
 	}
 	binary := reader.Binary
 	if binary == "" {
@@ -56,7 +49,25 @@ func (reader NetworkManagerUserReader) Read(ctx context.Context) ([]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read NetworkManager's settings without root: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
+	// NetworkManager also skips silently what was closed since the check above.
+	if err := reader.closedSources(); err != nil {
+		return nil, err
+	}
 	return output, nil
+}
+
+func (reader NetworkManagerUserReader) closedSources() error {
+	var closed []error
+	for _, directory := range []string{"usr/lib", "run", "etc"} {
+		closed = append(closed, closedConfigDirectory(filepath.Join("/", reader.Root, directory, "NetworkManager/conf.d"))...)
+	}
+	for _, name := range []string{"nm-system-settings.conf", "NetworkManager.conf"} {
+		closed = append(closed, closedConfigFile(filepath.Join("/", reader.Root, "etc/NetworkManager", name)))
+	}
+	if err := domain.CollectRefusals(closed...); err != nil {
+		return fmt.Errorf("cannot read NetworkManager's settings without root: %w", err)
+	}
+	return nil
 }
 
 func closedConfigDirectory(path string) []error {

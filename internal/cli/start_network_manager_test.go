@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -47,12 +48,15 @@ func newStartNetworkManagerFixture(t *testing.T) *startNetworkManagerFixture {
 	tool := func(name, script string) {
 		testkit.WriteFile(t, filepath.Join(fixture.Bin, name), []byte("#!/bin/sh\n"+script), 0o700)
 	}
-	tool("systemctl", "printf 'active\\n'\n")
+	tool("systemctl", fmt.Sprintf("[ \"$1\" = is-active ] || { printf '%%s\\n' \"$*\" >> %q; exit; }\nprintf 'active\\n'\n", filepath.Join(fixture.Bin, "systemctl.log")))
 	tool("nmcli", "printf 'incusbr0:unmanaged\\n'\n")
 	tool("ip", "exit 0\n")
 	tool("sudo", fmt.Sprintf(`printf '%%s\n' "$*" >> %q
-[ -e %q ] && [ "$1" = -n ] || exit 1
-shift; [ "$1" != -- ] || shift
+granted=%q
+[ "$1" != -v ] || { : > "$granted"; exit; }
+[ -e "$granted" ] || exit 1
+[ "$1" != -n ] || shift
+[ "$1" != -- ] || shift
 FAKE_ROOT=1 exec "$@"
 `, filepath.Join(fixture.Bin, "sudo.log"), filepath.Join(fixture.Bin, "sudo.granted")))
 	tool("incus", fmt.Sprintf(`case "$1" in
@@ -143,8 +147,62 @@ func TestStartReadsOpenNetworkManagerSettingsWithoutRoot(t *testing.T) {
 func TestStartThatCompletesDiskTmpAsksForRootFirst(t *testing.T) {
 	start := newStartNetworkManagerFixture(t)
 	delete(start.incus.Instances["subyard/yard"].Config, "user.subyard.disk_tmp")
-	if started, sudo := start.run(t); started || sudo != "-n true\n" {
+	if started, sudo := start.run(t); started || sudo != "-n true\n" || !strings.Contains(start.output.String(), "start needs root to complete disk-backed /tmp") {
 		t.Fatalf("started=%t root requests=%q\n%s", started, sudo, start.output.String())
+	}
+}
+
+func TestStartOfRunningYardWithPendingDiskTmpNeedsNoRoot(t *testing.T) {
+	start := newStartNetworkManagerFixture(t)
+	delete(start.incus.Instances["subyard/yard"].Config, "user.subyard.disk_tmp")
+	testkit.WriteFile(t, start.power, []byte("RUNNING\n"), 0o600)
+	if started, sudo := start.run(t); !started || sudo != "" {
+		t.Fatalf("started=%t root requests=%q\n%s", started, sudo, start.output.String())
+	}
+}
+
+const (
+	deferredPublicationKey = "user.subyard.deferred_publication.synthetic"
+	deferredPublication    = `{"version":1,"ownership":"fixture","device":{"listen":"tcp:192.0.2.12:8080"}}`
+	publicationRetry       = "start --no-block subyard-power-reconcile.service"
+)
+
+func TestStartWithDeferredPublicationAsksForRootFirst(t *testing.T) {
+	refused := newStartNetworkManagerFixture(t)
+	refused.incus.Instances["subyard/yard"].Config[deferredPublicationKey] = deferredPublication
+	if started, sudo := refused.run(t); started || sudo != "-n true\n" || len(refused.incus.ConfigUpdates) != 0 ||
+		!strings.Contains(refused.output.String(), "start needs root to schedule the publication retry for tcp:192.0.2.12:8080") {
+		t.Fatalf("started=%t root requests=%q updates=%v\n%s", started, sudo, refused.incus.ConfigUpdates, refused.output.String())
+	}
+	granted := newStartNetworkManagerFixture(t)
+	granted.incus.Instances["subyard/yard"].Config[deferredPublicationKey] = deferredPublication
+	granted.program.operatorTerminal = func() bool { return true }
+	started, sudo := granted.run(t)
+	if !started || strings.Count(sudo, "-v\n") != 1 || !strings.Contains(sudo, "systemctl "+publicationRetry) || strings.Contains(granted.output.String(), "warning:") {
+		t.Fatalf("started=%t root requests=%q\n%s", started, sudo, granted.output.String())
+	}
+}
+
+// deferringOracle defers a publication while the yard starts.
+type deferringOracle struct{ filePowerOracle }
+
+func (oracle deferringOracle) Instance(ctx context.Context, project, name string) (ports.InstanceInfo, error) {
+	instance, err := oracle.filePowerOracle.Instance(ctx, project, name)
+	if instance.Status == "RUNNING" {
+		instance.Config[deferredPublicationKey] = deferredPublication
+	}
+	return instance, err
+}
+
+// The start itself defers a publication: nothing could ask for root before the first change.
+func TestStartKeepsRunningYardWhenPublicationRetryNeedsRoot(t *testing.T) {
+	start := newStartNetworkManagerFixture(t)
+	start.program.options.Incus = deferringOracle{filePowerOracle{Incus: start.incus, path: start.power}}
+	started, sudo := start.run(t)
+	output := start.output.String()
+	if !started || sudo != "-n systemctl "+publicationRetry+"\n" || !strings.Contains(output, "warning: yard default: publication on tcp:192.0.2.12:8080 waits") ||
+		!strings.Contains(output, "run yard -Y default start in an operator terminal") {
+		t.Fatalf("started=%t root requests=%q\n%s", started, sudo, output)
 	}
 }
 
@@ -169,8 +227,17 @@ func TestStartNeedsRootForClosedNetworkManagerSettings(t *testing.T) {
 			start.config(t, "etc/NetworkManager/nm-system-settings.conf", "[main]\n")
 			start.close(t, "etc/NetworkManager/nm-system-settings.conf")
 		}},
-		{"directory", "run/NetworkManager/conf.d", func(t *testing.T, start *startNetworkManagerFixture) {
+		{"run directory", "run/NetworkManager/conf.d", func(t *testing.T, start *startNetworkManagerFixture) {
 			start.close(t, "run/NetworkManager/conf.d")
+		}},
+		{"system directory", "usr/lib/NetworkManager/conf.d", func(t *testing.T, start *startNetworkManagerFixture) {
+			start.close(t, "usr/lib/NetworkManager/conf.d")
+		}},
+		{"administrator directory", "etc/NetworkManager/conf.d", func(t *testing.T, start *startNetworkManagerFixture) {
+			start.close(t, "etc/NetworkManager/conf.d")
+		}},
+		{"parent directory", "etc/NetworkManager/conf.d", func(t *testing.T, start *startNetworkManagerFixture) {
+			start.close(t, "etc/NetworkManager")
 		}},
 		{"link into a closed directory", "etc/NetworkManager/NetworkManager.conf", func(t *testing.T, start *startNetworkManagerFixture) {
 			main := filepath.Join(start.host, "etc/NetworkManager/NetworkManager.conf")

@@ -47,7 +47,10 @@ state() { power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME"; }
 BRIDGE="${INCUS_BRIDGE:-${INCUS_NETWORK:-incusbr0}}"
 if [ "$publication_retry" = 1 ]; then
   [ "$action" = start ] && [ "$force" = 0 ] && [ "$reconcile" = 0 ] || die 'publication retry needs ordinary start'
-  sudo systemctl start --no-block subyard-power-reconcile.service
+  # Without the operation's root authorization, never stop a started yard at a password prompt.
+  noninteractive=(-n)
+  [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ] || noninteractive=()
+  sudo ${noninteractive[@]+"${noninteractive[@]}"} systemctl start --no-block subyard-power-reconcile.service
   exit
 fi
 

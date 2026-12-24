@@ -2037,7 +2037,7 @@ func (cli *CLI) prepareNetworkManagerPrivileges(
 
 // prepareStartNetworkManagerPrivileges asks for root only when this account cannot read
 // NetworkManager's visible configuration completely. A start that already has root
-// authorization keeps the root read, which also covers NetworkManager's internal file.
+// authorization reads as root, which also covers NetworkManager's internal file.
 func (cli *CLI) prepareStartNetworkManagerPrivileges(
 	ctx context.Context,
 	diagnostics io.Writer,
@@ -2045,7 +2045,7 @@ func (cli *CLI) prepareStartNetworkManagerPrivileges(
 	operation string,
 ) error {
 	if effectiveUID == 0 || cli.sudoPreauthorized() {
-		return cli.prepareNetworkManagerPrivileges(ctx, diagnostics, effectiveUID, operation)
+		return nil
 	}
 	if active, err := cli.networkManagerActive(ctx); err != nil || !active {
 		return err

@@ -7,6 +7,9 @@
 - On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
   for root only to read NetworkManager's settings. If part of them is closed to your account, the
   start still asks for root and names the closed path.
+- A start that has other root steps asks before it changes anything and names them. If only the retry
+  of a publication that waits for its address cannot be scheduled, the start now finishes with a
+  warning instead of an error.
 
 ### Yards registered through a symbolic link
 

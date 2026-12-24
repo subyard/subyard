@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
@@ -68,11 +69,11 @@ type lifecyclePrivileges struct {
 	diagnostics io.Writer
 }
 
-func (privileges lifecyclePrivileges) PrepareNetworkManager(ctx context.Context, root bool) error {
-	if root {
-		return privileges.cli.prepareNetworkManagerPrivileges(
-			ctx, privileges.diagnostics, privileges.cli.effectiveUID(), privileges.action)
-	}
+func (privileges lifecyclePrivileges) NetworkManagerActive(ctx context.Context) (bool, error) {
+	return privileges.cli.networkManagerActive(ctx)
+}
+
+func (privileges lifecyclePrivileges) PrepareNetworkManager(ctx context.Context) error {
 	return privileges.cli.prepareStartNetworkManagerPrivileges(
 		ctx, privileges.diagnostics, privileges.cli.effectiveUID(), privileges.action)
 }
@@ -102,6 +103,11 @@ func (reporter lifecycleReporter) Stopped(yard domain.Context) {
 
 func (reporter lifecycleReporter) StopRecorded(yard domain.Context) {
 	fmt.Fprintf(reporter.output, "  [ ok ] %s was already stopped; recorded as stopped (desired=stopped)\n", yard.YardInstanceName)
+}
+
+func (reporter lifecycleReporter) PublicationRetryPending(yard domain.Context, addresses []string, cause error) {
+	fmt.Fprintf(reporter.output, "warning: yard %s: publication on %s waits for its address and its retry is not scheduled: %v; run yard -Y %s start in an operator terminal\n",
+		yard.YardName, strings.Join(addresses, ", "), cause, yard.YardName)
 }
 
 func (reporter lifecycleReporter) DiskTmpActive(yard domain.Context) {
