@@ -359,6 +359,11 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 				t.Fatal("adoption changed desired power")
 			}
 			requireNoLegacyRecord(t, execution)
+			if scenario == "legacy-leftover-unreadable" {
+				if _, err := os.Stat(legacyRecordPath(execution.loaded.Context) + ".target"); err != nil {
+					t.Fatal("removal followed the symlinked record", err)
+				}
+			}
 		})
 	}
 }

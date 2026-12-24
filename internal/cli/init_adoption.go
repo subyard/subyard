@@ -75,8 +75,9 @@ func checkLegacyRecord(record config.PersistentFileSnapshot, yard domain.Context
 // retireLegacyRecord removes the record of a registered or deleted yard, also
 // one that cannot be read: it authorizes nothing there.
 func retireLegacyRecord(yard domain.Context) error {
-	if err := os.Remove(legacyRecordPath(yard)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the unused legacy continuation record: %w", err)
+	path := legacyRecordPath(yard)
+	if err := config.RemovePersistentFile(yard.Paths.ConfigHome, path); err != nil {
+		return fmt.Errorf("remove the unused legacy continuation record %s: %w", path, err)
 	}
 	return nil
 }

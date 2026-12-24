@@ -62,7 +62,8 @@ unmark_project() {
 legacy_record_conversion() {
   local version=0.41.0 base="$STATE/legacy" kind=legacy installer_sha256 bundle_sha256 candidate image record uuid
   IFS=$'\t' read -r installer_sha256 bundle_sha256 < <(awk -F '\t' -v version="$version" '$1 == version {print $2 "\t" $3}' \
-    "$ROOT/dev/e2e/published-upgrade-baselines.tsv")
+    "$ROOT/dev/e2e/published-upgrade-baselines.tsv") \
+    || die "published-upgrade-baselines.tsv has no pin of $version, the last release that writes continuation records; keep the row or retire this segment"
   use_installation "$base" "$base"
   export YARD_BIN_DIR="$base/bin" YARD_SHELL_RC="$base/bashrc" YARD_LOGIN_RC="$base/profile" YARD_RELEASE_CACHE="$base/releases"
   curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --connect-timeout 15 --max-time 180 \

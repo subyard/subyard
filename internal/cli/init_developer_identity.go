@@ -173,6 +173,9 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 		if err := check(ctx); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
+		if err := execution.adoption.check(ctx, cli, execution); err != nil {
+			return "", domain.ActionDelta{}, err
+		}
 		if err := hookRuntime.CheckProjectHookPlan(ctx, true); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
@@ -187,6 +190,9 @@ func (prepared *preparedCommand) prepareDeveloperIdentityInit(ctx context.Contex
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		if err := check(ctx); err != nil {
+			return domain.AdapterResult{}, err
+		}
+		if err := execution.adoption.check(ctx, cli, execution); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		if err := hookRuntime.CheckProjectHookPlan(ctx, true); err != nil {

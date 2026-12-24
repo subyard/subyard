@@ -189,6 +189,9 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		if err := check(ctx, true); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
+		if err := execution.adoption.check(ctx, cli, execution); err != nil {
+			return "", domain.ActionDelta{}, err
+		}
 		return prepared.assess(ctx)
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
@@ -198,6 +201,9 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 		err = func() error {
 			if err := check(ctx, true); err != nil {
+				return err
+			}
+			if err := execution.adoption.check(ctx, cli, execution); err != nil {
 				return err
 			}
 			if err := cli.prepareNetworkManagerPrivileges(ctx, diagnostics, cli.effectiveUID(), "start"); err != nil {
