@@ -610,8 +610,10 @@ func normalizeWebPreviewPort(values environment, tracker *settingTracker, sshPor
 		tracker.normalize(name, values[name], "derived from SSH_PORT")
 	}
 	port, err := strconv.Atoi(values[name])
-	// The setting catalog owns the range; only the canonical spelling is checked here.
-	if err != nil || strconv.Itoa(port) != values[name] {
+	// The setting catalog owns the bounds. They are checked here because shipped
+	// defaults do not pass ValidateSetting.
+	bounds, _ := tracker.catalog.LookupSetting(name)
+	if err != nil || port < bounds.Minimum || port > bounds.Maximum || strconv.Itoa(port) != values[name] {
 		return domain.SettingRefusal(domain.ConfigSettingCanonicalPort, name)
 	}
 	profiles := strings.Fields(values["ENVIRONMENT_PROFILES"])
