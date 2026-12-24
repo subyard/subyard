@@ -74,7 +74,7 @@ func ownerIntegrationStatus(ctx context.Context, session owners.Session, yard do
 		ownerYard = "default"
 	}
 	if status.Yard != ownerYard || status.ID != id ||
-		!slices.Contains([]string{"ready", "pending", "conflict", "stopped", "missing", "unknown"}, status.Observed) {
+		!slices.Contains(integrationObservedStates, status.Observed) {
 		return integrationStatus{}, errors.New("owner returned an invalid integration status")
 	}
 	for name, state := range status.Health {

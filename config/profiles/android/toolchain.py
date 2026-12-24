@@ -28,6 +28,9 @@ PACKAGE = re.compile(r'platforms;android-[1-9][0-9]*(?:\.[0-9]+)?|build-tools;[0
 BASE_PACKAGES = ('cmdline-tools;latest', 'platform-tools', 'emulator')
 # License identifiers whose acceptance the installed SDK manager records under licenses/.
 LICENSES = ('android-sdk-license',)
+# platform-tools/adb is this wrapper; the archive's adb stays beside it, unmodified.
+ADB_WRAPPER = Path(__file__).with_name('adb-wrapper.sh')
+ADB_ORIGINAL = Path('.subyard/adb')
 
 
 class ToolchainError(ValueError):
@@ -162,6 +165,10 @@ def verify(directory, name, entry, receipt=True):
             if identity != dict(archive=entry['digest'], algorithm=entry['digest_algorithm'],
                                 version=entry['version'], payload_sha256=payload_digest(directory)):
                 return False
+            # The receipt binds the original adb; the wrapper must be the one of this release.
+            if name == 'platform-tools' and (executable.read_bytes() != ADB_WRAPPER.read_bytes()
+                                             or not os.access(directory / ADB_ORIGINAL, os.X_OK)):
+                return False
         if name == 'jdk':
             values = properties(directory / 'release')
             if values.get('JAVA_RUNTIME_VERSION') != entry['version'] or values.get('OS_ARCH') != 'x86_64':
@@ -213,6 +220,11 @@ def install(archive, destination, name, entry):
         if len(roots) != 1 or not verify(roots[0], name, entry, receipt=False):
             raise ToolchainError('extracted toolchain does not match configuration')
         root = roots[0]
+        if name == 'platform-tools':
+            (root / ADB_ORIGINAL).parent.mkdir()
+            (root / 'adb').rename(root / ADB_ORIGINAL)
+            shutil.copyfile(ADB_WRAPPER, root / 'adb')
+            (root / 'adb').chmod(0o755)
         (root / '.subyard-toolchain.json').write_text(json.dumps(dict(archive=entry['digest'],
             algorithm=entry['digest_algorithm'], version=entry['version'],
             payload_sha256=payload_digest(root))) + '\n')
