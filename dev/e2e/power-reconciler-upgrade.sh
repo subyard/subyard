@@ -381,7 +381,7 @@ prepare_operator() {
 }
 
 assert_unit_matches() {
-  local template="$1" expected_load="$2" contract="$3"
+  local template="$1" expected_load="$2"
   local expected="$STATE_ROOT/expected.service" manager_state
   materialize_unit "$template" "$expected"
   sudo -n cmp "$expected" "$UNIT" || die "installed unit does not match $template"
@@ -394,36 +394,21 @@ assert_unit_matches() {
     && grep -Fxq 'NeedDaemonReload=no' <<<"$manager_state" \
     && grep -Fxq 'RestartForceExitStatus=75' <<<"$manager_state" \
     && grep -Fxq 'TimeoutStartUSec=2min' <<<"$manager_state" \
-    || die 'installed power reconciler manager state is stale or incomplete'
-  case "$contract" in
-    released)
-      grep -Fxq 'Restart=no' <<<"$manager_state" \
-        && grep -Fxq 'Type=exec' <<<"$manager_state" \
-        && grep -Fxq 'RuntimeMaxUSec=2min' <<<"$manager_state" \
-        && grep -Fxq 'StartLimitIntervalUSec=0' <<<"$manager_state" \
-        && grep -Fxq 'RestartUSec=30s' <<<"$manager_state" \
-        || die "released power reconciler manager properties differ: ${manager_state//$'\n'/, }"
-      ;;
-    candidate)
-      grep -Fxq 'Restart=on-failure' <<<"$manager_state" \
-        && grep -Fxq 'Type=exec' <<<"$manager_state" \
-        && grep -Fxq 'RuntimeMaxUSec=2min' <<<"$manager_state" \
-        && grep -Fxq 'StartLimitIntervalUSec=0' <<<"$manager_state" \
-        && grep -Fxq 'RestartUSec=30s' <<<"$manager_state" \
-        || die "candidate power reconciler manager properties did not converge: ${manager_state//$'\n'/, }"
-      ;;
-    *) die "unsupported power reconciler manager contract: $contract" ;;
-  esac
+    && grep -Fxq 'Restart=on-failure' <<<"$manager_state" \
+    && grep -Fxq 'Type=exec' <<<"$manager_state" \
+    && grep -Fxq 'RuntimeMaxUSec=2min' <<<"$manager_state" \
+    && grep -Fxq 'StartLimitIntervalUSec=0' <<<"$manager_state" \
+    && grep -Fxq 'RestartUSec=30s' <<<"$manager_state" \
+    || die "power reconciler manager properties differ: ${manager_state//$'\n'/, }"
   sudo -n systemctl is-enabled --quiet subyard-power-reconcile.service \
     || die 'installed power reconciler unit is not enabled'
 }
 
 assert_runtime_state() {
-  local version="$1" unit_template="$2" expected_load="$3" manager_contract="$4"
-  local reconciler_target="$5"
+  local version="$1" unit_template="$2" expected_load="$3" reconciler_target="$4"
   [ "$(operator_yard --version)" = "yard $version" ] \
     || die "active runtime is not yard $version"
-  assert_unit_matches "$unit_template" "$expected_load" "$manager_contract"
+  assert_unit_matches "$unit_template" "$expected_load"
   operator_env cmp \
     "$OPERATOR_HOME/.subyard/runtime/$reconciler_target/bin/yard-engine" "$RECONCILER" \
     || die 'installed power reconciler executable is stale'
@@ -444,7 +429,7 @@ assert_runtime_links() {
 assert_candidate_state() {
   assert_registered_ownership
   assert_runtime_state "$CANDIDATE_VERSION" \
-    "$OPERATOR_HOME/.subyard/runtime/$CANDIDATE_RELEASE_TARGET/config/systemd/subyard-power-reconcile.service.in" loaded candidate \
+    "$OPERATOR_HOME/.subyard/runtime/$CANDIDATE_RELEASE_TARGET/config/systemd/subyard-power-reconcile.service.in" loaded \
     "$CANDIDATE_RELEASE_TARGET"
   assert_v2_transition activate-target "$CANDIDATE_RELEASE_TARGET"
 }
@@ -642,7 +627,7 @@ prepare_candidate() {
     || die 'published predecessor runtime has an unexpected artifact identity'
   write_fixture_value "$OLD_RELEASE_TARGET_STATE" "$OLD_RELEASE_TARGET"
   OLD_UNIT_FIXTURE="$OPERATOR_HOME/.subyard/runtime/$OLD_RELEASE_TARGET/config/systemd/subyard-power-reconcile.service.in"
-  assert_runtime_state "$OLD_VERSION" "$OLD_UNIT_FIXTURE" "$old_load" released \
+  assert_runtime_state "$OLD_VERSION" "$OLD_UNIT_FIXTURE" "$old_load" \
     "$OLD_RELEASE_TARGET"
   ok 'actual supported anchor runtime and live power unit verified'
   # The first init of a new host enables isolation only since 0.39.0; an update must not.

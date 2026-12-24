@@ -5237,7 +5237,7 @@ power_rollback_fixture_contract() {
     ok() { case "$*" in 'anchor rollback and candidate roll-forward'*) touch "$STATE_ROOT/passed" ;; esac; }
     load_release_targets() { :; }
     assert_runtime_links() { [ "$(cat "$STATE_ROOT/current")" = "$1" ] && [ "$(cat "$STATE_ROOT/previous")" = "$2" ] || die 'wrong actual runtime links'; }
-    assert_runtime_state() { [ "$(cat "$STATE_ROOT/current")" = "$5" ] || die 'wrong runtime executable target'; }
+    assert_runtime_state() { [ "$(cat "$STATE_ROOT/current")" = "$4" ] || die 'wrong runtime executable target'; }
     assert_candidate_state() { [ "$(cat "$STATE_ROOT/current")" = "$CANDIDATE_RELEASE_TARGET" ] || die 'candidate not active'; }
     assert_v2_transition() { [ "$1" = activate-previous ] && [ "$2" = "$OLD_RELEASE_TARGET" ] || die 'wrong rollback journal target'; }
     incus() {
@@ -6426,14 +6426,14 @@ PY_BOUNDARY
   sudo() { shift; "$@"; }
   systemctl() {
     [ "$1" != is-enabled ] || return 0
-    printf '%s\n' 'LoadState=loaded' 'NeedDaemonReload=no' 'Type=exec' 'Restart=no' 'RestartForceExitStatus=75' 'TimeoutStartUSec=2min' 'RuntimeMaxUSec=2min'
+    printf '%s\n' 'LoadState=loaded' 'NeedDaemonReload=no' 'Type=exec' 'Restart=on-failure' 'RestartForceExitStatus=75' 'TimeoutStartUSec=2min' 'RuntimeMaxUSec=2min'
     if [ "$manager" = modern ]; then printf '%s\n' 'StartLimitIntervalUSec=0' 'RestartUSec=30s'
     else printf '%s\n' 'StartLimitIntervalUSec=15min' 'StartLimitBurst=6' 'RestartUSec=10s'; fi
   }
   manager=modern
-  assert_unit_matches "$OLD_UNIT_FIXTURE" loaded released
+  assert_unit_matches "$OLD_UNIT_FIXTURE" loaded
   manager=obsolete
-  if (assert_unit_matches "$OLD_UNIT_FIXTURE" loaded released); then fail 'obsolete released power manager contract passed'; fi
+  if (assert_unit_matches "$OLD_UNIT_FIXTURE" loaded); then fail 'obsolete released power manager contract passed'; fi
 ) || fail 'released power unit rendering contract failed'
 
 printf 'ok: agent E2E lease transport is pinned, fenced and cleanup-owned\n'

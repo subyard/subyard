@@ -427,7 +427,7 @@ finish_candidate_flow() {
   info "rolling back to the published $OLD_VERSION runtime"
   operator_yard update --rollback --yes
   assert_runtime_links "$OLD_RELEASE_TARGET" "$CANDIDATE_RELEASE_TARGET"
-  assert_runtime_state "$OLD_VERSION" "$OLD_UNIT_FIXTURE" loaded released "$OLD_RELEASE_TARGET"
+  assert_runtime_state "$OLD_VERSION" "$OLD_UNIT_FIXTURE" loaded "$OLD_RELEASE_TARGET"
   assert_v2_transition activate-previous "$OLD_RELEASE_TARGET" "$rollback_catalog"
   [ "$(operator_env sha256sum "$V2_LEDGER" | awk '{print $1}')" = "$rollback_ledger" ] \
     || die 'rollback changed the exact v2 migration ledger bytes'
