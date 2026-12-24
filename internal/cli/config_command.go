@@ -542,7 +542,7 @@ func (cli *CLI) writeConfigSyncFollowups(
 	if needsInit {
 		names := sortedSet(initYards)
 		if initAll {
-			names = cli.configSyncLocalYards(loaded)
+			names, _ = cli.configSyncLocalYards(loaded)
 		}
 		for _, name := range names {
 			if pendingNew[name] {
@@ -558,21 +558,25 @@ func (cli *CLI) writeConfigSyncFollowups(
 	}
 }
 
-func (cli *CLI) configSyncLocalYards(loaded config.Loaded) []string {
+// configSyncLocalYards names the local yards that load; complete is false when
+// others may exist.
+func (cli *CLI) configSyncLocalYards(loaded config.Loaded) (result []string, complete bool) {
 	names, err := config.YardNames(
 		loaded.Context.Paths.ConfigHome,
 	)
 	if err != nil {
-		return []string{"default"}
+		return []string{"default"}, false
 	}
-	var result []string
+	complete = true
 	for _, name := range names {
 		target, err := cli.loadInventoryLoaded(name, loaded)
-		if err == nil && target.Context.AccessKind != domain.AccessRemote {
+		if err != nil {
+			complete = false
+		} else if target.Context.AccessKind != domain.AccessRemote {
 			result = append(result, name)
 		}
 	}
-	return result
+	return result, complete
 }
 
 func configSyncPathYard(path string) (string, bool) {

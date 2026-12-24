@@ -3494,7 +3494,8 @@ how update and rollback use the declared formats.
 Releases up to v0.30 decode `profile.json` strictly and cannot read a release that declares `format`.
 Their own `yard update --rollback` refuses such a retained release as unable to verify installed
 runtime activation, and changes nothing. From such a release, the way back is the forward
-`yard update --version VERSION`.
+`yard update --version VERSION`. The same applies to releases up to 0.42.0 and a release whose
+profile settings declare `summary`.
 
 Unpublished `.subyard-config.*` files left by an interrupted materializer are outside its explicit
 artifact inventory. Later observation and replacement ignore them, including similarly named

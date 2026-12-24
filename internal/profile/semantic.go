@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func relative(path string) bool {
@@ -347,7 +348,9 @@ func (definition *Definition) validateExtensions() error {
 			return errors.New("invalid or duplicate profile setting name")
 		}
 		seen[setting.Name] = true
-		if len(setting.Summary) > 160 || !textSafe(setting.Summary) {
+		if len(setting.Summary) > 160 || strings.ContainsFunc(setting.Summary, func(char rune) bool {
+			return unicode.IsControl(char) || unicode.Is(unicode.Cf, char) || char == utf8.RuneError
+		}) {
 			return errors.New("invalid profile setting summary")
 		}
 		if setting.Application != "next-command" && setting.Application != "yard-init" && setting.Application != "config-apply" {

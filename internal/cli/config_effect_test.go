@@ -41,3 +41,26 @@ func TestConfigPlanSaysWhenTheChangeTakesEffect(t *testing.T) {
 		handler.closePlans()
 	}
 }
+
+// The host change below repairs a yard that does not load yet, so the plan
+// cannot name every yard it reaches.
+func TestConfigPlanDoesNotNameAnIncompleteYardList(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig(), withYards("work"))
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards/work/config.env"), "SSH_PORT=2302\nVM_FREE_PAGE_REPORTING=1\n", 0o600)
+	program := fixture.New(Options{Stdout: io.Discard, Stderr: io.Discard})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &rpcHandler{cli: program, loaded: loaded}
+	defer handler.closePlans()
+	value, err := handler.Handle(context.Background(), rpc.Call{Method: rpc.MethodOperationPlan, OperationID: "effect",
+		Params: json.RawMessage(`{"command":"config","arguments":["set","YARD_KIND","vm","--scope","host"],"exact":true}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "set YARD_KIND in persistent host settings; YARD_KIND takes effect after yard init of each local yard; until then a running yard keeps the old value"
+	if plan := value.(appoperation.ExactPlan).Plan; !slices.Equal(plan.Consequences, []string{want}) {
+		t.Fatalf("%q", plan.Consequences)
+	}
+}

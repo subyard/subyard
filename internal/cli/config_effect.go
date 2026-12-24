@@ -23,9 +23,11 @@ func (cli *CLI) withConfigEffect(consequence string, loaded config.Loaded, reque
 	}
 	yards := loaded.Context.YardName
 	if requests[0].scope != config.ScopeYard && len(names[config.SettingConfigApply])+len(names[config.SettingYardInit]) != 0 {
-		local := cli.configSyncLocalYards(loaded)
+		local, complete := cli.configSyncLocalYards(loaded)
 		yards = strings.Join(local, ", ")
-		if len(local) > maxEffectYards {
+		if !complete {
+			yards = "each local yard"
+		} else if len(local) > maxEffectYards {
 			yards = fmt.Sprintf("each of %d local yards", len(local))
 		}
 	}
