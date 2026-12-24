@@ -317,9 +317,12 @@ class FakeGitHub:
 
     def pages(self, path, key=None):
         if path.startswith("actions/runs/") and path.endswith("/jobs"):
-            names = sorted(m.PREPARATION_WORKFLOW_POLICIES.get(self.workflow_blob, m.PREPARATION_JOBS))
-            if not self.host_free_verify:
-                names.remove("host-free-verify")
+            # The names GitHub returned for the serial releases, not the table under test.
+            names = ["validate", "native-engine-arm64", "prepare"]
+            if self.host_free_verify:
+                names.append("host-free-verify")
+            if self.workflow_blob == CURRENT_POLICY:
+                names += ["host-free-" + part for part in ("go", "shell-1", "shell-2", "shell-3", "profiles")]
             if not self.complete_jobs:
                 names.remove("native-engine-arm64")
             return [{"name": name, "status": "completed",
@@ -627,10 +630,10 @@ class Contracts(unittest.TestCase):
     def test_preparation_workflow_revision_policies(self):
         current = "e952002eada45e0d6f245fbc61f5403c7325ae5d"
         latest = m.a.git_blob_sha((ROOT / ".github/workflows/release.yml").read_bytes())
-        for blob, host_free in ((current, True), (latest, True)):
+        for blob in m.PREPARATION_WORKFLOW_POLICIES:
             self.github.workflow_blob = blob
-            self.github.host_free_verify = host_free
             self.assertEqual(m.verify_run(self.github, "r123-a1")["head_sha"], self.github.workflow_revision)
+        self.github.workflow_blob = latest
         for part in m.PREPARATION_WORKFLOW_POLICIES[latest] - {"validate", "native-engine-arm64", "prepare"}:
             self.github.failed_job = part
             with self.assertRaisesRegex(ValueError, "job inventory"):

@@ -804,8 +804,8 @@ result. Durations use Bash's elapsed seconds and may be zero for short checks. S
 invocations never overwrite each other's results. Local core logs keep the newest 10 runs
 under `.build/test-runs`.
 On failure, CI uploads each affected job's verification console output and any core logs
-and summaries as `ci-host-free-<go|shell-<part>|profiles>-<attempt>`. Release uploads its full
-`make verify` output, core logs and summaries as `release-host-free-<attempt>`. Both retain
+and summaries as `ci-host-free-<go|shell-<part>|profiles>-<attempt>`. Release uploads the same
+for each of its parts as `release-host-free-<go|shell-<part>|profiles>-<attempt>`. Both retain
 these artifacts for seven days. Read the summary first and open only the relevant log when
 a check fails.
 
