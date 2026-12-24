@@ -224,6 +224,20 @@ func TestTeardownInventoryBindsTheNetworkPolicyCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A saved uninstall plan keeps only this state, from which a resume
+	// rebuilds the approved bindings.
+	state, err := client.ReconcileState(ctx, yard.Project, yard.Instance, "default", "srv", yard.Network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, observed := range []map[string]any{
+		{"name": "default", "description": "fixture", "config": state.ProfileConfig, "devices": state.ProfileDevices},
+		{"name": yard.Project, "description": "fixture", "config": state.ProjectConfig},
+	} {
+		if binding, err := ports.TeardownBinding(before[index].Kind, observed); err != nil || binding != before[index].Binding {
+			t.Errorf("%s: the saved state does not rebuild the approved binding: %v", before[index].Kind, err)
+		}
+	}
 	observed := yardnetwork.ObservedYard{Yard: yard, ProjectFound: true, ProfileFound: true, ProjectETag: "project-v1", ProfileETag: "profile-v1"}
 	if err := client.WriteProfileNIC(ctx, observed, original); err != nil {
 		t.Fatal(err)
