@@ -30,20 +30,11 @@ import (
 var ErrContract = domain.ErrSecurityContract
 
 type Runtime struct {
-	RepositoryRoot       string
-	Environment          map[string]string
-	Yard                 domain.Context
-	Incus                ports.Incus
-	Stdout               io.Writer
-	Stderr               io.Writer
+	resource.SecurityContract
 	State                func(context.Context, Runtime) (ports.ReconcileState, bool, error)
-	ProxyContracts       []resource.ProxyContract
 	Integrations         []profile.IntegrationDefinition
 	ResolveOwnerAddress  func(context.Context, string) (string, error)
 	OwnerIPv4OnInterface func(string, string) bool
-	// Network audits the yard network policy of this yard: failures and
-	// warnings. It runs only when Incus is reachable.
-	Network func(context.Context) (failures, warnings []string)
 }
 
 type finding struct {

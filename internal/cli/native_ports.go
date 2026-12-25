@@ -12,12 +12,12 @@ import (
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/resources"
-	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 // NativePorts builds the native adapters behind the ports that Options leaves
@@ -57,7 +57,7 @@ type NativePorts interface {
 	// Terminal runs host programs on the operator's streams.
 	Terminal(environment []string, directory string, stdin io.Reader, stdout, stderr io.Writer) sessions.Terminal
 	// StatusFacts reads the resource, integration, security and space facts of a yard.
-	StatusFacts(yardstatus.FactsContract) readiness.Facts
+	StatusFacts(resource.StatusContract) readiness.Facts
 	// SpaceCache keeps the measured sizes of yards.
 	SpaceCache(executor ports.InstanceExecutor, now func() time.Time) yardstatus.SpaceCache
 	// HostRebootReminder is the reboot this host still needs; empty without one.
@@ -68,7 +68,7 @@ type NativePorts interface {
 	HostCheck(yard domain.Context, yards []domain.Context, environment map[string]string, incus ports.Incus, output io.Writer) installation.HostCheck
 	// HostProcesses runs resource and service handlers and the host tools they need.
 	HostProcesses() resources.Processes
-	SecurityChecker(security.Contract) ports.SecurityChecker
+	SecurityChecker(resource.SecurityContract) ports.SecurityChecker
 	// YardStateWorker runs the detached yard state refresh with environment.
 	YardStateWorker(environment []string) readiness.Worker
 	LocalAddresses() ([]netip.Addr, error)

@@ -1942,7 +1942,7 @@ func (runtime Runtime) securityRuntime() securityruntime.Runtime {
 	if registry, err := resource.Load(runtime.RepositoryRoot); err == nil {
 		contracts = registry.ProxyContracts(strings.Fields(runtime.environmentValue("ENVIRONMENT_PROFILES")))
 	}
-	return securityruntime.Runtime{
+	return securityruntime.Runtime{SecurityContract: resource.SecurityContract{
 		RepositoryRoot: runtime.RepositoryRoot,
 		Environment:    runtimeEnvironment(runtime.Environment),
 		Yard:           runtime.Yard,
@@ -1950,7 +1950,7 @@ func (runtime Runtime) securityRuntime() securityruntime.Runtime {
 		Stdout:         runtime.Stdout,
 		Stderr:         runtime.Stderr,
 		ProxyContracts: contracts,
-	}
+	}}
 }
 
 func (runtime Runtime) securityConverged(ctx context.Context) (bool, error) {

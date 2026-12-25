@@ -244,3 +244,38 @@ func (service *Service) StartupScope(ctx context.Context, loaded config.Loaded) 
 	}
 	return appoperation.StateDigest(values), nil
 }
+
+// StartupRun activates, during one confirmed start, what its plan captured.
+type StartupRun struct {
+	Service func() *Service
+	Loaded  config.Loaded
+	// Scope is the captured StartupScope, and Startup nil without an activation.
+	Scope   string
+	Startup *Startup
+	Hold    func(context.Context, config.Loaded) (func(), error)
+}
+
+// CheckScope refuses startup resources other than the captured ones.
+func (run StartupRun) CheckScope(ctx context.Context) error {
+	current, err := run.Service().StartupScope(ctx, run.Loaded)
+	if err == nil && current != run.Scope {
+		err = fmt.Errorf("%w: startup resource scope changed", domain.ErrPlanStale)
+	}
+	return err
+}
+
+// Pending says that a resource waits for this start.
+func (run StartupRun) Pending() bool { return run.Startup != nil }
+
+// Lock holds the yard's integrations.
+func (run StartupRun) Lock(ctx context.Context) (func(), error) { return run.Hold(ctx, run.Loaded) }
+
+// Refresh rechecks the captured activation.
+func (run StartupRun) Refresh(ctx context.Context) error {
+	return run.Startup.Refresh(ctx, run.Service())
+}
+
+// Apply activates the resource in the started yard.
+func (run StartupRun) Apply(ctx context.Context, operationID string) error {
+	return run.Startup.Apply(ctx, run.Service(), operationID)
+}

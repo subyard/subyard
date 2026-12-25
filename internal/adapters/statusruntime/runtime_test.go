@@ -90,7 +90,7 @@ func TestRuntimeReadsAndRefreshesSpaceSynchronously(t *testing.T) {
 		t.Fatal(err)
 	}
 	executor := &spaceExecutorStub{result: ports.InstanceExecResult{Stdout: []byte("3G\n")}}
-	runtime := Runtime{Executor: executor, Now: func() time.Time { return newTime }}
+	runtime := Runtime{StatusContract: resource.StatusContract{Executor: executor}, Now: func() time.Time { return newTime }}
 	yard := domain.Context{
 		YardName: "demo", IncusProject: "subyard-demo", YardInstanceName: "yard-demo",
 		Paths: domain.RuntimePaths{DataHome: root},
@@ -272,11 +272,11 @@ func TestRuntimeUsesTheSameMeasurementCommandForSyncAndAsyncRefresh(t *testing.T
 	commandPath := filepath.Join(root, "async-command")
 	executor := &spaceExecutorStub{result: ports.InstanceExecResult{Stdout: []byte("1G\n")}}
 	yard := domain.Context{IncusProject: "subyard", YardInstanceName: "yard", Paths: domain.RuntimePaths{DataHome: root}}
-	runtime := Runtime{Executor: executor, Environment: fakeIncusEnvironment(t, `
+	runtime := Runtime{StatusContract: resource.StatusContract{Executor: executor, Environment: fakeIncusEnvironment(t, `
 		for argument do command=$argument; done
 		printf '%s' "$command" >"$SPACE_COMMAND"
 		printf '1G\n'
-	`)}
+	`)}}
 	if _, err := runtime.RefreshSpace(context.Background(), yard); err != nil {
 		t.Fatal(err)
 	}
@@ -328,18 +328,14 @@ func TestRuntimeStartsAndReusesAsyncSpaceRefresh(t *testing.T) {
 		YardName: "default", IncusProject: "subyard", YardInstanceName: "yard",
 		Paths: domain.RuntimePaths{DataHome: root},
 	}
-	facts, err := (Runtime{
-		Environment: environment, Security: securityStub{state: "live"},
-	}).ReadStatusFacts(context.Background(), yard, true)
+	facts, err := (Runtime{StatusContract: resource.StatusContract{Environment: environment, Security: securityStub{state: "live"}}}).ReadStatusFacts(context.Background(), yard, true)
 	if err != nil || len(facts.Shared) != 0 || facts.Security != "live" ||
 		facts.Space != "in-yard size unavailable — refresh started" {
 		t.Fatalf("structured status result changed: %#v err=%v", facts, err)
 	}
 	cache := filepath.Join(root, "space.cache")
 	waitSpaceCache(t, cache, "1.5G")
-	facts, err = (Runtime{
-		Environment: environment,
-	}).ReadStatusFacts(context.Background(), yard, true)
+	facts, err = (Runtime{StatusContract: resource.StatusContract{Environment: environment}}).ReadStatusFacts(context.Background(), yard, true)
 	if err != nil || !strings.HasPrefix(facts.Space, "1.5G  (in-yard rootfs, ") ||
 		strings.Contains(facts.Space, "refresh started") {
 		t.Fatalf("fresh native cache was not reused: %#v err=%v", facts, err)
@@ -394,7 +390,7 @@ func TestRuntimeSkipsRefreshWhenCacheCannotBeWritten(t *testing.T) {
 	root := testkit.TempDir(t)
 	blocker := filepath.Join(root, "not-a-directory")
 	testkit.WriteFile(t, blocker, []byte("fixture"), 0o600)
-	facts, err := (Runtime{Environment: fakeIncusEnvironment(t, "printf '1G\\n'\n")}).
+	facts, err := (Runtime{StatusContract: resource.StatusContract{Environment: fakeIncusEnvironment(t, "printf '1G\\n'\n")}}).
 		ReadStatusFacts(context.Background(), domain.Context{
 			YardName: "demo", IncusProject: "subyard-demo", YardInstanceName: "yard-demo",
 			Paths: domain.RuntimePaths{DataHome: filepath.Join(blocker, "data")},
@@ -422,12 +418,9 @@ func TestRuntimeProbesPreparedResources(t *testing.T) {
 	if err := writeSpaceCache(filepath.Join(dataHome, "space.cache"), "1G", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	facts, err := (Runtime{
-		Environment: map[string]string{
-			"PATH": "/usr/bin:/bin", "SERVICE_HOST": "dashboard.example", "SERVICE_PORT": "8443",
-		},
-		Resources: registry.Definitions(), Program: "yard", Security: securityStub{state: "live"},
-	}).ReadStatusFacts(context.Background(), domain.Context{
+	facts, err := (Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{
+		"PATH": "/usr/bin:/bin", "SERVICE_HOST": "dashboard.example", "SERVICE_PORT": "8443",
+	}, Resources: registry.Definitions(), Program: "yard", Security: securityStub{state: "live"}}}).ReadStatusFacts(context.Background(), domain.Context{
 		IncusProject: "subyard", YardInstanceName: "yard",
 		Paths: domain.RuntimePaths{DataHome: dataHome},
 	}, true)
@@ -470,18 +463,18 @@ func TestRuntimeNativeManagementStatus(t *testing.T) {
 		{"down", "service.example", "2226", "no", "yard svc up"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			runtime := Runtime{Resources: registry.Definitions(), Environment: map[string]string{
+			runtime := Runtime{StatusContract: resource.StatusContract{Resources: registry.Definitions(), Environment: map[string]string{
 				"PATH": "/usr/bin:/bin", "SERVICE_HOST": test.host, "SERVICE_PORT": test.port, "SERVICE_UP": test.up,
-			}}
+			}}}
 			statuses := runtime.resourceStatus(context.Background(), true)
 			if len(statuses) != 1 || statuses[0].Hint != test.hint || statuses[0].URL != "" {
 				t.Fatalf("native management status = %#v", statuses)
 			}
 		})
 	}
-	runtime := Runtime{Resources: registry.Definitions(), Environment: map[string]string{
+	runtime := Runtime{StatusContract: resource.StatusContract{Resources: registry.Definitions(), Environment: map[string]string{
 		"PATH": "/usr/bin:/bin", "SERVICE_HOST": "service.example", "SERVICE_PORT": "2226", "SERVICE_UP": "yes",
-	}}
+	}}}
 	runtime.Resources[0].Dashboard = &resource.DashboardContract{Scheme: "https", HostSetting: "SERVICE_HOST", PortSetting: "SERVICE_PORT", Path: "/ui/"}
 	if status := runtime.resourceStatus(context.Background(), true)[0]; status.URL != "https://service.example:2226/ui/" {
 		t.Fatalf("dashboard URL lost with native management: %#v", status)
@@ -519,10 +512,10 @@ func TestRuntimeOwnerIngressEndpointStatus(t *testing.T) {
 		{"invalid port", "203.0.113.5", "0443", "yes", map[string]string{"tcp": "", "udp": "203.0.113.5:51820/udp", "tailnet": ""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			runtime := Runtime{Resources: registry.Definitions(), Environment: map[string]string{
+			runtime := Runtime{StatusContract: resource.StatusContract{Resources: registry.Definitions(), Environment: map[string]string{
 				"PATH": "/usr/bin:/bin", "SERVICE_IPV4": test.address, "SERVICE_HOST": "100.64.0.1", "TCP_PORT": test.port,
 				"UDP_PORT": "51820", "SERVICE_UP": test.up,
-			}}
+			}}}
 			got := map[string]string{}
 			for _, status := range runtime.resourceStatus(context.Background(), true) {
 				got[status.Name] = status.Endpoint
@@ -556,14 +549,10 @@ func TestRuntimeReportsSelectedProfilesAndAgentsWithVerifiedDashboard(t *testing
 					}},
 				},
 			}}
-			facts, err := (Runtime{
-				Integrations: []profile.IntegrationDefinition{{Name: "sample-dashboard", Dashboard: &profile.IntegrationDashboard{Scheme: "http", Path: "/", PortSetting: "SAMPLE_DASHBOARD_PORT", GuestPort: 8764, ContainerRoute: &profile.IntegrationRoute{MarkerKey: "user.subyard.sample_dashboard", DeviceName: "sample-dashboard"}}}},
-				Environment: map[string]string{
-					"ENVIRONMENT_PROFILES": "sample-api sample-runtime", "CODING_TOOL_INTEGRATIONS": "codex sample-dashboard",
-					"AGENT_sample-dashboard_CHECK": "/usr/local/bin/sample-dashboard-check", "SAMPLE_DASHBOARD_PORT": "18080",
-				},
-				Executor: executor, Incus: incus,
-			}).ReadStatusFacts(context.Background(), domain.Context{
+			facts, err := (Runtime{StatusContract: resource.StatusContract{Integrations: []profile.IntegrationDefinition{{Name: "sample-dashboard", Dashboard: &profile.IntegrationDashboard{Scheme: "http", Path: "/", PortSetting: "SAMPLE_DASHBOARD_PORT", GuestPort: 8764, ContainerRoute: &profile.IntegrationRoute{MarkerKey: "user.subyard.sample_dashboard", DeviceName: "sample-dashboard"}}}}, Environment: map[string]string{
+				"ENVIRONMENT_PROFILES": "sample-api sample-runtime", "CODING_TOOL_INTEGRATIONS": "codex sample-dashboard",
+				"AGENT_sample-dashboard_CHECK": "/usr/local/bin/sample-dashboard-check", "SAMPLE_DASHBOARD_PORT": "18080",
+			}, Executor: executor, Incus: incus}}).ReadStatusFacts(context.Background(), domain.Context{
 				YardName: "default", YardKind: domain.YardContainer,
 				IncusProject: "subyard", YardInstanceName: "yard",
 				Paths: domain.RuntimePaths{DataHome: dataHome},
@@ -656,13 +645,9 @@ func TestRuntimeDoesNotPublishUnverifiedIntegrationDashboard(t *testing.T) {
 			if port == "" {
 				port = "18080"
 			}
-			facts, err := (Runtime{
-				Integrations: []profile.IntegrationDefinition{{Name: "sample-dashboard", Dashboard: &profile.IntegrationDashboard{Scheme: "http", Path: "/", PortSetting: "SAMPLE_DASHBOARD_PORT", GuestPort: 8764, ContainerRoute: &profile.IntegrationRoute{MarkerKey: "user.subyard.sample_dashboard", DeviceName: "sample-dashboard"}}}},
-				Environment: map[string]string{
-					"CODING_TOOL_INTEGRATIONS": "sample-dashboard", "AGENT_sample-dashboard_CHECK": "/usr/local/bin/sample-dashboard-check", "SAMPLE_DASHBOARD_PORT": port,
-				},
-				Executor: &spaceExecutorStub{result: test.result, err: test.execErr}, Incus: incus,
-			}).ReadStatusFacts(context.Background(), domain.Context{
+			facts, err := (Runtime{StatusContract: resource.StatusContract{Integrations: []profile.IntegrationDefinition{{Name: "sample-dashboard", Dashboard: &profile.IntegrationDashboard{Scheme: "http", Path: "/", PortSetting: "SAMPLE_DASHBOARD_PORT", GuestPort: 8764, ContainerRoute: &profile.IntegrationRoute{MarkerKey: "user.subyard.sample_dashboard", DeviceName: "sample-dashboard"}}}}, Environment: map[string]string{
+				"CODING_TOOL_INTEGRATIONS": "sample-dashboard", "AGENT_sample-dashboard_CHECK": "/usr/local/bin/sample-dashboard-check", "SAMPLE_DASHBOARD_PORT": port,
+			}, Executor: &spaceExecutorStub{result: test.result, err: test.execErr}, Incus: incus}}).ReadStatusFacts(context.Background(), domain.Context{
 				YardKind: yardKind, IncusProject: "subyard", YardInstanceName: "yard",
 				Paths: domain.RuntimePaths{DataHome: root},
 			}, true)
@@ -700,11 +685,7 @@ func TestRuntimeBoundsProfileResourceProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	facts, err := (Runtime{
-		Environment:  map[string]string{"PATH": "/usr/bin:/bin"},
-		Resources:    registry.Definitions(),
-		ProbeTimeout: 20 * time.Millisecond,
-	}).ReadStatusFacts(context.Background(), domain.Context{
+	facts, err := (Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Resources: registry.Definitions()}, ProbeTimeout: 20 * time.Millisecond}).ReadStatusFacts(context.Background(), domain.Context{
 		Paths: domain.RuntimePaths{DataHome: dataHome},
 	}, true)
 	if err != nil {
@@ -723,7 +704,7 @@ func TestRuntimeRunsOnlyOneConcurrentSpaceRefresh(t *testing.T) {
 	calls := filepath.Join(root, "calls")
 	environment := fakeIncusEnvironment(t, "printf 'x\\n' >>\"$SPACE_CALLS\"\nsleep 0.2\nprintf '3G\\n'\n")
 	environment["SPACE_CALLS"] = calls
-	runtime := Runtime{Environment: environment}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: environment}}
 	yard := domain.Context{
 		YardName: "demo", IncusProject: "subyard-demo", YardInstanceName: "yard-demo",
 		Paths: domain.RuntimePaths{DataHome: root},
@@ -772,7 +753,7 @@ func TestProfileDashboardStatusUsesOwnedReadinessAndExistingProjection(t *testin
 	declaration := profile.Definition{Name: "sample", Root: root, OwnerService: "owner.sh",
 		Dashboard: &profile.IntegrationDashboard{Scheme: "http", Path: "/", PortSetting: "SAMPLE_PORT", GuestPort: 3000, ContainerRoute: &profile.IntegrationRoute{MarkerKey: "user.subyard.sample", DeviceName: "sample-dashboard"}}}
 	yard := domain.Context{YardName: "demo", YardKind: domain.YardVM}
-	runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "SAMPLE_PORT": "22222", "PROFILE_READY": "1"}, Profiles: []profile.Definition{declaration}}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "SAMPLE_PORT": "22222", "PROFILE_READY": "1"}, Profiles: []profile.Definition{declaration}}}
 	ready := runtime.profileDashboardStatus(context.Background(), yard, true)
 	if len(ready) != 1 || ready[0].State != "up" || ready[0].URL != "http://127.0.0.1:22222/" {
 		t.Fatalf("VM projection: %#v", ready)
@@ -802,7 +783,7 @@ func TestProfileDashboardStatusUsesOwnedReadinessAndExistingProjection(t *testin
 func TestProfileDashboardCheckFailureDiagnostics(t *testing.T) {
 	root := testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(root, "owner.sh"), []byte("#!/bin/sh\nprintf 'private-sentinel' >&2\nexit 7\n"), 0o700)
-	runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample"}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{}}}}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample"}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{}}}}}
 	for _, category := range []string{"native-failure", "deadline", "cancelled", "unavailable"} {
 		t.Run(category, func(t *testing.T) {
 			ctx := context.Background()
@@ -836,7 +817,7 @@ func TestProfileDashboardFullCheckMayExceedFormerFiveSeconds(t *testing.T) {
 	t.Parallel()
 	root := testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(root, "owner.sh"), []byte("#!/bin/sh\n[ \"$1\" = --check ] && [ \"$SUBYARD_PROFILE_SELECTED\" = 1 ] || exit 7\nprintf private-sentinel >&2\nexec sleep 5.2\n"), 0o700)
-	runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "PORT": "22222"}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{Scheme: "http", PortSetting: "PORT"}}}}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "PORT": "22222"}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{Scheme: "http", PortSetting: "PORT"}}}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	got := runtime.profileDashboardStatus(ctx, domain.Context{YardKind: domain.YardVM}, true)
@@ -860,7 +841,7 @@ func (fake *dashboardBudgetDeadline) Instance(ctx context.Context, _, _ string) 
 }
 func TestProfileDashboardBudgetIsSharedAcrossSelectedProfiles(t *testing.T) {
 	incus := &dashboardBudgetDeadline{}
-	runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "first second third", "PORT": "22222"}, Incus: incus, ProbeTimeout: 2 * profile.ReadinessTimeout}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "first second third", "PORT": "22222"}, Incus: incus}, ProbeTimeout: 2 * profile.ReadinessTimeout}
 	for _, name := range []string{"first", "second", "third"} {
 		runtime.Profiles = append(runtime.Profiles, profile.Definition{Name: name, Root: "/bin", OwnerService: "true", Dashboard: &profile.IntegrationDashboard{Scheme: "http", PortSetting: "PORT", GuestPort: 3000, ContainerRoute: &profile.IntegrationRoute{MarkerKey: "fixture.route", DeviceName: "fixture-dashboard"}}})
 	}
@@ -889,7 +870,7 @@ func TestProfileDashboardCancellationKillsDescendants(t *testing.T) {
 			root := testkit.TempDir(t)
 			pidFile := filepath.Join(root, "child")
 			testkit.WriteFile(t, filepath.Join(root, "owner.sh"), []byte("#!/bin/sh\nsleep 30 &\nprintf '%s\\n' \"$!\" > \"$CHILD_PID\"\nwait\n"), 0o700)
-			runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "CHILD_PID": pidFile}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{}}}}
+			runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "CHILD_PID": pidFile}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{}}}}}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			result := make(chan []domain.SharedResourceStatus, 1)
@@ -991,7 +972,7 @@ func TestProfileDashboardParentDeadlineAlsoGatesURLVerification(t *testing.T) {
 		}
 	}}
 	// Only the parent can end URL verification: the probe's own bound is far away.
-	runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "MARKER": marker}, Incus: incus, ProbeTimeout: time.Hour, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{ContainerRoute: &profile.IntegrationRoute{}}}}}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "MARKER": marker}, Incus: incus, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Dashboard: &profile.IntegrationDashboard{ContainerRoute: &profile.IntegrationRoute{}}}}}, ProbeTimeout: time.Hour}
 	got := runtime.profileDashboardStatus(ctx, domain.Context{YardKind: domain.YardContainer}, true)
 	if len(got) != 1 || got[0].State != "down" || got[0].URL != "" || !strings.Contains(got[0].Hint, "reason=deadline ") || incus.calls != 1 || incus.escaped {
 		t.Fatalf("URL verification escaped parent budget: %+v", got)
@@ -1084,8 +1065,7 @@ func TestProfileAdvisoryStatusShowsConvergedWarningWithDeclaredRemediation(t *te
 	root := testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(root, "owner.sh"), []byte("#!/bin/sh\n[ \"$1\" = --check ] && [ \"$SUBYARD_PROFILE_DIAGNOSTICS\" = 1 ] || exit 3\n"+
 		"[ -n \"$ADVISORY\" ] && printf 'subyard-profile-advisory-v1 %s\\n' \"$ADVISORY\" >&2\nexit \"${EXIT:-0}\"\n"), 0o700)
-	runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "ADVISORY": "storage-capacity"},
-		Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Advisories: map[string]string{"storage-capacity": "inside the yard run cleanup"}}}}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "ADVISORY": "storage-capacity"}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Advisories: map[string]string{"storage-capacity": "inside the yard run cleanup"}}}}}
 	yard := domain.Context{YardName: "demo", YardKind: domain.YardVM}
 	want := []domain.SharedResourceStatus{{Profile: "sample", Name: "storage-capacity", State: "warning", Hint: "inside the yard run cleanup"}}
 	if got := runtime.profileAdvisoryStatus(context.Background(), yard, true); !reflect.DeepEqual(got, want) {
@@ -1109,9 +1089,8 @@ func TestDashboardProfileAdvisoryUsesOneProbe(t *testing.T) {
 	root := testkit.TempDir(t)
 	runs := filepath.Join(root, "runs")
 	testkit.WriteFile(t, filepath.Join(root, "owner.sh"), []byte("#!/bin/sh\necho run >> \"$RUNS\"\nprintf 'subyard-profile-advisory-v1 storage-capacity\\n' >&2\n"), 0o700)
-	runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "SAMPLE_PORT": "22222", "RUNS": runs},
-		Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Advisories: map[string]string{"storage-capacity": "run cleanup"},
-			Dashboard: &profile.IntegrationDashboard{Scheme: "http", Path: "/", PortSetting: "SAMPLE_PORT"}}}}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "SAMPLE_PORT": "22222", "RUNS": runs}, Profiles: []profile.Definition{{Name: "sample", Root: root, OwnerService: "owner.sh", Advisories: map[string]string{"storage-capacity": "run cleanup"},
+		Dashboard: &profile.IntegrationDashboard{Scheme: "http", Path: "/", PortSetting: "SAMPLE_PORT"}}}}}
 	yard := domain.Context{YardName: "demo", YardKind: domain.YardVM}
 	got := append(runtime.profileDashboardStatus(context.Background(), yard, true), runtime.profileAdvisoryStatus(context.Background(), yard, true)...)
 	calls, _ := os.ReadFile(runs)

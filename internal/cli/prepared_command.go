@@ -941,17 +941,8 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		var activation lifecycle.Startup
 		if execution.Action == "start" {
-			activation.Approved = startupScope
-			activation.Scope = func(ctx context.Context) (string, error) {
-				return prepared.CLI.resourceService().StartupScope(ctx, prepared.Loaded)
-			}
-		}
-		if startup != nil {
-			activation.Lock = func(ctx context.Context) (func(), error) { return lockIntegrationYard(ctx, prepared.Loaded) }
-			activation.Refresh = func(ctx context.Context) error { return startup.Refresh(ctx, prepared.CLI.resourceService()) }
-			activation.Apply = func(ctx context.Context, operationID string) error {
-				return startup.Apply(ctx, prepared.CLI.resourceService(), operationID)
-			}
+			activation = resources.StartupRun{Service: func() *resources.Service { return prepared.CLI.resourceService() },
+				Loaded: prepared.Loaded, Scope: startupScope, Startup: startup, Hold: lockIntegrationYard}
 		}
 		return prepared.CLI.yardLifecycle(prepared.Loaded).Execute(ctx, execution, activation,
 			prepared.CLI.lifecycleRun(execution.Action, orchestrator, prepared.Plan, diagnostics))

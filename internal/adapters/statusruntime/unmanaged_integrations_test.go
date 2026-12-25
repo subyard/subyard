@@ -7,13 +7,14 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 func TestUnmanagedIntegrationObservationsAreAdvisoryAndProfileOwned(t *testing.T) {
 	for _, scenario := range []string{"present", "selected", "stopped", "profile-absent", "invalid", "private", "oversized", "failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			calls := 0
-			runtime := Runtime{Environment: map[string]string{"ENVIRONMENT_PROFILES": "provider"}, Profiles: []profile.Definition{{Name: "provider", UnmanagedIntegrations: []profile.UnmanagedIntegration{{ID: "sample", Command: []string{"sample-probe"}, Detail: "unmanaged fixture"}}}}}
+			runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"ENVIRONMENT_PROFILES": "provider"}, Profiles: []profile.Definition{{Name: "provider", UnmanagedIntegrations: []profile.UnmanagedIntegration{{ID: "sample", Command: []string{"sample-probe"}, Detail: "unmanaged fixture"}}}}}}
 			if scenario == "selected" {
 				runtime.Environment["CODING_TOOL_INTEGRATIONS"] = "sample"
 			}

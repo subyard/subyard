@@ -30,11 +30,11 @@ import (
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/resources"
-	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 // Native builds the native ports of the CLI.
@@ -142,17 +142,13 @@ func (Native) Terminal(environment []string, directory string, stdin io.Reader, 
 }
 
 // StatusFacts reads the status facts of a yard.
-func (Native) StatusFacts(contract yardstatus.FactsContract) readiness.Facts {
-	return statusruntime.Runtime{
-		Environment: contract.Environment, Resources: contract.Resources, Integrations: contract.Integrations,
-		Profiles: contract.Profiles, Program: contract.Program,
-		Incus: contract.Incus, Executor: contract.Executor, Security: contract.Security,
-	}
+func (Native) StatusFacts(contract resource.StatusContract) readiness.Facts {
+	return statusruntime.Runtime{StatusContract: contract}
 }
 
 // SpaceCache keeps the measured sizes of yards.
 func (Native) SpaceCache(executor ports.InstanceExecutor, now func() time.Time) yardstatus.SpaceCache {
-	return statusruntime.Runtime{Executor: executor, Now: now}
+	return statusruntime.Runtime{StatusContract: resource.StatusContract{Executor: executor}, Now: now}
 }
 
 // HostRebootReminder is the reboot this host still needs.
@@ -175,12 +171,8 @@ func (check hostCheck) Preflight(ctx context.Context) error {
 }
 
 // SecurityChecker checks the security contract of a yard.
-func (Native) SecurityChecker(contract security.Contract) ports.SecurityChecker {
-	return securityruntime.Runtime{
-		RepositoryRoot: contract.RepositoryRoot, Environment: contract.Environment,
-		Yard: contract.Yard, Incus: contract.Incus, Stdout: contract.Stdout, Stderr: contract.Stderr,
-		ProxyContracts: contract.ProxyContracts, Network: contract.Network,
-	}
+func (Native) SecurityChecker(contract resource.SecurityContract) ports.SecurityChecker {
+	return securityruntime.Runtime{SecurityContract: contract}
 }
 
 // YardStateWorker runs the detached yard state refresh with environment.

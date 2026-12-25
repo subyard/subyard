@@ -683,7 +683,7 @@ func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress 
 		return !slices.Contains(profiles, definition.Profile)
 	})
 	incusPort, executor := cli.statusPorts()
-	return cli.native().StatusFacts(yardstatus.FactsContract{
+	return cli.native().StatusFacts(resource.StatusContract{
 		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: program,
 		Incus: incusPort, Executor: executor, Security: cli.securityChecker(loaded, io.Discard, io.Discard, egress),
 	})

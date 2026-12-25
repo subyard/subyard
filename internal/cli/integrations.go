@@ -21,6 +21,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasegate"
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 // IntegrationRuntime is shared by prepared mutations and the read-only query.
@@ -362,8 +363,8 @@ func (cli *CLI) queryIntegrationStatus(ctx context.Context, loaded config.Loaded
 			healthEnvironment["CODING_TOOL_INTEGRATIONS"] = id
 		}
 	}
-	status.Health = (statusruntime.Runtime{Environment: healthEnvironment, Executor: executor}).ReadIntegrationHealth(ctx, loaded.Context, true)
-	status.Unmanaged = (statusruntime.Runtime{Environment: loaded.Environment, Executor: executor, Profiles: loaded.Catalog.Profiles()}).ReadUnmanagedIntegrations(ctx, loaded.Context, true)
+	status.Health = (statusruntime.Runtime{StatusContract: resource.StatusContract{Environment: healthEnvironment, Executor: executor}}).ReadIntegrationHealth(ctx, loaded.Context, true)
+	status.Unmanaged = (statusruntime.Runtime{StatusContract: resource.StatusContract{Environment: loaded.Environment, Executor: executor, Profiles: loaded.Catalog.Profiles()}}).ReadUnmanagedIntegrations(ctx, loaded.Context, true)
 	if detail, exists := status.Unmanaged[id]; exists {
 		status.Observed, status.Detail = "unmanaged", detail
 	}
