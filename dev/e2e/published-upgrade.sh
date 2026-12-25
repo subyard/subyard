@@ -470,6 +470,30 @@ verify_offline_activation_repair() {
   ok 'activation repair without any release source restored the removed artifact'
 }
 
+# A release through 0.42.1 ignores ENVIRONMENT_PROFILES_REMOVE and selects the default profile again
+# after the rollback. The hop lane saves a removal and checks that outcome; its default yard selects
+# the default-selected user-dotfiles profile.
+PROFILE_REMOVAL_CHECKS="$HOP_LANE"
+expect_user_dotfiles_selected() {
+  local stage="$1" want="$2" selected actual=no
+  [ "$PROFILE_REMOVAL_CHECKS" = 1 ] || return 0
+  selected="$(operator_yard -Y default config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')" \
+    || die "cannot read the profiles after $stage"
+  case " $selected " in *' user-dotfiles '*) actual=yes ;; esac
+  [ "$actual" = "$want" ] || die "user-dotfiles selected=$actual after $stage, want $want: $selected"
+  ok "user-dotfiles selected=$actual after $stage"
+}
+save_user_dotfiles_removal() {
+  [ "$PROFILE_REMOVAL_CHECKS" = 1 ] || return 0
+  expect_user_dotfiles_selected 'the candidate update' yes
+  operator_yard -Y default profile disable user-dotfiles --yes >"$STATE_ROOT/user-dotfiles-disable.log" 2>&1 \
+    || die 'profile disable user-dotfiles failed'
+  operator_env grep -Fxq "ENVIRONMENT_PROFILES_REMOVE='user-dotfiles'" "$SETTINGS/yards/default/config.env" \
+    && ! operator_env grep -q '^ENVIRONMENT_PROFILES=' "$SETTINGS/yards/default/config.env" \
+    || die 'profile disable did not save the removal'
+  expect_user_dotfiles_selected 'the disable' no
+}
+
 # A registered yard without an instance, created by the published release.
 seed_historical_named_yard() {
   operator_env bash -c 'install -d -m 0700 "$1/yards/pu-old" &&
@@ -1006,6 +1030,7 @@ case " $PUBLISHED_AGENTS " in *" claude "*)
   ;;
 esac
 [ "$CODEX_LANE" = 0 ] || verify_config_workflow 'candidate update'
+save_user_dotfiles_removal
 ok 'update reached Ready with the same instance and guest data'
 [ "$ISOLATED_YARD_CHECKS" = 1 ] || assert_never_isolated 'candidate update'
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
@@ -1058,6 +1083,7 @@ else
     && jq -e '(.outcome // .inspection.outcome).status == "ready"' "$STATE_ROOT/rollback-migrate-check.log" >/dev/null \
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
+  expect_user_dotfiles_selected 'the rollback' yes
   expect_pq_value 'rollback' TOKEN=pu-pq-2
   ok "v$OLD_VERSION reads the post-quantum value the candidate wrote"
   [ "$ISOLATED_YARD_CHECKS" = 0 ] || {
@@ -1077,6 +1103,7 @@ else
   [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
     || die 'update after rollback did not reactivate the candidate'
   assert_ready
+  expect_user_dotfiles_selected 'the update after rollback' no
   [ "$CODEX_LANE" = 0 ] || verify_config_workflow 'update after rollback'
   expect_pq_value 'update after rollback' TOKEN=pu-pq-2
   printf 'TOKEN=pu-pq-3' | operator_yard keys rotate "$PQ_CREDENTIAL" --yes >"$STATE_ROOT/pq-rotate.log" 2>&1 \

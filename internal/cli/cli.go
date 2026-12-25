@@ -2814,44 +2814,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 				return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "targetYard requires exact init with a profile and a safe non-default yard name"}
 			}
 		}
-		definition, ok := handler.cli.manifest.Lookup(params.Command)
-		// A profile resource verb is classified like the CLI classifies it: no
-		// core family. Only the arguments, help and check tokens are read here.
-		core := ok
-		if !ok {
-			if resource, found := handler.cli.resources.Lookup(params.Command); found {
-				definition, ok = resourceCommandDefinition(resource), true
-			}
-		}
-		if !ok || definition.Visibility != command.VisibilityPublic {
-			return nil, &rpc.Error{Code: rpc.CodeCommandNotFound, Message: params.Command}
-		}
-		if handler.ownerServicesOnly && !handler.cli.declaredServiceCommand(definition) {
-			return nil, &rpc.Error{Code: rpc.CodeOwnerConfigurationInvalid, Message: "workspace configuration is unavailable; only declared owner service operations are supported"}
-		}
-		if definition.Effect != command.EffectMutate {
-			return nil, &rpc.Error{Code: rpc.CodeCommandNotMutating, Message: params.Command}
-		}
-		if definition.Family == command.FamilyKeys && !grammar.KeysExact(definition, params.Arguments) {
-			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "credentials require dedicated owner-local transport"}
-		}
-		if definition.Family == command.FamilyConfig && !configExactInvocation(handler.loaded, params.Arguments) {
-			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "configuration authoring requires dedicated owner-local transport"}
-		}
-		if definition.Family == command.FamilyResourceVerb {
-			resource, found := handler.cli.resources.Lookup(params.Command)
-			if !found || !handler.cli.resourceExactInvocation(resource, params.Arguments) {
-				return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "resource requires dedicated transport"}
-			}
-		}
-		if definition.Family == command.FamilyIntegration && !params.Exact {
-			return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "integration requires operation-exact-plan-v1"}
-		}
-		if params.Exact && handler.loaded.Context.AccessKind == domain.AccessRemote {
-			return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "request the exact plan on the owner host"}
-		}
-		if behavior := coreBehavior(definition.Family); behavior.prepare == nil || behavior.nonRPCReason != "" {
-			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: params.Command}
+		definition, core, fault := handler.admitPlanForm(params.Command, params.Arguments, params.Exact)
+		if fault != nil {
+			return nil, fault
 		}
 		var err error
 		operationCLI := handler.cli.rpcOperation(call.OperationID)
@@ -2903,7 +2868,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			}
 		}
 		if fault := operationCLI.admitRPCOperation(ctx, operationLoaded, definition, request, false); fault != nil {
-			return nil, fault
+			return nil, handler.offerRepairs(fault)
 		}
 		var prepared *preparedCommand
 		if params.Source != nil {
@@ -3009,7 +2974,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		planAdmission := planned.gateAdmission()
 		planned.CLI.gateAdmitted = planAdmission
 		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, classify(planned.Definition, rpcCoreDefinition(planned.CLI, planned.Definition), planned.Arguments, true), true); fault != nil {
-			return nil, fault
+			return nil, handler.offerRepairs(fault)
 		}
 		// The execute-time admission is the one of record; Execute decides the
 		// plan's subject on it. A plan made under a repair keeps that repair's
@@ -3045,6 +3010,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			if errors.Is(err, domain.ErrPlanStale) || errors.Is(err, domain.ErrActionPolicyInvalid) ||
 				domain.ActionPolicyErrorClass(err) == domain.ActionPolicyInvalid {
 				return nil, operationRPCError(rpc.CodeOperationFailed, err)
+			}
+			if errors.Is(err, domain.ErrYardSSHActive) {
+				return nil, handler.yardSSHActiveError(ctx, planned.Loaded, err)
 			}
 			return nil, err
 		}
@@ -3206,6 +3174,15 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			status = handler.cli.legacyDashboardStatus(status)
 		}
 		return status, err
+	case rpc.MethodYardReadiness:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		query, err := handler.currentOwnerQuery()
+		if err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(query.yardReadiness(ctx))
 	case rpc.MethodCredentialList:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
@@ -3366,7 +3343,11 @@ func (handler *rpcHandler) credentials() ports.CredentialMetadataReader {
 func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.CredentialStatus, error) {
 	reader := handler.credentials()
 	if statusReader, ok := reader.(ports.CredentialStatusReader); ok {
-		return statusReader.ReadCredentialStatus(ctx)
+		status, err := statusReader.ReadCredentialStatus(ctx)
+		if err == nil {
+			handler.ownerQueries().NamePeerHosts(status.Peers)
+		}
+		return status, err
 	}
 	metadata, err := reader.ListMetadata(ctx)
 	if err != nil {
@@ -3376,7 +3357,7 @@ func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.Credent
 	if err != nil {
 		return domain.CredentialStatus{}, err
 	}
-	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerStatus{}}, nil
+	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerTrust{}}, nil
 }
 
 func decodeRPCParams(raw json.RawMessage, target any) error {

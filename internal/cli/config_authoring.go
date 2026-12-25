@@ -254,7 +254,7 @@ func (cli *CLI) configGitScalarsRefusal(loaded config.Loaded, requests []configA
 func configSetAssignments(requests []configAuthoringRequest) []config.PersistentAssignment {
 	assignments := make([]config.PersistentAssignment, 0, len(requests))
 	for _, request := range requests {
-		assignments = append(assignments, config.PersistentAssignment{Name: request.name, Value: request.value})
+		assignments = append(assignments, config.PersistentAssignment{Name: request.name, Value: request.value, Unset: request.action == "unset"})
 	}
 	return assignments
 }
@@ -310,10 +310,14 @@ func (cli *CLI) configGitScalarsTarget(loaded config.Loaded, requests []configAu
 // configGitAuthoringMessage names the selected settings without their values.
 func configGitAuthoringMessage(requests []configAuthoringRequest) string {
 	names := make([]string, 0, len(requests))
-	for _, request := range requests {
-		names = append(names, request.name)
+	for index, request := range requests {
+		name := request.name
+		if index == 0 || request.action != requests[index-1].action {
+			name = request.action + " " + name
+		}
+		names = append(names, name)
 	}
-	return fmt.Sprintf("%s %s in %s settings", requests[0].action, strings.Join(names, ", "), requests[0].scope)
+	return fmt.Sprintf("%s in %s settings", strings.Join(names, ", "), requests[0].scope)
 }
 
 func parseConfigAuthoringRequest(

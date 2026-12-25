@@ -432,7 +432,8 @@ func TestEnvironmentProfileResolutionReportsEveryBrokenPackage(t *testing.T) {
 		}
 		testkit.WriteFile(t, filepath.Join(root, "profiles", name, "profile.conf"), []byte("PROVISION_SCOPE=unknown\n"), 0o644)
 	}
-	_, err := resolveEnvironmentProfiles(root, "named", environment{"ENVIRONMENT_PROFILES": "one two"}, Catalog{})
+	_, err := resolveEnvironmentProfiles(root, "named", environment{}, Catalog{},
+		[]ProfileLevel{{Scope: ScopeYard, Values: map[string]string{ProfileListSetting: "one two"}}})
 	if got := strings.Join(Diagnose("", err).Refusals, "; "); got != `profile "one" has an unsupported PROVISION_SCOPE; profile "two" has an unsupported PROVISION_SCOPE` {
 		t.Fatalf("profile resolution refusals = %q", got)
 	}

@@ -229,6 +229,21 @@ func TestRunnerFallsBackOnUnrecognizedDirectRefusal(t *testing.T) {
 	}
 }
 
+func TestRunnerReturnsTheTypedErrorOfAnExitStatus(t *testing.T) {
+	refused := errors.New("the target is busy")
+	for _, status := range []string{"79", "1"} {
+		runner := fixtureRunner(t, "#!/bin/sh\nexit \"$1\"\n")
+		action := runner.Actions["fixture"]["run"]
+		action.Direct, action.ExitErrors = true, map[int]error{79: refused}
+		runner.Actions["fixture"]["run"] = action
+		request := fixtureRequest()
+		request.Arguments = []string{status}
+		if _, _, err := runner.Run(context.Background(), request, nil); err == nil || errors.Is(err, refused) != (status == "79") {
+			t.Errorf("status %s: %v", status, err)
+		}
+	}
+}
+
 func TestRunnerActionTimeoutOverridesTheDefault(t *testing.T) {
 	runner := fixtureRunner(t, "#!/bin/sh\nsleep 0.1\n")
 	runner.Timeout = 20 * time.Millisecond

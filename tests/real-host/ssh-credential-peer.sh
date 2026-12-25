@@ -170,4 +170,66 @@ ssh peer-two -- bash -lc "$(printf '%q' 'yard keys materialize ssh-fixture --yes
 [ ! -e "$remote_root/consumer/fixture/ssh-fixture.env" ] \
   || fail 'revoked SSH credential remained materialized'
 
+# The same host, connected with yard host add, is trusted by its HostID. Its
+# pin alone decides: known_hosts is first empty, then names another server key.
+yard="$ROOT/.build/yard"
+"$yard" keys untrust @remote-two --yes >/dev/null
+printf 'Peer.Two\n' > "$remote_root/config/host-id"
+: > "$TMP/known_hosts"
+"$yard" host add peer-two --yes >/dev/null
+credential_status() { # credential.status result of this host as JSON
+  python3 -c '
+import json, struct, subprocess, sys
+frames = b""
+for name, method in (("negotiate", "rpc.negotiate"), ("status", "credential.status")):
+    body = json.dumps({"version": 1, "type": "request", "id": name, "method": method}).encode()
+    frames += struct.pack(">I", len(body)) + body
+output = subprocess.run([sys.argv[1], "rpc", "--stdio"], input=frames, stdout=subprocess.PIPE, check=True).stdout
+while output:
+    size = struct.unpack(">I", output[:4])[0]
+    frame, output = json.loads(output[4:4 + size]), output[4 + size:]
+    if frame["id"] == "status" and frame["type"] == "response":
+        print(json.dumps(frame["result"]))
+' "$yard"
+}
+"$yard" keys trust @Peer.Two --yes >/dev/null
+[ ! -s "$TMP/known_hosts" ] || fail 'trust by HostID changed the ambient known_hosts'
+jq -e '.transport=="ssh" and .dest=="peer-two"' "$local_keys/peers/peer-two.json" >/dev/null \
+  || fail 'trust by HostID did not enroll the connected host'
+credential_status | jq -e '.self.signingFingerprint as $own | .peers[] | select(.hostId=="Peer.Two") |
+  .role=="active" and .lastSuccess>0 and (.failed | not) and (.signingFingerprint | startswith("SHA256:")) and
+  .signingFingerprint!=$own' >/dev/null || fail 'credential.status does not identify the connected host'
+"$yard" keys import "$expected" --label pinned-ssh --zone pinned-fixture --consumer synthetic-consumer \
+  --yes >/dev/null
+"$yard" keys sync @peer-two --now --yes >/dev/null
+SSH_ORIGINAL_COMMAND='yard keys materialize pinned-fixture --yes' "$TMP/remote-command" >/dev/null
+cmp -s "$expected" "$remote_root/consumer/fixture/pinned-fixture.env" \
+  || fail 'the host trusted by HostID did not receive the credential'
+
+kill -TERM "$sshd_pid"
+wait "$sshd_pid" 2>/dev/null || true
+ssh-keygen -q -t ed25519 -N '' -f "$TMP/other-key"
+mv -f "$TMP/other-key" "$TMP/host-key"
+mv -f "$TMP/other-key.pub" "$TMP/host-key.pub"
+start_loopback_sshd "$TMP" "$SSHD" "$port" || fail 'sshd did not restart with another host key'
+sed -i "s/^  Port .*/  Port $port/" "$TMP/ssh_config"
+sed -i "s/^127\.0\.0\.1 /[127.0.0.1]:$port /" "$TMP/known_hosts"
+ssh peer-two -- true || fail 'the ambient known_hosts does not accept the other host key'
+if "$yard" keys sync @peer-two --now --yes >"$TMP/changed.out" 2>&1; then
+  fail 'sync accepted a server key that is not the pinned one'
+fi
+credential_status | jq -e '.peers[] | select(.name=="peer-two") | .failed and .errorClass=="other"' >/dev/null \
+  || fail 'credential.status does not classify the changed host key'
+grep -Fq 'is not the pinned one' "$TMP/changed.out" || fail 'the changed host key was not named'
+if "$yard" keys trust @Peer.Two --yes >"$TMP/changed.out" 2>&1; then
+  fail 'trust accepted a server key that is not the pinned one'
+fi
+grep -Fq 'yard host repair Peer.Two' "$TMP/changed.out" || fail 'trust did not name the host repair'
+"$yard" host repair Peer.Two --yes >/dev/null
+"$yard" keys sync @peer-two --now --yes >/dev/null
+"$yard" keys untrust @peer-two --yes >/dev/null
+[ ! -e "$local_keys/peers/peer-two.json" ] && [ -z "$(ls -A "$local_keys/routes")" ] \
+  || fail 'untrust kept the route of the host'
+
 printf 'ok: real OpenSSH credential import, trust, sync, rotation and revoke contract\n'
+printf 'ok: connected host trusted by HostID over its pinned SSH key only\n'

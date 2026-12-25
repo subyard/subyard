@@ -41,6 +41,7 @@ type PersistentAssignment struct {
 	Name  string
 	Value string
 	Line  int
+	Unset bool // removes the assignment in an edit
 }
 
 // ReadPersistentFileSnapshot observes an operator-owned persistent file
@@ -492,7 +493,7 @@ func persistentEditRecords(path string, content []byte, assignments []Persistent
 		name := CanonicalSettingName(record.name)
 		if replacement := replacements[name]; replacement == nil {
 			edited = append(edited, record)
-		} else if !unset && index == last[name] {
+		} else if !unset && !replacement.Unset && index == last[name] {
 			record.name, record.replacement = name, replacement
 			edited = append(edited, record)
 		}
@@ -501,7 +502,7 @@ func persistentEditRecords(path string, content []byte, assignments []Persistent
 		for index := range assignments {
 			replacement := &assignments[index]
 			name := CanonicalSettingName(replacement.Name)
-			if _, exists := last[name]; !exists {
+			if _, exists := last[name]; !exists && !replacement.Unset {
 				edited = append(edited, envEditRecord{name: name, replacement: replacement})
 			}
 		}

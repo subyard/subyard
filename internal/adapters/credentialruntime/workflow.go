@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
-	"golang.org/x/crypto/ssh"
 )
 
 type Prepared struct {
@@ -201,7 +199,7 @@ func (runtime *Runtime) help(context.Context) error {
 	fmt.Fprint(runtime.config.Stdout, `Usage: yard keys <command> [args]
 
 Host-side encrypted credential ledger:
-  trust @peer [--manual-only]
+  trust @<HostID>|@peer [--manual-only]
   untrust @peer
   add <label> [--kind K] [--zone Z] [--consumer C] [--file PATH] [--local-only] [--exclusive]
   import <file> [--label L] [--kind K] [--zone Z] [--consumer C] [--dry-run]
@@ -788,10 +786,16 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 	if mode == "rotate" {
 		actionID = "keys.resolve-rotate"
 	}
-	prepared := runtime.mutation(actionID, true, []string{
+	consequences := []string{
 		fmt.Sprintf("resolve all heads of credential %q", credentialID),
 		map[string]string{"choose": "publish the chosen encrypted value as one successor", "rotate": "read an explicit replacement after confirmation"}[mode],
-	}, func(ctx context.Context) error {
+	}
+	for _, head := range expectedHeads {
+		if head.RevisionID != chosen {
+			consequences = append(consequences, fmt.Sprintf("supersede head %s written by %s", head.RevisionID, head.ActorID))
+		}
+	}
+	prepared := runtime.mutation(actionID, true, consequences, func(ctx context.Context) error {
 		return runtime.withLock(ctx, func() error {
 			if err := approval.check(ctx, runtime); err != nil {
 				return err
@@ -1237,7 +1241,7 @@ func parseTrust(arguments []string) (string, bool, error) {
 		return "", false, errors.New("keys trust needs @peer")
 	}
 	name := strings.TrimPrefix(values[0], "@")
-	if !domain.SafeName(name) {
+	if !domain.SafeID(name) { // a HostID may hold more than a yard name
 		return "", false, errors.New("invalid credential peer")
 	}
 	manual := false
@@ -1251,17 +1255,18 @@ func parseTrust(arguments []string) (string, bool, error) {
 }
 
 func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (Prepared, error) {
-	name, manual, err := parseTrust(arguments)
+	requested, manual, err := parseTrust(arguments)
 	if err != nil {
 		return Prepared{}, domain.UsageError{Cause: err}
 	}
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
 	}
-	target, err := runtime.resolveTarget(ctx, name)
+	target, err := runtime.resolveTrustTarget(ctx, requested)
 	if err != nil {
 		return Prepared{}, err
 	}
+	name := target.Name
 	identityBytes, err := runtime.callTarget(ctx, target, []string{"_keys-exchange", "identity"}, nil)
 	if err != nil {
 		return Prepared{}, fmt.Errorf("peer %q has no initialized credential ledger: %w", name, err)
@@ -1277,11 +1282,15 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if identity.ActorID == local.ActorID {
 		return Prepared{}, errors.New("peer resolves to this same key identity")
 	}
-	fingerprint, err := signingFingerprint(identity.SigningPublic)
+	fingerprint, err := credential.SigningFingerprint(identity.SigningPublic)
 	if err != nil {
 		return Prepared{}, err
 	}
 	expectedPeers, err := runtime.peers()
+	if err != nil {
+		return Prepared{}, err
+	}
+	route, err := runtime.trustRoute(target, identity, expectedPeers)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -1326,12 +1335,15 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	}
 	return runtime.mutation("keys.trust", true, append([]string{
 		fmt.Sprintf("trust credential peer %q", name),
-		fmt.Sprintf("actor=%s age=%s signing=%s pq=%s", identity.ActorID, ageFingerprint(identity.AgeRecipient), fingerprint,
+		fmt.Sprintf("actor=%s age=%s signing=%s pq=%s", identity.ActorID, credential.AgeFingerprint(identity.AgeRecipient), fingerprint,
 			map[bool]string{true: "yes", false: "no"}[peerPQ]),
 		"exchange public identities and re-encrypt current shared heads for the new recipient",
 		map[bool]string{true: "keep synchronization manual", false: "enable unattended encrypted synchronization"}[manual],
-	}, desired[3:]...), func(ctx context.Context) error {
-		currentTarget, err := runtime.resolveTarget(ctx, name)
+	}, append(route, desired[3:]...)...), func(ctx context.Context) error {
+		currentTarget, err := runtime.resolveTrustTarget(ctx, requested)
+		if err != nil && target.Pinned {
+			return fmt.Errorf("recheck credential peer %q: %w", name, err)
+		}
 		if err != nil || currentTarget != target {
 			return fmt.Errorf("%w: credential peer %q destination changed while awaiting confirmation", domain.ErrPlanStale, name)
 		}
@@ -1356,7 +1368,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
 			}
-			peer, err = runtime.storePeer(name, identity, target.Transport, target.Destination, target.OwnerYardName, manual)
+			peer, err = runtime.storeTrustedPeer(target, identity, manual)
 			if err != nil {
 				return fmt.Errorf("peer trust metadata was rejected: %w", err)
 			}
@@ -1415,24 +1427,34 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 	if err != nil {
 		return Prepared{}, err
 	}
+	expectedPeers, err := runtime.peers()
+	if err != nil {
+		return Prepared{}, err
+	}
 	expectedHeads, err := runtime.headSnapshot(ctx)
 	if err != nil {
 		return Prepared{}, err
 	}
-	return runtime.mutation("keys.untrust", true, []string{
+	effects, err := runtime.untrustConsequences(ctx, peer, expectedPeers)
+	if err != nil {
+		return Prepared{}, err
+	}
+	// The peer is told after its route record is gone, over the route it has now.
+	target, targetErr := runtime.activeTarget(peer)
+	return runtime.mutation("keys.untrust", true, append([]string{
 		fmt.Sprintf("remove credential peer %q", name),
 		"publish successor revisions without that recipient and remove signing trust",
 		"keep its public keys and the ledger commit of its retirement; ignore its later revisions no trusted host built on",
 		"plaintext or ciphertext already received cannot be erased; rotate upstream values separately",
-	}, func(ctx context.Context) error {
+	}, effects...), func(ctx context.Context) error {
 		// The peer is removed before it is told, without the ledger lock: no
 		// later write here encrypts to it, and a peer that imports the untrust
 		// under its own lock never waits on this host.
 		var others []domain.CredentialPeer
 		if err := runtime.withLock(ctx, func() error {
-			current, err := runtime.peer(name)
-			if err != nil || current != peer {
-				return fmt.Errorf("%w: credential peer %q changed while awaiting confirmation", domain.ErrPlanStale, name)
+			current, err := runtime.peers()
+			if err != nil || !slices.Equal(current, expectedPeers) {
+				return fmt.Errorf("%w: credential peer policy changed while awaiting confirmation", domain.ErrPlanStale)
 			}
 			currentHeads, err := runtime.headSnapshot(ctx)
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
@@ -1456,7 +1478,11 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 		if err != nil {
 			return err
 		}
-		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil &&
+		err = targetErr
+		if err == nil {
+			_, err = runtime.callTarget(ctx, target, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil)
+		}
+		if err != nil &&
 			strings.Contains(err.Error(), unverifiedHistory) {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q refused history it cannot verify; reciprocal trust remains\n", name)
 		} else if err != nil {
@@ -1467,7 +1493,7 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 			fmt.Fprintf(runtime.config.Stderr, "  [next] on peer %q, untrust the peer whose actor is %s (here @%s)\n", other.Name, peer.ActorID, name)
 		}
 		return nil
-	}).withPlan("credential-peer/"+name, "actor "+peer.ActorID, "remove recipient from shared successors and local signing trust", "peer metadata and signing trust absent; shared successors exclude recipient", []any{peer, expectedHeads}), nil
+	}).withPlan("credential-peer/"+name, "actor "+peer.ActorID, "remove recipient from shared successors and local signing trust", "peer metadata and signing trust absent; shared successors exclude recipient", []any{peer, expectedPeers, expectedHeads}), nil
 }
 
 type movePlan struct {
@@ -1612,7 +1638,10 @@ func (runtime *Runtime) resolveMoveTarget(ctx context.Context, plan *movePlan, i
 		}
 		plan.targetActor, plan.targetAssignment = peer.ActorID, assignment
 		plan.targetContext = strings.SplitN(assignment, "/", 2)[1]
-		target := Target{Name: peer.Name, Transport: peer.Transport, Destination: peer.Dest, OwnerYardName: peer.OwnerYardName}
+		target, err := runtime.peerTarget(peer)
+		if err != nil {
+			return err
+		}
 		plan.target, plan.expectedPeer = &target, &peer
 		if plan.assignTo = runtime.targetYardID(ctx, target); plan.assignTo != "" {
 			plan.targetAssignment = peer.ActorID + "/" + plan.assignTo
@@ -2192,6 +2221,52 @@ func (runtime *Runtime) requireCounted(ctx context.Context, scope ledgerScope, r
 	return nil
 }
 
+// rekeyHead returns the head of a credential and its new recipients when
+// rekeyShared re-encrypts it. unresolved reports several heads that name the
+// actor: those stay as they are until the conflict is resolved.
+func rekeyHead(revisions []domain.CredentialMetadata, credentialID, actor string, trust bool) (head domain.CredentialMetadata, recipients []string, unresolved bool) {
+	heads := credential.Heads(revisions, credentialID)
+	if len(heads) != 1 {
+		return head, nil, slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool {
+			return slices.Contains(head.RecipientActors, actor)
+		})
+	}
+	head = heads[0]
+	recipients, err := credential.RekeyRecipients(head.RecipientActors, actor, trust)
+	if err != nil || slices.Equal(recipients, compactSorted(append([]string(nil), head.RecipientActors...))) {
+		return head, nil, false
+	}
+	return head, recipients, false
+}
+
+// untrustConsequences names what an untrust of peer re-encrypts and where it
+// still has to run afterwards.
+func (runtime *Runtime) untrustConsequences(ctx context.Context, peer domain.CredentialPeer, peers []domain.CredentialPeer) ([]string, error) {
+	revisions, err := runtime.records(ctx, sharedLedger)
+	if err != nil {
+		return nil, err
+	}
+	rekeyed, unresolved := 0, 0
+	for _, credentialID := range credentialIDs(revisions) {
+		_, recipients, conflict := rekeyHead(revisions, credentialID, peer.ActorID, false)
+		if recipients != nil {
+			rekeyed++
+		} else if conflict {
+			unresolved++
+		}
+	}
+	consequences := []string{fmt.Sprintf("re-encrypt %d shared credential(s) without that recipient", rekeyed)}
+	if unresolved != 0 {
+		consequences = append(consequences, fmt.Sprintf("%d credential(s) with unresolved heads keep that recipient until keys resolve", unresolved))
+	}
+	for _, other := range peers {
+		if other.ActorID != peer.ActorID {
+			consequences = append(consequences, fmt.Sprintf("still trusted on peer %q if enrolled there: run keys untrust there for actor %s", other.Name, peer.ActorID))
+		}
+	}
+	return consequences, nil
+}
+
 func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust bool) error {
 	if err := runtime.refreshShared(ctx); err != nil {
 		return err
@@ -2200,16 +2275,10 @@ func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust boo
 	if err != nil {
 		return err
 	}
-	credentials := credentialIDs(revisions)
 	var unreadable []string
-	for _, credentialID := range credentials {
-		heads := credential.Heads(revisions, credentialID)
-		if len(heads) != 1 {
-			continue
-		}
-		head := heads[0]
-		recipients, err := credential.RekeyRecipients(head.RecipientActors, actor, trust)
-		if err != nil || slices.Equal(recipients, compactSorted(append([]string(nil), head.RecipientActors...))) {
+	for _, credentialID := range credentialIDs(revisions) {
+		head, recipients, _ := rekeyHead(revisions, credentialID, actor, trust)
+		if recipients == nil {
 			continue
 		}
 		var payload []byte
@@ -2822,25 +2891,6 @@ func decodeIdentity(payload []byte) (Identity, error) {
 		return Identity{}, errors.New("identity has trailing data")
 	}
 	return identity, validateIdentity(identity)
-}
-
-func signingFingerprint(public string) (string, error) {
-	key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(public))
-	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
-		return "", errors.New("peer signing key is invalid")
-	}
-	return ssh.FingerprintSHA256(key), nil
-}
-
-// ageFingerprint names an age recipient by type and SHA-256, since a
-// post-quantum recipient is too long to show.
-func ageFingerprint(recipient string) string {
-	kind := "x25519"
-	if credential.IsPQRecipient(recipient) {
-		kind = "pq"
-	}
-	digest := sha256.Sum256([]byte(recipient))
-	return kind + ":SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:])
 }
 
 func credentialIDs(revisions []domain.CredentialMetadata) []string {

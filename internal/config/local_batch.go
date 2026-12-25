@@ -256,11 +256,13 @@ func (batch *localBatch) checkConstraints(options LoadOptions, root, configDir, 
 			}
 			_, err := walkIntegrationDependencies(values, requested, nil, batch)
 			refusals = append(refusals, refusalCauses(err)...)
-		case "ENVIRONMENT_PROFILES":
-			if !assignment.Valid || values[assignment.Name] != assignment.Value {
+		case ProfileListSetting, ProfileAddSetting:
+			// Only eligibility decides about a shared or host addition.
+			checked := assignment.Name == ProfileListSetting || batch.scope == ScopeYard
+			if checked && (!assignment.Valid || values[assignment.Name] != assignment.Value) {
 				authored := cloneEnvironment(values)
 				profiles := slices.DeleteFunc(strings.Fields(assignment.Value), func(name string) bool { return !domain.SafeName(name) })
-				authored[assignment.Name] = strings.Join(profiles, " ")
+				authored[ProfileListSetting] = strings.Join(profiles, " ")
 				refusals = append(refusals, checkProfileConstraints(configDir, yard, authored, batch.available, true))
 			}
 		}
@@ -268,7 +270,9 @@ func (batch *localBatch) checkConstraints(options LoadOptions, root, configDir, 
 	refusals = append(refusals, templateRefusal)
 	// Role checks use the fact of a nonempty explicit selection. Closure and
 	// listener activation additionally require the selection and its metadata.
-	profilesAvailable := batch.available("ENVIRONMENT_PROFILES")
+	profilesAvailable := batch.available(profileSelectionSettings...)
+	batch.setAvailable(ProfileListSetting, profilesAvailable)
+	levels := tracker.applyProfileLevels(yard, values)
 	if batch.available("ALLOWS_CODING_TOOLS") {
 		refusals = append(refusals, integrationRoleRefusal(values, tracker))
 	}
@@ -297,7 +301,7 @@ func (batch *localBatch) checkConstraints(options LoadOptions, root, configDir, 
 	batch.setAvailable("CODING_TOOL_INTEGRATIONS", integrationsAvailable)
 	refusals = append(refusals, checkProfileConstraints(configDir, yard, values, batch.available, profilesAvailable))
 	if profilesAvailable {
-		refusals = append(refusals, batch.resolveProfiles(configDir, yard, values))
+		refusals = append(refusals, batch.resolveProfiles(configDir, yard, values, levels))
 	}
 
 	ctx, err := contextFrom(root, yard, values, tracker, defaults, normalization)
@@ -319,8 +323,8 @@ func (batch *localBatch) integrationMetadataKnown(values map[string]string, id s
 	return true
 }
 
-func (batch *localBatch) resolveProfiles(configDir, yard string, values environment) error {
-	selection, err := resolveEnvironmentProfilesWith(yard, values, batch.catalog, func(name string) (bool, error) {
+func (batch *localBatch) resolveProfiles(configDir, yard string, values environment, levels []ProfileLevel) error {
+	selection, err := resolveEnvironmentProfilesWith(yard, batch.catalog, levels, func(name string) (bool, error) {
 		if UnknownProfile(configDir, batch.catalog, name) {
 			return false, nil
 		}

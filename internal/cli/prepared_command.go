@@ -92,6 +92,8 @@ func familyPreparation(family command.Family) func(*preparedCommand, context.Con
 		return (*preparedCommand).prepareHost
 	case command.FamilyNetwork:
 		return (*preparedCommand).prepareNetwork
+	case command.FamilySSHAgent:
+		return (*preparedCommand).prepareSSHAgentLock
 	case command.FamilyResourceVerb:
 		return (*preparedCommand).prepareResourceInvocation
 	}
@@ -151,7 +153,8 @@ func validateFamilyBindings() error {
 func lifecycleShellActions(root string) map[string]map[string]ports.AdapterAction {
 	path := filepath.Join(root, "scripts", "lifecycle-guard.sh")
 	return map[string]map[string]ports.AdapterAction{"lifecycle": {
-		"start": {Path: path, Direct: true}, "stop": {Path: path, Direct: true},
+		"start": {Path: path, Direct: true},
+		"stop":  {Path: path, Direct: true, ExitErrors: map[int]error{79: domain.ErrYardSSHActive}},
 	}}
 }
 
@@ -944,7 +947,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	}
 	var bootstrap *profileBootstrap
 	if execution.explicitProfile != "" {
-		bootstrap, err = prepared.CLI.prepareProfileBootstrap(ctx, prepared.Loaded, execution.explicitProfile, prepared.Definition.Name, nil)
+		bootstrap, err = prepared.CLI.prepareProfileBootstrap(ctx, prepared.Loaded, execution.explicitProfile, prepared.Definition.Name, nil, execution.scope)
 		if err != nil {
 			return err
 		}

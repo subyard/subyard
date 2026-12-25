@@ -308,7 +308,8 @@ requests reach the isolated agent. Native key lifetime and worker cancellation e
 including closing existing agent channels. The worker consumes its launch record and cannot
 restore an unlocked key after restart. Status and revocation remain available during release
 recovery, while unlock uses the normal mutation gate. This workflow does not use RPC credential
-payloads or the persistent `yard keys` ledger.
+payloads or the persistent `yard keys` ledger. Over RPC only `lock` is plannable; its plan binds the
+captured grant and `yard.readiness` reports the grant's state.
 
 The shared `scripts/ssh-agent-environment.sh` physical leaf installs and checks the guest shell
 fallback and OpenSSH client default. Shipped `profile.json` declarations supply service-specific
@@ -344,7 +345,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -435,9 +436,14 @@ stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effe
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
-pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
+pinned SSH keys and the age of their cached inventories without contacting them. `yard.readiness`
+(`yard-readiness-detail-v1`) returns the recorded findings of the session's yard and requests the
+background refresh when they are not current. A finding or refusal names its repair only through
+`rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
-it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
+it does not fetch or expose checkout paths, credentials or payloads. `credential.status`
+(`credential-trust-v1`) adds public key fingerprints of this host and its peers, the connected host
+behind a peer and a class of its last sync error, never the error text. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
 launching a tool or authorizing an additional SSH key. Desktop mutations continue through the same
 single-use owner exact plan rather than a parallel domain API.
@@ -3240,8 +3246,12 @@ Choose validation for these changes using the skill's risk-based test-selection 
 Environment-profile selection resolves once during configuration loading. The authored request,
 presence and provenance remain available for authoring and inventory; the normalized effective
 `ENVIRONMENT_PROFILES` is the common input to extras, provisioning, resources and project admission.
-An absent setting uses eligible descriptor-declared defaults, and an explicitly empty setting
-selects nothing. Project-owned requests cannot expand the yard set. Import and `up` recheck
+The resolver folds the settings layers in precedence order from the descriptor-declared defaults:
+a list resets the set, then the layer's `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`
+apply; eligibility is checked on the result. The two settings merge by union and never reach hooks,
+which see only the effective list. Shared and host layers apply them only to the yard `default`.
+Placement refusals cover the names of a list and of a yard's own addition; a shared or host addition
+that a yard cannot take is ineligible there. An explicitly empty list selects nothing. Project-owned requests cannot expand the yard set. Import and `up` recheck
 membership before mutation; `down` and removal remain available after deselection.
 
 A valid, current guest-facts snapshot differing from the desired snapshot only in
@@ -3287,7 +3297,9 @@ Profile images own their compatible tools and writable home. See the
 
 `yard profile enable|disable|setup|status <id>` operates on one shipped profile declaring
 `owner_service`. Enable and disable require a running, existing yard, preserve neighboring profile
-selections and invoke only the selected hook. They do not enter the general init reconciler. Setup
+selections and invoke only the selected hook. They edit one settings level, the local yard by default:
+an addition or a removal, or the level's own list where one exists; an edit that a higher level hides
+is refused before any write. A Git edit runs the ordinary configuration push inside the same plan. They do not enter the general init reconciler. Setup
 reuses the profile's declarative credential conversation on the owner host without selecting it or
 starting the yard. Credential-owner initialization, when needed, is the only shared reconcile stage
 in this path. One typed plan and confirmation precede credential import, the CAS selection write and
@@ -3308,8 +3320,8 @@ Optional behavior and its tests belong to `config/profiles/<name>/`. A shipped `
 This is a local shipped-package contract, not a registry of operator-supplied executable code.
 Unknown fields, unsupported versions, unsafe relative paths and duplicate consumer IDs fail closed.
 
-- `default_yards` supplies selection when `ENVIRONMENT_PROFILES` is absent. An explicit list,
-  including an empty list, wins; matching `disabled_when` conditions disable selection.
+- `default_yards` supplies the initial selection. An explicit `ENVIRONMENT_PROFILES` list,
+  including an empty list, replaces it; matching `disabled_when` conditions disable selection.
   Config resolves one effective set for all consumers, with requested values and presence kept
   separately for authoring and diagnostics. Provision hooks without a descriptor are never
   selected implicitly. `selected_provision_only` remains readable compatibility metadata;

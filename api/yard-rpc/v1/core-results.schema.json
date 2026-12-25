@@ -601,6 +601,41 @@
               },
               "failed": {
                 "type": "boolean"
+              },
+              "actorId": {
+                "type": "string",
+                "maxLength": 8192
+              },
+              "signingFingerprint": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "ageFingerprint": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "pq": {
+                "type": "string",
+                "maxLength": 64,
+                "examples": [
+                  "yes",
+                  "no",
+                  "conflict"
+                ]
+              },
+              "hostId": {
+                "type": "string",
+                "maxLength": 8192
+              },
+              "errorClass": {
+                "type": "string",
+                "maxLength": 64,
+                "examples": [
+                  "unreachable",
+                  "busy",
+                  "unverified-history",
+                  "other"
+                ]
               }
             },
             "required": [
@@ -616,6 +651,38 @@
             ],
             "additionalProperties": false
           }
+        },
+        "self": {
+          "type": "object",
+          "properties": {
+            "actorId": {
+              "type": "string",
+              "maxLength": 8192
+            },
+            "signingFingerprint": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "ageFingerprint": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "pq": {
+              "type": "string",
+              "maxLength": 64,
+              "examples": [
+                "yes",
+                "pending",
+                "conflict"
+              ]
+            }
+          },
+          "required": [
+            "actorId",
+            "ageFingerprint",
+            "pq"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

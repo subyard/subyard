@@ -1385,6 +1385,28 @@ peer_credentials() {
     || die 'revoked cross-owner credential remains materialized'
   "$PEER_YARD_ENTRY" remote remove peer --yes >/dev/null
   printf 'ok: real cross-owner credential trust, sync and revoke\n'
+  peer_credentials_by_host_id
+}
+
+# The connected host is trusted by its HostID, without a legacy remote route.
+peer_credentials_by_host_id() {
+  local host request="$PEER_ROOT/trust-request" response="$PEER_ROOT/trust-response" body="$PEER_ROOT/trust-body"
+  "$PEER_YARD_ENTRY" host add "dev@$PEER_IP" --yes >/dev/null
+  host="$("$PEER_YARD_ENTRY" host list | awk -v dest="dev@$PEER_IP" '$2==dest {print $1}')"
+  [ -n "$host" ] || die 'host add did not register the peer owner'
+  "$PEER_YARD_ENTRY" keys trust "@$host" --yes >/dev/null
+  : > "$request"
+  append_frame '{"version":1,"type":"request","id":"negotiate","method":"rpc.negotiate"}' "$request"
+  append_frame '{"version":1,"type":"request","id":"status","method":"credential.status"}' "$request"
+  "$PEER_YARD_ENTRY" -Y default rpc --stdio < "$request" > "$response"
+  decode_frames "$response" "$body"
+  jq -s -e --arg host "$host" '
+    any(.[]; .id=="negotiate" and (.result.capabilities | index("credential-trust-v1"))) and
+    any(.[]; .id=="status" and .error==null and (.result.self.signingFingerprint | startswith("SHA256:")) and
+      any(.result.peers[]; .hostId==$host and .role=="active" and .failed==false and .lastSuccess>0 and
+        (.signingFingerprint | startswith("SHA256:"))))' "$body" >/dev/null \
+    || die 'credential.status does not identify the host trusted by HostID'
+  printf 'ok: connected host trusted by HostID over its pinned SSH key\n'
 }
 
 peer_projects() {

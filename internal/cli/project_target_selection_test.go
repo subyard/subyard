@@ -10,7 +10,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/command"
-	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -45,7 +44,7 @@ func TestProjectTargetAdmissionRequiresActiveProfileAndRetainsShutdown(t *testin
 			t.Fatalf("inactive admission created state: %v", err)
 		}
 	}
-	active, err := config.WithEnvironmentProfiles(loaded, []string{"sample"})
+	active, err := plannedProfileList(loaded, []string{"sample"})
 	if err != nil {
 		t.Fatal(err)
 	}

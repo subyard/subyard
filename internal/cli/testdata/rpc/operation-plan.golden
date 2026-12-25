@@ -202,7 +202,7 @@ interactive_or_payload_command: ssh-agent
 interactive_or_payload_command: ssh-agent
 
 === ssh-agent lock
-interactive_or_payload_command: ssh-agent
+planned
 
 === {"exact":true} ssh-agent
 interactive_or_payload_command: ssh-agent
@@ -214,7 +214,7 @@ interactive_or_payload_command: ssh-agent
 interactive_or_payload_command: ssh-agent
 
 === {"exact":true} ssh-agent lock
-interactive_or_payload_command: ssh-agent
+planned
 
 === shell
 interactive_or_payload_command: shell
@@ -523,40 +523,40 @@ invalid_params: usage: integration enable|disable <id> | status [id] [--json]
 command_not_mutating: read-only commands do not require an operation plan
 
 === profile
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === profile list
 command_not_mutating: read-only commands do not require an operation plan
 
 === profile enable
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === profile disable
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === profile setup
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === profile status
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile list
 command_not_mutating: read-only commands do not require an operation plan
 
 === {"exact":true} profile enable
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile disable
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile setup
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === {"exact":true} profile status
-invalid_params: usage: profile enable|disable|setup|status <id> [--yes] [--json]
+invalid_params: usage: profile list | enable|disable <id> [--scope shared|host|yard] [--local|--git] | setup|status <id> [--yes] [--json]
 
 === config
 interactive_or_payload_command: configuration authoring requires dedicated owner-local transport
