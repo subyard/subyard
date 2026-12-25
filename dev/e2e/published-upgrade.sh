@@ -16,15 +16,11 @@ VERSION="${1:-}"
 # shellcheck source=dev/e2e/lib-p0-incus-image.sh
 . "$ROOT/dev/e2e/lib-p0-incus-image.sh"
 IFS=$'\t' read -r ANCHOR_VERSION _ _ _ < <(published_anchor)
-# Below-anchor sources step through the hop, a fix release of the anchor series.
 IFS=$'\t' read -r HOP_VERSION _ _ _ < <(published_hop)
 [ "$VERSION" != anchor ] || VERSION="$ANCHOR_VERSION"
-# The `hop` alias has no release catalog check; it remains for targeted and periodic runs.
 [ "$VERSION" != hop ] || VERSION="$HOP_VERSION"
 PUBLISHED_MODE=direct
 case "${2:-}" in refusal) PUBLISHED_MODE="$2" ;; esac
-# The catalog omits Codex for the v0.28.0 anchor because its anonymous GitHub REST
-# metadata request can return HTTP 403. Later releases include the fix from #62.
 published_agent_selection() {
   local selection="${1:-none}" agent
   case "$selection" in
@@ -178,25 +174,25 @@ INSTALLER="$STATE_ROOT/subyard-install-v$OLD_VERSION.sh"
 GUEST_MARKER=/var/tmp/subyard-published-upgrade-data
 HOST_RULES_OVERRIDE="$OPERATOR_HOME/.config/subyard/overrides/host/agents/codex/rules/repo.rules"
 HOST_RULES_DIGEST=''
-# The 0.32.0 Codex lane also owns offline activation repair and the retired host
-# instruction copy across the update.
-LOCAL_CONFIG_CHECKS=0
-if [ "$OLD_VERSION" = 0.32.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
-# 0.36.0 and newer record yard IDs: the candidate renames one of the published release's yards and
-# the rollback target reads the renamed registration.
-RENAME_CHECKS=0
+CODEX_LANE=0
+if [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then CODEX_LANE=1; fi
+HOP_LANE=0
+if [ "$EXPECTATION" = hop ]; then HOP_LANE=1; fi
+# Two isolated yards of the published release, one renamed with the candidate; the rollback target
+# reads the renamed registration. A run with a rollback scenario repeats the baseline of a catalog
+# lane without isolated yards, so it also checks that its update leaves isolation off. Its
+# baseline must be older than 0.39.0, whose first init enables isolation on a new host.
+ISOLATED_YARD_CHECKS=1
+if [ -n "$ROLLBACK_SCENARIO" ] || [ "$PUBLISHED_MODE" = refusal ]; then ISOLATED_YARD_CHECKS=0; fi
 IFS=. read -r old_major old_minor _ <<<"$OLD_VERSION"
-if [ "$old_major" -gt 0 ] || [ "$old_minor" -ge 36 ]; then RENAME_CHECKS=1; fi
 BASELINE_037_OR_NEWER=0
 if [ "$old_major" -gt 0 ] || [ "$old_minor" -ge 37 ]; then BASELINE_037_OR_NEWER=1; fi
-# Only 0.36.x has yard IDs but predates selection-based test-VM pool access.
+# 0.36.x predates selection-based test-VM pool access.
 POOL_UPGRADE_CHECKS=0
-if [ "$RENAME_CHECKS" = 1 ] && [ "$BASELINE_037_OR_NEWER" = 0 ]; then POOL_UPGRADE_CHECKS=1; fi
-# Retained local configuration through update, rollback and the update after it: the 0.32.0
-# Codex lane covers the update, and the Codex lane of 0.36.0, the oldest rollback target above
-# the refusing boundaries, the whole round trip.
-CONFIG_WORKFLOW_CHECKS="$LOCAL_CONFIG_CHECKS"
-if [ "$RENAME_CHECKS" = 1 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then CONFIG_WORKFLOW_CHECKS=1; fi
+if [ "$ISOLATED_YARD_CHECKS" = 1 ] && [ "$BASELINE_037_OR_NEWER" = 0 ]; then POOL_UPGRADE_CHECKS=1; fi
+# Leftovers of the removed OpenLIT profile; an owning profile's scenario runs without them.
+OPENLIT_CHECKS=0
+if [ "$EXPECTATION" = anchor ] && [ -z "$ROLLBACK_SCENARIO" ]; then OPENLIT_CHECKS=1; fi
 SETTINGS="$OPERATOR_HOME/.config/subyard"
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
@@ -277,11 +273,11 @@ assert_source_refusal() {
   done
 }
 
-# The supported hop can retain schema-1 Git ownership from an earlier install.
+# An installation that reached the hop can retain schema-1 Git ownership from its first release.
 # Derive valid source identities and digests with its own sync, then explicitly
 # reopen that retained format; no unsupported release is installed.
 prepare_retained_git_settings() {
-  [ "$OLD_VERSION" = "$HOP_VERSION" ] || return 0
+  [ "$HOP_LANE" = 1 ] || return 0
   RETAINED_SETTINGS_SOURCE="$(operator_env mktemp -d /tmp/subyard-published-settings.XXXXXX)"
   operator_env bash -se -- "$RETAINED_SETTINGS_SOURCE" <<'SH'
 cd "$1"
@@ -326,7 +322,7 @@ PY_SETTINGS
 }
 
 migrate_retained_git_settings() {
-  [ "$OLD_VERSION" = "$HOP_VERSION" ] || return 0
+  [ "$HOP_LANE" = 1 ] || return 0
   [ "$(operator_env sha256sum "$OPERATOR_HOME/.config/subyard/.sync/manifest.json" \
     "$OPERATOR_HOME/.config/subyard/overrides/shared/config.env")" = "$RETAINED_SETTINGS_DIGEST" ] \
     || die 'candidate update changed retained schema-1 Git settings before sync'
@@ -346,8 +342,8 @@ migrate_retained_git_settings() {
 }
 
 verify_combined_codex_policy_migration() {
-  # Reopen the combined layout after the supported published release hands off
-  # to the candidate. Its ordinary init must split the owned policy.
+  # A yard stopped since before 0.31.0 still has the combined layout. The candidate's
+  # ordinary init must split the owned policy.
   local combined_policy combined_hash guest_hash
   combined_policy="$(mktemp /tmp/subyard-combined-codex-policy.XXXXXX)"
   cat > "$combined_policy" <<'REQUIREMENTS'
@@ -474,30 +470,28 @@ verify_offline_activation_repair() {
   ok 'activation repair without any release source restored the removed artifact'
 }
 
-# Releases 0.32.0 and older copy the host Codex instructions into the yard; the candidate no
-# longer copies them and removes the unchanged copy it inherits.
-INSTRUCTION_COPY=/home/dev/.codex/AGENTS.md
-# After update the default yard selects the default-selected user-dotfiles profile: an update
-# from 0.32.0 or older adds it, and baselines from 0.33.0 onward already select it. Its install.sh
-# links the instruction paths that the instruction-copy checks and every rollback to 0.32.0 and
-# older refuse, so the lane disables the profile as the rollback recovery says; its uninstall.sh
-# removes the links. No instruction path is left behind.
-disable_user_dotfiles() {
-  local path
+# A release through 0.42.1 ignores ENVIRONMENT_PROFILES_REMOVE and selects the default profile again
+# after the rollback. The hop lane saves a removal and checks that outcome; its default yard selects
+# the default-selected user-dotfiles profile.
+PROFILE_REMOVAL_CHECKS="$HOP_LANE"
+expect_user_dotfiles_selected() {
+  local stage="$1" want="$2" selected actual=no
+  [ "$PROFILE_REMOVAL_CHECKS" = 1 ] || return 0
+  selected="$(operator_yard -Y default config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')" \
+    || die "cannot read the profiles after $stage"
+  case " $selected " in *' user-dotfiles '*) actual=yes ;; esac
+  [ "$actual" = "$want" ] || die "user-dotfiles selected=$actual after $stage, want $want: $selected"
+  ok "user-dotfiles selected=$actual after $stage"
+}
+save_user_dotfiles_removal() {
+  [ "$PROFILE_REMOVAL_CHECKS" = 1 ] || return 0
+  expect_user_dotfiles_selected 'the candidate update' yes
   operator_yard -Y default profile disable user-dotfiles --yes >"$STATE_ROOT/user-dotfiles-disable.log" 2>&1 \
     || die 'profile disable user-dotfiles failed'
-  for path in /home/dev/.claude/CLAUDE.md /home/dev/.codex/AGENTS.md /home/dev/.config/opencode/AGENTS.md; do
-    guest_dev sh -c 'case "$(readlink "$1")" in /home/dev/.local/share/subyard-user-dotfiles/*) exit 1 ;; esac' _ "$path" \
-      || die "disable kept the user-dotfiles link $path"
-  done
-}
-
-seed_host_instruction_copy() {
-  operator_env install -d -m 0700 "$OPERATOR_HOME/.codex"
-  printf 'published-upgrade instructions\n' | operator_env tee "$OPERATOR_HOME/.codex/AGENTS.md" >/dev/null
-  operator_yard init --yes >"$STATE_ROOT/instructions-init.log" 2>&1 || die 'init did not copy the instruction file'
-  guest_dev test -f "$INSTRUCTION_COPY" -a ! -L "$INSTRUCTION_COPY" \
-    || die 'the published release did not copy the instruction file'
+  operator_env grep -Fxq "ENVIRONMENT_PROFILES_REMOVE='user-dotfiles'" "$SETTINGS/yards/default/config.env" \
+    && ! operator_env grep -q '^ENVIRONMENT_PROFILES=' "$SETTINGS/yards/default/config.env" \
+    || die 'profile disable did not save the removal'
+  expect_user_dotfiles_selected 'the disable' no
 }
 
 # A registered yard without an instance, created by the published release.
@@ -928,7 +922,7 @@ rollback_refusals() { # <version>
 oldest_rollback_baseline() {
   local version role refusals
   while IFS=$'\t' read -r version _ _ role; do
-    case "$role" in anchor|direct) ;; *) continue ;; esac
+    case "$role" in anchor|hop|direct) ;; *) continue ;; esac
     refusals="$(rollback_refusals "$version")" || return 1
     [ -n "$refusals" ] || { printf '%s\n' "$version"; return 0; }
   done < <(sort -V "$ROOT/dev/e2e/published-upgrade-baselines.tsv")
@@ -981,13 +975,17 @@ OLD_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/cur
 write_fixture_value "$OLD_RELEASE_TARGET_STATE" "$OLD_RELEASE_TARGET"
 assert_published_agent_configs
 ok 'published runtime created a running yard'
-[ "$LOCAL_CONFIG_CHECKS" = 0 ] || seed_host_instruction_copy
-if [ "$CONFIG_WORKFLOW_CHECKS" = 1 ]; then
+if [ "$CODEX_LANE" = 1 ]; then
   seed_host_config_override
   verify_config_workflow 'published release'
 fi
 prepare_retained_git_settings
-[ "$RENAME_CHECKS" = 0 ] || { seed_historical_named_yard; seed_isolated_yards; }
+if [ "$ISOLATED_YARD_CHECKS" = 1 ]; then
+  seed_historical_named_yard
+  seed_isolated_yards
+elif [ "$PUBLISHED_MODE" = direct ]; then
+  assert_never_isolated 'published release'
+fi
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || seed_stopped_pool_yard
 
 if [ "$PUBLISHED_MODE" != direct ]; then
@@ -997,7 +995,7 @@ if [ "$PUBLISHED_MODE" != direct ]; then
 fi
 
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || verify_update_plan_names_pool_access
-[ "$EXPECTATION" != anchor ] || seed_openlit_leftovers
+[ "$OPENLIT_CHECKS" = 0 ] || seed_openlit_leftovers
 if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
   PUBLISHED_PQ_DIGEST="$(operator_env sha256sum "$PQ_IDENTITY")" \
     || die 'the post-quantum identity of the published ledger is unreadable'
@@ -1016,12 +1014,11 @@ ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
-[ "$EXPECTATION" != anchor ] || verify_openlit_leftovers_removed
+[ "$OPENLIT_CHECKS" = 0 ] || verify_openlit_leftovers_removed
 # Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
-disable_user_dotfiles
 case " $PUBLISHED_AGENTS " in *" claude "*)
   [ "$(guest bash -lc 'echo "$CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT:$CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT"')" = 1:1 ] \
     || die 'updated Claude login-shell environment is missing'
@@ -1032,22 +1029,13 @@ case " $PUBLISHED_AGENTS " in *" claude "*)
   grep -Fxq 'CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT=1' "$STATE_ROOT/shell-environment"
   ;;
 esac
-if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
-  verify_combined_codex_policy_migration
-  assert_ready
-  guest_dev test ! -e "$INSTRUCTION_COPY" || die 'the candidate kept the unchanged instruction copy'
-  verify_offline_activation_repair
-fi
-[ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'candidate update'
+[ "$CODEX_LANE" = 0 ] || verify_config_workflow 'candidate update'
+save_user_dotfiles_removal
 ok 'update reached Ready with the same instance and guest data'
-# Without the isolated yards, the published release never enabled isolation,
-# and the update keeps it off.
-[ "$RENAME_CHECKS" = 1 ] || operator_yard network status --json \
-  | jq -e '.isolation == false and ((.bindings // []) | length == 0)' >/dev/null \
-  || die 'the update changed the isolation of a host that never enabled it'
+[ "$ISOLATED_YARD_CHECKS" = 1 ] || assert_never_isolated 'candidate update'
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
   || die "the update granted the stopped yard $POOL_YARD before its init"
-[ "$RENAME_CHECKS" = 0 ] || {
+[ "$ISOLATED_YARD_CHECKS" = 0 ] || {
   verify_historical_yard_rename_refused
   verify_isolated_yards_on_candidate
 }
@@ -1095,14 +1083,15 @@ else
     && jq -e '(.outcome // .inspection.outcome).status == "ready"' "$STATE_ROOT/rollback-migrate-check.log" >/dev/null \
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
+  expect_user_dotfiles_selected 'the rollback' yes
   expect_pq_value 'rollback' TOKEN=pu-pq-2
   ok "v$OLD_VERSION reads the post-quantum value the candidate wrote"
-  [ "$RENAME_CHECKS" = 0 ] || {
+  [ "$ISOLATED_YARD_CHECKS" = 0 ] || {
     verify_historical_yard_on 'rollback'
     verify_isolated_yards_on 'rollback'
     verify_isolated_boot_reconcile
   }
-  [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'rollback'
+  [ "$CODEX_LANE" = 0 ] || verify_config_workflow 'rollback'
   interrupted_baseline="$(oldest_rollback_baseline)" || die 'no published baseline can roll back'
   if [ "$OLD_VERSION" = "$interrupted_baseline" ] && [ -z "$ROLLBACK_SCENARIO" ]; then
     update_interrupted_with_stopped_yard
@@ -1114,17 +1103,23 @@ else
   [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
     || die 'update after rollback did not reactivate the candidate'
   assert_ready
-  [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'update after rollback'
+  expect_user_dotfiles_selected 'the update after rollback' no
+  [ "$CODEX_LANE" = 0 ] || verify_config_workflow 'update after rollback'
   expect_pq_value 'update after rollback' TOKEN=pu-pq-2
   printf 'TOKEN=pu-pq-3' | operator_yard keys rotate "$PQ_CREDENTIAL" --yes >"$STATE_ROOT/pq-rotate.log" 2>&1 \
     || { cat "$STATE_ROOT/pq-rotate.log" >&2; die 'rotating after the update after rollback failed'; }
   expect_pq_head 'update after rollback'
   expect_pq_value 'update after rollback' TOKEN=pu-pq-3
   ok 'the update after rollback keeps reading and writing post-quantum values'
-  [ "$RENAME_CHECKS" = 0 ] || {
+  [ "$ISOLATED_YARD_CHECKS" = 0 ] || {
     verify_historical_yard_on 'update after rollback'
     verify_isolated_yards_on 'update after rollback'
     retire_isolated_yards
   }
   ok 'update after rollback reached Ready again'
+fi
+if [ "$HOP_LANE" = 1 ] && [ "$CODEX_LANE" = 1 ]; then
+  verify_combined_codex_policy_migration
+  assert_ready
+  verify_offline_activation_repair
 fi

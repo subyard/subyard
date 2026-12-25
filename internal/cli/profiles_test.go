@@ -562,11 +562,11 @@ func TestScopedProfileFirstEditPreservesDeclaredDefaultPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(loaded.EnvironmentProfiles.Requested, []string{"peer"}) || loaded.Environment["ENVIRONMENT_PROFILES"] != "peer" {
+	if loaded.EnvironmentProfiles.Present || loaded.Environment["ENVIRONMENT_PROFILES"] != "peer" {
 		t.Fatalf("first edit lost default peer: %#v", loaded.EnvironmentProfiles)
 	}
 	content, err := os.ReadFile(path)
-	if err != nil || !bytes.Contains(content, []byte("ENVIRONMENT_PROFILES='peer'")) {
+	if err != nil || string(content) != "SSH_PORT=2222\nENVIRONMENT_PROFILES_REMOVE='fixture'\n" {
 		t.Fatalf("authored selection=%q %v", content, err)
 	}
 }

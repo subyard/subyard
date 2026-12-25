@@ -146,6 +146,7 @@ engine compatibility surface, not a client fallback.
 | `release.readiness` | `{}` | `release-readiness.schema.json`, capability `release-readiness-v1` |
 | `yard.status.profile-dashboards` | `{}` | `core-results.schema.json#/$defs/status`, capability `yard-status-profile-dashboards-v1` |
 | `yard.status` | `{}` | `core-results.schema.json#/$defs/status` |
+| `yard.readiness` | `{}` | `yard-readiness.schema.json`, capability `yard-readiness-detail-v1` |
 | `credential.list` | `{}` | `core-results.schema.json#/$defs/credentials` |
 | `credential.status` | `{}` | `core-results.schema.json#/$defs/credentialStatus` |
 | `incus.events` | optional `types` (at most 8) | typed event stream (`incus.lifecycle` data: `incus-lifecycle.schema.json`), then `eventsClosed` |
@@ -176,6 +177,19 @@ check (`absent`, `outdated`, `stale` or `current`), its `observedAt`, the
 `findings` and `unknown` counts, `securityFail`, and a `digest` that changes
 when the findings do. Reasons stay in the yard's detailed status. An owner
 asked for its inventory starts a refresh of a check that is not current.
+
+With capability `credential-trust-v1`, `credential.status` identifies the hosts
+that share credentials. `self` is this host and is absent until its ledger exists.
+`self` and each peer carry the `actorId`, the `signingFingerprint` and
+`ageFingerprint` of the public keys, and the post-quantum state `pq`: `yes` when a
+valid post-quantum recipient is on record, `conflict` when another statement
+contradicts it, and otherwise `pending` for `self` and `no` for a peer. A peer may
+also carry `hostId`, the connected host its SSH route leads to, and `errorClass`
+of its last failed sync. A peer without `hostId` is still valid: it is passive,
+local, or its destination is not a connected host. Before trusting a host,
+compare the fingerprints in the `keys trust` plan with `self` on that host. The raw
+sync error stays on the owner. `snapshot.credentialStatus` has the same shape;
+`host.sync.status` is unchanged.
 
 In `yard.status`, a `facts.shared` row may carry `endpoint`: the published owner
 IPv4 ingress as `IPV4:PORT/PROTOCOL`, while the resource is up. Engines emit it
@@ -244,6 +258,31 @@ deselection preserves installed state. Explicit `provision`/`init` is a separate
 operation. Host sync actions retain the existing configuration and credential
 operation families. The query projections add no mutation methods.
 
+## Repairs
+
+A refusal in error data and a finding of `yard.readiness` may carry a `repair`
+(`frame.schema.json#/$defs/repair`): the `command` and `arguments` of an exact
+`operation.plan` request, and the `yard` whose session plans it, absent for a
+host-wide command. No capability announces it; without one the client shows the
+refusal or finding as text. A repair grants nothing: plan it, show the plan and
+confirm it like any other operation.
+
+The engine offers a repair only for a command form that `operation.plan` accepts in
+a session on that yard, decided by the same code, and never for a command that only
+reads. The plan itself can still be refused, for example by the release gate or
+because the yard is stopped, and that refusal has its own data. A repair belongs to
+the host whose engine built it. A session for a remote yard therefore offers none
+and removes the repairs of errors it relays; an older controller may relay them, so
+use a repair only from a session that offers `yard-readiness-detail-v1`.
+`settings.validate` offers none: its corrections are settings to edit.
+
+An ordinary `stop` with an open SSH connection fails with the refusal
+`yard-ssh-active` (source `host`). It carries the repair `ssh-agent lock` when a
+temporary SSH key grant is active; otherwise an application on some computer holds
+the connection. `ssh-agent lock` is the only plannable form of `ssh-agent`. Its plan
+binds the grant it saw, so it never revokes a later one. Like every planned change it
+waits for a change of the yard that is still running.
+
 ## Narrow owner queries
 
 The catalog, sync and session queries require a local owner-bound session. Calling them in a
@@ -262,6 +301,12 @@ instance identity returns `owner_context_changed` and requires reconnecting.
 descriptors, legacy provision hooks and resource-only profiles. Selection comes
 from the owner's existing effective configuration and descriptor defaults;
 provenance preserves scope/role/status without source paths.
+A profile's optional `provenance` lists the settings levels that decide about it,
+in rising precedence: `default`, `list` (named by the full list), `excluded` (absent
+from it), `add` or `remove`. The last entry decides, the earlier ones are overridden;
+`default` has no scope or role. `reason` is `excluded-by-removal` when a level's
+`ENVIRONMENT_PROFILES_REMOVE` drops the profile. For settings with `merge:union`,
+`settings.list` reports as `value` the names that all effective levels contribute.
 `hasYardPreset` reports a protected regular non-symlink shipped `yard.env`;
 it exposes no preset content or path. The native loader validates the selected
 preset when planning a named yard. Dedicated and
@@ -294,6 +339,21 @@ list assignments that load but are `dead`, `deprecated` or `ignored`, with their
 setting, scope and source; `notesOmitted` counts the others. `inventoryValid:false`
 means that the local yards could not all be listed. Results carry no assigned
 values and no paths.
+
+`yard.readiness` returns the recorded readiness of the session's yard without
+probing it: whether the yard is `running`, and one record for the `security` check
+and for each checked `resource` with its state `ready`, `drift` or `unknown`. Drift
+has up to 16 `findings` with an `id`, a `reason` and an optional `repair`; an unknown
+state has a `diagnostic`. `freshness` says how far to trust the records: `current`,
+`stale` (old), `outdated` (the yard, its host or the engine changed since) or
+`absent` (nothing recorded). Unless it is `current`, the query starts a background
+refresh; ask again later. Records and repairs of an outdated or stale result can be
+wrong, and the repair's plan checks the present state. A security finding has a fixed
+`reason`: the check's message can name paths of the owner, and `security` prints it
+there. Reasons and diagnostics are printable ASCII of at most 240 bytes. They come from profile checks
+that also read the yard, so treat them as unverified text. `sshAgent` is the
+temporary SSH key grant as `ssh-agent status --json` prints it, absent when it cannot
+be read.
 
 `host.list` returns `hostId`, the host whose registry this is, and its connected
 hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its
@@ -342,8 +402,8 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync`, `keys sync` and `host add`, `remove`, `repair` and
-`rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
+`config unset`, `config sync`, `keys sync`, `ssh-agent lock` and `host add`, `remove`,
+`repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current
 fixtures and those from the latest released revision to reach operation

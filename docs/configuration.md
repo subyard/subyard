@@ -165,7 +165,7 @@ settings. Loading does not refuse it:
 - An assignment of an unknown setting is ignored. It never reaches the evaluated environment,
   hooks or the yard. Its value is still refused when it looks like secret material, and a name over
   128 bytes is refused.
-- An unknown profile in `ENVIRONMENT_PROFILES`, or an unknown integration in
+- An unknown profile in `ENVIRONMENT_PROFILES` or `ENVIRONMENT_PROFILES_ADD`, or an unknown integration in
   `CODING_TOOL_INTEGRATIONS` of an operator settings file or Git source, is dropped from the
   effective selection. The rest of the selection keeps its authority: dropping a name never selects
   a default profile or another integration. A malformed name, and an unknown integration in a
@@ -325,8 +325,8 @@ line and the replacement. Any other value is refused. Runtimes before v0.31.0 re
 owner host that reads the file runs v0.31.0 or later, for example
 `yard -Y <yard> config set DEV_SUDO no --scope yard --yes`.
 
-Absent `DEV_SUDO` meant no grant in v0.30.0 and means `prompt` since v0.31.0. After
-`yard update` from v0.30.0, release activation reprovisions the coding agents of each running yard without an
+Absent `DEV_SUDO` meant no grant in v0.30.0 and means `prompt` since v0.31.0. After an
+update from v0.30.0 through v0.42.0, release activation reprovisions the coding agents of each running yard without an
 assignment with the default `prompt`, so they ask before sudo from then on; the grant itself
 appears on the yard's next `yard init`. Stopped yards stay unchanged until the release reaches
 them, at the latest on their next `yard init`. Set `no` there to keep the yard without sudo and
@@ -399,19 +399,7 @@ you want to apply the change. Host, yard and command values follow the scalar pr
 Restrict write access to the configuration repository to trusted operators.
 
 Upgrade all owner hosts before publishing a shared `DEV_SUDO` assignment. Runtimes before v0.31.0
-reject the shared scope and the values `yes`, `no` and `prompt`. Before downgrading below v0.31.0, remove every
-`DEV_SUDO` assignment, `1` and `0` included, and, if one was Git-backed, sync the removal while
-the runtime still supports it. A yard that runs the default needs nothing more before the
-downgrade: an older runtime reads its installed record. A yard that applied `yes` or `no` must
-also run `yard init` without the assignment before downgrading, because older runtimes refuse an
-installed record of either value. That includes a yard that kept `1` or `0`: release activation
-or `yard init` records them as `yes` and `no`. That init runs as `prompt` and publishes the
-grant, also for a `no` or `0` yard such as one from the Hermes and Amnezia presets. After the
-downgrade, v0.30.0's hooks drop the sudo prompts, so a published grant stays open without prompts
-until the next `yard init`. Run `yard init` for every yard immediately after the downgrade:
-v0.30.0 defaults to no grant and removes it. To keep passwordless sudo, set
-`DEV_SUDO=1` after the downgrade and before that init; set before the downgrade it records `yes`,
-which v0.30.0 refuses.
+reject the shared scope and the values `yes`, `no` and `prompt`.
 
 ### Git identity
 
@@ -678,13 +666,84 @@ the top-level `observed` field describes yard convergence (`observed_scope: "yar
 yard does not establish that an unselected component is running. `profile list [--json]` lists
 all shipped environment profiles, including provision hooks, resources and role-forbidden
 profiles. Its selection reasons distinguish declared defaults, explicit empty lists
-and inherited Git selection from local overrides. When `ENVIRONMENT_PROFILES` is absent,
-only eligible profiles declaring this yard in `default_yards` are selected. An explicit
-empty list selects no profile, provision hook, resource or extras. A profile without a
+and inherited Git selection from local overrides. For each profile it also names the settings level that selects or
+removes it and what that level overrides; see [profile levels](#adding-and-removing-profiles-by-level).
+When no setting names a profile, only eligible profiles declaring this yard in `default_yards`
+are selected. An explicit empty `ENVIRONMENT_PROFILES` list selects no profile, provision hook,
+resource or extras. A profile without a
 descriptor must be selected explicitly. The same resolved effective set governs provision,
 extras, resources and project target admission; project settings cannot silently expand it.
 Activate a profile before importing or starting a project that targets it. Existing projects
 can still be stopped or removed after their profile is deselected.
+
+#### Adding and removing profiles by level
+
+`ENVIRONMENT_PROFILES` is a complete list. `ENVIRONMENT_PROFILES_ADD` and
+`ENVIRONMENT_PROFILES_REMOVE` change the set by name instead, so a yard keeps following the
+defaults and the shared settings. Subyard walks the levels in the ordinary order (Git shared,
+Git host, Git yard, local shared, local host, local yard), starting from the profiles that declare
+the yard in `default_yards`. At each level:
+
+1. an `ENVIRONMENT_PROFILES` list, where one is saved, replaces the whole set;
+2. the names in `ENVIRONMENT_PROFILES_ADD` are added;
+3. the names in `ENVIRONMENT_PROFILES_REMOVE` are removed; a name in both is removed.
+
+A higher level can therefore bring back what a lower one removed. Rules to know:
+
+- At `shared` and `host` scope the two settings reach only the yard `default`. Another yard,
+  including one made from a template, takes them only at its own `yard` scope.
+- A list hides everything below it. Subyard never converts or removes a saved list:
+  `yard profile list` says that it hides the lower levels and prints the commands that
+  [replace it](#replacing-a-full-profile-list) without losing a profile.
+- `ENVIRONMENT_PROFILES` itself is not allowed at `shared` scope, and neither addition nor removal
+  can come from the command environment.
+- A profile that this release does not ship, or that this yard's role does not permit, is left out
+  when it comes from a shared or host addition; `yard profile list` shows why. The yard's own list or
+  addition that its role forbids is refused.
+- A profile that needs hardware a machine lacks stays selected there. Remove it for that host.
+
+```sh
+yard profile enable git-fetch                       # this yard only
+yard profile enable git-fetch --scope shared --git  # every machine that syncs the settings repository
+yard profile disable git-fetch --scope host         # except this host
+yard provision android --scope host                 # a profile with a toolchain, for this host
+yard profile list
+```
+
+`yard profile enable`, `yard profile disable` and `yard provision PROFILE` write these settings. They
+edit the list instead when the level has one. A change that a higher level would hide is refused before
+anything is written, with the name of that level. The profile's service or toolchain changes only on
+the machine that runs the command. Elsewhere `yard config sync` names the newly selected profiles;
+`yard init` or `yard provision PROFILE` installs them.
+
+Releases through 0.42.1 ignore both settings with a notice: after a rollback, or on a host that is not
+updated yet, additions are absent and removed defaults are selected again. To keep the set across a
+rollback, save it as a full list first:
+`yard config set ENVIRONMENT_PROFILES "<effective names>" --scope yard`, with the names that
+`yard config show ENVIRONMENT_PROFILES` prints as effective.
+
+#### Replacing a full profile list
+
+Removing a saved `ENVIRONMENT_PROFILES` list on its own deselects every profile that only the list
+names; their services keep running unselected. Save those names as additions first. Run the commands
+that `yard profile list` prints, in their order, for example:
+
+```sh
+yard -Y default config set ENVIRONMENT_PROFILES_ADD 'android github' --scope yard --local
+yard -Y default config unset ENVIRONMENT_PROFILES --scope yard --local
+```
+
+`config set` replaces the value, so the printed additions include the ones already saved. They also
+include listed names that this release does not know, for the release that does. When the
+list holds nothing beyond the defaults and lower levels, only the second command is printed. Defaults
+that the list left out are selected afterwards; keep one out with
+`yard profile disable PROFILE`.
+
+A list at `host` scope (`--scope host` in the second command) also applies to the other yards of the
+host, including yards made from a template. `yard profile list` covers only the yard `default`. For
+every other yard without its own list, first save the profiles that it needs with
+`yard -Y NAME config set ENVIRONMENT_PROFILES_ADD '<names>' --scope yard`, then remove the host list
+and compare `yard -Y NAME config show ENVIRONMENT_PROFILES` with the set before.
 
 The shipped `test-vms` role has `ALLOWS_CODING_TOOLS=false`. Its inherited tools are
 suppressed, explicit nonempty selections fail, and agent-only utilities such as
@@ -1194,31 +1253,6 @@ In a new client, inspect `/status` for the managed file/drop-ins source and `/pe
 the effective rules. A higher-priority enterprise policy or a CLI without native drop-in support
 needs its own native acceptance; file presence does not prove that the client loaded it.
 
-Rollback to 0.31.0 replaces `50-subyard-git-approval.json` and leaves the newer drop-ins
-in place. Claude continues to read those files, so sudo prompts or the shared hook can survive
-that rollback. With both gates off, the surviving hook blocks wrapped Git and sudo forms
-instead of prompting for them. The [0.31.0 provisioner](https://github.com/subyard/subyard/blob/0fd4adec242550461bad568cf3b4193a69248737/config/agents/claude/provision.sh#L359)
-publishes only the Git drop-in.
-
-After rolling back to a release without split policies, such as 0.31.0, remove the
-leftover drop-ins by hand. `48-subyard-update-lock.json` only repeats the update lock, but
-`49-subyard-approval-hook.json` keeps the hook running and `51-subyard-sudo-approval.json`
-keeps the sudo prompts, so `DEV_SUDO` no longer controls them and wrapped forms can be
-blocked. Stop agent sessions before rollback, then back up these files in each affected yard
-before removing them. Preserve operator-owned policies and account for custom installation paths.
-From the owner host:
-
-```sh
-yard shell --root -- rm -f /etc/claude-code/managed-settings.d/48-subyard-update-lock.json \
-  /etc/claude-code/managed-settings.d/49-subyard-approval-hook.json \
-  /etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json
-yard init
-```
-
-Restart agent sessions only after this cleanup. Codex also leaves inert files under `/etc/codex/`:
-`49-subyard-approval-hook.toml`, `50-subyard-git-approval.rules.inc` and
-`51-subyard-sudo-approval.rules.inc`. Back up and remove these Subyard-managed fragments
-before `yard init`; 0.31.0 restores its combined `requirements.toml`.
 The rollback plan and result list the affected yard paths and manual recovery instructions.
 
 Use `claude --permission-mode default` and one-time approval when inspecting native terminal behavior; the yard's
@@ -1325,7 +1359,7 @@ ordinary init. Corrupt installed artifacts and unsafe configuration retain their
 | --- | --- |
 | Preview endpoint | `WEB_PREVIEW_HOST_PORT` |
 | Guest usage reporter | `CCUSAGE_VERSION`, `CCUSAGE_SHA256_AMD64`, `CCUSAGE_SHA256_ARM64` |
-| Coding tools and skills | `CODING_TOOL_INTEGRATIONS`, `CODING_TOOL_GIT_APPROVAL`, `ENVIRONMENT_PROFILES`, `ALLOWS_CODING_TOOLS`, `DEV_USER` |
+| Coding tools and skills | `CODING_TOOL_INTEGRATIONS`, `CODING_TOOL_GIT_APPROVAL`, `ENVIRONMENT_PROFILES` with `_ADD` and `_REMOVE`, `ALLOWS_CODING_TOOLS`, `DEV_USER` |
 | Custom integration inputs | `AGENT_<id>_COMMAND`, `_CHECK`, `_HEALTH`, `_PROJECTS_CHANGED`, `_DEPENDS`, `_PERSIST` and configured provisioning paths |
 | Credential tools | `SUBYARD_AGE_VERSION`, `SUBYARD_SOPS_VERSION` and their `SHA256_AMD64`/`SHA256_ARM64` pins |
 
@@ -1364,7 +1398,7 @@ installed source; other mutations stay blocked until it completes. `teardown --f
 remains available for complete removal. Once the rename is committed, a later init
 hook failure leaves the new account usable; rerun init for the remaining settings.
 
-Changing `ENVIRONMENT_PROFILES` takes effect for project admission on the next
+Changing `ENVIRONMENT_PROFILES`, `ENVIRONMENT_PROFILES_ADD` or `ENVIRONMENT_PROFILES_REMOVE` takes effect for project admission on the next
 command. Retained project cleanup, yard stop and shell access remain available
 when only the saved guest-facts selection awaits application. A valid current
 facts snapshot with a different `selected_profiles` list does not make the release
@@ -1798,17 +1832,18 @@ the repository and there is no implicit all-host fan-out.
 its existing effective selections, and provisions it under one confirmation. This works with or
 without a registered source. An already selected profile can also be provisioned directly.
 
-To save the selection in Git explicitly, inspect the current list and preserve all entries:
+To select the profile in Git for every machine that shares the settings, save an addition. `config set`
+replaces the value, so keep the names that `config show` lists for that scope:
 
 ```sh
-yard -Y default config show ENVIRONMENT_PROFILES
-yard -Y default config set ENVIRONMENT_PROFILES "<current entries> android" --scope yard --git
+yard -Y default config show ENVIRONMENT_PROFILES_ADD
+yard -Y default config set ENVIRONMENT_PROFILES_ADD android --scope shared --git
 yard -Y default provision android
 ```
 
-The Git save commits and pushes immediately. An existing local `ENVIRONMENT_PROFILES` assignment
-still masks the Git value; remove it with `yard -Y default config unset ENVIRONMENT_PROFILES
---scope yard` when you want to use the fallback. `--apply` refreshes materialized file settings and
+The Git save commits and pushes immediately. A saved `ENVIRONMENT_PROFILES` list of the yard
+hides the addition; [replace the list](#replacing-a-full-profile-list) to follow the shared
+settings. `--apply` refreshes materialized file settings and
 is not required for scalar profile selection. Remote writes and provisioning run on the selected
 owner host.
 

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -32,10 +31,8 @@ type IgnoredAssignment struct {
 	Line                    int
 	Git                     bool
 	Retired                 bool
-	// Unknown is the kind of an input this release does not know. Item is
-	// the unknown entry of a selection list; as a value, it is never rendered.
+	// Unknown is the kind of an input this release does not know.
 	Unknown UnknownInput
-	Item    string
 	// authored reports that config unset at Scope writes exactly Path and
 	// removes the assignment.
 	authored bool
@@ -69,34 +66,10 @@ func (assignment IgnoredAssignment) Repair() string {
 	case assignment.Command():
 		return ""
 	case assignment.authored && !assignment.Retired:
-		storage := "--local"
-		if assignment.Git {
-			storage = "--git"
-		}
-		return fmt.Sprintf("yard -Y %s config unset %s --scope %s %s", assignment.Yard, assignment.Name, assignment.Scope, storage)
+		return configUnsetCommand(assignment.Yard, assignment.Name, assignment.Scope, assignment.Git)
 	default:
 		return fmt.Sprintf("remove line %d from %s", assignment.Line, assignment.Path)
 	}
-}
-
-// Removal renders a rollback remedy against the current authoring catalog.
-// Selection items need an item edit rather than unsetting the entire list.
-func (assignment IgnoredAssignment) Removal(current Catalog, commands bool) string {
-	definition, err := current.ValidateSettingName(SettingScope(assignment.Scope), assignment.Name, assignment.Git)
-	if commands && assignment.Item == "" && assignment.authored && !current.RetiredSetting(assignment.Name) &&
-		err == nil && definition.Kind == SettingScalar && !definition.Sensitive {
-		assignment.Unknown = ""
-		return assignment.Repair()
-	}
-	action := "remove the assignment"
-	if assignment.Item != "" {
-		action = "remove the unsupported selection"
-	}
-	source := strconv.QuoteToASCII(assignment.Path)
-	if assignment.Git {
-		source = "the Git source for cached " + source
-	}
-	return fmt.Sprintf("%s from %s at line %d", action, source, assignment.Line)
 }
 
 func (assignment IgnoredAssignment) String() string {
@@ -158,15 +131,22 @@ func (tracker *settingTracker) observeProfileOnly(layer settingLayerID, name, va
 
 // observeUnknownSelection records an unknown entry of a selection list, taken
 // from the setting's effective assignment.
-func (tracker *settingTracker) observeUnknownSelection(name string, kind UnknownInput, item string) {
+func (tracker *settingTracker) observeUnknownSelection(name string, kind UnknownInput) {
 	assignments := tracker.assignments[name]
 	if len(assignments) == 0 {
 		return
 	}
 	effective := assignments[len(assignments)-1]
-	assignment := tracker.ignoredInput(effective.Layer, name, effective.Path, effective.Line)
-	assignment.Unknown, assignment.Item = kind, item
-	tracker.ignored = append(tracker.ignored, assignment)
+	tracker.observeUnknownEntry(effective.Layer, name, effective.Path, effective.Line, kind)
+}
+
+// observeUnknownEntry records an assignment once, however many of its entries are unknown.
+func (tracker *settingTracker) observeUnknownEntry(layer settingLayerID, name, path string, line int, kind UnknownInput) {
+	assignment := tracker.ignoredInput(layer, name, path, line)
+	assignment.Unknown = kind
+	if !slices.Contains(tracker.ignored, assignment) {
+		tracker.ignored = append(tracker.ignored, assignment)
+	}
 }
 
 // observeUnknownFiles records each regular file below a Git source's agents

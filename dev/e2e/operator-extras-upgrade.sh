@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Published 0.28.0 yard with an operator-scope YARD_DEVICES -> frozen candidate on one
-# broker-owned disposable VM: the candidate ignores and discloses the assignment, the init
-# plan names the owned device the extras stage detaches, and config unset removes the line.
+# Published anchor yards with the core `kvm` device -> frozen candidate on one broker-owned
+# disposable VM: a plain yard loses the device without a restart, and an android yard keeps a
+# working /dev/kvm through its own yx-dev-kvm device.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OLD_VERSION=0.28.0
-OLD_INSTALLER_SHA256=cbf54fbfc846c2e936c53a0d7efa6366f83220e906dfb893f0671a057b29400d
-OLD_BUNDLE_SHA256=d4d3cc9919236ab2a2aac64391ae19bb8e0edbbe90f5241601c2399626c99f9e
+# shellcheck source=dev/e2e/lib-power-upgrade-contracts.sh
+. "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
+IFS=$'\t' read -r OLD_VERSION OLD_INSTALLER_SHA256 OLD_BUNDLE_SHA256 _ < <(published_anchor)
 if [ "${1:-}" = --preflight ]; then
   bash -n "$0"
-  TMPDIR=/tmp go test ./internal/config ./internal/configsync ./internal/adapters/reconcileruntime ./internal/cli -run 'ProfileOnly|IgnoredProfileOnly|TestExtrasDetachPlanned|TestInitPlanDisclosesExtrasDetach|TestInitExtrasDetachPreview|TestUpdateTypedConfirmation' -count=1
+  [ -n "$OLD_BUNDLE_SHA256" ]
+  bash "$ROOT/tests/create-subyard-limits.sh"
   exit
 fi
 [ "${SUBYARD_E2E_VM:-}" = 1 ] || { printf 'operator-extras-upgrade: run through dev/agent-e2e.sh --vm 1\n' >&2; exit 2; }
@@ -24,7 +25,6 @@ name="${name,,}"
 project="subyard-$name" instance="yard-$name" launcher=''
 # A second yard selects the shipped android profile, which declares YARD_DEVICES=kvm.
 kvm_name="$name-k" kvm_project="subyard-$name-k" kvm_instance="yard-$name-k" kvm_created=0
-host_config=''
 device=yx-dev-kvm
 
 die() { printf 'operator-extras-upgrade: %s\n' "$*" >&2; exit 2; }
@@ -43,7 +43,6 @@ attached_to() { # <instance> <project> <device>
     || die "cannot read the device list of $1"
   grep -Fxq "$3" <<<"$devices"
 }
-attached() { attached_to "$instance" "$project" "${1:-$device}"; }
 boot_id() { incus exec "${1:-$instance}" --project "${2:-$project}" -- cat /proc/sys/kernel/random/boot_id; }
 cleanup() {
   local original=$? cleanup_exit=0
@@ -80,14 +79,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 sudo -n true || die 'passwordless sudo is required on the disposable VM'
-[ -c /dev/kvm ] || die "the VM has no /dev/kvm for the operator device"
+[ -c /dev/kvm ] || die 'the VM has no /dev/kvm for the published core device'
 bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
 export SUBYARD_OPERATOR_HOME="$STATE/home" SUBYARD_CONFIG_HOME="$STATE/config" SUBYARD_HOME="$STATE/data"
 export YARD_RUNTIME_ROOT="$STATE/runtime" SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
 export STORAGE_PATH
 STORAGE_PATH="$(incus storage get default source)"
 install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
-host_config="$SUBYARD_CONFIG_HOME/config.env"
 
 # Exact published runtime, installed through its own public installer.
 curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
@@ -104,10 +102,6 @@ archive="$(find "$STATE/releases" -name "subyard-$OLD_VERSION-linux-amd64.tar.gz
 launcher="$STATE/bin/yard"
 [ "$(owner "$launcher" --version)" = "yard $OLD_VERSION" ] || die 'published runtime is not active'
 
-# The operator assignment the published release applies through a selected profile that
-# does not assign YARD_DEVICES itself, and that the candidate ignores.
-printf 'YARD_DEVICES=kvm\n' > "$host_config"
-chmod 0600 "$host_config"
 install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$name"
 port=$((36000 + $$ % 10000))
 cat > "$SUBYARD_CONFIG_HOME/yards/$name/config.env" <<EOF
@@ -137,69 +131,21 @@ owner "$launcher" -Y "$kvm_name" init --yes >"$STATE/published-kvm-init.log" 2>&
 owner "$launcher" -Y "$kvm_name" start --yes >"$STATE/published-kvm-start.log" 2>&1 || die 'published android yard start failed'
 attached_to "$kvm_instance" "$kvm_project" kvm || die "published $OLD_VERSION did not attach kvm to the android yard"
 attached_to "$kvm_instance" "$kvm_project" "$device" || die "published $OLD_VERSION did not attach $device to the android yard"
-attached || die "published $OLD_VERSION did not attach $device from the operator YARD_DEVICES"
-attached kvm || die "published $OLD_VERSION did not attach its core kvm device"
-pass "published $OLD_VERSION attached $device from host-scope YARD_DEVICES and its core kvm device"
+attached_to "$instance" "$project" kvm || die "published $OLD_VERSION did not attach kvm to the plain yard"
+pass "published $OLD_VERSION attached its core kvm device to both yards"
 
 owner env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
   "$launcher" update --version "$CANDIDATE_VERSION" --yes >"$STATE/update.log" 2>&1 \
   || die 'candidate update failed'
 [ "$(owner "$launcher" version)" = "yard $CANDIDATE_VERSION" ] || die 'candidate is not active'
-attached || die 'the update itself detached the device before any init'
-pass "updated to $CANDIDATE_VERSION without refusing the ignored assignment"
-
-repair="yard -Y $name config unset YARD_DEVICES --scope host --local"
-disclosure="ignored: YARD_DEVICES in $host_config:1 is ignored: only environment profiles declare it; remove it with $repair"
-yard config show >"$STATE/config-show.log" 2>&1 || die 'config show failed'
-grep -Fxq "$disclosure" "$STATE/config-show.log" || die 'config show did not disclose the ignored assignment'
-yard config show YARD_DEVICES >"$STATE/config-show-setting.log" 2>&1 || die 'config show YARD_DEVICES failed'
-grep -Fxq "$disclosure" "$STATE/config-show-setting.log" || die 'config show YARD_DEVICES did not disclose it'
-owner env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-  "$launcher" update --check --json --version "$CANDIDATE_VERSION" >"$STATE/update-check.json" 2>"$STATE/update-check.log" \
-  || die 'update --check failed'
-# A host assignment is reported once across local yards; any yard's unset removes it.
-jq -e --arg path "$host_config" '[.configuration[]? | select(.setting == "YARD_DEVICES"
-  and .scope == "host" and .path == $path and .line == 1
-  and (.repair | test("^yard -Y [a-z0-9-]+ config unset YARD_DEVICES --scope host --local$")))] | length == 1' \
-  "$STATE/update-check.json" >/dev/null || {
-  jq -c '.configuration' "$STATE/update-check.json" >&2 || head -c 2000 "$STATE/update-check.json" >&2
-  die 'update --check --json did not report the ignored assignment'
-}
-pass 'config show, config show YARD_DEVICES and update --check --json disclose the assignment and its repair'
-
-# Declined init only plans: its confirmation names the device loss and nothing changes.
-# The consequences are shown at the interactive prompt, so answer it on a terminal.
-command -v script >/dev/null || die 'util-linux script is required'
-plan_command="$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' "$launcher" -Y "$name" init)"
-if printf 'n\n' | owner script -qefc "$plan_command" /dev/null >"$STATE/init-plan.log" 2>&1; then
-  die 'init applied without confirmation'
-fi
-grep -Fq 'operation declined' "$STATE/init-plan.log" || die 'init did not reach its confirmation'
-
-grep -Fq "  $disclosure" "$STATE/init-plan.log" || die 'the init plan did not disclose the ignored assignment'
-grep -Fq "detaches devices no selected profile requests: $device" "$STATE/init-plan.log" \
-  || die "the init plan did not name $device"
-grep -Fq "detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it)" "$STATE/init-plan.log" \
-  || die 'the init plan did not name the undeclared core kvm device'
-attached || die 'an unconfirmed init detached the device'
-attached kvm || die 'an unconfirmed init detached the core kvm device'
-pass "the init plan names $device and the core kvm device before confirmation and changes nothing"
-
-yard config unset YARD_DEVICES --scope host --local --yes >"$STATE/unset.log" 2>&1 || die 'config unset failed'
-if [ -e "$host_config" ] && grep -q '^YARD_DEVICES=' "$host_config"; then
-  die 'config unset left the assignment'
-fi
-yard config show >"$STATE/config-show-after.log" 2>&1 || die 'config show after unset failed'
-! grep -q '^ignored: ' "$STATE/config-show-after.log" || die 'the removed assignment is still disclosed'
-pass 'the printed config unset repair removed the assignment'
+pass "updated to $CANDIDATE_VERSION"
 
 boot="$(boot_id)" || die 'cannot read the yard boot identity'
-yard init --yes >"$STATE/init.log" 2>&1 || die 'init after unset failed'
-! attached || die "init did not detach $device"
-! attached kvm || die 'init did not detach the undeclared core kvm device'
+yard init --yes >"$STATE/init.log" 2>&1 || die 'plain yard init failed'
+! attached_to "$instance" "$project" kvm || die 'init did not detach the core kvm device'
 incus exec "$instance" --project "$project" -- sh -c '! test -e /dev/kvm' || die 'the yard still has /dev/kvm'
 [ "$(boot_id)" = "$boot" ] || die 'init restarted the yard to detach /dev/kvm'
-pass "init detached $device and the core kvm device live; the yard has no /dev/kvm"
+pass 'init detached the core kvm device live; the plain yard has no /dev/kvm'
 
 # A yard whose selected profile declares YARD_DEVICES=kvm loses only the core device and
 # keeps a working /dev/kvm through its own profile device, without a restart.

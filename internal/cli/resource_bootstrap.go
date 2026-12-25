@@ -34,7 +34,7 @@ type profileBootstrap struct {
 	nativeBinding string
 	selectionPath string
 	selection     config.PersistentFileSnapshot
-	profiles      string
+	selectionEdit config.ProfileEdit
 	endpoint      *resourceendpoint.Plan
 	request       resourceendpoint.Request
 	manager       resourceendpoint.Manager
@@ -44,7 +44,7 @@ func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Load
 	if !definition.Bootstrap || len(arguments) == 0 || arguments[0] != definition.BringUp {
 		return nil, nil
 	}
-	bootstrap, err := cli.prepareProfileBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition)
+	bootstrap, err := cli.prepareProfileBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)
 	if err != nil {
 		return nil, err
 	}
@@ -60,8 +60,9 @@ func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Load
 	return bootstrap, nil
 }
 
-// Shared activation path for explicit provision and resource bring-up.
-func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loaded, profile, command string, resourceDefinition *resource.Definition) (*profileBootstrap, error) {
+// Shared activation path for explicit provision and resource bring-up. A new
+// profile is recorded in the local settings of scope.
+func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loaded, profile, command string, resourceDefinition *resource.Definition, scope config.SettingScope) (*profileBootstrap, error) {
 	if resourceDefinition == nil {
 		for _, resolution := range loaded.Settings["ENVIRONMENT_PROFILES"].Resolutions {
 			if resolution.Status == "effective" && resolution.Scope == "command" {
@@ -75,19 +76,13 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 	}
 	bootstrap := &profileBootstrap{loaded: loaded, initial: loaded, definition: definition, profile: profile, command: command}
 	bootstrap.loaded.Environment = maps.Clone(loaded.Environment)
-	profiles, err := cli.currentProfileSelection(loaded, nil)
+	edit, err := bootstrap.loaded.PlanProfileEdit(scope, false, profile, true)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(profiles, profile) {
-		profiles = append(profiles, profile)
-		bootstrap.profiles = strings.Join(profiles, " ")
-		var err error
-		bootstrap.loaded, err = config.WithEnvironmentProfiles(bootstrap.loaded, profiles)
-		if err != nil {
-			return nil, err
-		}
-		path, err := configScalarAuthoringPath(loaded, config.ScopeYard)
+	if len(edit.Assignments) != 0 {
+		bootstrap.selectionEdit, bootstrap.loaded = edit, edit.Loaded
+		path, err := configScalarAuthoringPath(loaded, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -183,9 +178,11 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 		if write == nil {
 			return nil, fmt.Errorf("profile bootstrap requires a prepared integration settings write")
 		}
-		write.Content, err = bootstrap.loaded.Catalog.EditPersistentAssignmentContent(write.Path, write.Content, "ENVIRONMENT_PROFILES", &bootstrap.profiles)
-		if err != nil {
-			return nil, err
+		if write.Path == bootstrap.selectionPath {
+			write.Content, err = bootstrap.loaded.Catalog.EditPersistentAssignmentsContent(write.Path, write.Content, bootstrap.selectionEdit.Assignments)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	// An already initialized yard does not need the unconditional init hook retry:
@@ -264,7 +261,7 @@ func (bootstrap *profileBootstrap) augment(assessment domain.ActionAssessment) d
 	}
 	consequences := []string{}
 	if bootstrap.selectionPath != "" {
-		consequences = append(consequences, "enable profile "+bootstrap.profile+" for yard "+bootstrap.loaded.Context.YardName+" while preserving existing profiles")
+		consequences = append(consequences, "enable profile "+bootstrap.profile+" for yard "+bootstrap.loaded.Context.YardName+" while preserving existing profiles; "+describeProfileEdit(bootstrap.selectionEdit))
 	}
 	if bootstrap.endpoint != nil && (bootstrap.endpoint.HostSource != "saved" || bootstrap.endpoint.PortSource != "saved") {
 		// Explicit overrides can already be recorded; an idempotent commit does not
@@ -392,16 +389,16 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 		}
 	}
 	writeSelection := func() error {
-		if bootstrap.selectionPath == "" || (bootstrap.init != nil && bootstrap.init.integrationSelection != nil) {
+		if bootstrap.selectionPath == "" || bootstrap.initWritesSelection() {
 			// Full init publishes both requested selections in one protected write.
 			return nil
 		}
-		content, err := bootstrap.loaded.Catalog.EditPersistentAssignmentContent(bootstrap.selectionPath, bootstrap.selection.Content, "ENVIRONMENT_PROFILES", &bootstrap.profiles)
+		content, err := bootstrap.loaded.Catalog.EditPersistentAssignmentsContent(bootstrap.selectionPath, bootstrap.selection.Content, bootstrap.selectionEdit.Assignments)
 		if err != nil {
 			return err
 		}
-		if err := bootstrap.loaded.Catalog.WritePersistentAssignmentIfUnchanged(bootstrap.loaded.Context.Paths.ConfigHome,
-			bootstrap.selectionPath, "ENVIRONMENT_PROFILES", &bootstrap.profiles, bootstrap.selection); err != nil {
+		if err := config.WritePersistentFileIfUnchanged(bootstrap.loaded.Context.Paths.ConfigHome,
+			bootstrap.selectionPath, bootstrap.selection, content); err != nil {
 			return err
 		}
 		if bootstrap.init != nil {
@@ -426,6 +423,12 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 		}
 	}
 	return nil
+}
+
+// initWritesSelection reports that init publishes the profile edit with its own, in one file.
+func (bootstrap *profileBootstrap) initWritesSelection() bool {
+	return bootstrap.init != nil && bootstrap.init.integrationSelection != nil && bootstrap.init.integrationSelection.write != nil &&
+		bootstrap.init.integrationSelection.write.Path == bootstrap.selectionPath
 }
 
 func (bootstrap *profileBootstrap) checkSelectionSource() error {

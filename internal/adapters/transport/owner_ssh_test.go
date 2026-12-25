@@ -192,3 +192,36 @@ exit 255
 		t.Fatalf("assessment = %#v, %v", assessed, err)
 	}
 }
+
+func TestPinnedOptionsOverrideTheOperatorConfiguration(t *testing.T) {
+	trust := testSSHHostTrust(t, "owner.example")
+	gate := func(context.Context, string, string) ([]string, error) {
+		return []string{"-o", "UserKnownHostsFile=/gate", "-o", "ProxyCommand=proxy"}, nil
+	}
+	options, release, err := OwnerSSH{Program: "ssh"}.PinnedOptions(WithSSHTrust(t.Context(), gate), "owner-alias", trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(options, " ")
+	for _, required := range []string{
+		"StrictHostKeyChecking=yes", "GlobalKnownHostsFile=/dev/null", "KnownHostsCommand=none",
+		"VerifyHostKeyDNS=no", "NoHostAuthenticationForLocalhost=no", "ControlPath=none", "ProxyCommand=proxy",
+	} {
+		if !strings.Contains(joined, "-o "+required) {
+			t.Errorf("pinned options lack %s: %s", required, joined)
+		}
+	}
+	// OpenSSH keeps the first value of an option.
+	_, first, _ := strings.Cut(joined, "UserKnownHostsFile=")
+	path, _, _ := strings.Cut(first, " ")
+	if payload, err := os.ReadFile(path); err != nil || string(payload) != trust.KnownHostsLine+"\n" {
+		t.Fatalf("pinned known_hosts = %q, %v", payload, err)
+	}
+	release()
+	if _, err := os.Lstat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("release kept the known_hosts file: %v", err)
+	}
+	if _, _, err := (OwnerSSH{}).PinnedOptions(t.Context(), "owner-alias", ownerinventory.SSHHostTrust{}); err == nil {
+		t.Fatal("options without a pinned key")
+	}
+}

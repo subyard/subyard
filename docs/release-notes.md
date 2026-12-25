@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Oldest release for a direct update
+
+- `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest
+  release to which rollback is still possible. An older installation is refused before any change,
+  and the refusal prints the command to run:
+  - from 0.28.0 to 0.35.x: `yard update --version 0.42.0 && yard update`
+  - from 0.11.0 to 0.27.x:
+    `yard update --version 0.28.1 && yard update --version 0.42.0 && yard update`
+- If an earlier update of such an installation is unfinished, the refusal prints how to finish it
+  first.
+
 ### `yard start` without a password
 
 - On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
@@ -68,6 +79,24 @@
   [Finishing a full uninstall that blocks updates](configuration.md#finishing-a-full-uninstall-that-blocks-updates);
   use this release's number in place of the one shown there.
 
+### Profiles for all machines, one host or one yard
+
+- Two new settings, `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, add or remove a
+  profile at `shared`, `host` or `yard` scope without saving a full list. At `shared` and `host` scope
+  they reach only the yard `default`. For example,
+  `yard profile enable git-fetch --scope shared --git` selects a profile on every machine that syncs the
+  settings repository, and `yard profile disable git-fetch --scope host` leaves one host out.
+- `yard profile enable`, `yard profile disable` and `yard provision PROFILE` write these settings, so the
+  yard keeps following the defaults. A saved `ENVIRONMENT_PROFILES` list stays as it is and is edited as
+  before. `yard profile list` shows which level decides about each profile, says when a list hides the
+  lower levels and prints the commands that
+  [replace it](configuration.md#replacing-a-full-profile-list) without losing a profile.
+- After a rollback to 0.42.1 or older both settings are ignored: additions are absent, and a default
+  profile that you disabled is selected again. To keep it off, save a full list before the rollback:
+  `yard config set ENVIRONMENT_PROFILES "<effective names>" --scope yard`, with the names that
+  `yard config show ENVIRONMENT_PROFILES` prints as effective. A host that shares the settings and is
+  not updated also ignores both settings.
+
 ### Settings
 
 - `yard config fields` now says in one line what each setting does.
@@ -76,6 +105,15 @@
 - After a rollback to 0.42.1 or earlier, `yard update --rollback` cannot return to this release,
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
+
+### Desktop clients see what a yard needs
+
+- Yard RPC has a new query, `yard.readiness`: the recorded security and resource checks of a yard and
+  its temporary SSH key access. Findings and release refusals name the command that repairs them in
+  a form a client can plan, so it can offer a button instead of a text.
+- `yard stop` with an open SSH connection is a typed refusal over RPC, and `yard ssh-agent lock` can be
+  planned there. In the terminal, the last line of that refusal now says that an SSH connection is
+  still active instead of `exit status 1`.
 
 ### Integration status of a remote yard
 
@@ -93,6 +131,17 @@
 - `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
   stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
   refusal names `release.readiness`.
+- `credential.status` now identifies this host and its peers by key fingerprints, names the connected
+  host behind a peer and classifies the last sync error.
+
+### Credential trust
+
+- `yard keys trust @<HostID>` trusts a host added with `yard host add`, over its pinned SSH key only.
+  `yard remote add` is no longer needed for it; peers trusted that way keep working.
+- The plan of `yard keys untrust` says how many shared credentials it re-encrypts and where untrust
+  may still have to run. The plan of `yard keys resolve` names the revisions it supersedes.
+- After a rollback to 0.42.1 or earlier, a peer trusted by HostID is reached through the ordinary SSH
+  configuration and `known_hosts`, without the pin.
 
 ### Root only when a step uses it
 

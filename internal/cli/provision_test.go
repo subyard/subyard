@@ -164,7 +164,7 @@ func TestProvisionAssessmentChecksRunningProfilesReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = config.WithEnvironmentProfiles(loaded, []string{"sample-a", "sample-o"})
+	loaded, err = plannedProfileList(loaded, []string{"sample-a", "sample-o"})
 	if err != nil {
 		t.Fatal(err)
 	}

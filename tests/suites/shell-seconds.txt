@@ -3,10 +3,10 @@
 # `part-1` is the work only part 1 does: syntax, preflight, and the CI job's ShellCheck and
 # adapter contract steps.
 370 part-1
-465 engine-release.sh
+394 engine-release.sh
 140 install-incus-data-home.sh
 122 power-reconciler-systemd-255-launch.sh
-92 agent-e2e.sh
+79 agent-e2e.sh
 47 claude-agent-policy.sh
 47 yard-keys.sh
 36 release-publication.sh

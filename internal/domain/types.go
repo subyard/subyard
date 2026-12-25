@@ -436,9 +436,30 @@ type CredentialPeerStatus struct {
 	Failed              bool   `json:"failed"`
 }
 
+// CredentialKeys are the public key fingerprints of one credential host.
+type CredentialKeys struct {
+	ActorID string `json:"actorId"`
+	// A fingerprint is empty when the stored public key cannot be parsed.
+	SigningFingerprint string `json:"signingFingerprint,omitempty"`
+	AgeFingerprint     string `json:"ageFingerprint"`
+	PQ                 string `json:"pq"`
+}
+
+// CredentialPeerTrust is a peer of this host with its public identity.
+type CredentialPeerTrust struct {
+	CredentialPeerStatus
+	CredentialKeys
+	// HostID is the connected host that a peer's SSH route leads to.
+	HostID     string `json:"hostId,omitempty"`
+	ErrorClass string `json:"errorClass,omitempty"`
+	// Destination is the SSH destination of an active peer, for HostID only.
+	Destination string `json:"-"`
+}
+
 type CredentialStatus struct {
-	Credentials []CredentialSummary    `json:"credentials"`
-	Peers       []CredentialPeerStatus `json:"peers"`
+	Credentials []CredentialSummary   `json:"credentials"`
+	Self        *CredentialKeys       `json:"self,omitempty"`
+	Peers       []CredentialPeerTrust `json:"peers"`
 }
 
 type OperationEvent struct {

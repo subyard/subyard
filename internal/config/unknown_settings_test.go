@@ -141,7 +141,7 @@ func TestUnknownIntegrationsAreDroppedFromOperatorSelections(t *testing.T) {
 			var found bool
 			for _, assignment := range loaded.IgnoredAssignments() {
 				if assignment.Unknown == UnknownIntegrationInput {
-					found = assignment.Item == "futuretool" && assignment.Path == filepath.Join(configHome, test.relative) &&
+					found = assignment.Path == filepath.Join(configHome, test.relative) &&
 						assignment.Line == 1 && !strings.Contains(assignment.String(), "futuretool") && assignment.Repair() == ""
 				}
 			}
@@ -197,13 +197,13 @@ func TestUnknownProfilesAreNeverEffectiveAndSelectNoDefault(t *testing.T) {
 			t.Fatalf("selection = %#v", selection)
 		}
 		ignored := loaded.IgnoredAssignments()
-		if len(ignored) != 1 || ignored[0].Unknown != UnknownProfileInput || ignored[0].Item != "futureprofile" || ignored[0].Path != path || ignored[0].Line != 1 {
+		if len(ignored) != 1 || ignored[0].Unknown != UnknownProfileInput || ignored[0].Path != path || ignored[0].Line != 1 {
 			t.Fatalf("ignored = %#v", ignored)
 		}
 		if explanation := loaded.EnvironmentProfileSelectionExplanation(); strings.Contains(explanation, "futureprofile") || !strings.Contains(explanation, "; 1 unknown to this release and ignored") {
 			t.Fatalf("explanation = %q", explanation)
 		}
-		planned, err := WithEnvironmentProfiles(loaded, append(slices.Clone(selection.Requested), "legacy"))
+		planned, err := plannedProfileList(loaded, append(slices.Clone(selection.Requested), "legacy"))
 		if err != nil || slices.Contains(planned.EnvironmentProfiles.Effective, "futureprofile") || slices.Contains(planned.EnvironmentProfiles.Effective, "declared") {
 			t.Fatalf("planned selection = %#v %v", planned.EnvironmentProfiles, err)
 		}

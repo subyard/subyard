@@ -7,12 +7,10 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/power-reconciler-upgrade.sh"
 
 # The shared fixture reads the TSV anchor baseline.
-CANDIDATE_VERSION="0.29.0-p0.smoke.$TOKEN"
+CANDIDATE_VERSION="0.43.0-p0.smoke.$TOKEN"
 if [ -e "$ROOT/.subyard-acceptance/candidate.json" ]; then
   CANDIDATE_VERSION="$(jq -er '.version' "$ROOT/.subyard-acceptance/candidate.json")"
 fi
-COMPATIBLE_VERSION="$CANDIDATE_VERSION-p0.compatible.$TOKEN"
-COMPATIBLE_RELEASE_ROOT="$STATE_ROOT/compatible-release"
 RETIRED_VERSION="$CANDIDATE_VERSION-p0.retired.$TOKEN"
 RETIRED_RELEASE_ROOT="$STATE_ROOT/retired-release"
 RETIRED_REGISTRY="$STATE_ROOT/retired-release-transition.json"
@@ -27,9 +25,8 @@ verify_smoke_state() {
   local version="$1"
   [ "$(operator_yard --version)" = "yard $version" ] \
     || die "unexpected active release, expected $version"
-  if [ "$version" != "$OLD_VERSION" ]; then assert_registered_ownership; fi
-  # Published baselines predate check --host: their bare check is the host preflight.
-  if [ "$version" = "$OLD_VERSION" ]; then operator_yard check; else operator_yard check --host; fi
+  assert_registered_ownership
+  operator_yard check --host
   [ "$(incus list "$INSTANCE" --project "$PROJECT" --format csv -c s)" = RUNNING ] \
     || die 'release smoke yard is not running'
   operator_yard shell "$SMOKE_PROJECT" --yes -- grep -Fxq "$MARKER" retained.txt
@@ -122,28 +119,6 @@ verify_retired_prefix_rollback() {
   ok 'retired-prefix release rolled back to its declared predecessor and forward again'
 }
 
-verify_predecessor_rollback_refusal() {
-  local state="$STATE_ROOT/rollback-refusal" path missing=0
-  for path in "$V2_STATE_ROOT/history-checkpoint.json" "$V2_LEDGER" "$V2_JOURNAL"; do
-    if ! sudo -n test -f "$path"; then
-      printf 'release smoke: required V2 rollback file %s is missing or is not a regular file\n' "${path##*/}" >&2
-      missing=1
-    fi
-  done
-  [ "$missing" = 0 ] || die 'release smoke cannot verify predecessor rollback state'
-  capture_smoke_release_state "$state.before"
-  if operator_yard update --rollback --yes > "$STATE_ROOT/predecessor-rollback.log" 2>&1; then
-    die 'release smoke allowed incompatible published predecessor rollback'
-  fi
-  classify_epoch_rollback_refusal "$STATE_ROOT/predecessor-rollback.log" 'release smoke predecessor rollback'
-  capture_smoke_release_state "$state.after"
-  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
-  cmp -s "$state.before.metadata" "$state.after.metadata" \
-    && cmp -s "$state.before.sha256" "$state.after.sha256" \
-    || die 'refused predecessor rollback changed protected history or runtime links'
-  ok 'incompatible published predecessor rollback refused without mutation'
-}
-
 # Run one candidate update or rollback whose ready outcome finished release retention.
 retention_checked() {
   local log status=0
@@ -185,11 +160,6 @@ prepare_smoke() {
       --version "$CANDIDATE_VERSION" >/dev/null
   fi
   chmod -R a+rX "$RELEASE_ROOT"
-  # A separate standard package retains the same current activation owners.
-  # The authentic predecessor remains the upgrade/checkpoint baseline only.
-  "$ROOT/dev/package-engine.sh" --output-dir "$COMPATIBLE_RELEASE_ROOT" \
-    --version "$COMPATIBLE_VERSION" >/dev/null
-  chmod -R a+rX "$COMPATIBLE_RELEASE_ROOT"
   write_retired_release_inputs
   "$ROOT/dev/package-engine.sh" --output-dir "$RETIRED_RELEASE_ROOT" --version "$RETIRED_VERSION" \
     --release-transition-registry "$RETIRED_REGISTRY" --release-rollback-declaration "$RETIRED_DECLARATION" >/dev/null
@@ -252,7 +222,7 @@ prepare_smoke() {
 }
 
 finish_smoke() {
-  local route="$STATE_ROOT/route-after" exported phase compatible_target
+  local route="$STATE_ROOT/route-after" exported phase
   assert_state_root
   CLEANUP_ARMED=1
   phase="$(read_fixture_value "$PHASE_STATE")"
@@ -271,25 +241,12 @@ finish_smoke() {
   operator_yard export "$SMOKE_PROJECT" --yes
   exported="$(operator_env grep -Rl guest-change "$OPERATOR_HOME/.subyard/exports")"
   [ -n "$exported" ] || die 'release smoke export lost the guest change'
-  # The published predecessor is still the rollback target here: its refusal comes first.
-  verify_predecessor_rollback_refusal
-  # Establish current=A/previous=B using only verified public update operations.
-  # This leaves the exact candidate active for its compatible rollback cycle.
-  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$COMPATIBLE_RELEASE_ROOT" \
-    "$OPERATOR_HOME/.local/bin/yard" update --version "$COMPATIBLE_VERSION" --yes
-  compatible_target="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
-  assert_runtime_links "$compatible_target" "$CANDIDATE_RELEASE_TARGET"
-  verify_smoke_state "$COMPATIBLE_VERSION"
-  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
-    "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
-  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$compatible_target"
-  verify_smoke_state "$CANDIDATE_VERSION"
   retention_checked operator_yard update --rollback --yes
-  assert_runtime_links "$compatible_target" "$CANDIDATE_RELEASE_TARGET"
-  verify_smoke_state "$COMPATIBLE_VERSION"
+  assert_runtime_links "$OLD_RELEASE_TARGET" "$CANDIDATE_RELEASE_TARGET"
+  verify_smoke_state "$OLD_VERSION"
   retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
-  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$compatible_target"
+  assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
   verify_smoke_state "$CANDIDATE_VERSION"
   verify_retired_prefix_rollback
   verify_release_retention
@@ -298,7 +255,7 @@ finish_smoke() {
   ! incus project show "$PROJECT" >/dev/null 2>&1 || die 'release smoke teardown left its project'
   [ "$(operator_yard version)" = "yard $CANDIDATE_VERSION" ] \
     || die 'last-yard teardown removed the installed runtime'
-  ok 'release smoke upgrade, reboot, data preservation, rollback refusal, compatible and retired-prefix rollback cycles and teardown passed'
+  ok 'release smoke upgrade, reboot, data preservation, predecessor and retired-prefix rollback cycles and teardown passed'
 }
 
 # After the update and rollback cycles, no retirement is left unfinished.
