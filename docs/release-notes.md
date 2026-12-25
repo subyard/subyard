@@ -72,6 +72,22 @@
 - When the official installer of Claude or Codex fails, provisioning now runs it again, up to three times in
   all. Before, one broken download failed `yard init` or `yard update`.
 
+### Incus 7.7 and newer
+
+- `yard init` applies changed settings again on Incus 7.7 and newer, whose client prints yard devices in
+  another format. After a changed limit or a removed mount it had stopped with "device already exists",
+  and mounts, devices and routes that the settings no longer named stayed in place.
+- With such an Incus, `yard dashboard down` and `yard orca down` reported success while the port
+  stayed published. If `yard init` or `yard security` now names a leftover route, run the `down`
+  command from that message.
+- A command that closes a published route succeeds only after Incus reports that the yard no longer
+  has it.
+  Otherwise it fails and says that the port is still published. A failed read of the yard's devices
+  stops the command; it no longer counts as "no devices".
+- `yard orca up` refuses before any change when a device of another owner has the name `orca-server`, and
+  names the command that removes it. `yard orca down` and `yard orca remove` leave such a device alone.
+- `yard init` detaches `/dev/fuse` at the first attempt when no profile requests it any more.
+
 ### Yard start after an Incus upgrade
 
 - When a yard cannot start because one of its host ports is taken, the error now names the port and what

@@ -31,7 +31,7 @@ for arg in "$@"; do
   esac
 done
 
-device_exists() { incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null | grep -x >/dev/null "$1"; }
+device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
 dev_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
 cfg_get() { incus config get "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" 2>/dev/null || true; }
 case "$SHIFT_MODE" in shift) SHIFT_OPT="shift=true" ;; *) SHIFT_OPT="" ;; esac
@@ -85,7 +85,7 @@ extras_converged() {
     || return 1
 
   local listed devices entry name path access _mode dev actual_readonly want_readonly shift want_shift node
-  listed="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null)" || return 1
+  listed="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" 2>/dev/null)" || return 1
   devices=" $(printf '%s\n' "$listed" | tr '\n' ' ') "
 
   for entry in ${u_mounts[@]+"${u_mounts[@]}"}; do
@@ -229,6 +229,14 @@ else
 fi
 
 # --- 3. devices (/dev passthrough as unix-char) ------------------------------
+detach_device() { # <device-name>
+  # Incus mounts /dev/fuse into every container itself. Our device then lies on top: the first
+  # detach takes that mount and fails on the busy node below, the second completes.
+  if [ "$1" = yx-dev-fuse ]; then
+    incus config device remove "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" >/dev/null 2>&1 && return 0
+  fi
+  incus config device remove "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" >/dev/null
+}
 ensure_unix_char() {  # <device-name> <host-source>
   local name="$1" source="$2" err
   [ -e "$source" ] || { warn "$source absent on host — skipping $name"; return; }
@@ -240,7 +248,7 @@ ensure_unix_char() {  # <device-name> <host-source>
       return
     fi
     warn "$name drifted — re-attaching"
-    incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
+    detach_device "$name"
   fi
   # Nested hosts reject the mode property on unix-char devices — retry without it
   # (in-yard perms then follow the source node; consumers may need the device group).
@@ -280,13 +288,13 @@ done
 
 # One cleanup pass for every extras-owned device. Doing this after mounts and passthrough devices
 # are reconciled avoids detaching valid yx-dev-* entries just to add them again.
-mapfile -t attached_devices < <(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null)
-for d in "${attached_devices[@]}"; do
+attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || die "could not read the yard's devices"
+while IFS= read -r d; do
   case "$d" in yx-*) ;; *) continue ;; esac
   case " $want_devices " in *" $d "*) continue ;; esac
   warn "detaching '$d' — no project requests it"
-  incus config device remove "$YARD_INSTANCE_NAME" "$d" "${PROJ[@]}" >/dev/null
-done
+  detach_device "$d"
+done <<<"$attached"
 
 # --- summary -----------------------------------------------------------------
 echo

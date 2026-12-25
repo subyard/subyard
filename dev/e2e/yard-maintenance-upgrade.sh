@@ -211,7 +211,7 @@ operator_env jq -e '.checkpoint=="complete"' "$V2_JOURNAL" >/dev/null || die 're
 # The anchor mounted the shared E2E route registry into every host-access yard. A VM yard that
 # selects no test-VM pool access keeps it until its init, whose confirmation names the removal
 # and the restart; the init removes it with one restart and keeps identity and data.
-route_mounted() { incus config device list "$(instance_for z-last)" --project "$(project_for z-last)" | grep -Fx subyard-e2e-routes >/dev/null; }
+route_mounted() { incus query "/1.0/instances/$(instance_for z-last)?project=$(project_for z-last)" | jq -e '.devices | has("subyard-e2e-routes")' >/dev/null; }
 route_mounted || die 'the anchor did not mount the shared E2E routes into the VM yard'
 printf -v init_command '%q ' "$OPERATOR_HOME/.local/bin/yard" -Y z-last init
 rc=0

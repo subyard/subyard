@@ -968,7 +968,9 @@ esac
 assert_paired_desktop_smoke "$desktop_pair"
 
 run_orca down
-if "${incus[@]}" config device list "$instance" | grep -x orca-server >/dev/null; then
+# `query` refuses the --project option of the shared command.
+if ! "${incus[@]:0:2}" query "/1.0/instances/$instance?project=$project" |
+  jq -e '.devices | has("orca-server") | not' >/dev/null; then
   die 'owned proxy survived down'
 fi
 "${incus[@]}" exec "$instance" -- test -d /srv/agents/orca/state

@@ -537,7 +537,7 @@ func (runtime Runtime) checkOwnedProxy(
 	}
 	if contract.OwnershipMetadata &&
 		instanceConfig[contract.OwnershipKey()] != contract.OwnershipValue(device) {
-		return domain.MigrationStateRefusal(runtime.Yard.YardName, fmt.Errorf("proxy device %q is missing matching owner-side resource metadata", name), "resource proxy is missing matching owner-side resource metadata", name)
+		return domain.MigrationStateRefusal(runtime.Yard.YardName, fmt.Errorf("proxy device %q is missing matching owner-side resource metadata; to remove a leftover route, run yard -Y %s %s", name, runtime.Yard.YardName, contract.Withdraw), "resource proxy is missing matching owner-side resource metadata", name)
 	}
 	host := runtime.Environment[contract.AdvertiseHostSetting]
 	portText := runtime.Environment[contract.HostPortSetting]

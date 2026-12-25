@@ -2,6 +2,10 @@
 set -euo pipefail
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/subyard-herdr-route.XXXXXX")
 trap 'rm -rf -- "$test_root"' EXIT
+# shellcheck source=scripts/lib/ui.sh
+. scripts/lib/ui.sh
+# shellcheck source=scripts/lib/host.sh
+. scripts/lib/host.sh
 die() { printf '%s\n' "$*" >&2; exit 1; }
 # shellcheck source=config/profiles/herdr/resources/herdr/route.sh
 . config/profiles/herdr/resources/herdr/route.sh
@@ -21,7 +25,8 @@ pending=$(jq -cn --argjson shape "$shape" --arg token "$token" '{device:$shape,o
 incus() {
   if [ "$1" = query ]; then
     jq -cn --argjson shape "$shape" --arg token "$token" --arg pending "${saved:-}" --arg receipt "$receipt" --arg deferred "$deferred" \
-      '{devices:{"herdr-ssh":$shape},config:{($receipt):$token,($deferred):$pending}}'
+      '{devices:{"herdr-ssh":$shape},config:{($receipt):$token,($deferred):$pending}}' |
+      if grep -q '^config device remove ' "$test_root/calls" 2>/dev/null; then jq -c '.devices = {}'; else cat; fi
   else
     printf '%s\n' "$*" >> "$test_root/calls"
   fi
@@ -38,6 +43,7 @@ config device remove fixture $device --project fixture
 config unset fixture $receipt --project fixture
 EOF
 cmp "$test_root/calls" "$test_root/expected"
+: > "$test_root/calls"
 
 # The endpoint is optional: without Tailscale nothing is expected until a route exists.
 expected() { ( "$@"; route_expected ); }

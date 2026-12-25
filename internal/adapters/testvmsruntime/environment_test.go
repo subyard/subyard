@@ -97,8 +97,8 @@ func TestNamedEnvironmentIncusResourceRequests(t *testing.T) {
 				switch strings.Join(args, " ") {
 				case "project list --format csv -c n":
 					return nil, nil, nil
-				case "profile device list default --project " + cfg.Project:
-					return []byte("root\neth0\n"), nil, nil
+				case "query /1.0/profiles/default?project=" + cfg.Project:
+					return []byte(`{"devices":{"root":{},"eth0":{}}}`), nil, nil
 				}
 				return nil, nil, nil
 			}}

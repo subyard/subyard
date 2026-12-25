@@ -29,7 +29,7 @@ SSH_PORT="${SSH_PORT:-2222}"
 # host keys without copying any private key into the yard.
 FORWARD_SSH_AGENT="${FORWARD_SSH_AGENT:-0}"
 PROJ=(--project "$INCUS_PROJECT")
-device_exists() { incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null | grep -x >/dev/null "$1"; }
+device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
 dev_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
 
 # --- preconditions -----------------------------------------------------------
@@ -108,19 +108,22 @@ if [ "${YARD_KIND:-container}" = vm ]; then
   fi
   "$SCRIPT_DIR/install-ssh-relay.sh" --ensure "$SSH_PORT" "$vm_ipv4"
   restore_previous_vm_transport() {
+    local failed=0
     local -a old_proxy_args=()
     if [ -n "$previous_relay_target" ]; then
-      "$SCRIPT_DIR/install-ssh-relay.sh" --ensure "$SSH_PORT" "$previous_relay_target"
+      "$SCRIPT_DIR/install-ssh-relay.sh" --ensure "$SSH_PORT" "$previous_relay_target" || failed=1
     else
-      "$SCRIPT_DIR/install-ssh-relay.sh" --remove "$SSH_PORT"
+      "$SCRIPT_DIR/install-ssh-relay.sh" --remove "$SSH_PORT" || failed=1
     fi
-    if [ "$previous_proxy" = 1 ] && ! device_exists ssh; then
+    # After a failed read the add still runs: it changes nothing when the device exists.
+    if [ "$previous_proxy" = 1 ] && ! (device_exists ssh); then
       [ -z "$previous_proxy_bind" ] || old_proxy_args+=("bind=$previous_proxy_bind")
       [ -z "$previous_proxy_nat" ] || old_proxy_args+=("nat=$previous_proxy_nat")
       incus config device add "$YARD_INSTANCE_NAME" ssh proxy "${PROJ[@]}" \
         "listen=$previous_proxy_listen" "connect=$previous_proxy_connect" \
-        "${old_proxy_args[@]}" >/dev/null
+        "${old_proxy_args[@]}" >/dev/null || failed=1
     fi
+    return "$failed"
   }
   ok "added loopback relay 127.0.0.1:$SSH_PORT -> $vm_ipv4:22"
 else

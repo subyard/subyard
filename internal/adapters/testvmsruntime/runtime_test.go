@@ -1619,8 +1619,8 @@ func TestProjectLimitsShrinkOnlyAfterVMReconciliation(t *testing.T) {
 			return []byte("4\n"), nil, nil
 		case "project get " + cfg.Project + " limits.memory":
 			return []byte("2GiB\n"), nil, nil
-		case "profile device list default --project " + cfg.Project:
-			return []byte("root\neth0\n"), nil, nil
+		case "query /1.0/profiles/default?project=" + cfg.Project:
+			return []byte(`{"devices":{"root":{},"eth0":{}}}`), nil, nil
 		}
 		return nil, nil, nil
 	}}

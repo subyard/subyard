@@ -1076,10 +1076,10 @@ cleanup_peer_incus() {
 				return
 				;;
 		esac
-		if incus profile device list default --project default 2>/dev/null | grep -x eth0 >/dev/null; then
+		if incus query "/1.0/profiles/default?project=default" 2>/dev/null | jq -e '.devices | has("eth0")' >/dev/null; then
 			incus profile device remove default eth0 --project default >/dev/null
 		fi
-		if incus profile device list default --project default 2>/dev/null | grep -x root >/dev/null; then
+		if incus query "/1.0/profiles/default?project=default" 2>/dev/null | jq -e '.devices | has("root")' >/dev/null; then
 			incus profile device remove default root --project default >/dev/null
 		fi
 		while IFS= read -r fingerprint; do
