@@ -188,7 +188,7 @@ from the other computer to the owner host.
 - `revoke` does not close SSH connections that are already open. A line added by hand for the same
   key keeps that computer's access; the plan and the result say so.
 - After the owner's address on a VM yard's bridge changed, its keys show as `stale` until `yard init`.
-- A recreated yard has no added keys. Release 0.42.0 and earlier keep the keys working after a
+- A recreated yard has no added keys. Release 0.42.1 and earlier keep the keys working after a
   rollback but cannot list, revoke or renew them.
 - A yard that runs the test VM service admits only its owner's key.
 
