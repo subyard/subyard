@@ -2,23 +2,14 @@
 
 ## Unreleased
 
-### Profiles for all machines, one host or one yard
+### `yard start` without a password
 
-- Two new settings, `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, add or remove a
-  profile at `shared`, `host` or `yard` scope without saving a full list. At `shared` and `host` scope
-  they reach only the yard `default`. For example,
-  `yard profile enable git-fetch --scope shared --git` selects a profile on every machine that syncs the
-  settings repository, and `yard profile disable git-fetch --scope host` leaves one host out.
-- `yard profile enable`, `yard profile disable` and `yard provision PROFILE` write these settings, so the
-  yard keeps following the defaults. A saved `ENVIRONMENT_PROFILES` list stays as it is and is edited as
-  before. `yard profile list` shows which level decides about each profile, says when a list hides the
-  lower levels and prints the commands that
-  [replace it](configuration.md#replacing-a-full-profile-list) without losing a profile.
-- After a rollback to 0.42.0 or older both settings are ignored: additions are absent, and a default
-  profile that you disabled is selected again. To keep it off, save a full list before the rollback:
-  `yard config set ENVIRONMENT_PROFILES "<effective names>" --scope yard`, with the names that
-  `yard config show ENVIRONMENT_PROFILES` prints as effective. A host that shares the settings and is
-  not updated also ignores both settings.
+- On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
+  for root only to read NetworkManager's settings. If part of them is closed to your account, the
+  start still asks for root and names the closed path.
+- A start that has other root steps asks before it changes anything and names them. If only the retry
+  of a publication that waits for its address cannot be scheduled, the start now finishes with a
+  warning instead of an error.
 
 ### Yards registered through a symbolic link
 
@@ -64,6 +55,24 @@
   [Finishing a full uninstall that blocks updates](configuration.md#finishing-a-full-uninstall-that-blocks-updates);
   use this release's number in place of the one shown there.
 
+### Profiles for all machines, one host or one yard
+
+- Two new settings, `ENVIRONMENT_PROFILES_ADD` and `ENVIRONMENT_PROFILES_REMOVE`, add or remove a
+  profile at `shared`, `host` or `yard` scope without saving a full list. At `shared` and `host` scope
+  they reach only the yard `default`. For example,
+  `yard profile enable git-fetch --scope shared --git` selects a profile on every machine that syncs the
+  settings repository, and `yard profile disable git-fetch --scope host` leaves one host out.
+- `yard profile enable`, `yard profile disable` and `yard provision PROFILE` write these settings, so the
+  yard keeps following the defaults. A saved `ENVIRONMENT_PROFILES` list stays as it is and is edited as
+  before. `yard profile list` shows which level decides about each profile, says when a list hides the
+  lower levels and prints the commands that
+  [replace it](configuration.md#replacing-a-full-profile-list) without losing a profile.
+- After a rollback to 0.42.0 or older both settings are ignored: additions are absent, and a default
+  profile that you disabled is selected again. To keep it off, save a full list before the rollback:
+  `yard config set ENVIRONMENT_PROFILES "<effective names>" --scope yard`, with the names that
+  `yard config show ENVIRONMENT_PROFILES` prints as effective. A host that shares the settings and is
+  not updated also ignores both settings.
+
 ### Settings
 
 - `yard config fields` now says in one line what each setting does.
@@ -86,6 +95,9 @@
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
   the `endpoint` of a shared resource, which engines already send since 0.39.0.
+- `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
+  stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
+  refusal names `release.readiness`.
 
 ### Teardown that keeps data
 

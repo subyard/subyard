@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-cleanup",
+  "operationId": "operation-cleanup",
+  "method": "operation.plan",
+  "params": {
+    "command": "cleanup",
+    "arguments": [
+      "--soft"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

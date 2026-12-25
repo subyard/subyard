@@ -214,6 +214,10 @@ retain the target context and bootstrap; planning and discard create no yard
 registration. Confirmation, digest, expiry, single-use execution and native
 input guards remain the same. Queries keep the original session context.
 
+`update --check` and `migrate --check` are read-only and have no plan: every form
+is refused with `command_not_mutating`. Query `release.readiness` for the installed
+release; the plan of `update` names the release it would install.
+
 Settings edits use existing `config set`/`unset` arguments through this exact
 contract. Profile selection is the existing `ENVIRONMENT_PROFILES` setting;
 deselection preserves installed state. Explicit `provision`/`init` is a separate
@@ -325,7 +329,9 @@ frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
 `config unset`, `config sync`, `keys sync` and `host add`, `remove`, `repair` and
-`rename`). Host-free tests require the current
+`rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
+`integration enable` and `disable`; and a resource verb, on a synthetic resource
+`demo`). Host-free tests require the current
 fixtures and those from the latest released revision to reach operation
 preparation, exercising the commands, subcommands and flags that clients use. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative
