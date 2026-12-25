@@ -545,7 +545,8 @@ without a project: `ssh` has the ordinary yard alias, developer, loopback relay
 address and port on the owner host, and the pinned guest host key with its fingerprint. It
 refuses host scope and a `projectId`, and has the readiness checks and errors of
 kind `vscode`. It authorizes no key: the client's own key must already have access
-to the yard.
+to the yard. `access.list` shows the keys that have it, and `operation.plan` of
+`access add --key KEY --label LABEL` lets one in (capability `yard-access-v1`).
 
 ## Golden fixtures
 
