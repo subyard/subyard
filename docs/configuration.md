@@ -960,6 +960,44 @@ its own layout and a check that passes, so `yard status` stays ready, and `yard 
 Copying the current release's `config/agents/claude/provision.sh` and `config/agents/codex/provision.sh`
 into the yard and running them as root restores the current layout and both checks.
 
+### Processes agents leave running
+
+Claude Code and Codex can exit while commands they started still run. Provisioning registers a
+`SessionStart` hook for both, in `/etc/claude-code/managed-settings.d/52-subyard-agent-processes.json`
+and `/etc/codex/requirements.toml`. The hook moves a new session into a cgroup of its own and starts a
+small watcher. When the agent ends, also after a crash or `SIGKILL`, the watcher ends what is left in
+that cgroup: `SIGTERM`, then `SIGKILL` after two seconds.
+
+- **After `/clear`** Claude's own background tasks go on, and everything that has left the agent's
+  process tree ends.
+- **Never ended:** other running agents with what they started, and shared daemons that a selected
+  profile lists: Gradle, Kotlin, `adb` and emulator connections with `android`, VM lease keepers with
+  `test-vms-client`. Without the `android` profile a Gradle daemon ends with the agent that started it.
+- **Deliberate background jobs** end with the agent too, including `nohup` and `setsid`. Start a job
+  that must outlive it from your own terminal or as a systemd service.
+- **Not covered:** sessions that were already running when the update arrived, and the shared servers
+  of `claude --bg` and plain `codex`. Each `claude --bg` session is covered. For Codex the full
+  guarantee holds with `codex --no-daemon`, `codex exec` and Orca.
+
+The cgroup is created inside the agent's current one, so Herdr, Orca and telemetry keep their hold on
+the agent. In an SSH login or `yard shell` that cgroup belongs to root, and the developer's systemd user
+manager creates a scope instead. Provisioning turns on lingering for the developer so that this manager
+also runs without a login. If the cgroup cannot be created when the agent starts, the agent works as
+before and what it leaves keeps running; `/clear` does not try again. The report shows such an agent as
+not owned; the reason is in `journalctl -t subyard-agent-processes`.
+
+The report lists running agents and processes that no running agent has in its process tree any more,
+including ones that a running session detached. It ends nothing by itself:
+
+```sh
+yard shell -- python3 /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py status
+```
+
+End a listed process with `kill PID` in the yard. A process started as root, for example with `sudo`,
+survives the watcher; end it as root.
+The report recognizes processes by the variables that Claude and Codex set for their commands, so one
+that cleared its environment is missing from it.
+
 ### Commit and push approval prompts
 
 `CODING_TOOL_GIT_APPROVAL` is a syncable setting with the values `off` (default) and `prompt`.
