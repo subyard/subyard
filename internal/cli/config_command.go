@@ -353,13 +353,15 @@ func (cli *CLI) writeConfigSyncHelp() {
 			"       %s config sync connect <git-url> [--host-id ID] [--checkout PATH] [--init] [--apply] [--yes]\n"+
 			"       %s config sync path\n"+
 			"       %s config sync status [--offline]\n"+
-			"       %s config sync pull [--apply] [--yes]\n"+
+			"       %s config sync pull [--set-aside] [--apply] [--yes]\n"+
 			"       %s config sync push [--apply] [--yes]\n\n"+
 			"Versioned sync is manual; no background pull or push runs automatically.\n"+
 			"  connect  clone, register and import a private Git configuration source\n"+
 			"  path     print the registered owner-host checkout path\n"+
 			"  status   show registration, Git relation, conflicts and applied generation\n"+
 			"  pull     fetch, fast-forward and transactionally import remote settings\n"+
+			"           --set-aside  keep local commits and uncommitted files under a local\n"+
+			"           name and take the shared version; nothing is deleted or sent\n"+
 			"  push     push committed checkout changes to the exact upstream\n"+
 			"  --apply  also refresh affected file settings in running local yards\n\n"+
 			"Examples:\n"+

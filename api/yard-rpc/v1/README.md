@@ -354,6 +354,15 @@ the connection. `ssh-agent lock` is the only plannable form of `ssh-agent`. Its 
 binds the grant it saw, so it never revokes a later one. Like every planned change it
 waits for a change of the yard that is still running.
 
+`config sync pull`, `config sync push` and a settings edit with `--git` refuse a
+checkout with uncommitted or untracked files as `config-checkout-dirty` and one that
+diverged from its upstream as `config-checkout-diverged` (source `host`). Both carry
+the repair `config sync pull --set-aside`; send that argument only from an offered
+repair. Its plan has the step `config.sync.set-aside`, which names what is kept and the
+local name that keeps it, before the ordinary steps of a pull. Nothing is deleted or
+sent. A changed file list or a moved upstream gives `plan_stale`. After the operation, plan
+the original request again.
+
 ## Narrow owner queries
 
 The catalog, sync and session queries require a local owner-bound session. Calling them in a
@@ -573,7 +582,7 @@ to the yard. `access.list` shows the keys that have it, and `operation.plan` of
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`
-with and without `--pull`, `config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
+with and without `--pull`, `config unset`, `config sync`, also with `--set-aside`, `keys sync`, `ssh-agent lock`, `access add` and
 `revoke`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current

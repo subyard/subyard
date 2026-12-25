@@ -238,6 +238,9 @@ func (cli *CLI) runConfigSyncStatus(
 		cli.refreshConfigGitStatus(ctx, &gitState)
 	}
 	writeConfigGitState(cli.options.Stdout, gitState)
+	if names, err := cli.configSetAsideNames(ctx, record.Checkout); err == nil && len(names) != 0 {
+		fmt.Fprintf(cli.options.Stdout, "  set-aside: %s\n", strings.Join(names, ", "))
+	}
 
 	recovery := "none"
 	if syncStatus.RecoveryRequired {
@@ -549,8 +552,8 @@ func writeConfigSyncStatusNext(
 	case state.Relation == "ahead":
 		fmt.Fprintf(output, "  next: %s config sync push\n", program)
 	case state.Relation == "diverged":
-		fmt.Fprintln(output,
-			"  next: reconcile the diverged branch manually; Subyard will not merge, rebase or force")
+		fmt.Fprintf(output, "  next: reconcile the diverged branch with Git, or keep the local state under a name and take the shared version with "+
+			"%s config sync pull --set-aside; Subyard will not merge, rebase or force\n", program)
 	case live == "changes-required":
 		fmt.Fprintf(output, "  next: %s config sync --apply\n", program)
 	case state.Problem != nil:

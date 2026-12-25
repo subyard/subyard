@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
@@ -13,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/releasegate"
 )
 
@@ -272,10 +274,14 @@ func (cli *CLI) configGitEffectiveRemotes(ctx context.Context, checkout string, 
 }
 
 func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, arguments []string) error {
-	materialize := false
+	materialize, setAside := false, false
 	for _, argument := range arguments {
 		if argument == "--apply" {
 			materialize = true
+			continue
+		}
+		if argument == "--set-aside" {
+			setAside = true
 			continue
 		}
 		if argument != "-y" && argument != "--yes" {
@@ -284,33 +290,47 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 	}
 	cli := prepared.CLI
 	release := cli.shareRegisteredConfigGitSSH(ctx, prepared.Loaded, false)
-	native, err := cli.prepareConfigSyncPull(ctx, prepared.Loaded)
+	native, err := cli.prepareConfigSyncPull(ctx, prepared.Loaded, setAside)
 	if err != nil {
 		release()
 		return err
 	}
 	prepared.closeResource = func() error { native.cleanup(cli, context.Background()); release(); return nil }
 	// A checkout that is only ahead of its upstream stays at its own commit.
-	checkout := native.expectedHead
-	if native.fastForward {
+	checkout, consequence := native.expectedHead, "fast-forward the registered configuration checkout"
+	if native.fastForward || native.setAside != "" {
 		checkout = native.expectedRemote
 	}
-	execution := &configSyncExecution{approved: native.preview, action: "config.sync.pull", metadata: []domain.OperationStep{
-		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, checkout, "fast-forward the registered configuration checkout", native.fastForward),
+	var metadata []domain.OperationStep
+	if native.setAside != "" {
+		consequence = "move the registered configuration checkout to the shared version " + checkout
+		local := "fingerprint:" + appoperation.StateDigest(struct {
+			Head  string
+			Paths []ownerapi.SyncPath
+		}{native.expectedHead, native.state.Paths})
+		metadata = append(metadata, configSyncMetadata("set-aside", "local state of the configuration checkout", local,
+			"set-aside/"+native.setAside, native.setAsideText()+"; nothing is deleted or sent", true))
+	}
+	execution := &configSyncExecution{approved: native.preview, action: "config.sync.pull", metadata: append(metadata,
+		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, checkout, consequence, checkout != native.expectedHead),
 		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.repairPermissions),
-	}}
+	)}
 	guard, err := cli.configRegistrationGuard(prepared.Loaded)
 	if err != nil {
 		return err
 	}
-	initialState := cli.inspectConfigGit(ctx, native.checkout)
 	execution.guard = func(ctx context.Context) error {
 		if err := guard(ctx); err != nil {
 			return err
 		}
 		state := cli.inspectConfigGit(ctx, native.checkout)
-		if state.Problem != nil || state.Worktree != "clean" || state.Branch != initialState.Branch || state.Upstream != initialState.Upstream {
+		if state.Problem != nil || !slices.Equal(state.Paths, native.state.Paths) || state.Branch != native.state.Branch || state.Upstream != native.state.Upstream {
 			return fmt.Errorf("%w: registered checkout changed after preview", domain.ErrPlanStale)
+		}
+		if native.setAside != "" {
+			if err := cli.checkConfigSetAside(ctx, native, state); err != nil {
+				return err
+			}
 		}
 		if err := execution.refreshCheckoutPermissions(native.checkout); err != nil {
 			return err
