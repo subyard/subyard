@@ -42,6 +42,7 @@ ci-cpu-facts.sh
 pr-areas.sh
 litdiff.sh
 yard-extras-convergence.sh
+host-path-ownership.sh
 yard-usage.sh
 installed-runtime-refresh.sh
 run-temp.sh

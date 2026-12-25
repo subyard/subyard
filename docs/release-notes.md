@@ -23,6 +23,9 @@
   `yard update` repeats the step.
 - An Incus upgrade inside the test-VM yard no longer ends held leases, and waits for a running acquire.
   New leases use the new release at once; an old base image is deleted after its last lease ends.
+- `yard service install test-vms` after `yard service remove test-vms` no longer fails with "host
+  namespace ownership could not be verified" for a test yard created before 0.26.0. If yours already
+  fails, run `yard update`, then repeat `yard service install test-vms`.
 
 ### `yard start` without a password
 
