@@ -697,11 +697,11 @@ func (execution *testVMExecution) steps() []domain.OperationStep {
 	if execution.legacyRetained && execution.action == "revoke" {
 		desired = "available; legacy retained disks preserved"
 	}
-	consequence := "apply the captured test VM slot transition"
-	if hold := execution.holdConsequence(); hold != "" {
-		consequence += "; " + hold
+	_, delta, err := execution.actionPlan()
+	if err != nil {
+		return nil // The plan's own assessment reports the unknown action.
 	}
-	return []domain.OperationStep{{ID: "slot", Target: fmt.Sprintf("test-vms/slot-%03d", execution.slot), Observed: observed, Desired: desired, Decision: decision, Preconditions: []string{"captured resource generation and lease epoch match native CAS"}, Verify: "native stop/empty-storage verification and available pool status", Consequence: consequence}}
+	return []domain.OperationStep{{ID: "slot", Target: fmt.Sprintf("test-vms/slot-%03d", execution.slot), Observed: observed, Desired: desired, Decision: decision, Preconditions: []string{"captured resource generation and lease epoch match native CAS"}, Verify: "native stop/empty-storage verification and available pool status", Consequence: strings.Join(delta.Consequences, "; ")}}
 }
 
 // holdConsequence warns that a recovery lifts the slot's loop-protection hold.

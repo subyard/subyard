@@ -143,6 +143,13 @@
 - After a rollback to 0.42.1 or earlier, a peer trusted by HostID is reached through the ordinary SSH
   configuration and `known_hosts`, without the pin.
 
+### Everything a command does, before you confirm
+
+- `yard keys`, `yard host add` and `yard host rename` showed only the first line of what they do, and
+  `yard test-vms recover`, `revoke` and `retire-legacy` only a general sentence. The confirmation now
+  lists all of it: for example that `retire-legacy` deletes guest files that cannot be recovered, or
+  that `yard keys untrust` does not erase values the peer already received.
+
 ### Teardown that keeps data
 
 - `yard teardown --keep-data` of an isolated yard no longer ends with `teardown did not preserve an
