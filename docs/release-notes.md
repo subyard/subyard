@@ -179,6 +179,9 @@
 - `host.sync.history` lists the commits that a push would send, that a pull would bring or that the
   configuration repository already has, with the settings each one changes. `host.sync.status` names
   the changed files that block a sync.
+- `yard config set --git --pull` and `config unset --git --pull` save a setting when other hosts have
+  published changes: one plan shows the commits and settings that you receive and then your change.
+  Without `--pull`, the change is still refused until you run `yard config sync pull`.
 - Commits that Subyard writes to the configuration repository now end with a `Subyard-Host: HOSTID`
   line, which shows which computer made the change.
 - Plans of `yard config sync connect`, `pull` and `push` no longer show a change for a step that
