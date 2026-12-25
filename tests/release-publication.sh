@@ -2673,6 +2673,22 @@ class HostedChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "complete PASS"):
                     helper.export(self.remote, self.directory / (outcome + "-evidence"), "profile:sample")
                 self.assertFalse((self.directory / (outcome + "-evidence")).exists())
+        # The export step names a missing PASS in one line. Any other export error keeps its traceback.
+        def export_step(output):
+            step = subprocess.run([sys.executable, "-B", str(ROOT / "dev/ci/release-vm.py"), "--output", str(output),
+                                   "--destination", str(self.directory / "refused"), "--check", "vm:p0-release"],
+                                  capture_output=True, text=True)
+            self.assertEqual(step.returncode, 1)
+            return step.stderr
+        for output, reason in ((self.directory / "absent", "no receipt"), (self.remote, "status missing")):
+            self.assertRegex(export_step(output), rf"\ANo PASS evidence for vm:p0-release: [^\n]*{reason}[^\n]*\n\Z")
+        receipt["checks"]["profile:sample"] = {"status": "pending"}
+        m.a.save(self.remote, receipt)
+        with self.assertRaisesRegex(helper.NoPassEvidence, "status pending"):
+            helper.export(self.remote, self.directory / "refused", "profile:sample")
+        receipt["checks"]["vm:p0-release"] = {"status": "pending"}
+        m.a.save(self.remote, receipt)
+        self.assertRegex(export_step(self.remote), r"(?s)\ATraceback .*ValueError: required check inventory is incomplete")
 
     def test_p0_failure_logs_and_early_probe_tail_are_retained_without_other_evidence(self):
         spec = importlib.util.spec_from_file_location("hosted_export", ROOT / "dev/ci/release-vm.py")

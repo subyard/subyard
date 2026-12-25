@@ -942,6 +942,11 @@ therefore names `https://mirror.gcr.io` as the Docker Hub mirror for Periodic la
 release acceptance; the guest command forwards it, and
 lanes that pull images add it to their test yard's Docker before the first pull
 (`dev/e2e/lib-docker-mirror.sh`). Docker still pulls from Docker Hub when the mirror fails.
+GitHub also refuses release downloads to some runners with HTTP 403, for minutes at a time. The
+`key-tool-archives` action keeps the pinned age and SOPS archives in the Actions cache and puts a
+`curl` before the system one on the runner and in leased guests. It always tries the real download
+and uses the stored archive only after a 403, 429 or 5xx answer; the installer checks the pinned
+SHA-256 either way. Yards that a nested VM sets up, and other GitHub downloads, have no such copy.
 The `pool`, `check` and Intel `nested` jobs use the bounded runner/P0 snapshots and failed-log
 tails [listed in hosted check diagnostics](reference/release-publication.md#exact-candidate-hosted-release-checks), uploaded on every outcome as `pool-diagnostics-ATTEMPT`,
 `diagnostics-JOB_INDEX-ATTEMPT` and `nested-diagnostics-JOB_INDEX-ATTEMPT`. Their `runner/check.log`
