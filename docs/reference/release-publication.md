@@ -358,10 +358,10 @@ file to the published immutable release, so run both.
 ### Installer contract for clients
 
 A client that installs Subyard runs the release's own `subyard-install.sh` as the operator's
-account. Its arguments are fixed:
+account. Its arguments and environment are fixed, the same for the check and the installation:
 
 ```sh
-bash subyard-install.sh --version VERSION --check --json
+YARD_RELEASE_BASE_URL=file:///PRIVATE_DIRECTORY bash subyard-install.sh --version VERSION --check --json
 YARD_RELEASE_BASE_URL=file:///PRIVATE_DIRECTORY bash subyard-install.sh --version VERSION --yes
 ```
 
@@ -381,10 +381,14 @@ YARD_RELEASE_BASE_URL=file:///PRIVATE_DIRECTORY bash subyard-install.sh --versio
 
 The installation itself needs no root; `root` describes the later `yard init`. The check cannot see
 what needs the archive: its checksum and manifest, and the data of another installation. With missing
-tools it can also leave out refusals that need them. An installation repeats every check.
+tools it can also leave out refusals that need them. A refusal that would only follow from another
+one is left out too. An installation repeats every check. Bytes of a path that are not UTF-8 are
+shown as U+FFFD.
 
-Without `YARD_RELEASE_BASE_URL` the installer downloads the release. With a `file://` directory and
-`--version` it uses no network and no `curl`. The client downloads and verifies the assets, with the
+The `file://` directory tells the installer that the client delivers the release: it uses no network
+and does not ask for `curl`. The check does not read the directory, so it can run before the
+delivery. Without `YARD_RELEASE_BASE_URL` the installer downloads the release itself and needs
+`curl`. The client downloads and verifies the assets, with the
 attestation commands above or their equivalent, and copies these files into a private directory:
 
 - `subyard-VERSION-linux-ARCH.tar.gz` and the same name with `.sha256`, `.manifest.json` and
@@ -400,7 +404,7 @@ The installer compares checksums but verifies no attestation, so the client also
 | `1` | refused or failed |
 | `2` | wrong arguments or missing prerequisites |
 | `75` | another installation is running or must be finished first; try again |
-| `130`, `143` | interrupted |
+| `130`, `143` | interrupted by SIGINT or SIGTERM |
 
 Any other code is a failure. After an interruption, run the same command again.
 

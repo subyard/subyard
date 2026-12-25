@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Bootstrap a host from release assets.
 set -euo pipefail
+# An interruption always has an exit code, also before there is anything to clean up.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 REPOSITORY="${YARD_RELEASE_REPOSITORY:-Subyard/Subyard}"
 CHANNEL=stable
@@ -77,6 +80,7 @@ refuse() { # <code> <exit status> <text>
   printf 'bootstrap-runtime: %s\n' "$3" >&2
   exit "$2"
 }
+refused() { [[ " ${refusal_codes[*]} " == *" $1 "* ]]; }
 
 # Apply the updater's rule and refuse unclaimed paths under shared parents.
 # Prints the normalized path, or fails and prints the reason.
@@ -104,6 +108,8 @@ for index, part in enumerate(parts):
         if parent_mode & 0o022 and not private:
             refuse(f"{name} has a missing component under a shared parent: {current!r}")
         break
+    except OSError as error:
+        refuse(f"{name} cannot be read: {current!r}: {error.strerror}")
     final = index == len(parts) - 1
     if not stat.S_ISDIR(info.st_mode):
         refuse(f"{name} has a symlink or non-directory ancestor: {current!r}")
@@ -117,7 +123,7 @@ for index, part in enumerate(parts):
     if final and info.st_uid != uid:
         refuse(f"{name} is not operator-owned: {current!r}")
     parent_mode = info.st_mode
-print(root)
+sys.stdout.buffer.write(os.fsencode(root) + b"\n")
 PY
 }
 
@@ -396,6 +402,7 @@ fi
 source_recovery="$DATA_HOME/recovery/pre-go-source"
 source_manifest="$source_recovery/source-install-manifest.json"
 source_transaction="$source_recovery/transaction"
+source_known=1
 read_source_recovery() {
   local source_recovery_state recovered_source physical_home physical_source
   if [ ! -d "$source_recovery" ] || [ -L "$source_recovery" ] || [ ! -O "$source_recovery" ] ||
@@ -405,7 +412,7 @@ read_source_recovery() {
     refuse source-recovery-invalid 1 'source recovery metadata is unsafe or invalid'
     return 0
   fi
-  source_recovery_state="$(<"$source_transaction")"
+  { source_recovery_state="$(<"$source_transaction")"; } 2>/dev/null || source_recovery_state=''
   case "$source_recovery_state" in
     $'schema=1\nphase=complete\nstep=complete') ;;
     $'schema=1\nphase=prepared\nstep=none'|\
@@ -415,7 +422,7 @@ read_source_recovery() {
     $'schema=1\nphase=applying\nstep=source-import-ready'|\
     $'schema=1\nphase=applying\nstep=shell-integration'|\
     $'schema=1\nphase=applying\nstep=entrypoint-switch')
-      has_tool jq || return 0
+      has_tool jq || { source_known=0; return 0; }
       recovered_source="$(jq -er --arg data "$DATA_HOME" --arg config "$CONFIG_HOME" '
         select(.schemaVersion == 2 and .dataHome == $data and .configHome == $config) |
         .sourceRoot | select(type == "string" and startswith("/"))
@@ -443,21 +450,28 @@ read_source_recovery() {
       ;;
   esac
 }
-if [ -e "$source_recovery" ] || [ -L "$source_recovery" ]; then
-  read_source_recovery
+# Each refusal below needs what an earlier one left unknown: the source state
+# belongs to the selected runtime, and unsafe metadata describes no source.
+if refused other-runtime; then
+  source_known=0
+elif [ -e "$source_recovery" ] || [ -L "$source_recovery" ]; then
+  if refused unsafe-data-directory; then source_known=0
+  else read_source_recovery
+  fi
 fi
+if refused source-recovery-invalid; then source_known=0; fi
 # A pending recovery keeps its exact source descriptor and owner. Without it,
 # only the dispatcher proves a legacy source; a native marker stays ambiguous.
-if [ -z "$SOURCE_INGRESS_ROOT" ] && [ -n "$candidate_source" ]; then
+if [ "$source_known" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ] && [ -n "$candidate_source" ]; then
   case "$yard_target" in
     "$physical_runtime_root"/*) ;;
     *)
       if [ -f "$candidate_source/config/commands.registry" ] &&
          [ -f "$candidate_source/completions/yard.bash" ]; then
-        if grep -Fq 'thin dispatcher over scripts/' "$yard_target"; then
+        if grep -Fqs 'thin dispatcher over scripts/' "$yard_target"; then
           SOURCE_INGRESS_ROOT="$candidate_source"
           SOURCE_INGRESS_CLASS=legacy
-        elif grep -Fq 'Stable launcher for a release-installed native Go control-plane engine.' "$yard_target"; then
+        elif grep -Fqs 'Stable launcher for a release-installed native Go control-plane engine.' "$yard_target"; then
           SOURCE_INGRESS_CLASS=checkout
           refuse checkout-entrypoints 1 "entrypoints point at the checkout $candidate_source; if this is an installation older than v0.11.0, see docs/reference/legacy-migration-support.md"
         fi
@@ -468,14 +482,14 @@ fi
 # Source-only installations cannot enter the supported update boundary. Refuse
 # before publishing a runtime or changing their entrypoints. Existing protected
 # journals still route through their exact sealed release owner.
-if [ -n "$SOURCE_INGRESS_ROOT" ] && [ "$existing_runtime" = 0 ]; then
+if [ -n "$SOURCE_INGRESS_ROOT" ] && [ "$existing_runtime" = 0 ] && ! refused unsafe-runtime-root; then
   refuse unsupported-source 1 "Sources before v0.11.0 are unsupported. Stage verified current tooling with subyard-install.sh --version <version> --publish-only, then run the printed candidate's bin/yard uninstall --full. Full uninstall deletes this installation's owned data; review and confirm its removal plan. After verified cleanup, install a new version separately."
 fi
 
 # A channel selection, like a plain yard update, never installs a release older
 # than the active one. It refuses before any prompt, cache directory or download;
 # explicit selections stay with the candidate's own update.
-if [ "$channel_selected" = 1 ] && installed_version="$(installed_core_newer "$VERSION")"; then
+if [ "$channel_selected" = 1 ] && ! refused other-runtime && installed_version="$(installed_core_newer "$VERSION")"; then
   root_argument=''
   [ "$RUNTIME_ROOT" = "$DATA_HOME/runtime" ] || root_argument=" --runtime-root $(printf '%q' "$RUNTIME_ROOT")"
   refuse newer-release-installed 1 "$(
@@ -499,7 +513,8 @@ installation_changes=(
 
 describe_installation() {
   printf 'Install the yard CLI\nThis will:\n'
-  printf '  - %s\n' "${installation_changes[@]}"
+  printf '  - %s;\n' "${installation_changes[@]:0:4}"
+  printf '  - %s.\n' "${installation_changes[@]:4}"
 }
 
 if [ -n "$VERSION" ] && has_tool python3; then
@@ -507,14 +522,20 @@ if [ -n "$VERSION" ] && has_tool python3; then
     || refuse unsafe-release-cache 1 "${release_dir:-could not inspect the versioned release cache}"
 fi
 
-# The report is written without the tools that can be missing.
+# The report is written without the tools that can be missing. Bytes that are
+# not UTF-8 become U+FFFD: the report stays JSON, but such a path is not exact.
 json_string() {
-  local text="$1" slash="\\" code char
+  local LC_ALL=C text="$1" slash="\\" code hex char
+  local c=$'[\x80-\xbf]'
+  local utf8=$'[\x01-\x7f]|[\xc2-\xdf]'"$c"$'|\xe0[\xa0-\xbf]'"$c"$'|[\xe1-\xec\xee\xef]'"$c$c"
+  utf8+=$'|\xed[\x80-\x9f]'"$c"$'|\xf0[\x90-\xbf]'"$c$c"$'|[\xf1-\xf3]'"$c$c$c"$'|\xf4[\x80-\x8f]'"$c$c"
+  [[ "$text" =~ ^($utf8)*$ ]] || text="${text//[$'\x80'-$'\xff']/$'\xef\xbf\xbd'}"
   text="${text//"$slash"/"$slash$slash"}"
   text="${text//'"'/"$slash\""}"
   for code in {1..31}; do
-    printf -v char '%b' "\\x$(printf '%x' "$code")"
-    [[ "$text" != *"$char"* ]] || text="${text//"$char"/"$slash$(printf 'u%04x' "$code")"}"
+    printf -v hex '%02x' "$code"
+    printf -v char '%b' "\\x$hex"
+    text="${text//"$char"/"${slash}u00$hex"}"
   done
   printf '"%s"' "$text"
 }
@@ -648,17 +669,11 @@ cleanup_bootstrap() {
   fi
 }
 
-enable_cleanup() {
-  trap cleanup_bootstrap EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-}
-
 # Verify the exact archive before starting its engine. Online inputs are kept
 # in private scratch until the probe and any first-install confirmation pass.
 probe_dir="$release_dir"
 if [ "$OFFLINE" = 0 ]; then
-  enable_cleanup
+  trap cleanup_bootstrap EXIT
   preflight_dir="$(umask 077; mktemp -d /tmp/subyard-bootstrap-preflight.XXXXXX)"
   probe_dir="$preflight_dir"
   for suffix in '' .sha256 .provenance.json; do
@@ -863,7 +878,7 @@ unset YARD_ENGINE_PATH
 unset SUBYARD_SOURCE_INGRESS_V1_CLASS SUBYARD_SOURCE_INGRESS_V1_ROOT SUBYARD_SOURCE_INGRESS_V1_DATA
 unset SUBYARD_SOURCE_INGRESS_V1_BIN SUBYARD_SOURCE_INGRESS_V1_RC SUBYARD_SOURCE_INGRESS_V1_LOGIN_RC
 if [ "$PUBLISH_ONLY" = 0 ]; then
-  enable_cleanup
+  trap cleanup_bootstrap EXIT
   inventory_shell_files="$(printf '%s\n' "${login_rcs[@]}" "${shell_rcs[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')"
   SUBYARD_INSTALL_ENTRYPOINTS="$(jq -n --arg bin "$BIN_DIR" --argjson shellFiles "$inventory_shell_files" '{BinDir:$bin,ShellFiles:$shellFiles}')"
   export SUBYARD_INSTALL_ENTRYPOINTS

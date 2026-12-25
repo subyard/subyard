@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -62,15 +64,31 @@ func (host installerHost) fake(tool, body string) {
 	}
 }
 
-func (host installerHost) check(environment []string, arguments ...string) installerCheck {
+// installer runs a shell command line that names the installer like a client does.
+func (host installerHost) installer(line string, environment ...string) *exec.Cmd {
 	host.t.Helper()
 	script, err := filepath.Abs("../../../dev/bootstrap-runtime.sh")
 	if err != nil {
 		host.t.Fatal(err)
 	}
-	before := host.files()
-	command := exec.Command(filepath.Join(host.tools, "bash"), append([]string{script, "--check", "--json"}, arguments...)...)
+	command := exec.Command(filepath.Join(host.tools, "bash"), "-c", line)
+	command.Dir = testkit.TempDir(host.t)
+	if err := os.Symlink(script, filepath.Join(command.Dir, "subyard-install.sh")); err != nil {
+		host.t.Fatal(err)
+	}
 	command.Env = append([]string{"PATH=" + host.tools, "HOME=" + host.home, "SHELL=/bin/bash", "TMPDIR=" + testkit.TempDir(host.t)}, environment...)
+	return command
+}
+
+func (host installerHost) check(environment []string, arguments ...string) installerCheck {
+	host.t.Helper()
+	return host.report("bash subyard-install.sh --check --json "+strings.Join(arguments, " "), environment...)
+}
+
+func (host installerHost) report(line string, environment ...string) installerCheck {
+	host.t.Helper()
+	before := host.files()
+	command := host.installer(line, environment...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
@@ -79,6 +97,9 @@ func (host installerHost) check(environment []string, arguments ...string) insta
 	}
 	if after := host.files(); after != before {
 		host.t.Fatalf("check changed the home:\n%s\nto\n%s", before, after)
+	}
+	if !utf8.Valid(output) {
+		host.t.Fatalf("the report is not UTF-8: %q", output)
 	}
 	var report installerCheck
 	if err := json.Unmarshal(output, &report); err != nil {
@@ -123,9 +144,45 @@ func TestInstallerCheckOfAFreshHostNamesEveryMissingTool(t *testing.T) {
 		report.Paths.Bin != bin || !slices.Contains(report.Paths.ShellFiles, filepath.Join(host.home, ".bashrc")) {
 		t.Fatalf("paths = %+v", report.Paths)
 	}
-	// Files that the client delivered need no download.
-	if report := host.check([]string{"YARD_RELEASE_BASE_URL=file:///delivered"}, "--version", "1.2.3"); slices.Contains(report.MissingTools, "curl") {
-		t.Fatalf("missing tools = %v", report.MissingTools)
+	// Bytes that are not UTF-8 keep the report readable.
+	if report := host.check([]string{"YARD_BIN_DIR=" + host.home + "/caf\u00e9\xff"}, "--version", "1.2.3"); !strings.HasPrefix(report.Paths.Bin, host.home+"/caf") {
+		t.Fatalf("bin = %q", report.Paths.Bin)
+	}
+	if report := host.check([]string{"YARD_BIN_DIR=" + host.home + "/caf\u00e9"}, "--version", "1.2.3"); report.Paths.Bin != host.home+"/caf\u00e9" {
+		t.Fatalf("bin = %q", report.Paths.Bin)
+	}
+}
+
+// The documented check of a client that delivers the release needs no curl.
+func TestDocumentedClientCheckNeedsNoDownload(t *testing.T) {
+	document, err := os.ReadFile("../../../docs/reference/release-publication.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command string
+	for _, line := range strings.Split(string(document), "\n") {
+		if strings.HasSuffix(line, " --check --json") {
+			command = line
+		}
+	}
+	host := newInstallerHost(t)
+	host.fake("curl", "")
+	report := host.report(strings.ReplaceAll(command, "VERSION", "1.2.3"))
+	if len(report.MissingTools) != 0 || len(report.Refusals) != 0 || report.Version == nil || *report.Version != "1.2.3" {
+		t.Fatalf("%s: %+v", command, report)
+	}
+}
+
+func TestInterruptedInstallerExitsWithACode(t *testing.T) {
+	for signal, code := range map[string]int{"INT": 130, "TERM": 143} {
+		host := newInstallerHost(t)
+		// The installer calls readlink before it has anything to clean up.
+		host.fake("readlink", "kill -"+signal+" $PPID")
+		command := host.installer("exec bash subyard-install.sh --version 1.2.3 --yes")
+		output, err := command.CombinedOutput()
+		if status, ok := command.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Exited() || status.ExitStatus() != code {
+			t.Errorf("%s: %v: %s", signal, err, output)
+		}
 	}
 }
 
@@ -156,9 +213,8 @@ func TestInstallerCheckCollectsIndependentRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{"yard", "yard-engine"} {
-		testkit.WriteFile(t, filepath.Join(other, "releases", "0.9.0-a", "bin", file), nil, 0o700)
-	}
+	writeLauncherTree(t, filepath.Join(other, "releases", "0.9.0-a"), releaseLauncher)
+	testkit.WriteFile(t, filepath.Join(other, "releases", "0.9.0-a", "bin", "yard-engine"), nil, 0o700)
 	for link, target := range map[string]string{
 		filepath.Join(runtimeRoot, "current"):             "releases/1.1.0-rc.1-abcdef",
 		filepath.Join(other, "current"):                   "releases/0.9.0-a",
@@ -203,4 +259,82 @@ func expectRefusals(t *testing.T, report installerCheck, want ...string) {
 	if !slices.Equal(codes, want) {
 		t.Fatalf("refusals = %+v, want %v", report.Refusals, want)
 	}
+}
+
+const (
+	releaseLauncher = "# Stable launcher for a release-installed native Go control-plane engine.\n"
+	legacyLauncher  = "# thin dispatcher over scripts/\n"
+)
+
+// writeLauncherTree writes the files that mark a release or a source checkout.
+func writeLauncherTree(t *testing.T, root, launcher string) {
+	t.Helper()
+	for path, content := range map[string]string{"bin/yard": launcher, "config/commands.registry": "", "completions/yard.bash": ""} {
+		path = filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, path, []byte(content), 0o700)
+	}
+}
+
+// A refusal that only follows from an earlier one is not a finding.
+func TestInstallerCheckLeavesOutFollowingRefusals(t *testing.T) {
+	setup := func(t *testing.T, tree, launcher string) (host installerHost, root string) {
+		host = newInstallerHost(t)
+		root = filepath.Join(host.home, tree)
+		writeLauncherTree(t, root, launcher)
+		bin := filepath.Join(host.home, ".local", "bin")
+		if err := os.MkdirAll(bin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"yard", "sy"} {
+			if err := os.Symlink(filepath.Join(root, "bin", "yard"), filepath.Join(bin, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return host, root
+	}
+	invalidRecovery := func(t *testing.T, host installerHost) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(host.home, ".subyard", "recovery", "pre-go-source"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("another runtime owns its source state", func(t *testing.T) {
+		host, root := setup(t, "other/releases/0.9.0-a", releaseLauncher)
+		testkit.WriteFile(t, filepath.Join(root, "bin", "yard-engine"), nil, 0o700)
+		if err := os.Symlink("releases/0.9.0-a", filepath.Join(host.home, "other", "current")); err != nil {
+			t.Fatal(err)
+		}
+		invalidRecovery(t, host)
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "other-runtime")
+	})
+	t.Run("invalid recovery proves no source", func(t *testing.T) {
+		host, _ := setup(t, "checkout", releaseLauncher)
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "checkout-entrypoints")
+		invalidRecovery(t, host)
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "source-recovery-invalid")
+	})
+	t.Run("an unreadable runtime root shows no active release", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads every directory")
+		}
+		host, _ := setup(t, "checkout", legacyLauncher)
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "unsupported-source")
+		// Outside the home, whose files the helper lists.
+		closed := filepath.Join(testkit.TempDir(t), "closed")
+		if err := os.Mkdir(closed, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+		report := host.check(nil, "--version", "1.2.3", "--runtime-root", closed+"/runtime/deep")
+		expectRefusals(t, report, "unsafe-runtime-root")
+		if text := report.Refusals[0].Text; !strings.Contains(text, "cannot be read") {
+			t.Fatalf("refusal = %q", text)
+		}
+	})
 }
