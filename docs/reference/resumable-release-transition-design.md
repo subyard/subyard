@@ -176,9 +176,8 @@ historical v0.11.1 recovery policy keeps its existing eligibility checks.
 
 Derived runtime artifacts are outside migration epochs. Owner/registration schema changes are
 one-time migrations; installed power executable/unit convergence is an activation responsibility,
-including systemd reload and verification. A forward transition recreates a registered broker
-whose engine revision changed instead of converging it in place; a new executable of the same
-revision, other drift and rollback converge in place. The
+including systemd reload and verification. A registered broker converges in place like
+every other runtime; a failure before its executable is replaced keeps it with a warning. The
 pre-v0.11 test yard name `e2e-yard` is reserved: release activation never loads or updates it. A resource's persisted
 schema and its executable generation are separate contracts.
 

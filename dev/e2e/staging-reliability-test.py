@@ -1337,6 +1337,7 @@ esac
 ROOT={str(root)!r}; SUBYARD_HOME={str(root)!r}; OWNER_CONFIG_HOME="$ROOT/config"; STATE_PARENT="$ROOT"; baseline={ANCHOR_VERSION}; PROJECT=fixture; INSTANCE=owner; MARKER=owned; YARD=test-yard
 export PREDECESSOR_CALLS={str(log)!r} PREDECESSOR_FAILURE={failure!r}
 p0_retry_init_after_plan_stale() {{ "$@" 2>&1; }}
+upgrade_settings() {{ cat "$1"; }}
 prepare_minimal_owner() {{ exit 99; }}
 runtime_yard() {{
   if [ "$*" = --version ]; then printf '%s\n' 'yard {"0.22.0" if failure == "version" else ANCHOR_VERSION}'; return; fi
@@ -1362,7 +1363,7 @@ outer_exec() {{
     *'_test-vms-worker status')
       printf 'native-state\n' >> '{log}'
       [ "$PREDECESSOR_FAILURE" != native-query ] || return 1
-      printf '%s\n' '{{"status":"ok","pool":{{"resource_type":"agent-e2e","resource_id":"test-vms","slots":[{{"state":"{"held" if failure == "native-state" else "available"}"}}]}},"resources":{json.dumps(native_resources)}}}' ;;
+      printf '%s\n' '{{"status":"ok","pool":{{"resource_type":"agent-e2e","resource_id":"test-vms","slots":[{{"state":"available"}},{{"state":"{"held" if failure == "native-state" else "available"}"}}]}},"resources":{json.dumps(native_resources)}}}' ;;
     'incus list --all-projects --format csv -c n') [ "$PREDECESSOR_FAILURE" != native-instances ] || printf 'unexpected-builder\n' ;;
     *sha256sum*)
       if [ "$PREDECESSOR_FAILURE" = registration-mutates ] && [ -f "$PREDECESSOR_CALLS.registered" ]; then printf '%s  leases.json\n' '{'c'*64}'
@@ -1593,7 +1594,7 @@ def ask(summary):
     return sys.stdin.readline().strip()
 answers = [ask('Update Subyard?')]
 if sys.argv[1] == 'live':
-    answers.append(ask('Interrupt live work for the release update?'))
+    answers.append(ask('Update a service with live work now?'))
 print('answers=' + ','.join(answers))
 '''
 driver = REPO/'dev/e2e/pty-answer.py'
@@ -1610,18 +1611,16 @@ print('live work driver answers the update yes and declines or forbids only the 
 
 # The broker's service history check takes the newest test-vms event only.
 service_event = re.search(r'^service_event\(\) \{\n.*?^\}', fixture, re.MULTILINE | re.DOTALL)[0]
-def history_event(status, at, live):
+def history_event(status, at, live, action='update'):
     return dict(schema='yard.service-history.v1', eventId='event-'+at, operationId='op', service='test-vms', yard='test-yard',
-                action='recreate', reason='release-update', status=status, targetRelease='target', at=at, liveWork=live)
-ssh = [dict(kind='ssh-connections', id='1', state='established')]
+                action=action, reason='release-update', status=status, targetRelease='target', at=at, liveWork=live)
+work = [dict(kind='lease', id='slot-001', state='held', yard='unknown'), dict(kind='ssh-connections', id='1', state='established')]
 for events, arguments, accepted in [
-        ([history_event('declined', '2026-01-01T00:00:01Z', ssh)], ['declined'], True),
-        ([history_event('declined', '2026-01-01T00:00:01Z', ssh), history_event('success', '2026-01-01T00:00:02Z', ssh)], ['declined'], False),
-        ([history_event('success', '2026-01-01T00:00:02Z', ssh)], ['success', 'idle'], False),
-        ([history_event('success', '2026-01-01T00:00:02Z', [])], ['success', 'idle'], True),
-        ([history_event('success', '2026-01-01T00:00:02Z', [dict(ssh[0], yard='test-yard')])], ['success'], False),
-        ([history_event('success', '2026-01-01T00:00:02Z', ssh + ssh)], ['success'], False),
-        ([], ['success'], False)]:
+        ([history_event('declined', '2026-01-01T00:00:01Z', work)], ['declined'], True),
+        ([history_event('declined', '2026-01-01T00:00:01Z', work), history_event('failure', '2026-01-01T00:00:02Z', work)], ['declined'], False),
+        ([history_event('declined', '2026-01-01T00:00:01Z', work, 'recreate')], ['declined'], False),
+        ([history_event('declined', '2026-01-01T00:00:01Z', work[1:])], ['declined'], False),
+        ([], ['declined'], False)]:
     with tempfile.TemporaryDirectory(prefix='subyard-service-event-', dir='/tmp') as directory:
         services = pathlib.Path(directory)/'logs/services'; services.mkdir(parents=True)
         for event in events:
@@ -1629,4 +1628,4 @@ for events, arguments, accepted in [
         result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + service_event + '\nservice_event "$@"', 'service-event', *arguments],
                                 env=dict(os.environ, SUBYARD_HOME=directory), capture_output=True, text=True, timeout=10)
         assert (result.returncode == 0) == accepted, (events, arguments, result)
-print('broker service history check requires the newest event with its status and the session or no live work')
+print('broker service history check requires the newest update event with its status, the held lease and the session')

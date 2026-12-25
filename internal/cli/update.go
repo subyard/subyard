@@ -127,7 +127,7 @@ func (cli *CLI) releaseConsequenceCovers(step domain.OperationStep, line string)
 		return false
 	}
 	definition, ok := cli.activationService(owner)
-	return ok && strings.HasPrefix(line, serviceRecreationConsequencePrefix(definition.InfrastructureService.ID))
+	return ok && strings.HasPrefix(line, serviceUpdateConsequencePrefix(definition.InfrastructureService.ID))
 }
 
 func (cli *CLI) prepareRelease(ctx context.Context, loaded config.Loaded, arguments []string) (*releaseExecution, error) {

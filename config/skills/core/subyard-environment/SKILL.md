@@ -15,8 +15,7 @@ For `incomplete` (nonzero exit), use only `last_success`. Missing or invalid fac
 These are offline snapshots; owner changes appear after guest refresh.
 
 Read the owner's recent failures and actions for this yard (failed RPC requests, update and setup
-attempts, and profile service recreations by release updates with the live work they interrupted or
-kept):
+attempts, and profile services that a release update kept or, in earlier releases, recreated, with their live work):
 
 ```sh
 python3 /usr/local/share/subyard/skills/subyard-environment/facts.py host-errors

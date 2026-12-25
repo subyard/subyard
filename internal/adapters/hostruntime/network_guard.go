@@ -25,9 +25,6 @@ type NetworkGuard struct {
 	Run    func(context.Context, string, ...string) ([]byte, error)
 	// State reports the guard's read state (see NetworkManagerGuardState); nil means loaded.
 	State func() string
-	// NextStep is the enclosing operation to retry after restoring host safety.
-	// Empty keeps the ordinary start/init guidance.
-	NextStep string
 	// AutomaticRetry omits a manual start from boot-service recovery guidance.
 	AutomaticRetry bool
 
@@ -120,9 +117,6 @@ func (guard NetworkGuard) networkManagerGuard(ctx context.Context, bridges []str
 	}
 	if len(violations) == 0 {
 		return nil
-	}
-	if guard.NextStep != "" {
-		nextStep = guard.NextStep
 	}
 	if guard.AutomaticRetry {
 		if len(remedies) == 0 {

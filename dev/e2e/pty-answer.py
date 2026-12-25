@@ -14,7 +14,7 @@ import pty
 import sys
 
 PROMPT = b'Proceed?'
-LIVE_WORK = b'Interrupt live work for the release update?'
+LIVE_WORK = b'Update a service with live work now?'
 
 
 def drive(fd, transcript):

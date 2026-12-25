@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# The test-VM broker is recreated or kept by its own sources, not by the executable:
+# The test-VM broker is provisioned again for its own sources, not for another executable:
 # every shipped engine embeds this digest of them (testvmsruntime.sourceDigest).
 test_vms_digest() {
   cd "$REPO/internal/adapters/testvmsruntime" || return

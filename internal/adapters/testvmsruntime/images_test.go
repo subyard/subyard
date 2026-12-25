@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -576,6 +577,36 @@ func TestRecipeRequestKeepsItsResolvedGeneration(t *testing.T) {
 	}
 	if before != after || after == changed {
 		t.Fatal("concurrent recipe switch changed pinned request")
+	}
+}
+
+func TestReaperRemovesReplacedRecipesUnlessABuildRuns(t *testing.T) {
+	cfg := fixtureConfig(t)
+	cfg.RecipeRoot = filepath.Join(testkit.TempDir(t), "e2e-recipes")
+	now := time.Now()
+	generation := func(name string, age time.Duration) string {
+		path := cfg.RecipeRoot + "-" + name
+		brokerMust(t, os.Mkdir(path, 0o755))
+		brokerMust(t, os.Chtimes(path, now.Add(-age), now.Add(-age)))
+		return path
+	}
+	replaced, current, linking := generation("replaced", time.Hour), generation("current", time.Hour), generation("linking", time.Second)
+	brokerMust(t, os.Symlink(current, cfg.RecipeRoot))
+	runtime := Runtime{Config: cfg, Now: func() time.Time { return now }}
+	brokerMust(t, os.MkdirAll(cfg.StateDir, 0o700))
+	registry, err := runtime.imageRegistry()
+	brokerMust(t, err)
+	brokerMust(t, writeJSONAtomic(runtime.imageRegistryPath(), registry))
+	store := LeaseStore{Path: cfg.leaseState(), SlotCount: cfg.SlotCount}
+	brokerMust(t, imageBuildLock(context.Background(), runtime.imageRegistryPath()+".lock", func() error {
+		return runtime.ReapImages(context.Background(), store)
+	}))
+	if _, err := os.Stat(replaced); err != nil {
+		t.Fatalf("a running build lost its recipes: %v", err)
+	}
+	brokerMust(t, runtime.ReapImages(context.Background(), store))
+	if left, _ := filepath.Glob(cfg.RecipeRoot + "-*"); !slices.Equal(left, []string{current, linking}) {
+		t.Fatalf("recipe generations after the build = %v", left)
 	}
 }
 

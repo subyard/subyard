@@ -61,7 +61,7 @@ HOLDER_STOP_GRACE_SECONDS=30
 # shellcheck disable=SC2034
 HOLDER_KILL_GRACE_SECONDS=10
 # shellcheck disable=SC1090
-. <(sed -n '/^hold_lease() (/,/^)/p; /^start_holder_child() {/,/^}/p; /^stop_holder_child() {/,/^}/p; /^recovery_monotonic_seconds() {/,/^}/p; /^reaper_pause() {/,/^}/p' \
+. <(sed -n '/^hold_lease() (/,/^)/p; /^broker_client() {/,/^}/p; /^start_holder_child() {/,/^}/p; /^stop_holder_child() {/,/^}/p; /^recovery_monotonic_seconds() {/,/^}/p; /^reaper_pause() {/,/^}/p' \
   "$ROOT/dev/e2e/lease-holder.sh" | sed '/^  acquire_lease /i\
   VM_COUNT_REQUESTED=1\n  resolve_vm_count')
 
@@ -1013,18 +1013,130 @@ GOSTAGINGOWNER
   find "$bootstrap" -depth -delete
 }
 
-# service_event STATUS [idle] prints the newest test-vms broker recreation in
-# the owner service history when it has that status. Its live work is the
-# open SSH session alone, or none when idle.
+# service_event STATUS prints the newest test-vms broker event of this update in
+# the owner service history when it has that status, a held lease and the open
+# SSH session.
 service_event() {
-  local status="$1" idle="${2:-}"
+  local status="$1"
   find "$SUBYARD_HOME/logs/services" -maxdepth 1 -type f -name '*.json' -exec cat {} + 2>/dev/null \
-    | jq -se --arg status "$status" --arg idle "$idle" '
+    | jq -se --arg status "$status" '
       [.[] | select(.schema=="yard.service-history.v1" and .service=="test-vms" and .yard=="test-yard")]
-      | sort_by(.at) | last | select(. != null and .action=="recreate" and .reason=="release-update" and
-        .status==$status and (.targetRelease|length)>0 and
-        if $idle=="idle" then .liveWork==[] else (.liveWork|length)==1 and
-          (.liveWork[0] | .kind=="ssh-connections" and .state=="established" and (.id|test("^[1-9][0-9]*$")) and has("yard")==false) end)'
+      | sort_by(.at) | last | select(. != null and .action=="update" and .reason=="release-update" and
+        .status==$status and (.targetRelease|length)>0 and (.liveWork|length)==2 and
+        any(.liveWork[]; .kind=="lease" and .id=="slot-001" and .state=="held") and
+        any(.liveWork[]; .kind=="ssh-connections" and .state=="established" and (.id|test("^[1-9][0-9]*$"))))'
+}
+
+# One lease and one SSH session stay open through every update of the broker.
+upgrade_client() { broker_client upgrade-lease "$@"; }
+
+upgrade_lease_identity() {
+  outer_exec /usr/local/libexec/subyard/test-vms-inner _test-vms-worker status \
+    | jq -cer --arg slot "$1" '.pool.slots[] | select(.slot_id==$slot and .state=="held") | [.lease_epoch,.resource_generation,.run,.base_fingerprint]'
+}
+
+upgrade_bases() { outer_exec cat /var/lib/subyard/test-vms/images.json | jq -r '.bases[].fingerprint'; }
+
+start_upgrade_work() {
+  local session_config="$HOME/.ssh/subyard-test-yard.config" session_host
+  upgrade_client acquire --slot 1 --type system-container --purpose staging-upgrade > "$STATE_PARENT/upgrade-handle" \
+    || die 'published broker did not grant a lease'
+  UPGRADE_HANDLE="$(tail -n 1 "$STATE_PARENT/upgrade-handle")"
+  [[ "$UPGRADE_HANDLE" =~ ^[0-9a-f]{8}$ ]] || die 'published broker returned no lease handle'
+  # /run is empty again after a restart of the leased environment.
+  upgrade_client exec "$UPGRADE_HANDLE" -- sh -c 'echo "$1" > /run/subyard-staging-upgrade' sh "$MARKER"
+  UPGRADE_LEASE="$(upgrade_lease_identity slot-001)" || die 'published broker does not hold the lease'
+  session_host="$(awk '$1 == "Host" { print $2; exit }' "$session_config")"
+  [ -n "$session_host" ] || die 'predecessor broker has no SSH client config'
+  ssh -F "$session_config" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+    "$session_host" sleep 7200 </dev/null >/dev/null 2>&1 &
+  UPGRADE_SESSION_PID=$!
+  for _ in $(seq 1 30); do
+    [ "$(outer_exec sh -s -- check-ssh < "$ROOT/scripts/vscode-remote-maintenance.sh")" = active ] && return 0
+    kill -0 "$UPGRADE_SESSION_PID" 2>/dev/null || die 'SSH session to the predecessor broker ended before the update'
+    sleep 1
+  done
+  die 'predecessor broker does not report the open SSH session'
+}
+
+# assert_updated_in_place CASE OWNER proves that nothing but the engine changed.
+assert_updated_in_place() {
+  local name="$1" owner="$2" settings="$OWNER_CONFIG_HOME/yards/test-yard/config.env"
+  [ -f "$settings" ] || settings="$OWNER_CONFIG_HOME/yards/test-yard.env"
+  [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$owner" ] || die "$name: the broker runtime changed"
+  [ "$(jq -er .runtime_uuid "$SUBYARD_HOME/services/test-vms/default.json")" = "$owner" ] \
+    && [ "$(jq -er .runtime_uuid "$SUBYARD_HOME/e2e/routes/services/test-vms/default.json")" = "$owner" ] \
+    || die "$name: the broker registration or route changed"
+  [ "$(upgrade_settings "$settings")" = "$UPGRADE_SETTINGS" ] || die "$name: the yard settings changed"
+  [ "$(upgrade_lease_identity slot-001)" = "$UPGRADE_LEASE" ] || die "$name: the held lease changed"
+  [ "$(upgrade_client exec "$UPGRADE_HANDLE" -- cat /run/subyard-staging-upgrade)" = "$MARKER" ] \
+    || die "$name: the leased environment is unreachable or restarted"
+  outer_exec incus image info "$(jq -r '.[3]' <<<"$UPGRADE_LEASE")" --project default >/dev/null \
+    || die "$name: the base of the held lease is gone"
+  kill -0 "$UPGRADE_SESSION_PID" 2>/dev/null || die "$name: the open SSH session ended"
+  printf 'STAGING_IN_PLACE_UPDATE={"case":"%s","broker_owner":"%s","lease_held":true,"session_open":true}\n' "$name" "$owner"
+}
+
+# Release settings migrations may canonicalize quoting; an update keeps values.
+upgrade_settings() { grep -v '^#' "$1" | tr -d "'\"" | sort | sha256sum | cut -d' ' -f1; }
+
+# The package source rarely offers a second version. Record the installed Incus
+# packages as an older one, so that the next provisioning upgrades them for real.
+make_incus_upgrade_pending() {
+  outer_exec bash -euo pipefail -c '
+    version="$(dpkg-query -W -f="\${Version}" incus-base)"
+    sed -i "s|${version//./\\.}|1:6.0.0-subyard-staging|g" /var/lib/dpkg/status
+    apt-get update -qq
+    [ "$(dpkg-query -W -f="\${Version}" incus-base)" = 1:6.0.0-subyard-staging ]
+    apt-get -s install incus-base | grep "^Inst incus-base" >/dev/null
+  ' || die 'could not leave an Incus upgrade pending in the broker'
+}
+
+# After a changed-identity update a new lease gets a VM of the new base, while
+# the earlier lease keeps its own.
+acquire_beside_upgrade_lease() {
+  local handle
+  upgrade_client acquire --slot 2 --type system-container --purpose staging-after-update > "$STATE_PARENT/after-update-handle" \
+    || die 'the updated broker did not grant a lease beside the earlier one'
+  handle="$(tail -n 1 "$STATE_PARENT/after-update-handle")"
+  upgrade_client exec "$handle" -- true || die 'the lease acquired after the update is unreachable'
+  [ "$(upgrade_lease_identity slot-002 | jq -er '.[3]')" != "$(jq -er '.[3]' <<<"$UPGRADE_LEASE")" ] \
+    || die 'the lease acquired after the update uses the previous base'
+  assert_updated_in_place new-base-beside-held-lease "$1"
+  upgrade_client release "$handle" >/dev/null || die 'the lease acquired after the update was not released'
+}
+
+# Returning the last earlier lease removes what only it needed. The cold
+# acceptance that follows then starts with one slot and no base.
+finish_upgrade_work() {
+  local old_base recipes fingerprint settings="$1"
+  kill "$UPGRADE_SESSION_PID" 2>/dev/null || true
+  wait "$UPGRADE_SESSION_PID" 2>/dev/null || true
+  old_base="$(jq -er '.[3]' <<<"$UPGRADE_LEASE")"
+  upgrade_client release "$UPGRADE_HANDLE" >/dev/null || die 'the lease held across the updates was not released'
+  for _ in $(seq 1 90); do
+    recipes="$(outer_exec sh -c 'ls -d /usr/local/libexec/subyard/e2e-recipes-* | wc -l')"
+    ! upgrade_bases | grep -Fx "$old_base" >/dev/null && [ "$recipes" = 1 ] && break
+    sleep 10
+  done
+  ! upgrade_bases | grep -Fx "$old_base" >/dev/null && ! outer_exec incus image info "$old_base" --project default >/dev/null 2>&1 \
+    || die 'the previous base stayed after its last lease was returned'
+  [ "$recipes" = 1 ] || die 'a replaced recipe generation stayed after its last use'
+  printf 'STAGING_UPGRADE_CLEANUP={"previous_base_removed":true,"previous_recipes_removed":true}\n'
+  for fingerprint in $(upgrade_bases); do outer_exec incus image delete "$fingerprint" --project default; done
+  outer_exec python3 -c '
+import json, os
+path = "/var/lib/subyard/test-vms/images.json"
+with open(path) as source: registry = json.load(source)
+registry["bases"] = []
+with open(path + ".staging", "w") as target: json.dump(registry, target)
+os.chmod(path + ".staging", 0o600)
+os.replace(path + ".staging", path)'
+  sed -i 's/^\(E2E_VM_SLOT_COUNT=\).*/\11/' "$settings"
+  # A changed setting of an initialized broker is an activation repair.
+  runtime_yard migrate --yes
+  outer_exec /usr/local/libexec/subyard/test-vms-inner _test-vms-worker status \
+    | jq -e '(.pool.slots|length)==1 and (.resources.bases|length)==0' >/dev/null || die 'the cold acceptance does not start clean'
 }
 
 assert_broker_bridge_filter_disabled() {
@@ -1097,8 +1209,8 @@ init_upgrade_predecessor() {
 # This history uses authentic release bytes and the predecessor's own updater.
 # The normal staging fixture retains its independent synthetic owner history.
 prepare_supported_upgrade_owner() {
-  local baseline assets installer name suffix baseline_owner candidate_engine before_owner after_owner before_state after_state info
-  local installer_sha settings settings_before session_config session_host session_pid route rolled_owner
+  local baseline assets installer name suffix baseline_owner candidate_engine before_owner before_state after_state info
+  local installer_sha settings route incus_started
   local rollback_release rollback_owner rollback_compatible=0
   # shellcheck source=tests/helpers/release-candidate.sh
   . "$ROOT/tests/helpers/release-candidate.sh"
@@ -1168,8 +1280,8 @@ PYBASELINE
   info="$(outer_exec /usr/local/libexec/subyard/test-vms-inner _test-vms-worker status)" \
     || die 'cannot query native predecessor broker status'
   jq -e '.status=="ok" and .pool.resource_type=="agent-e2e" and
-      .pool.resource_id=="test-vms" and (.pool.slots | length)==1 and
-      .pool.slots[0].state=="available"' <<<"$info" >/dev/null || die 'native predecessor broker state is not available'
+      .pool.resource_id=="test-vms" and (.pool.slots | length)==2 and
+      all(.pool.slots[]; .state=="available")' <<<"$info" >/dev/null || die 'native predecessor broker state is not available'
   [ -z "$(outer_exec incus list --all-projects --format csv -c n)" ] || die 'predecessor init warmed a nested VM or builder'
   jq -e '(.resources | type)=="object" and (.resources.bases | type)=="array" and
     (.resources.bases | length)==0 and (.resources | has("builder") | not) and
@@ -1189,8 +1301,7 @@ PYBASELINE
   [[ "$before_state" =~ ^[a-f0-9]{64}$ ]] || die 'predecessor lease state missing'
   settings="$OWNER_CONFIG_HOME/yards/test-yard/config.env"
   [ -f "$settings" ] || settings="$OWNER_CONFIG_HOME/yards/test-yard.env"
-  # Release settings migrations may canonicalize quoting; recreation keeps values.
-  settings_before="$(grep -v '^#' "$settings" | tr -d "'\"" | sort | sha256sum | cut -d' ' -f1)"
+  UPGRADE_SETTINGS="$(upgrade_settings "$settings")"
   runtime_yard -Y test-yard test-vms status --json > "$STATE_PARENT/predecessor-status.json" || {
     jq -c '{status,code}' "$STATE_PARENT/predecessor-status.json" >&2 || true
     die 'predecessor public broker status query failed'
@@ -1229,21 +1340,9 @@ PYBASELINE
   fi
   cmp -s "$SUBYARD_HOME/runtime/current/config/release-transition.json" \
     "$ROOT/.subyard-acceptance/runtime/config/release-transition.json" && rollback_compatible=1
-  # An agent shell through the broker is live work: the update asks a separate
-  # question before it ends it. A no keeps the broker and the session.
-  session_config="$HOME/.ssh/subyard-test-yard.config"
-  session_host="$(awk '$1 == "Host" { print $2; exit }' "$session_config")"
-  [ -n "$session_host" ] || die 'predecessor broker has no SSH client config'
-  ssh -F "$session_config" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
-    "$session_host" sleep 3600 </dev/null >/dev/null 2>&1 &
-  session_pid=$!
-  for _ in $(seq 1 30); do
-    [ "$(outer_exec sh -s -- check-ssh < "$ROOT/scripts/vscode-remote-maintenance.sh")" = active ] && break
-    kill -0 "$session_pid" 2>/dev/null || die 'SSH session to the predecessor broker ended before the update'
-    sleep 1
-  done
-  [ "$(outer_exec sh -s -- check-ssh < "$ROOT/scripts/vscode-remote-maintenance.sh")" = active ] \
-    || die 'predecessor broker does not report the open SSH session'
+  # A lease and an SSH session through the broker are live work: the update asks
+  # a separate question. A no keeps the previous broker, a yes updates it.
+  start_upgrade_work
   # The published controller sends no --yes signal; on a terminal the
   # candidate engine asks the live work question itself.
   summary="$(env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
@@ -1255,38 +1354,31 @@ PYBASELINE
     die "update did not ask once about the broker's live work: $summary"
   }
   [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not activated'
-  [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$before_owner" ] \
-    || die 'declined live work question recreated the broker'
-  kill -0 "$session_pid" 2>/dev/null || die 'declined live work question ended the open SSH session'
-  service_event declined >/dev/null || die 'declined recreation is not in the service history'
-  printf 'STAGING_LIVE_WORK_DECLINED={"asked":true,"broker_kept":true,"session_open":true}\n'
-  # The next update recreates it; --yes answers the question.
+  ! verify_broker_installation || die 'declined live work question updated the broker'
+  assert_updated_in_place declined "$before_owner"
+  service_event declined >/dev/null || die 'declined update is not in the service history'
+  # The next update changes the broker, and its packages restart the inner Incus.
+  make_incus_upgrade_pending
+  incus_started="$(outer_exec systemctl show -P ActiveEnterTimestampMonotonic incus.service)"
   YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
     p0_yard_update "$SUBYARD_HOME/runtime/current/bin/yard" --version "$P0_OWNER_VERSION" --offline --yes
-  service_event success >/dev/null || die 'recreation with --yes is not in the service history'
+  [ "$(outer_exec dpkg-query -W -f='${Version}' incus-base)" != 1:6.0.0-subyard-staging ] \
+    && [ "$(outer_exec systemctl show -P ActiveEnterTimestampMonotonic incus.service)" != "$incus_started" ] \
+    || die 'the update did not install the pending Incus upgrade'
+  assert_updated_in_place incus-upgrade "$before_owner"
+  acquire_beside_upgrade_lease "$before_owner"
   # Candidate commands publish service events into each local yard.
   outer_exec cat /etc/subyard/host-errors.json | jq -e '
     .schema==2 and .yard=="test-yard" and (.unavailable|index("services")|not) and
-    ([.services[] | select(.service=="test-vms" and .service_yard=="test-yard" and .action=="recreate" and
-      .reason=="release-update" and (.target|length)>0 and .live_work==[] and .other_live_work==1) | .status]
-      | index("declined") and index("success"))' >/dev/null \
-    || die "broker yard host-errors snapshot lacks the declined and interrupted recreations"
-  for _ in $(seq 1 30); do
-    kill -0 "$session_pid" 2>/dev/null || break
-    sleep 1
-  done
-  ! kill -0 "$session_pid" 2>/dev/null || { kill "$session_pid" 2>/dev/null || true; die 'broker recreation left the open SSH session running'; }
-  wait "$session_pid" 2>/dev/null || true
-  printf 'STAGING_RECREATION_SESSION={"open_before_update":true,"declined_kept":true,"interrupted":true,"history_snapshot":true}\n'
+    ([.services[] | select(.service=="test-vms" and .service_yard=="test-yard" and .action=="update" and
+      .reason=="release-update" and (.target|length)>0 and .live_work==[] and .other_live_work==2) | .status]
+      | index("declined"))' >/dev/null \
+    || die "broker yard host-errors snapshot lacks the declined update"
   [ -f "$SUBYARD_HOME/services/test-vms/default.json" ] || die 'upgrade did not register the broker'
   timeout --signal=TERM --kill-after=10 30 env -u SUBYARD_E2E_ROLLOUT_YARD \
     SUBYARD_E2E_STATE_DIR="$STATE_PARENT/registration-probe" SUBYARD_E2E_ROUTE_REGISTRY="$SUBYARD_HOME/e2e/routes" "$RUNNER" --status --json \
     | jq -e '.status == "ok"' >/dev/null || die 'agent status without --yard did not discover the broker'
   runtime_yard -Y test-yard check --host
-  # Recreation replaced the marked project; mark its unmarked successor for cleanup.
-  name="$(incus project get "$PROJECT" user.subyard-e2e.image-cache)"
-  [ -z "$name" ] || [ "$name" = "$MARKER" ] || die 'recreated project has a foreign fixture marker'
-  incus project set "$PROJECT" "user.subyard-e2e.image-cache=$MARKER"
   verify_broker_installation || die 'activated broker differs from candidate'
   assert_broker_bridge_filter_disabled
   # The update keeps the isolation the published release left: off.
@@ -1294,63 +1386,29 @@ PYBASELINE
     || die 'the update changed the isolation of the updated host'
   [ "$(sha256sum "$candidate_engine" | cut -d' ' -f1)" = "$(sha256sum "$SUBYARD_HOME/runtime/current/bin/yard-engine" | cut -d' ' -f1)" ] \
     || die 'installed engine differs from frozen candidate'
-  # A new release recreates the registered broker: a new runtime with no
-  # leases, the same yard settings and a registration bound to the new runtime.
-  after_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
   after_state="$(outer_exec sha256sum /var/lib/subyard/test-vms/leases.json | cut -d' ' -f1)"
-  [[ "$after_owner" =~ ^[a-f0-9-]{36}$ ]] && [ "$before_owner" != "$after_owner" ] \
-    || die 'upgrade did not recreate the registered broker'
-  route="$SUBYARD_HOME/e2e/routes/services/test-vms/default.json"
-  [ "$(jq -er .runtime_uuid "$SUBYARD_HOME/services/test-vms/default.json")" = "$after_owner" ] \
-    && [ "$(jq -er .runtime_uuid "$route")" = "$after_owner" ] \
-    || die 'recreated broker registration or route does not bind the new runtime'
-  [ "$settings_before" = "$(grep -v '^#' "$settings" | tr -d "'\"" | sort | sha256sum | cut -d' ' -f1)" ] \
-    || die 'broker recreation changed the yard settings'
-  info="$(outer_exec /usr/local/libexec/subyard/test-vms-inner _test-vms-worker status)" \
-    || die 'cannot query the recreated broker status'
-  jq -e '.status=="ok" and (.pool.slots | length)==1 and
-      .pool.slots[0].state=="available" and (.resources.bases | length)==0' <<<"$info" >/dev/null \
-    || die 'recreated broker does not start with empty leases and bases'
-  printf 'STAGING_SUPPORTED_UPGRADE={"baseline":"%s","via":"%s","candidate":"%s","broker_owner":"%s","lease_state_sha256":"%s","recreated":true}\n' \
-    "$baseline" "$rollback_release" "$P0_OWNER_VERSION" "$after_owner" "$after_state"
+  printf 'STAGING_SUPPORTED_UPGRADE={"baseline":"%s","via":"%s","candidate":"%s","broker_owner":"%s","lease_state_sha256":"%s","in_place":true}\n' \
+    "$baseline" "$rollback_release" "$P0_OWNER_VERSION" "$before_owner" "$after_state"
   if [ "$rollback_compatible" = 0 ]; then
     # The updater refuses rollback across a migration registry change.
     printf 'STAGING_PUBLISHED_ROLLBACK={"release":"%s","skipped":"migration registry differs"}\n' "$rollback_release"
   else
-    # Rollback to the published release updates the recreated broker in place.
     p0_yard_update runtime_yard --rollback --yes
     [ "$(runtime_yard --version)" = "yard $rollback_release" ] || die 'rollback did not restore the published release'
-    [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$after_owner" ] \
-      && verify_broker_installation \
-      && [ "$(jq -er .runtime_uuid "$SUBYARD_HOME/services/test-vms/default.json")" = "$after_owner" ] \
-      && [ "$(jq -er .runtime_uuid "$route")" = "$after_owner" ] \
-      || die 'rollback did not update the recreated broker in place'
+    verify_broker_installation || die 'rollback did not update the broker'
+    assert_updated_in_place rollback "$before_owner"
     runtime_yard -Y test-yard test-vms status --json | jq -e '.status=="ok"' >/dev/null \
       || die 'rolled-back broker status failed'
     assert_broker_bridge_filter_disabled
-    printf 'STAGING_PUBLISHED_ROLLBACK={"release":"%s","broker_owner":"%s","in_place":true}\n' "$rollback_release" "$after_owner"
-    # The next forward update recreates the idle broker again for the
-    # candidate without a live work question.
-    rolled_owner="$after_owner"
-    summary="$(env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-      python3 "$ROOT/dev/e2e/pty-answer.py" --transcript "$STATE_PARENT/live-work-idle.log" --live-work forbid -- \
-      env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR "$SUBYARD_HOME/runtime/current/bin/yard" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
-      || die "forward update of the idle broker failed or asked about live work: $summary"
-    jq -e '.answered>=1 and .live_work_questions==0' <<<"$summary" >/dev/null || die "idle forward update: $summary"
-    service_event success idle >/dev/null || die 'idle recreation is not in the service history'
+    printf 'STAGING_PUBLISHED_ROLLBACK={"release":"%s","broker_owner":"%s","in_place":true}\n' "$rollback_release" "$before_owner"
+    YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
+      p0_yard_update "$SUBYARD_HOME/runtime/current/bin/yard" --version "$P0_OWNER_VERSION" --offline --yes
     [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not reactivated'
-    name="$(incus project get "$PROJECT" user.subyard-e2e.image-cache)"
-    [ -z "$name" ] || [ "$name" = "$MARKER" ] || die 'recreated project has a foreign fixture marker'
-    incus project set "$PROJECT" "user.subyard-e2e.image-cache=$MARKER"
-    after_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
-    [[ "$after_owner" =~ ^[a-f0-9-]{36}$ ]] && [ "$after_owner" != "$rolled_owner" ] \
-      && verify_broker_installation \
-      && [ "$(jq -er .runtime_uuid "$SUBYARD_HOME/services/test-vms/default.json")" = "$after_owner" ] \
-      && [ "$(jq -er .runtime_uuid "$route")" = "$after_owner" ] \
-      || die 'forward update after rollback did not recreate the broker'
+    verify_broker_installation || die 'forward update after rollback did not update the broker'
+    assert_updated_in_place forward-after-rollback "$before_owner"
     assert_broker_bridge_filter_disabled
-    printf 'STAGING_FORWARD_AFTER_ROLLBACK={"broker_owner":"%s","recreated":true}\n' "$after_owner"
   fi
+  finish_upgrade_work "$settings"
   outer_exec cat /usr/local/libexec/subyard/e2e-recipes/manifest.sha256 \
     | (cd "$ROOT/.subyard-acceptance/runtime" && sha256sum -c - >/dev/null) \
     || die 'installed recipe bytes differ from frozen candidate'
@@ -1405,7 +1463,8 @@ registration="$OWNER_YARD_DIR/test-yard/config.env"
 install -d -m 0700 "$OWNER_YARD_DIR/test-yard"
 printf '# %s\n' "$MARKER" > "$registration"
 chmod 0600 "$registration"
-write_owner_registration test-yard test-vms 2224 1 "$diagnostic_cpu"
+# The supported upgrade needs a second slot beside the lease it holds.
+write_owner_registration test-yard test-vms 2224 "$((1 + SUPPORTED_UPGRADE))" "$diagnostic_cpu"
 # This disposable fixture keeps an explicit 4GiB reserve; product defaults remain 5GiB.
 printf 'E2E_DISK_RESERVE=4GiB\n' >> "$registration"
 if [ "$SUPPORTED_UPGRADE" = 1 ]; then

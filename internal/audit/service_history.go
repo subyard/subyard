@@ -16,8 +16,9 @@ const (
 )
 
 // ServiceEvent is one thing the owner did to a profile infrastructure service
-// runtime: a release recreation that ran, failed or was declined because of
-// its live work. LiveWork lists the work it interrupted or kept.
+// runtime. "update" is an in-place release update that was declined or failed
+// before it changed the runtime; earlier releases recorded each "recreate".
+// LiveWork lists the work it interrupted or kept.
 type ServiceEvent struct {
 	SchemaVersion string `json:"schema"`
 	EventID       string `json:"eventId"`
@@ -101,7 +102,7 @@ func (history ServiceHistory) now() time.Time {
 func validServiceEvent(event ServiceEvent) bool {
 	if event.SchemaVersion != ServiceHistorySchema || !safeHistoryID(event.EventID) || !safeHistoryID(event.OperationID) ||
 		!domain.SafeName(event.Service) || !domain.SafeName(event.Yard) || event.YardID != "" && !domain.YardIDShape(event.YardID) || event.At.IsZero() ||
-		event.Action != "recreate" || event.Reason != "release-update" ||
+		event.Action != "recreate" && event.Action != "update" || event.Reason != "release-update" ||
 		len(event.LiveWork) > ServiceLiveWorkLimit || event.OmittedLiveWork < 0 || event.LiveWork == nil {
 		return false
 	}

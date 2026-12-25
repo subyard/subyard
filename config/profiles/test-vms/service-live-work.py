@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only live work of the broker runtime for a release recreation question."""
+"""Read-only live work of the broker runtime for the question of a release update."""
 import argparse
 import json
 import re

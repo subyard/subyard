@@ -273,6 +273,40 @@ const (
 	ReconcileStageNetworkGuard ReconcileStageID = "network-guard"
 )
 
+// StageNotStartedError is a stage update that failed before it replaced
+// anything: the installed runtime is unchanged and keeps working.
+type StageNotStartedError struct {
+	Code  string
+	Cause error
+}
+
+// Stable codes of StageNotStartedError, also recorded in the service history.
+const (
+	StagePackagesUnavailable   = "packages_unavailable"
+	StageHostMemoryUnavailable = "host_memory_unavailable"
+	StageEngineCopyFailed      = "engine_copy_failed"
+)
+
+// StageNotStartedReason names a code's failure without guest output.
+func StageNotStartedReason(code string) string {
+	switch code {
+	case StagePackagesUnavailable:
+		return "the packages for its update could not be downloaded"
+	case StageHostMemoryUnavailable:
+		return "the physical host memory source is unavailable or unsafe"
+	case StageEngineCopyFailed:
+		return "the new engine could not be copied into the yard"
+	default:
+		return "its update could not start"
+	}
+}
+
+func (failure *StageNotStartedError) Error() string {
+	return StageNotStartedReason(failure.Code) + ": " + failure.Cause.Error()
+}
+
+func (failure *StageNotStartedError) Unwrap() error { return failure.Cause }
+
 type ReconcileStageRunner interface {
 	CheckStage(context.Context, ReconcileStageID) (bool, error)
 	ApplyStage(context.Context, ReconcileStageID) error

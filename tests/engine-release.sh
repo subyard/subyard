@@ -1031,6 +1031,12 @@ fi
 [ "$(stat -c '%a' "$TMP/bad-standalone-cache/1.0.0-test/subyard-install-runtime-release.sh")" = 600 ] \
   || fail 'corrupt cached installer became executable'
 
+# A runtime is never staged from an engine without the test-VM source digest: its
+# broker would not recognize its own revision.
+CGO_ENABLED=0 go build -buildvcs=false -ldflags '-X github.com/Subyard/Subyard/internal/cli.Version=1.0.0-test' -o "$ROOT/.build/yard-no-digest" ./cmd/yard
+if "$ROOT/dev/package-engine.sh" --runtime-dir "$TMP/no-digest-runtime" --engine "$ROOT/.build/yard-no-digest" \
+  --version 1.0.0-test >"$TMP/no-digest.out" 2>&1; then fail 'staged an engine without the test-VM source digest'; fi
+grep -Fq 'lacks the test-VM source digest' "$TMP/no-digest.out" || fail "missing test-VM digest refusal: $(cat "$TMP/no-digest.out")"
 artifact_arm="$("$ROOT/dev/package-engine.sh" --output-dir "$release" --version 1.0.0-test --arch arm64)"
 cmp -s "$contract_one" "$TMP/rpc-contract-amd64.tar.gz" \
   || fail 'Yard RPC contract asset differs between architectures'

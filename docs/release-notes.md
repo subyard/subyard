@@ -15,9 +15,14 @@
 
 ### Updates keep the test VMs
 
-- After this release, an update that does not change the test-VM broker itself keeps the test-VM yard
-  with its leases, VMs and base images and replaces only the broker's executable. Before, every
-  release deleted and rebuilt that yard.
+- `yard update` no longer deletes and rebuilds the test-VM yard. It updates the broker in place: leases,
+  VMs, base images, open SSH sessions and settings stay. If the broker itself did not change, only its
+  executable is replaced.
+- The update downloads the broker's packages first. If a package source does not answer, the broker
+  keeps working as it was, the update finishes with a warning that names the failure, and
+  `yard update` repeats the step.
+- An Incus upgrade inside the test-VM yard no longer ends held leases, and waits for a running acquire.
+  New leases use the new release at once; an old base image is deleted after its last lease ends.
 
 ### `yard start` without a password
 

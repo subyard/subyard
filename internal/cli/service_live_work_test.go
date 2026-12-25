@@ -42,87 +42,71 @@ func serviceEvents(t *testing.T, program *CLI) []audit.ServiceEvent {
 	return events
 }
 
-// A recreation reads its live work immediately before the stop and asks a
-// separate question that defaults to no. Idle work needs none and --yes
-// answers it; no, EOF and a non-terminal keep the previous runtime for this
-// update with its warning and commands. The work started after the plan and
-// after the preflight is what is asked about and recorded.
-func TestServiceRecreationAsksBeforeInterruptingLiveWork(t *testing.T) {
+// An update reads its live work immediately before it changes the service and
+// asks a separate question that defaults to no. Idle work needs none and --yes
+// answers it; no, EOF and a non-terminal keep the previous engine for this
+// update. Work that started after the plan is what is asked about and recorded.
+func TestServiceUpdateAsksAboutLiveWork(t *testing.T) {
 	lease := audit.ServiceLiveWork{Kind: "lease", ID: "slot-001", State: "held", Yard: "client"}
-	for _, scenario := range []string{"idle", "yes-flag", "answer-yes", "answer-no", "enter", "eof", "non-terminal"} {
+	for scenario, consent := range map[string]liveWorkConsent{
+		"idle":         {prompt: failingPrompter{t}},
+		"yes-flag":     {assumeYes: true, prompt: failingPrompter{t}},
+		"answer-yes":   {prompt: liveWorkPrompt("y\n", true)},
+		"answer-no":    {prompt: liveWorkPrompt("n\n", true)},
+		"enter":        {prompt: liveWorkPrompt("\n", true)},
+		"eof":          {prompt: liveWorkPrompt("", true)},
+		"non-terminal": {prompt: liveWorkPrompt("y\n", false)},
+	} {
 		t.Run(scenario, func(t *testing.T) {
-			program, _, _, stage, calls := serviceRecreationFixture(t)
-			var stderr bytes.Buffer
-			program.options.Stderr = &stderr
+			program, _, _, stage, calls := serviceUpdateFixture(t)
 			var live []audit.ServiceLiveWork
-			stage.recreation.target, stage.recreation.operation = "next-release", "operation-a"
-			stage.recreation.liveWork = func(context.Context, *serviceSelection) []audit.ServiceLiveWork { return live }
-			// Neither the plan nor the preflight asks.
-			stage.recreation.consent.prompt = failingPrompter{t}
+			stage.update.target, stage.update.operation = "next-release", "operation-a"
+			stage.update.liveWork = func(context.Context, *serviceSelection) []audit.ServiceLiveWork { return live }
+			stage.update.consent.prompt = failingPrompter{t}
 			releases := releasetransition.ReleasePair{From: "previous-release", Target: "next-release"}
 			before, err := stage.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.From})
 			if err != nil || before.Converged || len(before.Consequences) != 2 ||
-				before.Consequences[1] != "if service fixture-service in yard fixture-runtime has live work when it is stopped, a separate question, default no, decides whether to interrupt it" {
+				before.Consequences[1] != "if service fixture-service in yard fixture-runtime has live work when it is updated, a separate question, default no, decides whether to update it now" {
 				t.Fatalf("plan: %+v %v", before, err)
 			}
-			if err := stage.PreflightActivation(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			// Work starts between the preflight and the stage's stop.
 			if scenario != "idle" {
 				live = []audit.ServiceLiveWork{lease}
 			}
-			switch scenario {
-			case "yes-flag":
-				stage.recreation.consent = liveWorkConsent{assumeYes: true, prompt: failingPrompter{t}}
-			case "answer-yes":
-				stage.recreation.consent.prompt = liveWorkPrompt("y\n", true)
-			case "answer-no":
-				stage.recreation.consent.prompt = liveWorkPrompt("n\n", true)
-			case "enter":
-				stage.recreation.consent.prompt = liveWorkPrompt("\n", true)
-			case "eof":
-				stage.recreation.consent.prompt = liveWorkPrompt("", true)
-			case "non-terminal":
-				stage.recreation.consent.prompt = liveWorkPrompt("y\n", false)
-			}
+			stage.update.consent = consent
 			if err := stage.Reconcile(context.Background(), releasetransition.ReleaseLinks{Active: releases.Target}); err != nil {
 				t.Fatal(err)
 			}
-			interrupted := scenario == "idle" || scenario == "yes-flag" || scenario == "answer-yes"
-			if interrupted != (len(calls.calls) == 3) || !interrupted && len(calls.calls) != 0 {
-				t.Fatalf("children: %v", calls.calls)
-			}
-			events := serviceEvents(t, program)
-			if len(events) != 1 || events[0].Service != "fixture-service" || events[0].Yard != "fixture-runtime" || events[0].Reason != "release-update" || events[0].TargetRelease != "next-release" {
-				t.Fatalf("service history: %+v", events)
-			}
-			wantStatus := "success"
-			if !interrupted {
-				wantStatus = "declined"
-			}
-			if events[0].Status != wantStatus || len(events[0].LiveWork) != len(live) || len(live) != 0 && events[0].LiveWork[0] != lease || events[0].ErrorCode != "" {
-				t.Fatalf("service history: %+v", events[0])
+			updated := scenario == "idle" || scenario == "yes-flag" || scenario == "answer-yes"
+			if updated != (len(calls.platform.applied) == 1) {
+				t.Fatalf("applied: %v", calls.platform.applied)
 			}
 			after, err := stage.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.Target})
 			if err != nil || !after.Converged || len(after.Consequences) != 0 {
 				t.Fatalf("after: %+v %v", after, err)
 			}
-			if interrupted {
+			events := serviceEvents(t, program)
+			if updated {
+				if len(events) != 0 || len(after.Warnings) != 0 {
+					t.Fatalf("a finished update kept something: %+v %v", events, after.Warnings)
+				}
 				return
 			}
-			kept := "service fixture-service in yard fixture-runtime keeps its previous engine: the operator kept its live work during this update; yard update recreates it once that work has ended; recreate it with yard service remove fixture-service, then yard service install fixture-service --yard fixture-runtime"
-			if len(after.Warnings) != 1 || after.Warnings[0] != kept || !strings.Contains(stderr.String(), "the operator kept its live work; recreate it with") {
-				t.Fatalf("kept runtime warning: %+v %q", after, stderr.String())
+			if len(events) != 1 || events[0].Service != "fixture-service" || events[0].Yard != "fixture-runtime" || events[0].Action != "update" ||
+				events[0].Status != "declined" || events[0].TargetRelease != "next-release" || !slices.Equal(events[0].LiveWork, live) {
+				t.Fatalf("service history: %+v", events)
 			}
-			// The final check runs in another process of the same update.
-			fresh := *stage.recreation
-			fresh.kept = false
-			stage.recreation = &fresh
-			if final, err := stage.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.Target}); err != nil || !final.Converged || len(final.Warnings) != 1 {
+			kept := "service fixture-service in yard fixture-runtime keeps its previous engine: the operator kept its live work during this update; yard update repeats its update"
+			if !slices.Equal(after.Warnings, []string{kept}) {
+				t.Fatalf("kept runtime warning: %v", after.Warnings)
+			}
+			// The final check runs in another process of the same update; a
+			// later update plans the service again.
+			fresh := *stage.update
+			fresh.kept = ""
+			stage.update = &fresh
+			if final, err := stage.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.Target}); err != nil || !slices.Equal(final.Warnings, []string{kept}) {
 				t.Fatalf("final check of the same update: %+v %v", final, err)
 			}
-			// A later update plans the recreation and asks again.
 			fresh.operation = "operation-b"
 			if later, err := stage.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.Target}); err != nil || later.Converged || len(later.Consequences) != 2 {
 				t.Fatalf("later update: %+v %v", later, err)
@@ -131,12 +115,12 @@ func TestServiceRecreationAsksBeforeInterruptingLiveWork(t *testing.T) {
 	}
 }
 
-// Live work is read only at the stop, so it never makes a plan stale.
-func TestServiceRecreationPlanDoesNotBindLiveWork(t *testing.T) {
-	_, _, _, stage, _ := serviceRecreationFixture(t)
+// Live work is read only before the update, so it never makes a plan stale.
+func TestServiceUpdatePlanDoesNotBindLiveWork(t *testing.T) {
+	_, _, _, stage, _ := serviceUpdateFixture(t)
 	live := []audit.ServiceLiveWork{{Kind: "lease", ID: "slot-001", State: "held"}}
 	reads := 0
-	stage.recreation.liveWork = func(context.Context, *serviceSelection) []audit.ServiceLiveWork { reads++; return live }
+	stage.update.liveWork = func(context.Context, *serviceSelection) []audit.ServiceLiveWork { reads++; return live }
 	releases := releasetransition.ReleasePair{From: "previous-release", Target: "next-release"}
 	observe := func() releasetransition.V2ActivationObservation {
 		observed, err := stage.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.From})
@@ -157,20 +141,17 @@ func TestServiceRecreationPlanDoesNotBindLiveWork(t *testing.T) {
 
 // A failed question keeps the runtime, records nothing and fails the stage
 // for a retry.
-func TestServiceRecreationLiveWorkQuestionFailure(t *testing.T) {
-	program, _, _, stage, calls := serviceRecreationFixture(t)
-	stage.recreation.liveWork = func(context.Context, *serviceSelection) []audit.ServiceLiveWork {
+func TestServiceUpdateLiveWorkQuestionFailure(t *testing.T) {
+	program, _, _, stage, calls := serviceUpdateFixture(t)
+	stage.update.liveWork = func(context.Context, *serviceSelection) []audit.ServiceLiveWork {
 		return []audit.ServiceLiveWork{serviceLiveWorkUnreadable}
 	}
-	stage.recreation.consent.prompt = errorPrompter{errors.New("injected terminal failure")}
-	if err := stage.PreflightActivation(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	stage.update.consent.prompt = errorPrompter{errors.New("injected terminal failure")}
 	err := stage.Reconcile(context.Background(), releasetransition.ReleaseLinks{Active: "next-release"})
-	if err == nil || !strings.Contains(err.Error(), "injected terminal failure") || slices.ContainsFunc(calls.calls, func(call []string) bool { return call[0] == "stop" || len(call) > 2 }) {
-		t.Fatalf("question failure: %v %v", err, calls.calls)
+	if err == nil || !strings.Contains(err.Error(), "injected terminal failure") || len(calls.platform.applied) != 0 {
+		t.Fatalf("question failure: %v %v", err, calls.platform.applied)
 	}
-	if events := serviceEvents(t, program); len(events) != 0 || stage.recreation.kept {
+	if events := serviceEvents(t, program); len(events) != 0 || stage.update.kept != "" {
 		t.Fatalf("failed question recorded: %+v", events)
 	}
 }
@@ -208,7 +189,7 @@ func TestServiceLiveWorkHandlerOutput(t *testing.T) {
 			t.Fatalf("invalid live work accepted: %s", invalid)
 		}
 	}
-	program, incus, selection, _, _ := serviceRecreationFixture(t)
+	program, incus, selection, _, _ := serviceUpdateFixture(t)
 	handler := filepath.Join(selection.definition.Root, "live-work.sh")
 	selection.definition.InfrastructureService.LiveWorkHandler = "live-work.sh"
 	for _, test := range []struct {

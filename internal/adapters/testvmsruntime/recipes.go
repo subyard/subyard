@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 // Only product-owned recipes cross this boundary. Never archive a checkout or
@@ -106,7 +108,9 @@ func (backend *Backend) recipesCurrent(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	scripts := func(manifest string) string {
-		return manifest[:strings.LastIndex(strings.TrimSpace(manifest), "\n")+1]
+		return strings.Join(slices.DeleteFunc(strings.Split(strings.TrimSpace(manifest), "\n"), func(line string) bool {
+			return strings.HasSuffix(line, "  "+recipeEngine)
+		}), "\n")
 	}
 	return scripts(installed) == scripts(string(manifest)), nil
 }
@@ -121,7 +125,8 @@ func (backend *Backend) installRecipes(ctx context.Context) error {
 
 func (backend *Backend) installRecipeBundle(ctx context.Context, archive, manifest []byte) error {
 	// Immutable content-addressed directories keep running builders insulated
-	// from a simultaneous broker upgrade. The symlink swap is atomic.
+	// from a simultaneous broker upgrade. The symlink swap is atomic. The reaper
+	// removes a replaced generation (pruneRecipes); touch keeps a reused one.
 	digest := sha256.Sum256(manifest)
 	generation := fmt.Sprintf("/usr/local/libexec/subyard/e2e-recipes-%x", digest)
 	script := `set -eu
@@ -136,6 +141,7 @@ if [ ! -d "$root" ]; then
   chmod 0755 "$candidate"
   mv -T -- "$candidate" "$root"
 else
+  touch -- "$root"
   cat >/dev/null
 fi
 link=$(mktemp -u /usr/local/libexec/subyard/.e2e-recipes-link.XXXXXXXX)
@@ -144,4 +150,36 @@ mv -Tf -- "$link" /usr/local/libexec/subyard/e2e-recipes
 `
 	_, _, err := backend.Runner.Run(ctx, "incus", []string{"exec", backend.Instance, "--project", backend.Project, "--", "sh", "-c", script, "install-recipes", generation}, nil, bytes.NewReader(archive))
 	return err
+}
+
+// recipeLinkGrace covers an installer between its generation and its link.
+const recipeLinkGrace = 10 * time.Minute
+
+// pruneRecipes removes replaced recipe generations. Only a build reads them, and
+// it does so under the image build lock, which the caller holds; a base and its
+// leases record nothing but a digest.
+func (rt *Runtime) pruneRecipes() error {
+	current, err := filepath.EvalSymlinks(rt.Config.RecipeRoot)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	generations, err := filepath.Glob(rt.Config.RecipeRoot + "-*")
+	if err != nil {
+		return err
+	}
+	for _, generation := range generations {
+		info, err := os.Lstat(generation)
+		if err != nil {
+			return err
+		}
+		if generation == current || !info.IsDir() || rt.Now().Sub(info.ModTime()) < recipeLinkGrace {
+			continue
+		}
+		if err := os.RemoveAll(generation); err != nil {
+			return err
+		}
+	}
+	return nil
 }

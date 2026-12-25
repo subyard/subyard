@@ -43,18 +43,44 @@ expect_failure() {
 # The package function calls the real progress helper and bounded native command fixtures.
 (
   package_calls="$TMP/package-calls"
-  apt-get() { printf '%s\n' "$*" >> "$package_calls"; }
+  apt-get() { [ "$1" = -s ] || printf '%s\n' "$*" >> "$package_calls"; }
   version_ok() { return 0; }
   sleep() { return 1; }
   mkdir "$TMP/metadata-bin"
   printf '#!/bin/sh\nexit 0\n' > "$TMP/metadata-bin/mkisofs"
   chmod 0700 "$TMP/metadata-bin/mkisofs"
-  PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages
-  cat > "$TMP/package-expected" <<'EOF'
-update -qq
-install -y -qq --no-install-recommends incus qemu-system-x86 qemu-utils ovmf openssh-client nftables genisoimage
-EOF
-  cmp "$TMP/package-expected" "$package_calls" || fail 'package requests changed'
+  packages='-y -qq --no-install-recommends incus qemu-system-x86 qemu-utils ovmf openssh-client nftables genisoimage'
+  # The install step after a finished download needs no package source.
+  for step in all install; do
+    : > "$package_calls"
+    E2E_PROVISION_STEP="$step" PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages
+    { [ "$step" = install ] || printf 'update -qq\ninstall --download-only %s\n' "$packages"
+      printf 'install %s\nclean\n' "$packages"; } > "$TMP/package-expected"
+    cmp "$TMP/package-expected" "$package_calls" || fail "package requests changed: $step"
+  done
+  # A package change waits for a running acquire and then holds the lease store.
+  (
+    E2E_VM_STATE_DIR="$TMP/pool"; mkdir "$E2E_VM_STATE_DIR"; store="$E2E_VM_STATE_DIR/leases.json"
+    printf '{"slots":[{"state": "provisioning"}]}\n' > "$store"
+    apt-get() {
+      [ "$1" = -s ] && { printf 'Inst incus\n'; return; }
+      [ "$1" != install ] || flock -n "$store.lock" true || touch "$TMP/pool-held"
+    }
+    sleep() { [ "$1" = 2 ] && sed -i s/provisioning/held/ "$store"; }
+    E2E_PROVISION_STEP=install PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages
+    [ -e "$TMP/pool-held" ] && grep -q '"held"' "$store" \
+      || fail 'packages changed under a running acquire'
+    release_test_vm_pool
+    flock -n "$store.lock" true || fail 'the lease store stayed locked after the package change'
+    sed -i s/held/provisioning/ "$store"
+    if E2E_POOL_WAIT_SECONDS=0 hold_test_vm_pool 2> "$TMP/pool-refusal"; then fail 'an endless acquire did not end the wait'; fi
+    grep -q 'repeat yard update' "$TMP/pool-refusal" && flock -n "$store.lock" true || fail 'pool wait refusal'
+  )
+  # A dead source ends the download step before anything is installed.
+  apt-get() { printf '%s\n' "$*" >> "$package_calls"; [ "$2" != --download-only ]; }
+  : > "$package_calls"
+  expect_failure download_inner_packages
+  ! grep -q '^install -y' "$package_calls" || fail 'a failed download installed packages'
   # Isolate command lookup from any system mkisofs, leaving only the tested shell functions.
   expect_failure env PATH="$TMP/missing" /bin/bash -c '
     subyard_download_https_atomic() { :; }
@@ -158,7 +184,8 @@ for reconcile_rc in 19 0; do
       . "$1"
       systemctl() { printf "%s\n" "$*" >> "$BROKER_CALLS"; }
       prepare_test_vm_config "$2"
-      reconcile_test_vm_broker "$3" "$2/test-vms.env" "$4"
+      write_test_vm_broker_units "$3"
+      reconcile_test_vm_broker "$2/test-vms.env" "$4"
     ' bash "$PROVISION" "$TMP/config" "$TMP/broker-units" "$TMP/worker"
   rc=$?
   set -e
@@ -197,6 +224,9 @@ for expected in 'ExecStart=/usr/local/libexec/subyard/test-vms-inner _test-vms-w
   'ExecStop=/usr/local/libexec/subyard/test-vms-inner _test-vms-worker drain-all'; do
   grep -Fxq "$expected" "$TMP/broker-units/subyard-test-vms-broker.service" || fail "missing broker lifecycle: $expected"
 done
+# A package upgrade restarts Incus; a unit that requires it would drain every lease.
+! grep -q '^\(Requires\|BindsTo\|PartOf\|Requisite\)=.*incus' "$TMP/broker-units/subyard-test-vms-broker.service" \
+  || fail 'an Incus restart stops the broker'
 
 (
   mkdir "$TMP/policy"

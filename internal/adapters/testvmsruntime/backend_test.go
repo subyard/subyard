@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"golang.org/x/sys/unix"
 )
@@ -568,7 +569,7 @@ func TestBackendBudgetChangesRequireReconcile(t *testing.T) {
 	}
 }
 
-// Only the engine revision selects recreation; settings fields of the same
+// Only the engine revision selects an update; settings fields of the same
 // marker, and every other readiness input, are repaired in place.
 func TestBackendEngineChangedComparesOnlyTheEngineRevision(t *testing.T) {
 	backend := fixtureBackend(t)
@@ -638,28 +639,39 @@ func embedSourceDigest(t *testing.T, digest string) {
 	sourceDigest = digest
 }
 
-// A release whose test-VM sources are unchanged reaches a running broker as an
-// executable swap: provisioning could restart the inner Incus under live leases.
-func TestBackendApplyOfSameRevisionReplacesOnlyWhatChanged(t *testing.T) {
+// A release reaches a running broker in place. Unchanged sources need only an
+// executable swap; changed ones download first, provision after the rename and
+// publish their revision last. Whatever fails before the rename keeps the
+// installed broker; a later failure stays visible until a repeat converges.
+func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
+	changedSources := func(t *testing.T, _ *Backend) { embedSourceDigest(t, strings.Repeat("b", 64)) }
+	const (
+		swap      = "copy check rename"
+		provision = "download copy check rename recipes install grants marker"
+	)
 	for _, test := range []struct {
-		name                       string
-		prepare                    func(*testing.T, *Backend)
-		failSwap, brokenUnit       bool
-		wantError                  bool
-		wantRecipes, wantProvision bool
+		name    string
+		prepare func(*testing.T, *Backend)
+		// fail breaks one step once; kept is the code of a kept broker.
+		fail, kept string
+		brokenUnit bool
+		want       string
+		repeat     string
 	}{
-		{name: "another executable"},
-		{name: "recipe script", wantRecipes: true, prepare: func(t *testing.T, backend *Backend) {
+		{name: "another executable", want: swap},
+		{name: "recipe script", want: swap + " recipes", prepare: func(t *testing.T, backend *Backend) {
 			testkit.WriteFile(t, filepath.Join(backend.RepositoryRoot, recipeFiles[0]), []byte("changed\n"), 0o644)
 		}},
-		{name: "failed swap", failSwap: true, wantError: true},
-		{name: "failed swap of changed sources", failSwap: true, wantError: true, prepare: func(t *testing.T, _ *Backend) {
-			embedSourceDigest(t, strings.Repeat("b", 64))
-		}},
-		{name: "other drift", brokenUnit: true, wantRecipes: true, wantProvision: true},
-		{name: "changed package sources", wantRecipes: true, wantProvision: true, prepare: func(t *testing.T, _ *Backend) {
-			embedSourceDigest(t, strings.Repeat("b", 64))
-		}},
+		{name: "other drift", brokenUnit: true, want: swap + " recipes all grants marker"},
+		{name: "changed sources", prepare: changedSources, want: provision},
+		{name: "same sources, failed copy", fail: "copy", kept: ports.StageEngineCopyFailed, want: "copy", repeat: swap},
+		{name: "same sources, unsafe host memory", fail: "check", kept: ports.StageHostMemoryUnavailable, want: "copy check", repeat: swap},
+		{name: "dead package source", prepare: changedSources, fail: "download", kept: ports.StagePackagesUnavailable, want: "download", repeat: provision},
+		{name: "changed sources, failed copy", prepare: changedSources, fail: "copy", kept: ports.StageEngineCopyFailed, want: "download copy", repeat: provision},
+		{name: "changed sources, unsafe host memory", prepare: changedSources, fail: "check", kept: ports.StageHostMemoryUnavailable, want: "download copy check", repeat: provision},
+		{name: "failed rename", prepare: changedSources, fail: "rename", want: "download copy check rename", repeat: provision},
+		{name: "failed provisioning", prepare: changedSources, fail: "install", want: "download copy check rename recipes install", repeat: provision},
+		{name: "failed grants", prepare: changedSources, fail: "grants", want: "download copy check rename recipes install grants", repeat: provision},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			embedSourceDigest(t, strings.Repeat("a", 64))
@@ -673,8 +685,15 @@ func TestBackendApplyOfSameRevisionReplacesOnlyWhatChanged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			marker, runs, staged := before.marker, before.engineHash, ""
-			recipes, provisioned := false, false
+			marker, runs, staged, fail, provisioned := before.marker, before.engineHash, "", test.fail, false
+			var steps []string
+			step := func(name string) error {
+				steps = append(steps, name)
+				if fail == name {
+					return errors.New("injected " + name + " failure")
+				}
+				return nil
+			}
 			hostKey := fixturePublicKey(t)
 			memory := backendMemoryFixture(true)
 			backend.Runner = &fakeRunner{handler: func(_ string, arguments, _ []string, stdin io.Reader) ([]byte, []byte, error) {
@@ -692,30 +711,39 @@ func TestBackendApplyOfSameRevisionReplacesOnlyWhatChanged(t *testing.T) {
 					return []byte(marker + "\n"), nil, nil
 				case strings.HasPrefix(joined, "config set yard-test user.subyard.test_vms_revision "):
 					marker = arguments[4]
+					return nil, nil, step("marker")
+				case strings.HasPrefix(joined, "config set "):
 					return nil, nil, nil
-				case strings.HasPrefix(joined, "config set "), strings.HasSuffix(joined, "_test-vms-host-memory-check"),
-					strings.HasSuffix(joined, " grants-apply --yes"):
-					return nil, nil, nil
+				case strings.HasSuffix(joined, "_test-vms-host-memory-check"):
+					return nil, nil, step("check")
+				case strings.HasSuffix(joined, " grants-apply --yes"):
+					return nil, nil, step("grants")
 				case strings.HasPrefix(joined, "list "):
 					return []byte("yard-test,RUNNING\n"), nil, nil
 				case strings.Contains(joined, " subyard-install-file "):
-					staged, err = fileSHA256(backend.Dispatcher)
-					return nil, nil, err
+					if staged, err = fileSHA256(backend.Dispatcher); err != nil {
+						return nil, nil, err
+					}
+					return nil, nil, step("copy")
 				case strings.Contains(joined, " mv -fT "):
-					if test.failSwap {
-						return nil, nil, errors.New("guest disk is full")
+					if err := step("rename"); err != nil {
+						return nil, nil, err
 					}
 					runs = staged
 					return nil, nil, nil
+				case strings.Contains(joined, " sha256sum "):
+					return []byte(runs + "  " + DefaultInstalledPath + "\n"), nil, nil
 				case strings.HasSuffix(joined, "/e2e-recipes/manifest.sha256"):
 					return manifest, nil, nil
 				case strings.Contains(joined, " install-recipes "):
-					recipes = true
 					_, manifest, err = RecipeBundle(backend.RepositoryRoot, backend.Dispatcher)
-					return nil, nil, err
+					return nil, nil, errors.Join(err, step("recipes"))
 				case strings.HasSuffix(joined, " bash -euo pipefail -s"):
-					provisioned = true
-					return nil, nil, nil
+					_, name, _ := strings.Cut(joined, "--env E2E_PROVISION_STEP=")
+					name, _, _ = strings.Cut(name, " ")
+					err := step(name)
+					provisioned = provisioned || err == nil && name != "download"
+					return nil, nil, err
 				case strings.HasSuffix(joined, " ip -4 -o route show default"):
 					return []byte("default via 10.10.0.1 dev eth0\n"), nil, nil
 				case strings.Contains(joined, " ip -4 -o address show "):
@@ -733,55 +761,48 @@ func TestBackendApplyOfSameRevisionReplacesOnlyWhatChanged(t *testing.T) {
 			if err := backend.publishRoute(context.Background(), before); err != nil {
 				t.Fatal(err)
 			}
-			if ready, err := backend.Converged(context.Background()); err != nil || ready == test.brokenUnit {
-				t.Fatalf("broker before the update: ready=%t %v", ready, err)
-			}
 			testkit.WriteFile(t, backend.Dispatcher, []byte("next release engine"), 0o755)
 			if test.prepare != nil {
 				test.prepare(t, backend)
 			}
-			if ready, err := backend.Converged(context.Background()); err != nil || ready {
-				t.Fatalf("the previous executable was accepted: ready=%t %v", ready, err)
+			check := func(want string, converged bool) {
+				t.Helper()
+				if got := strings.Join(steps, " "); got != want {
+					t.Fatalf("steps %q, want %q", got, want)
+				}
+				if ready, err := backend.Converged(context.Background()); err != nil || ready != converged {
+					t.Fatalf("converged=%t, want %t: %v", ready, converged, err)
+				}
 			}
+			check("", false)
 			err = backend.Apply(context.Background())
-			if (err != nil) != test.wantError || recipes != test.wantRecipes || provisioned != test.wantProvision {
-				t.Fatalf("apply = %v, recipes=%t provisioned=%t", err, recipes, provisioned)
+			if (err != nil) != (test.fail != "") {
+				t.Fatalf("apply: %v", err)
 			}
-			if test.wantError {
-				var failure interface{ ActivationDiagnostic() (string, string) }
-				if runs != before.engineHash || marker != before.marker {
-					t.Fatalf("failed swap = %v, broker runs %s with marker %s", err, runs, marker)
-				}
-				if test.prepare != nil {
-					if !strings.Contains(err.Error(), "guest disk is full") {
-						t.Fatalf("a full apply lost its cause: %v", err)
-					}
-					return
-				}
-				if !errors.As(err, &failure) {
-					t.Fatalf("failed swap has no repair: %v", err)
-				}
-				if message, retry := failure.ActivationDiagnostic(); !strings.Contains(message, "installed one keeps working") || retry != "run yard -Y test-yard init" {
-					t.Fatalf("diagnostic = %q, %q", message, retry)
-				}
-				if changed, err := backend.EngineChanged(context.Background()); err != nil || changed {
-					t.Fatalf("failed swap selects recreation: %t %v", changed, err)
-				}
+			check(test.want, test.fail == "")
+			if test.fail == "" {
 				return
 			}
-			if ready, err := backend.Converged(context.Background()); err != nil || !ready {
-				t.Fatalf("both sides do not run the same engine: ready=%t %v", ready, err)
+			var failure *ports.StageNotStartedError
+			if kept := errors.As(err, &failure); kept != (test.kept != "") || kept && failure.Code != test.kept || !strings.Contains(err.Error(), "injected "+test.fail+" failure") {
+				t.Fatalf("kept broker = %+v: %v", failure, err)
 			}
-			if test.wantProvision {
-				return
+			if marker != before.marker || test.kept != "" && runs != before.engineHash {
+				t.Fatalf("a failed update published itself: broker %s, revision %s", runs, marker)
 			}
-			if changed, err := backend.EngineChanged(context.Background()); err != nil || changed {
-				t.Fatalf("same revision reported as changed: %t %v", changed, err)
+			// A failure before the rename of a broker that already runs the new
+			// engine is not a kept broker.
+			if test.kept == "" && test.fail != "rename" {
+				fail, steps = "download", nil
+				if err := backend.Apply(context.Background()); err == nil || errors.As(err, &failure) {
+					t.Fatalf("a half-updated broker was kept: %v", err)
+				}
 			}
-			testkit.WriteFile(t, filepath.Join(backend.RepositoryRoot, recipeFiles[0]), []byte("changed again\n"), 0o644)
-			if ready, err := backend.Converged(context.Background()); err != nil || ready {
-				t.Fatalf("changed recipes were accepted: ready=%t %v", ready, err)
+			fail, steps = "", nil
+			if err := backend.Apply(context.Background()); err != nil {
+				t.Fatal(err)
 			}
+			check(test.repeat, true)
 		})
 	}
 }

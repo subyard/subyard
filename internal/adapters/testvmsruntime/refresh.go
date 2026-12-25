@@ -27,10 +27,6 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 	if name == EnvironmentAndroid && imageArchitecture() != "x86_64" {
 		return errors.New("android-test requires x86_64")
 	}
-	rt, err = rt.pinnedRecipeRuntime()
-	if err != nil {
-		return err
-	}
 	selected := *rt
 	selected.Config, err = rt.Config.withImage(image)
 	if err != nil {
@@ -41,6 +37,11 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 	ctx, cancel := context.WithTimeout(ctx, ProvisioningTTL-provisioningSafetyMargin)
 	defer cancel()
 	return imageBuildLock(ctx, rt.imageRegistryPath()+".lock", func() error {
+		pinned, err := rt.pinnedRecipeRuntime()
+		if err != nil {
+			return err
+		}
+		rt = pinned
 		registry, err := rt.imageRegistry()
 		if err != nil {
 			return err

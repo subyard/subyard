@@ -2248,11 +2248,10 @@ with an explicit `--version` it refuses the unfinished below-anchor installation
 `source-anchor-required`. These two recoveries require their historical registries, which differ
 from v0.28.x and the current release.
 
-Destructive activation owners can implement `V2ActivationPreflighter`. After consent, the transition
-runs these checks under its update lock before opening a journal and again on interrupted resume;
-independent refusals use `domain.CollectRefusals`. Service recreation uses this boundary to prepare
-the NetworkManager guard binding and verify guard and route safety before removing its runtime.
-Preparation preserves the runtime and is repeatable after interruption.
+An activation owner can implement `V2ActivationPreflighter`. After consent, the transition runs these
+checks under its update lock before opening a journal and again on interrupted resume; independent
+refusals use `domain.CollectRefusals`. Profile runtime activation uses this boundary to authorize
+root work. Preparation preserves the runtime and is repeatable after interruption.
 
 Registry v2 contains only compiled, typed one-time capabilities. Activation reconcilers separately
 refresh materialized config, an already-active test-VM broker and an installed host power runtime;
@@ -3733,48 +3732,48 @@ role; ordinary prepared init, power and teardown remain its lifecycle owners. Co
 services from a container or profile name. The test-vms profile owns its broker and allocation semantics.
 
 The optional `registration_activation` binds the service to its declared native stage owner.
-A forward transition, including a same-release gate, recreates a registered runtime whose engine
-changed, as its stage owner reports, instead of updating it in place; another executable, settings
-and other drift with an unchanged engine revision are repaired in place by the native owner. For
-test-vms the revision is a digest of the broker's own sources, which `dev/build-engine.sh` embeds,
-and `provision.sh`; a broker of the same revision gets only the new executable. After proving the exact registration (owner, yard,
-project, instance, UUID and ownership) it interrupts the runtime's open SSH sessions with the
-approved migration stop, runs ordinary `yard -Y YARD teardown --yes`, then
-`yard service install ID --yard YARD [--pool POOL] --yes`. The plan names the interrupted sessions,
-the deleted instance, Incus project and `/srv` volume with their VMs, leases and base images.
-The shared bridge, storage pool, guard binding, power reconciler and yard settings are preserved,
-including for the last managed yard; the power owner updates its retained unit. The registration
-is recreated with the new runtime UUID. A running runtime and a stopped one
-whose desired power is `running` are recreated when their engine changed; a runtime stopped by
-the operator is left untouched. An unproven, foreign, remote or multiply registered runtime keeps its previous engine
-with a warning naming `yard service remove`, then `yard service install`; later gates keep that
-refusal. Failed Incus or registry reads block the stage with a retry. Matching settings without a
-runtime, including after a failed install, warn on every readiness check with
-`yard service install ID --yard YARD [--pool POOL]`, also when an interrupted teardown left a
-registration. An unfinished init warns the same way. Such a
-runtime keeps its declared state in the plan, so a retried update resumes an interrupted
-transition and finishes with that warning. Rollback to an older release
-updates the runtime in place through that release's own activation.
+Every transition, including a same-release gate and a rollback, updates a runtime whose engine
+changed, as its stage owner reports, in place through that native owner. An update never removes a
+runtime. Before a change of the engine revision it proves the exact registration (owner, yard,
+project, instance, UUID and ownership); another executable of the same revision, settings and other
+drift need no proof. For test-vms the revision is a digest of the broker's own sources, which
+`dev/build-engine.sh` embeds, and `provision.sh`. The plan states that the runtime, its leases, VMs,
+SSH sessions and settings stay. A running runtime and a stopped one whose desired power is `running`
+are updated; a runtime stopped by the operator is left untouched. An unproven, foreign, remote or
+multiply registered runtime keeps its previous engine with a warning naming `yard service remove`,
+then `yard service install`; later gates keep that refusal. Failed Incus or registry reads block the
+stage with a retry. Matching settings without a runtime, including after a failed install, warn on
+every readiness check with `yard service install ID --yard YARD [--pool POOL]`, also when an
+interrupted teardown left a registration. An unfinished init warns the same way. Such a runtime keeps
+its declared state in the plan, so a retried update finishes with that warning.
 
-A recreation reads the runtime's live work through the optional `live_work_handler`, run as
+A stage owner that fails before it replaced anything returns `ports.StageNotStartedError` with a
+stable code. The runtime then keeps its previous engine, the update finishes ready with a warning
+that names the failure, and the next `yard update` repeats the step. Any later failure fails the
+stage; the owner records its revision last, so a repeat converges.
+
+A change of a stored format brings its own forward migration, as `lease.go` does. No update deletes a
+runtime to change a format.
+
+An update reads the runtime's live work through the optional `live_work_handler`, run as
 `--project NAME --instance NAME` with a 10-second bound. It emits bounded JSON
 `{schema_version:1,items:[{kind,id,state,yard?}]}` with at most 64 token items; `yard` attributes an
 item to a yard. A stopped runtime has none. A failed run or invalid output counts as one unreadable
-item, never as idle. The plan states that live work found at the stop is asked about; the work
-itself is read only then and never enters the plan, so it cannot make the plan stale. Immediately
-before the approved stop the stage reads the live work and, when there is any, asks a separate
-question with default no; `--yes` answers it yes. The controller passes its `--yes` and its operator
-terminal to the engine with the grant. No, EOF or a non-terminal keep the runtime with the refusal
-warning and its commands; the rest of the update continues, and later checks of the same update
-operation keep that refusal. The next update asks again. An update driven by a 0.34.0 controller sends no `--yes` signal: the engine asks when the
+item, never as idle. The plan states that live work is asked about; the work itself is read
+immediately before the update and never enters the plan, so it cannot make the plan stale. When there
+is any, the stage asks a separate question with default no; `--yes` answers it yes. The controller
+passes its `--yes` and its operator terminal to the engine with the grant. No, EOF or a non-terminal
+keep the runtime with its previous engine; the rest of the update continues, and later checks of the
+same update operation keep that answer. The next update asks again. A 0.34.0 controller sends no `--yes` signal: the engine asks when the
 operator input is a terminal, even after `--yes`, and otherwise answers yes, because that
 controller confirms a non-interactive update only with `--yes`. The test-vms
 handler reports provisioning, held and draining leases with their yard and the count of established
 SSH connections to the guest.
 
-Each recreation appends an event to the private `$SUBYARD_HOME/logs/services` history (newest 30):
-service, yard, reason `release-update`, target release, status `success`, `failure` with the failed
-step's code, or `declined`, and the live work read at the stop that it interrupted or kept.
+A runtime that an update kept appends an event to the private `$SUBYARD_HOME/logs/services` history
+(newest 30): service, yard, action `update`, reason `release-update`, target release, status `declined`
+with the live work it kept, or `failure` with the code of the failed step. Events with the action
+`recreate` come from earlier releases, which deleted and rebuilt the runtime, and stay readable.
 
 Without a registration the native owner updates the runtime in place, and registration attaches
 metadata after that owner reconciles. Its conditional plan line names the service

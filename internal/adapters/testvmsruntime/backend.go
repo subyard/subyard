@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -143,8 +144,10 @@ func (backend *Backend) observeReadiness(ctx context.Context, diagnostic bool) (
 	} else if err != nil {
 		return false, nil
 	}
-	if current, err := backend.recipesCurrent(ctx); err != nil || !current {
-		return notReady("installed base recipes differ", err, nil)
+	if current, err := backend.recipesCurrent(ctx); err != nil {
+		return notReady("installed base recipes could not be inspected", err, nil)
+	} else if !current {
+		return notReady("installed base recipes differ", nil, nil)
 	}
 	return true, nil
 }
@@ -223,27 +226,25 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 		}
 	}()
 
-	if state.enabled == "1" || backend.HostMemory {
-		if err := backend.reconcileHostMemory(ctx, true); err != nil {
-			return err
-		}
-	}
-	installed, err := backend.incus(ctx, "config", "get", backend.Instance,
+	marker, err := backend.incus(ctx, "config", "get", backend.Instance,
 		"user.subyard.test_vms_revision", "--project", backend.Project)
 	if err != nil {
 		return fmt.Errorf("inspect backend revision: %w", err)
 	}
-	sameRevision := strings.TrimSpace(installed) == state.marker
-	if err := backend.publishEngine(ctx, state); err != nil {
-		if sameRevision {
-			return NewReadinessError(backend.YardName,
-				"engine could not be replaced; the installed one keeps working", err)
+	installed := strings.TrimSpace(marker)
+	sameRevision := installed == state.marker
+	// A broker that works keeps working until its new packages are at hand.
+	download := state.enabled == "1" && installed != "" && !sameRevision
+	if err := backend.publishEngine(ctx, state, download); err != nil {
+		var failure *ports.StageNotStartedError
+		if errors.As(err, &failure) && (ctx.Err() != nil || !backend.keepsBroker(ctx, state, installed)) {
+			return failure.Cause
 		}
 		return err
 	}
 	if sameRevision {
-		// Provisioning may restart the inner Incus under live leases, so a new
-		// executable of the same revision skips it unless other drift remains.
+		// Provisioning may restart the inner Incus, so a new executable of the
+		// same revision skips it unless other drift remains.
 		if current, err := backend.recipesCurrent(ctx); err == nil && !current {
 			if err := backend.installRecipes(ctx); err != nil {
 				return NewReadinessError(backend.YardName, "base recipes could not be replaced", err)
@@ -254,81 +255,68 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 			return nil
 		}
 	}
-	return backend.provisionBroker(ctx, state)
+	step := "all"
+	if download {
+		step = "install"
+	}
+	return backend.provisionBroker(ctx, state, step)
 }
 
-func (backend *Backend) publishEngine(ctx context.Context, state backendState) error {
-	// Publish a sibling candidate and rename it into place so active lease
-	// workers keep their old inode while the next invocation sees the new engine.
-	installCandidate := DefaultInstalledPath + ".new"
-	if err := streamGuestFile(ctx, backend.Runner, "incus", backend.Project, backend.Instance,
-		backend.incusEnvironment(), backend.Dispatcher, installCandidate, "0:0", "0755", "yes"); err != nil {
-		return err
+// keepsBroker reports a complete broker of an earlier release. One without a
+// revision was never finished, and one that already runs the new executable
+// under another revision is an update that failed after its rename.
+func (backend *Backend) keepsBroker(ctx context.Context, state backendState, installed string) bool {
+	if installed == "" || installed == state.marker {
+		return installed != ""
 	}
-	if state.enabled == "1" || backend.HostMemory {
+	sum, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
+		"--", "sha256sum", DefaultInstalledPath)
+	return err == nil && !strings.HasPrefix(sum, state.engineHash)
+}
+
+// publishEngine does everything that can fail while the installed engine is
+// still in place, then renames the new one over it. Active lease workers keep
+// their old inode while the next invocation sees the new engine. The owner
+// mutation lock, held by every caller, makes the fixed candidate name safe.
+func (backend *Backend) publishEngine(ctx context.Context, state backendState, download bool) error {
+	hostMemory := state.enabled == "1" || backend.HostMemory
+	if hostMemory {
+		if err := backend.reconcileHostMemory(ctx, true); err != nil {
+			return &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
+		}
+	}
+	if download {
+		if err := backend.runProvision(ctx, state, "download"); err != nil {
+			return &ports.StageNotStartedError{Code: ports.StagePackagesUnavailable, Cause: err}
+		}
+	}
+	candidate := DefaultInstalledPath + ".new"
+	if err := streamGuestFile(ctx, backend.Runner, "incus", backend.Project, backend.Instance,
+		backend.incusEnvironment(), backend.Dispatcher, candidate, "0:0", "0755", "yes"); err != nil {
+		return &ports.StageNotStartedError{Code: ports.StageEngineCopyFailed, Cause: err}
+	}
+	if hostMemory {
 		// Use the candidate checker even when upgrading an older broker. Fresh
 		// setup has no broker config yet, and the installed engine stays intact
 		// if the live source cannot be established.
 		if _, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
-			"--", installCandidate, "_test-vms-host-memory-check"); err != nil {
-			return err
+			"--", candidate, "_test-vms-host-memory-check"); err != nil {
+			return &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
 		}
 	}
+	// A lost connection can hide a finished rename, so its failure is not kept.
 	_, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
-		"--", "mv", "-fT", "--", installCandidate, DefaultInstalledPath)
+		"--", "mv", "-fT", "--", candidate, DefaultInstalledPath)
 	return err
 }
 
-func (backend *Backend) provisionBroker(ctx context.Context, state backendState) error {
+func (backend *Backend) provisionBroker(ctx context.Context, state backendState, step string) error {
+	fmt.Fprintln(backend.Output, "  [ .. ] reconciling nested VM physical backend")
 	if err := backend.installRecipes(ctx); err != nil {
 		return err
 	}
-	downloadHelper, err := os.Open(state.downloadHelper)
-	if err != nil {
+	if err := backend.runProvision(ctx, state, step); err != nil {
 		return err
-	}
-	defer downloadHelper.Close()
-	provision, err := os.Open(state.provision)
-	if err != nil {
-		return err
-	}
-	defer provision.Close()
-	payload := io.MultiReader(downloadHelper, provision)
-	budgetValues := map[string]string{
-		"E2E_DISK_BUDGET":    state.diskBudget,
-		"E2E_CACHE_BUDGET":   state.cacheBudget,
-		"E2E_DISK_RESERVE":   state.diskReserve,
-		"E2E_MEMORY_RESERVE": state.memoryReserve,
-		"E2E_VM_OVERHEAD":    state.vmOverhead,
-		"E2E_VM_MAX_CPU":     state.maxCPU,
-		"E2E_VM_MAX_MEMORY":  state.maxMemory,
-		"E2E_VM_MAX_DISK":    state.maxDisk,
-	}
-	arguments := []string{"exec", backend.Instance, "--project", backend.Project}
-	for _, name := range []string{
-		"E2E_DISK_BUDGET", "E2E_CACHE_BUDGET", "E2E_DISK_RESERVE", "E2E_MEMORY_RESERVE", "E2E_VM_OVERHEAD",
-		"NESTED_E2E_VMS", "DEV_USER", "E2E_VM_IMAGE", "E2E_VM_CPU", "E2E_VM_MEMORY",
-		"E2E_VM_DISK", "E2E_VM_SLOT_COUNT", "E2E_VM_BOOT_TIMEOUT", "E2E_BROKER_SOURCE",
-		"E2E_VM_MAX_CPU", "E2E_VM_MAX_MEMORY", "E2E_VM_MAX_DISK",
-	} {
-		value := backend.Environment[name]
-		if value == "" {
-			value = budgetValues[name]
-		}
-		if name == "E2E_BROKER_SOURCE" && value == "" {
-			value = state.brokerSource
-		}
-		arguments = append(arguments, "--env", name+"="+value)
-	}
-	arguments = append(arguments, "--env", "E2E_AGENT_PUBLIC_KEY=",
-		"--", "bash", "-euo", "pipefail", "-s")
-	fmt.Fprintln(backend.Output, "  [ .. ] reconciling nested VM physical backend")
-	_, stderr, runErr := backend.Runner.Run(ctx, "incus", arguments, nil, payload)
-	if runErr != nil {
-		if len(stderr) != 0 {
-			fmt.Fprint(backend.Output, string(stderr))
-		}
-		return runErr
 	}
 	if state.enabled == "1" {
 		// The provisioned broker admits only granted keys: deliver the grant
@@ -372,6 +360,62 @@ func (backend *Backend) provisionBroker(ctx context.Context, state backendState)
 	fmt.Fprintf(backend.Output, "  [ ok ] nested E2E VM backend reconciled (enabled=%s)\n",
 		state.enabled)
 	return nil
+}
+
+// runProvision streams the provisioner into the yard. "download" only fetches
+// the packages, "install" is the rest without another fetch, "all" does both.
+func (backend *Backend) runProvision(ctx context.Context, state backendState, step string) error {
+	downloadHelper, err := os.Open(state.downloadHelper)
+	if err != nil {
+		return err
+	}
+	defer downloadHelper.Close()
+	provision, err := os.Open(state.provision)
+	if err != nil {
+		return err
+	}
+	defer provision.Close()
+	payload := io.MultiReader(downloadHelper, provision)
+	budgetValues := map[string]string{
+		"E2E_DISK_BUDGET":    state.diskBudget,
+		"E2E_CACHE_BUDGET":   state.cacheBudget,
+		"E2E_DISK_RESERVE":   state.diskReserve,
+		"E2E_MEMORY_RESERVE": state.memoryReserve,
+		"E2E_VM_OVERHEAD":    state.vmOverhead,
+		"E2E_VM_MAX_CPU":     state.maxCPU,
+		"E2E_VM_MAX_MEMORY":  state.maxMemory,
+		"E2E_VM_MAX_DISK":    state.maxDisk,
+	}
+	arguments := []string{"exec", backend.Instance, "--project", backend.Project}
+	for _, name := range []string{
+		"E2E_DISK_BUDGET", "E2E_CACHE_BUDGET", "E2E_DISK_RESERVE", "E2E_MEMORY_RESERVE", "E2E_VM_OVERHEAD",
+		"NESTED_E2E_VMS", "DEV_USER", "E2E_VM_IMAGE", "E2E_VM_CPU", "E2E_VM_MEMORY",
+		"E2E_VM_DISK", "E2E_VM_SLOT_COUNT", "E2E_VM_BOOT_TIMEOUT", "E2E_BROKER_SOURCE",
+		"E2E_VM_MAX_CPU", "E2E_VM_MAX_MEMORY", "E2E_VM_MAX_DISK",
+	} {
+		value := backend.Environment[name]
+		if value == "" {
+			value = budgetValues[name]
+		}
+		if name == "E2E_BROKER_SOURCE" && value == "" {
+			value = state.brokerSource
+		}
+		arguments = append(arguments, "--env", name+"="+value)
+	}
+	arguments = append(arguments, "--env", "E2E_PROVISION_STEP="+step, "--env", "E2E_AGENT_PUBLIC_KEY=",
+		"--", "bash", "-euo", "pipefail", "-s")
+	_, stderr, runErr := backend.Runner.Run(ctx, "incus", arguments, nil, payload)
+	if runErr != nil && len(stderr) != 0 {
+		fmt.Fprint(backend.Output, string(stderr))
+	}
+	var command *CommandError
+	if errors.As(runErr, &command) {
+		// The arguments are the whole yard configuration, not a diagnostic.
+		failure := *command
+		failure.Args = nil
+		return &failure
+	}
+	return runErr
 }
 
 func (backend *Backend) state() (backendState, error) {

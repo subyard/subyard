@@ -144,10 +144,10 @@ func (consent liveWorkConsent) interrupt(ctx context.Context, description string
 		return false, nil
 	}
 	accepted, err := consent.prompt.Confirm(ctx, domain.ConfirmationRequest{
-		Summary: "Interrupt live work for the release update?",
+		Summary: "Update a service with live work now?",
 		Consequences: []string{
 			description,
-			"yes: recreate it now and end that work",
+			"yes: update it now; its leases, VMs and SSH sessions stay, and an acquire in progress may need a retry",
 			"no: keep its previous engine and running work; the rest of the update continues",
 		},
 		Default: domain.ConfirmationDefaultNo,
