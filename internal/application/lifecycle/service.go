@@ -362,14 +362,17 @@ func (service Service) PrepareRoot(ctx context.Context, execution *Execution, pr
 // settings and activating a startup resource, which Execute asks for. A new root step of start
 // belongs here.
 func (service Service) rootSteps(ctx context.Context, execution *Execution, privileges Privileges) ([]string, error) {
-	var steps []string
-	if execution.Observed.Config["user.subyard.vm_cpu_weight"] != "" {
-		ready, err := service.vmCPUConverged(ctx, execution)
-		if err != nil {
-			return nil, err
-		}
-		if !ready {
-			steps = append(steps, "apply the VM CPU weight")
+	// NetworkManager's settings: see above.
+	steps, err := application.StartRoot(ctx, service.Incus, service.Loaded.Context, *execution.Observed, "", execution.Changed, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !execution.Changed && execution.Observed.Config["user.subyard.vm_cpu_weight"] != "" {
+		execution.vmCPUReady = len(steps) == 0
+		if execution.approvedSteps != nil {
+			if err := domain.CheckOperationSteps(execution.approvedSteps, execution.Steps(service.Loaded.Context)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if execution.Changed && execution.Observed.Config["user.subyard.disk_tmp"] != "v1" {
@@ -386,31 +389,6 @@ func (service Service) rootSteps(ctx context.Context, execution *Execution, priv
 		steps = append(steps, "schedule the publication retry for "+strings.Join(waiting, ", "))
 	}
 	return steps, nil
-}
-
-// vmCPUConverged: a running yard already has its host CPU scheduling.
-func (service Service) vmCPUConverged(ctx context.Context, execution *Execution) (bool, error) {
-	if execution.Changed {
-		return false, nil
-	}
-	scheduler, ok := service.Incus.(interface {
-		VMCPUConverged(context.Context, string, string, bool) (bool, error)
-	})
-	if !ok {
-		return false, errors.New("native VM host CPU scheduling is unavailable")
-	}
-	yard := service.Loaded.Context
-	ready, err := scheduler.VMCPUConverged(ctx, yard.IncusProject, yard.YardInstanceName, false)
-	if err != nil {
-		return false, err
-	}
-	execution.vmCPUReady = ready
-	if execution.approvedSteps != nil {
-		if err := domain.CheckOperationSteps(execution.approvedSteps, execution.Steps(yard)); err != nil {
-			return false, err
-		}
-	}
-	return ready, nil
 }
 
 // PowerService commits the power of instances of incus.

@@ -51,7 +51,7 @@ skill_delivery() { python3 "$DELIVERY_SOURCE" "$@" --root "$FIXTURE_ROOT" --prov
 render_runtime() { printf '{}\n'; }
 render_unit() { printf '# fixture unit\n'; }
 incus() { cat >/dev/null; }
-loginctl() { printf 'yes\n'; }
+linger_enabled() { :; }
 user_systemctl() {
   case "$1:$SCENARIO" in enable:manager-failure) return 8 ;; restart:start-failure) return 9 ;; esac
 }

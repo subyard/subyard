@@ -267,6 +267,15 @@
         "workspace"
       ],
       "deprecated": null
+    },
+    "root-authorization-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
     }
   },
   "methods": {

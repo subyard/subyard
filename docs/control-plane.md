@@ -454,6 +454,18 @@ context, reloads persisted configuration where required, converts query errors a
 frame limits. Existing domain operations remain in `internal/application`; `internal/rpc` owns the
 framed protocol and session lifecycle.
 
+`root-authorization-v1` adds `privilege` to the plans of init, provision and resource bring-up: whether
+they use root on the host, in which steps, and how the session would get it.
+`reconcileruntime.Runtime.StageRoot` is the only table of init's root stages. It judges each pending
+stage by the present state, and a fact it cannot read counts as root. A stage behind an unfinished one
+counts only if it is not converged now. Init asks once before its first change when a root step is
+known. A stage that only then turns out to need root asks right before it: earlier stages stay done
+and repeating the command continues there. Root work that the table missed never waits for an answer
+nobody can give: without an operator terminal, `require_root` and `host_sudo` fail at once unless
+root needs no prompt, and the stage ends as the same typed refusal. At a terminal they name the work
+and ask there. `application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
+`StageRoot`; a profile's owner hook declares `owner_service_root`.
+
 `yard-bootstrap-v1` allows an exact `init --profile <preset>` plan to specify `targetYard` on an
 existing owner session. The native loader assesses the preset and absent definition without
 publishing either; confirmation and execution use the ordinary init input and stale-state guards.
@@ -3389,6 +3401,10 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
   Scoped disable and yard rename invoke only that profile's `--remove` with scope `profile`,
   carrying metadata bindings for its declared managed paths so replacement artifacts fail stale
   guards before deletion.
+- `owner_service_root: true` (requires `owner_service`) says that the hook may change the host as
+  root. Core then runs it with `--check-root` before an apply: exit 0 means that applying now needs no
+  root, 1 that it does; any other result counts as root. The check changes nothing and never asks.
+  Without the declaration core expects no root work from the hook.
 - `init_refresh: true` (requires `owner_service`) asks for a best-effort refresh on every
   `yard init` except `--configs`: after the reconcile stages are applied, or without them when
   init is converged, including a no-op init. Core runs `--init-refresh` once per
