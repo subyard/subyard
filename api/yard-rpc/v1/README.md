@@ -473,14 +473,20 @@ password that the session cannot ask for).
 
 `network.status` is the network policy of the host as `yard network status` reads it. It
 covers all local yards and changes nothing. `isolation` has the `desired` mode
-and the `applied` one. `convergence` is `converged`, `drifted` or `unknown`: `unknown` means
-that some yards could not be read and nothing is wrong with the others. `unread` names those
-yards with the `reason`; a yard with two reasons appears twice. `links` connect two yards in both directions.
-`ports` let yard `from` reach one port of yard `to`; one with a `profile` is declared by
-that environment profile and follows it. Links and ports have no effect while isolation is off,
-and may name an unread yard by its stable ID. `diagnostic` explains a drift, or a finding
-that needs no repair, to people. The answer leaves out the host and LAN services that profiles
-open under isolation; `yard network status` shows them. Each list has at most 1024 entries
+and the `applied` one. `convergence` is `converged`, `drifted` or `unknown`. `drifted` means that a
+difference was found. `unknown` means that none was found, but some yards could not be read
+or the host could not be compared with the policy: do not suggest a reconcile then. `unread` names the
+yards that could not be read with the `reason`; a yard with two reasons appears twice.
+
+`links` connect two yards in both directions. `ports` let yard `from` reach one port of yard `to`.
+`services` are the exceptions from isolation: yard `from` may also reach this port of the host's bridge address
+(`destination` `gateway`) or of a network beyond the host (`lan`); the answer does not name the address,
+so two entries can look alike. An entry with a `profile` is declared by that environment profile and
+follows it. These lists have no effect while isolation is off, and may name an unread yard by its
+stable ID. `diagnostic` explains to people a drift, a comparison that failed, or a finding that
+needs no repair.
+
+Each list has at most 1024 entries
 and each text 8192 bytes; a larger answer is refused with `query_too_large`. When
 Incus does not answer, the error is `incus_disconnected`; another failed read of the policy
 or of the list of yards is `operation_failed`.

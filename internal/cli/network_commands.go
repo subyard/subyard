@@ -338,7 +338,10 @@ func (cli *CLI) networkStatus(ctx context.Context, loaded config.Loaded) (yardne
 	if driftErr := service.CheckEgress(ctx, loaded.Context.IncusBridge); driftErr != nil {
 		// Without isolation a foreign bridge port is a finding, not drift.
 		var finding *yardnetwork.BridgePortError
-		if !errors.As(driftErr, &finding) || driftErr != error(finding) || status.Isolation || status.AppliedIsolation {
+		var unread yardnetwork.ReadError
+		if errors.As(driftErr, &unread) {
+			status.Converged, status.Unchecked = false, domain.CollectOrderedRefusals(status.Unchecked, driftErr)
+		} else if !errors.As(driftErr, &finding) || driftErr != error(finding) || status.Isolation || status.AppliedIsolation {
 			status.Converged, status.Drifted = false, true
 		}
 		status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
@@ -447,7 +450,10 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if err != nil {
 			return err
 		}
-		converged := map[string]string{yardnetwork.Converged: "true", yardnetwork.Drifted: "false", yardnetwork.ConvergenceUnknown: "unknown"}[status.Convergence()]
+		converged := strconv.FormatBool(status.Converged)
+		if status.OnlyUnread() {
+			converged = "unknown"
+		}
 		if len(status.Unread) != 0 {
 			notChecked := domain.CollectOrderedRefusals(yardnetwork.UnreadRefusals(status.Unread, yardnetwork.NotChecked)...).Error()
 			status.Diagnostic = strings.TrimSuffix(notChecked+"; "+status.Diagnostic, "; ")

@@ -71,6 +71,9 @@ type Status struct {
 	// Drifted reports a finding among the yards that were checked. Without
 	// one, a status with Unread yards is unknown rather than not converged.
 	Drifted bool `json:"-"`
+	// Unchecked is why the host could not be compared with the policy, also
+	// when another part of the check found drift. Converged is then false.
+	Unchecked error `json:"-"`
 }
 
 // The values of Convergence.
@@ -86,10 +89,15 @@ func (status Status) Convergence() string {
 	switch {
 	case status.Drifted:
 		return Drifted
-	case len(status.Unread) != 0:
+	case len(status.Unread) != 0 || status.Unchecked != nil:
 		return ConvergenceUnknown
 	}
 	return Converged
+}
+
+// OnlyUnread reports that nothing but the unread yards keeps Converged false.
+func (status Status) OnlyUnread() bool {
+	return len(status.Unread) != 0 && !status.Drifted && status.Unchecked == nil
 }
 
 // UnreadYard is a registered yard whose settings or saved binding could not
@@ -179,6 +187,7 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 		}
 	}
 	snapshot, unread, err := s.inspectReadable(ctx, stored.Policy, yards, unread)
+	unchecked := err
 	var plan Plan
 	if err == nil {
 		s.PairSource = s.keepUnnamedPairs(stored.Policy, snapshot.Unread)
@@ -188,7 +197,7 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 		// A failed declaration does not hide those that resolved unsaved.
 		diagnostics := append([]string{err.Error()}, unsavedDeclarations(stored.Policy, plan.Snapshot)...)
 		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall,
-			Unread: unread, Drifted: true}, nil
+			Unread: unread, Drifted: unchecked == nil, Unchecked: unchecked}, nil
 	}
 	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed && len(unread) == 0, HostFirewall: hostFirewall,
 		Unread: unread, Drifted: plan.Changed}

@@ -30,6 +30,22 @@
         "port": 53
       }
     ],
+    "services": [
+      {
+        "from": "alpha",
+        "protocol": "tcp",
+        "port": 5432,
+        "destination": "gateway",
+        "profile": "demo"
+      },
+      {
+        "from": "alpha",
+        "protocol": "tcp",
+        "port": 443,
+        "destination": "lan",
+        "profile": "demo"
+      }
+    ],
     "unread": [
       {
         "yard": "beta",

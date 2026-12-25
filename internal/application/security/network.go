@@ -119,7 +119,7 @@ func (audit NetworkAudit) Findings(ctx context.Context, egress *Egress) (failure
 	if !active {
 		warnings = append(warnings, "yard network isolation is off: Subyard does not restrict this yard's access to the host, the LAN, the tailnet and other yards")
 	}
-	if !status.Converged && (len(notChecked) == 0 || status.Drifted) {
+	if !status.Converged && !status.OnlyUnread() {
 		reason := errors.New("yard network policy is not converged; run yard network reconcile")
 		if status.Diagnostic != "" {
 			reason = errors.New("yard network policy is not converged: " + status.Diagnostic)

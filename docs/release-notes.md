@@ -104,8 +104,8 @@
 
 ### Yard RPC: network state
 
-- `network.status` returns whether yards are isolated, the links and ports between them, whether the
-  policy is applied, and the yards that could not be checked with the reason.
+- `network.status` returns whether yards are isolated, the links and ports between them, the host and
+  LAN services that stay open to them, whether the policy is applied, and the yards that could not be checked with the reason.
 
 ### Faster commands
 

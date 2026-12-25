@@ -39,11 +39,11 @@
         "properties": {
           "a": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 255
           },
           "b": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 255
           }
         },
         "required": [
@@ -61,11 +61,11 @@
         "properties": {
           "from": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 255
           },
           "to": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 255
           },
           "protocol": {
             "type": "string",
@@ -82,7 +82,7 @@
           },
           "profile": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 255
           }
         },
         "required": [
@@ -90,6 +90,51 @@
           "to",
           "protocol",
           "port"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "services": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "protocol": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "tcp",
+              "udp"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "destination": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "gateway",
+              "lan"
+            ]
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "from",
+          "protocol",
+          "port",
+          "destination"
         ],
         "additionalProperties": false
       }
@@ -102,7 +147,7 @@
         "properties": {
           "yard": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 255
           },
           "reason": {
             "type": "string",
@@ -127,6 +172,7 @@
     "convergence",
     "links",
     "ports",
+    "services",
     "unread"
   ],
   "additionalProperties": false
