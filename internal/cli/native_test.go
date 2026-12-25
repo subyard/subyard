@@ -1569,7 +1569,7 @@ fi
 		Stdin: strings.NewReader("operator input\n"), Stdout: &diagnostics, Stderr: &diagnostics,
 	})
 	program.operatorTerminal = func() bool { return true }
-	if err := program.prepareNetworkManagerPrivileges(
+	if err := program.prepareSudoPrivileges(
 		context.Background(), &diagnostics, 1000, "start",
 	); err != nil {
 		t.Fatal(err)
@@ -1582,19 +1582,6 @@ fi
 		!strings.Contains(diagnostics.String(), "authorizing") {
 		t.Fatalf("sudo authorization was not explicit: log=%q diagnostics=%q", payload, diagnostics.String())
 	}
-
-	writeCLIFile(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\nprintf 'inactive\\n'\nexit 3\n", 0o700)
-	if err := os.Remove(logPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := program.prepareNetworkManagerPrivileges(
-		context.Background(), &diagnostics, 1000, "start",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("inactive NetworkManager invoked sudo: %v", err)
-	}
 }
 
 func TestSudoPreauthorizationIsProcessLocal(t *testing.T) {
@@ -1602,11 +1589,12 @@ func TestSudoPreauthorizationIsProcessLocal(t *testing.T) {
 	root, environment := fixture.Root, fixture.Environment
 	program := fixture.New(Options{
 		RepositoryRoot: root,
-		Environment:    append(environment, "SUBYARD_SUDO_PREAUTHORIZED=1"),
+		Environment:    append(environment, "SUBYARD_SUDO_PREAUTHORIZED=1", "SUBYARD_ROOT_REFUSAL=/foreign"),
 	})
-	if program.env["SUBYARD_SUDO_PREAUTHORIZED"] != "" ||
-		program.baseEnv["SUBYARD_SUDO_PREAUTHORIZED"] != "" {
-		t.Fatal("CLI inherited sudo preauthorization from another process")
+	for _, name := range []string{"SUBYARD_SUDO_PREAUTHORIZED", "SUBYARD_ROOT_REFUSAL"} {
+		if program.env[name] != "" || program.baseEnv[name] != "" {
+			t.Fatalf("CLI inherited %s from another process", name)
+		}
 	}
 }
 
@@ -5654,10 +5642,10 @@ func TestRollbackPreparationIsPresentedAsItsOwnResult(t *testing.T) {
 		!strings.Contains(output, "Status: migration-required") || !strings.Contains(output, "Next: run yard update --rollback") {
 		t.Fatalf("preparation output = %q", output)
 	}
-	if err := program.beginUpdateHistory(domain.OperationPlan{OperationID: "op-1"}, execution); err != nil || execution.history != nil {
+	if err := program.beginUpdateHistory(t.Context(), domain.OperationPlan{OperationID: "op-1"}, execution); err != nil || execution.history != nil {
 		t.Fatalf("preparation began update history: %v", err)
 	}
-	if err := program.recordUpdateTerminal([]string{"--rollback"}, "op-1", "confirmation", "declined", "operator_declined", execution); err != nil {
+	if err := program.recordUpdateTerminal(t.Context(), []string{"--rollback"}, "op-1", "confirmation", "declined", "operator_declined", execution); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {

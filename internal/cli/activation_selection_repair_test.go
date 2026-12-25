@@ -170,7 +170,7 @@ func TestActivationProfileSelectionRepairEmptySelectionDoesNotExpand(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := config.WithEnvironmentProfiles(before, nil)
+	after, err := plannedProfileList(before, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,11 +192,11 @@ func TestActivationProfileSelectionRepairRejectsNamedDescriptorOnlyExpansion(t *
 	}
 	before.Context.YardName = "neighbor"
 	before.Environment = maps.Clone(before.Environment)
-	before, err = config.WithEnvironmentProfiles(before, nil)
+	before, err = plannedProfileList(before, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := config.WithEnvironmentProfiles(before, []string{"fixture-neighbor"})
+	after, err := plannedProfileList(before, []string{"fixture-neighbor"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +296,9 @@ func testActivationSelectionRepairConsent(t *testing.T, selection activationSele
 			t.Fatal("source consent or separate activation boundary missing")
 		}
 		want := selection.key + "='" + selection.reduced + "'\n"
+		if arguments[0] == "profile" {
+			want = "ENVIRONMENT_PROFILES_REMOVE='" + arguments[2] + "'\n"
+		}
 		if !yard {
 			want = "# preserve unrelated records\n" + want + "SSH_PORT=2398\n"
 		} else if !bytes.Equal(before, mustReadConfigFixture(t, path)) {
@@ -1112,7 +1115,7 @@ func TestActivationSelectionRepairCanDisableRemovedProfile(t *testing.T) {
 		t.Fatalf("removed selection trapped recovery: %d %s %s", code, stdout.String(), stderr.String())
 	}
 	local := mustReadConfigFixture(t, filepath.Join(home, "yards/default/config.env"))
-	if !strings.Contains(string(local), "ENVIRONMENT_PROFILES='neighbor'") || !bytes.Equal(before, mustReadConfigFixture(t, journalPath)) {
+	if !strings.Contains(string(local), "ENVIRONMENT_PROFILES_REMOVE='removed-profile'") || !bytes.Equal(before, mustReadConfigFixture(t, journalPath)) {
 		t.Fatal("selection repair changed history or lost neighboring selection")
 	}
 }

@@ -474,15 +474,6 @@ func (runtime Runtime) IntegrationScope() (string, []string, error) {
 	return runtime.integrationScopePhase("inspect")
 }
 
-// IntegrationScopeWithSourceReader computes only desired identity from prepared
-// source bytes. Mutation and native observation readers are unchanged.
-func (runtime Runtime) IntegrationScopeWithSourceReader(reader func(config.MaterializedAsset) ([]byte, error)) (string, []string, error) {
-	if reader == nil {
-		return "", nil, errors.New("prospective integration source reader is unavailable")
-	}
-	return runtime.integrationScopeWithSourceReader("inspect", reader)
-}
-
 func (runtime Runtime) integrationScopePhase(phase string) (string, []string, error) {
 	return runtime.integrationScopeWithSourceReader(phase, runtime.SourceReader)
 }
@@ -1285,9 +1276,7 @@ func reconcileIntegrationsStep(selection string) string {
 // PrepareLegacyIntegrationAdoption returns an opt-in runtime only for an
 // existing running yard with exact selected legacy artifacts to adopt.
 func (runtime Runtime) PrepareLegacyIntegrationAdoption(ctx context.Context) (Runtime, IntegrationPlan, error) {
-	return runtime.prepareLegacyIntegrationAdoptionWithSourceReader(ctx, runtime.SourceReader)
-}
-func (runtime Runtime) prepareLegacyIntegrationAdoptionWithSourceReader(ctx context.Context, reader func(config.MaterializedAsset) ([]byte, error)) (Runtime, IntegrationPlan, error) {
+	reader := runtime.SourceReader
 	if ready, err := runtime.incusReady(ctx); err != nil || !ready {
 		return runtime, IntegrationPlan{}, err
 	}
@@ -1751,24 +1740,6 @@ func (plan IntegrationPlan) withInstance(instance ports.InstanceInfo) (Integrati
 	parts[0] = plan.Scope
 	plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
 	return plan, nil
-}
-
-// PrepareSourceIntegrationPlan retains the full native ownership, adoption and
-// readiness plan while projecting only prepared source content.
-func (runtime Runtime) PrepareSourceIntegrationPlan(ctx context.Context, reader func(config.MaterializedAsset) ([]byte, error), allowAdoption bool) (IntegrationPlan, error) {
-	if reader == nil {
-		return IntegrationPlan{}, errors.New("prospective integration source reader is unavailable")
-	}
-	candidate := runtime
-	if allowAdoption {
-		var err error
-		candidate, _, err = runtime.prepareLegacyIntegrationAdoptionWithSourceReader(ctx, reader)
-		if err != nil {
-			return IntegrationPlan{}, err
-		}
-	}
-	plan, _, err := candidate.observeIntegrationsWithSourceReader(ctx, "inspect", reader)
-	return plan, err
 }
 
 func (runtime Runtime) ApplyIntegrations(ctx context.Context, plan IntegrationPlan) error {

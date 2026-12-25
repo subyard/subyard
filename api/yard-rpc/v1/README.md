@@ -41,6 +41,11 @@ within the same text bounds. Its error `message` stays self-contained for
 clients and relays that do not read `data`: one plain-text line of at most 2048
 bytes with the outcome message and release state, the next step and every cause
 with its resource and retry.
+A refusal with source `host` means that a step needs root on the owner host and did
+not get it: `root-authorization-unavailable` (this session cannot ask),
+`root-authorization-failed` (asked and not granted) or
+`root-authorization-not-session-wide` (granted, but not for the commands that use it).
+Steps completed before it stay done; plan the same command again to continue.
 Other errors carry no `data`. A client skips a refusal whose `source` it does
 not know and treats the data as `incomplete`. `data` is optional: older clients
 ignore it, and older owners omit it, in which case clients keep their fixed text
@@ -222,6 +227,21 @@ expired plans fail closed. `confirmed:false` does not consume the plan.
 at the existing write boundary. Clients never synthesize broader desired state or
 translate a failed exact plan into another mutation pathway.
 
+With capability `root-authorization-v1`, a plan of `init`, `provision` or a resource
+bring-up carries `privilege`: whether it uses root on the owner host, judged by the
+state seen while planning.
+
+- `root` is `none`, `required`, or `conditional` when an earlier step may still make
+  the root work unnecessary.
+- `steps` lists the ids of the plan steps that may use root.
+- `authorization` says how this owner session would get root: `ready` (nothing to
+  ask), `prompt` or `unavailable`, with the `reason` `no-helper` (nobody to ask in this
+  session) or `no-sudo`. It is absent when `root` is `none`.
+
+`none` is not a promise. A step that unexpectedly needs root asks right before it, and
+without an authorization the operation fails there with a `host` refusal. A plan without
+`privilege` says nothing about root.
+
 `yard-bootstrap-v1` additionally permits `operation.plan` to specify `targetYard`
 only for exact `init` with `--profile` and a safe non-default yard name. Send it
 through an existing owner session. The native preset loader and init preparation
@@ -282,6 +302,12 @@ instance identity returns `owner_context_changed` and requires reconnecting.
 descriptors, legacy provision hooks and resource-only profiles. Selection comes
 from the owner's existing effective configuration and descriptor defaults;
 provenance preserves scope/role/status without source paths.
+A profile's optional `provenance` lists the settings levels that decide about it,
+in rising precedence: `default`, `list` (named by the full list), `excluded` (absent
+from it), `add` or `remove`. The last entry decides, the earlier ones are overridden;
+`default` has no scope or role. `reason` is `excluded-by-removal` when a level's
+`ENVIRONMENT_PROFILES_REMOVE` drops the profile. For settings with `merge:union`,
+`settings.list` reports as `value` the names that all effective levels contribute.
 `hasYardPreset` reports a protected regular non-symlink shipped `yard.env`;
 it exposes no preset content or path. The native loader validates the selected
 preset when planning a named yard. Dedicated and

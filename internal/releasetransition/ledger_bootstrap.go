@@ -4,14 +4,14 @@ import "errors"
 
 // initialLedgerAdmitted admits absent migration history under a retired floor
 // only for the initial self-activation of a fresh installation: the active
-// release activates itself with no predecessor, source ingress or replacement.
+// release activates itself with no predecessor or replacement.
 // Its first ledger step publishes the floor-based ledger from absence. A retry
 // of that unfinished initial journal is admitted too. Every other absence,
 // including a completed journal whose history was lost, needs manual repair.
 func (transition *V2Transition) initialLedgerAdmitted(observation v2Observation) bool {
 	options := transition.options
 	if options.Direction != DirectionActivateTarget || observation.goal.Direction != DirectionActivateTarget ||
-		options.SourceIngress != nil || options.Replacement != nil || options.MigrationOwnerReplacement != nil ||
+		options.Replacement != nil ||
 		observation.replacement != nil || !initialReleasePair(options.Releases) ||
 		observation.links.Active != observation.goal.Target || observation.links.Previous != nil {
 		return false
@@ -52,15 +52,15 @@ const (
 // floor (cause) for a forward goal of candidate. The installer runs only the
 // migrate step it names; every other state is the returned blocker. Callers
 // first admit the candidate's own initial self-activation.
-func RetiredHistoryOwner(cause error, journal *JournalRecord, links ReleaseLinks, candidate ReleaseID, ingress bool) (HistoryOwnerStep, Blocker) {
+func RetiredHistoryOwner(cause error, journal *JournalRecord, links ReleaseLinks, candidate ReleaseID) (HistoryOwnerStep, Blocker) {
 	var refusal migrationBlockerError
 	if !errors.As(cause, &refusal) {
 		refusal = ErrMigrationLedgerAbsent.(migrationBlockerError)
 	}
 	blocker := refusal.Blocker
-	installed := links.Active != candidate && links.Previous == nil && !ingress
+	installed := links.Active != candidate && links.Previous == nil
 	switch {
-	case links.Active != candidate && !ingress && journal != nil && journal.Checkpoint == JournalComplete &&
+	case links.Active != candidate && journal != nil && journal.Checkpoint == JournalComplete &&
 		journal.SourceIngress == nil && journal.Goal.Target == links.Active && errors.Is(cause, ErrMigrationLedgerBelowFloor):
 		// Completed history the active release never compacted into a checkpoint
 		// is still that release's to convert.
@@ -118,6 +118,6 @@ func InspectRetiredHistoryOwner(configHome string, registryPayload []byte, links
 		}
 		journal = &parsed
 	}
-	step, _ := RetiredHistoryOwner(cause, journal, links, candidate, false)
+	step, _ := RetiredHistoryOwner(cause, journal, links, candidate)
 	return step, nil
 }

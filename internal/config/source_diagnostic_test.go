@@ -236,10 +236,11 @@ func TestDiagnoseRendersEveryClassifiedRefusalWithoutValues(t *testing.T) {
 		fmt.Errorf("%w in /secret/SENTINEL", domain.NewConfigRefusal(domain.ConfigRoleForbidsCodingTools)),
 		namedRefusal(domain.ConfigRoleForbidsSetting, domain.ConfigSettingName, "AGENT_SAMPLE_SOURCE"),
 	}
-	err := validateProfileConstraints(root, "default", environment{
+	constraints := validateProfileConstraints(root, "default", environment{
 		"ENVIRONMENT_PROFILES": "route-client", "EXCLUSIVE_ENVIRONMENT_PROFILE": "route-client",
 		"ALLOWS_HOST_ACCESS": "false", "HOST_LINKS": "SENTINEL", "FORWARD_SSH_AGENT": "SENTINEL",
-	}, prior...)
+	})
+	err := domain.CollectRefusals(append(prior, refusalCauses(constraints)...)...)
 	diagnostic := Diagnose("", fmt.Errorf("yard default: %w", err))
 	want := []string{
 		"exclusive environment profiles require a dedicated named yard",
@@ -432,7 +433,8 @@ func TestEnvironmentProfileResolutionReportsEveryBrokenPackage(t *testing.T) {
 		}
 		testkit.WriteFile(t, filepath.Join(root, "profiles", name, "profile.conf"), []byte("PROVISION_SCOPE=unknown\n"), 0o644)
 	}
-	_, err := resolveEnvironmentProfiles(root, "named", environment{"ENVIRONMENT_PROFILES": "one two"}, Catalog{})
+	_, err := resolveEnvironmentProfiles(root, "named", environment{}, Catalog{},
+		[]ProfileLevel{{Scope: ScopeYard, Values: map[string]string{ProfileListSetting: "one two"}}}, nil)
 	if got := strings.Join(Diagnose("", err).Refusals, "; "); got != `profile "one" has an unsupported PROVISION_SCOPE; profile "two" has an unsupported PROVISION_SCOPE` {
 		t.Fatalf("profile resolution refusals = %q", got)
 	}
@@ -444,5 +446,23 @@ func TestLongMetadataPathKeepsBothEndsAndValidUTF8(t *testing.T) {
 	if len(display) > 256 || !utf8.ValidString(display) || !strings.HasPrefix(display, "/owner/") ||
 		!strings.Contains(display, "...") || !strings.HasSuffix(display, "/yards/default/config.env") {
 		t.Fatalf("bounded path = %q", display)
+	}
+}
+
+// The text of a load refusal hides the paths of the sources it collects, so the
+// owner's stderr must not replace it with their details.
+func TestOwnerSourceDiagnosticKeepsALoadRefusal(t *testing.T) {
+	source := func(name string) error {
+		return OwnerMetadataError("/private/"+name, "record "+name, "invalid", "", nil)
+	}
+	nested := domain.CollectRefusals(source("a"), source("b"))
+	for _, cause := range []error{source("a"), nested, fmt.Errorf("label: %w", nested)} {
+		if message, local := OwnerSourceDiagnostic(fmt.Errorf("load: %w", &LoadError{cause: cause})); local || strings.Contains(message, "/private") {
+			t.Errorf("owner diagnostic of %v = %q", cause, message)
+		}
+	}
+	message, local := OwnerSourceDiagnostic(domain.CollectRefusals(&LoadError{cause: source("a")}, source("b")))
+	if !local || strings.Contains(message, "/private/a") || !strings.Contains(message, "/private/b") {
+		t.Errorf("mixed owner diagnostic = %q", message)
 	}
 }

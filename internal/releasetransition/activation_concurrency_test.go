@@ -3,7 +3,6 @@ package releasetransition
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -18,9 +17,6 @@ type callbackActivationObserver struct {
 func (observer callbackActivationObserver) ID() string { return observer.id }
 func (observer callbackActivationObserver) Observe(ctx context.Context, _ ReleasePair, _ ReleaseLinks) (V2ActivationObservation, error) {
 	return observer.observe(ctx)
-}
-func (observer callbackActivationObserver) ObserveProspective(ctx context.Context, pair ReleasePair, links ReleaseLinks, _ V2SettingsSnapshotView) (V2ActivationObservation, error) {
-	return observer.Observe(ctx, pair, links)
 }
 func (callbackActivationObserver) Reconcile(context.Context, ReleaseLinks) error {
 	return errors.New("observation must not reconcile")
@@ -117,54 +113,42 @@ func TestActivationObservationBoundsOverlapAndReducesInOrder(t *testing.T) {
 	}
 }
 
-func TestActivationObservationKeepsDefaultAndProspectiveCallsSerial(t *testing.T) {
-	for _, prospective := range []bool{false, true} {
-		t.Run(fmt.Sprintf("prospective=%t", prospective), func(t *testing.T) {
-			started := make(chan string, 2)
-			release := make(chan struct{})
-			transition := &V2Transition{}
-			for _, id := range []string{"a", "b"} {
-				observer := callbackActivationObserver{id: id, observe: func(ctx context.Context) (V2ActivationObservation, error) {
-					started <- id
-					if id == "a" {
-						select {
-						case <-release:
-						case <-ctx.Done():
-							return V2ActivationObservation{}, ctx.Err()
-						}
-					}
-					return V2ActivationObservation{Actual: digestA, Desired: digestA, Converged: true}, nil
-				}}
-				if prospective {
-					transition.options.Reconcilers = append(transition.options.Reconcilers, concurrentActivationObserver{observer})
-				} else {
-					transition.options.Reconcilers = append(transition.options.Reconcilers, observer)
+func TestActivationObservationKeepsDefaultCallsSerial(t *testing.T) {
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	transition := &V2Transition{}
+	for _, id := range []string{"a", "b"} {
+		transition.options.Reconcilers = append(transition.options.Reconcilers, callbackActivationObserver{id: id, observe: func(ctx context.Context) (V2ActivationObservation, error) {
+			started <- id
+			if id == "a" {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return V2ActivationObservation{}, ctx.Err()
 				}
 			}
-			observation := v2Observation{}
-			if prospective {
-				observation.prospectiveSettings = v2MemorySettingsView{}
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- transition.observeActivation(ctx, &observation) }()
-			if id := receiveActivationStart(t, started); id != "a" {
-				t.Fatalf("first serial observer = %s", id)
-			}
-			select {
-			case id := <-started:
-				t.Fatalf("serial observer %s overlapped", id)
-			default:
-			}
-			close(release)
-			if id := receiveActivationStart(t, started); id != "b" {
-				t.Fatalf("second serial observer = %s", id)
-			}
-			if err := <-done; err != nil || !observation.activationFixed {
-				t.Fatalf("serial observation = %+v, err=%v", observation, err)
-			}
-		})
+			return V2ActivationObservation{Actual: digestA, Desired: digestA, Converged: true}, nil
+		}})
+	}
+	observation := v2Observation{}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- transition.observeActivation(ctx, &observation) }()
+	if id := receiveActivationStart(t, started); id != "a" {
+		t.Fatalf("first serial observer = %s", id)
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("serial observer %s overlapped", id)
+	default:
+	}
+	close(release)
+	if id := receiveActivationStart(t, started); id != "b" {
+		t.Fatalf("second serial observer = %s", id)
+	}
+	if err := <-done; err != nil || !observation.activationFixed {
+		t.Fatalf("serial observation = %+v, err=%v", observation, err)
 	}
 }
 

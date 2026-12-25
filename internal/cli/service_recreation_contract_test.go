@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
-	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -100,7 +99,7 @@ func TestLegacyTestYardIsLeftToItsRecreation(t *testing.T) {
 	t.Run("readiness-warning", func(t *testing.T) {
 		program, home := legacyTestYardFixture(t)
 		request := releasetransition.ProcessRequest{ConfigHome: home}
-		applicability, err := program.brokerActivationWithFiles(request, nil).inspectApplicability(context.Background())
+		applicability, err := program.brokerActivationReconciler(request).(*activationStageReconciler).inspectApplicability(context.Background())
 		if err != nil || !slices.Contains(applicability.warnings, legacyTestYardWarning) {
 			t.Fatalf("legacy warning: %+v %v", applicability, err)
 		}
@@ -129,37 +128,10 @@ func TestLegacyTestYardIsLeftToItsRecreation(t *testing.T) {
 		if !ok {
 			t.Fatal("registered yard migration owner changed type")
 		}
-		if targets, err := owner.LoadTargets(context.Background(), nil); err != nil || len(targets) != 0 {
+		if targets, err := owner.LoadTargets(context.Background()); err != nil || len(targets) != 0 {
 			t.Fatalf("legacy yard became a migration target: %+v %v", targets, err)
 		}
 	})
-}
-
-// Prospective materialized activation leaves a staged legacy yard to its recreation.
-func TestPreparedActivationSkipsLegacyTestYard(t *testing.T) {
-	fixture := newSourceScopeFixture(t)
-	reconciler := fixture.reconciler(false).materializedConfigActivationReconciler
-	reconciler.allLocal = true
-	releases := releasetransition.ReleasePair{From: "release-b", Target: "release-b"}
-	plan := func(names []string, snapshots map[string]config.PersistentFileSnapshot) releasetransition.V2SourceActivationPlan {
-		t.Helper()
-		view := preparedActivationSnapshotFixture{home: fixture.configHome, names: names, snapshots: snapshots}
-		projected, err := reconciler.PrepareSourceActivation(context.Background(), releases, releasetransition.ReleaseLinks{}, releasetransition.V2SourceActivationView{Settings: view})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return projected
-	}
-	names, err := config.YardNames(fixture.configHome)
-	if err != nil {
-		t.Fatal(err)
-	}
-	without := plan(names, map[string]config.PersistentFileSnapshot{})
-	legacy := filepath.Join(fixture.configHome, "yards", legacyTestYardName, "config.env")
-	with := plan(append(slices.Clone(names), legacyTestYardName), map[string]config.PersistentFileSnapshot{legacy: {Exists: true, Content: []byte("SSH_PORT=2240\n")}})
-	if with.Desired != without.Desired {
-		t.Fatal("prospective activation planned the legacy yard")
-	}
 }
 
 // A same-release repair caches each yard's installed view. Teardown still uses
@@ -226,7 +198,7 @@ func TestReleaseTransitionIngressBindsServiceRecreation(t *testing.T) {
 	var broker *activationStageReconciler
 	releaseTransitionExecutor = func(_ context.Context, _ string, _ releasetransition.ProcessRequest, _ func(releasetransition.PlanToken, releasetransition.Authorization) bool,
 		reconcilers []releasetransition.V2ActivationReconciler, _ []string,
-		_ func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error), _ ...*releasetransition.ActivationOnlyRecoveryRequest,
+		_ ...*releasetransition.ActivationOnlyRecoveryRequest,
 	) (releasetransition.ProcessResponse, error) {
 		for _, owner := range reconcilers {
 			if stage, ok := owner.(*activationStageReconciler); ok && stage.ID() == "test-vm-broker" {
@@ -243,26 +215,19 @@ func TestReleaseTransitionIngressBindsServiceRecreation(t *testing.T) {
 	}
 }
 
-// productionBroker is the shipped broker owner, with its projection of
-// prepared settings, bound to the recreation fixture's runtime and children.
-func productionBroker(t *testing.T) (*CLI, *activationStageReconciler, *serviceRecreationCalls, *int) {
+// productionBroker is the shipped broker owner bound to the recreation fixture's runtime and children.
+func productionBroker(t *testing.T) (*CLI, *activationStageReconciler, *serviceRecreationCalls) {
 	t.Helper()
 	program, _, _, fixture, calls := serviceRecreationFixtureFor(t, "test-vm-broker")
 	home := environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME")
-	broker := program.brokerActivationWithFiles(releasetransition.ProcessRequest{ConfigHome: home}, nil)
+	broker := program.brokerActivationReconciler(releasetransition.ProcessRequest{ConfigHome: home}).(*activationStageReconciler)
 	broker.platform, broker.recreation = fixture.platform, fixture.recreation
-	projections := new(int)
-	project := broker.sourceActivation
-	broker.sourceActivation = func(ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks, view releasetransition.V2SourceActivationView) (releasetransition.V2SourceActivationPlan, error) {
-		*projections++
-		return project(ctx, releases, links, view)
-	}
-	return program, broker, calls, projections
+	return program, broker, calls
 }
 
 func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 	fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
-	program, broker, calls, _ := productionBroker(t)
+	program, broker, calls := productionBroker(t)
 	brokerRoot := program.options.RepositoryRoot
 	// A retiring registry refuses an installation without migration history.
 	registry, err := os.ReadFile(shippedRegistryPath(t))
@@ -280,7 +245,7 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 	}
 	refuse := func(releasetransition.PlanToken, releasetransition.Authorization) bool { return false }
 	response, err := executeReleaseTransitionRequest(context.Background(), brokerRoot, request, refuse,
-		[]releasetransition.V2ActivationReconciler{broker}, nil, nil)
+		[]releasetransition.V2ActivationReconciler{broker}, nil)
 	if err != nil || response.Inspection == nil {
 		t.Fatalf("inspect changed broker engine: %#v %v", response, err)
 	}
@@ -390,9 +355,7 @@ func TestUpdateConfirmationKeepsUncoveredReleaseSteps(t *testing.T) {
 }
 
 // brokerUpdate runs `yard update` through the engine with the broker owner.
-// With pending source work the engine first projects the broker's Desired
-// from the imported settings, then verifies it against the native one.
-func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler, pendingSource bool) func() releasetransition.ProcessResponse {
+func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler) func() releasetransition.ProcessResponse {
 	t.Helper()
 	root := program.options.RepositoryRoot
 	home := environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME")
@@ -402,15 +365,6 @@ func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler,
 	}
 	writeReleaseTransitionTestFile(t, filepath.Join(root, "config", "release-transition.json"), payload, 0o600)
 	seedRetiredFloorLedger(t, home, payload)
-	var ingressFactory func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error)
-	if pendingSource {
-		// The broker yard's port still comes from Git settings; the update
-		// imports the same effective port into its local settings first.
-		writeConfigCommandFile(t, filepath.Join(home, "yards/fixture-runtime/config.env"), "YARD_KIND=container\n")
-		writeConfigCommandFile(t, filepath.Join(home, config.GitSettingsRelativePath, "yards/fixture-runtime/config.env"), "SSH_PORT=3333\n")
-		ingress := &brokerSourceIngress{t: t, home: home}
-		ingressFactory = func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error) { return ingress, nil }
-	}
 	runtimeRoot := testkit.TempDir(t)
 	for _, release := range []string{"release-a", "release-b"} {
 		if err := os.MkdirAll(filepath.Join(runtimeRoot, "releases", release), 0o700); err != nil {
@@ -429,7 +383,7 @@ func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler,
 		inspect := request
 		inspect.Mode = releasetransition.ProcessInspect
 		inspected, err := executeReleaseTransitionRequest(context.Background(), root, inspect, verify,
-			[]releasetransition.V2ActivationReconciler{broker}, nil, ingressFactory)
+			[]releasetransition.V2ActivationReconciler{broker}, nil)
 		if err != nil || inspected.Inspection == nil {
 			t.Fatalf("inspect: %#v %v", inspected, err)
 		}
@@ -437,63 +391,12 @@ func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler,
 		converge.Mode = releasetransition.ProcessConverge
 		converge.Execution = &releasetransition.Execution{Plan: inspected.Inspection.Plan, Authorization: "confirmed"}
 		converged, err := executeReleaseTransitionRequest(context.Background(), root, converge, verify,
-			[]releasetransition.V2ActivationReconciler{broker}, nil, ingressFactory)
+			[]releasetransition.V2ActivationReconciler{broker}, nil)
 		if err != nil || converged.Outcome == nil {
 			t.Fatalf("converge: %#v %v", converged, err)
 		}
 		return converged
 	}
-}
-
-// brokerSourceIngress imports the broker yard's local settings as pending
-// source work; its prospective view already holds the imported file.
-type brokerSourceIngress struct {
-	t        *testing.T
-	home     string
-	imported bool
-}
-
-func (source *brokerSourceIngress) path() string {
-	return filepath.Join(source.home, "yards", "fixture-runtime", "config.env")
-}
-
-func (source *brokerSourceIngress) Inspect(context.Context, *releasetransition.V2IngressBinding) (releasetransition.V2IngressInspection, error) {
-	return releasetransition.V2IngressInspection{
-		Operations: []releasetransition.V2IngressOperation{{
-			Kind: releasetransition.V2SourceImport, Decision: releasetransition.DecisionCanonicalize,
-			Expected: releasetransition.Fingerprint(strings.Repeat("a", 64)),
-			Desired:  releasetransition.Fingerprint(strings.Repeat("b", 64)),
-		}},
-		Prospective: source,
-	}, nil
-}
-
-func (source *brokerSourceIngress) ListYards() ([]string, error) {
-	return config.YardNames(source.home)
-}
-
-func (source *brokerSourceIngress) ReadSnapshot(path string) (config.PersistentFileSnapshot, error) {
-	if path == source.path() {
-		return config.PersistentFileSnapshot{Exists: true, Content: []byte("YARD_KIND=container\nSSH_PORT=3333\n")}, nil
-	}
-	return config.ReadPersistentFileSnapshot(source.home, path)
-}
-
-func (source *brokerSourceIngress) Observe(context.Context, releasetransition.V2IngressStep) (releasetransition.Fingerprint, error) {
-	if source.imported {
-		return releasetransition.Fingerprint(strings.Repeat("b", 64)), nil
-	}
-	return releasetransition.Fingerprint(strings.Repeat("a", 64)), nil
-}
-
-func (source *brokerSourceIngress) Apply(context.Context, releasetransition.V2IngressStep) error {
-	writeReleaseTransitionTestFile(source.t, source.path(), []byte("YARD_KIND=container\nSSH_PORT=3333\n"), 0o600)
-	source.imported = true
-	return nil
-}
-
-func (*brokerSourceIngress) Verify(context.Context, releasetransition.V2IngressStep) error {
-	return nil
 }
 
 // deferBrokerYard models release repair with pending configuration of the
@@ -503,84 +406,38 @@ func deferBrokerYard(program *CLI) {
 	program.activation.pending.record(map[string]bool{"fixture-runtime": true})
 }
 
-// The projection of prepared settings and the native observation derive the
-// same Desired for every broker yard state.
-func TestBrokerProjectionMatchesNativeDesired(t *testing.T) {
-	for _, state := range []string{"absent", "unfinished-init", "running", "deferred"} {
-		t.Run(state, func(t *testing.T) {
-			program, broker, calls, projections := productionBroker(t)
-			home := environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME")
-			switch state {
-			case "absent":
-				delete(calls.incus.Instances, calls.key)
-			case "unfinished-init":
-				half := calls.instance
-				half.Config = maps.Clone(half.Config)
-				half.Config["user.subyard.initialized"] = "false"
-				calls.incus.Instances[calls.key] = half
-			case "deferred":
-				deferBrokerYard(program)
+// An update whose reinstall fails reports its next step; retrying the update
+// finishes the release ready and keeps naming the reinstall, whether the
+// failed install left no runtime or a half-initialized one.
+func TestRetriedUpdateAfterFailedReinstallEndsReadyWithItsNextStep(t *testing.T) {
+	for _, half := range []bool{false, true} {
+		t.Run(fmt.Sprintf("half=%v", half), func(t *testing.T) {
+			program, broker, calls := productionBroker(t)
+			calls.fail, calls.halfInstall = "service", half
+			update := brokerUpdate(t, program, broker)
+			install := "yard service install fixture-service --yard fixture-runtime"
+			failed := update()
+			if failed.Outcome.Status == releasetransition.StatusReady || !strings.Contains(fmt.Sprintf("%+v", *failed.Outcome), install) {
+				t.Fatalf("failed reinstall outcome: %+v", failed.Outcome)
 			}
-			names, err := config.YardNames(home)
-			if err != nil {
-				t.Fatal(err)
+			retried := update()
+			if retried.Outcome.Status != releasetransition.StatusReady ||
+				!slices.ContainsFunc(retried.Outcome.Warnings, func(warning string) bool { return strings.Contains(warning, install) }) {
+				t.Fatalf("retried update outcome: %+v", retried.Outcome)
 			}
-			releases := releasetransition.ReleasePair{From: "release-a", Target: "release-b"}
-			view := releasetransition.V2SourceActivationView{Settings: preparedActivationSnapshotFixture{home: home, names: names}}
-			projected, err := broker.PrepareSourceActivation(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.From}, view)
-			if err != nil || *projections != 1 {
-				t.Fatalf("projection: %+v %v (%d)", projected, err, *projections)
-			}
-			native, err := broker.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.From})
-			if err != nil || native.Desired != projected.Desired {
-				t.Fatalf("native Desired %s differs from projected %s: %v", native.Desired, projected.Desired, err)
+			if want := [][]string{{"stop"}, {"-Y", "fixture-runtime", "teardown", "--yes"}, {"-Y", "fixture-runtime", "service", "install", "fixture-service", "--yard", "fixture-runtime", "--yes"}}; !slices.EqualFunc(calls.calls, want, slices.Equal) {
+				t.Fatalf("retry repeated effects: %v", calls.calls)
 			}
 		})
 	}
 }
 
-// An update whose reinstall fails reports its next step; retrying the update
-// finishes the release ready and keeps naming the reinstall, whether the
-// failed install left no runtime or a half-initialized one, and whether the
-// update also carries pending source work.
-func TestRetriedUpdateAfterFailedReinstallEndsReadyWithItsNextStep(t *testing.T) {
-	for _, half := range []bool{false, true} {
-		for _, pendingSource := range []bool{false, true} {
-			t.Run(fmt.Sprintf("half=%v/pending-source=%v", half, pendingSource), func(t *testing.T) {
-				program, broker, calls, projections := productionBroker(t)
-				calls.fail, calls.halfInstall = "service", half
-				update := brokerUpdate(t, program, broker, pendingSource)
-				install := "yard service install fixture-service --yard fixture-runtime"
-				failed := update()
-				if failed.Outcome.Status == releasetransition.StatusReady || !strings.Contains(fmt.Sprintf("%+v", *failed.Outcome), install) {
-					t.Fatalf("failed reinstall outcome: %+v", failed.Outcome)
-				}
-				retried := update()
-				if retried.Outcome.Status != releasetransition.StatusReady ||
-					!slices.ContainsFunc(retried.Outcome.Warnings, func(warning string) bool { return strings.Contains(warning, install) }) {
-					t.Fatalf("retried update outcome: %+v", retried.Outcome)
-				}
-				if want := [][]string{{"stop"}, {"-Y", "fixture-runtime", "teardown", "--yes"}, {"-Y", "fixture-runtime", "service", "install", "fixture-service", "--yard", "fixture-runtime", "--yes"}}; !slices.EqualFunc(calls.calls, want, slices.Equal) {
-					t.Fatalf("retry repeated effects: %v", calls.calls)
-				}
-				if pendingSource != (*projections != 0) {
-					t.Fatalf("source projections: %d", *projections)
-				}
-				if values, err := config.ReadAssignments(filepath.Join(environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME"), "yards/fixture-runtime/config.env")); err != nil || values["SSH_PORT"] != "3333" {
-					t.Fatalf("pending source work did not finish: %v %v", values, err)
-				}
-			})
-		}
-	}
-}
-
-// An update with pending source work ends ready whatever state the broker
-// yard is in: the engine verifies the projected Desired against the native one.
-func TestUpdateWithPendingSourceWorkEndsReadyForEveryBrokerState(t *testing.T) {
+// An update ends ready whatever state the broker yard is in.
+func TestUpdateEndsReadyForEveryBrokerState(t *testing.T) {
 	install := "yard service install fixture-service --yard fixture-runtime"
 	for _, state := range []string{"absent", "unfinished-init", "running", "deferred"} {
 		t.Run(state, func(t *testing.T) {
-			program, broker, calls, projections := productionBroker(t)
+			program, broker, calls := productionBroker(t)
 			switch state {
 			case "absent":
 				delete(calls.incus.Instances, calls.key)
@@ -594,9 +451,9 @@ func TestUpdateWithPendingSourceWorkEndsReadyForEveryBrokerState(t *testing.T) {
 			case "deferred":
 				deferBrokerYard(program)
 			}
-			outcome := brokerUpdate(t, program, broker, true)().Outcome
-			if outcome.Status != releasetransition.StatusReady || *projections == 0 {
-				t.Fatalf("update with pending source work: %+v (%d projections)", outcome, *projections)
+			outcome := brokerUpdate(t, program, broker)().Outcome
+			if outcome.Status != releasetransition.StatusReady {
+				t.Fatalf("update: %+v", outcome)
 			}
 			if named := slices.ContainsFunc(outcome.Warnings, func(warning string) bool { return strings.Contains(warning, install) }); named != (state == "absent" || state == "unfinished-init") {
 				t.Fatalf("reinstall warning: %v", outcome.Warnings)
@@ -647,7 +504,7 @@ func TestRecreationStartPrerequisitesRefuseBeforeJournalAndTeardown(t *testing.T
 				}
 				return guard.Check(context.Background(), []string{"incusbr0"})
 			}
-			update := brokerUpdate(t, program, broker, false)
+			update := brokerUpdate(t, program, broker)
 			result := update()
 			if result.Outcome.Status != releasetransition.StatusOperatorActionRequired || prepared != 1 || len(calls.calls) != 0 {
 				t.Fatalf("unsafe recreation changed runtime or lost preparation: %+v prepared=%d calls=%v", result.Outcome, prepared, calls.calls)

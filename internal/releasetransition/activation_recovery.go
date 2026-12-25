@@ -75,7 +75,7 @@ func (transition *V2Transition) assessActivationRecovery(ctx context.Context, re
 		return blocked(CodePlanStale, "transition.recovery", "the selected recovery journal changed", "run yard migrate --check")
 	}
 	if before.Checkpoint != JournalReconciling || before.Goal.Direction != DirectionActivateTarget ||
-		before.SourceIngress != nil || len(before.Steps) != 0 || transition.options.SourceIngress != nil ||
+		before.SourceIngress != nil || len(before.Steps) != 0 ||
 		transition.options.Direction != DirectionActivateTarget || before.Goal != goal ||
 		before.ArtifactDigest != transition.options.ArtifactDigest || before.RegistryDigest != transition.registryDigest ||
 		before.CatalogDigest != transition.catalog.Digest() || !recoveryActiveLinksMatch(observation.links, before.Releases) ||

@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "owner_service": "owner.sh",
+  "owner_service_root": true,
   "managed_paths": [
     {"root": "data", "path": "android-viewer/{yard}.json"}
   ],

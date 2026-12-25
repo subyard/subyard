@@ -86,8 +86,5 @@ func (cli *CLI) exportSelectedConfig(loaded config.Loaded, candidate, hostID str
 }
 
 func (cli *CLI) editGitScalars(path string, content []byte, requests []configAuthoringRequest) ([]byte, error) {
-	if requests[0].action == "unset" {
-		return cli.catalog.EditPersistentAssignmentContent(path, content, requests[0].name, nil)
-	}
 	return cli.catalog.EditPersistentAssignmentsContent(path, content, configSetAssignments(requests))
 }

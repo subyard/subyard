@@ -21,9 +21,9 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func newBootstrapCommandFixture(t *testing.T) (*cliFixture, string) {
+func newBootstrapCommandFixture(t *testing.T, options ...fixtureOption) (*cliFixture, string) {
 	t.Helper()
-	fixture, applyLog := newResourceCommandFixture(t, withWorkingDir(""))
+	fixture, applyLog := newResourceCommandFixture(t, append(options, withWorkingDir(""))...)
 	root := fixture.Root
 	// The shipped selection names a shipped package.
 	if err := os.MkdirAll(filepath.Join(root, "config", "profiles", "existing"), 0o700); err != nil {
@@ -71,7 +71,7 @@ func TestResourceBootstrapProfileCASFailureDoesNotReserveEndpoint(t *testing.T) 
 		t.Fatal(err)
 	}
 	b := &profileBootstrap{initial: loaded, loaded: loaded, definition: definition,
-		selectionPath: path, selection: snapshot, profiles: "existing fixture",
+		selectionPath: path, selection: snapshot, selectionEdit: config.ProfileEdit{Assignments: []config.PersistentAssignment{{Name: config.ProfileListSetting, Value: "existing fixture"}}},
 		request: resourceendpoint.Request{Directory: filepath.Join(root, "data", "resource-endpoints"), Yard: "default", Resource: "fixture.demo", Host: "127.0.0.1", PreferredPort: 6768, ReservedPorts: reserved}}
 	probes := 0
 	b.manager = resourceendpoint.Manager{Occupied: func(context.Context, string, int) (bool, error) {
@@ -318,7 +318,7 @@ func TestResourceBootstrapPreservesProfilesAndInitializesAfterConsent(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(content), "existing fixture") {
+	if !strings.Contains(string(content), "ENVIRONMENT_PROFILES_ADD='fixture'") {
 		t.Fatalf("lost existing profile: %s", content)
 	}
 	if got := readResourceApplyLog(t, applyLog); got != "run\n" {
@@ -389,7 +389,7 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	local := filepath.Join(configHome, "yards", "cached", "config.env")
 	content, err = os.ReadFile(local)
-	if err != nil || string(content) != "ENVIRONMENT_PROFILES='existing fixture'\n" {
+	if err != nil || string(content) != "ENVIRONMENT_PROFILES_ADD='fixture'\n" {
 		t.Fatalf("local profile selection copied cached settings: %q, %v", content, err)
 	}
 	host, port, exists, err := resourceendpoint.ReadSaved(filepath.Join(root, "data", "resource-endpoints"), "cached", nil, "fixture.demo")
