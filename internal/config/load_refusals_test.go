@@ -24,12 +24,14 @@ func refusalFixtureRoot(t *testing.T) string {
 	t.Helper()
 	root := integrationCatalogFixture(t, `{"schema_version":1,"command":"sample","settings":[
 {"name":"SAMPLE_BASE_PORT","type":"port","scopes":["shipped","host","yard","command"],"application":"yard-init","minimum":1024,"maximum":65535,"optional":true},
-{"name":"SAMPLE_PORT","type":"port","scopes":["shipped","host","yard","command"],"application":"yard-init","minimum":1024,"maximum":65535,"optional":true,"host_listener":true,"default_from":{"setting":"SAMPLE_BASE_PORT","offset":1}}]}`)
+{"name":"SAMPLE_PORT","type":"port","scopes":["shipped","host","yard","command"],"application":"yard-init","minimum":1024,"maximum":65535,"optional":true,"host_listener":true,"default_from":{"setting":"SAMPLE_BASE_PORT","offset":1}},
+{"name":"SAMPLE_NEXT_PORT","type":"port","scopes":["shipped","host","yard","command"],"application":"yard-init","minimum":1024,"maximum":65535,"optional":true,"default_from":{"setting":"SAMPLE_PORT","offset":1}}]}`)
 	for name, scope := range map[string]string{"broken": "unknown", "healthy": "shared"} {
 		setting := strings.ToUpper(name) + "_PORT"
 		writeCatalogProfile(t, root, name, `{"schema_version":1,"settings":[{"name":"`+setting+`","type":"port","scopes":["shipped","host","yard","command"],"application":"next-command","minimum":1,"maximum":65535,"optional":true,"host_listener":true}]}`)
 		testkit.WriteFile(t, filepath.Join(root, "config", "profiles", name, "profile.conf"), []byte("PROVISION_SCOPE="+scope+"\n"), 0o644)
 	}
+	writeCatalogProfile(t, root, "gated", `{"schema_version":1,"disabled_when":{"SHIFT_MODE":"acl"},"settings":[{"name":"GATED_PORT","type":"port","scopes":["shipped","command"],"application":"next-command","minimum":1,"maximum":65535,"optional":true,"host_listener":true}]}`)
 	core := filepath.Join(root, "config", "subyard.env")
 	content, err := os.ReadFile(core)
 	if err != nil {
@@ -101,6 +103,12 @@ func TestLoadReportsStagesPastARefusal(t *testing.T) {
 		{name: "profile refusals are reported beside an earlier one",
 			environment: map[string]string{"ENVIRONMENT_PROFILES": "broken", "DEV_UID": "bogus"},
 			want:        []string{"configuration: DEV_UID (command override): invalid integer value; must be in range 0..2147483647", `profile "broken" has an unsupported PROVISION_SCOPE`}},
+		{name: "a profile whose policy setting is refused has no listeners",
+			environment: map[string]string{"ENVIRONMENT_PROFILES": "gated", "GATED_PORT": "2300", "SSH_PORT": "2300", "SHIFT_MODE": "bogus"},
+			want:        []string{"configuration: SHIFT_MODE (command override): invalid value; must be one of shift, acl"}},
+		{name: "a port derived from an unknown port is unknown",
+			environment: map[string]string{"SAMPLE_BASE_PORT": "bogus"},
+			want:        []string{"configuration: SAMPLE_BASE_PORT (command override): invalid port value; must be in range 1024..65535"}},
 		{name: "underivable port keeps the other collisions", files: collision,
 			environment: map[string]string{"SAMPLE_BASE_PORT": ""},
 			want:        []string{portCollision, "derived port SAMPLE_PORT has invalid source"}},
@@ -129,8 +137,8 @@ func TestLoadReportsTheRestOfARefusedSource(t *testing.T) {
 			want: []string{"config.env:2: WEB_PREVIEW_HOST_PORT" + expansion, mismatch}},
 		{name: "two spellings that disagree leave the setting unknown", files: map[string]string{"config.env": ports + "YARD_KIND=vm\nINSTANCE_TYPE=container\n", yard: "VM_CPU_WEIGHT=1000\n"},
 			want: []string{"config.env:4: YARD_KIND (local scalar settings): conflicting legacy and canonical settings", portCollision}},
-		{name: "a refused line of an ignored name changes nothing", files: map[string]string{"config.env": "SUBYARD_HOME=${HOME}/data\n" + ports},
-			want: []string{"config.env:1" + expansion, portCollision}},
+		{name: "a refused line of an ignored name changes nothing", files: map[string]string{"config.env": "SUBYARD_HOME=${NAME}\nENVIRONMENT_PROFILES=fixture\n", "../../.subyard/resource-endpoints/state.json": "{broken\n"},
+			want: []string{"config.env:1" + expansion, "cannot read saved endpoint for fixture.fixture"}},
 		{name: "a line without a name can hide any setting of the file", files: map[string]string{"config.env": ports, yard: "garbage\n"},
 			want: []string{yard + ":1" + garbage}},
 		{name: "a layer above an unread file is known", files: map[string]string{yard: "garbage\n"},
@@ -138,13 +146,20 @@ func TestLoadReportsTheRestOfARefusedSource(t *testing.T) {
 			want:        []string{yard + ":1" + garbage}},
 		{name: "an unterminated quote can hide the following lines", files: map[string]string{"config.env": ports, yard: "SHIFT_MODE='acl\nSSH_PORT=2301\n"},
 			want: []string{yard + ":1: SHIFT_MODE (local scalar settings): unterminated quoted assignment"}},
+		{name: "it does so beside a refused line", files: map[string]string{"config.env": ports, yard: "DEV_UID=bogus\nHOST_BASE=${NAME}\nSHIFT_MODE='acl\nSSH_PORT=2301\n"},
+			want: []string{yard + ":1: DEV_UID (local scalar settings): invalid integer value; must be in range 0..2147483647", yard + ":2: HOST_BASE" + expansion,
+				yard + ":3: SHIFT_MODE (local scalar settings): unterminated quoted assignment"}},
+		{name: "a quoted expansion can hide the lines it joins", files: map[string]string{"config.env": ports, yard: "SHIFT_MODE=\"${NAME}\nSSH_PORT=2301\"\n"},
+			want: []string{yard + ":1: SHIFT_MODE" + expansion}},
 		{name: "a misplaced quote can hide the lines it joins", files: map[string]string{"config.env": ports, yard: "SHIFT_MODE='acl\nSSH_PORT='2301\n"},
 			want: []string{yard + ":1: SHIFT_MODE (local scalar settings): invalid value; must be one of shift, acl"}},
-		{name: "an unreadable file can set any setting of its scope", files: map[string]string{shared + "/directory": "", "config.env": ports},
-			want: []string{shared + " (local configuration source): must be a regular non-symlink file", portCollision}},
+		{name: "an unreadable file can set any setting of its scope", files: map[string]string{".sync/settings/config.env": ports, "config.env/directory": "", yard: "HOST_BASE=/srv/a\nRESTRICTED_DISK_PATHS=/srv/b\n"},
+			want: []string{"config.env (local configuration source): must be a regular non-symlink file", mismatch}},
 		{name: "every unusable file override is reported", files: map[string]string{"overrides/host/agents/sample/config/directory": "", "overrides/host/agents/sample/rules/directory": ""},
 			want: []string{"overrides/host/agents/sample/config: AGENT_sample_CONFIG (local file settings): must be a regular non-symlink file",
 				"overrides/host/agents/sample/rules: AGENT_sample_RULES (local file settings): must be a regular non-symlink file"}},
+		{name: "an unusable file override hides the source below it", files: map[string]string{"config.env": "AGENT_sample_CONFIG=/nonexistent/config\n", "yards/default/overrides/agents/sample/config/directory": ""},
+			want: []string{"yards/default/overrides/agents/sample/config: AGENT_sample_CONFIG (local file settings): must be a regular non-symlink file"}},
 		{name: "a refused removal could have dropped any profile", files: map[string]string{shared: "ENVIRONMENT_PROFILES_ADD=broken\n", "config.env": "ENVIRONMENT_PROFILES_REMOVE=${LIST}\n" + ports, yard: "ENVIRONMENT_PROFILES_REMOVE=healthy\n"},
 			want: []string{"config.env:1: ENVIRONMENT_PROFILES_REMOVE" + expansion, portCollision}},
 		{name: "an unread selection leaves the derived links unknown", yard: "work",

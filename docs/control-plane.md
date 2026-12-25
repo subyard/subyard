@@ -504,23 +504,30 @@ Independent load stages merge their causes into one stable collection.
 Configuration diagnostics guarantee that no setting value, secret or absolute path is printed,
 including the retired-template guidance; that every typed code renders its fixed text and next
 step, with next steps printed only for config commands (the alias-repair retry applies to every
-command); and that all refusals within a stage are
-reported in stable order. A refusal can hide a later stage only along these edges, each
-named in the loader code:
+command); and that all refusals are reported in stable order. `config.Load` returns them as a
+`LoadError`, whose own text keeps this guarantee for every caller.
+
+A refused assignment leaves its setting unknown, never at the value of a lower layer, until a
+higher layer assigns it. A check is skipped, without a message, only when it needs an unknown
+setting; every other check runs. The loader code names the edges along which a refusal hides
+another one:
 
 - D1: the bootstrap chain, including command alias conflicts, stops at its first failed step.
-- D2: yard identity (name, registration, template) resolves before sources are selected.
-- D3: source files apply in precedence order. A refused file contributes its independent findings
-  and leaves its values unapplied. Evaluation continues through the remaining source files.
+- D2: yard identity (name, registration, template) resolves before the effective settings. An
+  invalid name stops the load at once; an unknown yard or template stops it after the refusals of
+  the source files and the command.
+- D3: a refused line of a settings file affects only its own setting. A file that cannot be read,
+  or a line that can hide others (no variable name, or a quote that joins lines), leaves every
+  setting that file may assign unknown. A refused addition or removal of profiles leaves the
+  profile selection unknown, because every layer takes part in it.
 - D4: native target discovery covers source and command-override refusals only.
-- D5: unresolved integration roots select nothing for later checks.
-- D6: any earlier refusal (command override, asset source, integration, role or profile
-  constraint) skips profile resolution, which only adds shipped package integrity refusals.
+- D5: an unresolved integration selection skips the integration listener ports and the host links
+  derived from it.
+- D6: a refused profile, or one whose policy settings are unknown, skips only its listener ports.
 - D7: within a check, the SSH port range follows its parse, path checks follow an absolute path,
   the disk minimum follows its size parse and CPU validation follows its resolution.
-- D8: any refusal up to the context skips saved endpoints, derived ports and all collisions.
-- D9: a derived-port source failure skips collisions and the web preview check.
-- D10: an unreadable saved resource endpoint skips only collisions of the unset listener ports it
+- D8: a port derived from an unknown or invalid port is itself unknown.
+- D9: an unreadable saved resource endpoint skips only collisions of the unset listener ports it
   would provide (every unset profile listener when the resource metadata itself is unreadable);
   explicit ports keep their collisions.
 

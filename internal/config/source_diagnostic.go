@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -125,8 +126,9 @@ func OwnerSourceDiagnostic(err error) (string, bool) {
 		return strings.Replace(err.Error(), refusals.Error(), strings.Join(messages, "; "), 1), local
 	}
 	var source *SourceError
-	if !errors.As(err, &source) || !source.ownerLocal {
-		return "", false
+	var load *LoadError
+	if errors.As(err, &load) || !errors.As(err, &source) || !source.ownerLocal {
+		return "", false // A load error already renders each of its sources.
 	}
 	message := source.Role + ": " + source.Reason
 	if errors.Is(err, domain.ErrPlanStale) {
@@ -498,6 +500,9 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 			// A boundary's own fixed refusal text, naming only validated settings.
 			diagnostic.addRefusal(typed.PublicConfigDiagnostic())
 			return
+		case *LoadError:
+			diagnostic.add(cmp.Or(configHome, typed.home), typed.cause)
+			return
 		case *domain.Refusals:
 			for _, cause := range typed.Unwrap() {
 				diagnostic.add(configHome, cause)
@@ -517,6 +522,24 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 	}
 	diagnostic.Unclassified = true
 }
+
+// LoadError is a refused configuration load. Its text is safe at every boundary:
+// Diagnose renders each cause without values or absolute paths.
+type LoadError struct {
+	home, yard string
+	cause      error
+}
+
+func (err *LoadError) Error() string {
+	var known []KnownCause
+	if domain.SafeName(err.yard) {
+		known = append(known, KnownCause{Err: ErrUnknownYard, Text: fmt.Sprintf("%v %q", ErrUnknownYard, err.yard)})
+	}
+	return Diagnose(err.home, err.cause, known...).Message("an input is invalid or unavailable; run config validate for scoped schema diagnostics")
+}
+
+// Unwrap returns every independent cause, as an aggregate of refusals does.
+func (err *LoadError) Unwrap() []error { return refusalCauses(err.cause) }
 
 func operationSentinel(err error) (text, next string, ok bool) {
 	switch err {

@@ -62,7 +62,7 @@ func (tracker *settingTracker) checkIntegrations(values environment, collect fun
 	resolved = collect(checkRepeatedIntegrations(requested, func(id string) bool {
 		return tracker.catalog.ShippedIntegration(id) && knownIntegration(values, id)
 	})) && resolved
-	if !complete || !resolved || !roleKnown {
+	if !complete || !resolved || !roleKnown { // Edge D5
 		return false
 	}
 	_, err = resolveLoadedIntegrations(values, tracker)
@@ -81,18 +81,18 @@ func (tracker *settingTracker) checkPorts(root string, options LoadOptions, ctx 
 	}
 	if ctx.AccessKind != domain.AccessRemote || !known.available("ACCESS_KIND") {
 		for _, definition := range known.catalog.SettingCatalog() {
-			if owner, profile := strings.CutPrefix(definition.Owner, "profile:"); profile && definition.HostListener && values[definition.Name] == "" &&
-				(!known.available("ACCESS_KIND", "SUBYARD_HOME", "ENVIRONMENT_PROFILES") || known.unavailableProfiles[owner]) {
+			if strings.HasPrefix(definition.Owner, "profile:") && definition.HostListener && values[definition.Name] == "" &&
+				!known.available("ACCESS_KIND", "SUBYARD_HOME", "ENVIRONMENT_PROFILES") {
 				known.setAvailable(definition.Name, false)
 			}
 		}
 	}
+	// Edges D5, D6 and D9: a listener without a known port takes no part in collisions.
 	collisions.unchecked = func(name string) bool {
 		definition, _ := known.catalog.LookupSetting(name)
-		owner, profile := strings.CutPrefix(definition.Owner, "profile:")
 		return unchecked(name) || !known.available(name) ||
 			(strings.HasPrefix(definition.Owner, "integration:") && !known.available("CODING_TOOL_INTEGRATIONS")) ||
-			(profile && (!known.available("ENVIRONMENT_PROFILES") || known.unavailableProfiles[owner]))
+			(strings.HasPrefix(definition.Owner, "profile:") && !known.available("ENVIRONMENT_PROFILES"))
 	}
 	derivedErr := normalizeDerivedPortValues(values, tracker, func(name string) bool { return !unchecked(name) && known.available(name) })
 	addDerivedPortCollisions(values, tracker, collisions)

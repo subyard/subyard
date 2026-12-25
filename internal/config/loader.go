@@ -126,7 +126,8 @@ func Load(options LoadOptions) (Loaded, error) {
 	}
 	ctx, values, err := load(options, tracker)
 	if err != nil {
-		return Loaded{}, err
+		home, _ := ResolveConfigHome(options.OperatorHome, options.Environment)
+		return Loaded{}, &LoadError{home: home, yard: options.YardName, cause: err}
 	}
 	environment := make(map[string]string, len(values))
 	for name, value := range values {
@@ -289,8 +290,7 @@ func load(
 	if yardName == "" {
 		yardName = "default"
 	}
-	// Edge D2: yard identity (name, registration, template) must resolve before
-	// its sources can be selected.
+	// Edge D2: a yard name must be valid before its sources can be selected.
 	if !domain.SafeName(yardName) {
 		return domain.Context{}, nil, fmt.Errorf("%w %q", domain.NewConfigRefusal(domain.ConfigYardNameInvalid), yardName)
 	}
@@ -487,7 +487,7 @@ func load(
 		tracker.record(commandLayer, name, value, "environment", 0, "")
 	}
 	refusals := append(sourceRefusals, commandRefusals...)
-	if unresolved {
+	if unresolved { // Edge D2: the effective settings need the yard and its template.
 		return domain.Context{}, nil, domain.CollectRefusals(refusals...)
 	}
 	values["SUBYARD_CONFIG_DIR"] = configDir
@@ -611,13 +611,12 @@ func normalizeDerivedPortValues(values environment, tracker *settingTracker, ava
 		if err := derive(sourceName); err != nil {
 			return err
 		}
-		if !available(sourceName) {
+		if !available(sourceName) { // Edge D8
 			tracker.known.setAvailable(name, false)
 			return nil
 		}
 		source, err := strconv.Atoi(values[sourceName])
 		if err != nil {
-			tracker.known.setAvailable(name, false)
 			return domain.SettingRefusal(domain.ConfigDerivedPortSource, name)
 		}
 		width := definition.Maximum - definition.Minimum + 1
@@ -1073,7 +1072,7 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 	if scope != ScopeShipped {
 		policy.ignored = func(name string) bool { return IsProfileOnlySetting(name) || settings.UnknownSetting(name) }
 	}
-	// A refused operator line leaves only its own setting unknown; the other
+	// Edge D3: a refused operator line leaves only its own setting unknown; the other
 	// lines still apply. Without known the source applies as a whole or not at all.
 	unread, located, refused := false, false, map[string]bool{}
 	policy.refused = func(name string) {
@@ -1186,7 +1185,7 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 	}
 	if observer != nil {
 		for _, assignment := range assignments {
-			if !assignment.unavailable && !refused[assignment.name] {
+			if !assignment.unavailable {
 				observer(assignment.name, assignment.value, assignment.line)
 			}
 		}

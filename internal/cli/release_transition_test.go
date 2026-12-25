@@ -1526,7 +1526,7 @@ func TestPowerActivationReloadsRegisteredYardSelection(t *testing.T) {
 	}
 	delete(program.env, "SUBYARD_SUDO_PREAUTHORIZED")
 	writeCLIFile(t, registration, "YARD_TEMPLATE=test-vms\nSSH_PORT=2224\nCODING_TOOL_INTEGRATIONS=codex\n", 0o600)
-	if _, err := reconciler.platform(context.Background(), activationApplicability{state: "installed", applies: true}); err == nil || !strings.Contains(err.Error(), "yard role forbids") || !strings.Contains(err.Error(), registration) {
+	if _, err := reconciler.platform(context.Background(), activationApplicability{state: "installed", applies: true}); err == nil || !strings.Contains(err.Error(), "yard test-yard configuration: yard role forbids non-empty CODING_TOOL_INTEGRATIONS") {
 		t.Fatalf("candidate accepted forbidden persistent selection: %v", err)
 	}
 }

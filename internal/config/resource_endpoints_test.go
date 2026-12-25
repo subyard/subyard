@@ -272,7 +272,7 @@ func TestUnreadableSavedEndpointKeepsIndependentPortChecks(t *testing.T) {
 		t.Fatalf("unreadable endpoint was not reported: %v", err)
 	}
 	diagnostic := Diagnose("", err)
-	if !slices.Contains(diagnostic.Refusals, "WEB_PREVIEW_HOST_PORT collides with SSH_PORT; choose another port") || !diagnostic.Unclassified {
+	if !slices.Contains(diagnostic.Refusals, "WEB_PREVIEW_HOST_PORT collides with SSH_PORT; choose another port") || diagnostic.Unclassified {
 		t.Fatalf("independent port checks were hidden: %#v", diagnostic)
 	}
 	// An explicit endpoint port keeps its collisions even though the read failed.

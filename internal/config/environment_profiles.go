@@ -36,11 +36,7 @@ func resolveEnvironmentProfiles(configDir, yard string, values map[string]string
 			return false, nil
 		}
 		eligible, _, err := EnvironmentProfileEligibility(configDir, yard, values, catalog, name)
-		if known != nil && (err != nil || !known.profilePolicyAvailable(name)) {
-			known.unavailableProfiles[name] = true
-			return false, err
-		}
-		return eligible, err
+		return eligible && (known == nil || known.profilePolicyAvailable(name)), err
 	})
 	selection.Unknown = unknown
 	return selection, err

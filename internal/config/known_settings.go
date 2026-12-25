@@ -14,15 +14,16 @@ import (
 // until a higher layer assigns it. A check that needs an unknown setting is
 // skipped, so that one mistake causes no false refusal of another setting.
 type knownSettings struct {
-	catalog             Catalog
-	unavailable         map[string]bool
-	unreadScopes        []SettingScope // sources whose assignments could not be read
-	unavailableProfiles map[string]bool
-	profileLevelLost    bool // every level takes part in PROFILES_ADD and PROFILES_REMOVE; a higher one replaces nothing
+	catalog      Catalog
+	unavailable  map[string]bool
+	unreadScopes []SettingScope // sources whose assignments could not be read
+	// Every level takes part in the additions and removals of profiles, so no
+	// higher level makes a refused one known again.
+	profileLevelLost bool
 }
 
 func newKnownSettings(settings Catalog) *knownSettings {
-	return &knownSettings{catalog: settings, unavailable: map[string]bool{}, unavailableProfiles: map[string]bool{}}
+	return &knownSettings{catalog: settings, unavailable: map[string]bool{}}
 }
 
 func (known *knownSettings) fork() *knownSettings {
