@@ -184,6 +184,11 @@ func TestCheckRootAsksOnlyDeclaringOwners(t *testing.T) {
 			t.Fatalf("exit %d: %v", code, err)
 		}
 	}
+	// One owner is asked alone.
+	fixture(t, root, "c-root", fmt.Sprintf(hook, 0), Definition{OwnerServiceRoot: true})
+	if err := RunServices(context.Background(), root, []string{"--check-root", "c-root"}, env, &output, &output); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mustLoad(t *testing.T, root string) []Definition {

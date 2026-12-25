@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/uninstall"
@@ -52,7 +53,7 @@ while [ ! -s "$1/child" ]; do sleep 0.01; done
 touch "$1/ready"
 while :; do wait; done
 `, "sh", root)
-				configureResourceProcess(command)
+				childwork.Probe(command)
 				var foreground int
 				var restore func() error
 				if terminal {
@@ -630,7 +631,7 @@ func TestResourceSessionUnwaitableChildDoesNotSignalGroup(t *testing.T) {
 	pidPath := filepath.Join(testkit.TempDir(t), "child.pid")
 	command := exec.CommandContext(context.Background(), "sh", "-c",
 		`sleep 300 >/dev/null 2>&1 & printf '%s\n' "$!" >"$1"`, "sh", pidPath)
-	configureResourceProcess(command)
+	childwork.Probe(command)
 	err := runResourceSession(command, time.Minute)
 	child := resourceTestChildProcess(t, pidPath)
 	if !errors.Is(err, unix.ECHILD) {

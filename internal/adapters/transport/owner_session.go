@@ -24,13 +24,19 @@ type OwnerSession struct {
 	close        func() error
 	diagnostics  func() []byte
 	capabilities []string
+	stopLimit    time.Duration
 }
+
+const cancelRequestID = "cancel"
+
+// ownerStopLimit bounds the wait for an owner that was asked to stop an operation.
+const ownerStopLimit = 2 * time.Minute
 
 var _ owners.Session = (*OwnerSession)(nil)
 
 // NewOwnerSession is a session over an established connection.
 func NewOwnerSession(codec *rpc.Codec, close func() error) *OwnerSession {
-	return &OwnerSession{codec: codec, close: close}
+	return &OwnerSession{codec: codec, close: close, stopLimit: ownerStopLimit}
 }
 
 // OpenSession starts the owner's RPC engine for a yard at a destination, run
@@ -45,7 +51,8 @@ func (ssh OwnerSSH) OpenSession(ctx context.Context, destination, yard string, e
 		return nil, err
 	}
 	process.Arguments = append(options, process.Arguments...)
-	sessionContext, cancel := context.WithCancel(ctx)
+	// A cancelled call may still have to ask the owner to stop; see Call.
+	sessionContext, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	command := exec.CommandContext(sessionContext, process.Program, process.Arguments...)
 	command.Env = environment
 	command.Dir = directory
@@ -75,7 +82,7 @@ func (ssh OwnerSSH) OpenSession(ctx context.Context, destination, yard string, e
 	_ = remoteOutput.Close()
 	done := make(chan struct{})
 	go func() { _ = command.Wait(); close(done) }()
-	session := &OwnerSession{codec: rpc.NewCodec(output, input), diagnostics: stderr.buffer.Bytes}
+	session := &OwnerSession{codec: rpc.NewCodec(output, input), diagnostics: stderr.buffer.Bytes, stopLimit: ownerStopLimit}
 	var once sync.Once
 	session.close = func() error {
 		once.Do(func() { _ = input.Close(); cancel(); _ = output.Close(); <-done })
@@ -90,8 +97,31 @@ func (session *OwnerSession) Diagnostics() []byte { return session.diagnostics()
 
 func (session *OwnerSession) Capabilities() []string { return session.capabilities }
 
+// Call sends one request and waits for its response. Cancellation closes the
+// session. An owner that is changing something is first asked to stop, and Call
+// returns when it has: a closed connection alone lets the owner finish.
 func (session *OwnerSession) Call(ctx context.Context, method, operationID string, params any, result any) error {
-	stop := context.AfterFunc(ctx, func() { _ = session.close() })
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	finished := make(chan struct{})
+	defer close(finished)
+	var writing sync.Mutex
+	stop := context.AfterFunc(ctx, func() {
+		if method == rpc.MethodOperationExecute || method == rpc.MethodProjectCopyFinalize {
+			// The connection may be stalled, so the limit also covers the write.
+			limit := time.AfterFunc(session.stopLimit, func() { _ = session.close() })
+			defer limit.Stop()
+			writing.Lock()
+			err := session.codec.Write(rpc.Request{Version: rpc.ProtocolVersion, Type: "cancel", ID: cancelRequestID, OperationID: operationID})
+			writing.Unlock()
+			if err == nil {
+				<-finished
+				return
+			}
+		}
+		_ = session.close()
+	})
 	defer stop()
 	payload, err := json.Marshal(params)
 	if err != nil {
@@ -100,7 +130,10 @@ func (session *OwnerSession) Call(ctx context.Context, method, operationID strin
 	request := rpc.Request{Version: rpc.ProtocolVersion, Type: "request", ID: method, Method: method, OperationID: operationID, Params: payload}
 	// Enforce controller deadlines through session cancellation, without sending
 	// an absolute timestamp to an owner whose wall clock may differ.
-	if err = session.codec.Write(request); err != nil {
+	writing.Lock()
+	err = session.codec.Write(request)
+	writing.Unlock()
+	if err != nil {
 		return fmt.Errorf("owner RPC disconnected: %w", err)
 	}
 	for events := 0; events < 4096; events++ {
@@ -111,7 +144,7 @@ func (session *OwnerSession) Call(ctx context.Context, method, operationID strin
 		if response.Version != rpc.ProtocolVersion || response.OperationID != operationID {
 			return errors.New("owner RPC response identity mismatch")
 		}
-		if response.Type == "event" {
+		if response.Type == "event" || response.Type == "response" && response.ID == cancelRequestID {
 			continue
 		}
 		if response.Type != "response" || response.ID != request.ID {

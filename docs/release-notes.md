@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Ctrl+C stops all work
+
+- Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and
+  inside the yard. The prompt returns when nothing of it is left, and the message names the command
+  that continues. Before, a package installation inside the yard went on and could not be stopped.
+- A second Ctrl+C skips the cleanup time of the running step; work inside the yard may then need a
+  few seconds more to end, and the next command waits for it. A step that already runs as root on the
+  host is not stopped midway: the command says what it waits for and starts nothing after it.
+- `yard profile enable` and `disable`, profile setup, `yard rename` and the restart that moves a yard's
+  `/tmp` to disk ask for the root password only when a step needs it, and before they start work on the
+  host, not in the middle of it.
+- A repeated command first finishes packages that its interrupted predecessor left half done inside
+  the yard. Other unfinished packages stay as they are, also those that a command of an older release
+  left: the command names them and what to run in the yard.
+- During the update from an older release, that release still drives the update: after Ctrl+C the
+  prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
+
 ### Oldest release for a direct update
 
 - `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest

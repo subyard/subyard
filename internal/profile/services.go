@@ -103,7 +103,7 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		return errors.New("invalid profile service arguments")
 	}
 	action := arguments[0]
-	if !slices.Contains([]string{"--check", "--check-root", "--yes", "--pause", "--resume", "--remove", "--wait-ready", "--init-refresh"}, action) || len(arguments) == 2 && !slices.Contains([]string{"--check", "--yes", "--remove", "--resume"}, action) {
+	if !slices.Contains([]string{"--check", "--check-root", "--yes", "--pause", "--resume", "--remove", "--wait-ready", "--init-refresh"}, action) || len(arguments) == 2 && !slices.Contains([]string{"--check", "--check-root", "--yes", "--remove", "--resume"}, action) {
 		return errors.New("invalid profile service action")
 	}
 	definitions, err := Load(root)

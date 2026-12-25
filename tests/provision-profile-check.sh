@@ -7,7 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/runtime/scripts/lib" "$tmp/runtime/config/profiles/synthetic" "$tmp/bin" "$tmp/home" "$tmp/config-home" "$tmp/storage" "$tmp/host"
 
 cp "$ROOT/scripts/provision-profile.sh" "$tmp/runtime/scripts/"
-cp "$ROOT/scripts/lib/engine-context.sh" "$ROOT/scripts/lib/producer-run.py" "$tmp/runtime/scripts/lib/"
+cp "$ROOT/scripts/lib/engine-context.sh" "$ROOT/scripts/lib/producer-run.py" "$ROOT/scripts/lib/guest-work.sh" "$tmp/runtime/scripts/lib/"
 mkdir -p "$tmp/runtime/config/skills"
 cp "$ROOT/config/skills/deliver.py" "$tmp/runtime/config/skills/"
 : > "$tmp/runtime/config/profiles/synthetic/profile.conf"
@@ -19,6 +19,10 @@ cat > "$tmp/bin/incus" <<'INCUS'
 import os, subprocess, sys, tarfile, tempfile
 with open(os.environ["PROFILE_EFFECT_MARKER"], "a") as marker:
     marker.write("effect\n")
+if sys.argv[-2:] == ["subyard-guest-work", "true"]:
+    with open(os.environ["PROFILE_EFFECT_MARKER"] + ".repair", "a") as marker:
+        marker.write("repair\n")
+    sys.exit(int(os.environ.get("PROVISION_REPAIR_STATUS", "0")))
 with tempfile.TemporaryDirectory() as target:
     with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
         archive.extractall(target, filter="data")
@@ -88,6 +92,7 @@ bound_provision PROVISION_CHECK_STATUS=7 \
   bash "$tmp/runtime/scripts/provision-profile.sh" --check synthetic >"$tmp/out" 2>"$tmp/err" || status=$?
 [ "$status" = 7 ] && [ ! -s "$tmp/out" ] && [ "$(cat "$tmp/err")" = 'hook error' ] \
   || { printf 'FAIL: failed check status/output was not preserved\n' >&2; exit 1; }
+[ ! -e "$tmp/effects.repair" ] || { printf 'FAIL: a check changed guest packages\n' >&2; exit 1; }
 for expected in 0 7; do
   status=0
   bound_provision PROVISION_CHECK_STATUS="$expected" \
@@ -95,6 +100,13 @@ for expected in 0 7; do
   [ "$status" = "$expected" ] && [ "$(cat "$tmp/out")" = 'hook output' ] && [ "$(cat "$tmp/err")" = 'hook error' ] \
     || { printf 'FAIL: apply status/output was not preserved\n' >&2; exit 1; }
 done
+
+[ "$(wc -l <"$tmp/effects.repair")" = 2 ] || { printf 'FAIL: apply did not finish interrupted packages first\n' >&2; exit 1; }
+status=0
+bound_provision PROVISION_CHECK_STATUS=0 PROVISION_REPAIR_STATUS=75 \
+  bash "$tmp/runtime/scripts/provision-profile.sh" synthetic >"$tmp/out" 2>"$tmp/err" || status=$?
+[ "$status" = 75 ] && [ ! -s "$tmp/out" ] \
+  || { printf 'FAIL: the hook ran beside earlier guest work\n' >&2; exit 1; }
 
 # Large stderr must be drained, capped, and retain the native failure status.
 printf '#!/bin/bash\n# subyard-provision-check-v1\nhead -c 200000 /dev/zero | tr "\\0" x >&2\nexit 7\n' > "$tmp/runtime/config/profiles/synthetic/provision.sh"

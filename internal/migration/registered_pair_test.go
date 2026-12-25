@@ -76,7 +76,7 @@ func pairedRegisteredOwners(t *testing.T) (*RegisteredYardMigration, *Registered
 		}
 		return targets, nil
 	}
-	tmp := &RegisteredYardMigration{Yard: owner.Yard, ConfigHome: owner.ConfigHome, Resources: owner.Resources, GuestTmp: true, LoadTargets: owner.LoadTargets}
+	tmp := &RegisteredYardMigration{Yard: owner.Yard, ConfigHome: owner.ConfigHome, Resources: owner.Resources, GuestTmp: true, LoadTargets: owner.LoadTargets, Authorize: func(context.Context, string) error { return nil }}
 	return owner, tmp, native, path
 }
 func TestGuestTmpBindsInheritedNativeStateBeforeMutation(t *testing.T) {

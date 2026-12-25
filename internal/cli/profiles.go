@@ -516,6 +516,16 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		if err := check(ctx); err != nil {
 			return result, err
 		}
+		var whys []string
+		if platform, ok := reconciler.Runner.(rootStager); ok && keysPlan.Pending() != 0 {
+			whys = append(whys, platform.StageRoot(ctx, stage.ID))
+		}
+		if runtime != nil && !converged {
+			whys = append(whys, profileServiceRoot(ctx, runtime, request.ID, request.Verb == "disable"))
+		}
+		if err := cli.askBeforeHostWork(ctx, output, "profile "+request.Verb+" "+request.ID, whys...); err != nil {
+			return result, err
+		}
 		if err := setups.applyWith(ctx, output, func(ctx context.Context) error { return reconciler.Apply(ctx, keysPlan) }); err != nil {
 			return result, err
 		}

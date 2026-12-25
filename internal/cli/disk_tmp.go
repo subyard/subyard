@@ -174,5 +174,5 @@ func (cli *CLI) completeDiskTmp(ctx context.Context, loaded config.Loaded, guard
 	if !ok {
 		return false, nil
 	}
-	return true, migration.CompleteRegisteredDiskTmp(ctx, runtime, guard)
+	return true, migration.CompleteRegisteredDiskTmp(ctx, runtime, cli.askBeforeHostRestart, guard)
 }

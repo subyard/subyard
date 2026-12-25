@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/Subyard/Subyard/internal/application/yards"
@@ -113,7 +114,16 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 			cli.errorf("rename recovery: %v", err)
 			return 1
 		}
-		_, committed, err := renames.Engine(pending.Old).Recover(ctx, home)
+		committed := false
+		// Only one of the two names has its configuration; its profile services come back.
+		current := pending.Old
+		if _, statErr := os.Lstat(filepath.Join(home, "yards", pending.New)); statErr == nil {
+			current = pending.New
+		}
+		err = cli.askBeforeHostWork(ctx, cli.options.Stderr, "rename "+pending.New, cli.renameRoot(ctx, renames, current, pending.Profiles, false)...)
+		if err == nil {
+			_, committed, err = renames.Engine(pending.Old).Recover(ctx, home)
+		}
 		unlock()
 		if err != nil {
 			cli.errorf("rename recovery: %v", err)
@@ -162,6 +172,10 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 		cli.errorf("rename: %v", err)
 		return 1
 	}
+	if err := cli.askBeforeHostWork(ctx, cli.options.Stderr, "rename "+plan.New, cli.renameRoot(ctx, renames, plan.Old, plan.Profiles, true)...); err != nil {
+		cli.errorf("rename: %v", err)
+		return 1
+	}
 	if err := renames.Engine(plan.Old).Apply(ctx, plan); err != nil {
 		if errors.Is(err, domain.ErrPlanStale) {
 			cli.errorf("rename: %v; the yard was not renamed, review the new plan", err)
@@ -172,6 +186,27 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 	}
 	fmt.Fprintf(cli.options.Stdout, "Yard renamed: %s -> %s (yard ID %s)\n", plan.Old, plan.New, plan.ID)
 	return 0
+}
+
+// renameRoot is what moving the profile services of a yard needs root for, if somebody can
+// be asked. A yard that cannot be read counts as root.
+func (cli *CLI) renameRoot(ctx context.Context, renames yards.Renames, yard string, profiles []string, remove bool) []string {
+	if len(profiles) == 0 || !cli.rootPrompts() {
+		return nil
+	}
+	loaded, err := renames.LoadYard(yard)
+	if err != nil {
+		return []string{"move the profile services of yard " + yard}
+	}
+	runtime := cli.profileRuntime(loaded)
+	var whys []string
+	for _, name := range profiles {
+		whys = append(whys, profileServiceRoot(ctx, runtime, name, false))
+		if remove {
+			whys = append(whys, profileServiceRoot(ctx, runtime, name, true))
+		}
+	}
+	return whys
 }
 
 // refusePendingYardRename gates every other mutating command while a rename

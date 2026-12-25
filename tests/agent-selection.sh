@@ -23,7 +23,7 @@ case "$1" in
     case " $* " in
       *' -- true ') ;;
       *' -- sh -s -- apply ') cat >/dev/null ;;
-      *' -- bash -euo pipefail -s ')
+      *' subyard-guest-work bash -euo pipefail -s ')
         printf '%s\n' "$@" >> "$TEST_TRACE"
         cat > "$TEST_TRACE.payload"
         exit "${TEST_CAPTURE_STATUS:-73}" ;;

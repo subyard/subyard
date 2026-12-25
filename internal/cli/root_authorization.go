@@ -17,6 +17,12 @@ import (
 	"github.com/Subyard/Subyard/internal/rpc"
 )
 
+// rootStager is a platform that knows what its stages need root for.
+type rootStager interface {
+	ports.ReconcileStageRunner
+	StageRoot(context.Context, ports.ReconcileStageID) string
+}
+
 // rootStep is a plan step that uses root on the host.
 type rootStep struct {
 	id  string
@@ -115,6 +121,27 @@ func (cli *CLI) planPrivilege(ctx context.Context, steps []rootStep) *domain.Pla
 	return privilege
 }
 
+// rootStepsFor makes steps of what needs root; an empty text needs none.
+func rootStepsFor(whys []string) []rootStep {
+	var steps []rootStep
+	for _, why := range whys {
+		if why != "" {
+			steps = append(steps, rootStep{why: why})
+		}
+	}
+	return steps
+}
+
+// profileServiceRoot is what applying, or removing, a profile service needs root for.
+func profileServiceRoot(ctx context.Context, runtime ProfileServiceRuntime, name string, remove bool) string {
+	if runtime, ok := runtime.(interface {
+		ProfileServiceRoot(context.Context, string, bool) string
+	}); ok {
+		return runtime.ProfileServiceRoot(ctx, name, remove)
+	}
+	return ""
+}
+
 // authorizeRootSteps asks for root when there are steps that use it.
 func (cli *CLI) authorizeRootSteps(ctx context.Context, diagnostics io.Writer, operation string, steps []rootStep) error {
 	if len(steps) == 0 {
@@ -137,10 +164,7 @@ func (cli *CLI) authorizeRootSteps(ctx context.Context, diagnostics io.Writer, o
 // left out, and it asks right before its root step if an earlier stage makes it
 // necessary.
 func (execution *initExecution) rootSteps(ctx context.Context, cli *CLI) []rootStep {
-	runtime, ok := execution.platform.(interface {
-		ports.ReconcileStageRunner
-		StageRoot(context.Context, ports.ReconcileStageID) string
-	})
+	runtime, ok := execution.platform.(rootStager)
 	if !ok || execution.mode == initConfigs || execution.hooksOnly() {
 		return nil
 	}

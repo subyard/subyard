@@ -127,7 +127,24 @@ func (input *protectedInput) receive(codec *rpc.Codec, size int) ([]byte, error)
 // can open /proc/<pid>/fd of this process, which a verified release engine
 // does, so every release inspection comes before it. Tests make it fail.
 var protectProcess = func() error {
+	leaveTerminal()
 	return errors.Join(unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}), unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0))
+}
+
+// leaveTerminal leaves the client's process group, whose terminal would send
+// Ctrl+C to the tools of a started write; a client that ends by it closes the
+// input. It gives up the terminal too, which would stop a tool that asks there
+// or, under stty tostop, writes there. ssh-keygen hangs even when it
+// ignores the signal; without a terminal it fails. A session leader keeps both:
+// it is the terminal's foreground, and giving it up would hang up the client.
+func leaveTerminal() {
+	if err := unix.Setpgid(0, 0); err != nil {
+		return
+	}
+	if terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0); err == nil {
+		_ = unix.IoctlSetInt(int(terminal.Fd()), unix.TIOCNOTTY, 0)
+		_ = terminal.Close()
+	}
 }
 
 // serveProtectedInput runs one operation whose value follows its confirmation

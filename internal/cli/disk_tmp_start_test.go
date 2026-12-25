@@ -171,7 +171,7 @@ func TestStartCompletesPendingDiskTmpAndReportsFailures(t *testing.T) {
 					testkit.WriteFile(t, scriptPath, []byte(strings.Replace(string(original), "[ 0 = 0 ]", "[ 1 = 0 ]", 1)), 0700)
 					testkit.WriteFile(t, status, []byte("Running"), 0600)
 					runtime := program.options.InitPlatform.(reconcileruntime.Runtime)
-					if err := migration.CompleteRegisteredDiskTmp(context.Background(), runtime); err == nil {
+					if err := migration.CompleteRegisteredDiskTmp(context.Background(), runtime, func(context.Context, string) error { return nil }); err == nil {
 						t.Fatal("injected physical start succeeded")
 					}
 					actual, err := native.Instance(context.Background(), instance.Project, instance.Name)

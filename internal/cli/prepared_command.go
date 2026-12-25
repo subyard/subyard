@@ -322,6 +322,11 @@ func (cli *CLI) acquireOwnerMutation(ctx context.Context, admission ownerWriteAd
 	if err != nil {
 		return nil, err
 	}
+	// A free lock is taken without a look at ctx, also just after a wait for it.
+	if err := ctx.Err(); err != nil {
+		unlock()
+		return nil, err
+	}
 	if err := uninstall.Admit(admission.home, admission.generation, admission.epoch, recovery, established); err != nil {
 		unlock()
 		return nil, err

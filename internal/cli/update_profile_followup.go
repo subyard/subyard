@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ownerapi"
 )
@@ -82,12 +83,10 @@ func (cli *CLI) offerPendingProfileProvision(ctx context.Context, execution *rel
 			fmt.Fprintf(output, "  Provision it with: %s\n", strings.Join(append([]string{cli.options.Program}, yardArguments(item.yard, "provision", item.profile)...), " "))
 			continue
 		}
-		// Not bound to ctx: a terminal interrupt reaches provision itself, which
-		// owns its interruption cleanup; this process only waits for it.
 		command := exec.Command(launcher, "-Y", item.yard, "provision", item.profile)
 		command.Env = environmentList(environment, map[string]string{"SUBYARD_OPERATION_ID": newOperationID()})
 		command.Stdin, command.Stdout, command.Stderr = cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
-		if command.Run() != nil {
+		if childwork.RunEngine(ctx, command) != nil {
 			// A failed run may leave the earlier installation in place; it only did not finish.
 			fmt.Fprintf(output, "  Provisioning profile %s did not complete; the next yard update or yard migrate offers it again.\n", item.profile)
 		}

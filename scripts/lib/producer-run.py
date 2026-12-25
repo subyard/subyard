@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Own the disk scratch and PID namespace of the two temporary producers."""
+import contextlib
 import ctypes
 import fcntl
 import json
@@ -19,6 +20,10 @@ LIBC = ctypes.CDLL(None, use_errno=True)
 LIBC.mount.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p)
 VERSION = "subyard-producer-v4"
 LEGACY_VERSION = "subyard-producer-v3"
+
+
+# The mark of guest-work.sh: work that may have left packages unfinished.
+MARK = Path("/var/lib/subyard/guest-work-running")
 
 
 def report_failure(error):
@@ -322,6 +327,10 @@ def worker(kind, lock, data, original_ns, bindings, bridge, command):
         # Use systemctl's documented route through the guest's existing bus.
         os.environ["SYSTEMCTL_FORCE_BUS"] = "1"
         command = extract(command[0])
+    applies = kind == "profile" and command[-1] != "--check"
+    if applies:
+        with contextlib.suppress(OSError):  # Without the mark the hook still runs, as in guest-work.sh.
+            MARK.write_text("profile hook\n")
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, pass_fds=(data, original_ns),
                              stdout=subprocess.DEVNULL if kind == "profile" and command[-1] == "--check" else None)
     if kind == "profile":
@@ -333,6 +342,9 @@ def worker(kind, lock, data, original_ns, bindings, bridge, command):
             os._exit(130)
         threading.Thread(target=disconnected, daemon=True).start()
     status = code(child.wait())
+    if applies and status <= 128:
+        with contextlib.suppress(OSError):
+            MARK.unlink()
     try:
         os.kill(-1, signal.SIGKILL)
     except ProcessLookupError:
@@ -568,18 +580,26 @@ def capture(mode, profile, command):
             raise ValueError("invalid profile environment")
         env_args.extend(["--env", key + "=" + value])
     separator = command.index("--")
+    owner = os.getpid()
+    if mode == "apply":
+        # Finish a package installation that an interrupted hook left half done.
+        guard = Path(__file__).with_name("guest-work.sh").read_text()
+        repair = subprocess.run([*command[:separator + 1], "bash", "-c", guard, "subyard-guest-work", "true"],
+                                stdin=subprocess.DEVNULL, preexec_fn=lambda: pdeath(owner))
+        if repair.returncode:
+            return code(repair.returncode)
     command[separator:separator] = env_args
     command[-2] = json.dumps(shared_tmp)
-    owner = os.getpid()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                                preexec_fn=lambda: pdeath(owner))
     cancelled = 0
     def interrupted(signum, _frame):
         nonlocal cancelled
         cancelled = signum
-        for child in (process,):
-            if child.poll() is None:
-                child.kill()
+        # Incus passes this on, and the guest ends the hook's whole PID namespace.
+        # A kill here would return before that has happened.
+        if process.poll() is None:
+            process.terminate()
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     signal.signal(signal.SIGHUP, interrupted)

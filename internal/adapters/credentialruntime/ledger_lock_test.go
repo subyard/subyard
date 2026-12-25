@@ -286,3 +286,13 @@ func TestUntrustDuringSyncEndsTheExchange(t *testing.T) {
 		t.Fatalf("the sync left the removed peer sync state: %v", err)
 	}
 }
+
+func TestCancelledCredentialOperationDoesNotStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	started := false
+	prepared := Prepared{run: func(context.Context) error { started = true; return nil }}
+	if err := prepared.Execute(ctx); !errors.Is(err, context.Canceled) || started {
+		t.Fatalf("cancelled operation: started=%t %v", started, err)
+	}
+}
