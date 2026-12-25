@@ -612,8 +612,12 @@ func (runtime Runtime) runShippedHandler(ctx context.Context, definition profile
 	command.Dir = root
 	command.Env = environment
 	if strings.HasPrefix(runtime.RepositoryRoot, "/proc/self/fd/") {
-		// The hook does not inherit the engine's repository descriptor.
+		// The hook does not inherit the engine's repository descriptor, and the
+		// engine need not be its parent.
 		parentRoot := strings.Replace(runtime.RepositoryRoot, "/proc/self/", fmt.Sprintf("/proc/%d/", os.Getpid()), 1)
+		for index := range environment {
+			environment[index] = replaceRepositoryLabel(environment[index], runtime.RepositoryRoot, parentRoot)
+		}
 		command.Env = append(command.Environ(), "SUBYARD_REPOSITORY_ROOT="+parentRoot)
 	}
 	command.Stdin = nil

@@ -5,8 +5,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-
-	"golang.org/x/term"
 )
 
 // NotifyContext is cancelled by an interrupt, a termination request or a closed
@@ -37,5 +35,3 @@ func NotifyContext(parent context.Context) (context.Context, func()) {
 		cancel()
 	}
 }
-
-func isTerminal(file *os.File) bool { return term.IsTerminal(int(file.Fd())) }

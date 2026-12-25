@@ -108,7 +108,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "_teardown-guard" {
 		os.Exit(uninstall.RunGuard(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	childwork.Notices = os.Stderr
 	ctx, stop := childwork.NotifyContext(context.Background())
 	defer stop()
 	// The standalone installer asks the verified engine before consent and any write.

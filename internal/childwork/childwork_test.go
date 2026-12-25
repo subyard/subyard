@@ -4,15 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 const helperVariable = "SUBYARD_CHILDWORK_TEST_HELPER"
@@ -22,6 +24,19 @@ const helperVariable = "SUBYARD_CHILDWORK_TEST_HELPER"
 const stubborn = `(trap '' HUP INT TERM; echo $BASHPID > "$1/grandchild"; while :; do sleep 0.1; done) &
 until [ -s "$1/grandchild" ]; do sleep 0.01; done
 echo $$ > "$1/child.new"; mv "$1/child.new" "$1/child"; wait`
+
+// foreignVariable names a file with the ID of the process that the keeper is to take
+// for another user's.
+const foreignVariable = "SUBYARD_CHILDWORK_TEST_FOREIGN"
+
+var _ = func() bool {
+	check := ownProcess
+	ownProcess = func(process int, ids string) bool {
+		file := os.Getenv(foreignVariable)
+		return check(process, ids) && (file == "" || process != pid(filepath.Dir(file), filepath.Base(file)))
+	}
+	return true
+}()
 
 func script(directory, body string) *exec.Cmd {
 	return exec.Command("/bin/bash", "-c", body, "test-script", directory)
@@ -45,7 +60,11 @@ func TestMain(m *testing.M) {
 	defer Hold(lock)()
 	ctx, stop := NotifyContext(context.Background())
 	defer stop()
-	if err := RunScript(ctx, script(directory, stubborn)); !errors.Is(err, context.Canceled) {
+	body := stubborn
+	if own := os.Getenv(helperVariable + "_BODY"); own != "" {
+		body = own
+	}
+	if err := RunScript(ctx, script(directory, body)); !errors.Is(err, context.Canceled) {
 		panic(err)
 	}
 }
@@ -142,10 +161,50 @@ wait; echo next > "$1/next"`))
 	}
 }
 
+// The parent of each child ends at the first signal and so hides the child.
+func TestCancelledScriptEndsOrphans(t *testing.T) {
+	const deaf = `trap "" TERM; echo $$ > "$1/child"; while :; do sleep 0.1; done`
+	const polite = `echo $$ > "$1/child"; while :; do sleep 0.1; done`
+	for name, test := range map[string]struct {
+		body, child string
+		grace       time.Duration
+	}{
+		"started before the stop": {`bash -c 'setsid bash -c "$CHILD" child "$1" & wait' parent "$1"`, deaf, time.Second},
+		"started by the stop": {`bash -c 'trap "setsid bash -c \"\$CHILD\" child \"\$1\" & exit" TERM
+echo > "$1/ready"; while :; do sleep 0.05; done' parent "$1"`, polite, 600 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setGrace(t, test.grace)
+			directory := t.TempDir()
+			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+			defer cancel()
+			command := script(directory, test.body)
+			command.Env = append(os.Environ(), "CHILD="+test.child)
+			child, err := StartScript(ctx, command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			until(t, "the work to start", func() bool {
+				_, err := os.Stat(filepath.Join(directory, "ready"))
+				return err == nil || pid(directory, "child") != 0
+			})
+			time.AfterFunc(20*time.Second, Hurry)
+			started := time.Now()
+			cancel()
+			if err := child.Wait(); !errors.Is(err, context.Canceled) || time.Since(started) > 15*time.Second {
+				t.Fatalf("cancelled script = %v after %s", err, time.Since(started))
+			}
+			if process := pid(directory, "child"); process != 0 && alive(process) || process == 0 && test.child == deaf {
+				t.Fatalf("PID %d was not started or is still running", process)
+			}
+		})
+	}
+}
+
 func TestStoppedScriptMayCleanUp(t *testing.T) {
 	directory := t.TempDir()
 	child, err := StartScript(t.Context(), script(directory,
-		`trap 'sleep 0.3; echo done > "$1/cleaned"; exit 1' TERM; echo $$ > "$1/child"; while :; do sleep 0.05; done`))
+		`trap 'sleep 0.5 && echo done > "$1/cleaned"; exit 1' TERM; echo $$ > "$1/child"; while :; do sleep 0.05; done`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +226,43 @@ func TestScriptResultPassesThrough(t *testing.T) {
 	if err := RunScript(t.Context(), command); !errors.As(err, &exit) || exit.ExitCode() != 7 || output.String() != "input" {
 		t.Fatalf("result = %v, output %q", err, output.String())
 	}
-	if err := RunScript(t.Context(), exec.Command("/nonexistent/program")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing program = %v", err)
+	if err := RunScript(t.Context(), script("", `kill -KILL $$`)); !errors.As(err, &exit) || exit.ExitCode() != 128+9 {
+		t.Fatalf("killed script = %v", err)
 	}
+	command, output = exec.Command("/nonexistent/program"), bytes.Buffer{}
+	command.Stderr = &output
+	if err := RunScript(t.Context(), command); !errors.As(err, &exit) || exit.ExitCode() != 127 ||
+		output.String() != "start /nonexistent/program: no such file or directory\n" {
+		t.Fatalf("missing program = %v, output %q", err, output.String())
+	}
+}
+
+// Keepers must not leak the engine's descriptors or their own into a script.
+func TestScriptGetsOnlyItsOwnDescriptors(t *testing.T) {
+	held, err := os.CreateTemp(t.TempDir(), "held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	defer Hold(held)()
+	command := script("", `readlink /proc/$$/fd/3; ls /proc/$$/fd | wc -l`)
+	var output bytes.Buffer
+	command.Stdout, command.ExtraFiles = &output, []*os.File{held}
+	if err := RunScript(t.Context(), command); err != nil || output.String() != held.Name()+"\n4\n" {
+		t.Fatalf("result = %v, output %q", err, output.String())
+	}
+}
+
+func TestFinishedScriptMayLeaveAProcess(t *testing.T) {
+	directory := t.TempDir()
+	if err := RunScript(t.Context(), script(directory, `sleep 60 >/dev/null 2>&1 & echo $! > "$1/child"`)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if !alive(pid(directory, "child")) {
+		t.Fatal("the process was stopped")
+	}
+	_ = syscall.Kill(pid(directory, "child"), syscall.SIGKILL)
 }
 
 func TestKilledCommandKeepsLockUntilWorkIsGone(t *testing.T) {
@@ -228,55 +321,46 @@ func TestOnlyTheSameSignalAgainSkipsTheGracePeriod(t *testing.T) {
 	requireGone(t, directory)
 }
 
-type lockedBuffer struct {
-	sync.Mutex
-	bytes.Buffer
-}
-
-func (buffer *lockedBuffer) Write(body []byte) (int, error) {
-	buffer.Lock()
-	defer buffer.Unlock()
-	return buffer.Buffer.Write(body)
-}
-
-func (buffer *lockedBuffer) count(text string) int {
-	buffer.Lock()
-	defer buffer.Unlock()
-	return strings.Count(buffer.String(), text)
-}
-
-// A root process refuses the operator's signals; here the kill calls are made to
-// fail for the grandchild instead.
-func TestRootStepIsNamedAndAwaited(t *testing.T) {
-	directory := t.TempDir()
-	setGrace(t, 0)
-	notices := &lockedBuffer{}
-	previousScript, previousNotices := keeperScript, Notices
-	keeperScript = `kill() { [ "$1" != -KILL ] && builtin kill "$@"; }` + "\n" + keeperScript
-	Notices = notices
-	signalProcess = func(process int, signal syscall.Signal) error {
-		if process == pid(directory, "grandchild") {
-			return syscall.EPERM
-		}
-		return syscall.Kill(process, signal)
-	}
-	t.Cleanup(func() { keeperScript, Notices, signalProcess = previousScript, previousNotices, syscall.Kill })
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	body := strings.Replace(stubborn, "while :", `while [ ! -e "$1/finish" ]`, 1)
-	child, err := StartScript(ctx, script(directory, body))
+// captureNotices returns how often a text was reported.
+func captureNotices(t *testing.T) func(text string) int {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "notices")
 	if err != nil {
 		t.Fatal(err)
 	}
-	until(t, "the work to start", func() bool { return pid(directory, "child") != 0 })
+	previous := Notices
+	Notices = file
+	t.Cleanup(func() { Notices = previous; _ = file.Close() })
+	return func(text string) int {
+		body, _ := os.ReadFile(file.Name())
+		return strings.Count(string(body), text)
+	}
+}
+
+func TestRootStepIsNamedAndAwaited(t *testing.T) {
+	directory, notices := t.TempDir(), captureNotices(t)
+	setGrace(t, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	command := script(directory, `bash -c '
+sleep 60 & echo $! > "$1/below"
+echo $$ > "$1/root.new"; mv "$1/root.new" "$1/root"
+until [ -e "$1/finish" ]; do sleep 0.05; done
+kill -0 "$(cat "$1/below")" && echo > "$1/untouched"; kill "$(cat "$1/below")"' step "$1"; echo > "$1/next"`)
+	command.Env = append(os.Environ(), foreignVariable+"="+filepath.Join(directory, "root"))
+	child, err := StartScript(ctx, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the work to start", func() bool { return pid(directory, "root") != 0 })
 	result := make(chan error, 1)
 	go func() { result <- child.Wait() }()
-	named := "(PID " + strconv.Itoa(pid(directory, "grandchild")) + ")"
+	named := "bash step (PID " + strconv.Itoa(pid(directory, "root")) + ")"
 	cancel()
-	until(t, "the first notice", func() bool { return notices.count(named) == 1 })
+	until(t, "the first notice", func() bool { return notices(named) == 1 })
 	Hurry()
-	until(t, "the repeated notice", func() bool { return notices.count(named) == 2 })
-	if notices.count("Cleanup skipped") != 1 {
+	until(t, "the repeated notice", func() bool { return notices(named) == 2 })
+	if notices("Cleanup skipped") != 1 {
 		t.Fatal("the skipped cleanup was not explained")
 	}
 	select {
@@ -290,7 +374,35 @@ func TestRootStepIsNamedAndAwaited(t *testing.T) {
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	requireGone(t, directory)
+	if alive(pid(directory, "root")) || alive(pid(directory, "below")) {
+		t.Fatal("a process of the step is left")
+	}
+	if _, err := os.Stat(filepath.Join(directory, "untouched")); err != nil {
+		t.Fatal("a child of the root step was stopped")
+	}
+	if _, err := os.Stat(filepath.Join(directory, "next")); err == nil {
+		t.Fatal("the script went on after the cancellation")
+	}
+}
+
+// Such a script would wait for ever: the kernel stops it.
+func TestScriptThatReadsTheTerminalEndsWithANotice(t *testing.T) {
+	master, terminal := testkit.OpenTerminal(t)
+	go io.Copy(io.Discard, master)
+	directory := t.TempDir()
+	helper := exec.CommandContext(t.Context(), os.Args[0])
+	helper.Env = append(os.Environ(), helperVariable+"="+directory, helperVariable+"_GRACE=600",
+		helperVariable+`_BODY=trap "exit 3" TERM; read -r answer < /dev/tty; echo "$answer" > "$1/next"`)
+	var output bytes.Buffer
+	helper.Stdin, helper.Stderr = terminal, &output
+	helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	limit := time.AfterFunc(20*time.Second, func() { _ = helper.Process.Kill() })
+	if err := helper.Run(); !limit.Stop() || err == nil || !strings.Contains(output.String(), "uses the terminal") {
+		t.Fatalf("result = %v, output %q", err, output.String())
+	}
+	if _, err := os.Stat(filepath.Join(directory, "next")); err == nil {
+		t.Fatal("the script went on")
+	}
 }
 
 func TestCancelledEngineStopsItsOwnWork(t *testing.T) {
@@ -324,10 +436,7 @@ func TestRootStepTitleNamesTheProgramWithoutValues(t *testing.T) {
 }
 
 func TestHungEngineIsNamedOnTheSecondSignal(t *testing.T) {
-	directory := t.TempDir()
-	notices, previous := &lockedBuffer{}, Notices
-	Notices = notices
-	t.Cleanup(func() { Notices = previous })
+	directory, notices := t.TempDir(), captureNotices(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
@@ -338,11 +447,11 @@ func TestHungEngineIsNamedOnTheSecondSignal(t *testing.T) {
 	Hurry()
 	cancel()
 	command := "kill -KILL " + strconv.Itoa(pid(directory, "child"))
-	if notices.count(command) != 0 {
+	if notices(command) != 0 {
 		t.Fatal("an engine that nobody stops was reported")
 	}
 	Hurry()
-	if notices.count(command) != 1 {
+	if notices(command) != 1 {
 		t.Fatal("the way out was not named")
 	}
 	if err := syscall.Kill(pid(directory, "child"), syscall.SIGKILL); err != nil {
