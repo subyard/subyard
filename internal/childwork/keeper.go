@@ -24,7 +24,7 @@ const (
 // The keeper is this executable under another name, so a test binary has one too.
 func init() {
 	if len(os.Args) > 4 && os.Args[0] == keeperName {
-		os.Exit(keep(os.Args[1:]))
+		syscall.Exit(keep(os.Args[1:])) // os.Exit of a race build waits for a second.
 	}
 }
 
