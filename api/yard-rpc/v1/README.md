@@ -272,6 +272,8 @@ the client reads the current state first.
 The stream admits no other form, and a session refuses these with
 `interactive_or_payload_command`. An error never repeats the value
 or a request that the owner could not decode; it may quote the command and its arguments.
+Arguments are not protected: the label is stored unencrypted and synchronized, so the value must
+never be an argument.
 
 ## Repairs
 
