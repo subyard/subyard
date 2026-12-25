@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
@@ -518,7 +517,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			return result, err
 		}
 		var whys []string
-		if platform, ok := reconciler.Runner.(reconcileruntime.Runtime); ok && keysPlan.Pending() != 0 {
+		if platform, ok := reconciler.Runner.(rootStager); ok && keysPlan.Pending() != 0 {
 			whys = append(whys, platform.StageRoot(ctx, stage.ID))
 		}
 		if runtime != nil && !converged {

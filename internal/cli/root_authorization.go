@@ -17,6 +17,12 @@ import (
 	"github.com/Subyard/Subyard/internal/rpc"
 )
 
+// rootStager is a platform that knows what its stages need root for.
+type rootStager interface {
+	ports.ReconcileStageRunner
+	StageRoot(context.Context, ports.ReconcileStageID) string
+}
+
 // rootStep is a plan step that uses root on the host.
 type rootStep struct {
 	id  string
@@ -158,10 +164,7 @@ func (cli *CLI) authorizeRootSteps(ctx context.Context, diagnostics io.Writer, o
 // left out, and it asks right before its root step if an earlier stage makes it
 // necessary.
 func (execution *initExecution) rootSteps(ctx context.Context, cli *CLI) []rootStep {
-	runtime, ok := execution.platform.(interface {
-		ports.ReconcileStageRunner
-		StageRoot(context.Context, ports.ReconcileStageID) string
-	})
+	runtime, ok := execution.platform.(rootStager)
 	if !ok || execution.mode == initConfigs || execution.hooksOnly() {
 		return nil
 	}

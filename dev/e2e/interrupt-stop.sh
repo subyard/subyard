@@ -63,7 +63,7 @@ reinstall_needed() { # YARD
   incus exec "yard-$1" --project "subyard-$1" -- sh -ec '
     dpkg --set-selections </dev/null # takes over the journal of the killed dpkg
     sed -i "/^Package: debian-archive-keyring\$/,/^\$/s/^Status: .*/Status: install reinstreq unpacked/" /var/lib/dpkg/status
-    dpkg-query -W -f "\${db:Status-Abbrev}" debian-archive-keyring | grep -Fqx iUR' || die "cannot cut off a package of yard $1"
+    [ "$(dpkg-query -W -f "\${db:Status-Abbrev}" debian-archive-keyring)" = iUR ]' || die "cannot cut off a package of yard $1"
 }
 packages_finished() { # YARD
   local audit
