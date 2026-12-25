@@ -2,6 +2,7 @@ package reconcileruntime
 
 import (
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -36,6 +37,19 @@ func MissingJQ(path string) error {
 	return nil
 }
 
+// A shell names its script and line before a command that it did not find, in
+// words that depend on the shell and the locale.
+var jqNotFound = regexp.MustCompile(`(?m)[0-9]+ ?: jq ?: `)
+
+// MissingJQFailure is MissingJQ for a handler that failed because of it. Any
+// other failure, and every public refusal, stays the handler's own.
+func MissingJQFailure(path string, stderr []byte) error {
+	if _, _, refused := publicOwnerRefusal(stderr); refused || !jqNotFound.Match(stderr) {
+		return nil
+	}
+	return MissingJQ(path)
+}
+
 // BringUpRefusal reports a host without jq to a resource bring-up. The handler
 // needs jq for its plan, before the init of that bring-up could install it.
 func BringUpRefusal(path, yard string) error {
@@ -51,10 +65,6 @@ func (runtime Runtime) searchPath() string {
 		return path
 	}
 	return os.Getenv("PATH")
-}
-
-func (runtime Runtime) requireJQ() error {
-	return MissingJQ(runtime.searchPath())
 }
 
 // MissingHostPackages returns the packages besides Incus that this yard needs

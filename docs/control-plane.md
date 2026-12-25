@@ -228,8 +228,9 @@ the server is already running; unsafe existing tools fail closed. The same stage
 every missing package. Before that stage `init` needs only
 Python, and the installer also `curl`, `sha256sum`, `tar`, `gzip` and `flock`. Removing
 `jq` from a set-up host does not close the release gate: `init` installs it again, and a profile
-runtime that cannot be observed without it waits for that `init`. A release update, a teardown and
-a resource command that needs `jq` are refused before any change, with the package command. Only a
+runtime whose handler fails only for that reason waits for that `init`. A release update of a set-up
+host, a teardown and a resource command that needs `jq` are refused before any change, with the
+package command. Only a
 resource bring-up names `init` instead.
 This inode-bound ACL preserves ownership, mode, the mask and unrelated access;
 removing membership requires revoking this entry too. Recreating the lock or rebooting removes

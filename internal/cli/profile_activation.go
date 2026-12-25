@@ -36,6 +36,8 @@ type profileRuntimeActivationReconciler struct {
 	// apply through sudo, for the activation preflight. Source migrations that
 	// are still pending hide them; apply then authorizes before its hook.
 	rootCommands map[string]string
+	// appliesNeedJQ says that the latest observation found a set-up yard.
+	appliesNeedJQ bool
 	// authorize prepares sudo for the handlers' root steps, as init does.
 	authorize func(context.Context) error
 }
@@ -81,9 +83,20 @@ func (reconciler *profileRuntimeActivationReconciler) authorizeRootCommands(ctx 
 }
 
 // PreflightActivation authorizes sudo after consent and before any change when
-// a stale yard's apply runs a root step, and otherwise refuses that yard.
+// a stale yard's apply runs a root step, and otherwise refuses that yard. A host
+// without jq is refused first, also for a repair of the installed release.
 func (reconciler *profileRuntimeActivationReconciler) PreflightActivation(ctx context.Context) error {
+	if err := reconciler.missingJQ(); err != nil {
+		return err
+	}
 	return reconciler.authorizeRootCommands(ctx, reconciler.rootCommands)
+}
+
+func (reconciler *profileRuntimeActivationReconciler) missingJQ() error {
+	if !reconciler.appliesNeedJQ {
+		return nil
+	}
+	return reconcileruntime.MissingJQ(reconciler.cli.hostToolPath())
 }
 
 // recoveryState leaves out the root step: it reports host session facts, not
@@ -235,7 +248,13 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, err
 	}
+	update := reconciler.id == "core-guest-runtime" && releases.From != releases.Target
 	if !complete {
+		// The yards are not readable yet, so an update counts as one of a set-up yard.
+		reconciler.appliesNeedJQ = update
+		if missing := reconciler.missingJQ(); missing != nil {
+			return releasetransition.V2ActivationObservation{}, reconciler.hostFailure(missing)
+		}
 		actual, err := activationStageFingerprint(struct {
 			ID    string `json:"id"`
 			State string `json:"state"`
@@ -255,6 +274,12 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	}
 	warnings := uninitializedYardWarnings(uninitialized)
 	if reconciler.id == "core-guest-runtime" {
+		// The applies of a set-up yard need jq, also of owners whose observation
+		// does not. One owner reports it, for an update already in its plan.
+		reconciler.appliesNeedJQ = len(targets) != 0
+		if missing := reconciler.missingJQ(); update && missing != nil {
+			failures = append(failures, reconciler.hostFailure(missing))
+		}
 		warnings = append(warnings, diskTmpWarnings(deferred, targets)...)
 		slices.Sort(warnings)
 	}
@@ -280,14 +305,11 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 		}
 		state, err := reconciler.observeTarget(ctx, operation, target)
 		var missing *reconcileruntime.MissingHostToolError
-		if errors.As(err, &missing) && releases.From == releases.Target {
+		if errors.As(err, &missing) {
 			// A missing package is no state of the installed release. Like a
-			// stopped yard's, the runtime waits for init, which installs it.
+			// stopped yard's, the runtime waits for init, which installs it. An
+			// update is refused above.
 			state, err = ports.RuntimeObservation{State: ports.RuntimeStateDeferred}, nil
-		} else if missing != nil {
-			// A finding of the host: every yard reports the same one.
-			failures = append(failures, reconciler.hostFailure(err))
-			continue
 		}
 		if err != nil {
 			err = reconciler.probedFailure(ctx, operation, target, err)

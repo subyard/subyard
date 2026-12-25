@@ -349,8 +349,7 @@ func (runtime Runtime) observeProfileRuntimesWith(
 	var refusals []error
 	for index, definition := range definitions {
 		if failures[index] != nil {
-			// Not every handler needs jq, so only a failed one is about it.
-			if err := runtime.requireJQ(); err != nil {
+			if err := MissingJQFailure(runtime.searchPath(), diagnostics[index]); err != nil {
 				refusals = append(refusals, err)
 				continue
 			}

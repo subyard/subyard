@@ -7,6 +7,7 @@ from pathlib import Path
 import pwd
 import re
 import runpy
+import shutil
 import signal
 import subprocess
 import sys
@@ -175,6 +176,10 @@ def observe():
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=15)
         ready = result.returncode == 0
         facts['check_status'] = result.returncode
+        if not ready and shutil.which('jq') is None and re.search(rb'[0-9]+ ?: jq ?: ', result.stderr or b''):
+            # No broker drift: the apply would stop on the same command.
+            sys.stderr.buffer.write(result.stderr)
+            raise Refusal('its owner check needs jq on this host')
         if not ready:
             for candidate in CHECK_REASONS:
                 if result.stderr == f'subyard-profile-readiness-v1 {candidate}\n'.encode():

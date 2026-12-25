@@ -333,12 +333,13 @@ func (cli *CLI) prepareResourceModeTimeout(
 			resource.ErrResourcePlanInvalid, resource.MaxPrepareOutputBytes)
 	}
 	if err != nil {
+		if missing := reconcileruntime.MissingJQFailure(cli.hostToolPath(), stderr.Bytes()); missing != nil {
+			return nil, missing
+		}
 		failureClass := resource.ErrResourcePlanInvalid
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) && exitError.ExitCode() == 2 {
 			failureClass = resource.ErrResourceUsageInvalid
-		} else if missing := reconcileruntime.MissingJQ(cli.hostToolPath()); missing != nil {
-			return nil, missing
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if detail != "" {

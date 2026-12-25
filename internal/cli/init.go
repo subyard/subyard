@@ -1285,6 +1285,14 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		return err
 	}
 	if execution.mode == initReset {
+		if reconcileruntime.MissingJQ(cli.hostToolPath()) != nil {
+			// The teardown scripts need jq, which this stage installs.
+			incusStage := application.InitStages(execution.loaded.Context)[0]
+			if err := (application.Reconciler{Stages: []application.ReconcileStage{incusStage},
+				Runner: execution.platform, Reporter: initReporter{output: output}}).Apply(ctx, execution.approvedStages(incusStage)); err != nil {
+				return err
+			}
+		}
 		if execution.resetBaseline != nil {
 			if err := execution.resetBaseline.check(ctx, cli); err != nil {
 				return err
