@@ -115,7 +115,6 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		cli.printPendingInit(*prepared.pendingInit)
 	}
 	assumeYes = assumeYes || grammar.AssumeYes(prepared.Arguments) || cli.env["ASSUME_YES"] == "1"
-	cli.operationAssumeYes = assumeYes
 	if prepared.release != nil && (assumeYes || prepared.Plan.Confirmation == domain.ConfirmationNever || prepared.Plan.Confirmed) {
 		cli.printUpdateAgentCleanup(prepared.release)
 	}

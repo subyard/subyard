@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -178,11 +177,8 @@ func (cli *CLI) inspectReleaseReadiness(ctx context.Context, options migration.R
 }
 
 func (cli *CLI) releaseRuntimeConfig(runtimeContext releaseruntime.RuntimeContext) releaseruntime.Config {
-	operatorInput, _ := cli.options.Stdin.(*os.File)
 	return releaseruntime.Config{
 		OwnerLockHeld:  func() bool { return cli.ownerMutationLock != nil },
-		OperatorInput:  operatorInput,
-		AssumeYes:      func() bool { return cli.operationAssumeYes },
 		Inputs:         cli.commandInputs,
 		Context:        runtimeContext,
 		Installer:      filepath.Join(cli.options.RepositoryRoot, "scripts", "install-runtime-release.sh"),

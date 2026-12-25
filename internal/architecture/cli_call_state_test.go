@@ -34,13 +34,11 @@ var callAdmissionWriters = map[string][]string{
 // shrinks: such a value belongs in the admission, a child's construction or
 // the prepared command.
 var callParameterWritersAfterAdmission = map[string][]string{
-	"prepared_command.go:prepareCommand":         {"serviceSelection"},
-	"prepared_command.go:prepareOrdinaryInit":    {"initDefaultIsolation"},
-	"prepared_command_cli.go:runPreparedCommand": {"operationAssumeYes"},
-	"release_transition.go:runReleaseTransition": {"migrationOperatorInput"},
-	"resource_commands.go:runResourceCommand":    {"resourceSessionTransport", "resourceWire"},
-	"services.go:resolveServiceContext":          {"allowResetYard"},
-	"services.go:selectServiceInvocation":        {"serviceExpectedOwner", "serviceRemote", "serviceSelection"},
+	"prepared_command.go:prepareCommand":      {"serviceSelection"},
+	"prepared_command.go:prepareOrdinaryInit": {"initDefaultIsolation"},
+	"resource_commands.go:runResourceCommand": {"resourceSessionTransport", "resourceWire"},
+	"services.go:resolveServiceContext":       {"allowResetYard"},
+	"services.go:selectServiceInvocation":     {"serviceExpectedOwner", "serviceRemote", "serviceSelection"},
 }
 
 // An invocation's call parameters are fixed once it is admitted. A write

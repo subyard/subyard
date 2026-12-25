@@ -16,9 +16,9 @@ const (
 )
 
 // ServiceEvent is one thing the owner did to a profile infrastructure service
-// runtime. "update" is an in-place release update that was declined or failed
-// before it changed the runtime; earlier releases recorded each "recreate".
-// LiveWork lists the work it interrupted or kept.
+// runtime. "update" is an in-place release update that failed before it
+// changed the runtime. Releases up to 0.42 recorded each "recreate", with the
+// LiveWork it interrupted or kept.
 type ServiceEvent struct {
 	SchemaVersion string `json:"schema"`
 	EventID       string `json:"eventId"`

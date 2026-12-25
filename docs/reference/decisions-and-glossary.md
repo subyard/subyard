@@ -405,11 +405,7 @@ An update lists each pending disk-/tmp restart before this confirmation, includi
 process and connection loss, `/tmp` reset and persistent-data retention. `--yes` prints the
 same list and answers the one prompt; stopped yards are not booted by update. That consent is
 the operator's decision to interrupt connected sessions: the stop guard still fences and reports
-them but does not refuse. The one exception is the update of a profile service whose runtime has live
-work: the stage asks a separate question with default no; `--yes` answers it yes,
-while no, EOF or a non-terminal keep that runtime and let the rest of the update continue. Under a
-0.34.0 controller, which sends no `--yes` signal, the engine asks on a terminal and otherwise answers
-yes, since that controller needs `--yes` for a non-interactive update.
+them but does not refuse.
 The update prompt keeps the action's default,
 because a superseded controller validates a release plan's recovery class against its own registry.
 A profile runtime's stated restart consequence follows the same rule. For a stopped pending yard, run
@@ -640,9 +636,7 @@ revision is recorded last, so a repeat completes an interrupted update. The brok
 drains every lease. The upgrade itself holds the lease store lock
 while no slot is provisioning, so it breaks no acquire. New leases use the new engine and base at once,
 held ones keep theirs, and the reaper removes the old base after its last lease. A change of a stored format needs a forward migration.
-Provisioning, held or draining leases and established SSH connections are live work, as
-is an unreadable list: the operator answers a separate default-no question, and a no keeps the
-previous broker for that update.
+Nothing an update does ends a lease or session, so it asks no question about them.
 The engine revision is a digest of the broker's own Go sources, embedded at build, and
 `provision.sh`; it leaves out the version and shared packages, so a release that changes neither
 only replaces the broker's executable. `scripts/lib/download.sh` is left out because it only

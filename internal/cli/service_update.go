@@ -183,8 +183,9 @@ func serviceRemoveCommand(id, pool string) string {
 }
 
 // serviceUpdate guards the in-place update of a service runtime whose engine
-// differs from the target release's. It refuses a registration that does not
-// prove this installation's ownership and asks before work that is live.
+// differs from the target release's. Leases, VMs and SSH
+// sessions continue, so it asks nothing; it refuses a registration that does
+// not prove this installation's ownership.
 type serviceUpdate struct {
 	cli        *CLI
 	configHome string
@@ -192,14 +193,9 @@ type serviceUpdate struct {
 	// target and operation scope a kept runtime to this update.
 	target    releasetransition.ReleaseID
 	operation string
-	consent   liveWorkConsent
-	// liveWork reads the runtime's live work; nil uses the profile handler.
-	liveWork func(context.Context, *serviceSelection) []audit.ServiceLiveWork
 	// kept is why this process left the runtime with its previous engine.
 	kept string
 }
-
-const serviceLiveWorkKept = "the operator kept its live work during this update"
 
 // serviceUpdatePlan is empty for an unregistered runtime, which the stage
 // registers after its update. A refusal keeps the runtime and its engine.
@@ -278,36 +274,8 @@ func serviceUpdateConsequencePrefix(service string) string {
 
 func (update *serviceUpdate) consequences(plan serviceUpdatePlan) []string {
 	record := plan.selection.record
-	lines := []string{serviceUpdateConsequencePrefix(record.Service) + record.Yard + " in place for the new release. " +
+	return []string{serviceUpdateConsequencePrefix(record.Service) + record.Yard + " in place for the new release. " +
 		"Its runtime, leases, VMs, open SSH sessions and settings stay"}
-	// The work itself is read before the update, so it never makes a plan stale.
-	if update.liveWork != nil || plan.selection.definition.InfrastructureService.LiveWorkHandler != "" {
-		lines = append(lines, fmt.Sprintf("if service %s in yard %s has live work when it is updated, a separate question, default no, decides whether to update it now", record.Service, record.Yard))
-	}
-	return lines
-}
-
-// admit rechecks the exact owner and asks about live work immediately before
-// the update. A no keeps the runtime and its previous engine for this update.
-func (update *serviceUpdate) admit(ctx context.Context, plan serviceUpdatePlan) (bool, error) {
-	if err := update.cli.checkServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
-		return false, err
-	}
-	var items []audit.ServiceLiveWork
-	if update.liveWork != nil {
-		items = update.liveWork(ctx, plan.selection)
-	} else {
-		items = update.cli.observeServiceLiveWork(ctx, plan.selection)
-	}
-	if len(items) == 0 {
-		return true, nil
-	}
-	record := plan.selection.record
-	proceed, err := update.consent.interrupt(ctx, describeLiveWork(record.Service, record.Yard, items))
-	if err == nil && !proceed {
-		update.keep(record.Yard, "declined", "", serviceLiveWorkKept, items)
-	}
-	return proceed, err
 }
 
 // keptBefore reports an update that failed before it changed the runtime: the
@@ -319,18 +287,18 @@ func (update *serviceUpdate) keptBefore(yard string, err error) bool {
 		return false
 	}
 	fmt.Fprintf(update.cli.options.Stderr, "service update: %v\n", err)
-	update.keep(yard, "failure", failure.Code, ports.StageNotStartedReason(failure.Code), nil)
+	update.keep(yard, failure.Code)
 	return true
 }
 
 // keep leaves the runtime with its previous engine for the rest of this
 // update and records why, so a later process of the same update agrees.
-func (update *serviceUpdate) keep(yard, status, code, reason string, items []audit.ServiceLiveWork) {
-	update.kept = reason
-	if err := update.record(yard, status, code, items); err != nil {
+func (update *serviceUpdate) keep(yard, code string) {
+	update.kept = ports.StageNotStartedReason(code)
+	if err := update.record(yard, code); err != nil {
 		fmt.Fprintf(update.cli.options.Stderr, "service history: %v\n", err)
 	}
-	fmt.Fprintln(update.cli.options.Stderr, update.keptWarning(yard, reason))
+	fmt.Fprintln(update.cli.options.Stderr, update.keptWarning(yard, update.kept))
 }
 
 // keptReason is why this update already kept the yard's runtime, in this
@@ -354,16 +322,13 @@ func (update *serviceUpdate) keptReason(yard string) string {
 		if event.OperationID != update.operation || event.TargetRelease != string(update.target) {
 			return ""
 		}
-		if event.Status == "declined" {
-			return serviceLiveWorkKept
-		}
 		return ports.StageNotStartedReason(event.ErrorCode)
 	}
 	return ""
 }
 
-// record appends a kept runtime and its live work to the owner's service history.
-func (update *serviceUpdate) record(yard, status, code string, items []audit.ServiceLiveWork) error {
+// record appends a kept runtime to the owner's service history.
+func (update *serviceUpdate) record(yard, code string) error {
 	home, _, _, err := update.cli.servicePaths()
 	if err != nil {
 		return err
@@ -372,24 +337,14 @@ func (update *serviceUpdate) record(yard, status, code string, items []audit.Ser
 	if operation == "" {
 		operation = update.cli.ensureOperationID()
 	}
-	// The service yard and each item's yard are recorded with their IDs, so
-	// a yard renamed later still finds its items.
-	configHome, _, _, _ := update.cli.yardRenameRoots()
-	yardID := func(name string) string {
-		if !filepath.IsAbs(configHome) || !domain.SafeName(name) {
-			return ""
-		}
-		id, _, _ := config.ReadYardIdentity(configHome, name)
-		return id
-	}
-	items = append([]audit.ServiceLiveWork{}, items...)
-	for index := range items {
-		items[index].YardID = yardID(items[index].Yard)
-	}
 	event := audit.ServiceEvent{
-		OperationID: operation, Service: update.definition.InfrastructureService.ID, Yard: yard, YardID: yardID(yard),
-		Action: "update", Reason: "release-update", Status: status, ErrorCode: code,
-		TargetRelease: string(update.target), LiveWork: items,
+		OperationID: operation, Service: update.definition.InfrastructureService.ID, Yard: yard,
+		Action: "update", Reason: "release-update", Status: "failure", ErrorCode: code,
+		TargetRelease: string(update.target),
+	}
+	// The yard is recorded with its ID, so a yard renamed later still finds it.
+	if configHome, _, _, _ := update.cli.yardRenameRoots(); filepath.IsAbs(configHome) && domain.SafeName(yard) {
+		event.YardID, _, _ = config.ReadYardIdentity(configHome, yard)
 	}
 	history := audit.ServiceHistory{Home: home}
 	if clock := update.cli.options.Clock; clock != nil {
@@ -424,7 +379,7 @@ func (cli *CLI) bindServiceUpdate(request releasetransition.ProcessRequest, reco
 		if definition, declared := cli.activationService(stage.ID()); declared {
 			stage.update = &serviceUpdate{
 				cli: cli, configHome: request.ConfigHome, definition: definition,
-				target: request.Target, operation: cli.ensureOperationID(), consent: cli.migrationLiveWorkConsent(),
+				target: request.Target, operation: cli.ensureOperationID(),
 			}
 		}
 	}

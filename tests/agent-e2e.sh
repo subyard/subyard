@@ -2379,12 +2379,10 @@ set -e
   "file://$ROOT/.build/p0-current-base-release" \
   "update --runtime-root $TMP/release-update-home/runtime --version 0.11.1-p0.current-base --yes")" ] \
   || fail 'P0 release-impact update does not use its exact local synthetic release'
-# Every P0 update and rollback, including install and rollback steps, goes through p0_yard_update,
-# or under a wrapper such as pty-answer.py through the same env -u trim.
+# Every P0 update and rollback, including install and rollback steps, goes through p0_yard_update.
 p0_direct_updates="$(grep -nE '(yard|launcher|owner)"? update( |$)' \
   "$ROOT/dev/e2e/p0-guest.sh" "$ROOT/dev/e2e/staging-reliability.sh" \
-  | grep -v 'p0_yard_update\|^[^:]*:[0-9]*: *#\|"\$yard" update "\$@"' \
-  | grep -v 'env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR ' || true)"
+  | grep -v 'p0_yard_update\|^[^:]*:[0-9]*: *#\|"\$yard" update "\$@"' || true)"
 [ -z "$p0_direct_updates" ] || fail "P0 update bypasses the command-only settings trim: $p0_direct_updates"
 
 

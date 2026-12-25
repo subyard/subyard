@@ -1013,20 +1013,6 @@ GOSTAGINGOWNER
   find "$bootstrap" -depth -delete
 }
 
-# service_event STATUS prints the newest test-vms broker event of this update in
-# the owner service history when it has that status, a held lease and the open
-# SSH session.
-service_event() {
-  local status="$1"
-  find "$SUBYARD_HOME/logs/services" -maxdepth 1 -type f -name '*.json' -exec cat {} + 2>/dev/null \
-    | jq -se --arg status "$status" '
-      [.[] | select(.schema=="yard.service-history.v1" and .service=="test-vms" and .yard=="test-yard")]
-      | sort_by(.at) | last | select(. != null and .action=="update" and .reason=="release-update" and
-        .status==$status and (.targetRelease|length)>0 and (.liveWork|length)==2 and
-        any(.liveWork[]; .kind=="lease" and .id=="slot-001" and .state=="held") and
-        any(.liveWork[]; .kind=="ssh-connections" and .state=="established" and (.id|test("^[1-9][0-9]*$"))))'
-}
-
 # One lease and one SSH session stay open through every update of the broker.
 upgrade_client() { broker_client upgrade-lease "$@"; }
 
@@ -1340,40 +1326,18 @@ PYBASELINE
   fi
   cmp -s "$SUBYARD_HOME/runtime/current/config/release-transition.json" \
     "$ROOT/.subyard-acceptance/runtime/config/release-transition.json" && rollback_compatible=1
-  # A lease and an SSH session through the broker are live work: the update asks
-  # a separate question. A no keeps the previous broker, a yes updates it.
   start_upgrade_work
-  # The published controller sends no --yes signal; on a terminal the
-  # candidate engine asks the live work question itself.
-  summary="$(env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-    python3 "$ROOT/dev/e2e/pty-answer.py" --transcript "$STATE_PARENT/live-work-declined.log" --live-work no -- \
-    env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR "$baseline_owner" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
-    || die 'update that kept the live broker failed'
-  jq -e '.live_work_questions==1 and .exit_code==0' <<<"$summary" >/dev/null || {
-    tail -n 80 "$STATE_PARENT/live-work-declined.log" >&2 || true
-    die "update did not ask once about the broker's live work: $summary"
-  }
-  [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not activated'
-  ! verify_broker_installation || die 'declined live work question updated the broker'
-  assert_updated_in_place declined "$before_owner"
-  service_event declined >/dev/null || die 'declined update is not in the service history'
-  # The next update changes the broker, and its packages restart the inner Incus.
+  # The packages of this update restart the inner Incus.
   make_incus_upgrade_pending
   incus_started="$(outer_exec systemctl show -P ActiveEnterTimestampMonotonic incus.service)"
   YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-    p0_yard_update "$SUBYARD_HOME/runtime/current/bin/yard" --version "$P0_OWNER_VERSION" --offline --yes
+    p0_yard_update "$baseline_owner" --version "$P0_OWNER_VERSION" --offline --yes
+  [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not activated'
   [ "$(outer_exec dpkg-query -W -f='${Version}' incus-base)" != 1:6.0.0-subyard-staging ] \
     && [ "$(outer_exec systemctl show -P ActiveEnterTimestampMonotonic incus.service)" != "$incus_started" ] \
     || die 'the update did not install the pending Incus upgrade'
   assert_updated_in_place incus-upgrade "$before_owner"
   acquire_beside_upgrade_lease "$before_owner"
-  # Candidate commands publish service events into each local yard.
-  outer_exec cat /etc/subyard/host-errors.json | jq -e '
-    .schema==2 and .yard=="test-yard" and (.unavailable|index("services")|not) and
-    ([.services[] | select(.service=="test-vms" and .service_yard=="test-yard" and .action=="update" and
-      .reason=="release-update" and (.target|length)>0 and .live_work==[] and .other_live_work==2) | .status]
-      | index("declined"))' >/dev/null \
-    || die "broker yard host-errors snapshot lacks the declined update"
   [ -f "$SUBYARD_HOME/services/test-vms/default.json" ] || die 'upgrade did not register the broker'
   timeout --signal=TERM --kill-after=10 30 env -u SUBYARD_E2E_ROLLOUT_YARD \
     SUBYARD_E2E_STATE_DIR="$STATE_PARENT/registration-probe" SUBYARD_E2E_ROUTE_REGISTRY="$SUBYARD_HOME/e2e/routes" "$RUNNER" --status --json \

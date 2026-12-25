@@ -78,7 +78,8 @@ type SetupEntry struct {
 	Incomplete      bool      `json:"incomplete"`
 }
 
-// ServiceEntry is one owner action on a profile service runtime: a release
+// ServiceEntry is one owner action on a profile service runtime: an in-place
+// release update that failed at Code before it changed anything or, up to 0.42, a
 // recreation that succeeded, failed at Code, or was declined for live work.
 type ServiceEntry struct {
 	At          string      `json:"at"`

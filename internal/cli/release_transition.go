@@ -34,12 +34,10 @@ import (
 const releaseTransitionRequestLimit = 1 << 20
 
 func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) int {
-	// The controller passes its operator input with a grant; only the separate
-	// live work question of a service update reads it. Native child
-	// helpers never inherit it.
+	// A controller up to 0.42 passes its operator terminal with a grant. Nothing
+	// reads it, and native child helpers never inherit it.
 	if fd, err := strconv.Atoi(os.Getenv("SUBYARD_MIGRATION_OPERATOR_INPUT_FD")); err == nil && fd >= 3 && fd <= 64 {
 		syscall.CloseOnExec(fd)
-		cli.migrationOperatorInput = fd
 	}
 	if len(arguments) != 0 {
 		cli.errorf("internal: _release-transition accepts a JSON request on stdin")
@@ -398,8 +396,8 @@ func (reconciler *activationStageReconciler) Reconcile(
 			}
 		}
 		if plan.selection != nil {
-			// A no keeps the runtime; the rest of the update continues.
-			if proceed, err := update.admit(ctx, plan); err != nil || !proceed {
+			// Recheck the exact owner immediately before the update.
+			if err := update.cli.checkServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
 				return reconciler.failure("service-update", err)
 			}
 		}

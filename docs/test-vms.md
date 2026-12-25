@@ -1099,19 +1099,17 @@ missing, skipped or failed required cases before allocation. A validated collect
 PASS is reusable under the existing binding rules. It selects one Android disposable stage for
 the owner, cold builder and singleton, with native memory and backing-storage preflight before
 acquire. Its authentic TSV-pinned 0.36.0 owner upgrades through its supported updater to the
-frozen candidate in place, with a lease held and an SSH session open through the broker. That update
-runs on a terminal: the candidate asks the live work question, the lane answers no and proves the
-kept broker and the `declined` service event. A same-release `--yes` update then updates the broker
-with an Incus upgrade pending in it. A second lease gets a new base while the first keeps its own.
-The published rollback and the forward update follow. After each step the runtime UUID, registration,
-settings, lease, its base and the session are the same; returning the lease removes the old base and
-recipes. No refresh warms the candidate base: the first acquire
-runs the real recipe, validates a new base, boots a singleton, checks SSH and a second boot, then
-releases and proves available without pending work. Candidate engine/recipe, base fingerprint and
-native terminal/cleanup evidence are printed by the shared staging fixture. This changes only the
-leased stage; the operator-owned allocation broker stays independent. Default profile acceptance
-runs this lane and full-uninstall. Release collection runs these VM checks only when explicitly
-requested; synthetic host-free migration/rollback gates remain part of the default release checks.
+frozen candidate in place, with a lease held and an SSH session open through the broker and an Incus
+upgrade pending in it. A second lease gets a new base while the first keeps its own. The published
+rollback and the forward update follow. After each step the runtime UUID, registration, settings,
+lease, its base and the session are the same; returning the lease removes the old base and recipes.
+No refresh warms the candidate base: the first acquire runs the real recipe, validates a new base,
+boots a singleton, checks SSH and a second boot, then releases and proves available without pending
+work. Candidate engine/recipe, base fingerprint and native terminal/cleanup evidence are printed by
+the shared staging fixture. This changes only the leased stage; the operator-owned allocation broker
+stays independent. Default profile acceptance runs this lane and full-uninstall. Release collection
+runs these VM checks only when explicitly requested; synthetic host-free migration/rollback gates
+remain part of the default release checks.
 
 For GitHub/native-helper release activation, the owning singleton controller requires the same
 frozen public bundle used by supported candidate transport. Include its normal

@@ -3726,10 +3726,10 @@ owned descendants. Explicit owner namespaces preserve unrecorded content in cust
 ### Owner infrastructure services
 
 A shipped profile can declare `infrastructure_service` with a unique `id`, `default_yard`,
-`required_settings`, relative `route_root`, optional executable `binding_handler` and optional
-executable `live_work_handler`. This is a runtime
-role; ordinary prepared init, power and teardown remain its lifecycle owners. Core never identifies
-services from a container or profile name. The test-vms profile owns its broker and allocation semantics.
+`required_settings`, relative `route_root` and optional executable `binding_handler`. This is a
+runtime role; ordinary prepared init, power and teardown remain its lifecycle owners. Core never
+identifies services from a container or profile name. The test-vms profile owns its broker and
+allocation semantics.
 
 The optional `registration_activation` binds the service to its declared native stage owner.
 Every transition, including a same-release gate and a rollback, updates a runtime whose engine
@@ -3755,25 +3755,14 @@ stage; the owner records its revision last, so a repeat converges.
 A change of a stored format brings its own forward migration, as `lease.go` does. No update deletes a
 runtime to change a format.
 
-An update reads the runtime's live work through the optional `live_work_handler`, run as
-`--project NAME --instance NAME` with a 10-second bound. It emits bounded JSON
-`{schema_version:1,items:[{kind,id,state,yard?}]}` with at most 64 token items; `yard` attributes an
-item to a yard. A stopped runtime has none. A failed run or invalid output counts as one unreadable
-item, never as idle. The plan states that live work is asked about; the work itself is read
-immediately before the update and never enters the plan, so it cannot make the plan stale. When there
-is any, the stage asks a separate question with default no; `--yes` answers it yes. The controller
-passes its `--yes` and its operator terminal to the engine with the grant. No, EOF or a non-terminal
-keep the runtime with its previous engine; the rest of the update continues, and later checks of the
-same update operation keep that answer. The next update asks again. A 0.34.0 controller sends no `--yes` signal: the engine asks when the
-operator input is a terminal, even after `--yes`, and otherwise answers yes, because that
-controller confirms a non-interactive update only with `--yes`. The test-vms
-handler reports provisioning, held and draining leases with their yard and the count of established
-SSH connections to the guest.
+Held leases, their VMs and open SSH sessions continue through an update, so nothing is asked about
+them.
 
 A runtime that an update kept appends an event to the private `$SUBYARD_HOME/logs/services` history
-(newest 30): service, yard, action `update`, reason `release-update`, target release, status `declined`
-with the live work it kept, or `failure` with the code of the failed step. Events with the action
-`recreate` come from earlier releases, which deleted and rebuilt the runtime, and stay readable.
+(newest 30): service, yard, action `update`, reason `release-update`, target release, and status
+`failure` with the code of the failed step. Events with the action `recreate` or the status `declined`
+come from releases up to 0.42, which deleted and rebuilt the runtime and asked about its live work.
+They stay readable.
 
 Without a registration the native owner updates the runtime in place, and registration attaches
 metadata after that owner reconciles. Its conditional plan line names the service
