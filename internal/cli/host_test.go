@@ -115,7 +115,8 @@ func TestHostAddPinsFingerprintAndRegistersInitialSnapshotTogether(t *testing.T)
 		t.Fatalf("host add failed: code=%d stderr=%s", code, stderr.String())
 	}
 	if len(prompt.Requests) != 1 || !strings.Contains(strings.Join(prompt.Requests[0].Consequences, "\n"), trust.Fingerprint) ||
-		!strings.Contains(strings.Join(prompt.Requests[0].Consequences, "\n"), "remote-owner") {
+		!strings.Contains(strings.Join(prompt.Requests[0].Consequences, "\n"), "remote-owner") ||
+		!strings.Contains(strings.Join(prompt.Requests[0].Consequences, "\n"), "leave the owner host and all runtime resources unchanged") {
 		t.Fatalf("host add omitted exact trust/identity plan: %#v", prompt.Requests)
 	}
 	dataRoot := filepath.Join(home, ".subyard", "owner-inventory")

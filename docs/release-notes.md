@@ -174,6 +174,13 @@
 - Over Yard RPC, the plans of `init`, `provision` and an app say whether they need root, and a refused
   authorization is a typed refusal with its next step.
 
+### Everything a command does, before you confirm
+
+- `yard keys`, `yard host add` and `yard host rename` showed only the first line of what they do, and
+  `yard test-vms recover`, `revoke` and `retire-legacy` only a general sentence. The confirmation now
+  lists all of it: for example that `retire-legacy` deletes guest files that cannot be recovered, or
+  that `yard keys untrust` does not erase values the peer already received.
+
 ### Teardown that keeps data
 
 - `yard teardown --keep-data` of an isolated yard no longer ends with `teardown did not preserve an

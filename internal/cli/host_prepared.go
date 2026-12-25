@@ -91,6 +91,7 @@ func (prepared *preparedCommand) prepareHost(ctx context.Context, _ *initBootstr
 		return operation.Action, domain.ActionDelta{Changed: true, Consequences: operation.Consequences}, nil
 	}
 	prepared.stepsComplete = true
+	prepared.ownConsequences = true
 	prepared.steps = func() []domain.OperationStep {
 		step := operation.Step
 		step.Consequence = operation.Consequences[0]

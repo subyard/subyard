@@ -199,6 +199,7 @@ type preparedCommand struct {
 	stepsComplete    bool
 	statePrivilege   bool
 	rootSteps        func(context.Context) []rootStep // nil: the plan does not state its root steps
+	ownConsequences  bool                             // The plan lists every assessed consequence, not one per step.
 	execute          func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error)
 	closeResource    func() error
 	preview          func()
@@ -458,7 +459,7 @@ func (prepared *preparedCommand) preparePlan(ctx context.Context) error {
 		}
 	}
 	if prepared.assess != nil {
-		if prepared.steps != nil && prepared.release == nil {
+		if prepared.steps != nil && prepared.release == nil && !(prepared.ownConsequences && delta.Changed) {
 			delta.Consequences = domain.OperationStepConsequences(steps)
 		}
 		prepared.Plan, err = orchestrator.PrepareAction(prepared.Loaded.Context, prepared.policy.Name, prepared.policy.RemotePolicy, action, delta)
