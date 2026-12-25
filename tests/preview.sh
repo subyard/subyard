@@ -27,9 +27,9 @@ set -euo pipefail
 case "$1" in
   info) ;;
   list) printf '%s,RUNNING\n' "$2" ;;
+  query) printf '{"devices":{"ssh":{}}}\n' ;;
   config)
     case "$3" in
-      list) printf 'ssh\n' ;;
       get)
         case "$6" in
           type) printf 'proxy\n' ;;
