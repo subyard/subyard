@@ -2016,7 +2016,7 @@ func (cli *CLI) prepareSudoPrivileges(
 // answer, a script that needs root refuses.
 func (cli *CLI) askBeforeHostWork(ctx context.Context, diagnostics io.Writer, operation string, pending bool) error {
 	ask := cli.operatorTerminal != nil && cli.operatorTerminal()
-	if !ask && cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1" && cli.openTerminal != nil {
+	if pending && !ask && cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1" && cli.openTerminal != nil {
 		terminal, err := cli.openTerminal()
 		ask = err == nil
 		_ = terminal.Close()
@@ -2027,9 +2027,12 @@ func (cli *CLI) askBeforeHostWork(ctx context.Context, diagnostics io.Writer, op
 	return cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), operation)
 }
 
-// askBeforeHostRestart is askBeforeHostWork for the restart that completes a disk-backed /tmp.
+// askBeforeHostRestart asks before the /tmp restart; it refuses if the start could not ask.
 func (cli *CLI) askBeforeHostRestart(ctx context.Context) error {
-	return cli.askBeforeHostWork(ctx, cli.options.Stderr, "the restart for a disk-backed /tmp", true)
+	if err := cli.askBeforeHostWork(ctx, cli.options.Stderr, "update", true); err != nil {
+		return err
+	}
+	return cli.prepareNetworkManagerPrivileges(ctx, cli.options.Stderr, cli.effectiveUID(), "update")
 }
 
 func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {

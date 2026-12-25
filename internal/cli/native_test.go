@@ -1778,8 +1778,10 @@ fi
 		t.Fatalf("migration sudo did not use the controlling terminal: %q", payload)
 	}
 
-	// The /tmp restart asks the same way before it stops the yard, but needs no answer
-	// where nobody can give one.
+	// The /tmp restart asks the same way before it stops the yard. Where nobody can answer,
+	// it refuses only if the start after the stop would need the answer.
+	systemctl := filepath.Join(bin, "systemctl")
+	writeCLIFile(t, systemctl, "#!/bin/sh\necho inactive\nexit 3\n", 0o700)
 	if err := errors.Join(os.Remove(logPath), os.Remove(logPath+".auth")); err != nil {
 		t.Fatal(err)
 	}
@@ -1797,6 +1799,10 @@ fi
 	program.openTerminal = func() (*os.File, error) { return nil, errors.New("no terminal") }
 	if err := owner.Authorize(context.Background()); err != nil {
 		t.Fatalf("a restart without a terminal was refused: %v", err)
+	}
+	writeCLIFile(t, systemctl, "#!/bin/sh\necho active\n", 0o700)
+	if err := owner.Authorize(context.Background()); err == nil || !strings.Contains(err.Error(), "rerun 'yard update'") {
+		t.Fatalf("a restart that needs an answer = %v", err)
 	}
 }
 

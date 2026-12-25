@@ -79,7 +79,7 @@ func TestGuestTmpPreparesHostBeforeStopping(t *testing.T) {
 		name    string
 		repair  int
 		stopped bool
-	}{{"repaired", 0, true}, {"refused", 3, false}} {
+	}{{"repaired", 0, true}, {"refused", 3, false}, {"unauthorized", 0, false}} {
 		t.Run(test.name, func(t *testing.T) {
 			root := testkit.TempDir(t)
 			if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
@@ -110,6 +110,9 @@ esac
 					_, err = calls.WriteString("ask\n")
 					err = errors.Join(err, calls.Close())
 				}
+				if test.name == "unauthorized" {
+					err = errors.Join(err, errors.New("nobody can answer"))
+				}
 				return err
 			})
 			calls, _ := os.ReadFile(filepath.Join(root, "calls"))
@@ -117,7 +120,11 @@ esac
 				if err == nil {
 					t.Fatal("host refusal succeeded")
 				}
-				if status, _ := os.ReadFile(filepath.Join(root, "status")); string(status) != "running" || string(calls) != "network --check\nask\nnetwork --yes\n" {
+				want := "network --check\nask\nnetwork --yes\n"
+				if test.name == "unauthorized" {
+					want = "network --check\nask\n"
+				}
+				if status, _ := os.ReadFile(filepath.Join(root, "status")); string(status) != "running" || string(calls) != want {
 					t.Fatalf("refused host repair touched the yard: %s %s", status, calls)
 				}
 				return
