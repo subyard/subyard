@@ -212,9 +212,11 @@ deletion) starts from these facts of the current candidate:
 - **Unfinished journals it no longer continues:** every unfinished transition while the installed
   release is from v0.11.0 to below v0.36.0, whoever started it: explicit `--version` selection refuses with
   `source-anchor-required` in the outer caller, before candidate selection. Without `--version`,
-  the installed release still finishes its own exact journal and retains its historical retry hints.
-  The current engine no longer writes the v0.11.1/v0.21.0 historical replacements or delegates
-  v0.17.3 repair; their completed-history readers and frozen capability probe remain.
+  the installed release still finishes its own exact journal; when that owner is blocked, the same
+  refusal follows its blockers. For the v0.11.1, v0.17.3 and v0.21.0 defects the refusal names the
+  v0.11.2, v0.18.6 and v0.25.1 installers, so those published assets must stay available.
+  The current engine no longer writes the v0.11.1/v0.21.0 historical replacements, delegates
+  v0.17.3 repair or executes source imports; their completed-history readers remain.
   Child admission still admits only its own exact transaction (same target, direction and artifact
   digest) below the anchor; at or above the anchor the engine keeps ordinary resume,
   newer-release replacement and the post-activation takeover of an anchor-series journal.
