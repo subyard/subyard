@@ -50,7 +50,8 @@ the suite manifests to exactly one part, so a new test needs no other registrati
 the parts; refresh it from CI logs when one part runs clearly longer. Part 1 also runs the syntax,
 preflight and manifest checks, ShellCheck and the adapter contracts. The profiles job runs
 profile permission checks before its build and runs the full profile suites including the
-installer prerequisite. Local and Release verification use the full `make verify` entrypoint.
+installer prerequisite. Local verification uses the full `make verify` entrypoint; Release
+preparation runs the same checks once across its parallel host-free parts.
 
 The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
 and `release/**` and over the base-to-head commit range on pull requests.
@@ -803,8 +804,8 @@ result. Durations use Bash's elapsed seconds and may be zero for short checks. S
 invocations never overwrite each other's results. Local core logs keep the newest 10 runs
 under `.build/test-runs`.
 On failure, CI uploads each affected job's verification console output and any core logs
-and summaries as `ci-host-free-<go|shell-<part>|profiles>-<attempt>`. Release uploads its full
-`make verify` output, core logs and summaries as `release-host-free-<attempt>`. Both retain
+and summaries as `ci-host-free-<go|shell-<part>|profiles>-<attempt>`. Release uploads the same
+for each of its parts as `release-host-free-<go|shell-<part>|profiles>-<attempt>`. Both retain
 these artifacts for seven days. Read the summary first and open only the relevant log when
 a check fails.
 
