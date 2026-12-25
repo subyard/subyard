@@ -88,18 +88,18 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 		t.Fatal("fallback refusal performed native effects")
 	}
 	var plan domain.OperationPlan
-	if err := session.Call(context.Background(), "operation.plan", "service-status", map[string]any{"command": "test-vms", "arguments": []string{"status", "--json", "--expect-owner", selection.record.Owner}}, &plan); err != nil {
+	if err := session.Call(context.Background(), "operation.plan", "service-status", map[string]any{"command": "test-vms", "arguments": []string{"status", "--json", "--expect-owner", selection.Record.Owner}}, &plan); err != nil {
 		t.Fatal(err)
 	}
 	var response appoperation.OwnerResponse
 	if err := session.Call(context.Background(), "operation.execute", "service-status", map[string]any{"confirmed": true}, &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Result.Status != "ok" || len(runner.Requests) != 1 || runner.Requests[0].Context["YARD_NAME"] != "fixture-runtime" || !strings.Contains(diagnostics.String(), selection.record.Generation) {
+	if response.Result.Status != "ok" || len(runner.Requests) != 1 || runner.Requests[0].Context["YARD_NAME"] != "fixture-runtime" || !strings.Contains(diagnostics.String(), selection.Record.Generation) {
 		t.Fatal("framed status did not use published service context")
 	}
 	var exact appoperation.ExactPlan
-	if err := session.Call(context.Background(), "operation.plan", "service-revoke", map[string]any{"command": "test-vms", "arguments": []string{"revoke", "--slot", "1", "--expect-owner", selection.record.Owner}, "exact": true, "stepSchema": 1}, &exact); err != nil {
+	if err := session.Call(context.Background(), "operation.plan", "service-revoke", map[string]any{"command": "test-vms", "arguments": []string{"revoke", "--slot", "1", "--expect-owner", selection.Record.Owner}, "exact": true, "stepSchema": 1}, &exact); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := session.Execute(context.Background(), exact); err != nil {

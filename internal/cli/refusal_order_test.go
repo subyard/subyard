@@ -62,10 +62,10 @@ func TestServiceRefusalOrderAfterThePlan(t *testing.T) {
 				case "owner":
 					testkit.WriteFile(t, filepath.Join(loaded.Context.Paths.ConfigHome, "host-id"), []byte("renamed-owner\n"), 0o600)
 				case "registration":
-					replacement := selection.record
+					replacement := selection.Record
 					replacement.Generation = strings.Repeat("b", 64)
 					payload, _ := json.Marshal(replacement)
-					testkit.WriteFile(t, filepath.Join(selection.registry.Root, "fixture-service/default.json"), payload, 0o600)
+					testkit.WriteFile(t, filepath.Join(selection.Registry.Root, "fixture-service/default.json"), payload, 0o600)
 				case "runtime":
 					incus.Reconcile.Instance.Config["volatile.uuid"] = "replacement-uuid"
 				case "ownership":

@@ -3,7 +3,9 @@ package resource
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 )
 
 // HandlerCall is one run of a resource handler.
@@ -36,4 +38,13 @@ func CheckHandler(path string) error {
 		return fmt.Errorf("resource handler is unavailable: %s", path)
 	}
 	return nil
+}
+
+// EnvironmentList is environment as a process takes it, in stable order.
+func EnvironmentList(environment map[string]string) []string {
+	list := make([]string, 0, len(environment))
+	for _, name := range slices.Sorted(maps.Keys(environment)) {
+		list = append(list, name+"="+environment[name])
+	}
+	return list
 }

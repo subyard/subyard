@@ -334,7 +334,7 @@ func (recreation *serviceRecreation) assess(ctx context.Context, yard string) (s
 		return serviceRecreationPlan{}, err
 	}
 	record := records[0]
-	selection := &serviceSelection{definition: recreation.definition, record: record, registry: registry, publication: filepath.Join(home, service.RouteRoot, "services")}
+	selection := &serviceSelection{Definition: recreation.definition, Record: record, Registry: registry, Publication: filepath.Join(home, service.RouteRoot, "services")}
 	var findings []error
 	if len(records) > 1 {
 		findings = append(findings, fmt.Errorf("yard %s has %d registrations", yard, len(records)))
@@ -367,7 +367,7 @@ func serviceRecreationConsequencePrefix(service string) string {
 }
 
 func (recreation *serviceRecreation) consequence(plan serviceRecreationPlan) string {
-	record := plan.selection.record
+	record := plan.selection.Record
 	return serviceRecreationConsequencePrefix(record.Service) + record.Yard + " for the new release. Open SSH sessions are interrupted when it stops. " +
 		"Teardown removes its instance, Incus project, /srv volume, VMs, leases, base images, SSH config and service registration. " +
 		"The replacement gets a new UUID and reuses the shared bridge, storage pool, guard binding, power reconciler and yard settings"
@@ -384,10 +384,10 @@ func (recreation *serviceRecreation) liveWorkItems(ctx context.Context, plan ser
 // liveWorkConsequence tells a plan that live work found at the stop is asked
 // about. The work itself is read only then, so it never makes a plan stale.
 func (recreation *serviceRecreation) liveWorkConsequence(plan serviceRecreationPlan) string {
-	if recreation.liveWork == nil && plan.selection.definition.InfrastructureService.LiveWorkHandler == "" {
+	if recreation.liveWork == nil && plan.selection.Definition.InfrastructureService.LiveWorkHandler == "" {
 		return ""
 	}
-	record := plan.selection.record
+	record := plan.selection.Record
 	return fmt.Sprintf("if service %s in yard %s has live work when it is stopped, a separate question, default no, decides whether to interrupt it", record.Service, record.Yard)
 }
 
@@ -398,7 +398,7 @@ func (recreation *serviceRecreation) admitLiveWork(ctx context.Context, plan ser
 	if len(items) == 0 {
 		return items, true, nil
 	}
-	record := plan.selection.record
+	record := plan.selection.Record
 	interrupt, err := recreation.consent.interrupt(ctx, describeLiveWork(record.Service, record.Yard, items))
 	return items, interrupt, err
 }
@@ -489,19 +489,19 @@ func (recreation *serviceRecreation) run(ctx context.Context, plan serviceRecrea
 		// A failed question changed nothing; the stage fails for a retry.
 		return err
 	}
-	if historyErr := recreation.record(plan.selection.record, status, code, items); historyErr != nil {
+	if historyErr := recreation.record(plan.selection.Record, status, code, items); historyErr != nil {
 		fmt.Fprintf(recreation.cli.options.Stderr, "service history: %v\n", historyErr)
 	}
 	if status == "declined" {
-		fmt.Fprintln(recreation.cli.options.Stderr, recreation.warning(plan.selection.record.Yard, errLiveWorkKept))
+		fmt.Fprintln(recreation.cli.options.Stderr, recreation.warning(plan.selection.Record.Yard, errLiveWorkKept))
 	}
 	return err
 }
 
 // recreate returns the failed step's history code with its error.
 func (recreation *serviceRecreation) recreate(ctx context.Context, plan serviceRecreationPlan, platform ports.ReconcileStageRunner, items *[]audit.ServiceLiveWork) (string, error) {
-	cli, record := recreation.cli, plan.selection.record
-	if err := cli.checkServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
+	cli, record := recreation.cli, plan.selection.Record
+	if err := cli.profileService().CheckServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
 		return "owner_changed", err
 	}
 	preflight, ok := platform.(serviceRecreationPreflight)

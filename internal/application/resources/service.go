@@ -5,7 +5,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -104,12 +103,8 @@ func (service *Service) prepareMode(
 
 // Call is a handler run with this invocation's directory and streams.
 func (service *Service) Call(definition resource.Definition, arguments []string, environment map[string]string) resource.HandlerCall {
-	list := make([]string, 0, len(environment))
-	for _, name := range slices.Sorted(maps.Keys(environment)) {
-		list = append(list, name+"="+environment[name])
-	}
 	return resource.HandlerCall{Path: definition.HandlerPath(), Arguments: arguments, Directory: service.WorkingDirectory,
-		Environment: list, Stdin: service.Stdin, Stdout: service.Stdout, Stderr: service.Stderr}
+		Environment: resource.EnvironmentList(environment), Stdin: service.Stdin, Stdout: service.Stdout, Stderr: service.Stderr}
 }
 
 // Help prints the handler's own help.

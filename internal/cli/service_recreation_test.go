@@ -48,7 +48,7 @@ func (fixture *serviceRecreationCalls) run(_ context.Context, yard string, _ io.
 		if fixture.keepRecord {
 			return errors.New("injected interruption before registration removal")
 		}
-		if err := fixture.selection.registry.Remove(fixture.selection.record, fixture.selection.publication); err != nil {
+		if err := fixture.selection.Registry.Remove(fixture.selection.Record, fixture.selection.Publication); err != nil {
 			return err
 		}
 	case "service":
@@ -62,7 +62,7 @@ func (fixture *serviceRecreationCalls) run(_ context.Context, yard string, _ io.
 			return errors.New("injected service failure")
 		}
 		fixture.incus.Instances[fixture.key] = fixture.instance
-		if err := fixture.selection.registry.Save(fixture.selection.record); err != nil {
+		if err := fixture.selection.Registry.Save(fixture.selection.Record); err != nil {
 			return err
 		}
 		fixture.platform.converged[ports.ReconcileStageTestVMs] = true
@@ -157,7 +157,7 @@ func serviceRecreationFixtureFor(t *testing.T, activation string) (*CLI, *testki
 	if !declared {
 		t.Fatal("synthetic service does not bind its native owner")
 	}
-	key := selection.record.Project + "/" + selection.record.Instance
+	key := selection.Record.Project + "/" + selection.Record.Instance
 	calls := &serviceRecreationCalls{platform: platform, incus: incus, key: key, instance: incus.Instances[key], selection: selection}
 	stage := &activationStageReconciler{configuration: program, id: activation, stage: ports.ReconcileStageTestVMs,
 		inspectApplicability: func(ctx context.Context) (activationApplicability, error) {
@@ -186,19 +186,19 @@ func TestServiceRecreationReplacesInPlaceUpdateOfProvenRuntime(t *testing.T) {
 	for _, scenario := range []string{"recreate", "pool", "converged", "stopped", "unregistered", "other-yard", "foreign", "UUID", "foreign-UUID", "several", "read-failure", "engine-read-failure", "same-engine", "same-engine-stopped", "same-engine-foreign", "recheck", "stop-failure", "teardown-failure", "record-left", "install-failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, incus, selection, stage, calls := serviceRecreationFixture(t)
-			key := selection.record.Project + "/" + selection.record.Instance
+			key := selection.Record.Project + "/" + selection.Record.Instance
 			replace := func(change func(*serviceSelection)) {
-				if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+				if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
 				change(selection)
-				if err := selection.registry.Save(selection.record); err != nil {
+				if err := selection.Registry.Save(selection.Record); err != nil {
 					t.Fatal(err)
 				}
 			}
 			switch scenario {
 			case "pool":
-				replace(func(selection *serviceSelection) { selection.record.Pool = "gpu" })
+				replace(func(selection *serviceSelection) { selection.Record.Pool = "gpu" })
 			case "converged":
 				calls.platform.converged[ports.ReconcileStageTestVMs] = true
 			case "stopped":
@@ -206,21 +206,21 @@ func TestServiceRecreationReplacesInPlaceUpdateOfProvenRuntime(t *testing.T) {
 				instance.Status, instance.Config["user.subyard.desired_power"] = "Stopped", "stopped"
 				incus.Instances[key] = instance
 			case "unregistered":
-				if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+				if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
 			case "other-yard":
 				// Only a registration of the observed yard selects recreation.
-				replace(func(selection *serviceSelection) { selection.record.Yard = "other-runtime" })
+				replace(func(selection *serviceSelection) { selection.Record.Yard = "other-runtime" })
 			case "foreign", "several", "foreign-UUID":
-				foreign := selection.record
+				foreign := selection.Record
 				foreign.Owner = strings.Repeat("f", 32)
 				if scenario == "several" {
 					foreign.Pool = "aaa"
-				} else if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+				} else if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
-				if err := selection.registry.Save(foreign); err != nil {
+				if err := selection.Registry.Save(foreign); err != nil {
 					t.Fatal(err)
 				}
 				if scenario == "foreign-UUID" {
@@ -244,16 +244,16 @@ func TestServiceRecreationReplacesInPlaceUpdateOfProvenRuntime(t *testing.T) {
 			case "same-engine-foreign":
 				// Ownership matters only to a recreation.
 				calls.sameEngine = true
-				replace(func(selection *serviceSelection) { selection.record.Owner = strings.Repeat("f", 32) })
+				replace(func(selection *serviceSelection) { selection.Record.Owner = strings.Repeat("f", 32) })
 			case "recheck":
 				// The registration changes after assessment, before any effect.
 				stage.authorize = func(context.Context) error {
-					changed := selection.record
+					changed := selection.Record
 					changed.Generation = strings.Repeat("e", len(changed.Generation))
-					if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+					if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 						return err
 					}
-					return selection.registry.Save(changed)
+					return selection.Registry.Save(changed)
 				}
 			case "stop-failure":
 				calls.fail = "stop"
@@ -290,14 +290,14 @@ func TestServiceRecreationReplacesInPlaceUpdateOfProvenRuntime(t *testing.T) {
 			}
 			if scenario == "recreate" {
 				// The plan binds the decision: an in-place update observes another drift.
-				if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+				if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
 				inPlace, err := stage.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: releases.From})
 				if err != nil || inPlace.Actual == before.Actual || inPlace.Desired != before.Desired {
 					t.Fatalf("recreation decision is not bound into the plan: %+v %v", inPlace, err)
 				}
-				if err := selection.registry.Save(selection.record); err != nil {
+				if err := selection.Registry.Save(selection.Record); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -426,7 +426,7 @@ func TestSameReleaseGateRecreatesOnlyOnEngineChange(t *testing.T) {
 			_, incus, selection, stage, calls := serviceRecreationFixture(t)
 			calls.sameEngine = drift != "engine"
 			if drift == "stopped-running-intent" {
-				key := selection.record.Project + "/" + selection.record.Instance
+				key := selection.Record.Project + "/" + selection.Record.Instance
 				instance := incus.Instances[key]
 				instance.Status = "Stopped"
 				incus.Instances[key] = instance
@@ -462,7 +462,7 @@ func TestSameReleaseGateRecreatesOnlyOnEngineChange(t *testing.T) {
 func TestServiceStageLeavesAnUnfinishedYardForTheWholeProcess(t *testing.T) {
 	program, incus, selection, _, _ := serviceRecreationFixture(t)
 	home := program.env["SUBYARD_CONFIG_HOME"]
-	key := selection.record.Project + "/" + selection.record.Instance
+	key := selection.Record.Project + "/" + selection.Record.Instance
 	initialized := func(value string) {
 		instance := incus.Instances[key]
 		instance.Config = maps.Clone(instance.Config)
@@ -499,7 +499,7 @@ func TestServiceStageLeavesAnUnfinishedYardForTheWholeProcess(t *testing.T) {
 
 func TestServiceStageApplicabilityLeavesAbsentAndUnfinishedRuntimes(t *testing.T) {
 	program, incus, selection, stage, _ := serviceRecreationFixture(t)
-	key := selection.record.Project + "/" + selection.record.Instance
+	key := selection.Record.Project + "/" + selection.Record.Instance
 	install := "yard service install fixture-service --yard fixture-runtime"
 	for _, test := range []struct {
 		name, status, desired, initialized string
@@ -529,11 +529,11 @@ func TestServiceStageApplicabilityLeavesAbsentAndUnfinishedRuntimes(t *testing.T
 		incus.Instances[key] = instance
 	}
 	// A named pool is part of each reinstall command.
-	if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
-	selection.record.Pool = "gpu"
-	if err := selection.registry.Save(selection.record); err != nil {
+	selection.Record.Pool = "gpu"
+	if err := selection.Registry.Save(selection.Record); err != nil {
 		t.Fatal(err)
 	}
 	unfinished := incus.Instances[key]
@@ -587,12 +587,12 @@ func TestLegacyTestYardInitNamesRecreation(t *testing.T) {
 // A refused recreation names the commands for the registration's own pool.
 func TestRefusedRecreationNamesTheRegisteredPool(t *testing.T) {
 	_, _, selection, stage, calls := serviceRecreationFixture(t)
-	if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
-	foreign := selection.record
+	foreign := selection.Record
 	foreign.Owner, foreign.Pool = strings.Repeat("f", 32), "gpu"
-	if err := selection.registry.Save(foreign); err != nil {
+	if err := selection.Registry.Save(foreign); err != nil {
 		t.Fatal(err)
 	}
 	releases := releasetransition.ReleasePair{From: "previous-release", Target: "next-release"}

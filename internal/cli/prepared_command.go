@@ -385,7 +385,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		request.Loaded, err = cli.loadServiceYard(selection.record.Yard)
+		request.Loaded, err = cli.loadServiceYard(selection.Record.Yard)
 		if err != nil {
 			return nil, err
 		}
@@ -1066,7 +1066,7 @@ func (prepared *preparedCommand) prepareTestVMs(ctx context.Context, _ *initBoot
 		return err
 	}
 	if selection != nil {
-		if err := prepared.CLI.checkServiceSelection(ctx, prepared.Loaded, selection); err != nil {
+		if err := prepared.CLI.profileService().CheckServiceSelection(ctx, prepared.Loaded, selection); err != nil {
 			return err
 		}
 	}

@@ -64,12 +64,12 @@ func TestReleaseTransitionReconcilersBindServiceRecreation(t *testing.T) {
 // A refused recreation keeps the previous engine on the next same-release gate.
 func TestRefusedRecreationStaysRefusedOnSameReleaseGate(t *testing.T) {
 	_, _, selection, stage, calls := serviceRecreationFixture(t)
-	foreign := selection.record
+	foreign := selection.Record
 	foreign.Owner = strings.Repeat("f", 32)
-	if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
-	if err := selection.registry.Save(foreign); err != nil {
+	if err := selection.Registry.Save(foreign); err != nil {
 		t.Fatal(err)
 	}
 	for _, releases := range []releasetransition.ReleasePair{{From: "previous-release", Target: "next-release"}, {From: "next-release", Target: "next-release"}} {

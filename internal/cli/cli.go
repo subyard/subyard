@@ -2429,22 +2429,9 @@ func environmentMap(environment []string) map[string]string {
 
 func environmentList(values map[string]string, extra map[string]string) []string {
 	merged := make(map[string]string, len(values)+len(extra))
-	for key, value := range values {
-		merged[key] = value
-	}
-	for key, value := range extra {
-		merged[key] = value
-	}
-	keys := make([]string, 0, len(merged))
-	for key := range merged {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	environment := make([]string, 0, len(keys))
-	for _, key := range keys {
-		environment = append(environment, key+"="+merged[key])
-	}
-	return environment
+	maps.Copy(merged, values)
+	maps.Copy(merged, extra)
+	return resource.EnvironmentList(merged)
 }
 
 func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) int {

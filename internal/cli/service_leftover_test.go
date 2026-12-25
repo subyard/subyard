@@ -102,8 +102,8 @@ func newLeftoverFixture(t *testing.T, state string) *leftoverFixture {
 	platform.converged[ports.ReconcileStageInstance] = state == "recreated"
 	result.program = fixture.New(Options{Incus: result.incus, InitPlatform: platform, AdapterRunner: result.runner, NetworkPolicy: allowTestNetworkPolicy()})
 	result.selection = infrastructureFixture(t, result.program, native, "fixture-service")
-	result.record = filepath.Join(result.selection.registry.Root, "fixture-service/default.json")
-	result.route = filepath.Join(result.selection.publication, "fixture-service/default.json")
+	result.record = filepath.Join(result.selection.Registry.Root, "fixture-service/default.json")
+	result.route = filepath.Join(result.selection.Publication, "fixture-service/default.json")
 	platform.create = func() { result.create("replacement-uuid") }
 	platform.create()
 	if state == "instance-gone" {
@@ -187,16 +187,16 @@ func TestLeftoverServiceRegistrationIsRetired(t *testing.T) {
 						t.Fatal(err)
 					}
 					if !slices.ContainsFunc(plan.Steps, func(step domain.OperationStep) bool {
-						return strings.Contains(step.Target+step.Observed, fixture.selection.record.Generation) && strings.Contains(step.Observed, "recorded instance is gone")
+						return strings.Contains(step.Target+step.Observed, fixture.selection.Record.Generation) && strings.Contains(step.Observed, "recorded instance is gone")
 					}) {
 						t.Fatalf("plan does not name the leftover registration: %+v", plan.Steps)
 					}
 					if name == "install" {
-						record, err := fixture.selection.registry.Resolve(fixture.selection.record.Owner, "fixture-service", "default")
-						if err != nil || record.UUID != "replacement-uuid" || record.Generation == fixture.selection.record.Generation {
+						record, err := fixture.selection.Registry.Resolve(fixture.selection.Record.Owner, "fixture-service", "default")
+						if err != nil || record.UUID != "replacement-uuid" || record.Generation == fixture.selection.Record.Generation {
 							t.Fatalf("installed registration = %+v, %v", record.Public, err)
 						}
-						if err := fixture.selection.registry.Published(record, fixture.selection.publication); err != nil {
+						if err := fixture.selection.Registry.Published(record, fixture.selection.Publication); err != nil {
 							t.Fatal(err)
 						}
 						return
@@ -231,11 +231,11 @@ func TestLeftoverServiceRegistrationNeedsProof(t *testing.T) {
 			f.incus.Reconcile.ProjectConfig["user.subyard.data_home"] = "/foreign"
 		}},
 		{"unproven instance with the recorded UUID", "recreated", func(f *leftoverFixture) {
-			f.create(f.selection.record.UUID)
+			f.create(f.selection.Record.UUID)
 			delete(f.incus.Reconcile.Instance.Config, "user.subyard.managed")
 		}},
 		{"recorded UUID under another name", "instance-gone", func(f *leftoverFixture) {
-			f.incus.Instances["other/renamed"] = ports.InstanceInfo{Name: "renamed", Project: "other", Config: map[string]string{"volatile.uuid": f.selection.record.UUID}}
+			f.incus.Instances["other/renamed"] = ports.InstanceInfo{Name: "renamed", Project: "other", Config: map[string]string{"volatile.uuid": f.selection.Record.UUID}}
 		}},
 	} {
 		for name, arguments := range leftoverCommands {
@@ -254,7 +254,7 @@ func TestLeftoverServiceRegistrationNeedsProof(t *testing.T) {
 					if _, err := fixture.run(t, arguments, between); err == nil {
 						t.Fatal("unproven registration was retired")
 					}
-					fixture.requireRecord(t, fixture.selection.record)
+					fixture.requireRecord(t, fixture.selection.Record)
 				})
 			}
 		}
@@ -269,7 +269,7 @@ func TestLeftoverServiceRegistrationOfAnotherOwnerIsKept(t *testing.T) {
 		for name, arguments := range leftoverCommands {
 			t.Run(name, func(t *testing.T) {
 				fixture := newLeftoverFixture(t, "recreated")
-				record := fixture.selection.record
+				record := fixture.selection.Record
 				change(&record)
 				for path, value := range map[string]any{fixture.record: record, fixture.route: record.Public} {
 					payload, err := json.Marshal(value)
@@ -314,7 +314,7 @@ func TestLeftoverServiceRegistrationNeedsTheRecordedTarget(t *testing.T) {
 			test.change(&loaded)
 			// The project's own markers follow the yard's current target.
 			fixture.incus.Reconcile.ProjectConfig["user.subyard.instance_name"] = loaded.Context.YardInstanceName
-			gone, err := fixture.program.serviceInstanceGone(t.Context(), loaded, fixture.selection)
+			gone, err := fixture.program.profileService().ServiceInstanceGone(t.Context(), loaded, fixture.selection)
 			if err != nil || gone != test.gone {
 				t.Fatalf("gone = %t, %v; want %t", gone, err, test.gone)
 			}
@@ -324,11 +324,11 @@ func TestLeftoverServiceRegistrationNeedsTheRecordedTarget(t *testing.T) {
 
 func (fixture *leftoverFixture) requireRecord(t *testing.T, want ownerservice.Registration) {
 	t.Helper()
-	records, err := fixture.selection.registry.List("fixture-service")
+	records, err := fixture.selection.Registry.List("fixture-service")
 	if err != nil || len(records) != 1 || records[0] != want {
 		t.Fatalf("registration changed: %+v, %v", records, err)
 	}
-	if err := fixture.selection.registry.Published(want, fixture.selection.publication); err != nil {
+	if err := fixture.selection.Registry.Published(want, fixture.selection.Publication); err != nil {
 		t.Fatalf("route changed: %v", err)
 	}
 }

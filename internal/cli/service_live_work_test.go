@@ -209,13 +209,13 @@ func TestServiceLiveWorkHandlerOutput(t *testing.T) {
 		}
 	}
 	program, incus, selection, _, _ := serviceRecreationFixture(t)
-	handler := filepath.Join(selection.definition.Root, "live-work.sh")
-	selection.definition.InfrastructureService.LiveWorkHandler = "live-work.sh"
+	handler := filepath.Join(selection.Definition.Root, "live-work.sh")
+	selection.Definition.InfrastructureService.LiveWorkHandler = "live-work.sh"
 	for _, test := range []struct {
 		script string
 		want   []audit.ServiceLiveWork
 	}{
-		{"#!/bin/sh\n[ \"$1 $2 $3 $4\" = '--project " + selection.record.Project + " --instance " + selection.record.Instance + "' ] || exit 3\nprintf '%s' '" + valid + "'\n", items},
+		{"#!/bin/sh\n[ \"$1 $2 $3 $4\" = '--project " + selection.Record.Project + " --instance " + selection.Record.Instance + "' ] || exit 3\nprintf '%s' '" + valid + "'\n", items},
 		{"#!/bin/sh\nexit 1\n", []audit.ServiceLiveWork{serviceLiveWorkUnreadable}},
 		{"#!/bin/sh\nprintf 'not json'\n", []audit.ServiceLiveWork{serviceLiveWorkUnreadable}},
 		{"#!/bin/sh\nhead -c 20000 /dev/zero\n", []audit.ServiceLiveWork{serviceLiveWorkUnreadable}},
@@ -227,7 +227,7 @@ func TestServiceLiveWorkHandlerOutput(t *testing.T) {
 		}
 	}
 	// A stopped runtime has no live work to read.
-	key := selection.record.Project + "/" + selection.record.Instance
+	key := selection.Record.Project + "/" + selection.Record.Instance
 	instance := incus.Instances[key]
 	instance.Status = "Stopped"
 	incus.Instances[key] = instance

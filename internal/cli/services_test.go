@@ -103,11 +103,11 @@ func infrastructureYardFixture(t *testing.T, cli *CLI, incus *testkit.Incus, id,
 	if err != nil {
 		t.Fatal(err)
 	}
-	selection := &serviceSelection{definition: definition, registry: ownerservice.Registry{Root: filepath.Join(home, "services")}, publication: filepath.Join(home, "fixture-routes/services"), record: ownerservice.Registration{Public: ownerservice.Public{SchemaVersion: 1, Owner: owner, Service: id, Pool: "default", Yard: loaded.Context.YardName, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName, UUID: uuid, Generation: generation}, Ownership: ownership}}
-	if err := selection.registry.Save(selection.record); err != nil {
+	selection := &serviceSelection{Definition: definition, Registry: ownerservice.Registry{Root: filepath.Join(home, "services")}, Publication: filepath.Join(home, "fixture-routes/services"), Record: ownerservice.Registration{Public: ownerservice.Public{SchemaVersion: 1, Owner: owner, Service: id, Pool: "default", Yard: loaded.Context.YardName, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName, UUID: uuid, Generation: generation}, Ownership: ownership}}
+	if err := selection.Registry.Save(selection.Record); err != nil {
 		t.Fatal(err)
 	}
-	if err := selection.registry.Publish(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Publish(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
 	return selection
@@ -118,7 +118,7 @@ func TestInfrastructureServiceRegistrationHasNoLifecycleEffects(t *testing.T) {
 	incus := lifecycleIncus()
 	program := fixture.New(Options{Incus: incus})
 	selection := infrastructureFixture(t, program, incus, "fixture-service")
-	if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := program.loadContext("default")
@@ -139,11 +139,11 @@ func TestInfrastructureServiceRegistrationHasNoLifecycleEffects(t *testing.T) {
 	if err != nil || result.Status != "ok" {
 		t.Fatalf("registration: %v %#v", err, result)
 	}
-	registered, err := selection.registry.Resolve(selection.record.Owner, "fixture-service", "")
+	registered, err := selection.Registry.Resolve(selection.Record.Owner, "fixture-service", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if registered.UUID != selection.record.UUID || len(incus.PowerUpdates) != 0 || len(incus.ConfigUpdates) != 0 {
+	if registered.UUID != selection.Record.UUID || len(incus.PowerUpdates) != 0 || len(incus.ConfigUpdates) != 0 {
 		t.Fatal("registration changed native runtime")
 	}
 }
@@ -166,7 +166,7 @@ func TestInfrastructureServiceOwnerRenameRequiresExplicitVerifiedRepair(t *testi
 	if !errors.As(err, &failure) || failure.Code != "service_owner_changed" || !strings.Contains(failure.Error(), "service register") {
 		t.Fatalf("rename did not refuse with supported repair: %v", err)
 	}
-	if err := program.checkServiceSelection(context.Background(), loaded, selection); !errors.Is(err, domain.ErrPlanStale) {
+	if err := program.profileService().CheckServiceSelection(context.Background(), loaded, selection); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("old owner plan remained valid: %v", err)
 	}
 	definition := command.Definition{Name: "service", Family: command.FamilyService, Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
@@ -186,7 +186,7 @@ func TestInfrastructureServiceOwnerRenameRequiresExplicitVerifiedRepair(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repaired.record.Owner != "renamed-owner" || repaired.record.Generation == selection.record.Generation || repaired.record.UUID != selection.record.UUID || repaired.record.Ownership != selection.record.Ownership || len(incus.PowerUpdates) != 0 || len(incus.ConfigUpdates) != 0 {
+	if repaired.Record.Owner != "renamed-owner" || repaired.Record.Generation == selection.Record.Generation || repaired.Record.UUID != selection.Record.UUID || repaired.Record.Ownership != selection.Record.Ownership || len(incus.PowerUpdates) != 0 || len(incus.ConfigUpdates) != 0 {
 		t.Fatal("owner metadata repair changed native runtime or retained old generation")
 	}
 }
@@ -232,7 +232,7 @@ func TestInfrastructureServiceLifecycleExecutesOnlyParentApproval(t *testing.T) 
 					t.Fatal(err)
 				}
 				defer prepared.Close()
-				if action == "start" && (prepared.Plan.Assessment == nil || prepared.Plan.Assessment.Action != "yard.start" || !prepared.stepsComplete || len(prepared.Plan.Steps) < 2 || !strings.Contains(prepared.Plan.Steps[0].Target, selection.record.Generation)) {
+				if action == "start" && (prepared.Plan.Assessment == nil || prepared.Plan.Assessment.Action != "yard.start" || !prepared.stepsComplete || len(prepared.Plan.Steps) < 2 || !strings.Contains(prepared.Plan.Steps[0].Target, selection.Record.Generation)) {
 					t.Fatalf("service start lost prepared lifecycle: %#v", prepared.Plan)
 				}
 				if len(incus.PowerUpdates) != 0 || len(incus.ConfigUpdates) != 0 {
@@ -251,10 +251,10 @@ func TestInfrastructureServiceLifecycleExecutesOnlyParentApproval(t *testing.T) 
 					orchestrator = program.operationOrchestrator(prepared.Plan.OperationID, prepared.Loaded, nil, &definition)
 				}
 				if outcome == "stale" {
-					replacement := selection.record
+					replacement := selection.Record
 					replacement.Generation = strings.Repeat("b", 64)
 					payload, _ := json.Marshal(replacement)
-					testkit.WriteFile(t, filepath.Join(selection.registry.Root, "fixture-service/default.json"), payload, 0o600)
+					testkit.WriteFile(t, filepath.Join(selection.Registry.Root, "fixture-service/default.json"), payload, 0o600)
 				}
 				result, err := prepared.Execute(context.Background(), orchestrator, io.Discard)
 				if !domain.EqualOperationSteps(approvedSteps, prepared.Plan.Steps) {
@@ -331,20 +331,20 @@ func TestInfrastructureServiceExactOwnerRPCRejectsStaleTargets(t *testing.T) {
 			}
 			switch kind {
 			case "registration", "owner":
-				replacement := selection.record
+				replacement := selection.Record
 				if kind == "registration" {
 					replacement.Generation, _ = ownerservice.NewGeneration()
 				} else {
 					replacement.Owner = "another-owner"
 				}
 				payload, _ := json.Marshal(replacement)
-				testkit.WriteFile(t, filepath.Join(selection.registry.Root, replacement.Service, replacement.Pool+".json"), payload, 0o600)
+				testkit.WriteFile(t, filepath.Join(selection.Registry.Root, replacement.Service, replacement.Pool+".json"), payload, 0o600)
 			case "uuid":
 				incus.Reconcile.Instance.Config["volatile.uuid"] = "replacement-uuid"
 			case "ownership":
 				incus.Reconcile.ProjectConfig["user.subyard.operator_uid"] = "-1"
 			}
-			if kind != "success" && program.checkServiceSelection(context.Background(), loaded, selection) == nil {
+			if kind != "success" && program.profileService().CheckServiceSelection(context.Background(), loaded, selection) == nil {
 				t.Fatal("changed target accepted by service guard")
 			}
 			_, err = session.Execute(context.Background(), plan)
@@ -374,16 +374,16 @@ func TestInfrastructureServiceSelectionIgnoresWorkspaceAndRefusesAmbiguity(t *te
 	program.env["SUBYARD_YARD"] = "missing-workspace"
 	definition := command.Definition{Name: "fixture-service", Family: command.FamilyTestVMs}
 	yard, _, err := program.selectServiceInvocation(context.Background(), definition, []string{"status"})
-	if err != nil || yard != selection.record.Yard {
+	if err != nil || yard != selection.Record.Yard {
 		t.Fatalf("workspace changed service: %q %v", yard, err)
 	}
-	second := selection.record
+	second := selection.Record
 	second.Pool = "another"
 	second.UUID = "other-uuid"
-	if err := selection.registry.Save(second); err != nil {
+	if err := selection.Registry.Save(second); err != nil {
 		t.Fatal(err)
 	}
-	if err := selection.registry.Publish(second, selection.publication); err != nil {
+	if err := selection.Registry.Publish(second, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err = program.selectServiceInvocation(context.Background(), definition, []string{"status"})
@@ -392,7 +392,7 @@ func TestInfrastructureServiceSelectionIgnoresWorkspaceAndRefusesAmbiguity(t *te
 		t.Fatalf("ambiguous service selected: %v", err)
 	}
 	yard, _, err = program.selectServiceInvocation(context.Background(), definition, []string{"status", "--pool", "default"})
-	if err != nil || yard != selection.record.Yard {
+	if err != nil || yard != selection.Record.Yard {
 		t.Fatalf("exact pool failed: %q %v", yard, err)
 	}
 }

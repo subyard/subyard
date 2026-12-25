@@ -114,6 +114,10 @@ func printProvisionable(output io.Writer, names []string) {
 func (cli *CLI) profileService() *profiles.Service {
 	return &profiles.Service{Service: cli.resourceService(), OperationID: cli.operationID(), DispatcherPath: cli.options.DispatcherPath,
 		Hold: lockIntegrationYard, PlanIntegrations: cli.planIntegrations, Power: cli.lifecyclePowerService,
+		InstallationOwner: func() (string, error) {
+			_, _, owner, err := cli.servicePaths()
+			return owner, err
+		},
 		CheckRunner: func(loaded config.Loaded, definition command.Definition) ports.AdapterRunner {
 			return cli.operationOrchestrator(cli.operationID(), loaded, nil, &definition).Runner
 		}}

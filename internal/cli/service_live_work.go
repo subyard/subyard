@@ -46,16 +46,16 @@ type serviceLiveWorkDocument struct {
 // the selected runtime. A stopped runtime has none; any failure or invalid
 // output is reported as one unreadable item, never as idle.
 func (cli *CLI) observeServiceLiveWork(ctx context.Context, selection *serviceSelection) []audit.ServiceLiveWork {
-	handler := selection.definition.InfrastructureService.LiveWorkHandler
+	handler := selection.Definition.InfrastructureService.LiveWorkHandler
 	if handler == "" {
 		return nil
 	}
 	incus, _ := cli.statusPorts()
-	instance, err := incus.Instance(ctx, selection.record.Project, selection.record.Instance)
+	instance, err := incus.Instance(ctx, selection.Record.Project, selection.Record.Instance)
 	if err == nil && !strings.EqualFold(instance.Status, "running") {
 		return nil
 	}
-	items, err := cli.runServiceLiveWork(ctx, filepath.Join(selection.definition.Root, handler), selection.record.Project, selection.record.Instance)
+	items, err := cli.runServiceLiveWork(ctx, filepath.Join(selection.Definition.Root, handler), selection.Record.Project, selection.Record.Instance)
 	if err != nil {
 		return []audit.ServiceLiveWork{serviceLiveWorkUnreadable}
 	}

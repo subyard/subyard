@@ -36,7 +36,7 @@ func TestInfrastructureServiceOperationBinding(t *testing.T) {
 			fixture.Write(payload, valid, 0o600)
 			fixture.Exec().On(testkit.Match{Tool: "config/profiles/synthetic-service/binding.sh", Args: []string{"--project", "subyard", "--instance", "yard"}}, testkit.Reply{Script: "IFS= read -r value < " + shellquote.Word(payload) + " || :\nprintf '%s' \"$value\""}).
 				On(testkit.Match{Tool: "config/profiles/synthetic-service/binding.sh", Args: []string{"--project", "subyard", "--instance", "yard", "--apply-binding", strings.Repeat("a", 64)}}, testkit.Reply{})
-			selection.definition.InfrastructureService.BindingHandler = "binding.sh"
+			selection.Definition.InfrastructureService.BindingHandler = "binding.sh"
 			applied := 0
 			prepared := &preparedCommand{CLI: admitPreparedFixture(program), steps: func() []domain.OperationStep { return nil }, execute: func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error) {
 				applied++
