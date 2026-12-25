@@ -33,6 +33,8 @@ func fixtureBackend(t *testing.T) *Backend {
 		[]byte("fixture-provision\n"), 0o755)
 	testkit.WriteFile(t, filepath.Join(root, "scripts", "lib", "download.sh"),
 		[]byte("fixture-download\n"), 0o644)
+	testkit.WriteFile(t, filepath.Join(root, "scripts", "lib", "guest-work.sh"),
+		[]byte("fixture-guest-work\n"), 0o644)
 	for _, name := range recipeFiles {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if _, err := os.Stat(path); err == nil {
@@ -130,7 +132,7 @@ func TestBackendApplyInstallsCurrentEngineAndPublishesRoute(t *testing.T) {
 			}
 			recipesInstalled = true
 			return nil, nil, nil
-		case strings.HasSuffix(joined, "-- bash -euo pipefail -s"):
+		case strings.HasSuffix(joined, " bash -euo pipefail -s"):
 			if !recipesInstalled {
 				return nil, nil, fmt.Errorf("provisioning started before recipe installation")
 			}
@@ -361,7 +363,7 @@ func TestDisabledBackendRemovesPublishedRoute(t *testing.T) {
 				case strings.Contains(joined, " install-recipes "):
 					_, _ = io.Copy(io.Discard, stdin)
 					return nil, nil, nil
-				case strings.HasSuffix(joined, "-- bash -euo pipefail -s"):
+				case strings.HasSuffix(joined, " bash -euo pipefail -s"):
 					_, _ = io.Copy(io.Discard, stdin)
 					provisioned = true
 					return nil, nil, nil
@@ -658,8 +660,10 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 		brokenUnit bool
 		// restarts is a download that brings another inner Incus.
 		restarts bool
-		want     string
-		repeat   string
+		// interrupted is an earlier installation that was killed.
+		interrupted bool
+		want        string
+		repeat      string
 	}{
 		{name: "another executable", want: swap},
 		{name: "recipe script", want: swap + " recipes", prepare: func(t *testing.T, backend *Backend) {
@@ -669,6 +673,8 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 		{name: "other drift, new packages", brokenUnit: true, restarts: true, want: swap + " download wait recipes install grants marker"},
 		{name: "changed sources, new packages", prepare: changedSources, restarts: true, want: waiting},
 		{name: "endless acquire", prepare: changedSources, restarts: true, fail: "wait", kept: ports.StageAcquireRunning, want: "download copy check wait", repeat: waiting},
+		{name: "interrupted installation", prepare: changedSources, interrupted: true, want: "wait download copy check wait rename recipes install grants marker"},
+		{name: "interrupted installation, endless acquire", prepare: changedSources, interrupted: true, fail: "wait", kept: ports.StageAcquireRunning, want: "wait", repeat: "wait download copy check wait rename recipes install grants marker"},
 		{name: "new packages, failed rename", prepare: changedSources, restarts: true, fail: "rename", want: "download copy check wait rename", repeat: waiting},
 		{name: "new packages, failed provisioning", prepare: changedSources, restarts: true, fail: "install", want: "download copy check wait rename recipes install", repeat: waiting},
 		{name: "changed sources", prepare: changedSources, want: provision},
@@ -754,7 +760,15 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 				case strings.Contains(joined, " install-recipes "):
 					_, manifest, err = RecipeBundle(backend.RepositoryRoot, backend.Dispatcher)
 					return nil, nil, errors.Join(err, step("recipes"))
+				case strings.HasSuffix(joined, " test -e /var/lib/subyard/guest-work-running"):
+					if !test.interrupted {
+						return nil, nil, errors.New("no mark")
+					}
+					return nil, nil, nil
 				case strings.HasSuffix(joined, " bash -euo pipefail -s"):
+					if strings.Contains(joined, "E2E_PROVISION_STEP=wait ") == strings.Contains(joined, "-- bash -c fixture-guest-work subyard-guest-work bash ") {
+						t.Errorf("wrong guest work prefix: %s", joined)
+					}
 					_, name, _ := strings.Cut(joined, "--env E2E_PROVISION_STEP=")
 					name, _, _ = strings.Cut(name, " ")
 					err := step(name)
@@ -809,7 +823,7 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 			if closed {
 				t.Fatal("the update left new leases refused")
 			}
-			if !test.restarts && strings.Contains(output.String(), " min") {
+			if !test.restarts && !test.interrupted && strings.Contains(output.String(), " min") {
 				t.Fatalf("a wait was announced without one: %q", output.String())
 			}
 			if test.fail == "" {

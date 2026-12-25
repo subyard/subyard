@@ -106,19 +106,19 @@ hold_test_vm_pool() {
 }
 
 release_test_vm_pool() {
-  [ -n "${pool_lock_fd:-}" ] || return 0
   open_test_vm_pool
+  [ -n "${pool_lock_fd:-}" ] || return 0
   flock -u "$pool_lock_fd"
   exec {pool_lock_fd}>&-
   pool_lock_fd=''
 }
 
 # The wait before the engine is replaced. New leases stay refused for the few
-# steps until the package step takes the pool again.
+# steps until the package step takes the pool again, and during a repair of packages.
 wait_test_vm_pool() {
   hold_test_vm_pool
   [ -n "${pool_lock_fd:-}" ] || return 0
-  fence_test_vm_pool 300
+  fence_test_vm_pool 840
   flock -u "$pool_lock_fd"
   exec {pool_lock_fd}>&-
   pool_lock_fd=''
@@ -731,7 +731,10 @@ install_inner_packages() {
   [ -z "${pool_lock_fd:-}" ] || limit=(timeout -k 10 "$((${E2E_POOL_HOLD_SECONDS:-600} - 120))")
   "${limit[@]}" apt-get install -y -qq --no-install-recommends "${INNER_PACKAGES[@]}" || rc=$?
   case "$rc" in
-    124|137) printf 'the installation of the inner packages took too long and was stopped; repeat yard update\n' >&2 ;;
+    124|137)
+      printf 'the installation of the inner packages took too long and was stopped; repeat yard update\n' >&2
+      # guest-work.sh lets the next run repair the packages only after a status of a signal.
+      return 143 ;;
   esac
   return "$rc"
 }

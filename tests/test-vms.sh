@@ -82,10 +82,12 @@ EOF
     flock -n "$store.lock" true || fail 'the lease store stayed locked after the package change'
     [ ! -e "$store.update-until" ] || fail 'new leases stayed refused after the package change'
     # The installation ends before a client gives up its lease.
+    slow_installation() { trap 'echo "rc=$?"' EXIT; reconcile_inner_packages; }
     : > "$TMP/slow-install"
     started=$SECONDS
     E2E_POOL_HOLD_SECONDS=121 PATH="$TMP/metadata-bin:$PATH" E2E_PROVISION_STEP=install \
-      expect_failure reconcile_inner_packages
+      expect_failure slow_installation
+    grep -Fxq rc=143 "$TMP/refusal" || fail 'a stopped installation would not be repaired'
     [ "$((SECONDS - started))" -lt 15 ] && grep -Fq 'took too long and was stopped' "$TMP/refusal" \
       || fail "the package installation has no time limit: $(cat "$TMP/refusal")"
     # The wait before the engine is replaced frees the store and keeps the refusal, but not for ever.

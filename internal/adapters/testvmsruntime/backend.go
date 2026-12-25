@@ -268,13 +268,13 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 	if download {
 		step = "install"
 	} else if state.enabled == "1" && installed != "" {
-		if restarts, err = backend.downloadPackages(ctx, state); err != nil {
-			return err
+		if restarts, err = backend.downloadPackages(ctx, state); err == nil && restarts {
+			err = backend.awaitAcquires(ctx, state)
 		}
-		if restarts {
-			if err := backend.awaitAcquires(ctx, state); err != nil {
-				return err
-			}
+		// This broker already runs the new executable, so none is kept.
+		var failure *ports.StageNotStartedError
+		if errors.As(err, &failure) {
+			return failure.Cause
 		}
 		step = "install"
 	}
@@ -294,10 +294,21 @@ const (
 )
 
 // downloadPackages fetches the inner packages and reports whether their
-// installation restarts the inner Incus.
-func (backend *Backend) downloadPackages(ctx context.Context, state backendState) (bool, error) {
+// installation restarts the inner Incus. After an interrupted installation
+// guest-work.sh first repairs the packages, which can restart it too.
+func (backend *Backend) downloadPackages(ctx context.Context, state backendState) (restarts bool, err error) {
+	if _, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
+		"--", "test", "-e", "/var/lib/subyard/guest-work-running"); err == nil {
+		restarts = true
+		if err := backend.awaitAcquires(ctx, state); err != nil {
+			return restarts, err
+		}
+	}
 	output, err := backend.runProvision(ctx, state, "download")
-	return slices.Contains(strings.Split(output, "\n"), "inner-incus=restarts"), err
+	if err != nil {
+		return restarts, &ports.StageNotStartedError{Code: ports.StagePackagesUnavailable, Cause: err}
+	}
+	return restarts || slices.Contains(strings.Split(output, "\n"), "inner-incus=restarts"), nil
 }
 
 // awaitAcquires refuses new leases and waits until no VM is being created, which
@@ -307,8 +318,10 @@ func (backend *Backend) downloadPackages(ctx context.Context, state backendState
 func (backend *Backend) awaitAcquires(ctx context.Context, state backendState) error {
 	fmt.Fprintf(backend.Output, "  [ .. ] waiting for test VMs that are being created, at most %d min; until Incus in the test yard is updated, new leases are refused\n",
 		int(acquireWait/time.Minute))
-	_, err := backend.runProvision(ctx, state, "wait")
-	return err
+	if _, err := backend.runProvision(ctx, state, "wait"); err != nil {
+		return &ports.StageNotStartedError{Code: ports.StageAcquireRunning, Cause: err}
+	}
+	return nil
 }
 
 // openAcquires ends a refusal early, also after the caller was interrupted.
@@ -346,13 +359,13 @@ func (backend *Backend) publishEngine(ctx context.Context, state backendState, d
 	}
 	if download {
 		if restarts, err = backend.downloadPackages(ctx, state); err != nil {
-			return false, &ports.StageNotStartedError{Code: ports.StagePackagesUnavailable, Cause: err}
+			return restarts, err
 		}
 	}
 	candidate := DefaultInstalledPath + ".new"
 	if err := streamGuestFile(ctx, backend.Runner, "incus", backend.Project, backend.Instance,
 		backend.incusEnvironment(), backend.Dispatcher, candidate, "0:0", "0755", "yes"); err != nil {
-		return false, &ports.StageNotStartedError{Code: ports.StageEngineCopyFailed, Cause: err}
+		return restarts, &ports.StageNotStartedError{Code: ports.StageEngineCopyFailed, Cause: err}
 	}
 	if hostMemory {
 		// Use the candidate checker even when upgrading an older broker. Fresh
@@ -360,12 +373,12 @@ func (backend *Backend) publishEngine(ctx context.Context, state backendState, d
 		// if the live source cannot be established.
 		if _, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
 			"--", candidate, "_test-vms-host-memory-check"); err != nil {
-			return false, &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
+			return restarts, &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
 		}
 	}
 	if restarts {
 		if err := backend.awaitAcquires(ctx, state); err != nil {
-			return true, &ports.StageNotStartedError{Code: ports.StageAcquireRunning, Cause: err}
+			return restarts, err
 		}
 	}
 	// A lost connection can hide a finished rename, so its failure is not kept.
@@ -428,7 +441,8 @@ func (backend *Backend) provisionBroker(ctx context.Context, state backendState,
 
 // runProvision streams the provisioner into the yard. "download" only fetches
 // the packages, "wait" only waits for running acquires, "install" is the rest
-// without another fetch, and "all" is a first installation.
+// without another fetch, and "all" is a first installation. All but "wait" change
+// packages, so guest-work.sh runs them.
 func (backend *Backend) runProvision(ctx context.Context, state backendState, step string) (string, error) {
 	downloadHelper, err := os.Open(state.downloadHelper)
 	if err != nil {
@@ -470,8 +484,20 @@ func (backend *Backend) runProvision(ctx context.Context, state backendState, st
 	arguments = append(arguments, "--env", "E2E_PROVISION_STEP="+step, "--env", "E2E_AGENT_PUBLIC_KEY=",
 		"--env", fmt.Sprint("E2E_POOL_WAIT_SECONDS=", int(acquireWait/time.Second)),
 		"--env", fmt.Sprint("E2E_POOL_HOLD_SECONDS=", int(poolHold/time.Second)),
-		"--", "bash", "-euo", "pipefail", "-s")
-	stdout, stderr, runErr := backend.Runner.Run(ctx, "incus", arguments, nil, payload)
+		"--")
+	if step != "wait" {
+		guestWork, err := os.ReadFile(filepath.Join(backend.RepositoryRoot, "scripts", "lib", "guest-work.sh"))
+		if err != nil {
+			return "", err
+		}
+		arguments = append(arguments, "bash", "-c", strings.TrimRight(string(guestWork), "\n"), "subyard-guest-work")
+	}
+	arguments = append(arguments, "bash", "-euo", "pipefail", "-s")
+	run := func() ([]byte, []byte, error) { return backend.Runner.Run(ctx, "incus", arguments, nil, payload) }
+	if runner, ok := backend.Runner.(scriptRunner); ok {
+		run = func() ([]byte, []byte, error) { return runner.RunScript(ctx, "incus", arguments, payload) }
+	}
+	stdout, stderr, runErr := run()
 	if runErr != nil && len(stderr) != 0 {
 		fmt.Fprint(backend.Output, string(stderr))
 	}
