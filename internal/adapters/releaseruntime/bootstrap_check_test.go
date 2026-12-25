@@ -3,6 +3,7 @@ package releaseruntime
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -335,6 +336,19 @@ func TestInstallerCheckConcludesOnlyFromKnownFacts(t *testing.T) {
 				t.Errorf("%s: refusals = %+v", name, report.Refusals)
 			}
 		}
+		// Paths are UTF-8 in every locale.
+		local := host
+		local.home = filepath.Join(host.home, "Büro")
+		if err := os.MkdirAll(filepath.Join(local.home, ".subyard"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, manifest, bytes.ReplaceAll(valid, []byte(host.home), []byte(local.home)), 0o600)
+		if err := errors.Join(os.CopyFS(filepath.Join(local.home, ".subyard", "recovery"), os.DirFS(filepath.Dir(recovery))),
+			os.Mkdir(filepath.Join(local.home, "source"), 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		expectRefusals(t, local.check([]string{"LC_ALL=C"}, "--version", "1.2.3"), "unsupported-source")
+		testkit.WriteFile(t, manifest, valid, 0o600)
 		// Without Python the record stays unread and proves nothing.
 		host.fake("python3", "")
 		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "other-runtime")

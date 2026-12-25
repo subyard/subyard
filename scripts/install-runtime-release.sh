@@ -37,8 +37,11 @@ def refuse_constant(name):
     raise ValueError(name)
 
 def read_document():
-    return json.loads(sys.stdin.buffer.read().decode("utf-8"),
-                      object_pairs_hook=unique, parse_constant=refuse_constant)
+    document = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                          object_pairs_hook=unique, parse_constant=refuse_constant)
+    # An escaped lone surrogate is no text; Python alone would keep it.
+    json.dumps(document, ensure_ascii=False).encode("utf-8")
+    return document
 
 def has(document, **members):
     # True equals 1 in Python, but not in JSON.
@@ -88,7 +91,7 @@ except (ValueError, RecursionError):
     accepted = False
 sys.exit(0 if accepted else 1)
 PY
-metadata() { python3 -I -c "$metadata_program" "$@"; }
+metadata() { python3 -I -X utf8 -c "$metadata_program" "$@"; }
 
 case "$RUNTIME_ROOT" in /*) ;; *) printf 'install-runtime-release: runtime root must be absolute\n' >&2; exit 2 ;; esac
 [ "$RUNTIME_ROOT" != / ] || { printf 'install-runtime-release: refusing filesystem root\n' >&2; exit 2; }
@@ -99,10 +102,10 @@ if [ "$CHECK_ONLY" = 0 ]; then
   # Share the exact account/data-home barrier with CLI/source entrypoints. A
   # Delegated installers receive the exact held descriptor; independent calls
   # wait and recheck their original epoch and target generation.
-  owner_barrier=(python3 -I)
+  owner_barrier=(python3 -I -X utf8)
   # An independent invocation transfers the whole shell to the barrier. An
   # inherited invocation only validates the descriptor held by its own shell.
-  [ -n "${SUBYARD_INSTALL_OWNER_FD:-}" ] || owner_barrier=(exec python3 -I)
+  [ -n "${SUBYARD_INSTALL_OWNER_FD:-}" ] || owner_barrier=(exec python3 -I -X utf8)
   "${owner_barrier[@]}" - "${SUBYARD_HOME:-$HOME/.subyard}" "$RUNTIME_ROOT" "$0" "${original_arguments[@]}" <<'PY_BARRIER'
 import fcntl,hashlib,os,pathlib,stat,sys,time
 home,runtime,script=sys.argv[1:4];uid=os.getuid()

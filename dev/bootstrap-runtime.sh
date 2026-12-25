@@ -101,8 +101,11 @@ def refuse_constant(name):
     raise ValueError(name)
 
 def read_document():
-    return json.loads(sys.stdin.buffer.read().decode("utf-8"),
-                      object_pairs_hook=unique, parse_constant=refuse_constant)
+    document = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                          object_pairs_hook=unique, parse_constant=refuse_constant)
+    # An escaped lone surrogate is no text; Python alone would keep it.
+    json.dumps(document, ensure_ascii=False).encode("utf-8")
+    return document
 
 def has(document, **members):
     # True equals 1 in Python, but not in JSON.
@@ -125,40 +128,39 @@ query, *arguments = sys.argv[1:]
 # End of the common part.
 
 try:
-    if query == "entrypoints":
-        print(json.dumps({"BinDir": arguments[0], "ShellFiles": sorted(set(filter(None, arguments[1:])))}))
+    document = read_document()
+    if query == "manifest":
+        version, arch = arguments
+        accepted = has(document, schemaVersion=1, kind="runtime", version=version, os="linux", arch=arch)
+    elif query == "draft":
+        accepted = has(document, bootstrapDraft="private-release-draft-v1")
+    elif query == "provenance":
+        accepted = matches_bundle(document, *arguments)
+    elif query == "inventory":
+        accepted = has_inventory(document)
+    elif query == "recovery":
+        data, config = arguments
+        root = document.get("sourceRoot") if has(document, schemaVersion=2, dataHome=data, configHome=config) else None
+        accepted = type(root) is str and root.startswith("/")
+        if accepted:
+            print(root)
+    elif query == "registry-boundary":
+        boundary = next(entry["throughVersion"] for entry in document["boundaries"] if has(entry, component="registry"))
+        accepted = type(boundary) is str
+        if accepted:
+            print(boundary)
     else:
-        document = read_document()
-        if query == "manifest":
-            version, arch = arguments
-            accepted = has(document, schemaVersion=1, kind="runtime", version=version, os="linux", arch=arch)
-        elif query == "draft":
-            accepted = has(document, bootstrapDraft="private-release-draft-v1")
-        elif query == "provenance":
-            accepted = matches_bundle(document, *arguments)
-        elif query == "inventory":
-            accepted = has_inventory(document)
-        elif query == "recovery":
-            data, config = arguments
-            root = document.get("sourceRoot") if has(document, schemaVersion=2, dataHome=data, configHome=config) else None
-            accepted = type(root) is str and root.startswith("/")
-            if accepted:
-                print(root)
-        elif query == "registry-boundary":
-            boundary = next(entry for entry in document["boundaries"] if has(entry, component="registry"))
-            print(boundary["throughVersion"])
-        else:
-            sys.exit("bootstrap-runtime: unknown metadata query")
+        sys.exit("bootstrap-runtime: unknown metadata query")
 except (ValueError, RecursionError):
     accepted = False
 sys.exit(0 if accepted else 1)
 PY
-metadata() { python3 -I -c "$metadata_program" "$@"; }
+metadata() { python3 -I -X utf8 -c "$metadata_program" "$@"; }
 
 # Apply the updater's rule and refuse unclaimed paths under shared parents.
 # Prints the normalized path, or fails and prints the reason.
 validate_ancestry() {
-  python3 -I - "$1" "$2" <<'PY'
+  python3 -I -X utf8 - "$1" "$2" <<'PY'
 import os, stat, sys
 
 def refuse(text):
@@ -751,7 +753,7 @@ metadata provenance "$name" "$VERSION" "$actual" < "$probe_bundle.provenance.jso
   || { printf 'bootstrap-runtime: provenance does not match the bundle\n' >&2; exit 1; }
 
 probe_engine() { # <plan> <confirmation> [DATA_HOME CONFIG_HOME]
-  python3 -I - "$probe_bundle" "$@" <<'PY'
+  python3 -I -X utf8 - "$probe_bundle" "$@" <<'PY'
 import errno, fcntl, os, shutil, subprocess, sys, tarfile
 
 
@@ -906,7 +908,7 @@ installer_actual="$(sha256sum "$installer" | cut -d' ' -f1)"
 
 # Keep the exact cache generations verified by the publisher across consent.
 cache_request() {
-  python3 -I - "$bundle" "$checksum" "$manifest" "$provenance" "$installer" "$installer_checksum" <<'PY'
+  python3 -I -X utf8 - "$bundle" "$checksum" "$manifest" "$provenance" "$installer" "$installer_checksum" <<'PY'
 import json, os, sys
 entries = []
 for path in sys.argv[1:]:
@@ -930,7 +932,8 @@ unset SUBYARD_SOURCE_INGRESS_V1_CLASS SUBYARD_SOURCE_INGRESS_V1_ROOT SUBYARD_SOU
 unset SUBYARD_SOURCE_INGRESS_V1_BIN SUBYARD_SOURCE_INGRESS_V1_RC SUBYARD_SOURCE_INGRESS_V1_LOGIN_RC
 if [ "$PUBLISH_ONLY" = 0 ]; then
   trap cleanup_bootstrap EXIT
-  entrypoints="$(metadata entrypoints "$BIN_DIR" "${login_rcs[@]}" "${shell_rcs[@]}")"
+  mapfile -d '' -t startup_files < <(printf '%s\0' "${login_rcs[@]}" "${shell_rcs[@]}" | sort -zu)
+  entrypoints="{\"BinDir\":$(json_string "$BIN_DIR"),\"ShellFiles\":$(json_list "${startup_files[@]}")}"
   export SUBYARD_INSTALL_ENTRYPOINTS="$entrypoints"
 fi
 

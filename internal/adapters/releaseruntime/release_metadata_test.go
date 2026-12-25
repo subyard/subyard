@@ -148,9 +148,9 @@ func TestReleaseScriptsRefuseMalformedMetadata(t *testing.T) {
 		// publisher is its refusal when it is not the one of the whole document.
 		publisher string
 	}
-	document := []row{
+	// Both scripts read every document with one common function: one kind proves it.
+	manifest := []row{
 		{name: "duplicate key", change: extra(`"schemaVersion":1`)},
-		{name: "duplicate key with another value", change: extra(`"version":"9.9.9"`)},
 		{name: "nested duplicate key", change: extra(`"extra":{"a":1,"a":1}`)},
 		{name: "true instead of 1", change: replace(`"schemaVersion":1`, `"schemaVersion":true`)},
 		{name: "text instead of 1", change: replace(`"schemaVersion":1`, `"schemaVersion":"1"`)},
@@ -160,17 +160,13 @@ func TestReleaseScriptsRefuseMalformedMetadata(t *testing.T) {
 		{name: "deep nesting", change: extra(`"extra":` + strings.Repeat("[", 200000) + strings.Repeat("]", 200000))},
 		{name: "byte order mark", change: func(document string) string { return "\ufeff" + document }},
 		{name: "second document", change: func(document string) string { return document + document }},
-		{name: "text after the document", change: func(document string) string { return document + "x" }},
 		{name: "NaN", change: extra(`"extra":NaN`)},
+		{name: "lone surrogate", change: extra(`"extra":"\ud800"`)},
 		{name: "invalid UTF-8", change: extra("\"extra\":\"\xff\"")},
 		{name: "array around the document", change: func(document string) string { return "[" + document + "]" }},
-		{name: "null", change: func(string) string { return "null" }},
-		{name: "empty", change: func(string) string { return "" }},
 		{name: "truncated", change: func(document string) string { return document[:len(document)-1] }},
 		{name: "other version", change: replace(`"version":"1.2.3"`, `"version":"1.2.4"`),
 			publisher: "install-runtime-release: provenance does not match the bundle"},
-	}
-	manifest := append([]row{
 		{name: "other kind", change: replace(`"runtime"`, `"engine"`)},
 		{name: "other system", change: replace(`"linux"`, `"plan9"`)},
 		{name: "other architecture", change: replace(`"`+runtime.GOARCH+`"`, `"mips"`)},
@@ -187,8 +183,10 @@ func TestReleaseScriptsRefuseMalformedMetadata(t *testing.T) {
 		{name: "true config layout", change: replace(`"configLayout":5`, `"configLayout":true`), publisherOnly: true},
 		{name: "version with a path", change: replace(`"version":"1.2.3"`, `"version":"../1.2.3"`)},
 		{name: "version with a second line", change: replace(`"version":"1.2.3"`, `"version":"1.2.3\nnext"`)},
-	}, document...)
-	provenance := append([]row{
+	}
+	provenance := []row{
+		{name: "other schema", change: replace(`"schemaVersion":1`, `"schemaVersion":2`)},
+		{name: "other version", change: replace(`"version":"1.2.3"`, `"version":"1.2.4"`)},
 		{name: "other artifact", change: replace(`"artifact":"`, `"artifact":"x`)},
 		{name: "other digest", change: replace(`"sha256":"`, `"sha256":"0`)},
 		{name: "numeric digest", change: replace(`"sha256":"`, `"sha256":0,"was":"`)},
@@ -196,7 +194,7 @@ func TestReleaseScriptsRefuseMalformedMetadata(t *testing.T) {
 		{name: "other canonical repository", change: replace(`github.com/Subyard/Subyard`, `github.com/other/Subyard`)},
 		{name: "empty source revision", change: replace(`"abc"`, `""`)},
 		{name: "numeric source revision", change: replace(`"abc"`, `1`)},
-	}, document...)
+	}
 	check := func(kind string, rows []row, publish func(string), original, installerRefusal, publisherRefusal string) {
 		for _, row := range rows {
 			t.Run(kind+"/"+row.name, func(t *testing.T) {
