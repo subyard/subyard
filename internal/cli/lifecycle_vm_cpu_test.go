@@ -12,6 +12,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -189,7 +190,7 @@ func TestLifecycleVMCPUPlanAllowsApprovedConvergence(t *testing.T) {
 			if execution.Steps(loaded.Context)[1].Decision != domain.StepSkip {
 				t.Fatal("convergence did not remove CPU work")
 			}
-			if err := program.yardLifecycle(loaded).PrepareVMCPUPrivileges(context.Background(), execution, lifecyclePrivileges{cli: program, action: "start", diagnostics: io.Discard}); err != nil {
+			if err := program.yardLifecycle(loaded).PrepareRoot(context.Background(), execution, lifecyclePrivileges{cli: program, action: "start", diagnostics: io.Discard}); err != nil {
 				t.Fatalf("converged plan requested privileges: %v", err)
 			}
 		})
@@ -208,7 +209,7 @@ func TestLifecycleVMCPUPrivilegesRejectNewDrift(t *testing.T) {
 	}
 	fixture.ready = false
 	var diagnostics bytes.Buffer
-	err = program.yardLifecycle(loaded).PrepareVMCPUPrivileges(context.Background(), execution, lifecyclePrivileges{cli: program, action: "start", diagnostics: &diagnostics})
+	err = program.yardLifecycle(loaded).PrepareRoot(context.Background(), execution, lifecyclePrivileges{cli: program, action: "start", diagnostics: &diagnostics})
 	if !errors.Is(err, domain.ErrPlanStale) || diagnostics.Len() != 0 {
 		t.Fatalf("privilege preparation authorized new drift: err=%v diagnostics=%q", err, diagnostics.String())
 	}
@@ -239,8 +240,9 @@ func TestLifecycleVMCPUPrivilegesSkipConvergedStart(t *testing.T) {
 			program := &CLI{options: Options{Incus: fixture}, env: map[string]string{"PATH": cliFixture.Env("PATH"), "SUDO_LOG": log},
 				engine: engine{effectiveUID: func() int { return 1000 }, operatorTerminal: func() bool { return false }}}
 			var diagnostics bytes.Buffer
-			err := program.yardLifecycle(config.Loaded{Context: domain.Context{IncusProject: "synthetic", YardInstanceName: "yard"}}).PrepareVMCPUPrivileges(context.Background(),
-				&lifecycle.Execution{Action: "start", Changed: scenario.changed},
+			err := program.yardLifecycle(config.Loaded{Context: domain.Context{IncusProject: "synthetic", YardInstanceName: "yard"}}).PrepareRoot(context.Background(),
+				&lifecycle.Execution{Action: "start", Changed: scenario.changed, Observed: &ports.InstanceInfo{
+					Config: map[string]string{"user.subyard.vm_cpu_weight": "250", "user.subyard.disk_tmp": "v1"}}},
 				lifecyclePrivileges{cli: program, action: "start", diagnostics: &diagnostics})
 			var calls []testkit.Call
 			if scenario.authorization {

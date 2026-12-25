@@ -182,14 +182,33 @@ for document in (ci_workflow, release):
 
 prepare = release_jobs["prepare"]
 assert set(prepare["needs"]) == {"host-free-verify", "native-engine-arm64"}
-verify = release_jobs["host-free-verify"]
-verify_run = runs(verify["steps"])
-for command in ("bash dev/shellcheck.sh", "make cli-docs-check", "bash dev/test-profiles.sh --e2e --list",
-                "make verify 2>&1 | tee .build/ci-logs/verify.log",
-                "unshare --user --map-root-user --mount --pid --fork --kill-child=SIGKILL true"):
-    assert command in verify_run.splitlines(), command
+# The parts run each `make verify` command and each release-only check exactly once.
+verify = release_jobs["host-free-part"]
+parts = verify["strategy"]["matrix"]["include"]
+assert verify["strategy"]["matrix"].keys() == {"include"} and verify["strategy"]["fail-fast"] is False
+shell_count = sum(part["part"].startswith("shell-") for part in parts)
+makefile = (root / "Makefile").read_text()
+prerequisites, recipe = re.search(r"^verify-in-run:(.*)\n((?:\t.*\n)+)", makefile, re.M).groups()
+expected = ["make " + name for name in prerequisites.split()]
+expected += [line.strip().replace("$(MAKE)", "make") for line in recipe.splitlines()]
+expected.remove("./tests/run.sh")
+expected += ["./tests/run.sh --go", *(f"./tests/run.sh --shell --part {i}/{shell_count}" for i in range(1, shell_count + 1))]
+expected += ["bash dev/shellcheck.sh", "make cli-docs-check", "bash dev/test-profiles.sh --e2e --list",
+             "make build VERSION=0.29.0-test", "python3 -B dev/release-acceptance.py run-preflights"]
+assert sorted(line for part in parts for line in part["checks"].splitlines()) == sorted(expected)
+run_part = select_step(verify, name="Verify release candidate")
+assert run_part["env"] == {"PART_CHECKS": "${{ matrix.checks }}"}
+assert 'bash -exo pipefail -c "$PART_CHECKS" 2>&1 | tee .build/ci-logs/verify.log' in run_part["run"].splitlines()
+assert "set -o pipefail" in run_part["run"].splitlines()
+assert "unshare --user --map-root-user --mount --pid --fork --kill-child=SIGKILL true" in runs(verify["steps"])
+# The counted job needs every other host-free job and is skipped unless all of them succeeded.
+counted = release_jobs["host-free-verify"]
+assert {counted["needs"]} == release_jobs.keys() - {"validate", "native-engine-arm64", "host-free-verify", "prepare"}
+for block in (verify, run_part, counted, prepare):
+    assert "if" not in block and "continue-on-error" not in block
 diagnostics = select_step(verify, name="Preserve failed host-free diagnostics")
 assert diagnostics["if"] == "failure()" and ".build/test-runs/" in diagnostics["with"]["path"].splitlines()
+assert diagnostics["with"]["name"] == "release-host-free-${{ matrix.part }}-${{ github.run_attempt }}"
 freeze = select_step(prepare, name="Freeze prepared source and exact assets")
 adapter = select_step(prepare, run="bash tests/real-host/adapter-contracts.sh")
 build = select_step(prepare, name="Build final-version release assets once")
@@ -455,7 +474,7 @@ for name, job in hosted.items():
     assert job["runs-on"] == "ubuntu-24.04", name
     if name != "reschedule":
         assert "write" not in job.get("permissions", {}).values(), name
-assert hosted["check"]["strategy"]["max-parallel"] == 12
+assert hosted["check"]["strategy"]["max-parallel"] == 16
 for name in ("check", "nested"):
     job = hosted[name]
     assert job["timeout-minutes"] == 350 and job["strategy"]["fail-fast"] is False
