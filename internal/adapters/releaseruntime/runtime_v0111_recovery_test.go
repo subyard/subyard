@@ -28,8 +28,6 @@ type v0111ProcessFixture struct {
 	candidate   publishedCandidate
 	sourceTx    releasetransition.TransactionID
 	candidateTx releasetransition.TransactionID
-	ledger      []byte
-	journal     releasetransition.ProtectedSnapshot
 	registry    []byte
 }
 

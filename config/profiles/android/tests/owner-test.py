@@ -369,6 +369,24 @@ class OwnerHook(unittest.TestCase):
         self.assertEqual(self.hook('--check', sudo_fails=True).returncode, 0)
         self.assertEqual(len(self.sudo_calls()), published)
 
+    def test_check_root_predicts_what_the_apply_elevates(self):
+        def predicted(**options):
+            before = self.snapshot(), len(self.sudo_calls())
+            code = self.hook('--check-root', **options).returncode
+            self.assertEqual((self.snapshot(), len(self.sudo_calls())), before)
+            result = self.hook('--yes', **options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(code, 1 if len(self.sudo_calls()) > before[1] else 0, options)
+            return code
+        self.assertEqual(predicted(selected='0'), 0)
+        for kind in ('container', 'vm'):
+            with self.subTest(kind=kind):
+                self.assertEqual(predicted(kind=kind), 1)
+                self.assertEqual(predicted(kind=kind), 0)
+                self.assertEqual(predicted(kind=kind, selected='0'), 1)
+                self.assertEqual(predicted(kind=kind, selected='0'), 0)
+        self.assertEqual(predicted(tailscale=False), 0)
+
     def test_failed_sudo_keeps_the_record_until_the_serve_entry_is_gone(self):
         self.assertEqual(self.hook('--yes').returncode, 0)
         self.update(lambda s: s['tailscale']['status'].update(CertDomains=[]))

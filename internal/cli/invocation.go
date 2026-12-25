@@ -739,7 +739,7 @@ func (cli *CLI) scopeStage(inv *invocation) (int, bool) {
 // its dispatch commits to running.
 func (cli *CLI) auditStage(inv *invocation, arguments []string, yard, remote string) {
 	if !cli.noAudit() {
-		cli.audit(inv.name, arguments, yard, remote)
+		cli.audit(inv.ctx, inv.name, arguments, yard, remote)
 	}
 }
 
@@ -941,7 +941,7 @@ func (cli *CLI) dispatchPrepared(inv *invocation, loaded config.Loaded, assumeYe
 				execution = &releaseExecution{prepared: verified}
 			}
 			if historyErr := cli.recordUpdateTerminal(
-				inv.args, operationID, "prepare", status, code, execution,
+				ctx, inv.args, operationID, "prepare", status, code, execution,
 			); historyErr != nil {
 				cli.errorf("update history: %v", historyErr)
 			}

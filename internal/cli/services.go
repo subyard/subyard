@@ -844,6 +844,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	prepared.initExecution = child.initExecution
 	prepared.initFacts = child.initFacts
 	prepared.stepsComplete = child.stepsComplete
+	prepared.rootSteps = child.rootSteps
 	prepared.executeNoOp = true
 	prepared.exactState = appoperation.StateDigest(struct {
 		Service      ownerservice.Registration

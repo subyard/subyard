@@ -92,6 +92,7 @@ type settingAssignment struct {
 
 type settingTracker struct {
 	batch                 *localBatch
+	known                 *knownSettings
 	catalog               Catalog
 	fileOverrides         map[string]string
 	prospectiveFiles      *ProspectiveFiles
@@ -113,8 +114,8 @@ type settingUnion struct {
 	layers map[settingLayerID]bool
 }
 
-func newSettingTracker() *settingTracker {
-	return &settingTracker{assignments: map[string][]settingAssignment{}}
+func newSettingTracker(settings Catalog) *settingTracker {
+	return &settingTracker{catalog: settings, known: newKnownSettings(settings), assignments: map[string][]settingAssignment{}}
 }
 
 func (tracker *settingTracker) addLayer(

@@ -14,9 +14,7 @@ INSTALL_ROOT=/usr/local/lib/subyard-android
 UNIT=/etc/systemd/system/subyard-android-pool.service
 [ "${EMULATOR_SHARING:-shared}" = shared ] || { echo 'Android pool supports EMULATOR_SHARING=shared only' >&2; exit 1; }
 if [ "${SUBYARD_ANDROID_SDK_LOCKED:-}" != 1 ]; then
-  install -d -o root -g root -m 0700 /run/lock/subyard-android
-  exec 9>/run/lock/subyard-android/sdk.lock
-  flock -w 30 9 || { echo 'Android SDK is in use; retry after leases finish' >&2; exit 1; }
+  android_lock_sdk "$PROFILE_DIR/client.py" "$PUBLIC_ROOT"
 fi
 # The manifest owns image revision selection policy as well as toolchain pins.
 image_policy="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_policy"])' "$PROFILE_DIR/toolchain.json")"

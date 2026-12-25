@@ -784,49 +784,6 @@ func TestActivationRefusalsStayWithinDiagnosticBound(t *testing.T) {
 	}
 }
 
-// Prospective planning applies the same guard to the desired files a planned
-// source publication would leave: one yard refuses with the desired-view
-// conflict while another, retirable yard proceeds in the same observation.
-func TestProspectiveRepairGuardsPendingInitRetirement(t *testing.T) {
-	fixture := newPendingInitFixture(t, true, map[string]string{"default": "CODING_TOOL_INTEGRATIONS=\n", "named": "CODING_TOOL_INTEGRATIONS=\n"})
-	request, journal := repairRequest(t, fixture)
-	installed := fixture.cli.options.Executor.(installedSettingsExecutor)
-	defaultInstance, namedInstance := fixture.instanceName(t, "default"), fixture.instanceName(t, "named")
-	executor := &pendingRetirementExecutor{installedSettingsExecutor: installed, desiredByInstance: map[string]string{defaultInstance: "conflict", namedInstance: ""}}
-	fixture.cli.options.Executor = executor
-	fixture.cli.options.InitPlatform = nil
-	owner := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
-	if !owner.cli.activation.repair {
-		t.Fatal("fixture does not repair the active release")
-	}
-	loaded, err := owner.cli.resolveReleaseTransitionContext(context.Background(), "default", request.ConfigHome)
-	if err != nil || !slices.Equal(loaded.Integrations.Effective, []string{"codex"}) {
-		t.Fatalf("installed selection=%v err=%v", loaded.Integrations.Effective, err)
-	}
-	assets, err := effectiveConfigAssets(loaded)
-	if err != nil || len(assets) != 1 {
-		t.Fatalf("assets=%v err=%v", assets, err)
-	}
-	fake := fixture.cli.options.Incus.(*testkit.Incus)
-	fake.Reconcile = ports.ReconcileState{InstanceFound: true, Instance: fake.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName]}
-	executor.destination = assets[0].Destination
-	if executor.hash, err = hashRegularFile(assets[0].Source); err != nil {
-		t.Fatal(err)
-	}
-	observation, err := owner.ObserveProspective(context.Background(), journal.Releases, releasetransition.ReleaseLinks{}, retainedActivationSettingsView{request.ConfigHome})
-	if !slices.Contains(executor.desiredInstances, defaultInstance) || !slices.Contains(executor.desiredInstances, namedInstance) {
-		t.Fatalf("prospective planning did not inspect every pending desired view: %v %#v %v", executor.desiredInstances, observation, err)
-	}
-	var refusal pendingInitConflictError
-	if !errors.As(err, &refusal) || refusal.yard != "default" || !refusal.conflict {
-		t.Fatalf("prospective planning admitted a repair that pending init cannot retire: %#v %v", observation, err)
-	}
-	var refusals *activationRefusals
-	if errors.As(err, &refusals) || strings.Contains(err.Error(), "yard named") || !owner.integrationPlans["named"].Changed {
-		t.Fatalf("retirable yard did not proceed independently: %v", err)
-	}
-}
-
 // unfinishedFactsExecutor answers the applied profile selection, and for an
 // older inventory without a recorded identity the applied developer identity,
 // with the real facts program over guest facts that a refresh began but never

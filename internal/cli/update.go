@@ -542,12 +542,12 @@ func (cli *CLI) refreshReleaseConfig(ctx context.Context, execution *releaseExec
 	return refreshErr
 }
 
-func (cli *CLI) beginUpdateHistory(plan domain.OperationPlan, execution *releaseExecution) error {
+func (cli *CLI) beginUpdateHistory(ctx context.Context, plan domain.OperationPlan, execution *releaseExecution) error {
 	direction, ok := updateDirection(execution.prepared.Action)
 	if !ok {
 		return nil
 	}
-	recorder, err := cli.updateHistory().Begin(audit.UpdateRecord{
+	recorder, err := cli.updateHistory(ctx).Begin(audit.UpdateRecord{
 		OperationID: plan.OperationID, Direction: direction,
 		SourceRelease: execution.prepared.SourceRelease, SourceVersion: execution.prepared.SourceVersion,
 		TargetRelease: execution.prepared.TargetRelease, TargetVersion: execution.prepared.TargetVersion,
@@ -593,7 +593,7 @@ func (cli *CLI) finishUpdateHistory(ctx context.Context, execution *releaseExecu
 	return errors.Join(runErr, historyErr)
 }
 
-func (cli *CLI) recordUpdateTerminal(arguments []string, operationID, phase, status, code string, execution *releaseExecution) error {
+func (cli *CLI) recordUpdateTerminal(ctx context.Context, arguments []string, operationID, phase, status, code string, execution *releaseExecution) error {
 	// Rollback preparation is not a release update and keeps no update history.
 	if execution != nil && execution.prepared.Action == releaseruntime.PrepareRollbackAction {
 		return nil
@@ -611,14 +611,14 @@ func (cli *CLI) recordUpdateTerminal(arguments []string, operationID, phase, sta
 		sourceRelease, sourceVersion = execution.prepared.SourceRelease, execution.prepared.SourceVersion
 		targetRelease, targetVersion = execution.prepared.TargetRelease, execution.prepared.TargetVersion
 	}
-	return cli.updateHistory().Terminal(audit.UpdateRecord{
+	return cli.updateHistory(ctx).Terminal(audit.UpdateRecord{
 		OperationID: operationID, Direction: direction,
 		SourceRelease: sourceRelease, SourceVersion: sourceVersion,
 		TargetRelease: targetRelease, TargetVersion: targetVersion,
 	}, phase, status, code)
 }
 
-func (cli *CLI) updateHistory() audit.UpdateHistory {
+func (cli *CLI) updateHistory(ctx context.Context) audit.UpdateHistory {
 	home := cli.env["SUBYARD_HOME"]
 	if home == "" {
 		operatorHome := cli.env["SUBYARD_OPERATOR_HOME"]
@@ -630,7 +630,13 @@ func (cli *CLI) updateHistory() audit.UpdateHistory {
 		}
 	}
 	clock := cli.options.Clock
-	return audit.UpdateHistory{Home: home, BeforeWrite: cli.auditWriteAdmission(home), Now: func() time.Time {
+	admit := cli.auditWriteAdmission(home)
+	untilCancelled := func(context.Context) (func(), bool, error) {
+		wait, cancel := audit.RecordContext(ctx)
+		defer cancel()
+		return admit(wait)
+	}
+	return audit.UpdateHistory{Home: home, BeforeWrite: untilCancelled, Now: func() time.Time {
 		if clock != nil {
 			return clock.Now()
 		}

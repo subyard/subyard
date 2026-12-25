@@ -53,16 +53,31 @@ type OperationLog struct {
 	BeforeWrite func(context.Context) (func(), bool, error)
 }
 
-func (sink OperationLog) WriteAudit(_ context.Context, event domain.OperationEvent) error {
-	return WriteInvocation(Invocation{
+func (sink OperationLog) WriteAudit(ctx context.Context, event domain.OperationEvent) error {
+	return WriteInvocation(ctx, Invocation{
 		Home: sink.Home, Command: event.Kind, WorkingDir: sink.WorkingDir,
 		Yard: sink.Yard, Remote: sink.Remote, Maximum: sink.Maximum,
 		OperationID: event.OperationID, Now: event.At, BeforeWrite: sink.BeforeWrite,
 	})
 }
 
-func WriteInvocation(invocation Invocation) error {
-	return writeInvocation(context.Background(), invocation, false)
+// recordGrace is how long the record of a cancelled command still waits for a lock.
+const recordGrace = 250 * time.Millisecond
+
+// RecordContext bounds the locks a record waits for: it ends shortly after ctx,
+// so an interrupted command stops waiting for another one, yet leaves its record
+// when the lock is free.
+func RecordContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	wait, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(recordGrace, cancel) })
+	return wait, func() { stop(); cancel() }
+}
+
+// WriteInvocation appends an invocation. Its waits follow RecordContext.
+func WriteInvocation(ctx context.Context, invocation Invocation) error {
+	ctx, cancel := RecordContext(ctx)
+	defer cancel()
+	return writeInvocation(ctx, invocation, false)
 }
 
 // TryWriteInvocation appends an invocation without waiting for the log lock.
