@@ -267,6 +267,11 @@
 - `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
   stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
   refusal names `release.readiness`.
+- `settings.applied` says in which local yards a changed setting is already in effect, which yards
+  still have the old value, and what could not be compared, for example because a yard is stopped.
+  `settings.list` accepts `yard` to show the settings of another local yard.
+- `yard config status` now says that the content of an agent's configuration file is unknown when it
+  could not be read in the yard. Before, it said that the content differs.
 - `credential.status` now identifies this host and its peers by key fingerprints, names the connected
   host behind a peer and classifies the last sync error.
 - A desktop client can now add or rotate a credential without a terminal, on this computer or on a

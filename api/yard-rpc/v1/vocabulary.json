@@ -259,6 +259,23 @@
       ],
       "deprecated": null
     },
+    "settings-applied-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "settings-list-yard-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
     "host-list-v1": {
       "since": 7,
       "stability": "stable",
@@ -435,6 +452,9 @@
     },
     "settings.validate": {
       "capability": "settings-review-v1"
+    },
+    "settings.applied": {
+      "capability": "settings-applied-v1"
     },
     "host.list": {
       "capability": "host-list-v1"
