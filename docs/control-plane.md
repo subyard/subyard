@@ -231,7 +231,11 @@ group-based permissions. When the original parent lacks that group in its kernel
 post-apply verification alone can read them through its already authorized, noninteractive sudo
 context, after its own policy-lock check succeeds. Planning never uses that elevation.
 NetworkManager planning reads its effective configuration directly and cannot use cached sudo
-credentials. Approved lifecycle readers retain their explicitly authorized noninteractive readback.
+credentials. An ordinary `yard start` that needs no other root step also reads it directly when this
+account can open every NetworkManager directory and file it can see; otherwise it asks for root and
+names what is closed. Steps known to need root (VM CPU weight, `/tmp` completion, a deferred
+publication) are asked for before the first change. Other approved lifecycle readers retain their
+explicitly authorized noninteractive readback.
 
 Profile resource commands use the separate `.res` interface below because profiles own those
 commands and mechanics.
@@ -956,6 +960,7 @@ the follow-up. It returns `transition_required` with the active release, pending
 readiness and remaining plan; the controller must request and authorize a fresh
 operation plan. `update --check` is read-only, including with `--version VERSION`
 and `--json`. It does not activate a release or create an update-history attempt.
+RPC refuses to plan it. What an RPC operation prints goes to the owner's stderr, never into the frames.
 
 Activation plans explain each affected yard's optional selection from that yard's loaded resolver
 snapshot, including inherited host Git selection and local empty overrides. Read-only component
@@ -2700,7 +2705,8 @@ authorize automatic boot adoption.
 An expected publication wait uses the existing 30-second temporary-failure retry, including
 when the yard is already running. When the exact address returns, the reconciler validates
 the saved device against its current owning receipt and atomically restores it without
-restarting the yard. Explicit start schedules this retry after committing running intent.
+restarting the yard. Explicit start schedules this retry after committing running intent; when it
+cannot, the start continues with a warning, and another `yard start` schedules it.
 Publication restore failures do not enter the security-critical running-runtime failure
 path. Host network and policy guards continue to fail closed.
 
@@ -2734,6 +2740,10 @@ inactive, so a NetworkManager process running outside its unit is not seen. Rele
 guard, and their init would rewrite the released guard and reload NetworkManager, so
 rollback to a release below this epoch is refused before activation as `rollback-incompatible`.
 `yard update --rollback` does not cross this boundary.
+
+An ordinary `yard start` without root does not check NetworkManager's internal file
+`/var/lib/NetworkManager/NetworkManager-intern.conf`, which only root can see. The boot service
+always checks it; `yard init` does so only when it sets up or repairs Incus or the yard.
 
 The compiled `owner-publication-state-v1` capability advances `power-metadata` from epoch 1
 to 2 before runtime activation. Existing canonical power and ownership values retain their

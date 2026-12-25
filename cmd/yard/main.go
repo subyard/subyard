@@ -230,6 +230,21 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "_nm-user-config" {
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: _nm-user-config <NetworkManager binary>")
+			os.Exit(2)
+		}
+		config, err := hostruntime.NetworkManagerUserReader{Binary: os.Args[2]}.Read(ctx)
+		if err == nil {
+			_, err = os.Stdout.Write(config)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "_nm-guard-violations" {
 		config, err := io.ReadAll(os.Stdin)
 		if err != nil {

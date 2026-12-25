@@ -763,7 +763,7 @@ command_not_found: _keys-init
 command_not_found: _keys-init
 
 === update --check
-plan_failed: release-transition-uninitialized: current runtime is missing; use the verified bootstrap installer; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating
+command_not_mutating: update --check is read-only and has no operation plan; query release.readiness for the installed release, or plan update to inspect a newer one
 
 === update --version --check
 invalid_params: --version needs a value; temporary SUBYARD_POWER_LIBEXEC_DIR=$ROOT/host/libexec differs from /usr/local/libexec/subyard used by the release update; remove the command override before updating

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-integration-disable",
+  "operationId": "operation-integration-disable",
+  "method": "operation.plan",
+  "params": {
+    "command": "integration",
+    "arguments": [
+      "disable",
+      "codex"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
