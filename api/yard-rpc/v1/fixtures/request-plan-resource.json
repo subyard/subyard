@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-resource",
+  "operationId": "operation-resource",
+  "method": "operation.plan",
+  "params": {
+    "command": "demo",
+    "arguments": [
+      "run"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
