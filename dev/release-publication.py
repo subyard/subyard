@@ -30,6 +30,8 @@ ATTESTATION_BYTE_LIMIT = 4 << 20
 # v6 stores each distinct manifest source inventory once; bound the CPU spent re-hashing expanded manifests.
 ATTESTATION_EXPANDED_MANIFEST_BYTE_LIMIT = 128 << 20
 PREPARATION_JOBS = frozenset({"validate", "host-free-verify", "native-engine-arm64", "prepare"})
+PARALLEL_PREPARATION_JOBS = PREPARATION_JOBS | {
+    "host-free-go", "host-free-shell-1", "host-free-shell-2", "host-free-shell-3", "host-free-profiles"}
 # Git blob identities of reviewed release.yml policies. Retain historical entries
 # so the first publication checkout can recover earlier successful candidates.
 PREPARATION_WORKFLOW_POLICIES = {
@@ -58,6 +60,8 @@ PREPARATION_WORKFLOW_POLICIES = {
     "0ef67f88483eef59ffd15a1801e2be133aecb26f": PREPARATION_JOBS,
     # host-free-verify also runs every profile preflight within 90 minutes; preparation jobs are unchanged.
     "79380f0e9a349c5581363a98565fa65271cdbf19": PREPARATION_JOBS,
+    # host-free-verify succeeds only after the parallel parts that run its commands.
+    "19a5428caffaceefe44b5ebda445a363d00bf750": PARALLEL_PREPARATION_JOBS,
 }
 
 
