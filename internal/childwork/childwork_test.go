@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -170,6 +172,7 @@ func TestCancelledScriptEndsOrphans(t *testing.T) {
 		grace       time.Duration
 	}{
 		"started before the stop": {`bash -c 'setsid bash -c "$CHILD" child "$1" & wait' parent "$1"`, deaf, time.Second},
+		"left by its parent":      {`(setsid bash -c "$CHILD" child "$1" &); sleep 60`, polite, 600 * time.Second},
 		"started by the stop": {`bash -c 'trap "setsid bash -c \"\$CHILD\" child \"\$1\" & exit" TERM
 echo > "$1/ready"; while :; do sleep 0.05; done' parent "$1"`, polite, 600 * time.Second},
 	} {
@@ -229,6 +232,9 @@ func TestScriptResultPassesThrough(t *testing.T) {
 	if err := RunScript(t.Context(), script("", `kill -KILL $$`)); !errors.As(err, &exit) || exit.ExitCode() != 128+9 {
 		t.Fatalf("killed script = %v", err)
 	}
+	if err := RunScript(t.Context(), script("", `kill -KILL $PPID`)); err == nil || !strings.Contains(err.Error(), "the step may go on") {
+		t.Fatalf("killed keeper = %v", err)
+	}
 	command, output = exec.Command("/nonexistent/program"), bytes.Buffer{}
 	command.Stderr = &output
 	if err := RunScript(t.Context(), command); !errors.As(err, &exit) || exit.ExitCode() != 127 ||
@@ -254,15 +260,32 @@ func TestScriptGetsOnlyItsOwnDescriptors(t *testing.T) {
 }
 
 func TestFinishedScriptMayLeaveAProcess(t *testing.T) {
+	for name, body := range map[string]string{
+		"child":  `sleep 60 >/dev/null 2>&1 & echo $! > "$1/child"`,
+		"orphan": `(sleep 60 >/dev/null 2>&1 & echo $! > "$1/child"); sleep 0.3`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			directory := t.TempDir()
+			if err := RunScript(t.Context(), script(directory, body)); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(300 * time.Millisecond)
+			if !alive(pid(directory, "child")) {
+				t.Fatal("the process was stopped")
+			}
+			_ = syscall.Kill(pid(directory, "child"), syscall.SIGKILL)
+		})
+	}
+}
+
+// An orphan that ends during the run is not the end of the script.
+func TestEndedOrphanDoesNotEndTheScript(t *testing.T) {
 	directory := t.TempDir()
-	if err := RunScript(t.Context(), script(directory, `sleep 60 >/dev/null 2>&1 & echo $! > "$1/child"`)); err != nil {
-		t.Fatal(err)
+	command := script(directory, `(sleep 0.1 & echo $! > "$1/child"); sleep 0.5; [ ! -e "/proc/$(cat "$1/child")" ] && exit 7`)
+	var exit *exec.ExitError
+	if err := RunScript(t.Context(), command); !errors.As(err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("result = %v", err)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if !alive(pid(directory, "child")) {
-		t.Fatal("the process was stopped")
-	}
-	_ = syscall.Kill(pid(directory, "child"), syscall.SIGKILL)
 }
 
 func TestKilledCommandKeepsLockUntilWorkIsGone(t *testing.T) {
@@ -385,20 +408,62 @@ kill -0 "$(cat "$1/below")" && echo > "$1/untouched"; kill "$(cat "$1/below")"' 
 	}
 }
 
+// runOnTerminal runs body as the script of a command on its own terminal, whose
+// background groups may not write, and cancels it once file "child" exists.
+func runOnTerminal(t *testing.T, body string) (shown, directory string, err error) {
+	t.Helper()
+	master, terminal := testkit.OpenTerminal(t)
+	modes, err := unix.IoctlGetTermios(int(terminal.Fd()), unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes.Lflag |= unix.TOSTOP
+	if err := unix.IoctlSetTermios(int(terminal.Fd()), unix.TCSETS, modes); err != nil {
+		t.Fatal(err)
+	}
+	directory = t.TempDir()
+	helper := exec.CommandContext(t.Context(), os.Args[0])
+	helper.Env = append(os.Environ(), helperVariable+"="+directory, helperVariable+"_GRACE=600", helperVariable+"_BODY="+body)
+	helper.Stdin, helper.Stdout, helper.Stderr = terminal, terminal, terminal
+	helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = terminal.Close()
+	output := make(chan string, 1)
+	go func() { // Reading fails when nobody has the terminal open any more.
+		body, _ := io.ReadAll(master)
+		output <- string(body)
+	}()
+	limit := time.AfterFunc(20*time.Second, func() { _ = helper.Process.Kill() })
+	go func() {
+		for ; pid(directory, "child") == 0; time.Sleep(10 * time.Millisecond) {
+			if t.Context().Err() != nil {
+				return
+			}
+		}
+		_ = helper.Process.Signal(syscall.SIGINT)
+	}()
+	err = helper.Wait()
+	if !limit.Stop() {
+		t.Fatalf("the command hung: %v", err)
+	}
+	return <-output, directory, err
+}
+
+func TestScriptWritesToTheTerminalAndIsCancelled(t *testing.T) {
+	shown, _, err := runOnTerminal(t, `trap 'sleep 1.5; echo cleaned > /dev/tty; exit 1' TERM
+echo started > /dev/tty; echo $$ > "$1/child"; while :; do sleep 0.05; done`)
+	if err != nil || !strings.Contains(shown, "started") || !strings.Contains(shown, "Still stopping") || !strings.Contains(shown, "cleaned") {
+		t.Fatalf("result = %v, output %q", err, shown)
+	}
+}
+
 // Such a script would wait for ever: the kernel stops it.
 func TestScriptThatReadsTheTerminalEndsWithANotice(t *testing.T) {
-	master, terminal := testkit.OpenTerminal(t)
-	go io.Copy(io.Discard, master)
-	directory := t.TempDir()
-	helper := exec.CommandContext(t.Context(), os.Args[0])
-	helper.Env = append(os.Environ(), helperVariable+"="+directory, helperVariable+"_GRACE=600",
-		helperVariable+`_BODY=trap "exit 3" TERM; read -r answer < /dev/tty; echo "$answer" > "$1/next"`)
-	var output bytes.Buffer
-	helper.Stdin, helper.Stderr = terminal, &output
-	helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
-	limit := time.AfterFunc(20*time.Second, func() { _ = helper.Process.Kill() })
-	if err := helper.Run(); !limit.Stop() || err == nil || !strings.Contains(output.String(), "uses the terminal") {
-		t.Fatalf("result = %v, output %q", err, output.String())
+	shown, directory, err := runOnTerminal(t, `trap "exit 3" TERM; read -r answer < /dev/tty; echo "$answer" > "$1/next"`)
+	if err == nil || !strings.Contains(shown, "reads the terminal") {
+		t.Fatalf("result = %v, output %q", err, shown)
 	}
 	if _, err := os.Stat(filepath.Join(directory, "next")); err == nil {
 		t.Fatal("the script went on")

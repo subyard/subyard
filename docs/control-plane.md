@@ -326,15 +326,17 @@ only when none of its work is left. `internal/childwork` owns this for every chi
 something:
 
 - A keeper, which is the engine's own executable, starts every script as its parent, in a process
-  group of their own. On cancellation, or when the engine dies, the keeper adopts every descendant
-  that loses its parent, also from a group or session of its own, sends the tree TERM, kills what is
-  left after 15 seconds and ends when it has no child. The keeper holds a copy of the owner lock, so
-  after a killed engine no other command starts beside the leftovers. A script that ends by itself
-  may leave a process running, as before.
-- A script runs in the background of the terminal and must not use it. The engine asks for the sudo
-  password in the foreground before it starts work that may need root. A root call in `scripts/lib`
-  without authorization refuses and names `sudo -v`. A script that uses the terminal itself is
-  stopped with a message.
+  group of their own, and adopts every descendant that loses its parent, also from a group or
+  session of its own. On cancellation, or when the engine dies, the keeper sends the tree TERM, kills
+  what is left after 15 seconds and ends when it has no child. That includes a daemon which the
+  cancelled script had detached. A script that ends by itself may leave a process running. The keeper
+  holds a copy of the owner lock, so after a killed engine no other command starts beside the
+  leftovers.
+- A script runs in the background of the terminal. It may write there, also under `stty tostop`; one
+  that reads the terminal is stopped with a message. The engine asks for the sudo password in the
+  foreground before it starts work that may need root. A root call in `scripts/lib` without
+  authorization refuses and names `sudo -v`. That advice cannot help where sudo keeps no
+  authorization (`timestamp_timeout=0`): root work there needs a sudo rule without a password.
 - A nested engine stays in the terminal's group. The parent sends it TERM and waits for it. The
   parent never kills it, since it may be waiting for a root step; on the second signal the command
   prints the `kill` command for a nested engine that hangs.

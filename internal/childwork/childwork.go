@@ -180,6 +180,9 @@ func (script *Script) Wait() error {
 	if script.stopped && script.ctx.Err() != nil {
 		return script.ctx.Err()
 	}
+	if err != nil && script.command.ProcessState.ExitCode() == -1 {
+		return fmt.Errorf("the process that keeps the running step was killed, and the step may go on: %w", err)
+	}
 	return err
 }
 

@@ -1,6 +1,7 @@
 package childwork
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -33,9 +34,9 @@ var ownProcess = func(_ int, ids string) bool {
 	return ids == strings.Repeat("\t"+strconv.Itoa(os.Getuid()), 4)+"\n"
 }
 
-// keep runs a script as its parent and leads its process group. A stop order or the
-// end of the engine makes it the child subreaper: no descendant can then leave by
-// ending its parent or changing its group or session, so having no child left is the
+// keep runs a script as its parent, the leader of its process group and the child
+// subreaper: no descendant can leave by ending its parent or changing its group or
+// session. After a stop order or the end of the engine, having no child left is the
 // exact end. After a normal end, what the script left running goes on.
 //
 // Arguments: GRACE SCRIPT_FILES PATH ARG0 [ARG...]. The descriptors after the
@@ -43,10 +44,12 @@ var ownProcess = func(_ int, ids string) bool {
 func keep(arguments []string) int {
 	grace, _ := time.ParseDuration(arguments[0])
 	scriptFiles, _ := strconv.Atoi(arguments[1])
+	// Ignored for the script too: it writes to the terminal like a foreground command.
+	signal.Ignore(syscall.SIGTTOU)
 	// Caught, not ignored: the script starts with the default actions. When a script
-	// uses the terminal, the kernel stops its whole group, but not the keeper.
+	// reads the terminal, the kernel stops its whole group, but not the keeper.
 	for _, sent := range []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM,
-		syscall.SIGPIPE, syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU} {
+		syscall.SIGPIPE, syscall.SIGTSTP, syscall.SIGTTIN} {
 		if !signal.Ignored(sent) {
 			signal.Notify(make(chan os.Signal, 1), sent)
 		}
@@ -56,19 +59,21 @@ func keep(arguments []string) int {
 		files[index] = uintptr(index)
 	}
 	next := uint(len(files))
-	if err := unix.CloseRange(next, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
-		fmt.Fprintln(os.Stderr, "keep the command's locks out of its steps:", err)
+	if err := errors.Join(unix.CloseRange(next, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC),
+		unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)); err != nil {
+		fmt.Fprintln(os.Stderr, "keep the step's processes and the command's locks:", err)
 		return 126
 	}
 	orders, notices := os.NewFile(uintptr(next), "orders"), os.NewFile(uintptr(next+1), "notices")
-	if _, err := syscall.ForkExec(arguments[2], arguments[3:], &syscall.ProcAttr{Env: os.Environ(), Files: files}); err != nil {
+	script, err := syscall.ForkExec(arguments[2], arguments[3:], &syscall.ProcAttr{Env: os.Environ(), Files: files})
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "start %s: %v\n", arguments[2], err)
 		return 127
 	}
-	// Every ended or stopped child, until none is left.
+	// Every end or stop of the script, until no child is left. Orphans are only reaped.
 	states := feed(func() (state syscall.WaitStatus, more bool) {
 		for {
-			if _, err := syscall.Wait4(-1, &state, syscall.WUNTRACED, nil); err != syscall.EINTR {
+			if pid, err := syscall.Wait4(-1, &state, syscall.WUNTRACED, nil); pid == script || err != nil && err != syscall.EINTR {
 				return state, err == nil
 			}
 		}
@@ -81,22 +86,19 @@ func keep(arguments []string) int {
 	})
 	for running := true; running; {
 		select {
-		case state := <-states: // The script is the only child yet.
+		case state := <-states:
 			switch {
 			case state.Exited():
 				return state.ExitStatus()
 			case state.Signaled():
 				return 128 + int(state.Signal())
-			case state.StopSignal() == syscall.SIGTTIN || state.StopSignal() == syscall.SIGTTOU:
-				fmt.Fprintln(notices, "The running step uses the terminal, which only the yard command itself may do; stopping the step.")
+			case state.StopSignal() == syscall.SIGTTIN:
+				fmt.Fprintln(notices, "The running step reads the terminal, which only the yard command itself may do; stopping the step.")
 				running = false
 			}
 		case <-received:
 			running = false
 		}
-	}
-	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-		fmt.Fprintln(notices, "Some processes of the stopped step may go on:", err)
 	}
 	deadline, tick := time.Now().Add(grace), time.NewTicker(100*time.Millisecond)
 	asked, named := map[int]bool{}, map[int]bool{}
