@@ -221,6 +221,36 @@ func TestConfigPullSetAsideRefusals(t *testing.T) {
 	}
 }
 
+func TestConfigPullSetAsideKeepsStagedVersions(t *testing.T) {
+	_, handler, checkout, publisher := divergedSource(t)
+	const modified, removed, name = "hosts/owner-a/config.env", "added.txt", "refs/set-aside/2026-12-24"
+	writeConfigCommandFile(t, filepath.Join(checkout, removed), "staged only\n")
+	runConfigSyncGit(t, checkout, "add", modified, removed)
+	writeConfigCommandFile(t, filepath.Join(checkout, modified), "DEV_UID=2998\n")
+	if err := os.Remove(filepath.Join(checkout, removed)); err != nil {
+		t.Fatal(err)
+	}
+	if status := configSourceGitOutput(t, checkout, "status", "--porcelain"); !strings.Contains(status, "AD "+removed) || !strings.Contains(status, "MM "+modified) {
+		t.Fatalf("status: %s", status)
+	}
+	plan, err := receivePlan(t, handler, "aside", "sync", "pull", "--set-aside")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := receiveExecute(handler, "aside", plan); err != nil {
+		t.Fatal(err)
+	}
+	for object, want := range map[string]string{name + "^:" + modified: "DEV_UID=92400\n", name + "^:" + removed: "staged only\n",
+		name + ":" + modified: "DEV_UID=2998\n", name + ":draft.txt": "draft 2400\n"} {
+		if got := configSourceGitOutput(t, checkout, "show", object); got != want {
+			t.Errorf("%s = %q, want %q", object, got, want)
+		}
+	}
+	if receiveHead(t, checkout) != receiveHead(t, publisher) {
+		t.Error("the checkout did not move")
+	}
+}
+
 // Git calls the hook when the files are collected; an edit after that must stop the move.
 func TestConfigPullSetAsideKeepsALateEdit(t *testing.T) {
 	_, handler, checkout, publisher := divergedSource(t)

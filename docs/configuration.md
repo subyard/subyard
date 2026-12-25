@@ -1752,11 +1752,11 @@ rebase or resolve conflicts, and it never replaces the shared version. `sync pul
 the shared version on a dirty or diverged checkout: it first stores the local commits and the
 uncommitted and untracked files under a local name, `set-aside/<date>`. Subyard never sends it, and
 neither does an ordinary `git push`, also with `--all` or `--tags`; `--mirror` does. Files are stored
-as they are in the directory; a different staged version of a file is not kept. Ignored
-files stay in the directory. The command refuses a merge, cherry-pick or revert in progress,
-conflicts, a Git repository inside the checkout, and an ignored file that is in the way of the shared
-version. If it is interrupted, run it again; if Git then reports a leftover `index.lock` and no Git
-process runs in the checkout, remove that file first.
+as `git add` would commit them; a different staged version of a file gets its own commit. Ignored files
+stay in the directory. The command refuses a merge, cherry-pick or revert in progress, conflicts, a Git
+repository inside the checkout, and an ignored file that is in the way of the shared version. If it is
+interrupted, run it again; if Git then reports a leftover `index.lock` and no Git process runs in the
+checkout, remove that file first.
 
 `sync status` lists the names. Use plain Git to look at them, take something back or delete them:
 

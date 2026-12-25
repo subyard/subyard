@@ -327,11 +327,6 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 		if state.Problem != nil || !slices.Equal(state.Paths, native.state.Paths) || state.Branch != native.state.Branch || state.Upstream != native.state.Upstream {
 			return fmt.Errorf("%w: registered checkout changed after preview", domain.ErrPlanStale)
 		}
-		if native.setAside != "" {
-			if err := cli.checkConfigSetAside(ctx, native, state); err != nil {
-				return err
-			}
-		}
 		if err := execution.refreshCheckoutPermissions(native.checkout); err != nil {
 			return err
 		}

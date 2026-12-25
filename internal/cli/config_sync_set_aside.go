@@ -140,50 +140,70 @@ func (prepared *preparedConfigSyncPull) setAsideText() string {
 	return "set aside " + strings.Join(parts, " and ") + " as set-aside/" + prepared.setAside
 }
 
-// checkConfigSetAside repeats the checks of a planned set-aside after consent.
-func (cli *CLI) checkConfigSetAside(ctx context.Context, prepared *preparedConfigSyncPull, state configGitState) error {
-	refusals := append(cli.configSetAsideRefusals(ctx, state), cli.configIgnoredRefusal(ctx, prepared.checkout, prepared.hostID, prepared.candidate))
+// moveConfigCheckoutAside stores the local state under its name and then moves
+// the checkout to the shared commit. The order is the safety: the name holds a
+// staged version before the index loses it, and every file before the directory
+// does; Git checks every path before it writes the first one, and the branch
+// moves last. Every write is flushed before the next one replaces its source.
+func (cli *CLI) moveConfigCheckoutAside(ctx context.Context, prepared *preparedConfigSyncPull) error {
+	// The upstream was fetched since the plan was checked: check again right before the first write.
+	refusals := append(cli.configSetAsideRefusals(ctx, cli.inspectConfigGit(ctx, prepared.checkout)),
+		cli.configIgnoredRefusal(ctx, prepared.checkout, prepared.hostID, prepared.candidate))
 	if err := domain.CollectRefusals(refusals...); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrPlanStale, err)
 	}
-	return nil
-}
-
-// moveConfigCheckoutAside stores the local state under its name and then moves
-// the checkout to the shared commit. The order is the safety: nothing leaves the
-// directory before the name holds it, Git checks every path before it writes the
-// first one, and the branch moves last.
-func (cli *CLI) moveConfigCheckoutAside(ctx context.Context, prepared *preparedConfigSyncPull) error {
-	checkout, snapshot := prepared.checkout, prepared.expectedHead
-	if err := cli.configGitRun(ctx, checkout, "add", "--all"); err != nil {
-		return fmt.Errorf("collect uncommitted files: %w", err)
+	git := func(arguments ...string) (string, error) {
+		output, err := cli.configGitOutputBytesWithEnvironment(ctx, prepared.checkout, map[string]string{
+			"GIT_AUTHOR_NAME": "Subyard", "GIT_AUTHOR_EMAIL": "subyard@localhost",
+			"GIT_COMMITTER_NAME": "Subyard", "GIT_COMMITTER_EMAIL": "subyard@localhost",
+		}, append([]string{"-c", "core.fsync=all"}, arguments...)...)
+		return strings.TrimSpace(string(output)), err
 	}
-	tree, err := cli.configGitOutput(ctx, checkout, "write-tree")
-	if err != nil {
-		return fmt.Errorf("collect uncommitted files: %w", err)
-	}
-	committed, err := cli.configGitOutput(ctx, checkout, "rev-parse", "--verify", snapshot+"^{tree}")
-	if err != nil {
+	snapshot, named := prepared.expectedHead, ""
+	// store commits the index on top of the snapshot, if it differs.
+	store := func(message string) error {
+		tree, err := git("write-tree")
+		if err != nil {
+			return err
+		}
+		committed, err := git("rev-parse", "--verify", snapshot+"^{tree}")
+		if err != nil {
+			return err
+		}
+		if tree != committed {
+			snapshot, err = git("commit-tree", "-p", snapshot, "-m", message, tree)
+		}
 		return err
 	}
-	if tree != committed {
-		identity := map[string]string{"GIT_AUTHOR_NAME": "Subyard", "GIT_AUTHOR_EMAIL": "subyard@localhost",
-			"GIT_COMMITTER_NAME": "Subyard", "GIT_COMMITTER_EMAIL": "subyard@localhost"}
-		commit, err := cli.configGitOutputBytesWithEnvironment(ctx, checkout, identity, "commit-tree", "-p", snapshot,
-			"-m", "Uncommitted changes set aside by Subyard", strings.TrimSpace(tree))
-		if err != nil {
-			return fmt.Errorf("store uncommitted files: %w", err)
+	name := func() error {
+		// An empty old value lets Git only create the name.
+		if _, err := git("update-ref", configSetAsideRefs+prepared.setAside, snapshot, named); err != nil {
+			return fmt.Errorf("name the local state set-aside/%s: %w", prepared.setAside, err)
 		}
-		snapshot = strings.TrimSpace(string(commit))
+		named = snapshot
+		return nil
 	}
-	// The empty old value lets Git only create the name.
-	if err := cli.configGitRun(ctx, checkout, "update-ref", configSetAsideRefs+prepared.setAside, snapshot, ""); err != nil {
-		return fmt.Errorf("%w: create set-aside/%s: %w", domain.ErrPlanStale, prepared.setAside, err)
+	if err := store("Staged changes set aside by Subyard"); err != nil {
+		return fmt.Errorf("store staged files: %w", err)
 	}
-	if err := cli.configGitRun(ctx, checkout, "read-tree", "-m", "-u", snapshot, prepared.expectedRemote); err != nil {
-		return fmt.Errorf("the checkout was not moved to the shared version; its state is also kept as set-aside/%s; run the command again: %w", prepared.setAside, err)
+	if snapshot != prepared.expectedHead {
+		if err := name(); err != nil {
+			return err
+		}
 	}
-	if err := cli.configGitRun(ctx, checkout, "update-ref", "-m", "config sync pull --set-aside", "refs/heads/"+prepared.state.Branch,
+	if _, err := git("add", "--all"); err != nil {
+		return fmt.Errorf("collect uncommitted files: %w", err)
+	}
+	if err := store("Uncommitted changes set aside by Subyard"); err != nil {
+		return fmt.Errorf("store uncommitted files: %w", err)
+	}
+	if err := name(); err != nil {
+		return err
+	}
+	if _, err := git("read-tree", "-m", "-u", snapshot, prepared.expectedRemote); err != nil {
+		return fmt.Errorf("the checkout was not moved to the shared version; its state is also kept as set-aside/%s: %w", prepared.setAside, err)
+	}
+	if _, err := git("update-ref", "-m", "config sync pull --set-aside", "refs/heads/"+prepared.state.Branch,
 		prepared.expectedRemote, prepared.expectedHead); err != nil {
 		return fmt.Errorf("move the branch to the shared version; the local state is kept as set-aside/%s: %w", prepared.setAside, err)
 	}
