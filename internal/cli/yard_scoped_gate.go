@@ -379,9 +379,9 @@ func (cli *CLI) admitGate(
 		if admitted.sources, err = cli.repairSources(ctx); err != nil {
 			return nil, outcome, inspection, nil, scoped, err
 		}
-		// Without jq only init, which installs it, and stop work. Teardown names
-		// the package command itself.
-		if !slices.Contains([]releasegate.Member{releasegate.MemberInit, releasegate.MemberInitReset, releasegate.MemberStop, releasegate.MemberTeardown}, cli.provisionalSubject(request).Member) {
+		// A yard that failed for a missing jq runs only init, which installs it,
+		// and stop. Teardown names the package command itself.
+		if admitted.gate.State(request.yard).Failed && !slices.Contains([]releasegate.Member{releasegate.MemberInit, releasegate.MemberInitReset, releasegate.MemberStop, releasegate.MemberTeardown}, cli.provisionalSubject(request).Member) {
 			if refusal = cli.missingJQBeforeInit(request.yard); refusal != nil {
 				return nil, outcome, inspection, refusal, true, nil
 			}

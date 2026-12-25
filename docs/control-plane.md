@@ -230,7 +230,8 @@ Python, and the installer also `curl`, `sha256sum`, `tar`, `gzip` and `flock`. O
 `jq` every configured local yard needs repair: only its `init`, which installs `jq`, `stop` and
 `shell` run, and other changing commands of that yard name that `init`. Over RPC the refusal names
 the package command. A teardown and a release update are refused before any change with the package
-command. An update of a computer without a local installation does not need `jq`.
+command. A computer without a local installation needs no `jq` for its commands: it can be updated,
+configured for remote yards and fully uninstalled.
 This inode-bound ACL preserves ownership, mode, the mask and unrelated access;
 removing membership requires revoking this entry too. Recreating the lock or rebooting removes
 the grant. Active UFW rule files keep their existing

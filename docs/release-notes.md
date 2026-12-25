@@ -30,7 +30,7 @@
   the other commands that change a yard name the `yard init` that installs it.
 - An update of a set-up host from which `jq` was removed, and `yard teardown`, are refused before any
   change, with the command that installs it. The updater of an older release still needs `jq`, and
-  its `yard init` does not install it.
+  its `yard init` does not install it. On a computer without Incus, this release needs `jq` for neither.
 - The installer no longer loads Python modules from the directory in which you run it.
 - `yard check --host` and `host.check` name the packages that `yard init` will install.
 

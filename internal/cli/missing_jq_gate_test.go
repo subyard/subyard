@@ -155,6 +155,37 @@ func TestUpdateWithoutJQIsRefusedOnlyWhereAYardIsSetUp(t *testing.T) {
 	}
 }
 
+// A computer without a local installation runs its commands without jq. An
+// invalid configuration is named instead of jq: init could not run with it.
+func TestCommandsThatNeedNoLocalYardDoNotAskForJQ(t *testing.T) {
+	path := pathWithoutJQ(t)
+	for _, row := range []struct {
+		arguments     string
+		cold, invalid bool
+	}{
+		{"config unset SSH_PORT --scope yard --local --yes", true, true},
+		{"config unset SSH_PORT --scope yard --local --yes", false, true},
+		{"config set SSH_PORT 2230 --scope yard --local --yes", true, false},
+		{"teardown --yes", true, false},
+	} {
+		harness := newRepairHarnessWith(t, func(scenario yardFailureScenario, _ string) {
+			options := &scenario.fixture.cli.options
+			options.Environment = append(slices.Clone(options.Environment), "PATH="+path)
+			if row.cold {
+				options.Incus = coldInstalledIncus{options.Incus.(*testkit.Incus)}
+			}
+			if row.invalid {
+				file := filepath.Join(scenario.request.ConfigHome, "yards", "default", "config.env")
+				testkit.WriteFile(t, file, append(mustReadConfigFixture(t, file), []byte("SSH_PORT=99999\n")...), 0o600)
+			}
+		})
+		code, output := harness.run(t, func() {}, append([]string{"-Y", "default"}, strings.Fields(row.arguments)...)...)
+		if strings.Contains(output, "jq") || (code != 0) != row.invalid || strings.Contains(output, "SSH_PORT (local scalar settings): invalid port value") != row.invalid {
+			t.Errorf("cold %t: yard %s: code %d: %s", row.cold, row.arguments, code, output)
+		}
+	}
+}
+
 // The teardown of a reset needs jq before the first stage could install it.
 func TestResetInstallsJQBeforeItsTeardown(t *testing.T) {
 	fixture := newFixture(t, withWorkingDir(""))
