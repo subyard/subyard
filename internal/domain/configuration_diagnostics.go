@@ -57,6 +57,15 @@ func (diff ConfigurationDifference) Value() string {
 type YardConfigurationDiagnostic struct {
 	Yard, Unavailable string
 	Differences       []ConfigurationDifference
+	// Equal names the settings whose installed state was observed and matches
+	// the desired one. A name here and in Differences differs. A name in neither
+	// is unknown.
+	Equal []string
+}
+
+// Known reports whether the difference was observed, not an unread state.
+func (diff ConfigurationDifference) Known() bool {
+	return diff.Kind != ConfigurationContentUnknown && diff.Kind != ConfigurationStateUnknown
 }
 
 func diagnosticValue(value string, set bool) string {

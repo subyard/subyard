@@ -58,6 +58,8 @@ type configTargetAssessment struct {
 	// refusal is the plan's refusal of this yard alone: a file it cannot
 	// replace. The other yards of the plan are still refreshed.
 	refusal error
+	// equal names the settings whose files in the yard have the desired content.
+	equal []string
 }
 
 type configTargetSelector func() ([]configTarget, error)
@@ -1088,7 +1090,7 @@ func (cli *CLI) configStatus(
 	var findings []error
 	owners := map[string]string{}
 	for _, target := range targets {
-		assessment, err := cli.assessConfigTarget(ctx, target, checkDrift)
+		assessment, stateErr, err := cli.inspectConfigTarget(ctx, target, checkDrift)
 		if assessment.NativeOwner != "" {
 			owners[target.Loaded.Context.IncusProject+"/"+target.Loaded.Context.YardInstanceName] = assessment.NativeOwner
 		}
@@ -1101,12 +1103,10 @@ func (cli *CLI) configStatus(
 			if errors.As(err, &foreign) {
 				continue
 			}
-			state, stateErr := cli.configDiagnosticState(ctx, target)
 			if stateErr != nil {
 				findings = append(findings, materializedConfigActivationError{stateErr, target.Name, "installed configuration", "config status", "inspect", configHome})
 				continue
 			}
-			assessment.State = state
 		}
 		if len(expectedDesired) != 0 && assessment.DesiredFingerprint != expectedDesired[0][target.Name] {
 			findings = append(findings, fmt.Errorf("yard %s: approved desired configuration changed during verification", target.Name))
@@ -1117,12 +1117,7 @@ func (cli *CLI) configStatus(
 			fmt.Fprintln(cli.options.Stdout, line)
 		}
 		if len(expectedDesired) == 0 {
-			diagnostic, err := cli.configInstalledDiagnostic(ctx, target, state)
-			for _, difference := range assessment.Differences {
-				if !slices.ContainsFunc(diagnostic.Differences, func(existing domain.ConfigurationDifference) bool { return existing.Name == difference.Name }) {
-					diagnostic.Differences = append(diagnostic.Differences, difference)
-				}
-			}
+			diagnostic, err := cli.configTargetDiagnostic(ctx, target, assessment)
 			if state != "stopped" && state != "absent" && !strings.HasPrefix(state, "remote") {
 				platform := cli.initPlatform(target.Loaded, nil)
 				var observations map[string]ports.RuntimeObservation
@@ -1435,13 +1430,14 @@ func (cli *CLI) assessConfigTarget(
 	nativeOwner := ""
 	facts := []config.MaterializedArtifactAssessment{}
 	var differences []domain.ConfigurationDifference
+	var equal []string
 	finish := func(state string) (configTargetAssessment, error) {
 		assessment, err := config.AssessMaterialization(desired, state, check, facts)
 		if err != nil {
 			return configTargetAssessment{}, err
 		}
 		return configTargetAssessment{NativeOwner: nativeOwner, Target: target, State: assessment.State, Changed: assessment.Changed,
-			DesiredFingerprint: assessment.DesiredFingerprint, MaterializedFingerprint: assessment.MaterializedFingerprint, Differences: differences}, prepareErr
+			DesiredFingerprint: assessment.DesiredFingerprint, MaterializedFingerprint: assessment.MaterializedFingerprint, Differences: differences, equal: equal}, prepareErr
 	}
 	if target.Loaded.Context.AccessKind == domain.AccessRemote {
 		return finish("remote (settings only; consumers not checked)")
@@ -1490,8 +1486,12 @@ func (cli *CLI) assessConfigTarget(
 			continue
 		}
 		facts = append(facts, fact)
+		if fact.Converged && asset.Setting != "" {
+			equal = append(equal, asset.Setting)
+		}
 		if !fact.Converged && asset.Setting != "" {
-			known := fact.Snapshot.GuestOutput == "sha256" || strings.HasPrefix(fact.Snapshot.GuestOutput, "owned-")
+			known := files[index].Problem != configmaterial.ProblemUnassessed &&
+				(fact.Snapshot.GuestOutput == "sha256" || strings.HasPrefix(fact.Snapshot.GuestOutput, "owned-"))
 			kind := domain.ConfigurationContentUnknown
 			if known {
 				kind = domain.ConfigurationMaterializedChanged
@@ -1500,7 +1500,7 @@ func (cli *CLI) assessConfigTarget(
 		}
 	}
 	if err := domain.CollectRefusals(failures...); err != nil {
-		return configTargetAssessment{NativeOwner: nativeOwner, State: "running", Differences: differences}, err
+		return configTargetAssessment{NativeOwner: nativeOwner, State: "running", Differences: differences, equal: equal}, err
 	}
 	assessment, err := finish("running")
 	assessment.Files, assessment.running, assessment.instance = files, true, info.Config["volatile.uuid"]
