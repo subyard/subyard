@@ -504,7 +504,9 @@ pinned SSH keys and the age of their cached inventories without contacting them.
 revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
 at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. `host.check`
 (`host-check-v1`) returns the host preflight findings and the available root access, also before the
-first `init`. `yard.readiness`
+first `init`. `network.status` (`network-status-v1`) returns the isolation, links, ports and
+convergence that `yard network status` computes, through the same `CLI.networkStatus`, without
+addresses of yards or firewall commands. `yard.readiness`
 (`yard-readiness-detail-v1`) returns the recorded findings of the session's yard and requests the
 background refresh when they are not current. A finding or refusal names its repair only through
 `rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`

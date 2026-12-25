@@ -102,6 +102,11 @@
 - `operation.plan` accepts `sync` of Herdr and Orca.
 - `yard.readiness` reports an app that is not installed as `absent`.
 
+### Yard RPC: network state
+
+- `network.status` returns whether yards are isolated, the links and ports between them, whether the
+  policy is applied, and the yards that could not be checked with the reason.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.

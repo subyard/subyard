@@ -784,6 +784,8 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 				typed = &domain.OperationEvent{}
 			case "host-check.json":
 				typed = &hostCheckResult{}
+			case "network-status.json":
+				typed = &networkStatusResult{}
 			case "profile-list.json":
 				typed = &ownerapi.ProfileList{}
 			case "settings-list.json":

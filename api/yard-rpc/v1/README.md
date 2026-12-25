@@ -161,6 +161,7 @@ engine compatibility surface, not a client fallback.
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
 | `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
+| `network.status` | `{}` | `network-status.schema.json`, capability `network-status-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `resource.list` | `{}` | `resource-list.schema.json`, capability `resource-list-v1` |
 | `host.sync.history` | `range`, optional `offset`, `limit`, `refresh` | `host-sync-history.schema.json`, capability `host-sync-history-v1` |
@@ -469,6 +470,20 @@ itself. The yard storage is reported for the session's yard, without its path; t
 yard's SSH port is not checked. `root` says whether this session can run root steps:
 `ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
 password that the session cannot ask for).
+
+`network.status` is the network policy of the host as `yard network status` reads it. It
+covers all local yards and changes nothing. `isolation` has the `desired` mode
+and the `applied` one. `convergence` is `converged`, `drifted` or `unknown`: `unknown` means
+that some yards could not be read and nothing is wrong with the others. `unread` names those
+yards with the `reason`; a yard with two reasons appears twice. `links` connect two yards in both directions.
+`ports` let yard `from` reach one port of yard `to`; one with a `profile` is declared by
+that environment profile and follows it. Links and ports have no effect while isolation is off,
+and may name an unread yard by its stable ID. `diagnostic` explains a drift, or a finding
+that needs no repair, to people. The answer leaves out the host and LAN services that profiles
+open under isolation; `yard network status` shows them. Each list has at most 1024 entries
+and each text 8192 bytes; a larger answer is refused with `query_too_large`. When
+Incus does not answer, the error is `incus_disconnected`; another failed read of the policy
+or of the list of yards is `operation_failed`.
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,

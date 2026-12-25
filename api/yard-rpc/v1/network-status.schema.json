@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "network-status.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "isolation": {
+      "type": "object",
+      "properties": {
+        "desired": {
+          "type": "boolean"
+        },
+        "applied": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "desired",
+        "applied"
+      ],
+      "additionalProperties": false
+    },
+    "convergence": {
+      "type": "string",
+      "maxLength": 128,
+      "examples": [
+        "converged",
+        "drifted",
+        "unknown"
+      ]
+    },
+    "links": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "b": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "a",
+          "b"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "ports": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "to": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "protocol": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "tcp",
+              "udp"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "protocol",
+          "port"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "unread": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "properties": {
+          "yard": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        },
+        "required": [
+          "yard",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "diagnostic": {
+      "type": "string",
+      "maxLength": 8192
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "isolation",
+    "convergence",
+    "links",
+    "ports",
+    "unread"
+  ],
+  "additionalProperties": false
+}

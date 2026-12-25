@@ -112,7 +112,7 @@ func (audit NetworkAudit) Findings(ctx context.Context, egress *Egress) (failure
 		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
 		return refusalMessages(refusals), warnings
 	}
-	notChecked = status.Unread
+	notChecked = yardnetwork.UnreadRefusals(status.Unread, yardnetwork.NotChecked)
 	// A disable that has not applied yet still isolates: not converged, and
 	// its service exceptions still apply.
 	active := status.Isolation || status.AppliedIsolation
