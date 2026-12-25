@@ -348,8 +348,9 @@ The switched surface exposes `command.list`, `context.get`, `operation.route`, `
 `yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
-protected credential-payload commands keep their dedicated transport rather than treating human
-stdin/stdout as a typed result. Its server-side plan is bounded and single-use; execution requires an
+credential values keep their dedicated transport rather than treating human
+stdin/stdout as a typed result: a value from a file of the owner is an ordinary exact plan, and any
+other value uses `yard rpc --protected-input` (capability `operation-input-v1`). Its server-side plan is bounded and single-use; execution requires an
 explicit `confirmed=true`. The `operation-exact-plan-v1` capability adds `exact:true` to
 `operation.plan`. Its response contains `schema`, the owner `plan`, its `digest` and `expiresAt`.
 An unavailable Incus backend during command preparation yields `plan_failed`. Invalid
@@ -362,7 +363,8 @@ stdio session. Lifecycle, initialization, teardown, test-VM administration, safe
 credential metadata, configuration changes and mutating v2 resources use the same owner session.
 `provision --list`, status queries and terminal sessions retain their query/session transport.
 Bounded actions keep `never` confirmation; project export uses the owner session to bind its source
-and controller destination. Protected credential values and SSH passphrases require their owner-local transport.
+and controller destination. The yard CLI refuses credential values for a remote owner, and SSH
+passphrases require their owner-local transport.
 
 `operation-steps-v1` is a separate completeness capability. A mutating controller requires it and
 sends `exact:true, stepSchema:1`; the response must include `stepSchema:1` and a nonempty validated
@@ -2810,7 +2812,10 @@ store.
 The native credential runtime owns revision policy, cryptography, storage, materialization and peer
 transport. Its RPC view projects only allowlisted metadata and never exposes encrypted payloads.
 Secret payload enters only through protected stdin or a mode-0400/0600 file and is never placed in
-command arguments, environment metadata, audit output, or a revision's unencrypted fields.
+command arguments, environment metadata, audit output, or a revision's unencrypted fields. The plan of
+every new value names each host that can read it, and the write is refused for any other set. The
+protected-input stream disables core files and debugger access for its own process; the encryption tool
+it starts inherits only the core-file limit.
 
 The public revision shape remains `config/keys/revision.schema.json`. Revision DAG, recipient
 intersection, revoke/tombstone behavior, assignment epoch, append-only verification, quarantine,

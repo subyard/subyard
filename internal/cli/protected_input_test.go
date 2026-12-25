@@ -1,0 +1,593 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/rpc"
+	"github.com/Subyard/Subyard/internal/safefs"
+	"github.com/Subyard/Subyard/internal/testkit"
+)
+
+// inputOwner is an owner host with a real Git ledger and synthetic crypto.
+type inputOwner struct {
+	fixture *cliFixture
+	keys    string // the credential store
+	calls   string // arguments and environment of every sops and git call
+	hold    string // while this file exists, a ledger commit waits
+	held    string // appears when a commit waits
+	broken  string // while this file exists, sops fails
+}
+
+func newInputOwner(t *testing.T) *inputOwner {
+	t.Helper()
+	fixture := newFixture(t, withCheckoutConfig())
+	directory := testkit.TempDir(t)
+	owner := &inputOwner{fixture: fixture, keys: filepath.Join(directory, "keys"), calls: filepath.Join(directory, "calls"),
+		hold: filepath.Join(directory, "hold"), held: filepath.Join(directory, "held"), broken: filepath.Join(directory, "broken")}
+	tools := filepath.Join(directory, "tools", "bin")
+	testkit.FakeSOPS(t, filepath.Join(tools, "sops-fixture"))
+	record := "{ echo \"$@\"; tr '\\0' ' ' < /proc/$$/environ; echo; } >> '" + owner.calls + "'\n"
+	testkit.WriteFile(t, filepath.Join(tools, "sops"), []byte("#!/bin/sh\n"+record+
+		"[ ! -e '"+owner.broken+"' ] || { echo 'sops fixture failed' >&2; exit 1; }\nexec '"+filepath.Join(tools, "sops-fixture")+"' \"$@\"\n"), 0o700)
+	recipient := testkit.SyntheticPQRecipient(t.Name())
+	testkit.WriteFile(t, filepath.Join(tools, "age-keygen"), []byte("#!/bin/sh\n[ \"$1\" != -pq ] || shift\ncase \"$1\" in\n"+
+		"-o) echo 'FAKE:"+recipient+"' > \"$2\" ;;\n-y) sed -n 's/^FAKE://p' \"$2\" ;;\n*) exit 2 ;;\nesac\n"), 0o700)
+	git := filepath.Join(directory, "git")
+	testkit.WriteFile(t, git, []byte("#!/bin/sh\n"+record+
+		"case \" $* \" in *' commit '*) while [ -e '"+owner.hold+"' ]; do : > '"+owner.held+"'; sleep 0.02; done ;; esac\nexec git \"$@\"\n"), 0o700)
+	fixture.Environment = append(slices.Clip(fixture.Environment), "PATH="+os.Getenv("PATH"),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "SUBYARD_GIT_BIN="+git,
+		"SUBYARD_KEYS_ROOT="+owner.keys, "SUBYARD_KEYS_TOOLS_DIR="+filepath.Join(directory, "tools"))
+	program := fixture.New(Options{Stdout: io.Discard, Stderr: io.Discard})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := program.credentialRuntime(loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return owner
+}
+
+// values are the committed values of both ledgers, in revision order.
+func (owner *inputOwner) values(t *testing.T) []string {
+	t.Helper()
+	var values []string
+	for _, scope := range []string{"shared", "local"} {
+		repository := filepath.Join(owner.keys, scope)
+		listed, err := exec.Command("git", "-C", repository, "ls-tree", "-r", "--name-only", "HEAD", "records").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range strings.Fields(string(listed)) {
+			if !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			var record struct{ Payload string }
+			if err := json.Unmarshal(mustReadCLIFile(t, filepath.Join(repository, name)), &record); err != nil {
+				t.Fatal(err)
+			}
+			value := []byte(strings.TrimSuffix(strings.TrimPrefix(record.Payload, "ENC["), "]"))
+			for range 2 { // the fixture cipher, then the record's own encoding
+				if value, err = base64.StdEncoding.DecodeString(string(value)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			values = append(values, string(value))
+		}
+	}
+	return values
+}
+
+// inputClient drives one rpc --protected-input process.
+type inputClient struct {
+	t              *testing.T
+	codec          *rpc.Codec
+	input          *os.File
+	stdout, stderr bytes.Buffer
+	cancel         context.CancelFunc
+	code           chan int
+}
+
+func (owner *inputOwner) serve(t *testing.T) *inputClient {
+	t.Helper()
+	client := &inputClient{t: t, code: make(chan int, 1)}
+	stdin, input, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, stdout, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.input = input
+	client.codec = rpc.NewCodec(io.TeeReader(output, &client.stdout), input)
+	ctx, cancel := context.WithCancel(context.Background())
+	client.cancel = cancel
+	program := owner.fixture.New(Options{Arguments: []string{"rpc", "--protected-input"}, Stdin: stdin, Stdout: stdout, Stderr: &client.stderr})
+	go func() {
+		client.code <- program.Run(ctx)
+		_ = stdout.Close()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = input.Close()
+		_ = stdin.Close()
+		_ = output.Close()
+	})
+	return client
+}
+
+func (client *inputClient) send(method string, params any) {
+	client.t.Helper()
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		client.t.Fatal(err)
+	}
+	if err := client.codec.Write(rpc.Request{Version: 1, Type: "request", ID: method, OperationID: "input-1", Method: method, Params: encoded}); err != nil {
+		client.t.Fatal(err)
+	}
+}
+
+func (client *inputClient) read() rpc.Response {
+	client.t.Helper()
+	response, err := client.codec.ReadResponse()
+	if err != nil {
+		client.t.Fatalf("read a response: %v; stderr %s", err, client.stderr.String())
+	}
+	if response.OperationID != "input-1" {
+		client.t.Fatalf("response names operation %q", response.OperationID)
+	}
+	return response
+}
+
+// finish returns the final response's error code, empty for a stored value.
+func (client *inputClient) finish() rpc.ErrorCode {
+	client.t.Helper()
+	response := client.read()
+	code := <-client.code
+	if response.Type != "response" || (response.Error == nil) != (code == 0) {
+		client.t.Fatalf("exit %d with final frame %+v", code, response)
+	}
+	if response.Error != nil {
+		return response.Error.Code
+	}
+	return ""
+}
+
+type inputPlan struct {
+	appoperation.ExactPlan
+	Input struct{ MaxBytes int }
+}
+
+func (client *inputClient) plan(arguments ...string) inputPlan {
+	client.t.Helper()
+	client.send(rpc.MethodOperationPlan, map[string]any{"command": "keys", "arguments": arguments, "exact": true, "stepSchema": 1})
+	response := client.read()
+	if response.Error != nil {
+		client.t.Fatalf("plan %v: %v; stderr %s", arguments, response.Error, client.stderr.String())
+	}
+	encoded, err := json.Marshal(response.Result)
+	if err != nil {
+		client.t.Fatal(err)
+	}
+	var plan inputPlan
+	if err := json.Unmarshal(encoded, &plan); err != nil {
+		client.t.Fatal(err)
+	}
+	return plan
+}
+
+func (client *inputClient) confirm(plan inputPlan, size int) {
+	client.t.Helper()
+	client.send(rpc.MethodOperationExecute, map[string]any{"confirmed": true, "digest": plan.Digest, "inputBytes": size})
+}
+
+// ready confirms the plan and waits until the owner asks for the bytes.
+func (client *inputClient) ready(plan inputPlan, size int) {
+	client.t.Helper()
+	client.confirm(plan, size)
+	if event := client.read(); event.Type != "event" || event.Event != rpc.EventInputReady {
+		client.t.Fatalf("want input.ready, got %+v", event)
+	}
+}
+
+func (client *inputClient) bytes(value string) {
+	client.t.Helper()
+	if _, err := io.WriteString(client.input, value); err != nil {
+		client.t.Fatal(err)
+	}
+}
+
+func (owner *inputOwner) store(t *testing.T, value string, arguments ...string) rpc.ErrorCode {
+	t.Helper()
+	client := owner.serve(t)
+	client.ready(client.plan(arguments...), len(value))
+	client.bytes(value)
+	return client.finish()
+}
+
+func requireValues(t *testing.T, owner *inputOwner, want ...string) {
+	t.Helper()
+	got := owner.values(t)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("stored %d value(s) of %v bytes, want %d", len(got), lengths(got), len(want))
+	}
+}
+
+func lengths(values []string) []int {
+	var result []int
+	for _, value := range values {
+		result = append(result, len(value))
+	}
+	return result
+}
+
+func TestProtectedInputStoresExactBytes(t *testing.T) {
+	owner := newInputOwner(t)
+	large := strings.Repeat("\x00\xff\r\n", protectedInputLimit/4)
+	values := []string{"x", "line\n", "\x00\x01\xfe\xff", large}
+	for index, value := range values {
+		if code := owner.store(t, value, "add", fmt.Sprintf("value-%d", index)); code != "" {
+			t.Fatalf("value %d: %s", index, code)
+		}
+	}
+	requireValues(t, owner, values...)
+
+	client := owner.serve(t)
+	plan := client.plan("add", "shown", "--local-only")
+	if plan.Input.MaxBytes != protectedInputLimit || plan.StepSchema != 1 || !slices.ContainsFunc(plan.Plan.Consequences, func(line string) bool {
+		return strings.HasPrefix(line, "host ") && strings.HasSuffix(line, " can read the value")
+	}) {
+		t.Fatalf("plan lacks the bound or the readers: %+v", plan)
+	}
+	encoded, _ := json.Marshal(plan)
+	schema, err := rpcSchemaCompiler(t).Compile(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1/operation-exact.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document any
+	_ = json.Unmarshal(client.stdout.Bytes()[4:], &document)
+	if err := schema.Validate(document.(map[string]any)["result"]); err != nil {
+		t.Fatalf("%v: %s", err, encoded)
+	}
+}
+
+func TestProtectedInputRotates(t *testing.T) {
+	owner := newInputOwner(t)
+	if code := owner.store(t, "first", "add", "rotated"); code != "" {
+		t.Fatal(code)
+	}
+	entries, err := os.ReadDir(filepath.Join(owner.keys, "shared", "records"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("records %v: %v", entries, err)
+	}
+	if code := owner.store(t, "second\n", "rotate", entries[0].Name()); code != "" {
+		t.Fatal(code)
+	}
+	requireValues(t, owner, "first", "second\n")
+}
+
+func TestProtectedInputRefusesWrongBytesAndConfirmations(t *testing.T) {
+	owner := newInputOwner(t)
+	confirm := func(size int, change func(params map[string]any)) func(*inputClient, inputPlan) {
+		return func(client *inputClient, plan inputPlan) {
+			params := map[string]any{"confirmed": true, "digest": plan.Digest, "inputBytes": size}
+			if change != nil {
+				change(params)
+			}
+			client.send(rpc.MethodOperationExecute, params)
+		}
+	}
+	for _, test := range []struct {
+		name string
+		want rpc.ErrorCode
+		act  func(*inputClient, inputPlan)
+	}{
+		{"zero", rpc.CodeInvalidParams, confirm(0, nil)},
+		{"oversize", rpc.CodeInvalidParams, confirm(protectedInputLimit+1, nil)},
+		{"wrong digest", rpc.CodePlanBindingInvalid, confirm(5, func(params map[string]any) { params["digest"] = strings.Repeat("0", 64) })},
+		{"unconfirmed", rpc.CodeConfirmationRequired, confirm(5, func(params map[string]any) { params["confirmed"] = false })},
+		{"unknown parameter", rpc.CodeInvalidParams, confirm(5, func(params map[string]any) { params["value"] = "x" })},
+		{"short", rpc.CodeCancelled, func(client *inputClient, plan inputPlan) {
+			client.ready(plan, 5)
+			client.bytes("four")
+			_ = client.input.Close()
+		}},
+		{"extra", rpc.CodeInvalidParams, func(client *inputClient, plan inputPlan) {
+			client.ready(plan, 5)
+			client.bytes("value\n")
+		}},
+		{"end before confirmation", rpc.CodeCancelled, func(client *inputClient, _ inputPlan) { _ = client.input.Close() }},
+		{"signal before confirmation", rpc.CodeCancelled, func(client *inputClient, _ inputPlan) { client.cancel() }},
+		{"bytes instead of a frame", rpc.CodeInvalidRequest, func(client *inputClient, _ inputPlan) { client.bytes("marker-value") }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := owner.serve(t)
+			test.act(client, client.plan("add", "refused"))
+			// An error for a frame that never arrived names no operation.
+			response, err := client.codec.ReadResponse()
+			if err != nil || response.Error == nil || response.Error.Code != test.want || strings.Contains(client.stdout.String(), "marker-value") {
+				t.Fatalf("response %+v, %v; want %s", response, err, test.want)
+			}
+			if code := <-client.code; code != 1 {
+				t.Fatalf("exit %d", code)
+			}
+		})
+	}
+	requireValues(t, owner)
+}
+
+func TestProtectedInputPlanExpires(t *testing.T) {
+	owner := newInputOwner(t)
+	for _, late := range []time.Duration{appoperation.ExactPlanLifetime, appoperation.ExactPlanLifetime - 300*time.Millisecond} {
+		stdin, input, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stdin.Close()
+		defer input.Close()
+		output, stdout, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer output.Close()
+		program := owner.fixture.New(Options{Stdin: stdin, Stdout: stdout, Stderr: io.Discard})
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The plan is bound at the first reading; every later one is late.
+		start, readings := time.Now(), 0
+		handler := &rpcHandler{cli: program, loaded: loaded, clock: func() time.Time {
+			if readings++; readings == 1 {
+				return start
+			}
+			return start.Add(late)
+		}}
+		code := make(chan int, 1)
+		go func() { code <- program.serveProtectedInput(context.Background(), handler, handler) }()
+		client := &inputClient{t: t, codec: rpc.NewCodec(output, input), input: input, code: code}
+		client.plan("add", "expired")
+		response, err := client.codec.ReadResponse()
+		if err != nil || response.Error == nil || response.Error.Code != rpc.CodePlanStale || <-code != 1 {
+			t.Fatalf("expired plan: %+v, %v", response, err)
+		}
+	}
+	requireValues(t, owner)
+}
+
+func TestProtectedInputStoresOneOfTwoSimultaneousValues(t *testing.T) {
+	owner := newInputOwner(t)
+	clients := []*inputClient{owner.serve(t), owner.serve(t)}
+	for _, client := range clients {
+		client.ready(client.plan("add", "same"), 5)
+	}
+	for _, client := range clients {
+		client.bytes("value")
+	}
+	codes := []string{string(clients[0].finish()), string(clients[1].finish())}
+	slices.Sort(codes)
+	if !slices.Equal(codes, []string{"", string(rpc.CodePlanStale)}) {
+		t.Fatalf("results %q", codes)
+	}
+	requireValues(t, owner, "value")
+}
+
+// Until the operation reads the value under the ledger lock, a lost client, a
+// signal, extra input and the bounded wait drop it.
+func TestProtectedInputDropsAValueThatWaitsForTheLedger(t *testing.T) {
+	owner := newInputOwner(t)
+	for _, test := range []struct {
+		name string
+		want rpc.ErrorCode
+		act  func(*inputClient)
+	}{
+		{"end of input", rpc.CodeCancelled, func(client *inputClient) { _ = client.input.Close() }},
+		{"signal", rpc.CodeCancelled, func(client *inputClient) { client.cancel() }},
+		{"extra byte", rpc.CodeInvalidParams, func(client *inputClient) { client.bytes("\n") }},
+		{"bounded wait", rpc.CodeDeadlineExceeded, func(*inputClient) {}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.want == rpc.CodeDeadlineExceeded {
+				defer func(wait time.Duration) { protectedInputLockWait = wait }(protectedInputLockWait)
+				protectedInputLockWait = 200 * time.Millisecond
+			}
+			client := owner.serve(t)
+			client.ready(client.plan("add", "dropped"), 5)
+			lock, err := safefs.Lock(t.Context(), filepath.Join(owner.keys, "ledger.lock"), false, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Release()
+			client.bytes("value")
+			time.Sleep(100 * time.Millisecond)
+			test.act(client)
+			if code := client.finish(); code != test.want {
+				t.Fatalf("got %q, want %q", code, test.want)
+			}
+		})
+	}
+	requireValues(t, owner)
+}
+
+// Once the write runs, neither the end of the input nor a signal cuts it.
+func TestProtectedInputFinishesAStartedWrite(t *testing.T) {
+	owner := newInputOwner(t)
+	defer func(wait time.Duration) { protectedInputLockWait = wait }(protectedInputLockWait)
+	protectedInputLockWait = time.Second
+	client := owner.serve(t)
+	client.ready(client.plan("add", "finished"), 5)
+	testkit.WriteFile(t, owner.hold, nil, 0o600)
+	client.bytes("value")
+	waitForFile(t, t.Context(), owner.held)
+	_ = client.input.Close()
+	client.cancel()
+	time.Sleep(1200 * time.Millisecond)
+	if err := os.Remove(owner.hold); err != nil {
+		t.Fatal(err)
+	}
+	if code := client.finish(); code != "" {
+		t.Fatalf("a started write ended with %q; stderr %s", code, client.stderr.String())
+	}
+	requireValues(t, owner, "value")
+	if code := owner.store(t, "next", "add", "next"); code != "" {
+		t.Fatal(code)
+	}
+}
+
+func TestProtectedInputAdmitsOnlyFormsThatReadIt(t *testing.T) {
+	owner := newInputOwner(t)
+	for _, test := range []struct {
+		command   string
+		arguments []string
+		inexact   bool
+		want      rpc.ErrorCode
+	}{
+		{command: "keys", arguments: []string{"add", "x", "--file", "/tmp/value"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "keys", arguments: []string{"import", "/tmp/value"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "keys", arguments: []string{"revoke", "x"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "keys", arguments: []string{"resolve", "x", "--rotate", "--choose", "y"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "keys", arguments: []string{"list"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "config", arguments: []string{"set", "SSH_PORT", "2224"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "start", want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "status", want: rpc.CodeCommandNotMutating},
+		{command: "_keys-exchange", arguments: []string{"identity"}, want: rpc.CodeCommandNotFound},
+		{command: "keys", arguments: []string{"add", "x"}, inexact: true, want: rpc.CodeExactPlanRequired},
+	} {
+		client := owner.serve(t)
+		client.send(rpc.MethodOperationPlan, map[string]any{"command": test.command, "arguments": append([]string{}, test.arguments...), "exact": !test.inexact})
+		if code := client.finish(); code != test.want {
+			t.Errorf("%s %v: got %q, want %q", test.command, test.arguments, code, test.want)
+		}
+	}
+	program := owner.fixture.New(Options{})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := &rpcHandler{cli: program, loaded: loaded, ownerServicesOnly: true, input: newProtectedInput(t.Context())}
+	if _, _, fault := limited.admitPlanForm("keys", []string{"add", "x"}, true); fault == nil || fault.Code != rpc.CodeOwnerConfigurationInvalid {
+		t.Errorf("owner-services session: %v", fault)
+	}
+	session := &rpcHandler{cli: program, loaded: loaded}
+	for _, arguments := range [][]string{{"add", "x"}, {"rotate", "x"}, {"resolve", "x", "--rotate"}} {
+		if _, _, fault := session.admitPlanForm("keys", arguments, true); fault == nil || fault.Code != rpc.CodeInteractiveOrPayloadCommand {
+			t.Errorf("RPC session %v: %v", arguments, fault)
+		}
+	}
+	requireValues(t, owner)
+}
+
+// An RPC session plans a value from a file of the owner like any operation.
+func TestRPCSessionStoresOwnerFiles(t *testing.T) {
+	owner := newInputOwner(t)
+	source := filepath.Join(testkit.TempDir(t), "value")
+	testkit.WriteFile(t, source, []byte("from a file\n"), 0o600)
+	program := owner.fixture.New(Options{Stdout: io.Discard, Stderr: io.Discard})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &rpcHandler{cli: program, loaded: loaded}
+	defer handler.closePlans()
+	run := func(id string, change bool, arguments ...string) error {
+		params, _ := json.Marshal(map[string]any{"command": "keys", "arguments": arguments, "exact": true, "stepSchema": 1})
+		result, err := handler.Handle(t.Context(), rpc.Call{Method: rpc.MethodOperationPlan, OperationID: id, Params: params}, nil)
+		if err != nil {
+			return err
+		}
+		if change {
+			testkit.WriteFile(t, source, []byte("changed"), 0o600)
+		}
+		params, _ = json.Marshal(map[string]any{"confirmed": true, "digest": result.(appoperation.ExactPlan).Digest})
+		_, err = handler.Handle(t.Context(), rpc.Call{Method: rpc.MethodOperationExecute, OperationID: id, Params: params}, nil)
+		return err
+	}
+	for id, arguments := range map[string][]string{"a": {"import", source, "--label", "imported"}, "b": {"add", "added", "--file", source}} {
+		if err := run(id, false, arguments...); err != nil {
+			t.Fatalf("%v: %v", arguments, err)
+		}
+	}
+	if err := run("c", true, "import", source, "--label", "late"); rpc.FaultOf(t.Context(), err).Code != rpc.CodePlanStale {
+		t.Fatalf("a changed source file: %v", err)
+	}
+	if err := run("d", false, "import", source, "--dry-run"); err == nil {
+		t.Fatal("a dry run was planned")
+	}
+	requireValues(t, owner, "from a file\n", "from a file\n")
+}
+
+// The value reaches the ledger and nothing else, on success and on failure.
+func TestProtectedInputNeverLeaksTheValue(t *testing.T) {
+	owner := newInputOwner(t)
+	owner.fixture.Environment = slices.DeleteFunc(slices.Clone(owner.fixture.Environment), func(assignment string) bool {
+		return strings.HasPrefix(assignment, "SUBYARD_NO_AUDIT=")
+	})
+	const marker = "marker-value-0123456789"
+	forms := []string{marker, base64.StdEncoding.EncodeToString([]byte(marker))}
+	var seen strings.Builder
+	run := func(label string, act func(*inputClient, inputPlan), want rpc.ErrorCode) {
+		client := owner.serve(t)
+		act(client, client.plan("add", label))
+		if code := client.finish(); code != want {
+			t.Fatalf("%s: got %q, want %q", label, code, want)
+		}
+		seen.WriteString(client.stdout.String() + client.stderr.String())
+	}
+	send := func(value string) func(*inputClient, inputPlan) {
+		return func(client *inputClient, plan inputPlan) {
+			client.ready(plan, len(marker))
+			client.bytes(value)
+		}
+	}
+	run("stored", send(marker), "")
+	run("extra", send(marker+marker), rpc.CodeInvalidParams)
+	testkit.WriteFile(t, owner.broken, nil, 0o600)
+	run("broken", send(marker), rpc.CodeInternal)
+	seen.Write(mustReadCLIFile(t, owner.calls))
+	history, err := exec.Command("git", "-C", filepath.Join(owner.keys, "shared"), "log", "--format=%B%an%ae").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen.Write(history)
+	files := 0
+	if err := filepath.WalkDir(owner.fixture.Home, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			files++
+			seen.Write(mustReadCLIFile(t, path))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if files == 0 || !strings.Contains(seen.String(), "sops fixture failed") || !strings.Contains(seen.String(), "encrypt --age") {
+		t.Fatalf("the fixture recorded too little: %d files", files)
+	}
+	for _, form := range forms {
+		if strings.Contains(seen.String(), form) {
+			t.Fatal("the value appeared outside the ledger")
+		}
+	}
+	requireValues(t, owner, marker)
+}

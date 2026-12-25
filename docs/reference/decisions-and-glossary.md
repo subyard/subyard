@@ -388,8 +388,8 @@ policy/effects/help/completion/options/verbs. One Go handler-family resolver and
 prepared-command pipeline owns canonical args/context/typed state/plan/execute/cleanup. CLI and
 RPC share prepare/execute; direct boundary owns preview/prompt/audit, RPC bounded single-use
 storage and wire errors. New public mutating commands enter this pipeline or have an explicit
-dedicated non-RPC reason. Sessions, generic profile resources, and protected credential payloads
-retain their own workflows. No plugin framework/reflection/generic DAG/second command allowlist
+dedicated non-RPC reason. Sessions and generic profile resources retain their own workflows; a
+credential value uses the protected-input stream. No plugin framework/reflection/generic DAG/second command allowlist
 is needed.
 
 Policy follows actual effect, blast radius, and recovery: exactly never, prompt-default-yes, or
@@ -435,8 +435,17 @@ recovery requires stale/new plan. A plan guard binds what the approved step read
 unrelated siblings. Agent-writable listings are checked by membership of registered targets;
 PIDs and service state are never guard inputs. Partial apply then skip is allowed, but the
 operation is not a general transaction. Existing recovery covers only approved partial effects;
-durable release/config authorization survives outer plan expiry/disconnect. Protected credential
-payload/passphrase never enters RPC.
+durable release/config authorization survives outer plan expiry/disconnect.
+
+Protected input never enters an RPC frame, argument, environment, audit, log or error. `yard rpc
+--protected-input` carries one operation on one stream: the owner shows the exact plan, takes its
+digest as the confirmation, only then asks for the announced number of raw bytes, and executes once.
+It admits only the operations that read such a value, through the admission of the RPC session, and
+the owner issues every deadline. Until the operation reads the value under its lock, a lost client, a
+signal or a deadline stores nothing; from then on nothing cuts the write. A client that lost the
+result must treat it as unknown and read the current state, so a success must change what the plan
+binds: a repeat is stale instead of a second write. A remote client uses the owner's pinned SSH
+connection, and the value is stored on that owner. SSH key passphrases keep their own workflow.
 
 A v1 operation step fact has a 512-byte limit. Init keeps readable paths when they fit and
 uses a bounded description with a fingerprint for longer path lists. The authorization still

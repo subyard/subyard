@@ -34,10 +34,18 @@ func (handler *rpcHandler) admitPlanForm(name string, arguments []string, exact 
 	if definition.Effect != command.EffectMutate {
 		return refuse(rpc.CodeCommandNotMutating, name)
 	}
+	if handler.input != nil {
+		if !grammar.KeysInput(definition, arguments) {
+			return refuse(rpc.CodeInteractiveOrPayloadCommand, protectedInputForms)
+		}
+		if !exact {
+			return refuse(rpc.CodeExactPlanRequired, "protected input requires operation-exact-plan-v1")
+		}
+	}
 	switch definition.Family {
 	case command.FamilyKeys:
-		if !grammar.KeysExact(definition, arguments) {
-			return refuse(rpc.CodeInteractiveOrPayloadCommand, "credentials require dedicated owner-local transport")
+		if handler.input == nil && !grammar.KeysExact(definition, arguments) && !grammar.KeysOwnerFile(definition, arguments) {
+			return refuse(rpc.CodeInteractiveOrPayloadCommand, "this credential form needs protected input or only reads; "+protectedInputForms)
 		}
 	case command.FamilyConfig:
 		if !configExactInvocation(handler.loaded, arguments) {

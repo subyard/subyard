@@ -2455,8 +2455,13 @@ func environmentList(values map[string]string, extra map[string]string) []string
 }
 
 func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) int {
-	if len(arguments) != 1 || arguments[0] != "--stdio" {
-		cli.errorf("rpc requires exactly --stdio")
+	if len(arguments) != 1 || arguments[0] != "--stdio" && arguments[0] != "--protected-input" {
+		cli.errorf("rpc requires exactly --stdio or --protected-input")
+		return 2
+	}
+	protected := arguments[0] == "--protected-input"
+	if file, ok := cli.options.Stdin.(*os.File); protected && ok && term.IsTerminal(int(file.Fd())) {
+		cli.errorf("rpc --protected-input is for programs and does not read a terminal; run yard keys")
 		return 2
 	}
 	loaded, err := cli.loadContext(yard)
@@ -2485,6 +2490,9 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 		audit.RPCErrorLog{Home: home, BeforeWrite: cli.sessionLogAdmission(home)}, session, cli.hostErrorsPublisher())
 	// Runs after Serve has joined the handlers and session writer.
 	defer closeRecorder()
+	if protected {
+		return cli.serveProtectedInput(ctx, handler, recorder)
+	}
 	served := rpc.Session{Handler: recorder,
 		EngineVersion: Version, Capabilities: rpc.CapabilitiesForSession("workspace"), DrainOnEOF: true}
 	if ownerServicesOnly {
@@ -2647,6 +2655,8 @@ type rpcHandler struct {
 	activeProjectCopies map[string]activeProjectCopy
 	executingPlans      map[string]struct{}
 	clock               func() time.Time
+	// input is the value of the one operation of rpc --protected-input.
+	input *protectedInput
 }
 
 type activeProjectCopy struct {
@@ -2820,6 +2830,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		var err error
 		operationCLI := handler.cli.rpcOperation(call.OperationID)
+		if handler.input != nil {
+			operationCLI.options.Stdin = handler.input
+		}
 		operationLoaded := handler.loaded
 		var bootstrap *initBootstrap
 		if operationCLI.declaredServiceCommand(definition) {
