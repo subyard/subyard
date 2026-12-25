@@ -170,7 +170,7 @@ type prepareCommandRequest struct {
 	Bootstrap        *initBootstrap
 	// StatePrivilege makes the plan say whether it uses root on the host.
 	StatePrivilege bool
-	Input            *protectedInput // the value of a keys operation, when no standard input carries it
+	Input          *protectedInput // the value of a keys operation, when no standard input carries it
 	// OnResolved lets the direct boundary audit canonical inputs before assessment.
 	OnResolved func(config.Loaded, []string)
 }
