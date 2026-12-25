@@ -2618,6 +2618,7 @@ type rpcHandler struct {
 	cli                 *CLI
 	loaded              config.Loaded
 	plansMu             sync.Mutex
+	historyMu           sync.Mutex
 	plans               map[string]*preparedCommand
 	exactPlans          map[string]appoperation.ExactPlan
 	activeProjectCopies map[string]activeProjectCopy
@@ -3135,6 +3136,12 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.hostSyncStatus(ctx))
+	case rpc.MethodHostSyncHistory:
+		var params ownerapi.SyncHistoryParams
+		if err := decodeRPCParams(call.Params, &params); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostSyncHistory(ctx, params))
 	case rpc.MethodReleaseReadiness:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

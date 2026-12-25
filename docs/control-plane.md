@@ -345,7 +345,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `access.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `access.list`, `host.sync.status`, `host.sync.history`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -444,7 +444,12 @@ at most 256 KiB of it, parses it as untrusted input and computes the fingerprint
 background refresh when they are not current. A finding or refusal names its repair only through
 `rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
-it does not fetch or expose checkout paths, credentials or payloads. `credential.status`
+it names the changed files of the checkout, but does not fetch or expose the checkout's location,
+credentials or payloads. `host.sync.history` (`host-sync-history-v1`) lists the commits of that
+checkout and the settings they change. Its bounded Git reader in `internal/configsync` ignores the
+operator's Git configuration and runs no command that the checkout's own configuration names; only
+an explicit `refresh` contacts the registered remote, with the operator's Git configuration, as
+`config sync status` does, but without a passphrase or password prompt. `credential.status`
 (`credential-trust-v1`) adds public key fingerprints of this host and its peers, the connected host
 behind a peer and a class of its last sync error, never the error text. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without

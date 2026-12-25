@@ -137,6 +137,13 @@
 - After a rollback to 0.42.1 or earlier, `yard update --rollback` cannot return to this release,
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
+- `host.sync.history` lists the commits that a push would send, that a pull would bring or that the
+  configuration repository already has, with the settings each one changes. `host.sync.status` names
+  the changed files that block a sync.
+- Commits that Subyard writes to the configuration repository now end with a `Subyard-Host: HOSTID`
+  line, which shows which computer made the change.
+- Plans of `yard config sync connect`, `pull` and `push` no longer show a change for a step that
+  changes nothing. A pull with only local commits showed the checkout moving to an older commit.
 
 ### Desktop clients see what a yard needs
 

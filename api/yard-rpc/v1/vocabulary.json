@@ -284,6 +284,14 @@
         "workspace"
       ],
       "deprecated": null
+    },
+    "host-sync-history-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -376,6 +384,9 @@
     },
     "access.list": {
       "capability": "yard-access-v1"
+    },
+    "host.sync.history": {
+      "capability": "host-sync-history-v1"
     }
   },
   "errorCodes": {
