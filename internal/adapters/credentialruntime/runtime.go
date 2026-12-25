@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -415,7 +416,8 @@ func (runtime *Runtime) withLock(ctx context.Context, run func() error) error {
 	if err := os.MkdirAll(runtime.config.Root, 0o700); err != nil {
 		return err
 	}
-	lock, err := safefs.Lock(ctx, runtime.lockFile, false, 0)
+	// Polling lets a cancelled command, or one whose wait ran out, stop waiting.
+	lock, err := safefs.Lock(ctx, runtime.lockFile, false, 50*time.Millisecond)
 	if err != nil {
 		return err
 	}
@@ -554,6 +556,11 @@ func (runtime *Runtime) runWithEnvironment(
 	extraEnvironment map[string]string,
 ) ([]byte, error) {
 	command := exec.CommandContext(ctx, program, arguments...)
+	if program == runtime.git {
+		// A killed git leaves index.lock, which blocks every later ledger
+		// write; on SIGTERM it removes its lock files.
+		command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+	}
 	command.Dir = runtime.config.RepositoryRoot
 	command.Env = append([]string(nil), environment...)
 	for key, value := range extraEnvironment {

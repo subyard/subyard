@@ -64,6 +64,10 @@ func (runtime *Runtime) protectedBinding(ctx context.Context, source, destinatio
 	if err != nil {
 		return "", err
 	}
+	retired, err := runtime.retiredActorIDs()
+	if err != nil {
+		return "", err
+	}
 	input, err := protectedFileMetadata(source)
 	if err != nil {
 		return "", err
@@ -72,7 +76,7 @@ func (runtime *Runtime) protectedBinding(ctx context.Context, source, destinatio
 	if err != nil {
 		return "", err
 	}
-	return metadataDigest([]any{records, peers, identity, input, consumer, runtime.consumers}), nil
+	return metadataDigest([]any{records, peers, retired, identity, input, consumer, runtime.consumers}), nil
 }
 
 func (runtime *Runtime) captureProtectedApproval(ctx context.Context, source, consumer, zone string) (*protectedApproval, error) {

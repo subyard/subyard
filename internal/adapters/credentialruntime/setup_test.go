@@ -221,22 +221,7 @@ func setupLedgerFixture(t *testing.T) *Runtime {
 	writeFakeAgeKeygen(t, runtime)
 	// Match the existing host-free ledger contract without network/tool downloads.
 	// Decryption, like SOPS, needs the key file of one of the record's recipients.
-	writeCredentialFile(t, runtime.sops, `#!/usr/bin/env python3
-import base64,json,os,sys
-args=sys.argv[1:]
-with open(args[-1]) as f: doc=json.load(f)
-if args[0]=='encrypt':
-    doc['payload']='ENC['+base64.b64encode(doc['payload'].encode()).decode()+']'
-    recipients=args[args.index('--age')+1].split(',')
-    doc['sops']={'age':[{'recipient':r,'enc':'fixture'} for r in recipients],'mac':'fixture'}
-else:
-    with open(os.environ['SOPS_AGE_KEY_FILE']) as f: key=f.read().strip()
-    if not key.startswith('FAKE:') or key[5:] not in [item['recipient'] for item in doc['sops']['age']]:
-        sys.exit('no identity matched any of the recipients')
-    doc['payload']=base64.b64decode(doc['payload'][4:-1]).decode()
-    del doc['sops']
-print(json.dumps(doc))
-`, 0o700)
+	testkit.FakeSOPS(t, runtime.sops)
 	// Avoid inheriting operator git configuration while using real signed records.
 	runtime.config.Environment = append(runtime.config.Environment, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 	runtime.env["PATH"] = os.Getenv("PATH")
