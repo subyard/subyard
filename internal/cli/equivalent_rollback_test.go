@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	equivalentSuccessor   = "0.31.0-bbbbbbbbbbbb"
-	equivalentPredecessor = "0.30.0-aaaaaaaaaaaa"
+	equivalentSuccessor   = "0.37.0-bbbbbbbbbbbb"
+	equivalentPredecessor = "0.36.0-aaaaaaaaaaaa"
 )
 
-// equivalentRollbackFixture is a v0.30.0 installation updated to a successor
-// whose registry is successorRegistry: current names the successor and
-// previous the v0.30.0 release. The protected history is the one the v0.30.0
+// equivalentRollbackFixture is an installation of a release with the v0.30.0
+// registry updated to a successor whose registry is successorRegistry: current
+// names the successor and previous that release. The protected history is the one the v0.30.0
 // tag engine wrote for a completed install; a successor that only retires the
 // definition-free project-state prefix leaves it unchanged.
 type equivalentRollbackFixture struct {
@@ -47,7 +47,7 @@ func newEquivalentRollbackFixture(t *testing.T, successorRegistry []byte, predec
 		successorFiles["config/release-rollback.json"] = []byte(fmt.Sprintf(
 			`{"schemaVersion":1,"predecessorRegistryDigest":%q,"migrations":[],"profileFormats":[]}`+"\n", predecessor))
 	}
-	writeSealedEquivalentRelease(t, fixture.runtimeRoot, equivalentSuccessor, "0.31.0", successorFiles)
+	writeSealedEquivalentRelease(t, fixture.runtimeRoot, equivalentSuccessor, "0.37.0", successorFiles)
 	targetFiles := map[string][]byte{"config/release-transition.json": fixture.v030}
 	if len(targetFeatures) != 0 {
 		declaration, err := json.Marshal(releasetransition.RollbackDeclaration{
@@ -59,7 +59,7 @@ func newEquivalentRollbackFixture(t *testing.T, successorRegistry []byte, predec
 		}
 		targetFiles["config/release-rollback.json"] = declaration
 	}
-	digest := writeSealedEquivalentRelease(t, fixture.runtimeRoot, equivalentPredecessor, "0.30.0", targetFiles)
+	digest := writeSealedEquivalentRelease(t, fixture.runtimeRoot, equivalentPredecessor, "0.36.0", targetFiles)
 	for link, release := range map[string]string{"current": equivalentSuccessor, "previous": equivalentPredecessor} {
 		if err := os.Symlink("releases/"+release, filepath.Join(fixture.runtimeRoot, link)); err != nil {
 			t.Fatal(err)

@@ -18,6 +18,11 @@
           "action": {
             "verb": "start",
             "command": "yard -Y default start"
+          },
+          "repair": {
+            "command": "start",
+            "arguments": [],
+            "yard": "default"
           }
         },
         {
@@ -28,6 +33,10 @@
           "action": {
             "verb": "migrate",
             "command": "yard migrate"
+          },
+          "repair": {
+            "command": "migrate",
+            "arguments": []
           }
         }
       ],

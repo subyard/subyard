@@ -415,7 +415,7 @@ v0.17.3 activation repair. Archive codecs and transaction graph readers remain n
 completed installations. These retirements change no frozen process/journal/activation-recovery
 meaning, domain epoch floor, retained rollback checks or generic activation-only recovery.
 Explicit `--version` selection with an unfinished journal and an installed release from v0.11.0
-to below v0.28.0 returns the existing `source-anchor-required` guidance. Sources before v0.11.0
+to below v0.36.0 returns the existing `source-anchor-required` guidance. Sources before v0.11.0
 retain the full-uninstall and separate clean-install policy. Ordinary installed-owner resume and historical retry hints
 remain available without `--version`; historical recovery still belongs to its compatible release.
 
@@ -514,9 +514,8 @@ route. An incompatible target blocks before mutation.
 
 The frozen v0.28.0 released-caller matrix established the matching-epoch bridge, synthetic
 future-epoch advance and epoch-2 rollback refusal. Later candidates start direct admission at
-v0.28.0; current Go contracts retain checkpoint/projection and unfinished-owner reader coverage.
-The first boundary release additionally checks the published old-source → v0.28.1 hop → candidate
-chains on disposable VMs. A source-version boundary does not retire accepted history readers.
+the update anchor; current Go contracts retain checkpoint/projection and unfinished-owner reader coverage.
+A source-version boundary does not retire accepted history readers.
 
 The main registry retains its live migration definitions and the current epoch floor. Future V2 prefix
 removal needs an explicit retired-prefix digest matching completed history, a declared new readable floor,

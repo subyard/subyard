@@ -90,7 +90,7 @@ if [ "$suite" = run.sh ]; then
   python3 "$ROOT/dev/test-run-temp.py" retain "$ROOT/.build/profile-test-runs"
   printf 'PROFILE TESTS logs: %s\n' "$log_dir"
   # Prepare the source launcher's engine once, as the core runner does; fresh builds are reused.
-  YARD_BUILD_VERSION="${SUBYARD_TEST_BUILD_VERSION:-0.29.0-test}" bash "$ROOT/dev/build-engine.sh"
+  YARD_BUILD_VERSION="${SUBYARD_TEST_BUILD_VERSION:-0.42.0-test}" bash "$ROOT/dev/build-engine.sh"
   export SUBYARD_TEST_BUILD_ENGINE="$ROOT/.build/yard"
   python3 "$ROOT/dev/run-profile-tests.py" "$log_dir" "$seed" "${#runners[@]}" "${runners[@]}" "$@" &
   profile_pid=$!

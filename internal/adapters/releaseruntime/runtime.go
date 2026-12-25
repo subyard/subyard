@@ -1986,7 +1986,7 @@ func (runtime *Runtime) preparePublicInspectionOutcome(parsed options, outcome r
 	return Prepared{
 		Action: "update.check",
 		run: func(context.Context) error {
-			var detail rollbackConfigDetails
+			var detail rollbackDetails
 			if runtime.config.Stderr != nil && errors.As(domain.CollectRefusals(causes...), &detail) {
 				fmt.Fprintln(runtime.config.Stderr, detail)
 			}

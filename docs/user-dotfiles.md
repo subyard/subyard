@@ -90,19 +90,5 @@ never clones, installs or changes readiness.
 - **Earlier copies.** `yard init` first removes an unchanged instruction copy that a release
   through 0.32.0 made, so the same init can install a file at that path.
 
-Releases 0.32.0 and older copy host instruction files to the agent instruction paths, and do
-not know this profile or its settings. Before rolling back to one of them, in each yard that
-uses the profile:
-
-Run `yard -Y NAME profile disable user-dotfiles` to run the repository's `uninstall.sh` and keep
-the clone. Move any file or link left at `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or
-`~/.config/opencode/AGENTS.md` away. Follow the rollback preflight's remedies for incompatible
-configuration.
-
-After updating again, restore the settings you removed, then run
-`yard -Y NAME profile enable user-dotfiles`. Disabling wrote the yard's remaining selection to
-its `ENVIRONMENT_PROFILES`. To restore a previously inherited selection, use
-`yard -Y NAME config unset ENVIRONMENT_PROFILES --scope yard` in place of enabling the profile.
-
 Out of scope: merging, rebasing, switching or resetting a clone that cannot fast-forward,
 deciding whether a source is trusted, and what the repository's scripts do.

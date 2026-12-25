@@ -35,6 +35,11 @@ An absent or unsafe registration still requires successful profile provisioning.
 retire or inspect only that provider's artifacts. A provider never registers merely
 because its profile is selected. A failed first provision leaves no advertised skill.
 
+A skill directory may carry a `shared-daemons` file. It names daemons that several agent sessions
+share, so the [agent process owner](../../docs/configuration.md#processes-agents-leave-running) never
+ends them. Each line is a program or script name followed by arguments that must all be present.
+The file comes and goes with its skill.
+
 Core provisioning and installed runtime refresh install/update the shared helper and
 core skills. Static refresh updates only registered profiles, removes providers no
 longer selected, and performs no service restart, SDK installation or emulator

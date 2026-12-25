@@ -2,9 +2,9 @@
 # Release preparation shared by the owning fixture and its host-free regression.
 
 orca_prepare_bootstrap_release() {
-  # Handler acceptance and stuck recovery install the unmodified candidate.
+  # Handler acceptance installs the unmodified candidate.
   local unmodified=0
-  [ -z "$HANDLER_ACCEPTANCE" ] && [ "${STUCK_RECOVERY:-0}" != 1 ] || unmodified=1
+  [ -z "$HANDLER_ACCEPTANCE" ] || unmodified=1
   if [ -e "$ROOT/.subyard-acceptance/candidate.json" ] && [ -n "$UPGRADE_FROM" ] && [ "$unmodified" = 0 ]; then
     die 'the mutated upgrade fixture requires a separate candidate'
   fi
@@ -29,14 +29,12 @@ value["autoMemoryDirectory"] = "~/.claude-memory-upgrade-fixture"
 path.write_text(json.dumps(value) + "\n")
 PY_UPGRADE_DEFAULT
   fi
-  release_version=0.29.0-orca-bootstrap-e2e
+  release_version=0.43.0-orca-bootstrap-e2e
   # Handler acceptance updates from its predecessor and rolls back to it: sort just above it.
   if [ -n "$HANDLER_ACCEPTANCE" ]; then
     IFS=. read -r handler_major handler_minor _ <<<"$UPGRADE_FROM"
     release_version="$handler_major.$((handler_minor + 1)).0-orca-handler-e2e"
   fi
-  # Replacing a stuck 0.29.0 journal requires a strictly newer candidate.
-  [ "${STUCK_RECOVERY:-0}" != 1 ] || release_version=0.29.1-orca-recovery-e2e
   if [ -e "$ROOT/.subyard-acceptance/candidate.json" ]; then
     release_version="$(jq -er '.version' "$ROOT/.subyard-acceptance/candidate.json")"
     mkdir -p "$STATE/release"

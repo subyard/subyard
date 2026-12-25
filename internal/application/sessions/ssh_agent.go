@@ -25,6 +25,15 @@ type SSHAgentGrants interface {
 	Status(context.Context) (domain.SSHAgentStatus, error)
 	Lock(context.Context) error
 	Unlock(ctx context.Context, key string, ttl time.Duration) (domain.SSHAgentStatus, error)
+	// CaptureLock captures the present grant for a planned revocation.
+	CaptureLock(context.Context) (CapturedGrant, error)
+}
+
+// CapturedGrant is the grant a plan showed. Revoke ends only that grant: one
+// that replaced it makes the plan stale, and an ended one needs nothing.
+type CapturedGrant struct {
+	State, Binding string
+	Revoke         func(context.Context) error
 }
 
 // SSHAgent changes the SSH-agent grant of one yard.

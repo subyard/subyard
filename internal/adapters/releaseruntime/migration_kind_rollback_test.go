@@ -197,7 +197,7 @@ func TestMigrationKindRollbackRefusesExplicitVersionSelectingPrevious(t *testing
 
 func retainedVersionFixture(t *testing.T) (*Runtime, publishedCandidate, releasetransition.ProcessRequest, string, []string) {
 	t.Helper()
-	return retainedFixtureAtVersion(t, "0.29.0")
+	return retainedFixtureAtVersion(t, "0.39.0")
 }
 
 func retainedFixtureAtVersion(t *testing.T, version string) (*Runtime, publishedCandidate, releasetransition.ProcessRequest, string, []string) {
@@ -659,7 +659,7 @@ func (write releaseProgressFunc) Write(payload []byte) (int, error) {
 
 func TestEnvironmentPinnedInstalledReleaseRefusesNewPreviousBeforeInspection(t *testing.T) {
 	runtime, candidate, request, called, _ := retainedVersionFixture(t)
-	runtime.config.Inputs.values["YARD_RELEASE_VERSION"] = "0.29.0"
+	runtime.config.Inputs.values["YARD_RELEASE_VERSION"] = "0.39.0"
 	bindRollbackFixtureRegistry(t, candidate, []byte(migrationRollbackSettingsRegistry))
 	rewriteReleaseOwnerManifest(t, candidate)
 	previous := filepath.Join(request.RuntimeRoot, "previous")
@@ -687,7 +687,7 @@ func TestEnvironmentPinnedInstalledReleaseRefusesNewPreviousBeforeInspection(t *
 
 func TestEnvironmentPinnedUpdateRefusesPublicationCollisionWithDifferentArtifact(t *testing.T) {
 	runtime, candidate, request, called, _ := retainedVersionFixture(t)
-	runtime.config.Inputs.values["YARD_RELEASE_VERSION"] = "0.29.0"
+	runtime.config.Inputs.values["YARD_RELEASE_VERSION"] = "0.39.0"
 	writeMigrationRollbackSource(t, candidate, request, []byte(sourceAdmissionRegistry))
 	if err := os.Remove(filepath.Join(request.RuntimeRoot, "previous")); err != nil {
 		t.Fatal(err)
@@ -794,7 +794,7 @@ func TestPreStagedUpdatePreservesVerifiedSourceHopGuidance(t *testing.T) {
 	active := filepath.Join(request.RuntimeRoot, "releases", "0.11.0-aaaaaaaaaaaa")
 	old := filepath.Join(request.RuntimeRoot, "releases", "release-a")
 	engine := filepath.Join(old, "bin", "yard-engine")
-	testkit.WriteFile(t, engine, bytes.ReplaceAll(mustReadFile(t, engine), []byte("yard-engine 0.29.0"), []byte("yard-engine 0.11.0")), 0o700)
+	testkit.WriteFile(t, engine, bytes.ReplaceAll(mustReadFile(t, engine), []byte("yard-engine 0.39.0"), []byte("yard-engine 0.11.0")), 0o700)
 	rewriteReleaseOwnerManifest(t, publishedCandidate{root: old})
 	if err := os.Rename(old, active); err != nil {
 		t.Fatal(err)
@@ -810,7 +810,7 @@ func TestPreStagedUpdatePreservesVerifiedSourceHopGuidance(t *testing.T) {
 		t.Helper()
 		_, err := runtime.PrepareTransition(context.Background(), args, request.ConfigHome, request.Yard)
 		if err == nil || !strings.Contains(err.Error(), "source-anchor-required: installed v0.11.0") ||
-			!strings.Contains(err.Error(), "next: yard update --version "+UpdateHopVersion+" && yard update") {
+			!strings.Contains(err.Error(), "next: yard update --version 0.28.1 && yard update --version 0.42.0 && yard update") {
 			t.Fatalf("pre-staged %s lost source hop guidance: %v", candidate.release, err)
 		}
 		if _, err := os.Lstat(called); !errors.Is(err, os.ErrNotExist) {
