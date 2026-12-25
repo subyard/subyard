@@ -18,6 +18,7 @@ DEV_UID="$(id -u -- "$DEV_USER" 2>/dev/null || true)"
 AGENT_PROCESS=codex
 [ "$(id -u)" -eq 0 ] || [ "${CODEX_TEST_ALLOW_NON_ROOT:-0}" != 1 ] || AGENT_PROCESS="${CODEX_TEST_PROCESS_NAME:-codex}"
 MANAGED_CHECK_MARKER='# Managed by Subyard Codex provision.'
+PROCESSES=/usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py
 GIT_APPROVAL="${CODING_TOOL_GIT_APPROVAL:-prompt}"
 DEV_SUDO="${DEV_SUDO:-prompt}"
 # 0 and 1 are deprecated aliases of no and yes.
@@ -418,14 +419,27 @@ requirements() {
 allowed_approval_policies = ["on-request"]
 allowed_approvals_reviewers = ["user"]
 REQUIREMENTS
-  [ -f "$hook_policy" ] || return 0
-  printf '\n[rules]\nprefix_rules = [\n'
-  local policy
-  for policy in "$git_policy" "$sudo_policy"; do
-    [ ! -f "$policy" ] || tail -n +2 -- "$policy"
-  done
-  printf ']\n'
-  tail -n +2 -- "$hook_policy"
+  if [ -f "$hook_policy" ]; then
+    printf '\n[rules]\nprefix_rules = [\n'
+    local policy
+    for policy in "$git_policy" "$sudo_policy"; do
+      [ ! -f "$policy" ] || tail -n +2 -- "$policy"
+    done
+    printf ']\n'
+    tail -n +2 -- "$hook_policy"
+  else
+    printf '\n[features]\nhooks = true\n\n[hooks]\nmanaged_dir = %s\n' "$(jq -n --arg path "$requirements_dir" '$path')"
+  fi
+  # The core skill delivers the script. A session starts normally while it is missing.
+  cat <<REQUIREMENTS
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "[ ! -r $PROCESSES ] || /usr/bin/python3 -IS $PROCESSES hook"
+timeout = 5
+REQUIREMENTS
 }
 
 die() { printf 'Codex provision: %s\n' "$*" >&2; exit 1; }
@@ -735,6 +749,12 @@ run_check() {
 # The approval policy precedes package installation, every download and the binary it governs,
 # so a failed or slow step never leaves the CLI without it.
 install_requirements
+# In a yard shell, which opens no login session, only the developer's lingering service manager can
+# give an agent a cgroup of its own. Without it agents run as before and keep what they leave.
+if [ "$(id -u)" = 0 ] && [ "$(loginctl show-user "$DEV_USER" --property=Linger --value 2>/dev/null)" != yes ]; then
+  loginctl enable-linger "$DEV_USER" \
+    || printf 'Lingering is off for %s: processes that agents leave in a yard shell are not ended\n' "$DEV_USER"
+fi
 
 # Reconcile the system sandbox runtime on reruns as well as fresh installs.
 if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --version >/dev/null 2>&1; then

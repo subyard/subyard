@@ -134,6 +134,20 @@
       "files": [
         "/usr/local/bin/codex-policy-check"
       ]
+    },
+    {
+      "component": "agents",
+      "throughVersion": "0.42.1",
+      "reason": "The Claude and Codex SessionStart hook registrations, the extended managed Claude instructions, the readiness checks and the developer's systemd lingering survive rollback. The hook does nothing once the target release has removed its script.",
+      "recovery": "Restart agent sessions after rollback. Run yard init in each affected yard to restore the target release's Codex requirements, Claude instructions and checks, and remove 52-subyard-agent-processes.json. Lingering may stay on. Preserve operator-owned content.",
+      "sourceDigest": "4cf48b13ccde95f61b514b4949d83527a6f866fc0c597647219ab57f487639c8",
+      "files": [
+        "/etc/claude-code/CLAUDE.md",
+        "/etc/claude-code/managed-settings.d/52-subyard-agent-processes.json",
+        "/etc/codex/requirements.toml",
+        "/usr/local/bin/claude-policy-check",
+        "/usr/local/bin/codex-policy-check"
+      ]
     }
   ]
 }

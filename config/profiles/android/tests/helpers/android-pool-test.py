@@ -35,6 +35,10 @@ poolmod, client, web = load('pool'), load('client'), load('web')
 # client.py imports its sibling as a script does.
 sys.modules['web'] = web
 lifecycle = load('tests/e2e/android-pool-lifecycle')
+# The core owner must recognize the daemons that this profile lists by their real command lines.
+agent_processes = load('../../skills/core/subyard-cleanup/agent-processes')
+agent_processes.SHARED = str(ROOT / 'config/profiles/android/skills/subyard-android/shared-daemons')
+agent_processes.load_rules()
 
 
 def telemetry_collector(directory):
@@ -2198,6 +2202,8 @@ print('exiting', flush=True)
             stream.sendall(b'hello')
             stream.settimeout(5)
             self.assertEqual(stream.recv(5), b'hello')
+        self.assertTrue([pid for pid in Path('/proc').glob('[0-9]*')
+                         if str(lease) in agent_processes.command(pid.name) and agent_processes.is_shared(pid.name)])
         result = subprocess.run([sys.executable, '-B', str(ROOT / 'config/profiles/android/client.py'), 'release',
                                  '--lease-file', str(lease)], env=environment, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -3228,6 +3234,7 @@ class Share(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             record = share('--control')
             self.assertEqual(share('--control'), record)
+        self.assertTrue(agent_processes.is_shared(record['pid']))
         link = f"https://owner.tailnet.ts.net:33222/#{record['web_secret']}"
         self.assertEqual(output.getvalue().count(link), 2)
         self.assertIn('with input', output.getvalue())
