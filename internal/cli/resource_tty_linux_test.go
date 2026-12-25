@@ -1016,6 +1016,17 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "_teardown-guard" {
 		os.Exit(uninstall.RunGuard(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	// A fake ssh runs this executable as the yard command of an owner.
+	if root := os.Getenv(testOwnerRoot); root != "" {
+		_ = os.Unsetenv(testOwnerRoot)
+		program, err := New(Options{RepositoryRoot: root, Program: "yard", Arguments: os.Args[1:], Environment: os.Environ(),
+			WorkingDir: root, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(program.Run(context.Background()))
+	}
 	// The guarded start fixture reads its own NetworkManager directories.
 	if root := os.Getenv("SUBYARD_TEST_NM_ROOT"); root != "" && len(os.Args) > 2 {
 		var output []byte

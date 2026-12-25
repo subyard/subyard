@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -352,5 +353,17 @@ func TestConnectAllSkipsLocalYardThatCannotExist(t *testing.T) {
 				t.Fatalf("selected: %v", err)
 			}
 		})
+	}
+}
+
+// Clients read from the descriptor what the handler and connect enforce.
+func TestDescriptorDeclaresHerdrClient(t *testing.T) {
+	path := "../../resources/herdr.res"
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("\nYARD_KINDS=container\nPLAN_VERBS=\"up sync update restart down\"\nCLIENT=\"ssh-machine %d\"\n", machineNameLimit); !strings.Contains(string(content), want) {
+		t.Fatalf("%s lacks %q", path, want)
 	}
 }

@@ -25,6 +25,14 @@ func (ref YardRef) String() string {
 	return ref.HostID + "/" + ref.YardName
 }
 
+// ClientMachineName is the name of a yard in a client that lists machines by
+// name. It is false when the name has more than limit characters or one that
+// is not a-z, 0-9, '.', '_' or '-' after a letter or digit.
+func ClientMachineName(ref YardRef, limit int) (string, bool) {
+	name := strings.ToLower(ref.HostID + "-" + ref.YardName)
+	return name, name[0] != '-' && len(name) <= limit && SafeName(strings.ReplaceAll(name, ".", "-"))
+}
+
 type YardSelector struct {
 	HostID   string
 	YardName string

@@ -36,8 +36,15 @@ type Definition struct {
 	ControllerSessions []string
 	ContextEnvironment []string `json:",omitempty"`
 	Readiness          string   `json:",omitempty"` // ReadinessV1: the handler answers the silent readiness verb.
-	path               string
-	actions            []actionDeclaration
+	// PlanVerbs are the verbs whose handler prepares a v2 plan. Without a
+	// PLAN_VERBS record they are the verbs that only mutate or destroy without
+	// external-system impact.
+	PlanVerbs []string `json:",omitempty"`
+	// Kinds are the yard kinds the resource runs in; empty means every kind.
+	Kinds   []domain.YardKind `json:",omitempty"`
+	Client  *ClientContract   `json:",omitempty"`
+	path    string
+	actions []actionDeclaration
 }
 
 type EndpointDefaults struct {
@@ -47,6 +54,20 @@ type EndpointDefaults struct {
 	// provider for HostMode. A provider that fails is still a refusal.
 	Optional bool `json:",omitempty"`
 }
+
+// ClientContract describes how an application on another computer connects.
+type ClientContract struct {
+	Kind string
+	// NameLimit is the longest machine name of an SSH machine client.
+	NameLimit int `json:",omitempty"`
+}
+
+const (
+	// ClientSSHMachine adds the yard as a named machine it reaches over SSH.
+	ClientSSHMachine = "ssh-machine"
+	// ClientPairingLink opens a link from the resource's own pairing.
+	ClientPairingLink = "pairing-link"
+)
 
 // DashboardContract describes an HTTP endpoint that is useful to a person.
 // It is deliberately separate from ProxyContract because an arbitrary TCP
@@ -375,7 +396,13 @@ func cloneDefinition(definition Definition) Definition {
 	definition.Verbs = slices.Clone(definition.Verbs)
 	definition.ControllerSessions = slices.Clone(definition.ControllerSessions)
 	definition.ContextEnvironment = slices.Clone(definition.ContextEnvironment)
+	definition.PlanVerbs = slices.Clone(definition.PlanVerbs)
+	definition.Kinds = slices.Clone(definition.Kinds)
 	definition.actions = slices.Clone(definition.actions)
+	if definition.Client != nil {
+		client := *definition.Client
+		definition.Client = &client
+	}
 	if definition.Proxy != nil {
 		proxy := *definition.Proxy
 		definition.Proxy = &proxy
@@ -525,6 +552,21 @@ func parseResource(profile, name string, reader io.Reader, path string) (Resourc
 	if _, declared := values.singletons["READINESS"]; declared && readiness != ReadinessV1 {
 		return ResourceSpec{}, fmt.Errorf("invalid READINESS record %q in %s", readiness, path)
 	}
+	planVerbs, err := parsePlanVerbs(values.singletons, actionDefinitions, declarations, verbs, path)
+	if err != nil {
+		return ResourceSpec{}, err
+	}
+	if proxy != nil && proxy.IsOwnerIPv4Ingress() && (!slices.Contains(planVerbs, bringUp) || !slices.Contains(planVerbs, shutdown)) {
+		return ResourceSpec{}, fmt.Errorf("public ingress requires bring-up and shutdown in PLAN_VERBS in %s", path)
+	}
+	kinds, err := parseYardKinds(values.singletons, path)
+	if err != nil {
+		return ResourceSpec{}, err
+	}
+	client, err := parseClientContract(values.singletons, proxy, path)
+	if err != nil {
+		return ResourceSpec{}, err
+	}
 	profileRoot := filepath.Join("/", "profiles", profile)
 	handlerPath := filepath.Clean(filepath.Join(profileRoot, handler))
 	relative, err := filepath.Rel(profileRoot, handlerPath)
@@ -534,8 +576,88 @@ func parseResource(profile, name string, reader io.Reader, path string) (Resourc
 	return ResourceSpec{definition: Definition{
 		Profile: profile, Name: name, Command: command, Handler: handler,
 		BringUp: bringUp, Shutdown: shutdown, Verbs: verbs, Title: title,
-		Proxy: proxy, Dashboard: dashboard, Management: management, Endpoint: endpoint, Bootstrap: bootstrap, Startup: startup != "", ControllerSessions: controllerSessions, ContextEnvironment: contextEnvironment, Readiness: readiness, actions: declarations,
+		Proxy: proxy, Dashboard: dashboard, Management: management, Endpoint: endpoint, Bootstrap: bootstrap, Startup: startup != "", ControllerSessions: controllerSessions, ContextEnvironment: contextEnvironment, Readiness: readiness,
+		PlanVerbs: planVerbs, Kinds: kinds, Client: client, actions: declarations,
 	}, actions: actionDefinitions, valid: true}, nil
+}
+
+// parsePlanVerbs returns the verbs with a v2 plan. A record may add bounded
+// writes and leave out verbs whose handler has no v2 plan.
+func parsePlanVerbs(singletons map[string]string, actions []domain.ActionDefinition, declarations []actionDeclaration, verbs []string, path string) ([]string, error) {
+	record, declared := singletons["PLAN_VERBS"]
+	allowed := make([]string, 0, len(verbs))
+	for _, verb := range verbs {
+		fits := true
+		for index, declaration := range declarations {
+			if declaration.verb != verb {
+				continue
+			}
+			effect := actions[index].Effect
+			if effect != domain.ActionMutation && effect != domain.ActionDestruction && (!declared || effect != domain.ActionBoundedWrite) ||
+				slices.Contains(actions[index].Impacts, domain.ImpactExternalSystem) {
+				fits = false
+			}
+		}
+		if fits {
+			allowed = append(allowed, verb)
+		}
+	}
+	if !declared {
+		return allowed, nil
+	}
+	if record == "none" {
+		return nil, nil
+	}
+	names := strings.Fields(record)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("empty PLAN_VERBS record in %s", path)
+	}
+	for index, verb := range names {
+		if !slices.Contains(allowed, verb) || slices.Contains(names[:index], verb) {
+			return nil, fmt.Errorf("invalid PLAN_VERBS verb %q in %s: it must be a declared verb that only writes, without external-system impact", verb, path)
+		}
+	}
+	return names, nil
+}
+
+func parseYardKinds(singletons map[string]string, path string) ([]domain.YardKind, error) {
+	record, declared := singletons["YARD_KINDS"]
+	if !declared {
+		return nil, nil
+	}
+	var kinds []domain.YardKind
+	for _, name := range strings.Fields(record) {
+		kind := domain.YardKind(name)
+		if kind != domain.YardContainer && kind != domain.YardVM || slices.Contains(kinds, kind) {
+			return nil, fmt.Errorf("invalid YARD_KINDS record %q in %s", record, path)
+		}
+		kinds = append(kinds, kind)
+	}
+	if len(kinds) == 0 {
+		return nil, fmt.Errorf("empty YARD_KINDS record in %s", path)
+	}
+	return kinds, nil
+}
+
+func parseClientContract(singletons map[string]string, proxy *ProxyContract, path string) (*ClientContract, error) {
+	record, declared := singletons["CLIENT"]
+	if !declared {
+		return nil, nil
+	}
+	fields := strings.Fields(record)
+	switch {
+	case len(fields) == 2 && fields[0] == ClientSSHMachine:
+		limit, err := strconv.Atoi(fields[1])
+		if err == nil && limit >= 1 && limit <= 64 && strconv.Itoa(limit) == fields[1] {
+			return &ClientContract{Kind: ClientSSHMachine, NameLimit: limit}, nil
+		}
+	case len(fields) == 1 && fields[0] == ClientPairingLink:
+		if proxy == nil || proxy.IsOwnerIPv4Ingress() {
+			return nil, fmt.Errorf("a %s client requires a private PROXY in %s", ClientPairingLink, path)
+		}
+		return &ClientContract{Kind: ClientPairingLink}, nil
+	}
+	return nil, fmt.Errorf("invalid CLIENT record %q in %s", record, path)
 }
 
 // Context is explicit nonsecret metadata, never process setup or route authority.
@@ -865,6 +987,7 @@ func readDescriptor(reader io.Reader, path string) (descriptorValues, error) {
 	allowed := map[string]struct{}{
 		"COMMAND": {}, "HANDLER": {}, "TITLE": {}, "ACTION": {}, "BRINGUP": {}, "SHUTDOWN": {},
 		"PROXY": {}, "DASHBOARD": {}, "MANAGEMENT": {}, "ENDPOINT_DEFAULTS": {}, "BOOTSTRAP": {}, "STARTUP": {}, "CONTROLLER_SESSION": {}, "CONTEXT_ENV": {}, "READINESS": {},
+		"PLAN_VERBS": {}, "YARD_KINDS": {}, "CLIENT": {},
 	}
 	values := descriptorValues{singletons: make(map[string]string)}
 	scanner := bufio.NewScanner(reader)

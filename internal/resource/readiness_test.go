@@ -34,6 +34,9 @@ func TestDecodeReadiness(t *testing.T) {
 	if err != nil || ready.State != "ready" || ready.Findings != nil || ready.List() != nil {
 		t.Fatalf("ready response: %+v %v", ready, err)
 	}
+	if absent, err := definition.DecodeReadiness([]byte(`{"state":"absent"}`)); err != nil || absent.State != "absent" || absent.List() != nil {
+		t.Fatalf("absent response: %+v %v", absent, err)
+	}
 	one, err := definition.DecodeReadiness([]byte(`{"state":"drift","findings":[{"id":"core","reason":"Core is stopped","repair":"init"}]}`))
 	if err != nil || one.State != "drift" || !reflect.DeepEqual(one.List(), []ReadinessFinding{{"core", "Core is stopped", "init"}}) {
 		t.Fatalf("single finding: %+v %v", one, err)
@@ -68,6 +71,7 @@ func TestDecodeReadiness(t *testing.T) {
 		"unknown field":     `{"state":"ready","extra":1}`,
 		"unknown state":     `{"state":"starting"}`,
 		"ready findings":    `{"state":"ready","findings":[]}`,
+		"absent findings":   `{"state":"absent","findings":[]}`,
 		"drift no findings": `{"state":"drift","findings":[]}`,
 		"too many":          `{"state":"drift","findings":[` + strings.Join(many, ",") + `]}`,
 		"bad id":            finding("Bad", "Reason", "init"),

@@ -22,26 +22,28 @@ func TestSnapshotValidation(t *testing.T) {
 	valid := Snapshot{Schema: Schema, ObservedAt: observed, Records: []Record{
 		driftRecord(),
 		{Source: SourceSecurity, State: StateReady},
+		{Source: "resource/demo.y", State: StateAbsent},
 		{Source: "resource/demo.x", State: StateUnknown, Diagnostic: "profile check reason=deadline native_exit=none elapsed_ms=30001 budget_ms=30000"},
 	}}
 	if err := valid.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*Snapshot){
-		"schema":         func(s *Snapshot) { s.Schema = 2 },
-		"no time":        func(s *Snapshot) { s.ObservedAt = time.Time{} },
-		"source":         func(s *Snapshot) { s.Records[0].Source = "resource/orca" },
-		"duplicate":      func(s *Snapshot) { s.Records[1] = s.Records[0] },
-		"state":          func(s *Snapshot) { s.Records[1].State = "up" },
-		"ready findings": func(s *Snapshot) { s.Records[1].Findings = s.Records[0].Findings },
-		"drift empty":    func(s *Snapshot) { s.Records[0].Findings = nil },
-		"repair":         func(s *Snapshot) { s.Records[0].Findings[0].Repair = "yard -Y demo orca up" },
-		"reason":         func(s *Snapshot) { s.Records[0].Findings[0].Reason = "bad\nreason" },
-		"diagnostic":     func(s *Snapshot) { s.Records[2].Diagnostic = "" },
-		"input":          func(s *Snapshot) { s.Inputs.Engine = "0.39 beta" },
+		"schema":          func(s *Snapshot) { s.Schema = 2 },
+		"no time":         func(s *Snapshot) { s.ObservedAt = time.Time{} },
+		"source":          func(s *Snapshot) { s.Records[0].Source = "resource/orca" },
+		"duplicate":       func(s *Snapshot) { s.Records[1] = s.Records[0] },
+		"state":           func(s *Snapshot) { s.Records[1].State = "up" },
+		"ready findings":  func(s *Snapshot) { s.Records[1].Findings = s.Records[0].Findings },
+		"absent findings": func(s *Snapshot) { s.Records[2].Findings = s.Records[0].Findings },
+		"drift empty":     func(s *Snapshot) { s.Records[0].Findings = nil },
+		"repair":          func(s *Snapshot) { s.Records[0].Findings[0].Repair = "yard -Y demo orca up" },
+		"reason":          func(s *Snapshot) { s.Records[0].Findings[0].Reason = "bad\nreason" },
+		"diagnostic":      func(s *Snapshot) { s.Records[3].Diagnostic = "" },
+		"input":           func(s *Snapshot) { s.Inputs.Engine = "0.39 beta" },
 	} {
 		snapshot := valid
-		snapshot.Records = []Record{driftRecord(), valid.Records[1], valid.Records[2]}
+		snapshot.Records = []Record{driftRecord(), valid.Records[1], valid.Records[2], valid.Records[3]}
 		mutate(&snapshot)
 		if snapshot.Validate() == nil {
 			t.Errorf("%s: invalid snapshot accepted", name)
@@ -58,20 +60,26 @@ func TestAssessFreshness(t *testing.T) {
 	unsettled := &Snapshot{Schema: Schema, Inputs: inputs, ObservedAt: observed, Records: []Record{driftRecord()}}
 	settled := *unsettled
 	settled.Settled = true
+	// A resource that is not installed needs no second observation and counts nothing.
+	absent := &Snapshot{Schema: Schema, Inputs: inputs, ObservedAt: observed, Records: []Record{{Source: "resource/demo.x", State: StateAbsent}}}
+	if summary := Summary(absent, Current); summary.Findings != 0 || summary.Unknown != 0 || summary.SecurityFail {
+		t.Errorf("absent resource counts: %+v", summary)
+	}
 	for name, test := range map[string]struct {
 		snapshot *Snapshot
 		inputs   Inputs
 		now      time.Time
 		want     Freshness
 	}{
-		"absent":    {nil, inputs, observed, Absent},
-		"current":   {snapshot, inputs, observed.Add(RefreshPeriod), Current},
-		"stale":     {snapshot, inputs, observed.Add(RefreshPeriod + time.Second), Stale},
-		"future":    {snapshot, inputs, observed.Add(-2 * time.Minute), Stale},
-		"outdated":  {snapshot, changed, observed, Outdated},
-		"settling":  {unsettled, inputs, observed.Add(SettleAge), Current},
-		"unsettled": {unsettled, inputs, observed.Add(SettleAge + time.Second), Stale},
-		"settled":   {&settled, inputs, observed.Add(RefreshPeriod), Current},
+		"absent":        {nil, inputs, observed, Absent},
+		"current":       {snapshot, inputs, observed.Add(RefreshPeriod), Current},
+		"stale":         {snapshot, inputs, observed.Add(RefreshPeriod + time.Second), Stale},
+		"future":        {snapshot, inputs, observed.Add(-2 * time.Minute), Stale},
+		"outdated":      {snapshot, changed, observed, Outdated},
+		"settling":      {unsettled, inputs, observed.Add(SettleAge), Current},
+		"not installed": {absent, inputs, observed.Add(RefreshPeriod), Current},
+		"unsettled":     {unsettled, inputs, observed.Add(SettleAge + time.Second), Stale},
+		"settled":       {&settled, inputs, observed.Add(RefreshPeriod), Current},
 	} {
 		if got := Assess(test.snapshot, test.inputs, test.now); got != test.want {
 			t.Errorf("%s: got %d, want %d", name, got, test.want)

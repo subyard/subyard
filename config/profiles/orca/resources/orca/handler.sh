@@ -1325,8 +1325,8 @@ orca_findings() {
   }
 }
 
-# Silent readiness for yard status: JSON findings, nothing else. A disabled
-# service has nothing to repair. A yard that is stopped, before or after the
+# Silent readiness for yard status: JSON findings, nothing else. A service
+# without its unit is not installed, and a disabled one has nothing to repair. A yard that is stopped, before or after the
 # checks, or an unreadable unit state is no answer.
 cmd_readiness() {
   local state findings
@@ -1334,6 +1334,7 @@ cmd_readiness() {
   state="$(yexec systemctl show -p UnitFileState --value "$ORCA_UNIT")" || exit 1
   case "$state" in
     enabled|enabled-runtime|linked|linked-runtime|alias) ;;
+    '') printf '{"state":"absent"}\n'; return 0 ;;
     *) printf '{"state":"ready"}\n'; return 0 ;;
   esac
   orca_observe

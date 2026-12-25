@@ -33,6 +33,7 @@ case "$1" in
         if [[ "$2 $3" == '-x /usr/local/libexec/subyard/projects-changed.d/herdr' ]]; then
           [ "${HERDR_TEST_HOOK:-ready}" = ready ]
         elif [[ "$2 $3" == '-x /usr/local/libexec/subyard/herdr-profile' ]]; then
+          [ "${HERDR_TEST_HELPER:-installed}" != unreadable ] || exit 255
           [ "${HERDR_TEST_HELPER:-installed}" = installed ]
         fi ;;
       loginctl) printf '%s\n' "${HERDR_TEST_LINGER:-yes}" ;;
@@ -250,7 +251,10 @@ readiness() { # <expected finding ids> [<id>=<repair>...]
 }
 readiness ''
 HERDR_TEST_CORE_UNIT=disabled HERDR_TEST_CORE=stopped readiness ''
-HERDR_TEST_HELPER=absent readiness ''
+for setting in HERDR_TEST_HELPER=absent YARD_KIND=vm NESTED_E2E_VMS=1; do
+  [ "$(env -u SUBYARD_RESOURCE_MODE "$setting" "$handler" readiness)" = '{"state":"absent"}' ]
+done
+if HERDR_TEST_HELPER=unreadable env -u SUBYARD_RESOURCE_MODE "$handler" readiness >/dev/null 2>&1; then exit 1; fi
 # Core stopped after a DEV_USER rename: the stale runtime is repaired by init.
 HERDR_TEST_CORE=stopped HERDR_TEST_ACTUAL=stale readiness core-stopped core-stopped=init
 HERDR_TEST_CORE=stopped readiness core-stopped core-stopped='herdr up'
@@ -300,6 +304,15 @@ HERDR_TEST_VERSION=0.1.20 SUBYARD_RESOURCE_MODE=verify "$handler" update | jq -e
   "$handler" update
   [ "$(cat "$HERDR_TEST_PID_PATH")" = 43 ]
 )
+# sync always applies: only the verifier reports the project spaces registered.
+for registration in ready missing; do
+  HERDR_TEST_REGISTRATION=$registration "$handler" sync --restore |
+    jq -e '.schema == "yard.resource-action-assessment.v2" and .changed and [.steps[] | [.id, .observed, .desired, .decision]] == [["registration", "requested", "registered", "apply"]]' >/dev/null
+  SUBYARD_RESOURCE_MODE=verify HERDR_TEST_REGISTRATION=$registration "$handler" sync --restore |
+    jq -e --arg ready "$registration" '.changed == ($ready != "ready") and (.steps[0].decision == "skip") == ($ready == "ready")' >/dev/null
+done
+if result=$(HERDR_TEST_CORE=stopped "$handler" sync 2>&1); then exit 1; fi
+[[ "$result" == *'Herdr Core is stopped'* ]]
 printf '42\n' > "$HERDR_TEST_PID_PATH"
 steps=$("$handler" restart | jq -ce 'select(.changed) | .steps | select(.[0].desired == "running-after:42" and .[0].decision == "apply")')
 SUBYARD_RESOURCE_MODE=verify SUBYARD_RESOURCE_STEPS="$steps" "$handler" restart |

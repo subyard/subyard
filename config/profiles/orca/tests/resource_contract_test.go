@@ -2,14 +2,24 @@ package tests
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/testkit/profilecontract"
 )
 
 func TestShippedResourceContract(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", "..", "..", ".."))
+	registry, err := resource.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if definition, _ := registry.Lookup("orca"); !slices.Equal(definition.PlanVerbs, []string{"up", "restart", "sync", "down", "remove"}) ||
+		definition.Client == nil || definition.Client.Kind != resource.ClientPairingLink {
+		t.Fatalf("Orca plan verbs %v, client %+v", definition.PlanVerbs, definition.Client)
+	}
 	profilecontract.CheckResourceProfileContract(t, root, "orca", []profilecontract.ResourceActionExpectation{
 		{Resource: "orca", LocalID: "up", Verb: "up", Effect: domain.ActionMutation, Impacts: []domain.ActionImpact{domain.ImpactAccess, domain.ImpactHostIncus, domain.ImpactHostNetwork, domain.ImpactHostOS, domain.ImpactLocalMetadata, domain.ImpactPersistentData, domain.ImpactSecurity, domain.ImpactTrust, domain.ImpactYardRuntime}, Recovery: domain.RecoveryRecreatable},
 		{Resource: "orca", LocalID: "is-up", Verb: "is-up", Effect: domain.ActionRead, Recovery: domain.RecoveryNotNeeded},

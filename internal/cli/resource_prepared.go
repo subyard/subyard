@@ -24,29 +24,12 @@ func resourceCommandDefinition(definition resource.Definition) command.Definitio
 		Summary: definition.Title, Verbs: slices.Clone(definition.Verbs)}
 }
 
-// Exact resource execution accepts ordinary mutations. Session, credential lease
-// and external pairing workflows retain their dedicated transports.
+// Exact resource execution accepts the verbs whose handler prepares a v2 plan.
+// Session, credential lease and external pairing workflows retain their
+// dedicated transports.
 func (cli *CLI) resourceExactInvocation(definition resource.Definition, arguments []string) bool {
 	invocation, err := grammar.ParseResource(arguments)
-	if err != nil || invocation.Help {
-		return false
-	}
-	found := false
-	for _, metadata := range cli.resources.ActionDefinitions() {
-		local, ok := localResourceAction(definition, metadata.Action)
-		if !ok {
-			continue
-		}
-		if action, ok := cli.resources.LookupAction(definition.Command, invocation.Verb, local); !ok || action != metadata.Action {
-			continue
-		}
-		found = true
-		if (metadata.Effect != domain.ActionMutation && metadata.Effect != domain.ActionDestruction) ||
-			slices.Contains(metadata.Impacts, domain.ImpactExternalSystem) {
-			return false
-		}
-	}
-	return found
+	return err == nil && !invocation.Help && slices.Contains(definition.PlanVerbs, invocation.Verb)
 }
 
 // resourceExecution owns the retained native handler facts alongside the

@@ -685,8 +685,8 @@ func (runtime Runtime) readinessRecord(ctx context.Context, definition resource.
 		record.State, record.Diagnostic = yardstate.StateUnknown, strings.TrimSuffix(strings.TrimPrefix(diagnostic, " ("), ")")
 		return record
 	}
+	record.State = readiness.State
 	for _, finding := range readiness.List() {
-		record.State = yardstate.StateDrift
 		record.Findings = append(record.Findings, yardstate.Finding(finding))
 	}
 	return record
