@@ -7,7 +7,6 @@ import sys
 
 # Frozen predecessor scripts used as migration inputs.
 HISTORICAL = {
-    "tests/fixtures/migrations/v0.3.1-install-runtime-release.sh",
     "internal/adapters/releaseruntime/testdata/historical-project-creators/0.11.0.txt",
     "internal/adapters/releaseruntime/testdata/historical-project-creators/0.19.0.txt",
 }
