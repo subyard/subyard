@@ -667,6 +667,11 @@
             "digest": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$"
+            },
+            "inputBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
             }
           },
           "required": [

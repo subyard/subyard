@@ -54,12 +54,18 @@ type Error struct {
 func (fault *Error) Error() string { return string(fault.Code) + ": " + fault.Message }
 
 type Codec struct {
-	reader *bufio.Reader
+	reader io.Reader
 	writer io.Writer
 }
 
 func NewCodec(reader io.Reader, writer io.Writer) *Codec {
 	return &Codec{reader: bufio.NewReader(reader), writer: writer}
+}
+
+// NewStreamCodec reads no byte past the current frame, so raw bytes that follow
+// it stay with their sender until Read asks for them.
+func NewStreamCodec(reader io.Reader, writer io.Writer) *Codec {
+	return &Codec{reader: reader, writer: writer}
 }
 
 func (codec *Codec) ReadRequest() (Request, error) {
@@ -272,3 +278,31 @@ func asFault(err error) *Error {
 }
 
 var contextCanceled = errors.New("operation cancelled")
+
+// Read returns raw bytes that follow the frames read so far. Only the
+// protected-input stream carries any.
+func (codec *Codec) Read(buffer []byte) (int, error) { return codec.reader.Read(buffer) }
+
+// ReadStreamRequest reads the one request the protected-input stream expects
+// next. Its errors never repeat input, which may be a misplaced value.
+func (codec *Codec) ReadStreamRequest(method string) (Request, error) {
+	request, err := codec.ReadRequest()
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return Request{}, contextCanceled
+	}
+	if err == nil {
+		err = validateRequest(request)
+	}
+	if err == nil && request.Type == "request" && request.Method == method {
+		return request, nil
+	}
+	fault := &Error{Code: CodeInvalidRequest, Message: "the protected-input stream expects one " + method + " request here"}
+	var refused *Error
+	if errors.As(err, &refused) {
+		fault.Code = refused.Code
+	}
+	if !validRPCIdentity(request.ID) {
+		return Request{}, fault
+	}
+	return Request{ID: request.ID}, fault
+}

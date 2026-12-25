@@ -208,8 +208,8 @@ that validates against such a schema must drop unknown members first.
 
 Core context/status/project DTOs predate the narrow GUI projections and contain
 owner-native paths. A native client must project their safe facts before frontend
-IPC. Terminal sessions, protected credential payloads, passphrases and interactive
-editors keep their dedicated transports. Parameters reject secret-bearing fields
+IPC. Terminal sessions, passphrases and interactive editors keep their dedicated
+transports; a credential value uses [protected input](#protected-input). Parameters reject secret-bearing fields
 recursively. Incus event metadata is allowlisted by the engine.
 
 ## Exact operations
@@ -275,6 +275,43 @@ contract. Profile selection is the existing `ENVIRONMENT_PROFILES` setting;
 deselection preserves installed state. Explicit `provision`/`init` is a separate
 operation. Host sync actions retain the existing configuration and credential
 operation families. The query projections add no mutation methods.
+
+## Protected input
+
+`keys add`, `keys rotate` and `keys resolve --rotate` need a value. When it is a file
+on the owner host (`keys import PATH`, or `--file PATH`), plan them like any exact
+operation. Otherwise the value never enters a session: with capability
+`operation-input-v1`, start `yard rpc --protected-input` beside it, locally or over the
+owner's pinned SSH connection, without a terminal. One process carries one operation
+on one stream, in this order and without negotiation:
+
+1. The client sends the `operation.plan` request with `command:"keys"`, `arguments`,
+   `exact:true` and `stepSchema:1`. The response is the exact plan with
+   `input.maxBytes`. Its consequences name the classification and every host that can
+   read the value.
+2. After the user confirms, the client sends `operation.execute` with
+   `confirmed:true`, the `digest` and `inputBytes`, the length of the value.
+3. The owner checks both and sends the event `input.ready`.
+4. The client sends exactly `inputBytes` raw bytes, not a frame, and keeps its input
+   open until the final response, the ordinary result of `operation.execute`.
+
+Frames have the format of a session; the operation ID of the plan names the whole
+exchange. The owner bounds every wait: the plan expires after five minutes, and a
+received value waits at most 30 seconds for another change of that host. The client
+sends no deadline. Closing the input cancels the operation.
+
+`plan_binding_invalid`, `invalid_params`, `invalid_request`, `confirmation_required`,
+`cancelled` and `deadline_exceeded` mean that nothing was stored. After the bytes were
+sent, `plan_stale`, any other error or a lost connection means unknown: show the current
+credentials and ask again; never report success and never resend by itself. A new
+stream is a new operation: `keys add` with the same label stores a second credential, so
+the client reads the current state first.
+
+The stream admits no other form, and a session refuses these with
+`interactive_or_payload_command`. An error never repeats the value
+or a request that the owner could not decode; it may quote the command and its arguments.
+Arguments are not protected: the label is stored unencrypted and synchronized, so the value must
+never be an argument.
 
 ## Repairs
 

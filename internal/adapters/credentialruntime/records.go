@@ -54,6 +54,9 @@ type revisionSpec struct {
 	// target, a chosen revision, merged heads). Neither is stored.
 	NewValue  bool
 	ValueFrom []string
+	// Readers are the hosts an approved plan showed; a write for any other
+	// set is refused. Nil when the plan showed none. Not stored.
+	Readers []string
 }
 
 type recordEnvelope struct {
@@ -298,6 +301,9 @@ func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, sp
 	}
 	if spec.RecipientActors, err = runtime.withoutRetired(spec.RecipientActors); err != nil {
 		return domain.CredentialMetadata{}, err
+	}
+	if spec.Readers != nil && !slices.Equal(spec.Readers, spec.RecipientActors) {
+		return domain.CredentialMetadata{}, fmt.Errorf("%w: the hosts that can read the value changed", domain.ErrPlanStale)
 	}
 	if spec.CredentialID == "" {
 		random, err := randomHex(16)

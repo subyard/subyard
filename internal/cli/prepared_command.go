@@ -170,6 +170,7 @@ type prepareCommandRequest struct {
 	Bootstrap        *initBootstrap
 	// StatePrivilege makes the plan say whether it uses root on the host.
 	StatePrivilege bool
+	Input          *protectedInput // the value of a keys operation, when no standard input carries it
 	// OnResolved lets the direct boundary audit canonical inputs before assessment.
 	OnResolved func(config.Loaded, []string)
 }
@@ -187,6 +188,7 @@ type preparedCommand struct {
 	Loaded           config.Loaded
 	Plan             domain.OperationPlan
 	exactState       string
+	input            *protectedInput
 	ownerPlan        bool
 	interactiveSetup bool
 	Project          *projects.Execution
@@ -221,8 +223,8 @@ type preparedCommand struct {
 	// its prepare declared to the gate. Only the gate methods read them.
 	gateRecord   *gateAdmission
 	gateDeclared *releasegate.Subject
-	// gatePlanned is the repair an RPC plan was made under, when execute
-	// re-admitted it.
+	// gatePlanned is what Execute compares under the owner barrier: the repair
+	// an RPC plan was made under, or the history a protected input was admitted on.
 	gatePlanned *gateAdmission
 	// gateSkip are the optional actions its early verdict left out; repairing
 	// is set by Execute's binding decision for a repair.
@@ -385,7 +387,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 	}
 	cli.ensureOperationID()
 	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: request.Definition,
-		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, interactiveSetup: request.InteractiveSetup && !request.ReadOnly, statePrivilege: request.StatePrivilege}
+		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, input: request.Input, interactiveSetup: request.InteractiveSetup && !request.ReadOnly, statePrivilege: request.StatePrivilege}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, prepared.Close())

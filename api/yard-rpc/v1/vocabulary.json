@@ -301,6 +301,14 @@
         "owner-services"
       ],
       "deprecated": null
+    },
+    "operation-input-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -663,6 +671,9 @@
     },
     "incus.network-acl": {
       "since": 3
+    },
+    "input.ready": {
+      "since": 7
     }
   }
 }

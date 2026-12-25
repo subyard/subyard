@@ -172,6 +172,9 @@
   refusal names `release.readiness`.
 - `credential.status` now identifies this host and its peers by key fingerprints, names the connected
   host behind a peer and classifies the last sync error.
+- A desktop client can now add or rotate a credential without a terminal, on this computer or on a
+  connected host. It shows the exact plan first; the value itself never enters Yard RPC. `keys import`
+  and `--file` with a file on the owner host are now ordinary plans.
 
 ### Credential trust
 
@@ -197,6 +200,14 @@
   `yard test-vms recover`, `revoke` and `retire-legacy` only a general sentence. The confirmation now
   lists all of it: for example that `retire-legacy` deletes guest files that cannot be recovered, or
   that `yard keys untrust` does not erase values the peer already received.
+
+### Credential plans
+
+- `yard keys add`, `import`, `rotate` and `resolve --rotate` now say before you confirm whether the
+  value is shared or local-only, and name every host that can read it. If that list changes before the
+  write, the command refuses and stores nothing.
+- An interrupted credential command no longer leaves a Git lock file that blocks every later one, and
+  a command that waits for another credential change can be stopped.
 
 ### Teardown that keeps data
 

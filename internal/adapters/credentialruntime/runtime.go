@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/credential"
@@ -30,6 +31,10 @@ const (
 	maximumPayload   = 1 << 20
 	maximumOutput    = 4 << 20
 )
+
+// gitWaitDelay is how long a cancelled git may take to end before it is
+// killed, and how long a descendant of an ended git may hold its output.
+var gitWaitDelay = 5 * time.Second
 
 type Target struct {
 	Name          string
@@ -434,7 +439,8 @@ func (runtime *Runtime) withLock(ctx context.Context, run func() error) error {
 	if err := os.MkdirAll(runtime.config.Root, 0o700); err != nil {
 		return err
 	}
-	lock, err := safefs.Lock(ctx, runtime.lockFile, false, 0)
+	// Polling lets a cancelled command, or one whose wait ran out, stop waiting.
+	lock, err := safefs.Lock(ctx, runtime.lockFile, false, 50*time.Millisecond)
 	if err != nil {
 		return err
 	}
@@ -573,6 +579,12 @@ func (runtime *Runtime) runWithEnvironment(
 	extraEnvironment map[string]string,
 ) ([]byte, error) {
 	command := exec.CommandContext(ctx, program, arguments...)
+	if program == runtime.git {
+		// A killed git leaves index.lock, which blocks every later ledger
+		// write; on SIGTERM it removes its lock files.
+		command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+		command.WaitDelay = gitWaitDelay
+	}
 	command.Dir = runtime.config.RepositoryRoot
 	command.Env = append([]string(nil), environment...)
 	for key, value := range extraEnvironment {
@@ -583,7 +595,7 @@ func (runtime *Runtime) runWithEnvironment(
 	stderr := &limitedBuffer{limit: maximumOutput}
 	command.Stdout = stdout
 	command.Stderr = stderr
-	if err := command.Run(); err != nil {
+	if err := command.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
 			message = err.Error()

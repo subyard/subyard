@@ -565,6 +565,25 @@ func KeysProtected(arguments []string) bool {
 	}
 }
 
+// KeysOwnerFile is a keys invocation whose value is a file on the owner host;
+// it needs no input and plans like a metadata workflow.
+func KeysOwnerFile(definition command.Definition, arguments []string) bool {
+	if definition.Name != "keys" || definition.Arg0 != "" {
+		return false
+	}
+	arguments = WithoutConsent(arguments)
+	if len(arguments) != 0 && arguments[0] == "import" {
+		return !slices.Contains(arguments, "--dry-run")
+	}
+	return KeysProtected(arguments) && slices.Contains(arguments, "--file") && !slices.Contains(arguments, "--choose")
+}
+
+// KeysInput is a keys invocation that reads its value from protected input.
+func KeysInput(definition command.Definition, arguments []string) bool {
+	return definition.Name == "keys" && definition.Arg0 == "" && KeysProtected(arguments) &&
+		!slices.Contains(arguments, "--file") && !slices.Contains(arguments, "--choose")
+}
+
 // Profile is a profile invocation.
 type Profile struct {
 	Verb, ID string

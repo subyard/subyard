@@ -16,11 +16,13 @@ import (
 
 func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstrap) error {
 	protected := prepared.Definition.Name == "keys" && keysProtected(prepared.Arguments)
-	if !grammar.KeysExact(prepared.Definition, prepared.Arguments) && !protected {
+	if !protected && !grammar.KeysExact(prepared.Definition, prepared.Arguments) {
 		return errors.New("credential operation requires its dedicated owner-local transport")
 	}
 	var input io.Reader = strings.NewReader("")
-	if protected {
+	if prepared.input != nil {
+		input = prepared.input
+	} else if protected {
 		input = prepared.CLI.options.Stdin
 	}
 	runtime, err := prepared.CLI.credentialRuntimeWithStreams(prepared.Loaded, input, io.Discard, prepared.CLI.options.Stderr)
