@@ -88,6 +88,15 @@
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
 
+### Desktop clients see what a yard needs
+
+- Yard RPC has a new query, `yard.readiness`: the recorded security and resource checks of a yard and
+  its temporary SSH key access. Findings and release refusals name the command that repairs them in
+  a form a client can plan, so it can offer a button instead of a text.
+- `yard stop` with an open SSH connection is a typed refusal over RPC, and `yard ssh-agent lock` can be
+  planned there. In the terminal, the last line of that refusal now says that an SSH connection is
+  still active instead of `exit status 1`.
+
 ### Integration status of a remote yard
 
 - `yard integration status ID` for a remote yard no longer ends with `owner returned an invalid
@@ -104,6 +113,17 @@
 - `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
   stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
   refusal names `release.readiness`.
+- `credential.status` now identifies this host and its peers by key fingerprints, names the connected
+  host behind a peer and classifies the last sync error.
+
+### Credential trust
+
+- `yard keys trust @<HostID>` trusts a host added with `yard host add`, over its pinned SSH key only.
+  `yard remote add` is no longer needed for it; peers trusted that way keep working.
+- The plan of `yard keys untrust` says how many shared credentials it re-encrypts and where untrust
+  may still have to run. The plan of `yard keys resolve` names the revisions it supersedes.
+- After a rollback to 0.42.1 or earlier, a peer trusted by HostID is reached through the ordinary SSH
+  configuration and `known_hosts`, without the pin.
 
 ### Teardown that keeps data
 

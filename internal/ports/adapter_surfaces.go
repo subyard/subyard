@@ -22,4 +22,6 @@ type AdapterAction struct {
 	Capture  bool
 	Refusals bool // A direct action can return a public refusal in its final stderr line.
 	Timeout  time.Duration
+	// ExitErrors are the typed errors of a direct action's own exit statuses.
+	ExitErrors map[int]error
 }
