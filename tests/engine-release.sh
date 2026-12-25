@@ -373,6 +373,9 @@ touch '$TMP/standalone-go-invoked'
 exit 99
 EOF
 chmod 0700 "$standalone_no_go/go"
+# An install from delivered files downloads nothing.
+sed 's/standalone-go-invoked/standalone-curl-invoked/' "$standalone_no_go/go" > "$standalone_no_go/curl"
+chmod 0700 "$standalone_no_go/curl"
 if HOME="$TMP/unconfirmed-home" YARD_RUNTIME_ROOT="$TMP/unconfirmed-runtime" \
   YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.0.0-test \
   "$release/subyard-install.sh" </dev/null >/dev/null 2>&1; then
@@ -443,6 +446,7 @@ HOME="$standalone_home" SUBYARD_HOME="$standalone_home/.subyard" \
   || fail 'bootstrap changed existing default shell parent or binary directory identity'
 [ "$($standalone_bin/yard version)" = 'yard 1.0.0-test' ] \
   && [ -L "$standalone_bin/sy" ] && [ ! -e "$TMP/standalone-go-invoked" ] \
+  && [ ! -e "$TMP/standalone-curl-invoked" ] \
   || fail 'standalone installer did not publish a usable runtime without a checkout'
 standalone_ledger="$standalone_home/.config/subyard/release-transition/v2/ledger.json"
 jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
