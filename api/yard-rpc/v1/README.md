@@ -43,8 +43,11 @@ bytes with the outcome message and release state, the next step and every cause
 with its resource and retry.
 A refusal with source `host` means that a step needs root on the owner host and did
 not get it: `root-authorization-unavailable` (this session cannot ask),
-`root-authorization-failed` (asked and not granted) or
-`root-authorization-not-session-wide` (granted, but not for the commands that use it).
+`root-authorization-failed` (asked and not granted: a wrong password, a cancelled dialog
+or an account without the right, which `sudo` does not tell apart),
+`root-authorization-timed-out` (nobody answered the dialog) or
+`root-authorization-not-session-wide` (granted, but not for the commands that use it, as
+with the policy `timestamp_timeout=0`).
 Steps completed before it stay done; plan the same command again to continue.
 The refusal `incus-access-new-login` (source `host`) means that this account is a
 member of the Incus group but its login is older than the membership. A client of a
@@ -244,11 +247,32 @@ state seen while planning.
 - `steps` lists the ids of the plan steps that may use root.
 - `authorization` says how this owner session would get root: `ready` (nothing to
   ask), `prompt` or `unavailable`, with the `reason` `no-helper` (nobody to ask in this
-  session) or `no-sudo`. It is absent when `root` is `none`.
+  session), `unsafe-helper` (the named askpass program is refused) or `no-sudo`. It is
+  absent when `root` is `none`.
 
 `none` is not a promise. A step that unexpectedly needs root asks right before it, and
 without an authorization the operation fails there with a `host` refusal. A plan without
 `privilege` says nothing about root.
+
+### Root password dialog
+
+A client on the owner's own computer can let the user type the `sudo` password into its
+dialog. It starts `yard rpc --stdio` with the variable of `sudo` itself:
+`SUDO_ASKPASS=/absolute/path`, a program that shows the dialog and prints the password.
+The program must be an executable regular file, or a link to one, that belongs to this
+account or root and that group and others cannot write. Without the variable the session never asks.
+
+- The password goes from the program to `sudo`. Subyard does not read it: it is in no frame,
+  argument, variable or log. The program gets the session's environment with `LC_ALL=C`.
+- The program runs only during `operation.execute` of a confirmed plan, normally once per
+  operation; `sudo` runs it up to three times for a wrong password. Use a native dialog.
+- An unanswered dialog is closed after two minutes, at the request's deadline or when the
+  operation is cancelled: the program and its children get SIGKILL.
+- The authorization is valid only inside this session and is withdrawn when the operation
+  ends, also after a failure. Operations that overlap in one session share it until the last
+  of them ends; every session asks for itself.
+- Closing the streams is still a half-close: an accepted operation goes on, and so does its
+  dialog. Cancel the operation or send the process SIGTERM to stop it.
 
 `yard-bootstrap-v1` additionally permits `operation.plan` to specify `targetYard`
 only for exact `init` with `--profile` and a safe non-default yard name. Send it
@@ -467,8 +491,8 @@ finding has a stable `key` and a `level`: `ok`, `pending` (missing now, `init`
 resolves it), `warn` or `fail`. The key is the contract; a client may word the finding
 itself. The yard storage is reported for the session's yard, without its path; the
 yard's SSH port is not checked. `root` says whether this session can run root steps:
-`ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
-password that the session cannot ask for).
+`ready`, `prompt` or `unavailable` with a reason, as `authorization` of
+[a plan's `privilege`](#exact-operations).
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,

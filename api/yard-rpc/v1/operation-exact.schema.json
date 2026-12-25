@@ -143,6 +143,7 @@
             "reason": {
               "enum": [
                 "no-helper",
+                "unsafe-helper",
                 "no-sudo"
               ]
             },

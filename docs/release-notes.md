@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Root password from a desktop client
+
+- A client on the same computer can now run operations that need root, such as the first `yard init`,
+  over Yard RPC without a terminal: it starts `yard rpc --stdio` with `SUDO_ASKPASS` set to its password
+  dialog. Subyard asks once per operation, never reads the password and withdraws the permission when the
+  operation ends. Clients without the variable and commands in a terminal work as before. See
+  [Root password dialog](../api/yard-rpc/v1/README.md#root-password-dialog).
+
 ### Ctrl+C stops all work
 
 - Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and

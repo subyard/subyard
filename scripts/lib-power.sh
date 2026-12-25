@@ -91,8 +91,11 @@ power_nm_binary() {
 }
 
 # Root steps never prompt after the parent command asked for root, nor where it set
-# SUBYARD_ROOT_REFUSAL to ask, or refuse, itself.
-root_never_prompts() { [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; }
+# SUBYARD_ROOT_REFUSAL to ask, or refuse, itself, nor on the private SUBYARD_ROOT_TERMINAL of an
+# RPC session, where nobody sees a prompt.
+root_never_prompts() {
+  [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUBYARD_ROOT_REFUSAL:-}${SUBYARD_ROOT_TERMINAL:-}" ]
+}
 
 # Whether root is available without a prompt. Otherwise ROOT_REFUSED says why, and the parent
 # command reads from the file SUBYARD_ROOT_REFUSAL what the step it did not foresee does as root.

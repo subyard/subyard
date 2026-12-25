@@ -347,6 +347,11 @@ case "$POWER_ERROR" in *"operator terminal"*) ;; *) fail "no-terminal sudo refus
 grep -Fxq -- '-v' "$MOCK_SUDO_LOG" && fail "no-terminal sudo attempted a password prompt"
 [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ] || fail "no-terminal refusal recorded preauthorization"
 
+# Nobody sees a prompt on the private terminal of an RPC session, where it would hang.
+reset_case
+if SUBYARD_ROOT_TERMINAL=/dev/pts/0 power_nm_prepare_reader; then fail "an RPC session without authorization was accepted"; fi
+grep -Fxq -- '-v' "$MOCK_SUDO_LOG" && fail "an RPC session attempted a password prompt"
+
 # On a real terminal only the foreground process group may ask for a password.
 for group in foreground background; do
   output="$(POWER_LIB="$ROOT/scripts/lib-power.sh" python3 - "$group" <<'PY'
