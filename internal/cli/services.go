@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -508,110 +507,28 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	if err != nil {
 		return err
 	}
-	registry := ownerservice.Registry{Root: filepath.Join(home, "services")}
-	publication := filepath.Join(home, definition.InfrastructureService.RouteRoot, "services")
-	pool := request.pool
-	var selection *serviceSelection
-	var ownerRepairBefore *ownerservice.Registration
-	var replaced *serviceSelection // A registration left by a runtime that is gone.
+	selected := serviceSelection{Definition: definition, Registry: ownerservice.Registry{Root: filepath.Join(home, "services")},
+		Publication: filepath.Join(home, definition.InfrastructureService.RouteRoot, "services")}
+	var change *profiles.ServiceChange
 	if request.action == "register" || request.action == "install" {
-		var record ownerservice.Registration
-		before, resolveErr := registry.Resolve(owner, request.id, pool)
-		if request.action == "register" {
-			records, listErr := registry.List(request.id)
-			if listErr != nil {
-				return listErr
-			}
-			for _, candidate := range records {
-				if candidate.Pool == pool || pool == "" && len(records) == 1 {
-					before, resolveErr = candidate, nil
-					break
-				}
-			}
-		}
-
-		var absent *ownerservice.ResolutionError
-		if resolveErr != nil && (!errors.As(resolveErr, &absent) || absent.Code != "service_absent") {
-			return resolveErr
-		}
-		if resolveErr == nil {
-			record = before
-			pool = record.Pool
-			if record.Yard != prepared.Loaded.Context.YardName {
-				return domain.ErrPlanStale
-			}
-			if request.action == "install" {
-				stale := &serviceSelection{Definition: definition, Record: record, Registry: registry, Publication: publication, Gone: true}
-				gone, err := cli.profileService().ServiceInstanceGone(ctx, prepared.Loaded, stale)
-				if err != nil {
-					return err
-				}
-				if gone {
-					replaced, record = stale, ownerservice.Registration{}
-				}
-			}
-		} else if pool == "" {
-			pool = "default"
-		}
-		if record.Generation == "" {
-			generation, err := ownerservice.NewGeneration()
-			if err != nil {
-				return err
-			}
-			record = ownerservice.Registration{Public: ownerservice.Public{SchemaVersion: 1, Owner: owner, Service: request.id, Pool: pool, Yard: prepared.Loaded.Context.YardName, Project: prepared.Loaded.Context.IncusProject, Instance: prepared.Loaded.Context.YardInstanceName, Generation: generation}}
-		}
-		selection = &serviceSelection{Definition: definition, Record: record, Registry: registry, Publication: publication}
-		if request.action == "install" && record.UUID == "" {
-			incus, _ := cli.statusPorts()
-			native, err := incus.ReconcileState(ctx, record.Project, record.Instance, prepared.Loaded.Environment["SRV_POOL"], prepared.Loaded.Environment["SRV_VOLUME"], prepared.Loaded.Context.IncusBridge)
-			if err != nil {
-				return err
-			}
-			if native.InstanceFound {
-				if _, _, err := cli.serviceRuntime(ctx, prepared.Loaded, definition); err != nil {
-					return err
-				}
-			}
-		}
-		if request.action == "register" {
-			uuid, ownership, err := cli.serviceRuntime(ctx, prepared.Loaded, definition)
-			if err != nil {
-				return err
-			}
-			if resolveErr == nil && (uuid != record.UUID || ownership != record.Ownership) {
-				return domain.ErrPlanStale
-			}
-			selection.Record.UUID, selection.Record.Ownership = uuid, ownership
-			if record.Owner != owner {
-				ownerRepairBefore = &before
-				generation, err := ownerservice.NewGeneration()
-				if err != nil {
-					return err
-				}
-				selection.Record.Owner, selection.Record.Generation = owner, generation
-			}
-		}
+		change, err = cli.profileService().PrepareServiceRegistration(ctx, prepared.Loaded, selected, request.action, owner, request.pool)
 	} else {
-		selection, err = cli.resolveServiceBinding(request.id, prepared.Arguments, request.action != "remove")
-		if err != nil {
-			return err
+		selection, resolveErr := cli.resolveServiceBinding(request.id, prepared.Arguments, request.action != "remove")
+		if resolveErr != nil {
+			return resolveErr
 		}
 		prepared.Loaded, _, err = cli.loadServiceContext(selection.Record.Yard, prepared.Arguments)
 		if err != nil {
 			return err
 		}
-		if request.action == "remove" {
-			selection.Gone, err = cli.profileService().ServiceInstanceGone(ctx, prepared.Loaded, selection)
-			if err != nil {
-				return err
-			}
-			if selection.Gone {
-				return prepared.prepareServiceUnregister(selection)
-			}
-		}
-		if err := cli.profileService().CheckServiceSelection(ctx, prepared.Loaded, selection); err != nil {
-			return err
-		}
+		change, err = cli.profileService().PrepareServiceCommand(ctx, prepared.Loaded, selection, request.action, owner, request.pool)
+	}
+	if err != nil {
+		return err
+	}
+	selection := change.Selection
+	if selection.Gone {
+		return prepared.prepareServiceUnregister(selection)
 	}
 	if request.action == "register" {
 		prepared.stepsComplete = true
@@ -620,49 +537,14 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 		prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 			return "service.register", domain.ActionDelta{Changed: true}, nil
 		}
-		prepared.steps = func() []domain.OperationStep {
-			step := selection.OperationStep()
-			step.Decision = domain.StepApply
-			step.Desired = "registered infrastructure service; existing runtime and leases retained"
-			if ownerRepairBefore != nil {
-				step.Observed = fmt.Sprintf("previous owner=%s registration_generation=%s; native installation and UUID verified", ownerRepairBefore.Owner, ownerRepairBefore.Generation)
-			}
-			return []domain.OperationStep{step}
-		}
+		prepared.steps = func() []domain.OperationStep { return []domain.OperationStep{change.OperationStep(true)} }
 		prepared.execute = func(ctx context.Context, _ *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
-			if err := cli.profileService().CheckServiceOwner(selection.Record.Owner); err != nil {
-				return domain.AdapterResult{}, err
-			}
-			uuid, ownership, err := cli.serviceRuntime(ctx, prepared.Loaded, definition)
-			if err != nil {
-				return domain.AdapterResult{}, err
-			}
-			if uuid != selection.Record.UUID || ownership != selection.Record.Ownership {
-				return domain.AdapterResult{}, domain.ErrPlanStale
-			}
-			var registrationErr error
-			if ownerRepairBefore != nil {
-				registrationErr = registry.RepairOwner(*ownerRepairBefore, selection.Record)
-			} else {
-				registrationErr = registry.Save(selection.Record)
-			}
-			if registrationErr != nil {
-				return domain.AdapterResult{}, registrationErr
-			}
-			if err := registry.Publish(selection.Record, publication); err != nil {
+			if err := cli.profileService().RegisterService(ctx, prepared.Loaded, change); err != nil {
 				return domain.AdapterResult{}, err
 			}
 			return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Status: "ok"}, nil
 		}
 		return nil
-	}
-	resumeSource := ""
-	if request.action == "start" && definition.InfrastructureService.BindingHandler != "" {
-		source, err := os.ReadFile(filepath.Join(definition.Root, definition.InfrastructureService.BindingHandler))
-		if err != nil {
-			return err
-		}
-		resumeSource = appoperation.StateDigest(source)
 	}
 	innerName := request.action
 	if innerName == "install" || innerName == "update" {
@@ -692,7 +574,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 		}
 	}
 	prepared.Loaded = child.Loaded
-	registrationPending := request.action == "remove" || request.action == "install" && (selection.Record.UUID == "" || registry.Published(selection.Record, publication) != nil)
+	registrationPending := change.RegistrationPending()
 	prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		action, delta, err := child.assess(ctx)
 		prepared.initFacts = child.initFacts
@@ -717,63 +599,19 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	prepared.stepsComplete = child.stepsComplete
 	prepared.rootSteps = child.rootSteps
 	prepared.executeNoOp = true
-	prepared.exactState = appoperation.StateDigest(struct {
-		Service      ownerservice.Registration
-		Lifecycle    string
-		ResumeSource string
-	}{selection.Record, child.exactState, resumeSource})
+	prepared.exactState = change.StateBinding(child.exactState)
 	prepared.closeResource = child.closeResource
 	prepared.preview = child.preview
 	prepared.steps = func() []domain.OperationStep {
-		step := selection.OperationStep()
-		if registrationPending {
-			step.Decision = domain.StepApply
-			step.Desired = "registered exact infrastructure runtime"
-		}
-		if replaced != nil {
-			old := replaced.OperationStep()
-			step.Observed = old.Observed + ": " + old.Target
-		}
-		if request.action == "remove" {
-			step.Desired = "exact service registration and publication absent"
-		}
-		steps := []domain.OperationStep{step}
+		steps := []domain.OperationStep{change.OperationStep(registrationPending)}
 		if child.steps != nil {
 			steps = append(steps, child.steps()...)
 		}
 		return steps
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		if err := cli.profileService().CheckServiceOwner(owner); err != nil {
+		if err := cli.profileService().BeginServiceChange(ctx, prepared.Loaded, change); err != nil {
 			return domain.AdapterResult{}, err
-		}
-		if request.action == "install" {
-			current, resolveErr := registry.Resolve(owner, request.id, pool)
-			if replaced != nil {
-				if err := cli.profileService().RequireServiceInstanceGone(ctx, prepared.Loaded, replaced); err != nil {
-					return domain.AdapterResult{}, err
-				}
-			} else if selection.Record.UUID == "" {
-				var absent *ownerservice.ResolutionError
-				if !errors.As(resolveErr, &absent) || absent.Code != "service_absent" {
-					return domain.AdapterResult{}, domain.ErrPlanStale
-				}
-			} else {
-				if resolveErr != nil || current != selection.Record {
-					return domain.AdapterResult{}, domain.ErrPlanStale
-				}
-				uuid, ownership, err := cli.serviceRuntime(ctx, prepared.Loaded, definition)
-				if err != nil {
-					return domain.AdapterResult{}, err
-				}
-				if uuid != current.UUID || ownership != current.Ownership {
-					return domain.AdapterResult{}, domain.ErrPlanStale
-				}
-			}
-		} else {
-			if err := cli.profileService().CheckServiceSelection(ctx, prepared.Loaded, selection); err != nil {
-				return domain.AdapterResult{}, err
-			}
 		}
 		child.Plan = prepared.Plan
 		// Keep the exact confirmed plan's authorization and audit scope while
@@ -783,43 +621,13 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 		if err != nil || result.Status != "ok" {
 			return result, err
 		}
+		loaded := prepared.Loaded
 		if request.action == "install" {
-			loaded, err := cli.loadServiceYard(selection.Record.Yard)
-			if err != nil {
-				return result, err
-			}
-			uuid, ownership, err := cli.serviceRuntime(ctx, loaded, definition)
-			if err != nil {
-				return result, err
-			}
-			if selection.Record.UUID != "" && (selection.Record.UUID != uuid || selection.Record.Ownership != ownership) {
-				return result, domain.ErrPlanStale
-			}
-			selection.Record.UUID, selection.Record.Ownership = uuid, ownership
-			if replaced != nil {
-				if err := registry.Remove(replaced.Record, publication); err != nil {
-					return result, err
-				}
-			}
-			if err := registry.Save(selection.Record); err != nil {
-				return result, err
-			}
-			err = registry.Publish(selection.Record, publication)
-			return result, err
-		}
-		if request.action == "start" {
-			if err := cli.profileService().ApplyServiceBinding(ctx, selection, resumeSource, "", true); err != nil {
+			if loaded, err = cli.loadServiceYard(selection.Record.Yard); err != nil {
 				return result, err
 			}
 		}
-		if request.action == "remove" {
-			_, readErr := registry.Resolve(owner, request.id, pool)
-			var absent *ownerservice.ResolutionError
-			if !errors.As(readErr, &absent) || absent.Code != "service_absent" {
-				err = registry.Remove(selection.Record, publication)
-			}
-		}
-		return result, err
+		return result, cli.profileService().FinishServiceChange(ctx, loaded, change)
 	}
 	if request.action == "stop" {
 		return prepared.bindServiceOperation(ctx, selection)
