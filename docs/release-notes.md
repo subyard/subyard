@@ -19,6 +19,13 @@
 - During the update from an older release, that release still drives the update: after Ctrl+C the
   prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
 
+### `yard init` after an interrupted init
+
+- `yard init` now continues when an earlier one was interrupted while it created the instance, before the
+  yard's first start. Before, it failed with `operation plan is stale`, or, if the yard had been removed
+  with `yard teardown` before, with `applied identity hint belongs to another native yard`, and only
+  another teardown helped.
+
 ### Oldest release for a direct update
 
 - `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest

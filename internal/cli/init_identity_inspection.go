@@ -63,6 +63,11 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
+	if application.InstanceNeverInitialized(instance) && instance.Config["volatile.last_state.power"] == "" && !marker.Exists {
+		// An init interrupted before the first start left a guest without accounts
+		// to inspect; ordinary init finishes its first boot.
+		return false, nil
+	}
 	request, err := parseInitArguments(prepared.Arguments)
 	if err != nil {
 		return false, err
@@ -87,10 +92,8 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	if err != nil {
 		return false, err
 	}
-	if hint != nil && hint.UUID != uuid {
-		return false, fmt.Errorf("%w: applied identity hint belongs to another native yard", domain.ErrPlanStale)
-	}
-	trusted := hint != nil && hint.Source == source && hint.Release == release
+	// Teardown keeps the hint, so it can describe a deleted instance of this yard.
+	trusted := hint != nil && hint.UUID == uuid && hint.Source == source && hint.Release == release
 	if trusted && hint.User == runtime.Yard.DevUser && hint.UID == runtime.Yard.DevUID && !marker.Exists {
 		return false, nil
 	}
