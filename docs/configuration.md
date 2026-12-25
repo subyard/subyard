@@ -1980,7 +1980,7 @@ assessment binds both facts and rechecks them after confirmation.
 
 #### Yards with a legacy continuation record
 
-Releases up to 0.42.0 could record permission to keep initializing an
+Releases up to 0.42.1 could record permission to keep initializing an
 unregistered yard instead of registering it. That record is
 `ownership/legacy-continuations/<yard>.json` in the Subyard configuration
 directory. Plain `yard init` of such a yard now performs the adoption above,
