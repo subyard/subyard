@@ -83,7 +83,7 @@ func resolveLoadedIntegrations(values environment, tracker *settingTracker) (ref
 				filtered = append(filtered, id)
 			} else if !slices.Contains(unknown, id) {
 				unknown = append(unknown, id)
-				tracker.observeUnknownSelection("CODING_TOOL_INTEGRATIONS", UnknownIntegrationInput, id)
+				tracker.observeUnknownSelection("CODING_TOOL_INTEGRATIONS", UnknownIntegrationInput)
 			}
 		}
 		requested = filtered

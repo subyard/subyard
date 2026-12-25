@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Oldest release for a direct update
+
+- `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest
+  release to which rollback is still possible. An older installation is refused before any change,
+  and the refusal prints the command to run:
+  - from 0.28.0 to 0.35.x: `yard update --version 0.42.0 && yard update`
+  - from 0.11.0 to 0.27.x:
+    `yard update --version 0.28.1 && yard update --version 0.42.0 && yard update`
+- If an earlier update of such an installation is unfinished, the refusal prints how to finish it
+  first.
+
 ### `yard start` without a password
 
 - On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
@@ -10,6 +21,19 @@
 - A start that has other root steps asks before it changes anything and names them. If only the retry
   of a publication that waits for its address cannot be scheduled, the start now finishes with a
   warning instead of an error.
+
+### Agents no longer leave processes running
+
+- When Claude Code or Codex exits, crashes or is killed, the commands it left running now end with it.
+  `/clear` ends them too, except Claude's own background tasks. Other sessions and shared daemons such
+  as Gradle, Kotlin and `adb` keep running. This also ends `nohup` jobs: start a job that must outlive
+  the agent from your own terminal.
+- It applies to sessions started after the update and `yard init`. Plain interactive `codex` runs its
+  commands on a shared server and is not covered; `codex --no-daemon`, `codex exec` and Orca are.
+- If this cannot be set up when an agent starts, the agent works as before and what it leaves keeps
+  running. A report lists such agents and the processes that agents left; see
+  [Processes agents leave running](configuration.md#processes-agents-leave-running).
+- Selecting Claude or Codex now turns on systemd lingering for the yard's developer.
 
 ### Yards registered through a symbolic link
 
@@ -67,7 +91,7 @@
   before. `yard profile list` shows which level decides about each profile, says when a list hides the
   lower levels and prints the commands that
   [replace it](configuration.md#replacing-a-full-profile-list) without losing a profile.
-- After a rollback to 0.42.0 or older both settings are ignored: additions are absent, and a default
+- After a rollback to 0.42.1 or older both settings are ignored: additions are absent, and a default
   profile that you disabled is selected again. To keep it off, save a full list before the rollback:
   `yard config set ENVIRONMENT_PROFILES "<effective names>" --scope yard`, with the names that
   `yard config show ENVIRONMENT_PROFILES` prints as effective. A host that shares the settings and is
@@ -78,7 +102,7 @@
 - `yard config fields` now says in one line what each setting does.
 - The plan of `yard config set` and `config unset` now says when the change takes effect: with the
   next command, or after `yard init` or `yard config apply` of the yards it names.
-- After a rollback to 0.42.0 or earlier, `yard update --rollback` cannot return to this release,
+- After a rollback to 0.42.1 or earlier, `yard update --rollback` cannot return to this release,
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
 

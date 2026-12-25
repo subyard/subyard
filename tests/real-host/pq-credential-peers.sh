@@ -7,7 +7,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SSHD="${SUBYARD_REAL_SSHD:-/usr/sbin/sshd}"
 TOOLS_DIR="${SUBYARD_REAL_KEYS_TOOLS_DIR:-}"
+# The exact published release before post-quantum read compatibility.
 OLD_VERSION=0.35.0
+OLD_BUNDLE_SHA256=47982e6b6e412ebc0c49537f498bfbf85c77abbfb5f444d90354f7851772ee69
 [ -x "$SSHD" ] || { printf 'pq-credential-peers: sshd is unavailable: %s\n' "$SSHD" >&2; exit 2; }
 case "$TOOLS_DIR" in /*) ;; *) printf 'pq-credential-peers: set SUBYARD_REAL_KEYS_TOOLS_DIR\n' >&2; exit 2 ;; esac
 for tool in age age-keygen sops; do
@@ -36,13 +38,10 @@ ok() { printf '  [pass] %s\n' "$*"; }
 . "$ROOT/tests/helpers/test-context.sh"
 setup_test_repository "$TMP" "$ROOT"
 
-# The exact published release before post-quantum read compatibility.
-old_sha="$(awk -F '\t' -v version="$OLD_VERSION" '$1 == version {print $3}' "$ROOT/dev/e2e/published-upgrade-baselines.tsv")"
-[ -n "$old_sha" ] || fail "no pinned bundle checksum for $OLD_VERSION"
 curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --connect-timeout 20 --max-time 300 \
   "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-$OLD_VERSION-linux-amd64.tar.gz" \
   -o "$TMP/old.tar.gz"
-[ "$(sha256sum "$TMP/old.tar.gz" | awk '{print $1}')" = "$old_sha" ] || fail "the v$OLD_VERSION bundle checksum changed"
+[ "$(sha256sum "$TMP/old.tar.gz" | awk '{print $1}')" = "$OLD_BUNDLE_SHA256" ] || fail "the v$OLD_VERSION bundle checksum changed"
 install -d -m 0700 "$TMP/old-runtime"
 tar -xzf "$TMP/old.tar.gz" -C "$TMP/old-runtime"
 

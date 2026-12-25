@@ -177,7 +177,7 @@ make verify
 `make build` writes the ignored developer candidate `.build/yard` atomically and builds declared
 profile binaries under `.build/profiles/<name>/`. It also publishes the complete Go tooling
 runtime under `.build/runtime/current`. `make test` and `make verify` stage a source-compatible test version before Go consumers;
-targeted source-repair tests require `make build VERSION=0.29.0-test` first. A delivery gate may instead supply its
+targeted source-repair tests require `make build VERSION=0.42.0-test` first. A delivery gate may instead supply its
 once-built normal runtime through `SUBYARD_SOURCE_QUERY_TOOLING_ROOT`.
 These fixtures check the runtime version before creating any directory and normally use
 test-owned temporary storage. Set `SUBYARD_KEEP_FAILED=1` to keep a failed test's detached
@@ -305,16 +305,16 @@ These local contracts complement the complete packaged compatibility gate below.
 acceptance remains a CI result; cross-building does not establish it.
 
 This Linux check needs Python 3 and Go for its empty-instance Incus API fixture.
-It runs the checksum-pinned v0.28.0 caller through read-only update inspection and
+It runs the checksum-pinned v0.36.0 caller through read-only update inspection and
 an update to the packaged candidate, requiring completed transition state and
 unchanged retained settings and data. `--baseline-dir` reuses verified official assets.
 All mutable fixtures remain under `/tmp`; CI caches pinned downloads.
 
-Published release tests never install versions before v0.28.0. Earlier migration,
+Published release tests install versions from the v0.36.0 update anchor, plus v0.35.0 for the
+Periodic refusal check. Earlier migration,
 rollback and original-owner process corpora remain frozen in the v0.28.0 tag.
 Current Go tests retain V2 journal, checkpoint, frozen projection, evidence and
-recovery reader contracts, and product compatibility code is unchanged. Published
-v0.28.0 direct upgrade and the agent-free Periodic upgrade from v0.28.1 cover the
+recovery reader contracts. The published-upgrade lanes from the anchor, the hop and later releases cover the
 installed transition on disposable VMs. The host-free verifier does not claim those
 physical contracts.
 
@@ -339,9 +339,8 @@ capability boundary. Keep generalized alias authoring safety and actual released
 for both completed history and retained unfinished history; rebuilding an old binary is insufficient.
 
 The [legacy migration support policy](reference/legacy-migration-support.md) requires installed
-v0.28.0 or newer for direct update; retained rollback additionally needs a target at the current
-migration epochs, which excludes v0.29.0 and older. Sources from v0.11.0 to below v0.28.0
-first run `yard update --version 0.28.1`, then plain `yard update`. Earlier sources retain the
+v0.36.0 or newer for direct update, which is also the oldest rollback target. Sources from v0.11.0
+to below v0.36.0 first run the chain of published releases that the refusal prints. Earlier sources retain the
 full-uninstall route. Exact unfinished transitions retain their original owner and bindings.
 
 Choose local checks with the [dev-flow](https://github.com/Dmitry-Borodin/dev-flow) check kinds and the Subyard parameters in

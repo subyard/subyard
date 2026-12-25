@@ -325,8 +325,8 @@ line and the replacement. Any other value is refused. Runtimes before v0.31.0 re
 owner host that reads the file runs v0.31.0 or later, for example
 `yard -Y <yard> config set DEV_SUDO no --scope yard --yes`.
 
-Absent `DEV_SUDO` meant no grant in v0.30.0 and means `prompt` since v0.31.0. After
-`yard update` from v0.30.0, release activation reprovisions the coding agents of each running yard without an
+Absent `DEV_SUDO` meant no grant in v0.30.0 and means `prompt` since v0.31.0. After an
+update from v0.30.0 through v0.42.0, release activation reprovisions the coding agents of each running yard without an
 assignment with the default `prompt`, so they ask before sudo from then on; the grant itself
 appears on the yard's next `yard init`. Stopped yards stay unchanged until the release reaches
 them, at the latest on their next `yard init`. Set `no` there to keep the yard without sudo and
@@ -399,19 +399,7 @@ you want to apply the change. Host, yard and command values follow the scalar pr
 Restrict write access to the configuration repository to trusted operators.
 
 Upgrade all owner hosts before publishing a shared `DEV_SUDO` assignment. Runtimes before v0.31.0
-reject the shared scope and the values `yes`, `no` and `prompt`. Before downgrading below v0.31.0, remove every
-`DEV_SUDO` assignment, `1` and `0` included, and, if one was Git-backed, sync the removal while
-the runtime still supports it. A yard that runs the default needs nothing more before the
-downgrade: an older runtime reads its installed record. A yard that applied `yes` or `no` must
-also run `yard init` without the assignment before downgrading, because older runtimes refuse an
-installed record of either value. That includes a yard that kept `1` or `0`: release activation
-or `yard init` records them as `yes` and `no`. That init runs as `prompt` and publishes the
-grant, also for a `no` or `0` yard such as one from the Hermes and Amnezia presets. After the
-downgrade, v0.30.0's hooks drop the sudo prompts, so a published grant stays open without prompts
-until the next `yard init`. Run `yard init` for every yard immediately after the downgrade:
-v0.30.0 defaults to no grant and removes it. To keep passwordless sudo, set
-`DEV_SUDO=1` after the downgrade and before that init; set before the downgrade it records `yes`,
-which v0.30.0 refuses.
+reject the shared scope and the values `yes`, `no` and `prompt`.
 
 ### Git identity
 
@@ -728,7 +716,7 @@ anything is written, with the name of that level. The profile's service or toolc
 the machine that runs the command. Elsewhere `yard config sync` names the newly selected profiles;
 `yard init` or `yard provision PROFILE` installs them.
 
-Releases through 0.42.0 ignore both settings with a notice: after a rollback, or on a host that is not
+Releases through 0.42.1 ignore both settings with a notice: after a rollback, or on a host that is not
 updated yet, additions are absent and removed defaults are selected again. To keep the set across a
 rollback, save it as a full list first:
 `yard config set ENVIRONMENT_PROFILES "<effective names>" --scope yard`, with the names that
@@ -1031,6 +1019,44 @@ its own layout and a check that passes, so `yard status` stays ready, and `yard 
 Copying the current release's `config/agents/claude/provision.sh` and `config/agents/codex/provision.sh`
 into the yard and running them as root restores the current layout and both checks.
 
+### Processes agents leave running
+
+Claude Code and Codex can exit while commands they started still run. Provisioning registers a
+`SessionStart` hook for both, in `/etc/claude-code/managed-settings.d/52-subyard-agent-processes.json`
+and `/etc/codex/requirements.toml`. The hook moves a new session into a cgroup of its own and starts a
+small watcher. When the agent ends, also after a crash or `SIGKILL`, the watcher ends what is left in
+that cgroup: `SIGTERM`, then `SIGKILL` after two seconds.
+
+- **After `/clear`** Claude's own background tasks go on, and everything that has left the agent's
+  process tree ends.
+- **Never ended:** other running agents with what they started, and shared daemons that a selected
+  profile lists: Gradle, Kotlin, `adb` and emulator connections with `android`, VM lease keepers with
+  `test-vms-client`. Without the `android` profile a Gradle daemon ends with the agent that started it.
+- **Deliberate background jobs** end with the agent too, including `nohup` and `setsid`. Start a job
+  that must outlive it from your own terminal or as a systemd service.
+- **Not covered:** sessions that were already running when the update arrived, and the shared servers
+  of `claude --bg` and plain `codex`. Each `claude --bg` session is covered. For Codex the full
+  guarantee holds with `codex --no-daemon`, `codex exec` and Orca.
+
+The cgroup is created inside the agent's current one, so Herdr, Orca and telemetry keep their hold on
+the agent. In an SSH login or `yard shell` that cgroup belongs to root, and the developer's systemd user
+manager creates a scope instead. Provisioning turns on lingering for the developer so that this manager
+also runs without a login. If the cgroup cannot be created when the agent starts, the agent works as
+before and what it leaves keeps running; `/clear` does not try again. The report shows such an agent as
+not owned; the reason is in `journalctl -t subyard-agent-processes`.
+
+The report lists running agents and processes that no running agent has in its process tree any more,
+including ones that a running session detached. It ends nothing by itself:
+
+```sh
+yard shell -- python3 /usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py status
+```
+
+End a listed process with `kill PID` in the yard. A process started as root, for example with `sudo`,
+survives the watcher; end it as root.
+The report recognizes processes by the variables that Claude and Codex set for their commands, so one
+that cleared its environment is missing from it.
+
 ### Commit and push approval prompts
 
 `CODING_TOOL_GIT_APPROVAL` is a syncable setting with the values `off` (default) and `prompt`.
@@ -1227,31 +1253,6 @@ In a new client, inspect `/status` for the managed file/drop-ins source and `/pe
 the effective rules. A higher-priority enterprise policy or a CLI without native drop-in support
 needs its own native acceptance; file presence does not prove that the client loaded it.
 
-Rollback to 0.31.0 replaces `50-subyard-git-approval.json` and leaves the newer drop-ins
-in place. Claude continues to read those files, so sudo prompts or the shared hook can survive
-that rollback. With both gates off, the surviving hook blocks wrapped Git and sudo forms
-instead of prompting for them. The [0.31.0 provisioner](https://github.com/subyard/subyard/blob/0fd4adec242550461bad568cf3b4193a69248737/config/agents/claude/provision.sh#L359)
-publishes only the Git drop-in.
-
-After rolling back to a release without split policies, such as 0.31.0, remove the
-leftover drop-ins by hand. `48-subyard-update-lock.json` only repeats the update lock, but
-`49-subyard-approval-hook.json` keeps the hook running and `51-subyard-sudo-approval.json`
-keeps the sudo prompts, so `DEV_SUDO` no longer controls them and wrapped forms can be
-blocked. Stop agent sessions before rollback, then back up these files in each affected yard
-before removing them. Preserve operator-owned policies and account for custom installation paths.
-From the owner host:
-
-```sh
-yard shell --root -- rm -f /etc/claude-code/managed-settings.d/48-subyard-update-lock.json \
-  /etc/claude-code/managed-settings.d/49-subyard-approval-hook.json \
-  /etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json
-yard init
-```
-
-Restart agent sessions only after this cleanup. Codex also leaves inert files under `/etc/codex/`:
-`49-subyard-approval-hook.toml`, `50-subyard-git-approval.rules.inc` and
-`51-subyard-sudo-approval.rules.inc`. Back up and remove these Subyard-managed fragments
-before `yard init`; 0.31.0 restores its combined `requirements.toml`.
 The rollback plan and result list the affected yard paths and manual recovery instructions.
 
 Use `claude --permission-mode default` and one-time approval when inspecting native terminal behavior; the yard's
@@ -2014,7 +2015,7 @@ assessment binds both facts and rechecks them after confirmation.
 
 #### Yards with a legacy continuation record
 
-Releases up to 0.42.0 could record permission to keep initializing an
+Releases up to 0.42.1 could record permission to keep initializing an
 unregistered yard instead of registering it. That record is
 `ownership/legacy-continuations/<yard>.json` in the Subyard configuration
 directory. Plain `yard init` of such a yard now performs the adoption above,

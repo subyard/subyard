@@ -621,14 +621,10 @@ packages the transported worktree the same way. It changes
 network policy only inside the disposable VM and does not enable isolation on the operator's host.
 The skill's risk criteria determine whether the focused network lane needs broader lifecycle coverage.
 
-The operator-extras upgrade lane installs published 0.28.0 with a host-scope `YARD_DEVICES=kvm`,
-checks the attached `yx-dev-kvm`, then updates to the frozen candidate. The candidate must disclose
-the ignored assignment in `config show` and `update --check --json`, name the device in the
-unconfirmed `init` plan without changing it, remove it with the printed `config unset` and detach it
-on `init`. The same plan and init detach the published release's core `kvm` device live, without
-a restart. A second yard selects the `android` profile, which declares `YARD_DEVICES=kvm`: its
-candidate init detaches only the core device, keeps `yx-dev-kvm` and still opens `/dev/kvm` without
-a restart. This lane needs a VM lease for the real KVM device and the published release's uplink guard.
+The dispatch-only `periodic:operator-extras-upgrade` lane starts a plain and an `android` yard on the
+published update anchor, which attaches the core `kvm` device to both. After the update to the frozen
+candidate, `init` detaches that device from the plain yard and from the `android` yard without a
+restart; the `android` yard keeps `yx-dev-kvm` and still opens `/dev/kvm`.
 
 ```sh
 bash dev/e2e/operator-extras-upgrade.sh --preflight
@@ -638,29 +634,22 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
   bash dev/e2e/operator-extras-upgrade.sh
 ```
 
-Periodic E2E includes optional `periodic:nm-guard/fresh` and `periodic:nm-guard/upgrade`
-checks outside release acceptance. They use the workflow's selected lease image.
+Periodic E2E includes the `periodic:nm-guard/fresh` check outside release acceptance. It uses the workflow's selected lease image.
 For a local run, append `--image ubuntu-24.04` or `--image ubuntu-26.04` to the command below.
 Omission keeps Debian 13.
 
-The NetworkManager guard lane owns its lease and reboots the VM itself. `--lane upgrade` runs a
-published 0.29.0 init that stops after writing its guard, which lets NetworkManager take the
-administrator's uplink; the candidate update must refuse and name the hand-back, then rewrite the
-guard without touching NetworkManager, give a notice for an undecidable `docker*` list entry and
-ask for one reboot, and rollback across the device-guard ledger boundary must be refused. Init,
-start and stop work before the reboot; after it the boot reconciler restores the yard. `--lane
-fresh` installs the candidate behind an except-only administrator list, an NM-managed `br0` and an
+The NetworkManager guard lane owns its lease and reboots the VM itself. `--lane fresh` installs the candidate behind an except-only administrator list, an NM-managed `br0` and an
 administrator file nobody has applied: the first init writes the guard and stops for a reboot
 without touching NetworkManager, and a NetworkManager restart does not release it; after the
 reboot init completes, new `eth9` veth and `tap` devices and a restarted
-guest stay unmanaged, a second Incus bridge is listed and unmanaged, and the boot reconciler
+guest stay unmanaged, a later `managed=1` section for veths refuses `yard start` until it is removed, a second Incus bridge is listed and unmanaged, and the boot reconciler
 restores the yard after another reboot:
 
 ```sh
 bash dev/e2e/nm-admin-uplink.sh --preflight
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
 SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
-  dev/e2e/nm-admin-uplink.sh --slot "$slot" --lane upgrade
+  dev/e2e/nm-admin-uplink.sh --slot "$slot" --lane fresh
 ```
 
 `dev/e2e/p0-acceptance.sh --slot N` runs smoke on one image. Add `--image IMAGE` to select
@@ -848,7 +837,8 @@ The owner fixture uses explicitly synthetic, supported-version bundles built fro
 current frozen source and its ordinary V2 registry. It checks inactive broker preservation,
 active helper replacement and rollback, then creates a fresh current-owned `test-yard`
 through public update and init while retaining protected history. These bundles do not
-represent authentic historical releases. Published-release fixtures start at v0.28.0. Native deletion and checkpoint
+represent authentic historical releases. Published-release fixtures start at the update anchor, v0.36.0,
+except the v0.35.0 refusal check. Native deletion and checkpoint
 resume belong to `full-uninstall`; older product recovery readers and the schema-1 recovery plan refusal
 retain host-free contracts.
 
@@ -864,11 +854,11 @@ retain host-free contracts.
 | `dependencies` | system-container lease with immutable image baseline and a 20-minute cold Go download deadline | marker-owned cold caches only | manual Periodic check `p0:dependencies` |
 | `real-incus` | VM1 when targeted/smoke and in the full owner chain; KVM, persistent Incus pool and 15-minute mutation deadlines | marked project, container, VM and image aliases | required in smoke and full |
 | `profile-resource` | VM1 and current candidate | marked bound-resource profile | `yard bind` needs idmapped `shift=true` devices, unavailable in system-container leases |
-| `newer-release` | VM1; published v0.32.0 direct pin with the staged candidate's migration registry, Go toolchain and prepared base image | marked fixture project and isolated runtime under `/var/tmp` | required in smoke and full |
+| `newer-release` | VM1; published update anchor with the staged candidate's migration registry, Go toolchain and prepared base image | marked fixture project and isolated runtime under `/var/tmp` | required in smoke and full |
 | `release` | VM1 fixture with two-VM allocation/preflight; bounded nested install/boot deadlines | fresh candidate yards, current and legacy convergence | targeted diagnostic; covered by the full owner chain; release acceptance runs it as `vm:p0-release` |
 | `power-systemd` | VM1 when targeted; VM2 worker in full; real Incus, Ubuntu 24.04/systemd 255; 900-second image-cache fill, 600-second local launch, 300-second restart and bounded TERM-to-KILL Incus commands | test-owned image alias, marker-owned synthetic incompatible-unit parser project plus snapshotted/restored host power runtime | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-power-systemd` |
-| `reboot-verify` | VM1, real Incus and cached image preparation; published-anchor upgrade, refused anchor rollback and a candidate-built compatible rollback/roll-forward fixture; two boot checks with bounded power reconciliation: the desired-running yard is restored after the first and the desired-stopped yard stays stopped after the second | marked upgrade fixture, two guest reboots, snapshotted/restored host power runtime | targeted transport/recovery diagnostic |
-| `yard-maintenance` | Hosted `runner` in Periodic E2E and release acceptance on Ubuntu 24.04; VM1 on the other images. Frozen candidate and pinned 0.28.0 → 0.28.1 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
+| `reboot-verify` | VM1, real Incus and cached image preparation; published-anchor upgrade, rollback to the anchor and roll-forward; two boot checks with bounded power reconciliation: the desired-running yard is restored after the first and the desired-stopped yard stays stopped after the second | marked upgrade fixture, two guest reboots, snapshotted/restored host power runtime | targeted transport/recovery diagnostic |
+| `yard-maintenance` | Hosted `runner` in Periodic E2E and release acceptance on Ubuntu 24.04; VM1 on the other images. Frozen candidate and pinned 0.36.0 anchor → 0.42.0 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
 | `init-settings` | VM1, frozen candidate; one container yard | `config set` to plain `init` without `migrate`, config apply/status and a configured guest file hash, ordinary commands before it, failed-hook retry and same-UID/GID `DEV_USER` rename with a native cut, stopped-yard recovery and a second rename | targeted; run for init-owned settings, release readiness or developer identity changes |
 | `release-smoke` | VM1, shared published anchor, candidate package and one reboot | marked yard/project plus retained operator and guest data | singleton retained-data/reboot evidence; also required in smoke and full |
 | `peer` | pair of system containers for the targeted lane and synthetic keys | marked cross-owner RPC, project and credential fixtures | verifies restoration of both peers and cleanup of fixture state and run worktrees. VM smoke and full also exercise this path |
@@ -880,8 +870,8 @@ controlled init failure and ordinary retry, real SSH access, and unchanged neigh
 
 Pre-anchor migration and original-owner recovery acceptance is frozen in the v0.28.0 tag.
 Current Go contracts retain journal, checkpoint and projection reader coverage.
-The yard-maintenance lane creates yards with v0.28.0, whose init completes disk-/tmp
-policy. After the supported v0.28.1 hop, it explicitly reopens the two fixture VM markers and replaces their owned masks
+The yard-maintenance lane creates yards with the v0.36.0 anchor, whose init completes disk-/tmp
+policy. After the update to the v0.42.0 hop, it explicitly reopens the two fixture VM markers and replaces their owned masks
 with foreign policy to exercise pending-policy restart, refusal and retry on supported sources.
 This drift is synthetic and does not claim historical producer coverage.
 The newer-release fixture shares marker-owned runtime and cleanup helpers. It binds valid
@@ -927,7 +917,7 @@ ordinary-yard artifacts retired when adopting the test-vms role). The `default` 
 the three fresh-default integrations, checks that OpenCode is absent, and needs their normal package download access. Test config,
 physical project and instance names, and teardown are isolated from the retained host baseline.
 
-The retained-lease disabled-components controller installs the published v0.28.0 baseline, updates
+The retained-lease disabled-components controller installs the published update anchor, updates
 to the frozen candidate and reboots once. Its default payload belongs to the Hermes profile.
 
 ```sh
@@ -935,23 +925,22 @@ dev/e2e/disabled-components-release.sh --slot "$slot"
 ```
 
 The published-baseline matrix reads immutable pins and an `anchor`, `hop`, `direct`, `refusal` or
-fixture-only `pin` role from `dev/e2e/published-upgrade-baselines.tsv`. Direct upgrade starts at v0.28.0
-with the [catalog's selected agents](testing.md#coverage-ownership). The v0.28.1 hop has no release
-check of its own. Upgrade chains pass through it, and Periodic E2E runs it agent-free.
-That hop lane also seeds explicitly synthetic retained schema-1 Git settings, verifies
+fixture-only `pin` role from `dev/e2e/published-upgrade-baselines.tsv`. Direct upgrade starts at v0.36.0
+with the [catalog's selected agents](testing.md#coverage-ownership).
+The hop lane also seeds explicitly synthetic retained schema-1 Git settings, verifies
 that candidate update preserves them, then migrates them with `config sync` without
-changing the running yard identity, power intent or retained data. A later
-previous release distinct from both remains a direct baseline. Unless the candidate declares a
+changing the running yard identity, power intent or retained data. Unless the candidate declares a
 `registry` rollback boundary through the baseline's version, the lane also rolls back to it,
 checks Ready and unchanged migration history, and updates to the candidate again; inside that
 boundary it checks that the rollback refuses with `rollback-incompatible` and leaves the runtime
 links unchanged. An owning profile lane can pass a
 `config/profiles/PROFILE/tests/e2e/*.sh` scenario as the third argument; the lane sources it on
 the candidate before the rollback, and requires the rollback target.
-Host-free `dev/verify-release-upgrades.py` checks the actual v0.28.0 caller's read-only
+Such a run never enables yard network isolation and checks that the update does not turn it on.
+Host-free `dev/verify-release-upgrades.py` checks the actual v0.36.0 caller's read-only
 inspection and update to the candidate, including completion and retained settings/data.
-The second argument selects agents for direct upgrade rows. No active lane installs
-published releases before v0.28.0.
+The second argument selects agents for direct upgrade rows; `refusal` selects the refusal check.
+Periodic E2E runs that check from v0.35.0 only, the one release before v0.36.0 that a lane installs.
 
 ```sh
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
@@ -1088,7 +1077,7 @@ The controller runs the installer regression before the archived recipe contract
 missing, skipped or failed required cases before allocation. A validated collector `make verify`
 PASS is reusable under the existing binding rules. It selects one Android disposable stage for
 the owner, cold builder and singleton, with native memory and backing-storage preflight before
-acquire. Its authentic TSV-pinned 0.28.0 owner upgrades through its supported updater to the
+acquire. Its authentic TSV-pinned 0.36.0 owner upgrades through its supported updater to the
 frozen candidate and retains broker state. With an SSH session open through the broker, that
 update runs on a terminal: the candidate asks the live work question, the lane answers no and
 proves the kept broker, the open session and the `declined` service event. A same-release
@@ -1105,18 +1094,18 @@ requested; synthetic host-free migration/rollback gates remain part of the defau
 For GitHub/native-helper release activation, the owning singleton controller requires the same
 frozen public bundle used by supported candidate transport. Include its normal
 `.subyard-acceptance` metadata/assets; the lane derives the candidate version from that
-checksum-verified package and checks the engine identity. For a current candidate newer than
-0.28.0, use the authentic published predecessor from its direct TSV pin:
+checksum-verified package and checks the engine identity. The predecessor is the
+authentic published update anchor from its TSV pin:
 
 ```sh
-bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0 --preflight
+bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.36.0 --preflight
 published_release_json="$(mktemp)"
 subyard-github run --repo subyard/subyard -- \
-  gh api --hostname github.com repos/Subyard/Subyard/releases/tags/v0.28.0 > "$published_release_json" &&
+  gh api --hostname github.com repos/Subyard/Subyard/releases/tags/v0.36.0 > "$published_release_json" &&
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
 SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
 SUBYARD_E2E_PUBLISHED_RELEASE_JSON="$published_release_json" \
-  bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0
+  bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.36.0
 ```
 
 `SUBYARD_E2E_ROLLOUT_YARD=NAME` passes the same explicit outer route as the test-vms lanes.
@@ -1131,7 +1120,7 @@ config-only absent yard.
 Normal invocation runs the same cheap local checks as `--preflight` before packaging/allocation;
 `--preflight` exits before allocation. A valid local shape alone does not authenticate an archive:
 normal execution still checks its actual bytes, architecture, engine version and pinned installer.
-The default `--baseline 0.28.0` checks the current supported source. The synthetic successor tests
+The default `--baseline 0.36.0` checks the current supported source. The synthetic successor tests
 interruption after broker delivery with a distinct fixture broker binary. A transition may
 download unchanged native tool pins once to establish trustworthy activation receipts. The lane
 has a 60-minute work budget and bounded marker-owned cleanup; its terminal output retains native
@@ -1322,25 +1311,10 @@ Live account/service checks follow the [external-check contract](reference/relea
 Required synthetic VM fixtures, including OpenClaw staging safety/lifecycle, establish their own
 boundaries; they do not prove real service behavior.
 
-The `stuck-recovery` lane (`profile:orca/stuck-recovery`) is periodic-only: it runs in Periodic
-E2E and never gates a release. It starts from the published anchor with
-Orca running, then gives a project a saved tab that survives an Orca restart, an agent-session
-tab and a live terminal, plus a neighbour project with an agent-session tab and a live terminal,
-and removes the first project. Updating to published 0.29.0 must stop in `recovery-ambiguous`,
-and a plain `yard update` must not complete it. The lane records whether the newer-release
-hint appeared, since the newest published release is outside its control. The candidate,
-packaged as `0.29.1-orca-recovery-e2e` or the acceptance candidate's version and required to sort
-above 0.29.0, then completes through `yard update --version` with no manual step. The lane
-checks release readiness, the candidate's installed helper and the unchanged predecessor
-Orca package. It checks that the removed record, its tabs and its live terminal are gone,
-that the neighbour's agent-session tab and live terminal survive, that config and Orca status
-are clean and that a steady hook pass succeeds. It prints one `orca-stuck-recovery-evidence`
-line.
-
 For a narrow predecessor upgrade check, set `SUBYARD_E2E_ORCA_UPGRADE_FROM` to an exact published
 version and `SUBYARD_E2E_ORCA_UPGRADE_INSTALLER_SHA256` to that release's installer asset digest.
-Use the `0.28.0` direct TSV pin for supported predecessor checks. Handler acceptance rolls back
-to its predecessor, so it defaults to the newest TSV release and needs `0.32.0` or later; it supports
+Use the `0.36.0` anchor TSV pin for supported predecessor checks. Handler acceptance rolls back
+to its predecessor, so it defaults to the newest TSV release and needs `0.36.0` or later; it supports
 only the direct path, and configured pre-anchor sources receive the product's update refusal.
 After the first rollback it updates to the candidate again and runs its `orca up`, whose new package may change
 only Orca's own Claude hooks and status line; it then rolls back and runs `yard init`: the predecessor's own
@@ -1377,23 +1351,13 @@ Standalone `reboot-verify` prepares its own power reconciler through the same ma
 published-release upgrade fixture used by `power-systemd`. It works after the last test yard
 was torn down, when the power service may be absent. This adds release installation and migration
 to the two reboots; the fixture restores the previous host runtime afterward. It does not run the
-additional systemd parser fixtures from `power-systemd`. The exact published v0.28.0,
+additional systemd parser fixtures from `power-systemd`. The exact published v0.36.0,
 the inclusive direct-update anchor, remains the published upgrade baseline.
 Its verified update registers the local yard through the release journal, so repeated plain
-init and both reboots must retain that ownership without a legacy continuation record. The
-first-release chains use staged candidate tooling to refuse their retained pre-anchor rollback
-without changing links or protected state. Published releases sit below the candidate's
-`power-metadata` epoch, so rollback to the anchor must be refused with `code=rollback-incompatible`
-without changing links, checkpoint/history, ledger, native identity or retained V1 evidence.
-The retained-release registry mismatch and rollback-compatibility blocker each have their own
-evidence line. If the source provenance check refuses first, the fixture records `LIMIT`.
-Host-free tests also cover the rollback-compatibility blocker. The release smoke and NetworkManager
-guard lanes recognize these refusal paths. Release smoke compares runtime link metadata and the
-V2 state tree's metadata and file hashes across the refusal. The same-epoch cycle uses a compatible
-release built from the candidate source. A public `update --check --json` names its exact target
-with a plan and no blockers. The lane updates to it, returns to the candidate, performs a real
-rollback to it and rolls forward again. A last cycle updates to a release built from the candidate
-source whose registry retires the definition-free `project-state` prefix and whose declaration
+init and both reboots must retain that ownership without a legacy continuation record. The lane then
+rolls back to the anchor and forward to the candidate, and checks migration history, checkpoint and
+ledger after each step. Release smoke makes the same round trip. A last cycle
+updates to a release built from the candidate source whose registry retires the definition-free `project-state` prefix and whose declaration
 names the candidate's registry; `tests/helpers/registry-fixture` derives both with the engine's
 registry code. The release's `_history-compatibility` verdict for the candidate must be an admitted
 `equivalent`, a real rollback returns to the candidate, the candidate's verdict must admit the
@@ -1886,10 +1850,7 @@ and repeated verification:
 dev/e2e/p0-acceptance.sh --slot "$slot" --lane full-uninstall
 ```
 
-Its released checkpoint case installs checksum-pinned v0.30.0 and interrupts full removal
-at config deletion. The current candidate resumes that release-written checkpoint with its
-retained runtime. The lane also retains current ownership, foreign-control and reboot checks;
-it installs no published source older than v0.28.0.
+The lane also retains current ownership, foreign-control and reboot checks.
 
 Its marker-owned fixture runs lifecycle commands as an ordinary isolated owner, with root helpers
 confined to the leased VM. It includes direct/custom installer-only and bootstrap-only cases,

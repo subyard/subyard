@@ -346,6 +346,7 @@ jq -e '.permissions.ask == ["Bash(git commit)","Bash(git commit:*)","Bash(git pu
 cp "$policy" "$tmp/git-policy"
 CODING_TOOL_GIT_APPROVAL=off run_hook "$root" >/dev/null
 [ ! -e "$policy" ] && [ ! -e "$hook_policy" ] || fail 'off mode kept the Git policy or hook registration'
+jq -e '.hooks.SessionStart | length == 1' "$policy_dir/52-subyard-agent-processes.json" >/dev/null || fail 'off mode dropped the agent process hook'
 cmp "$instructions" "$tmp/instructions" || fail 'off mode changed the instructions'
 "$check" | grep -F >/dev/null 'Managed Git prompts off'
 # The managed directory is checked without any approval hook as well.

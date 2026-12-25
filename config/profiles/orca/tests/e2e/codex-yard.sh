@@ -129,6 +129,11 @@ guest_root /usr/local/bin/codex-policy-check >/dev/null || die 'the restored Cod
 codex_sudo --sudo "$sudo_fixture/one" "$sudo_fixture/two" || die 'native Codex sudo approval failed'
 guest_root rm -rf -- "$sudo_fixture"
 guest_root rm -f -- "$guest_helper"
+stage 'ending what killed Claude and Codex leave in a real yard shell'
+owner_helper=/tmp/subyard-agent-processes-yard.py
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/skills/tests/e2e/agent-processes-yard.py" "$owner_helper" --mode 0644
+yard shell -- python3 -B "$owner_helper" claude codex || die 'a killed agent left processes in a yard shell'
+guest_root rm -f -- "$owner_helper"
 # The remaining checks run without sudo prompts.
 yard config set DEV_SUDO yes --scope yard --yes >/dev/null || die 'DEV_SUDO=yes was refused'
 yard init --yes >/dev/null || die 'yard init did not apply DEV_SUDO=yes'

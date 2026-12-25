@@ -132,7 +132,7 @@ func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment
 	for _, name := range selection.Unknown {
 		steps := selection.Steps[name]
 		if step := steps[len(steps)-1]; step.Setting != "" {
-			tracker.observeUnknownItem(step.layer, step.Setting, step.Path, step.Line, UnknownProfileInput, name)
+			tracker.observeUnknownEntry(step.layer, step.Setting, step.Path, step.Line, UnknownProfileInput)
 		}
 	}
 	tracker.environmentProfiles = selection

@@ -21,14 +21,14 @@ import (
 
 const MinimumSourceVersion = "0.11.0"
 
-// UpdateAnchorVersion is the oldest installed release a direct update accepts
-// and the rollback floor.
-const UpdateAnchorVersion = "0.28.0"
+// UpdateAnchorVersion is the oldest installed release a direct update accepts and
+// the oldest release a rollback can still reach. It moves when a format boundary
+// closes rollback to older releases.
+const UpdateAnchorVersion = "0.36.0"
 
 // UpdateHopVersion is the release a below-anchor source updates to first. It is
-// at least the anchor: a fix release that completes the hop where the anchor
-// itself can stop.
-const UpdateHopVersion = "0.28.1"
+// at least the anchor and still admits every release of the previous epoch.
+const UpdateHopVersion = "0.42.0"
 
 // updateBoundary is one epoch of the update chain: sources below anchor first
 // update to hop, a published release that still admits the previous epoch.
@@ -37,7 +37,9 @@ type updateBoundary struct{ anchor, hop string }
 // priorUpdateBoundaries keeps every retired boundary in ascending order. A move
 // appends the current pair here before changing the constants; rows are never
 // removed, so a refusal can print the whole chain from any supported source.
-var priorUpdateBoundaries = []updateBoundary{}
+var priorUpdateBoundaries = []updateBoundary{
+	{anchor: "0.28.0", hop: "0.28.1"},
+}
 
 func updateBoundaries() []updateBoundary {
 	return append(slices.Clone(priorUpdateBoundaries), updateBoundary{UpdateAnchorVersion, UpdateHopVersion})

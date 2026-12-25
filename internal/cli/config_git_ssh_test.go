@@ -152,9 +152,10 @@ func configSSHMasters(t *testing.T, log string) []int {
 		if _, err := fmt.Sscan(line, &pid); err != nil {
 			continue
 		}
-		// A terminated master may remain a zombie until its new parent reaps it.
+		// A terminated master may remain a zombie (Z) until its new parent reaps it, and shows as dead (X) meanwhile.
 		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); err == nil && len(fields) != 0 && fields[0] != "Z" {
+		if fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); err == nil && len(fields) != 0 && fields[0] != "Z" && fields[0] != "X" {
+			t.Logf("master %d is in state %s", pid, fields[0])
 			live = append(live, pid)
 		}
 	}

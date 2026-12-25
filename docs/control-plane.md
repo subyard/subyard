@@ -1316,7 +1316,7 @@ the installed release's command that owns the history:
 
 The installer asks the candidate for this step through a read-only `_installation history-owner`
 query and runs only a named `migrate` before its update; readable unfinished history is replaced by
-the candidate as before. Releases before 0.28.0 keep the source-anchor refusal. Source admission
+the candidate as before. Releases below the update anchor keep the source-anchor refusal. Source admission
 still proves retained transactions written before the retirement with the frozen v0.30.0 registry.
 
 The separately sealed optional [`config/release-checkpoint.json`](../config/release-checkpoint.json)
@@ -1508,12 +1508,9 @@ For example, an integration that replaces the shared Claude policy with drop-ins
 `/etc/claude-code/managed-settings.d/` to `files`, updates `sourceDigest`, and documents stopping
 Claude, backing up and removing those Subyard-owned drop-ins, then restoring the previous
 release's policy after rollback and before restarting agents. List complete filenames, not globs; preserve
-operator-owned policy. The current declaration covers the approval hooks and managed agent
-configuration and project dispatcher changed or added since 0.30.0. Review cleanup inside each
-affected yard, including custom installation paths. v0.31.0 shipped these agent changes without
-this declaration; the next release introduces it. `throughVersion: "0.30.0"` describes affected
-rollback targets, not its owning release.
-It does not refuse the supported rollback to v0.30.0.
+operator-owned policy. Review cleanup inside each affected yard, including custom installation
+paths. `throughVersion` of an `agents` entry describes affected rollback targets, not its owning
+release, and refuses none of them.
 
 Release selection compares the profile runtime formats that the active release and an older or
 equal target declare for each activation ID. A newer target is exempt only when both versions are
@@ -1621,8 +1618,7 @@ Publication-only staging first appeared in the v0.18.9 installer.
 [v0.18.9 bootstrap options](https://github.com/Subyard/Subyard/blob/v0.18.9/dev/bootstrap-runtime.sh#L17-L29)
 
 A candidate already in the live release store still has to meet retained-release compatibility.
-If the v0.31.0 updater refuses a staged retiring release because a dependency on
-`complete-registered-guest-disk-tmp-v3` is unknown, rerun the verified standalone installer
+When the installed updater refuses a staged retiring release, rerun the verified standalone installer
 from the target release with `bash subyard-install.sh --version TARGET_VERSION`. The retiring
 engine reads the installed history, verifies the staged publication against the bundle, and
 assesses the same forward update for confirmation. A `--publish-only` staging over a release
@@ -1688,7 +1684,7 @@ completed evidence and any retained source/previous-release transactions. These 
 protected from cleanup; an unfinished predecessor never becomes activation-ready history.
 The current engine does not select or create that historical replacement. Its registry differs
 from the v0.21.0 registry: that recovery belongs to a verified historical standalone candidate
-through v0.25.1, followed by the v0.28.1 hop. Unknown artifacts, conflicting graphs and foreign
+through v0.25.1, followed by the v0.28.1 and v0.42.0 hops. Unknown artifacts, conflicting graphs and foreign
 state still refuse. Frozen wire meanings and retained rollback checks are unchanged.
 
 New callers first probe `lifecycle-capabilities` for `activation-only-replacement-v2`, and
@@ -1822,15 +1818,13 @@ The Release workflow retains the compatibility check's output with its other fai
 ### Legacy upgrades
 
 Current code carries migrations only for direct updates from the anchor release
-[`UpdateAnchorVersion`](../internal/adapters/releaseruntime/source_policy.go) (v0.28.0) or newer;
-older sources must first take the hop below. Direct updates, the installer over an existing installation and offline update require installed
-**v0.28.0 or newer**. Sources from v0.11.0 to below v0.28.0 refuse before any change and print
-`yard update --version 0.28.1 && yard update`: the hop is the v0.28.1 fix release, because the
-anchor itself can stop with a running VM yard (see below). After later boundary moves the refusal
-prints every hop from the installed version; a launcher with the [update path](#update-path)
-walker performs the hops itself. Rollback targets must be at the current
-migration epochs: since the NetworkManager device guard (`power-metadata` epoch 4) that excludes
-v0.29.0 and every older release. The
+[`UpdateAnchorVersion`](../internal/adapters/releaseruntime/source_policy.go) (v0.36.0) or newer,
+the oldest release to which rollback is still possible; older sources must first take the hops below. Direct updates, the installer over an existing installation and offline update require installed
+**v0.36.0 or newer**. Older sources refuse before any change and print every hop from the installed
+version: `yard update --version 0.42.0 && yard update` from v0.28.0 to v0.35.x, and
+`yard update --version 0.28.1 && yard update --version 0.42.0 && yard update` from v0.11.0 to v0.27.x.
+A launcher with the [update path](#update-path) walker (v0.36.0 or newer) performs later hops itself.
+[Declared boundaries](#declared-rollback-boundaries) refuse rollback to v0.35.0 and older. The
 [approved support boundary](reference/legacy-migration-support.md#approved-support-boundary)
 owns the complete rules, including unfinished transitions below the anchor.
 
@@ -2152,18 +2146,17 @@ complete counts as closed even if its journal stopped earlier: it stays under or
 journal copy remains. Full uninstall removes them. Add `--runtime-root` on a host with a custom runtime root.
 
 Below the [update boundary](reference/legacy-migration-support.md#approved-support-boundary),
-releases after v0.28.x refuse replacement while the installed source is from v0.11.0 to below
-v0.28.0. For generic newer-release recovery described above, `$VERSION` must name a compatible
-v0.28.x fix release. This does not include the v0.11.1 and v0.17.3 defects: their older,
-matching-registry recovery releases and commands are listed below. After recovery, take the
-published v0.28.1 hop, then update normally.
+releases after v0.42.x refuse replacement while the installed source is from v0.11.0 to below
+v0.36.0. For generic newer-release recovery described above, `$VERSION` must name v0.42.0 or a later
+v0.42.x fix release, or v0.28.1 when the installed release is below v0.28.0. This does not include the v0.11.1 and v0.17.3 defects: their older,
+matching-registry recovery releases and commands are listed below. After recovery, run the chain the refusal prints.
 
 An older or equal version, `--rollback`, `--force`, and an experimental owner keep the exact-target refusal, as do source
 migrations and the v0.11.1, v0.17.3 and v0.21.0 owners with their own historical contracts.
 An explicit `--version` with an unfinished journal and an installed release from v0.11.0 to
-below v0.28.0 returns `source-anchor-required` before selecting another candidate, together with
+below v0.36.0 returns `source-anchor-required` before selecting another candidate, together with
 the installed owner's inspection refusal or operator-action blockers when it reports them. Its
-`next:` first finishes the installed owner's journal, then takes the hop if needed. Plain `yard update`
+`next:` first finishes the installed owner's journal, then takes the remaining hops. Plain `yard update`
 keeps exact-owner resume and its existing recovery hints. The current engine creates neither
 v0.11.1 post-activation superseded archives nor migration-owner replacements and does not delegate
 v0.17.3 activation repair. It continues to read their retained evidence. The candidate refuses a journal that
@@ -2180,7 +2173,7 @@ pending digests remain unfinished work: retry observes lifecycles, runs hooks, c
 verifies convergence and captures applied settings. It accepts only owned bytes matching the
 recorded pending or committed digests. To leave a recovery dead end on 0.27.0, explicitly select
 v0.28.1, which has the integration resume fix and recovery replacement support:
-`yard update --version 0.28.1`, then `yard update`.
+`yard update --version 0.28.1`, then `yard update --version 0.42.0` and `yard update`.
 
 Published 0.28.0 stops an update at the first running VM yard whose pending disk-backed `/tmp`
 migration it restarts, typically on a direct update from a release before 0.27.0: its migration
@@ -2192,17 +2185,17 @@ output; any other value stays bound. To leave the stopped update, run the
 [installer](getting-started.md) for 0.28.1 or a later 0.28.x release; it replaces the unfinished journal through
 its own launcher whatever the active release is. An active launcher from 0.26.0 or later also
 accepts `yard update --version 0.28.1`. Releases after v0.28.x cannot replace that journal: below
-the anchor they refuse and name the v0.28.1 installer as the repair, and a launcher before 0.26.0
+v0.28.0 they refuse and name the v0.28.1 installer as the repair, and a launcher before 0.26.0
 never reaches that refusal because it asks only the journal-selected engine. Such an install
-runs the 0.28.1 installer first, then updates normally.
+runs the 0.28.1 installer first, then the rest of the chain.
 
 0.28.0 and 0.28.1 stop the same way at such a yard whose project carries an explicit
 `restricted.virtual-machines.lowlevel=block`, which the start policy replaces with the grant.
 Later releases treat that value as product output too. A replacement must be newer than the
 release the unfinished journal selected, and releases after v0.28.x refuse such a journal while
-the active release is below the anchor. A stop under 0.28.1 on an install below 0.28.0 is
+the active release is below v0.28.0. A stop under 0.28.1 on an install below 0.28.0 is
 therefore a known limitation: it is left only with a later 0.28.x fix release (a defective hop
-is repaired in the anchor series). The earlier release stays active and yards and data stay
+is repaired by a fix release of its own series). The earlier release stays active and yards and data stay
 intact. Subyard never writes `block` itself, so only a manually set value reaches this stop.
 
 Historical v0.11.1 can stop after activation at `reconciling` with
@@ -2225,7 +2218,7 @@ PATCH_VERSION=0.11.2
 
 The installer is interactive by default; review its replacement plan. Preserve journals,
 ledgers, transaction evidence and runtime links until recovery completes. Then take the
-published v0.28.1 hop and update normally. The current release only reads the retained
+chain the refusal prints. The current release only reads the retained
 superseded archives; with an explicit `--version` it refuses this unfinished below-anchor
 installation with `source-anchor-required`.
 
@@ -2242,7 +2235,7 @@ is the verified v0.18.6 release identity):
 yard migrate --check
 ```
 
-Then take the published v0.28.1 hop and run `yard update`. The installed v0.17.3 launcher cannot
+Then run `yard update --version 0.28.1`, `yard update --version 0.42.0` and `yard update`. The installed v0.17.3 launcher cannot
 perform the delegated repair. Preserve settings, authorization and transaction evidence.
 The current caller keeps its historical retry hints, but its engine cannot delegate this repair;
 with an explicit `--version` it refuses the unfinished below-anchor installation with
@@ -3510,7 +3503,7 @@ how update and rollback use the declared formats.
 Releases up to v0.30 decode `profile.json` strictly and cannot read a release that declares `format`.
 Their own `yard update --rollback` refuses such a retained release as unable to verify installed
 runtime activation, and changes nothing. From such a release, the way back is the forward
-`yard update --version VERSION`. The same applies to releases up to 0.42.0 and a release whose
+`yard update --version VERSION`. The same applies to releases up to 0.42.1 and a release whose
 profile settings declare `summary`.
 
 Unpublished `.subyard-config.*` files left by an interrupted materializer are outside its explicit

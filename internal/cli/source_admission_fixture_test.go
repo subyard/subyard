@@ -59,7 +59,7 @@ func sourceAuthoringToolingVersion(t *testing.T) string {
 	}
 	version, err := semver.Parse(versionFields[1])
 	if err != nil || version.LT(semver.MustParse(releaseruntime.UpdateAnchorVersion)) {
-		t.Fatalf("source-authoring fixture needs normal tooling >= %s, got %q; run make build VERSION=0.29.0-test or supply a supported SUBYARD_SOURCE_QUERY_TOOLING_ROOT", releaseruntime.UpdateAnchorVersion, versionFields[1])
+		t.Fatalf("source-authoring fixture needs normal tooling >= %s, got %q; run make build VERSION=0.42.0-test or supply a supported SUBYARD_SOURCE_QUERY_TOOLING_ROOT", releaseruntime.UpdateAnchorVersion, versionFields[1])
 	}
 	return versionFields[1]
 }
