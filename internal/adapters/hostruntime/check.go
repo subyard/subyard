@@ -37,7 +37,9 @@ type HostFacts struct {
 	IncusPresent  bool
 	IncusVersion  string
 	DockerPresent bool
-	PortListening bool
+	// MissingPackages are packages of tools that yard init installs.
+	MissingPackages []string
+	PortListening   bool
 	// NetworkManagerRebootPending: a migrated NetworkManager guard waits for a host reboot.
 	NetworkManagerRebootPending bool
 	// NetworkManagerGuardUnread: NetworkManager has not started since the guard was written.
@@ -192,6 +194,10 @@ func (check HostCheck) evaluate(facts HostFacts, options CheckOptions) []finding
 		}
 	} else {
 		add("tools.incus", "Existing tools", "pending", "incus not installed — yard init will install it")
+	}
+	if len(facts.MissingPackages) != 0 {
+		add("tools.packages", "Existing tools", "pending",
+			strings.Join(facts.MissingPackages, ", ")+" not installed — yard init will install them")
 	}
 	if facts.DockerPresent {
 		add("tools.docker", "Existing tools", "warn", "docker present on host — Subyard runs Docker inside the yard")
@@ -371,6 +377,7 @@ func collectHostFacts(ctx context.Context, check HostCheck) (HostFacts, error) {
 			facts.IncusVersion = strings.TrimSpace(string(version))
 		}
 	}
+	facts.MissingPackages = MissingPackages(os.Getenv("PATH"))
 	_, dockerErr := exec.LookPath("docker")
 	facts.DockerPresent = dockerErr == nil
 	if _, err := os.Lstat(NetworkManagerGuardPath); err == nil && networkManagerActiveLocally() {

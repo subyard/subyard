@@ -443,10 +443,16 @@ power_start_guarded() { # <project> <instance> <bridge...>
       "$policy_engine" _vm-start-policy "$project" "$instance" "${SUBYARD_INCUS_SOCKET:-${INCUS_SOCKET:-}}" \
         || { power_fail "could not apply the VM QEMU device policy before starting $project/$instance"; return 1; }
     fi
-    incus start "$instance" --project "$project" || {
-      power_fail "failed to start $project/$instance"
+    local output hint='' rc=0
+    output="$(incus start "$instance" --project "$project" 2>&1)" || rc=$?
+    [ -z "$output" ] || printf '%s\n' "$output" >&2
+    if [ "$rc" -ne 0 ]; then
+      if [ -x "${SUBYARD_DISPATCHER_PATH:-}" ]; then
+        hint="$("$SUBYARD_DISPATCHER_PATH" _proxy-port-hint <<<"$output" 2>/dev/null)" || hint=''
+      fi
+      power_fail "failed to start $project/$instance${hint:+: $hint}"
       return 1
-    }
+    fi
   fi
   if ! power_host_safe "$@"; then
     err="$POWER_ERROR"

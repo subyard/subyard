@@ -397,6 +397,19 @@ ACCESS_SOCKET=/var/lib/incus/unix.socket
 SOCKET_ID="$(stat -c '%d:%i:%u:%g:%a' "$ACCESS_SOCKET")"
 SOCKET_ACL="$(/usr/bin/getfacl -cpnE -- "$ACCESS_SOCKET" | sed '/^mask:/d')"
 
+# A minimal system has neither jq nor git. The driver keeps its own jq, which
+# the fixture operator does not find.
+install -m 0755 "$(command -v jq)" "$STATE/driver-jq"
+jq() { "$STATE/driver-jq" "$@"; }
+remove_packages() {
+  local tool
+  DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq "$@" >/dev/null || die "could not remove $*"
+  for tool in "$@"; do
+    if operator_env bash -c 'command -v "$1"' _ "$tool" >/dev/null; then die "$tool is still available"; fi
+  done
+}
+remove_packages jq git
+
 info 'checking the host with the public installer'
 install_check="$STATE/install-check.json"
 operator_env YARD_RELEASE_BASE_URL="file://$RELEASE" \
@@ -498,6 +511,9 @@ named_port="$(setting "$YARD_NAME" SSH_PORT)"
 case "$named_port" in ''|2222|*[!0-9]*) die "named yard did not receive its own SSH port: $named_port" ;; esac
 grep -Fq "added $OPERATOR to incus-admin" "$first_output" \
   || die 'product installer did not add the fixture operator to incus-admin'
+grep -Fq 'install the missing packages jq, git' "$first_output" \
+  && operator_env jq --version >/dev/null && operator_env git --version >/dev/null \
+  || die 'first init did not name and install the missing packages'
 grep -Fq "SSH_PORT $named_port is unique across configured yards" "$first_output" \
   || die 'retained init did not validate the named SSH port in isolated contexts'
 grep -Fq 'Subyard initialized' "$first_output" \
@@ -578,5 +594,54 @@ fi
 [ ! -s "$SG_PROOF" ] || die 'converged retry unexpectedly invoked sg'
 [ "$(setting default SSH_PORT)" = 2222 ] \
   || die 'converged retry polluted the default SSH port'
+
+info 'removing jq from the set-up host'
+remove_packages jq
+stop_output="$STATE/stop-without-jq.out"
+operator_yard -Y "$YARD_NAME" stop --yes > "$stop_output" 2>&1 \
+  || { tail -n 40 "$stop_output" >&2; die 'stop failed without jq'; }
+[ "$(incus list "$INSTANCE" --project "$PROJECT" -f csv -c s)" = STOPPED ] || die 'stop without jq left the yard running'
+host_snapshot() {
+  find "$OPERATOR_HOME/.config/subyard" -type f -exec sha256sum {} + | sort
+  incus config show "$INSTANCE" --project "$PROJECT"
+  incus list "$INSTANCE" --project "$PROJECT" -f csv -c s
+}
+before="$(host_snapshot)"
+refused_output="$STATE/refused-start.out"
+if operator_yard -Y "$YARD_NAME" start --yes > "$refused_output" 2>&1; then
+  die 'start continued on a set-up host without jq'
+fi
+grep -Fq "not installed on this host: jq; run yard -Y $YARD_NAME init, then repeat the command" "$refused_output" \
+  || { tail -n 40 "$refused_output" >&2; die 'start did not name jq and the command that installs it'; }
+[ "$(host_snapshot)" = "$before" ] || die 'the refused start changed the installation'
+repair_output="$STATE/repair-init.out"
+if ! operator_env DEV_UID=1357 "$LAUNCHER" -Y "$YARD_NAME" init --yes > "$repair_output" 2>&1; then
+  tail -n 160 "$repair_output" >&2 || true
+  die 'init failed on a set-up host without jq'
+fi
+grep -Fq 'install the missing packages jq' "$repair_output" && operator_env jq --version >/dev/null \
+  || die 'init did not name and install the missing jq'
+operator_yard -Y "$YARD_NAME" start --yes > "$start_output" 2>&1 \
+  || { tail -n 120 "$start_output" >&2; die 'the repeated start failed after init installed jq'; }
+[ "$(incus list "$INSTANCE" --project "$PROJECT" -f csv -c s)" = RUNNING ] || die 'the repeated start left the yard stopped'
+ok 'a set-up host without jq stops its yard, refuses its start and gets jq from the next init'
+
+info 'removing jq again while the yard runs'
+before="$(instance_snapshot)"
+remove_packages jq
+if ! operator_env DEV_UID=1357 "$LAUNCHER" -Y "$YARD_NAME" init --yes > "$repair_output" 2>&1; then
+  tail -n 160 "$repair_output" >&2 || true
+  die 'init failed on a running yard without jq'
+fi
+grep -Fq 'install the missing packages jq' "$repair_output" && operator_env jq --version >/dev/null \
+  || die 'init of the running yard did not name and install the missing jq'
+after="$(instance_snapshot)"
+[ "${after%%:*}" = RUNNING ] && [ "${after##*:}" = "${before##*:}" ] || die 'installing jq restarted the yard'
+if ! operator_env DEV_UID=1357 "$LAUNCHER" -Y "$YARD_NAME" init --yes > "$repair_output" 2>&1; then
+  tail -n 160 "$repair_output" >&2 || true
+  die 'init failed after it installed jq in place'
+fi
+grep -Fq 'Everything is already set up' "$repair_output" || die 'init did not converge after it installed jq'
+ok 'init of a running yard installs jq without a restart and then converges'
 
 printf 'ok: the public installer and first named init work before incus-admin membership is active, retaining exact approval through native operator access\n'

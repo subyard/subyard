@@ -161,7 +161,9 @@ case "${1:-}" in
     [ "${MOCK_INCUS_NETWORK_RC:-0}" = 0 ] || exit "$MOCK_INCUS_NETWORK_RC"
     printf '%s' "${MOCK_INCUS_NETWORKS:-[]}"
     ;;
-  start) printf 'start\n' >> "$MOCK_INCUS_LOG" ;;
+  start)
+    printf 'start\n' >> "$MOCK_INCUS_LOG"
+    [ -z "${MOCK_INCUS_START_ERROR:-}" ] || { printf '%s\n' "$MOCK_INCUS_START_ERROR" >&2; exit 1; } ;;
   stop) printf 'stop\n' >> "$MOCK_INCUS_LOG"; exit "${MOCK_INCUS_STOP_RC:-0}" ;;
   exec)
     if [ "${MOCK_INCUS_EXEC_HANG:-0}" = 1 ]; then
@@ -217,7 +219,7 @@ export TEST_NM_VALIDATOR="${YARD_ENGINE_PATH:-$ROOT/.build/yard}"
 cat > "$tmp/bin/dispatcher" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
-  _nm-guard-violations|_nm-guard-file-id) exec "$TEST_NM_VALIDATOR" "$@" ;;
+  _nm-guard-violations|_nm-guard-file-id|_proxy-port-hint) exec "$TEST_NM_VALIDATOR" "$@" ;;
   _nm-user-config)
     [ -z "${MOCK_NM_CLOSED:-}" ] || { printf 'closed %s\n' "$MOCK_NM_CLOSED" >&2; exit 1; }
     exec "$2" --print-config ;;
@@ -456,6 +458,22 @@ power_nm_prepare_reader || fail "sudo preparation failed before stop-error case"
 MOCK_NM_MODE=valid-then-invalid MOCK_INCUS_STOP_RC=1
 if power_start_guarded test-project test-yard incusbr0; then fail "failed fail-closed stop returned success"; fi
 case "$POWER_ERROR" in *"FAILED to stop unsafe"*) ;; *) fail "stop failure was reported as success" ;; esac
+
+# A start names a taken proxy port and its way out; any other start error stays as it was.
+reset_case
+MOCK_NM_STATE=inactive
+export MOCK_INCUS_START_ERROR='Error: Error occurred when starting proxy device: Error: Failed to listen on 192.0.2.7:32222: listen tcp 192.0.2.7:32222: bind: address already in use'
+if power_start_guarded test-project test-yard incusbr0 2>"$tmp/start.err"; then fail 'a start with a taken port passed'; fi
+[ "$(cat "$tmp/start.err")" = "$MOCK_INCUS_START_ERROR" ] || fail 'the Incus start error was lost'
+case "$POWER_ERROR" in
+  'failed to start test-project/test-yard: '*'host port 192.0.2.7:32222'*'reboot the host, then repeat the command'*'another program'*) ;;
+  *) fail "a taken port is not explained: $POWER_ERROR" ;;
+esac
+MOCK_INCUS_START_ERROR='Error: Failed to run: forkstart: exit status 1'
+if power_start_guarded test-project test-yard incusbr0 2>"$tmp/start.err"; then fail 'a failed start passed'; fi
+[ "$(cat "$tmp/start.err")" = "$MOCK_INCUS_START_ERROR" ] || fail 'another Incus start error was changed'
+[ "$POWER_ERROR" = 'failed to start test-project/test-yard' ] || fail "another start error was explained: $POWER_ERROR"
+unset MOCK_INCUS_START_ERROR
 
 for engine_case in unset missing nonexecutable; do
   reset_case

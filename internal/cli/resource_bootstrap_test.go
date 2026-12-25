@@ -510,3 +510,29 @@ func TestResourceBootstrapRetainsPendingMetadataRepairAndPreservesReadyNoOp(t *t
 		}
 	}
 }
+
+// The plan of a bring-up needs jq before its own init could install it. The
+// refusal names every missing package and comes before any change.
+func TestResourceBootstrapWithoutJQNamesInitBeforeAnyChange(t *testing.T) {
+	bin := testkit.TempDir(t)
+	fixture, applyLog := newBootstrapCommandFixture(t)
+	run := func() (int, string) {
+		var stderr bytes.Buffer
+		program := fixture.New(Options{Arguments: []string{"demo", "run", "--yes"},
+			Environment: append(slices.Clone(fixture.Environment), "PATH="+bin), InitPlatform: newInitPlatformFixture(), Stderr: &stderr})
+		return program.Run(context.Background()), stderr.String()
+	}
+	code, output := run()
+	if code != 1 || !strings.Contains(output, "not installed on this host: jq, git, curl; run yard -Y default init, then repeat the command") {
+		t.Fatalf("exit=%d stderr=%s", code, output)
+	}
+	for _, path := range []string{applyLog, filepath.Join(fixture.Root, "state", "yards", "default", "config.env"), filepath.Join(fixture.Root, "data", "resource-endpoints")} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the refused bring-up wrote %s: %v", path, err)
+		}
+	}
+	testkit.WriteFile(t, filepath.Join(bin, "jq"), []byte("#!/bin/sh\nexit 0\n"), 0o700)
+	if _, output := run(); strings.Contains(output, "not installed on this host") {
+		t.Fatalf("packages that the planned init installs were refused: %s", output)
+	}
+}

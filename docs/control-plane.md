@@ -223,7 +223,15 @@ host policy lock. Native setup captures the kernel UID and passes its resolved a
 both elevated adapters, even when ambient sudo or user names describe another caller. It rejects
 any supplied operator name that differs from that caller. Non-root Incus readiness also checks
 both fixed native ACL tools: missing tools are installed by the approved Incus stage even when
-the server is already running; unsafe existing tools fail closed.
+the server is already running; unsafe existing tools fail closed. The same stage installs a missing
+`jq`, `git` or `curl` after the network guard and the single-installation check, and the plan names
+every missing package. Before that stage `init` needs only
+Python, and the installer also `curl`, `sha256sum`, `tar`, `gzip` and `flock`. On a host without
+`jq` every configured local yard needs repair: only its `init`, which installs `jq`, `stop` and
+`shell` run, and other changing commands of that yard name that `init`. Over RPC the refusal names
+the package command. A teardown and a release update are refused before any change with the package
+command. A computer without a local installation needs no `jq` for its commands: it can be updated,
+configured for remote yards and fully uninstalled.
 This inode-bound ACL preserves ownership, mode, the mask and unrelated access;
 removing membership requires revoking this entry too. Recreating the lock or rebooting removes
 the grant. Active UFW rule files keep their existing
