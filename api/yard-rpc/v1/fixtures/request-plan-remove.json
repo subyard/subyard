@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-remove",
+  "operationId": "operation-remove",
+  "method": "operation.plan",
+  "params": {
+    "command": "remove",
+    "arguments": [
+      "Demo"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
