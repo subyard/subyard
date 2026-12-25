@@ -127,18 +127,13 @@ func pathWithout(t *testing.T, missing string) string {
 }
 
 // Init may plan the runtime of an existing yard only because its Incus stage
-// installs jq first.
+// installs jq first. Before that no handler is asked, whatever it needs.
 func TestProfileRuntimeWithoutJQWaitsForThePendingIncusStage(t *testing.T) {
-	runtime := profileRuntimeFixtureAt(t, testkit.TempDir(t), "#!/bin/sh\njq -n 1\n")
+	runtime := profileRuntimeFixtureAt(t, testkit.TempDir(t), "#!/bin/sh\necho '{\"state\":\"absent\",\"actual\":\"\",\"desired\":\"\"}'\n")
 	runtime.Environment = []string{hostTools(t)}
 	var missing *MissingHostToolError
 	if _, err := runtime.PrepareProfileRuntimes(context.Background(), false, false); !errors.As(err, &missing) {
 		t.Fatalf("converged Incus stage: %v", err)
-	}
-	current := profileRuntimeFixtureAt(t, testkit.TempDir(t), "#!/bin/sh\necho '{\"state\":\"absent\",\"actual\":\"\",\"desired\":\"\"}'\n")
-	current.Environment = runtime.Environment
-	if _, err := current.PrepareProfileRuntimes(context.Background(), false, false); err != nil {
-		t.Fatalf("handler that needs no jq: %v", err)
 	}
 	plan, err := runtime.PrepareProfileRuntimes(context.Background(), true, false)
 	if err != nil {
@@ -146,25 +141,5 @@ func TestProfileRuntimeWithoutJQWaitsForThePendingIncusStage(t *testing.T) {
 	}
 	if steps := plan.OperationSteps("project/yard"); len(steps) != 1 || steps[0].Decision != domain.StepConditional {
 		t.Fatalf("steps = %+v", steps)
-	}
-}
-
-func TestOnlyAMissingCommandIsBlamedOnJQ(t *testing.T) {
-	without := strings.TrimPrefix(hostTools(t), "PATH=")
-	for stderr, blamed := range map[string]bool{
-		"/x/handler.sh: line 12: jq: command not found\n":            true,
-		"/x/handler.sh: 12: jq: not found\n":                         true,
-		"/x/handler.sh: ligne 12 : jq : commande introuvable\n":      true,
-		"warning\n/x/handler.sh: line 3: jq: command not found\nx\n": true,
-		"jq: error (at <stdin>:1): Cannot index number\n":            false,
-		"foreign files need jq\n":                                    false,
-		"/x/handler.sh: line 12: incus: command not found\n":         false,
-	} {
-		if err := MissingJQFailure(without, []byte(stderr)); (err != nil) != blamed {
-			t.Errorf("%q: %v", stderr, err)
-		}
-	}
-	if err := MissingJQFailure(strings.TrimPrefix(hostTools(t, "jq"), "PATH="), []byte("x: line 1: jq: command not found\n")); err != nil {
-		t.Errorf("host with jq, guest without: %v", err)
 	}
 }

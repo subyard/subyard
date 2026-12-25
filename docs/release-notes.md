@@ -26,11 +26,11 @@
   that you need to install.
 - On a set-up host that lacks one of these packages, the next `yard init` can ask for root once to
   install it. Before, a missing `jq` stopped every changing command, also `yard init`, with a message
-  about credential timer files. Now only the commands that need `jq` refuse, with
-  the command that installs it.
-- An update of a set-up host from which `jq` was removed is refused before any change, with the
-  command that installs it. The updater of an older release still needs `jq`, and its `yard init`
-  does not install it.
+  about credential timer files. Now `yard init`, `yard stop` and `yard shell` run without `jq`, and
+  the other commands that change a yard name the `yard init` that installs it.
+- An update of a set-up host from which `jq` was removed, and `yard teardown`, are refused before any
+  change, with the command that installs it. The updater of an older release still needs `jq`, and
+  its `yard init` does not install it.
 - The installer no longer loads Python modules from the directory in which you run it.
 - `yard check --host` and `host.check` name the packages that `yard init` will install.
 

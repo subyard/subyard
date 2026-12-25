@@ -484,15 +484,6 @@ runuser() { shift 3; "$@"; }
         self.assertNotIn('private-sentinel-do-not-copy', str(result))
         self.assertEqual(result['diagnostics'][0]['installed'], 'unknown')
 
-    def test_host_without_jq_is_no_broker_drift(self):
-        (self.source/'runtime.py').write_bytes((Path(__file__).parents[1]/'runtime.py').read_bytes())
-        (self.source/'owner.sh').write_text('#!/bin/bash\njq -n 1 || exit 1\n')
-        (self.source/'owner.sh').chmod(0o755)
-        result = NATIVE_RUN([sys.executable, '-B', str(self.source/'runtime.py'), 'observe'],
-                            env=dict(self.environment, PATH=str(self.root)), capture_output=True, text=True, timeout=30)
-        self.assertEqual((result.returncode, result.stdout), (1, ''))
-        self.assertRegex(result.stderr, r'line 2: jq: ')
-
     def test_unknown_check_diagnostics_do_not_enter_runtime_facts(self):
         old, _ = runtime.observe()
         self.check_reason = 'private-sentinel-do-not-copy'

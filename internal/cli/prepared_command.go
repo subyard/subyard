@@ -1104,7 +1104,7 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 	prepared.setGateSubject(releasegate.Subject{Declared: true, Member: releasegate.MemberTeardown, Pending: true})
 	// Its scripts need jq after the first removal, and must not stop there.
 	if prepared.Loaded.Context.AccessKind == domain.AccessLocal {
-		if err := reconcileruntime.MissingJQ(prepared.CLI.hostToolPath()); err != nil {
+		if err := reconcileruntime.MissingJQ(prepared.CLI.hostToolPath(), ""); err != nil {
 			return err
 		}
 	}

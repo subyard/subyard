@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
@@ -333,9 +332,6 @@ func (cli *CLI) prepareResourceModeTimeout(
 			resource.ErrResourcePlanInvalid, resource.MaxPrepareOutputBytes)
 	}
 	if err != nil {
-		if missing := reconcileruntime.MissingJQFailure(cli.hostToolPath(), stderr.Bytes()); missing != nil {
-			return nil, missing
-		}
 		failureClass := resource.ErrResourcePlanInvalid
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) && exitError.ExitCode() == 2 {

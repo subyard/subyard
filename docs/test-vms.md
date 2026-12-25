@@ -699,8 +699,9 @@ access. It then runs the first plain `init` of a new named yard, with no yard fi
 beforehand and host-wide settings, including persisted power paths. It verifies native
 named socket and policy-lock ACL activation in the original prepared process, retained lock
 identity, an explicit `DEV_UID` command override, an SSH port of its own that leaves the
-default yard's unchanged, and an idempotent retry. It then removes `jq` again: a resource bring-up must
-refuse without a change, and the next `init` must install it without restarting the yard.
+default yard's unchanged, and an idempotent retry. It then removes `jq` again: `stop`
+must work, `start` must refuse without a change and name `init`, the next `init` must install `jq`,
+and the repeated `start` must work.
 It removes the marked operator ACLs, account and yard after the check:
 
 ```sh

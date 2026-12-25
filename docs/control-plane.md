@@ -226,12 +226,11 @@ both fixed native ACL tools: missing tools are installed by the approved Incus s
 the server is already running; unsafe existing tools fail closed. The same stage installs a missing
 `jq`, `git` or `curl` after the network guard and the single-installation check, and the plan names
 every missing package. Before that stage `init` needs only
-Python, and the installer also `curl`, `sha256sum`, `tar`, `gzip` and `flock`. Removing
-`jq` from a set-up host does not close the release gate: `init` installs it again, and a profile
-runtime whose handler fails only for that reason waits for that `init`. A release update of a set-up
-host, a teardown and a resource command that needs `jq` are refused before any change, with the
-package command. Only a
-resource bring-up names `init` instead.
+Python, and the installer also `curl`, `sha256sum`, `tar`, `gzip` and `flock`. On a
+host without `jq` every set-up yard needs repair: only its `init`, which installs `jq`, `stop` and
+`shell` run, and other changing commands of that yard name that `init`. A teardown and a release
+update are refused before any change with the package command. An update of a computer without a
+local installation does not need `jq`.
 This inode-bound ACL preserves ownership, mode, the mask and unrelated access;
 removing membership requires revoking this entry too. Recreating the lock or rebooting removes
 the grant. Active UFW rule files keep their existing

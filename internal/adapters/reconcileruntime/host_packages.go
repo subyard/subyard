@@ -2,7 +2,6 @@ package reconcileruntime
 
 import (
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -15,9 +14,11 @@ import (
 // and profile handlers need. Only an Incus stage that installs it may continue.
 type MissingHostToolError struct {
 	Packages []string
-	// Command installs them. Only a bring-up names init: an update can start from
+	// Command installs them. Only work on a yard names init: an update can start from
 	// an older release, whose init does not, and nobody sets up a yard to remove it.
 	Command string
+	// Yard is the set-up yard whose finding this is, if any.
+	Yard string
 }
 
 func (err *MissingHostToolError) Error() string {
@@ -26,38 +27,30 @@ func (err *MissingHostToolError) Error() string {
 }
 
 func (err *MissingHostToolError) ActivationDiagnostic() (string, string) {
-	return "not installed on this host: " + strings.Join(err.Packages, ", "), "run " + err.Command + ", then repeat the command"
+	message := "not installed on this host: " + strings.Join(err.Packages, ", ")
+	if err.Yard != "" {
+		message = "yard " + err.Yard + ": " + message
+	}
+	return message, "run " + err.Command + ", then repeat the command"
 }
 
-// MissingJQ reports a host without jq to a command that needs it.
-func MissingJQ(path string) error {
+// MissingJQ reports a host without jq to a command that needs it, or as the
+// finding of a set-up yard.
+func MissingJQ(path, yard string) error {
 	if _, found := hostruntime.FindTool("jq", path); !found {
-		return &MissingHostToolError{[]string{"jq"}, "sudo apt-get install jq"}
+		return &MissingHostToolError{[]string{"jq"}, "sudo apt-get install jq", yard}
 	}
 	return nil
 }
 
-// A shell names its script and line before a command that it did not find, in
-// words that depend on the shell and the locale.
-var jqNotFound = regexp.MustCompile(`(?m)[0-9]+ ?: jq ?: `)
-
-// MissingJQFailure is MissingJQ for a handler that failed because of it. Any
-// other failure, and every public refusal, stays the handler's own.
-func MissingJQFailure(path string, stderr []byte) error {
-	if _, _, refused := publicOwnerRefusal(stderr); refused || !jqNotFound.Match(stderr) {
-		return nil
-	}
-	return MissingJQ(path)
-}
-
-// BringUpRefusal reports a host without jq to a resource bring-up. The handler
-// needs jq for its plan, before the init of that bring-up could install it.
+// BringUpRefusal reports a host without jq to a command that needs the yard's
+// init first, which installs it.
 func BringUpRefusal(path, yard string) error {
 	missing := hostruntime.MissingPackages(path)
 	if !slices.Contains(missing, "jq") {
 		return nil
 	}
-	return &MissingHostToolError{missing, "yard -Y " + yard + " init"}
+	return &MissingHostToolError{missing, "yard -Y " + yard + " init", ""}
 }
 
 func (runtime Runtime) searchPath() string {

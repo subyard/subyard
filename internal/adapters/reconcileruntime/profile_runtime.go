@@ -331,6 +331,11 @@ func (runtime Runtime) observeProfileRuntimesWith(
 	} else if !strings.EqualFold(instance.Status, "running") {
 		return nil, fmt.Errorf("cannot inspect profile runtimes while yard state is %q", instance.Status)
 	}
+	if len(definitions) != 0 {
+		if err := MissingJQ(runtime.searchPath(), ""); err != nil {
+			return nil, err
+		}
+	}
 	outputs := make([][]byte, len(definitions))
 	diagnostics := make([][]byte, len(definitions))
 	failures := make([]error, len(definitions))
@@ -349,10 +354,6 @@ func (runtime Runtime) observeProfileRuntimesWith(
 	var refusals []error
 	for index, definition := range definitions {
 		if failures[index] != nil {
-			if err := MissingJQFailure(runtime.searchPath(), diagnostics[index]); err != nil {
-				refusals = append(refusals, err)
-				continue
-			}
 			refusals = append(refusals, runtime.profileRuntimeObservationFailure(definition, failures[index], diagnostics[index]))
 			continue
 		}

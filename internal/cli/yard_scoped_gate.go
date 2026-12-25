@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -378,6 +379,13 @@ func (cli *CLI) admitGate(
 	if admitted.kind == admissionRepair && request.family != command.FamilyShell {
 		if admitted.sources, err = cli.repairSources(ctx); err != nil {
 			return nil, outcome, inspection, nil, scoped, err
+		}
+		// Without jq only init, which installs it, and stop work. Teardown names
+		// the package command itself.
+		if !slices.Contains([]releasegate.Member{releasegate.MemberInit, releasegate.MemberInitReset, releasegate.MemberStop, releasegate.MemberTeardown}, cli.provisionalSubject(request).Member) {
+			if refusal = reconcileruntime.BringUpRefusal(cli.hostToolPath(), request.yard); refusal != nil {
+				return nil, outcome, inspection, refusal, true, nil
+			}
 		}
 	}
 	return admitted, outcome, inspection, nil, scoped, nil
