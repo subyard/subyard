@@ -48,13 +48,17 @@ func SSHPinned(program, target, knownHostsPath string, connectTimeout time.Durat
 	if !filepath.IsAbs(knownHostsPath) || strings.ContainsAny(knownHostsPath, "\r\n") {
 		return Process{}, errors.New("managed known_hosts path must be absolute")
 	}
-	return sshProcess(program, target, "", connectTimeout, []string{
+	return sshProcess(program, target, "", connectTimeout, pinnedKeyOptions(knownHostsPath))
+}
+
+func pinnedKeyOptions(knownHostsPath string) []string {
+	return []string{
 		"StrictHostKeyChecking=yes",
 		"UserKnownHostsFile=" + knownHostsPath,
 		"GlobalKnownHostsFile=/dev/null",
 		"UpdateHostKeys=no",
 		"ControlMaster=no", "ControlPath=none",
-	})
+	}
 }
 
 // SSHHostKeyAssessment asks OpenSSH itself to resolve the configured target

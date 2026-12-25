@@ -224,7 +224,7 @@ func Summary(snapshot *Snapshot, freshness Freshness) domain.OwnerYardReadiness 
 	}
 	observedAt := snapshot.ObservedAt
 	result := domain.OwnerYardReadiness{
-		Freshness:  [...]string{domain.ReadinessAbsent, domain.ReadinessOutdated, domain.ReadinessStale, domain.ReadinessCurrent}[freshness],
+		Freshness:  freshness.String(),
 		ObservedAt: &observedAt,
 	}
 	findings := make([]Record, 0, len(snapshot.Records))
@@ -255,6 +255,11 @@ const (
 	Stale
 	Current
 )
+
+// String is the freshness a client reads.
+func (freshness Freshness) String() string {
+	return [...]string{domain.ReadinessAbsent, domain.ReadinessOutdated, domain.ReadinessStale, domain.ReadinessCurrent}[freshness]
+}
 
 // Assess compares a snapshot with the reader's inputs at now.
 func Assess(snapshot *Snapshot, inputs Inputs, now time.Time) Freshness {

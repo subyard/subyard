@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/adapters/credentialmeta"
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -22,9 +23,9 @@ import (
 const (
 	pqBundleLimit     = 1 << 20
 	pqBundleEntries   = 256
-	pqStatementLimit  = 8 << 10
-	pqSignatureLimit  = 4 << 10
-	pqStatementName   = "statement.json"
+	pqStatementLimit  = credentialmeta.PQStatementLimit
+	pqSignatureLimit  = credentialmeta.PQSignatureLimit
+	pqStatementName   = credentialmeta.PQStatementName
 	pqUnknownExchange = `unknown keys exchange action "pq-statements"`
 )
 
@@ -157,41 +158,22 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 }
 
 func (runtime *Runtime) pqStatementPath(actor string) string {
-	return filepath.Join(runtime.config.Root, "pq", actor, pqStatementName)
+	return runtime.metadata().PQStatementPath(actor)
 }
 
 // storedPQStatement reads a stored statement and its signature, if present.
 func (runtime *Runtime) storedPQStatement(actor string) ([]byte, []byte, bool, error) {
-	path := runtime.pqStatementPath(actor)
-	statement, err := safefs.ReadRegular(path, safefs.ReadOptions{MaxBytes: pqStatementLimit, DenyPerm: 0o077})
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, false, nil
-	}
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("read post-quantum statement for %q: %w", actor, err)
-	}
-	signature, err := safefs.ReadRegular(path+".sig", safefs.ReadOptions{MaxBytes: pqSignatureLimit, DenyPerm: 0o077})
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("read post-quantum statement signature for %q: %w", actor, err)
-	}
-	return statement, signature, true, nil
+	return runtime.metadata().PQStatement(actor)
 }
 
 // pqRecipient is the actor's stored PQ recipient bound to keys, or empty.
 func (runtime *Runtime) pqRecipient(actor string, keys actorKeys) (string, error) {
-	payload, _, found, err := runtime.storedPQStatement(actor)
-	if err != nil || !found {
-		return "", err
-	}
-	statement, err := credential.ParsePQStatement(payload)
-	if err != nil {
-		return "", fmt.Errorf("stored post-quantum statement for %q: %w", actor, err)
-	}
-	if statement.ActorID != actor || statement.AgeRecipient != keys.AgeRecipient ||
-		statement.SigningPublic != keys.SigningPublic {
-		return "", nil
-	}
-	return statement.PQRecipient, nil
+	return runtime.metadata().PQRecipient(actor, keys.AgeRecipient, keys.SigningPublic)
+}
+
+// metadata reads the public files of this ledger without decrypting anything.
+func (runtime *Runtime) metadata() credentialmeta.Reader {
+	return credentialmeta.Reader{Root: runtime.config.Root}
 }
 
 // recipientSets resolves the classic and, when complete, PQ recipient sets.
@@ -569,19 +551,12 @@ func (runtime *Runtime) pqConflicts() ([]string, error) {
 }
 
 func (runtime *Runtime) pqEvidencePath(actor string) string {
-	return filepath.Join(runtime.quarantine, "pq", actor, pqStatementName)
+	return runtime.metadata().PQEvidencePath(actor)
 }
 
 func (runtime *Runtime) pqEvidenceStale(actor string) (bool, error) {
-	stored, _, found, err := runtime.storedPQStatement(actor)
-	if err != nil || !found {
-		return !found && err == nil, err
-	}
-	evidence, err := safefs.ReadRegular(runtime.pqEvidencePath(actor), safefs.ReadOptions{MaxBytes: pqStatementLimit, DenyPerm: 0o077})
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
-	}
-	return err == nil && bytes.Equal(stored, evidence), err
+	conflict, err := runtime.metadata().PQConflict(actor)
+	return !conflict && err == nil, err
 }
 
 // clearPQConflicts removes stale evidence files by their known names; the

@@ -212,6 +212,25 @@
       "type": "object",
       "properties": {
         "method": {
+          "const": "yard.readiness"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
           "const": "host.list"
         },
         "params": {

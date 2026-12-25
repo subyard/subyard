@@ -1176,7 +1176,7 @@ fresh_power_ledger='{"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}'
 # Pre-retirement releases run the full published v0.30.0 registry. Their version is above every
 # rollback boundary the retiring release declares, so the round trip below may roll back to it.
 pre_retirement_release="$TMP/pre-retirement-release"
-"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_release" --version 0.36.0-test \
+"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_release" --version 0.36.1-test \
   --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
   --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
 # A pre-retirement first install that stopped before its history completed is
@@ -1186,12 +1186,12 @@ pre_retirement_release="$TMP/pre-retirement-release"
 (
   retry_environment "$TMP/bootstrap-partial-ledger-home"
   protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
-  if YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.0-test \
+  if YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.1-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger.log" 2>&1; then
     fail 'pre-retirement first install unexpectedly completed with this engine'
   fi
   first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
-  [[ "$first_target" == releases/0.36.0-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
+  [[ "$first_target" == releases/0.36.1-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
     && [ ! -e "$protected/ledger.json" ] && [ ! -e "$protected/history-checkpoint.json" ] \
     || { cat "$TMP/bootstrap-partial-ledger.log" >&2; fail 'unfinished pre-retirement first install precondition was not established'; }
   launcher="$YARD_RUNTIME_ROOT/$first_target/bin/yard"
@@ -1229,14 +1229,14 @@ STUB
 # release stopped before activation keeps readable history: the retiring
 # installer replaces that unfinished update without running any older engine.
 pre_retirement_next="$TMP/pre-retirement-next"
-"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_next" --version 0.36.1-test \
+"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_next" --version 0.36.2-test \
   --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
   --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
 (
   retry_environment "$TMP/bootstrap-stopped-update-home"
   protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
   seed_completed_history "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json"
-  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.0-test \
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.1-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-base.log" 2>&1 \
     || { cat "$TMP/bootstrap-stopped-update-base.log" >&2; fail 'pre-retirement release did not install'; }
   first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
@@ -1245,11 +1245,11 @@ pre_retirement_next="$TMP/pre-retirement-next"
   chmod 0500 "$YARD_RUNTIME_ROOT"
   stopped=0
   YARD_RELEASE_BASE_URL="file://$pre_retirement_next" "$YARD_RUNTIME_ROOT/current/bin/yard" update --yes \
-    --runtime-root "$YARD_RUNTIME_ROOT" --version 0.36.1-test > "$TMP/bootstrap-stopped-update.log" 2>&1 || stopped=1
+    --runtime-root "$YARD_RUNTIME_ROOT" --version 0.36.2-test > "$TMP/bootstrap-stopped-update.log" 2>&1 || stopped=1
   chmod "$runtime_mode" "$YARD_RUNTIME_ROOT"
   [ "$stopped" = 1 ] || fail 'interrupted pre-retirement update unexpectedly completed'
   [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$first_target" ] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
-    && jq -e '.checkpoint != "complete" and (.goal.target | startswith("0.36.1-test-"))' "$protected/journal.json" >/dev/null \
+    && jq -e '.checkpoint != "complete" and (.goal.target | startswith("0.36.2-test-"))' "$protected/journal.json" >/dev/null \
     || { cat "$TMP/bootstrap-stopped-update.log" >&2; fail 'interrupted pre-retirement update precondition was not established'; }
   YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.1.0-test \
     "$release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-retry.log" 2>&1 \
@@ -1267,7 +1267,7 @@ pre_retirement_next="$TMP/pre-retirement-next"
   retry_environment "$TMP/retired-round-trip-home"
   export YARD_SHELL_RC="$HOME/.bashrc" YARD_LOGIN_RC="$HOME/.profile"
   seed_completed_history "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json"
-  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.0-test \
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.1-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/retired-round-trip-base.log" 2>&1 \
     || { cat "$TMP/retired-round-trip-base.log" >&2; fail 'full-registry predecessor did not install'; }
   predecessor="$(readlink "$YARD_RUNTIME_ROOT/current")"
@@ -1406,7 +1406,7 @@ grep -Fq 'published release identity conflicts' "$TMP/damaged-reuse.err" \
 assert_publication_cleanup
 
 # Exercise the real standalone bridge on a forward-only registry boundary.
-# Package a supported pre-retirement predecessor: the published v0.30.0
+# Package a pre-retirement predecessor above the update anchor: the published v0.30.0
 # registry up to power epoch 3, whose retained history the candidate admits.
 forward_predecessor="$TMP/forward-predecessor"
 registry="$ROOT/config/release-transition.json"
@@ -1414,7 +1414,7 @@ cp "$registry" "$TMP/forward-registry.json"
 jq '.currentEpochs["power-metadata"] = 3 |
     .migrations |= map(select(.id != "introduce-nm-device-guard-v4"))' \
   "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" > "$registry"
-"$ROOT/dev/package-engine.sh" --output-dir "$forward_predecessor" --version 0.28.1-bridge.test >/dev/null
+"$ROOT/dev/package-engine.sh" --output-dir "$forward_predecessor" --version 0.36.1-bridge.test >/dev/null
 cp "$registry" "$TMP/forward-predecessor-registry.json"
 cp "$TMP/forward-registry.json" "$registry"
 (
@@ -1426,7 +1426,7 @@ cp "$TMP/forward-registry.json" "$registry"
   chmod 02700 "$HOME/runtime-parent"
   seed_completed_history "$TMP/forward-predecessor-registry.json"
   YARD_ENGINE_PATH=/does-not-exist YARD_RELEASE_BASE_URL="file://$forward_predecessor" "$forward_predecessor/subyard-install.sh" \
-    --version 0.28.1-bridge.test --yes > "$TMP/forward-bridge-base.log"
+    --version 0.36.1-bridge.test --yes > "$TMP/forward-bridge-base.log"
   predecessor="$(readlink "$YARD_RUNTIME_ROOT/current")"
   read -r bundle_digest _ < "$bundle_two.sha256"
   selected="releases/1.1.0-test-${bundle_digest:0:12}"

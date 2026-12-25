@@ -504,18 +504,17 @@ Already accepted V2 history with legacy provenance remains readable. Process V1,
 supported V2 recovery and checkpoint-reader contracts remain independent; see the
 [support policy](legacy-migration-support.md).
 
-For releases above 0.28.x, direct update requires v0.28.0 or newer; new rollback targets must be
-at the current migration epochs, which since `power-metadata` epoch 4 excludes v0.29.0 and older.
-Sources from v0.11.0 to below that anchor first run `yard update --version 0.28.1`, then
-`yard update` again. The hop is a separate fix release of the anchor series because published
-0.28.0 can stop with a running VM yard; installs completed on 0.28.0 stay accepted. The published
-anchor, the hop and their assets remain available. After later boundary moves the refusal
-prints every hop from the installed version, and there is no new bridge release, state format or
-epoch-floor increase. Launchers that ship the update path walker (see
-[Update path](../control-plane.md#update-path)) walk that chain themselves; older launchers print it. This explicitly retires fresh
-pre-anchor migration coverage from later candidates; its full matrix stays in the v0.28.0 tag.
-Accepted history readers and exact unfinished-owner recovery remain supported. The first boundary
-release retains two physical chains through the hop and separate refusal cases. Follow
+Direct update requires the **anchor**, the oldest release to which rollback is still possible. It
+moves when a format boundary closes rollback to older releases. Since 0.43.0 it is v0.36.0: the
+credential ledger and the yard-ID stores closed rollback to v0.35.0 and older. Sources below it first
+take published **hop** releases: v0.42.0 from v0.28.0 to v0.35.x, and v0.28.1 then v0.42.0 from
+v0.11.0 to v0.27.x. The refusal prints the whole chain; launchers that ship the update path walker (see
+[Update path](../control-plane.md#update-path)) walk later chains themselves. There is no bridge
+release, state format or epoch-floor increase. The assets of v0.28.1, v0.32.0 and v0.42.0 are
+[never deleted](legacy-migration-support.md#published-assets-that-must-stay-available). Later
+candidates run no fresh migration coverage from below the anchor; it stays in the v0.28.0 and
+v0.42.0 tags.
+Accepted history readers and exact unfinished-owner recovery remain supported. Follow
 [Moving the update boundary](legacy-migration-support.md#moving-the-update-boundary) for later moves.
 
 The domain upgrade floor is expressed in epochs, separately from the source-version boundary and

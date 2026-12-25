@@ -45,12 +45,12 @@ func TestRollbackEntryAcceptsAForeignSourceRegistry(t *testing.T) {
 
 	home := testkit.TempDir(t)
 	runtimeRoot, configHome := filepath.Join(home, "runtime"), filepath.Join(home, "config")
-	successorDigest := writeSealedEquivalentRelease(t, runtimeRoot, equivalentSuccessor, "0.31.0", map[string][]byte{
+	successorDigest := writeSealedEquivalentRelease(t, runtimeRoot, equivalentSuccessor, "0.37.0", map[string][]byte{
 		"config/release-transition.json": successorPayload,
 		"config/release-rollback.json": []byte(fmt.Sprintf(`{"schemaVersion":1,"predecessorRegistryDigest":%q,"migrations":[`+
 			`{"id":"future-power-v5","down":"tolerated","reason":"the predecessor ignores the future power field"}],"profileFormats":[]}`, v030CanonicalDigest(t))),
 	})
-	targetDigest := writeSealedEquivalentRelease(t, runtimeRoot, equivalentPredecessor, "0.30.0", map[string][]byte{"config/release-transition.json": v030})
+	targetDigest := writeSealedEquivalentRelease(t, runtimeRoot, equivalentPredecessor, "0.36.0", map[string][]byte{"config/release-transition.json": v030})
 	for link, release := range map[string]string{"current": equivalentSuccessor, "previous": equivalentPredecessor} {
 		if err := os.Symlink("releases/"+release, filepath.Join(runtimeRoot, link)); err != nil {
 			t.Fatal(err)

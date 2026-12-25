@@ -24,11 +24,11 @@ import urllib.error
 import urllib.request
 
 
-# Official v0.28.0 archives: the oldest supported released caller on both CI architectures.
-MINIMUM_BASELINE = "0.28.0"
+# Official v0.36.0 archives: the oldest supported released caller on both CI architectures.
+MINIMUM_BASELINE = "0.36.0"
 MINIMUM_BASELINE_SHA256 = {
-    "amd64": "d4d3cc9919236ab2a2aac64391ae19bb8e0edbbe90f5241601c2399626c99f9e",
-    "arm64": "c99c5089a88042ca18822fcbcb66ee6eece20f6ba1e5950f6e4d513d23552e64",
+    "amd64": "f609663303aae7762abc6527481f1528f0828064ad5315246a1ba595f5520cbc",
+    "arm64": "a2c183f3a743dc4473c2d0f36b24ea1a74f8add4526c0c90e6d5f0294d81eee5",
 }
 
 
@@ -622,7 +622,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-dir", type=Path, required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--baseline-dir", type=Path, help="reuse verified official v0.28.0 assets")
+    parser.add_argument("--baseline-dir", type=Path, help="reuse verified official v0.36.0 assets")
     args = parser.parse_args()
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
     require(platform.system() == "Linux" and arch in MINIMUM_BASELINE_SHA256, "unsupported platform")

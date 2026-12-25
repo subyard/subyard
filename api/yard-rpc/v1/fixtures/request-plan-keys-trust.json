@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-keys-trust",
+  "operationId": "operation-keys-trust",
+  "method": "operation.plan",
+  "params": {
+    "command": "keys",
+    "arguments": [
+      "trust",
+      "@example-build"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

@@ -252,6 +252,22 @@
       ],
       "deprecated": null
     },
+    "yard-readiness-detail-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "credential-trust-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
     "host-check-v1": {
       "since": 7,
       "stability": "stable",
@@ -346,6 +362,9 @@
     },
     "host.list": {
       "capability": "host-list-v1"
+    },
+    "yard.readiness": {
+      "capability": "yard-readiness-detail-v1"
     },
     "host.check": {
       "capability": "host-check-v1"

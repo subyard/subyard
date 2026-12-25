@@ -18,8 +18,6 @@ STATE_ROOT="/var/tmp/subyard-newer-release-$TOKEN"
 SUCCESS_ROOT="$STATE_ROOT/success"
 MARKER="subyard-newer-release-$TOKEN"
 SUCCESS_YARD="newer-release-$TOKEN"
-SOURCE_VERSION=0.32.0
-SOURCE_BUNDLE="subyard-$SOURCE_VERSION-linux-amd64.tar.gz"
 ASSET_ROOT="$STATE_ROOT/assets"
 SOURCE_ASSETS="$ASSET_ROOT/source"
 VERSIONS=(0.99.1 0.99.2 0.99.3 0.99.4 0.99.5)
@@ -27,9 +25,8 @@ LAUNCHER=
 
 die() { printf 'release-transition-newer-release-replacement: %s\n' "$*" >&2; exit 2; }
 
-IFS=$'\t' read -r _ SOURCE_INSTALLER_SHA256 SOURCE_AMD64_SHA256 _ < <(
-  awk -F '\t' -v version="$SOURCE_VERSION" '$1 == version && $4 == "direct"' "$ROOT/dev/e2e/published-upgrade-baselines.tsv"
-) || die "missing direct release pin for $SOURCE_VERSION"
+IFS=$'\t' read -r SOURCE_VERSION SOURCE_INSTALLER_SHA256 SOURCE_AMD64_SHA256 _ < <(published_anchor)
+SOURCE_BUNDLE="subyard-$SOURCE_VERSION-linux-amd64.tar.gz"
 
 # Adoption owns user.subyard.*. Keep fixture authority outside that namespace,
 # including every inherited cleanup guard that calls project_is_marked.

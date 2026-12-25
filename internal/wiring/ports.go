@@ -115,6 +115,15 @@ type sshAgentGrants struct{ sshagentruntime.Manager }
 
 func (sshAgentGrants) ValidateKey(path string) error { return sshagentruntime.ValidateKey(path) }
 
+func (grants sshAgentGrants) CaptureLock(ctx context.Context) (sessions.CapturedGrant, error) {
+	captured, err := grants.PrepareLock(ctx)
+	if err != nil {
+		return sessions.CapturedGrant{}, err
+	}
+	return sessions.CapturedGrant{State: captured.State(), Binding: captured.Binding(),
+		Revoke: func(ctx context.Context) error { return grants.LockPrepared(ctx, captured) }}, nil
+}
+
 // SSHAgentGrants keeps the SSH-agent grant of a yard.
 func (Native) SSHAgentGrants(yard domain.Context, dispatcher string, environment []string, stdin io.Reader, stdout, stderr io.Writer) sessions.SSHAgentGrants {
 	return sshAgentGrants{sshagentruntime.Manager{Config: sshagentruntime.Config{
