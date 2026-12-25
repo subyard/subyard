@@ -352,8 +352,11 @@ something:
 Incus signals one guest process, and kills only that one when its client disconnects. Long guest work
 that installs packages therefore starts through `scripts/lib/guest-work.sh`, which runs it in the
 transient scope `subyard-guest-work.scope` and stops the whole scope on a signal or when it is killed.
-A later start waits up to 30 seconds for the scope of a killed command. Before the work, it finishes
-packages that `dpkg` reports as unfinished; the producer adapter does the same before a profile hook.
+A later start waits up to 30 seconds for the scope of a killed command. It waits as long for the
+system bus of a yard that has only just started, and then refuses. A yard whose start is over but
+which has no working bus runs the work without a scope and warns that stopping the command may leave
+it running: the work may be the repair of that yard. Before the work, the script finishes packages
+that `dpkg` reports as unfinished; the producer adapter does the same before a profile hook.
 On an exact remote operation the controller sends a `cancel` frame and waits up to two minutes for
 the owner's response. A lost connection still lets the owner finish.
 
