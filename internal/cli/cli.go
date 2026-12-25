@@ -2619,7 +2619,7 @@ func (recorder rpcErrorRecorder) Handle(ctx context.Context, call rpc.Call, emit
 		code, message = rpc.FaultOf(ctx, err).Code, err.Error()
 	}
 	recorder.recordOutcome(call, yard, code, message)
-	return result, err
+	return result, withHostRefusals(ctx, err)
 }
 
 func (recorder rpcErrorRecorder) recordOutcome(call rpc.Call, yard domain.Context, code rpc.ErrorCode, message string) {
@@ -2722,7 +2722,9 @@ func operationRPCError(fallback rpc.ErrorCode, err error) *rpc.Error {
 		domain.ActionPolicyErrorClass(err) == domain.ActionPolicyInvalid {
 		code = rpc.CodeActionPolicyInvalid
 	}
-	return rpc.RefusalError(code, err.Error(), configRefusalData(err))
+	data := configRefusalData(err)
+	data.Refusals = append(data.Refusals, hostRefusals(err)...)
+	return rpc.RefusalError(code, err.Error(), data)
 }
 
 func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.Emit) (any, error) {
@@ -2795,6 +2797,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			TargetYard *string                    `json:"targetYard,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
+			return nil, err
+		}
+		if err := handler.requireActiveRelease(); err != nil {
 			return nil, err
 		}
 		if params.StepSchema < 0 || params.StepSchema > 1 || params.StepSchema != 0 && !params.Exact {
@@ -2974,6 +2979,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if !params.Confirmed {
 			return nil, &rpc.Error{Code: rpc.CodeConfirmationRequired, Message: "execute requires confirmed=true"}
 		}
+		if err := handler.requireActiveRelease(); err != nil {
+			return nil, err
+		}
 		handler.plansMu.Lock()
 		planned, ok := handler.plans[call.OperationID]
 		exact, bound := handler.exactPlans[call.OperationID]
@@ -3064,7 +3072,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			retainCopy = true
 		}
 
-		return map[string]any{"plan": plan, "result": result}, nil
+		return map[string]any{"plan": plan, "result": handler.cli.withFollowUps(result)}, nil
 	case rpc.MethodProjectCopyFinalize:
 		var params struct {
 			Digest string `json:"digest"`
@@ -3178,6 +3186,11 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.hostList())
+	case rpc.MethodHostCheck:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostCheck(ctx))
 	case rpc.MethodHostSyncStatus:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

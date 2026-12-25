@@ -708,7 +708,36 @@
               "type": "string"
             },
             "output": {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "followUps": {
+                  "description": "What the host or the session still needs after the operation.",
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "code": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "examples": [
+                          "host-reboot-required",
+                          "new-login-required",
+                          "reconnect-required"
+                        ]
+                      },
+                      "text": {
+                        "type": "string",
+                        "maxLength": 8192
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "text"
+                    ]
+                  }
+                }
+              }
             },
             "errorCode": {
               "type": "string"

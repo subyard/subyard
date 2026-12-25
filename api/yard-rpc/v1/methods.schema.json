@@ -6,10 +6,18 @@
     {
       "type": "object",
       "properties": {
-        "method": {"const": "yard.status.profile-dashboards"},
-        "params": {"type": "object", "additionalProperties": false}
+        "method": {
+          "const": "yard.status.profile-dashboards"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false
+        }
       },
-      "required": ["method", "params"],
+      "required": [
+        "method",
+        "params"
+      ],
       "additionalProperties": false
     },
     {
@@ -23,7 +31,10 @@
           "additionalProperties": false
         }
       },
-      "required": ["method", "params"],
+      "required": [
+        "method",
+        "params"
+      ],
       "additionalProperties": false
     },
     {
@@ -202,6 +213,25 @@
       "properties": {
         "method": {
           "const": "host.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "host.check"
         },
         "params": {
           "type": "object",

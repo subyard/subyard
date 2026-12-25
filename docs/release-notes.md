@@ -94,6 +94,21 @@
   after `yard init` recreated the yard. A registration counts as leftover only when
   Incus can be read and no instance has its recorded UUID.
 
+### Installation and updates from desktop clients
+
+- `subyard-install.sh --check --json` reports what an installation would do, the active release,
+  missing tools, root access and the reasons to refuse that show before the release archive is
+  read. It changes nothing on the host.
+- The installer names all missing tools at once instead of the first one, and checks for `flock`,
+  which it always needed, before it starts.
+- Yard RPC adds `host.check`, the host preflight as data, which also answers before the first
+  `yard init`. A completed operation names what is still needed: a host reboot, a new login or a new
+  session.
+- After an update, an open Yard RPC session refuses further changes with `owner_context_changed`
+  until the client reconnects; before, it planned them with the previous release.
+- When Incus refuses an account whose login is older than its `incus-admin` membership, Yard RPC
+  errors now say so with the refusal `incus-access-new-login`.
+
 ## 0.42.1
 
 ### Connected tests with Android Gradle plugin 9.5

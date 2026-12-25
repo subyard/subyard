@@ -25,7 +25,7 @@ error codes and event names. Errors in its `release-gate` group require owner re
 An error may carry `data` (`frame.schema.json#/$defs/errorData`): every
 independent typed refusal the owner determined, in the owner's stable order. No
 capability announces it; a client detects support by the presence of `data`.
-Each refusal has a `source` (`config` or `release-gate`), a `code` of lowercase
+Each refusal has a `source` (`config`, `release-gate` or `host`), a `code` of lowercase
 letters, digits, `-` and `_`, a non-empty value-free `text`, and optionally the
 refused `resource`, a `next` step and a typed `action` (a `verb` in the same
 charset and the rendered `command`, which starts with `yard `). Configuration
@@ -41,6 +41,9 @@ within the same text bounds. Its error `message` stays self-contained for
 clients and relays that do not read `data`: one plain-text line of at most 2048
 bytes with the outcome message and release state, the next step and every cause
 with its resource and retry.
+The refusal `incus-access-new-login` (source `host`) means that this account is a
+member of the Incus group but its login is older than the membership. A client of a
+remote owner opens a new connection; on the owner itself the user logs in again.
 Other errors carry no `data`. A client skips a refusal whose `source` it does
 not know and treats the data as `incomplete`. `data` is optional: older clients
 ignore it, and older owners omit it, in which case clients keep their fixed text
@@ -150,6 +153,7 @@ engine compatibility surface, not a client fallback.
 | `settings.list` | `{}` | `settings-list.schema.json`, capability `settings-list-v1` |
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
+| `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1` |
 
@@ -213,6 +217,16 @@ through an existing owner session. The native preset loader and init preparation
 retain the target context and bootstrap; planning and discard create no yard
 registration. Confirmation, digest, expiry, single-use execution and native
 input guards remain the same. Queries keep the original session context.
+
+A successful `operation.execute` may carry `result.output.followUps`: what the host
+or the session still needs, each with an open `code` and a `text`.
+`host-reboot-required` and `new-login-required` describe the host and can repeat after
+any operation until they are done. `reconnect-required` means that another release is
+active, usually after `update`: the session still runs the previous engine. From then
+on it refuses `operation.plan` and `operation.execute` with `owner_context_changed`,
+also when another client or a terminal switched the release or the update itself ended
+with an error. Queries keep working. Start a new session through the installed `yard`
+to continue.
 
 `update --check` and `migrate --check` are read-only and have no plan: every form
 is refused with `command_not_mutating`. Query `release.readiness` for the installed
@@ -280,6 +294,15 @@ hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its
 `fingerprint`, and the time and yard count of the cached inventory. Without a
 usable cache `cachedAt` is absent. The query contacts no host and refreshes no
 cache.
+
+`host.check` is the host preflight of `yard check --host` as data. It changes nothing
+and also answers before any yard exists and in an `owner-services` session. Each
+finding has a stable `key` and a `level`: `ok`, `pending` (missing now, `init`
+resolves it), `warn` or `fail`. The key is the contract; a client may word the finding
+itself. The yard storage is reported for the session's yard, without its path; the
+yard's SSH port is not checked. `root` says whether this session can run root steps:
+`ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
+password that the session cannot ask for).
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,

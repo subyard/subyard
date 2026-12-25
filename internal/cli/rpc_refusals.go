@@ -52,6 +52,7 @@ func mutationGateRPCError(outcome *releasetransition.Outcome, inspection *releas
 	if len(refusals) == 0 {
 		add(public.Code, "", firstNonempty(public.Message, string(public.Code)), public.Action)
 	}
+	refusals = append(refusals, gateHostRefusals(public.Blockers)...)
 	return rpc.RefusalError(rpc.ErrorCode(outcome.Code), gateRPCMessage(public),
 		rpc.ErrorData{Refusals: refusals, Gate: rpcGateOutcome(public)})
 }

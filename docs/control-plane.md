@@ -344,7 +344,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.check`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -435,7 +435,9 @@ stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effe
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
-pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
+pinned SSH keys and the age of their cached inventories without contacting them. `host.check`
+(`host-check-v1`) returns the host preflight findings and the available root access, also before the
+first `init`. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
 it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
@@ -955,7 +957,10 @@ Remote CLI updates use the same owner-side flow. An RPC execution, including an
 exact pinned plan, authorizes only its stored plan and never extends consent to
 the follow-up. It returns `transition_required` with the active release, pending
 readiness and remaining plan; the controller must request and authorize a fresh
-operation plan. `update --check` is read-only, including with `--version VERSION`
+operation plan. A session whose release is no longer the active one refuses to plan
+or execute with `owner_context_changed`, so the controller first opens a new session.
+The result of a completed operation names this and other remaining needs, such as a
+host reboot, in `output.followUps`. `update --check` is read-only, including with `--version VERSION`
 and `--json`. It does not activate a release or create an update-history attempt.
 RPC refuses to plan it. What an RPC operation prints goes to the owner's stderr, never into the frames.
 

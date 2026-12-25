@@ -251,6 +251,15 @@
         "owner-services"
       ],
       "deprecated": null
+    },
+    "host-check-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -337,6 +346,9 @@
     },
     "host.list": {
       "capability": "host-list-v1"
+    },
+    "host.check": {
+      "capability": "host-check-v1"
     }
   },
   "errorCodes": {

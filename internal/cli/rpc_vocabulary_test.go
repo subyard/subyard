@@ -33,6 +33,7 @@ var rpcFixturePayloadSchemas = map[string]string{
 	"session-shell": "session-prepare.schema.json", "session-vscode": "session-prepare.schema.json",
 	"operation-execute": "core-results.schema.json#/$defs/execute", "operation-discard": "core-results.schema.json#/$defs/discard",
 	"incus-lifecycle": "incus-lifecycle.schema.json",
+	"host-check":      "host-check.schema.json", "operation-execute-follow-ups": "core-results.schema.json#/$defs/execute",
 }
 
 func rpcSchemaCompiler(t *testing.T) *jsonschema.Compiler {

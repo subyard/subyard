@@ -971,7 +971,15 @@ from Subyard and is tested in its own CI against published Subyard releases; Sub
 Veranda tests and is not gated by them. The client's UI, resource budgets, connection/trust store
 and delivery decisions are recorded there. Subyard keeps the Yard RPC contract
 [`api/yard-rpc/v1`](../../api/yard-rpc/v1/README.md) and its server and is responsible for
-providing that API without breaking it. Core bootstrap and `yard update` remain CLI/engine-only.
+providing that API without breaking it.
+
+<a id="client-install-update"></a>**Installation and update.** The release installer and the engine
+remain the only code that installs or updates Subyard; a client starts them and shows their data. It
+[runs the installer](release-publication.md#installer-contract-for-clients) with fixed arguments and
+files that it verified itself, and updates through the ordinary `operation.plan` and
+`operation.execute`. The host's state comes from `subyard-install.sh --check --json` before the
+installation and from `host.check` after it. A session never changes anything for a release that is
+no longer active: after an update the client reconnects.
 
 <a id="veranda-engine-window"></a>**Client compatibility.** Compatibility is by API, not by
 Subyard release. The negotiated protocol range is hard admission; capabilities are the runtime
