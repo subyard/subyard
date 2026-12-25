@@ -49,6 +49,15 @@ subyard_apply_profile_guest_environment_hooks() {
   done <<< "$hook_list"
 }
 
+# Sets SUBYARD_GUEST_WORK, the prefix for a long or package-changing command in the
+# yard: stopping its incus exec stops all of the work, not only one process.
+subyard_guest_work_prefix() {
+  local text
+  text="$(cat -- "${BASH_SOURCE[0]%/*}/guest-work.sh")" || return
+  # shellcheck disable=SC2034 # used by the callers
+  SUBYARD_GUEST_WORK=(bash -c "$text" subyard-guest-work)
+}
+
 path_is_broad_host_root() {
   local path="$1" operator_home="${SUBYARD_OPERATOR_HOME:-}"
   case "$path" in

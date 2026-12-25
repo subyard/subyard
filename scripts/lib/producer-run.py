@@ -568,18 +568,26 @@ def capture(mode, profile, command):
             raise ValueError("invalid profile environment")
         env_args.extend(["--env", key + "=" + value])
     separator = command.index("--")
+    owner = os.getpid()
+    if mode == "apply":
+        # Finish a package installation that an interrupted hook left half done.
+        guard = Path(__file__).with_name("guest-work.sh").read_text()
+        repair = subprocess.run([*command[:separator + 1], "bash", "-c", guard, "subyard-guest-work", "true"],
+                                stdin=subprocess.DEVNULL, preexec_fn=lambda: pdeath(owner))
+        if repair.returncode:
+            return code(repair.returncode)
     command[separator:separator] = env_args
     command[-2] = json.dumps(shared_tmp)
-    owner = os.getpid()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                                preexec_fn=lambda: pdeath(owner))
     cancelled = 0
     def interrupted(signum, _frame):
         nonlocal cancelled
         cancelled = signum
-        for child in (process,):
-            if child.poll() is None:
-                child.kill()
+        # Incus passes this on, and the guest ends the hook's whole PID namespace.
+        # A kill here would return before that has happened.
+        if process.poll() is None:
+            process.terminate()
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
