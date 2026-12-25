@@ -71,6 +71,9 @@ if [ -n "$RUNTIME_DIR" ]; then
   if grep -Eq -- '(-tags=|GOFLAGS=)' <<< "$build_info"; then
     printf 'package-engine: development tooling requires an untagged normal engine\n' >&2; exit 2
   fi
+  grep -aFq "$("$SCRIPT_DIR/build-engine.sh" --test-vms-digest)" "$artifact" || {
+    printf 'package-engine: prebuilt engine lacks the test-VM source digest of this checkout\n' >&2; exit 2;
+  }
   machine="$(readelf -h "$artifact" | sed -n 's/.*Machine: *//p')"
   case "$goarch:$machine" in amd64:*X86-64*|arm64:AArch64) ;; *) printf 'package-engine: prebuilt engine architecture differs\n' >&2; exit 2 ;; esac
   install -d -m 0755 "$RUNTIME_DIR/releases"

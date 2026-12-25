@@ -351,7 +351,7 @@ canonical_broker_release_migration_contract() {
   local runtime_root="${SUBYARD_HOME:-$HOME/.subyard}/runtime"
   local active_old_hash active_new_hash expected_hash inactive_marker
   local rolled_back_hash old_uuid new_uuid registration_record settings_before
-  local current_registration registration_archive old_yard state
+  local current_registration registration_archive old_yard state provisioned_before
 
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
     || die 'broker update fixture requires its supported synthetic base runtime'
@@ -417,41 +417,46 @@ canonical_broker_release_migration_contract() {
   [ "$rolled_back_hash" = "$active_old_hash" ] \
     || die 'runtime rollback did not restore the previous active broker engine'
 
-  # A new release recreates the registered broker instead of updating it:
-  # a new runtime with no leases, the same yard settings and registration.
+  # Both releases ship the same test-VM sources, so the update keeps the registered
+  # broker and replaces only its executable. Provisioning would rewrite its configuration.
   registration_record="$SUBYARD_HOME/services/test-vms/default.json"
   old_uuid="$(incus config get yard-test-yard volatile.uuid --project subyard-test-yard)"
   settings_before="$(sha256sum "$OWNER_YARD_DIR/test-yard/config.env" 2>/dev/null \
     || sha256sum "$OWNER_YARD_DIR/test-yard.env")"
   [ "$(jq -er .runtime_uuid "$registration_record")" = "$old_uuid" ] \
     || die 'registered broker fixture does not bind its runtime'
+  provisioned_before="$(incus exec yard-test-yard --project subyard-test-yard -- \
+    stat -c '%i %z' /etc/subyard/test-vms.env)"
   install_owner_runtime
   new_uuid="$(incus config get yard-test-yard volatile.uuid --project subyard-test-yard)"
-  [ -n "$new_uuid" ] && [ "$new_uuid" != "$old_uuid" ] \
-    || die 'release update did not recreate the registered broker'
+  [ -n "$new_uuid" ] && [ "$new_uuid" = "$old_uuid" ] \
+    || die 'release update recreated a broker whose test-VM sources did not change'
+  [ "$(incus exec yard-test-yard --project subyard-test-yard -- \
+    stat -c '%i %z' /etc/subyard/test-vms.env)" = "$provisioned_before" ] \
+    || die 'release update provisioned a broker whose test-VM sources did not change'
   [ "$(jq -er .runtime_uuid "$registration_record")" = "$new_uuid" ] \
     && [ "$(jq -er .yard "$registration_record")" = test-yard ] \
-    || die 'recreated broker lost its service registration'
+    || die 'updated broker lost its service registration'
   [ "$(sha256sum "$OWNER_YARD_DIR/test-yard/config.env" 2>/dev/null \
     || sha256sum "$OWNER_YARD_DIR/test-yard.env")" = "$settings_before" ] \
-    || die 'broker recreation changed the yard settings'
+    || die 'broker update changed the yard settings'
   [ "$(incus exec yard-test-yard --project subyard-test-yard -- \
     sha256sum /usr/local/libexec/subyard/test-vms-inner | awk '{print $1}')" = "$expected_hash" ] \
-    || die 'recreated broker does not run the new engine'
+    || die 'updated broker does not run the new engine'
   incus exec yard-test-yard --project subyard-test-yard -- \
     systemctl is-active --quiet subyard-test-vms-broker.service \
-    || die 'recreated broker service is not active'
+    || die 'updated broker service is not active'
   "$runtime_root/current/bin/yard" -Y test-yard test-vms status >/dev/null \
-    || die 'recreated broker facade status failed'
+    || die 'updated broker facade status failed'
 
   p0_yard_update "$runtime_root/current/bin/yard" \
     --runtime-root "$runtime_root" --rollback --yes >/dev/null
   [ "$("$runtime_root/current/bin/yard" version)" = "yard $P0_CURRENT_BASE_VERSION" ] \
-    || die 'recreated fixture did not restore its synthetic base runtime'
+    || die 'updated fixture did not restore its synthetic base runtime'
   [ "$(incus config get yard-test-yard volatile.uuid --project subyard-test-yard)" = "$new_uuid" ] \
     && [ "$(incus exec yard-test-yard --project subyard-test-yard -- \
       sha256sum /usr/local/libexec/subyard/test-vms-inner | awk '{print $1}')" = "$active_old_hash" ] \
-    || die 'rollback did not update the recreated broker in place'
+    || die 'rollback did not update the registered broker in place'
   old_yard="$runtime_root/current/bin/yard"
   "$old_yard" -Y test-yard teardown --yes
   current_registration="$OWNER_YARD_DIR/test-yard.env"
@@ -470,7 +475,7 @@ canonical_broker_release_migration_contract() {
       || die 'broker migration fixture has an unrelated registration archive'
     find "$registration_archive" -delete
   fi
-  printf 'ok: unregistered broker upgraded in place, registered broker recreated, inactive broker stayed inactive\n'
+  printf 'ok: unregistered and registered brokers upgraded in place, inactive broker stayed inactive\n'
 }
 
 owner_named_yard_contract() (

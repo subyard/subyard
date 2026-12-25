@@ -13,6 +13,12 @@
 - If an earlier update of such an installation is unfinished, the refusal prints how to finish it
   first.
 
+### Updates keep the test VMs
+
+- After this release, an update that does not change the test-VM broker itself keeps the test-VM yard
+  with its leases, VMs and base images and replaces only the broker's executable. Before, every
+  release deleted and rebuilt that yard.
+
 ### `yard start` without a password
 
 - On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask

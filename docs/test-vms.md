@@ -21,9 +21,15 @@ without image metadata retain their Debian behavior. Explicit selection requires
 A Subyard update recreates a registered broker whose engine changed: open SSH sessions through it
 end, its VMs, leases and base images are removed, its yard settings are kept, the registration is
 recreated with the new runtime UUID, and the next acquire builds a fresh base. Agents holding a
-lease acquire a new one. The engine is the broker's sealed engine, provisioning and recipe files;
-`E2E_*` settings, a stopped broker, host units, routes and other drift are repaired in place. A
-broker stopped by the operator is not changed. Rollback updates the broker in place.
+lease acquire a new one. The engine revision covers the Go sources of the broker
+(`internal/adapters/testvmsruntime`) and `scripts/e2e-lab/provision.sh`. A release that changes
+neither keeps the broker with its VMs, leases and base images, and replaces only its executable,
+without provisioning. A failed replacement leaves the installed executable working and names the
+command that repeats it. Changed base recipe scripts are installed in place and take effect with the
+next base build; `E2E_*` settings, a stopped broker, host units, routes and other drift are repaired
+in place. Lease base images are fetched and built at the first acquire that needs them or by an
+explicit `refresh`, never during an update. A broker stopped by the operator is not changed.
+Rollback updates the broker in place.
 Inner VM disks live in the default Incus pool on the yard root. Provisioning removes an earlier
 release's `/srv/incus-e2e` pool directory from a `/srv` volume kept by `teardown --keep-data` once
 no inner pool uses it.

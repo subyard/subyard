@@ -461,6 +461,7 @@ with tempfile.TemporaryDirectory(prefix='subyard-minimal-owner-', dir='/tmp') as
     for failed, expected in [('foreign-project', 2), ('inventory', 2), ('post-inventory', 2), ('missing-project', 2), ('instances', 2), ('nonempty', 2), ('legacy', 0), ('prerequisites', 42), ('backend', 7), ('evidence-baseline', 2), ('audit', 2), ('', 0)]:
         checkout = root/(failed or 'passed'); (checkout/'.build').mkdir(parents=True)
         (checkout/'native-state').mkdir(mode=0o700)
+        (checkout/'dev').mkdir(); (checkout/'dev/build-engine.sh').write_text('[ "$1" = --test-vms-digest ] && echo source-digest\n')
         native_config = checkout/'native-config'
         native_config.write_text('E2E_VM_STATE_DIR='+('/foreign' if failed == 'evidence-baseline' else '/var/lib/subyard/test-vms')+'\nE2E_BROKER_SOURCE=test-yard\n')
         native_config.chmod(0o644)
@@ -476,6 +477,7 @@ YARD=test-yard; OWNER_BASE_IMAGE=marked-image; MARKER=subyard-p0-123; OWNER_DIAG
 diagnostic_cpu=4; MINIMAL_OWNER=0; BROKER_INSTALLED=0; LOG={str(log)!r}; FAILED={failed!r}
 die() {{ exit 2; }}
 go() {{
+  [[ "$*" = *testvmsruntime.sourceDigest=source-digest* ]] || return 42
   printf 'compile\\n' >> "$LOG"
   printf '#!/bin/sh\\n[ "$5" = "$1" ] || exit 42\\nprintf "backend\\n" >> "$LOG"\\n[ "$FAILED" != backend ] || exit 7\\n' > "$ROOT/.build/p0-staging-owner/owner"
   chmod 0700 "$ROOT/.build/p0-staging-owner/owner"

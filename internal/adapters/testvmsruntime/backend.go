@@ -16,6 +16,10 @@ import (
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
+// sourceDigest covers the non-test Go sources of this package. dev/build-engine.sh
+// embeds it; a plain go build leaves it empty and its whole executable counts.
+var sourceDigest string
+
 type Backend struct {
 	LogicalRepositoryRoot string
 	RepositoryRoot        string
@@ -127,27 +131,28 @@ func (backend *Backend) observeReadiness(ctx context.Context, diagnostic bool) (
 	}
 	arguments = append(arguments, "--", DefaultInstalledPath, "_test-vms-worker", "doctor")
 	report, err := backend.incus(ctx, arguments...)
-	if diagnostic {
-		// Released doctors return only an exit status. Their successful silent
-		// result still proves the same readiness checks for retained runtimes.
-		if report == "" && err == nil {
-			return true, nil
-		}
+	// Released doctors return only an exit status. Their successful silent
+	// result still proves the same readiness checks for retained runtimes.
+	if diagnostic && (report != "" || err != nil) {
 		if converged, reason := parseDoctorReport(report); !converged || err != nil {
 			if converged {
 				reason = doctorFallback
 			}
 			return notReady(reason, err, nil)
 		}
-		return true, nil
+	} else if err != nil {
+		return false, nil
 	}
-	return err == nil, nil
+	if current, err := backend.recipesCurrent(ctx); err != nil || !current {
+		return notReady("installed base recipes differ", err, nil)
+	}
+	return true, nil
 }
 
 // EngineChanged reports whether the installed broker runs another engine
-// revision than this release ships. The revision covers the engine binary,
-// its provision and download helpers and its recipe bundle; yard settings,
-// power, routes and host units are separate drift that apply repairs in place.
+// revision than this release ships. The revision covers this package's sources
+// and provision.sh. Another executable of the same revision, base recipes, yard
+// settings, power, routes and host units are drift that apply repairs in place.
 func (backend *Backend) EngineChanged(ctx context.Context) (bool, error) {
 	state, err := backend.state()
 	if err != nil {
@@ -223,6 +228,36 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 			return err
 		}
 	}
+	installed, err := backend.incus(ctx, "config", "get", backend.Instance,
+		"user.subyard.test_vms_revision", "--project", backend.Project)
+	if err != nil {
+		return fmt.Errorf("inspect backend revision: %w", err)
+	}
+	sameRevision := strings.TrimSpace(installed) == state.marker
+	if err := backend.publishEngine(ctx, state); err != nil {
+		if sameRevision {
+			return NewReadinessError(backend.YardName,
+				"engine could not be replaced; the installed one keeps working", err)
+		}
+		return err
+	}
+	if sameRevision {
+		// Provisioning may restart the inner Incus under live leases, so a new
+		// executable of the same revision skips it unless other drift remains.
+		if current, err := backend.recipesCurrent(ctx); err == nil && !current {
+			if err := backend.installRecipes(ctx); err != nil {
+				return NewReadinessError(backend.YardName, "base recipes could not be replaced", err)
+			}
+		}
+		if ready, err := backend.Converged(ctx); err == nil && ready {
+			fmt.Fprintln(backend.Output, "  [ ok ] nested E2E VM engine replaced in place")
+			return nil
+		}
+	}
+	return backend.provisionBroker(ctx, state)
+}
+
+func (backend *Backend) publishEngine(ctx context.Context, state backendState) error {
 	// Publish a sibling candidate and rename it into place so active lease
 	// workers keep their old inode while the next invocation sees the new engine.
 	installCandidate := DefaultInstalledPath + ".new"
@@ -239,10 +274,12 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 			return err
 		}
 	}
-	if _, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
-		"--", "mv", "-fT", "--", installCandidate, DefaultInstalledPath); err != nil {
-		return err
-	}
+	_, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
+		"--", "mv", "-fT", "--", installCandidate, DefaultInstalledPath)
+	return err
+}
+
+func (backend *Backend) provisionBroker(ctx context.Context, state backendState) error {
 	if err := backend.installRecipes(ctx); err != nil {
 		return err
 	}
@@ -389,16 +426,12 @@ func (backend *Backend) state() (backendState, error) {
 	if err != nil {
 		return state, err
 	}
-	downloadHash, err := fileSHA256(state.downloadHelper)
-	if err != nil {
-		return state, err
-	}
-	recipeHash, err := recipeBundleDigest(backend.RepositoryRoot, backend.Dispatcher)
-	if err != nil {
-		return state, err
-	}
 	state.engineHash = engineHash
-	revision := sha256.Sum256([]byte(engineHash + "\n" + provisionHash + "\n" + downloadHash + "\n" + recipeHash + "\n"))
+	source := sourceDigest
+	if source == "" {
+		source = engineHash
+	}
+	revision := sha256.Sum256([]byte(source + "\n" + provisionHash + "\n"))
 	state.marker = strings.Join([]string{
 		state.enabled, hex.EncodeToString(revision[:]), state.image, state.cpu,
 		state.memory, state.disk, state.slotCount, state.bootTimeout,

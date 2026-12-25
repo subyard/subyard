@@ -3734,8 +3734,10 @@ services from a container or profile name. The test-vms profile owns its broker 
 
 The optional `registration_activation` binds the service to its declared native stage owner.
 A forward transition, including a same-release gate, recreates a registered runtime whose engine
-changed, as its stage owner reports, instead of updating it in place; settings and other drift
-with an unchanged engine are repaired in place by the native owner. After proving the exact registration (owner, yard,
+changed, as its stage owner reports, instead of updating it in place; another executable, settings
+and other drift with an unchanged engine revision are repaired in place by the native owner. For
+test-vms the revision is a digest of the broker's own sources, which `dev/build-engine.sh` embeds,
+and `provision.sh`; a broker of the same revision gets only the new executable. After proving the exact registration (owner, yard,
 project, instance, UUID and ownership) it interrupts the runtime's open SSH sessions with the
 approved migration stop, runs ordinary `yard -Y YARD teardown --yes`, then
 `yard service install ID --yard YARD [--pool POOL] --yes`. The plan names the interrupted sessions,

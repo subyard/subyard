@@ -896,7 +896,7 @@ owner_adapter() {
 }
 
 prepare_minimal_owner() {
-  local bootstrap="$ROOT/.build/p0-staging-owner" bootstrap_rc=0 recipes="$SUBYARD_HOME/runtime/current" inventory instances
+  local bootstrap="$ROOT/.build/p0-staging-owner" bootstrap_rc=0 recipes="$SUBYARD_HOME/runtime/current" inventory instances digest
   [ ! -L "$ROOT/.build" ] || die 'owner driver parent is a symlink'
   [ ! -e "$bootstrap" ] && [ ! -L "$bootstrap" ] || die 'owner driver staging already exists'
   install -d -m 0700 "$bootstrap"
@@ -945,7 +945,10 @@ func main() {
 	}
 }
 GOSTAGINGOWNER
-  go build -o "$bootstrap/owner" "$bootstrap/main.go"
+  # The driver must publish the same broker revision as the engine it installs.
+  digest="$(bash "$ROOT/dev/build-engine.sh" --test-vms-digest)" || die 'test-VM source digest is unavailable'
+  go build -ldflags "-X github.com/Subyard/Subyard/internal/adapters/testvmsruntime.sourceDigest=$digest" \
+    -o "$bootstrap/owner" "$bootstrap/main.go"
   inventory="$(incus project list --format csv -c n)" || die 'cannot inspect owner project inventory'
   ! grep -Fxq "$PROJECT" <<<"$inventory" || die 'owner bootstrap requires an absent project'
   owner_adapter 02-create-project.sh

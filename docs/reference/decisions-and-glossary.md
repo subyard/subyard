@@ -638,6 +638,10 @@ is an unreadable list: the operator answers a separate default-no question, and 
 previous broker for that update.
 Base images are not preserved across the recreation: they live in the deleted nested Incus project.
 Settings and other drift with an unchanged engine are repaired in place.
+The engine revision is a digest of the broker's own Go sources, embedded at build, and
+`provision.sh`; it leaves out the version and shared packages, so a release that changes neither
+only replaces the broker's executable. `scripts/lib/download.sh` is left out because it only
+transports packages, and base recipes because they are installed beside a working broker.
 Refused, unproven or failed reads never tear anything down. The pre-v0.11 test yard name
 `e2e-yard` is reserved: release activation matches it by name, skips it and warns with its
 recreation commands, so an ordinary yard must not use that name.
@@ -919,7 +923,7 @@ contracts; profile-specific acceptance belongs to profile and must remain releas
 Test VMs are an explicit core exception: the `testvmsruntime` adapter stays in core while the
 `test-vms` and `test-vms-client` profiles own their packages and tests. The broker is the same
 engine binary reached through hidden `_test-vms-*` commands, it relies on host systemd units, and
-release updates recreate it when its engine changes (#193). An architecture test pins the
+release updates recreate it when its engine revision changes (#193). An architecture test pins the
 adapter's current importers, so no new core code depends on it.
 
 Hermes profile is substrate only: users/permissions/network/persistence/generic OS

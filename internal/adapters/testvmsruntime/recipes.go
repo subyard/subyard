@@ -6,11 +6,11 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Only product-owned recipes cross this boundary. Never archive a checkout or
@@ -92,13 +92,23 @@ func recipeManifest(root, dispatcher string, archive *tar.Writer) ([]byte, error
 	return manifest.Bytes(), nil
 }
 
-func recipeBundleDigest(root, dispatcher string) (string, error) {
-	manifest, err := recipeManifest(root, dispatcher, nil)
+// recipesCurrent compares the installed recipe scripts with this release's. The
+// bundled engine is left out: it keys base images, and another executable of the
+// same revision must not rebuild them.
+func (backend *Backend) recipesCurrent(ctx context.Context) (bool, error) {
+	manifest, err := recipeManifest(backend.RepositoryRoot, backend.Dispatcher, nil)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	digest := sha256.Sum256(manifest)
-	return hex.EncodeToString(digest[:]), nil
+	installed, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
+		"--", "cat", "/usr/local/libexec/subyard/e2e-recipes/manifest.sha256")
+	if err != nil {
+		return false, err
+	}
+	scripts := func(manifest string) string {
+		return manifest[:strings.LastIndex(strings.TrimSpace(manifest), "\n")+1]
+	}
+	return scripts(installed) == scripts(string(manifest)), nil
 }
 
 func (backend *Backend) installRecipes(ctx context.Context) error {
