@@ -979,6 +979,14 @@ class Contracts(unittest.TestCase):
             m.accept_ci(FakeGitHub(identity), self.directory / "elsewhere", identity["candidate_id"], "", "ordinary",
                         None, [], None, None)
 
+    def test_publish_refuses_an_unauthorized_deferral_before_dispatch(self):
+        argv = ["release-publication", "--state-dir", str(self.directory / "publication"), "publish", "--candidate",
+                self.identity["candidate_id"], "--defer", "profile:sample", "--deferral-reason", "reason"]
+        with patch.object(sys, "argv", argv), patch.object(m, "GitHub", return_value=self.github), \
+             self.assertRaisesRegex(ValueError, "--defer requires .*--deferral-authorization-reference\nNothing was dispatched"):
+            m.main()
+        self.assertEqual(self.github.calls, [])
+
     def test_ci_only_rule_accepts_ci_preparation_hosted_and_package_results(self):
         document = {"checks": {"package": {"status": "passed"}, "verify": {"status": "passed", "execution": "ci-preparation"},
                                "profile:a": {"status": "passed", "execution": "ci-hosted"},

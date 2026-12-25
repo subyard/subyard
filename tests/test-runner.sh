@@ -56,6 +56,7 @@ chmod +x "$tmp/tools/"*
 cat > "$fixture/dev/build-engine.sh" <<'SH'
 #!/usr/bin/env bash
 set -eu
+[ "${RUNNER_FAIL_BUILD:-}" != 1 ] || exit 27
 root="$(cd "$(dirname "$0")/.." && pwd)"
 printf '#!/usr/bin/env bash\n' > "$root/.build/yard"
 chmod +x "$root/.build/yard"
@@ -83,8 +84,8 @@ for suite in preflight unit contract integration; do
 #!/usr/bin/env bash
 set -eu
 [ "$(umask)" = 0022 ]
-[ "$TMPDIR" = "$GOTMPDIR" ] && [ "$TMPDIR" = "$SUBYARD_OWNER_LOCK_ROOT" ]
-[ -d "$SUBYARD_TEST_LOG_DIR" ] && [ ! -e "$TMPDIR/fixture" ]
+[ "$TMPDIR" = "$GOTMPDIR" ] && [ "$TMPDIR" = "$SUBYARD_OWNER_LOCK_ROOT" ] || exit 1
+[ -d "$SUBYARD_TEST_LOG_DIR" ] && [ ! -e "$TMPDIR/fixture" ] || exit 1
 : > "$TMPDIR/fixture"
 # A child that reads stdin must not consume the remaining manifest entries.
 cat >/dev/null
@@ -149,6 +150,7 @@ refused 23 tests/unit.sh failure --shell
 RUNNER_FAIL_UMASK=0022 refused 24 go-race umask-failure
 RUNNER_FAIL_UMASK=0002 refused 24 go-race focused-failure
 RUNNER_FAIL_LIST=1 refused 28 go-race list-failure
+RUNNER_FAIL_BUILD=1 refused 2 build build-failure # make reports 2 for a failed recipe
 RUNNER_MISSING_TEST=TestProjectStoreConformance refused 1 go-race missing-selection
 RUNNER_VERBOSE_RESULT='--- SKIP: TestFixture' refused 1 go-long-tmpdir skipped-selection
 printf 'unlisted\n' > "$fixture/tests/unlisted.sh"

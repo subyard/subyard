@@ -2003,7 +2003,7 @@ bash -euo pipefail -c '
   p0_capacity_prepare_subtree() { :; }
   eval "$1"
   prepare_owner_go_cache
-  [ "$SUBYARD_KEYS_SYSTEMD_DIR" = "$OWNER_ROOT/key-units" ] && [ "$SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE" = 1 ]
+  [ "$SUBYARD_KEYS_SYSTEMD_DIR" = "$OWNER_ROOT/key-units" ] && [ "$SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE" = 1 ] || exit 1
   for path in "$SUBYARD_TEST_VMS_SINK_PATH" "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH" "$SUBYARD_TEST_VMS_SINK_TIMER_PATH"; do
     [[ "${path##*/}" == subyard-p0-123-test-vms-host-sink* ]]
   done

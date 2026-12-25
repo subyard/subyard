@@ -9,9 +9,6 @@ internal/adapters/testvmsruntime/events_test.go:private-key:894
 internal/adapters/testvmsruntime/events_test.go:private-key:898
 tests/ci-broker-state.sh:private-key:47
 tests/helpers/hosted-diagnostics-test.py:jwt:50
-tests/helpers/hosted-diagnostics-test.py:jwt:74
-tests/helpers/hosted-diagnostics-test.py:private-key:121
-tests/helpers/hosted-diagnostics-test.py:private-key:122
 tests/helpers/hosted-diagnostics-test.py:private-key:73
 tests/helpers/hosted-diagnostics-test.py:private-key:97
 tests/helpers/hosted-diagnostics-test.py:private-key:98
