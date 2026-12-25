@@ -356,8 +356,10 @@ A later start waits up to 30 seconds for the scope of a killed command. While a 
 up to 15 minutes for the system bus, and it refuses in a yard that is shutting down. A yard whose
 start is over but which has no working bus runs the work without a scope and warns that stopping the
 command may leave it running: the work may be the repair of that yard. Before the work, the script
-finishes packages that `dpkg` reports as unfinished; the producer adapter does the same before a
-profile hook.
+finishes packages that `dpkg` reports as unfinished and reinstalls those whose unpacking was cut off;
+the producer adapter does the same before a profile hook. If apt has no archive of such a package even
+after reading its package lists again, the script removes it when it was never configured, so that its
+user can install it anew. Otherwise it names the packages and the command to run.
 On an exact remote operation the controller sends a `cancel` frame and waits up to two minutes for
 the owner's response. A lost connection still lets the owner finish.
 

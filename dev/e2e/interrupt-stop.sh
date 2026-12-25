@@ -58,6 +58,13 @@ interrupt() { # LOG KIND YARD LEFTOVER_SECONDS COMMAND...
   native_owner python3 "$ROOT/dev/e2e/interrupt-command.py" "$kind" "subyard-$name" "yard-$name" "$log" "$limit" \
     -- "$launcher" "$@" || die "$kind during yard $*"
 }
+reinstall_needed() { # YARD
+  # The state dpkg leaves when it is killed at the end of unpacking a new package.
+  incus exec "yard-$1" --project "subyard-$1" -- sh -ec '
+    dpkg --set-selections </dev/null # takes over the journal of the killed dpkg
+    sed -i "/^Package: debian-archive-keyring\$/,/^\$/s/^Status: .*/Status: install reinstreq unpacked/" /var/lib/dpkg/status
+    dpkg-query -W -f "\${db:Status-Abbrev}" debian-archive-keyring | grep -Fqx iUR' || die "cannot cut off a package of yard $1"
+}
 packages_finished() { # YARD
   local audit
   audit="$(incus exec "yard-$1" --project "subyard-$1" -- dpkg --audit)" || die "cannot read the packages of yard $1"
@@ -108,6 +115,7 @@ yard service remove test-vms --yes
 interrupt service-install-twice int-twice test-yard 15 service install test-vms --yes
 grep -Fq 'Cleanup skipped.' "$STATE/service-install-twice.log" || die 'the second Ctrl+C did not skip the cleanup'
 interrupt service-install-closed hangup test-yard 0 service install test-vms --yes
+reinstall_needed test-yard
 yard service install test-vms --yes
 packages_finished test-yard
 

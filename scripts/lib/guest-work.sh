@@ -57,11 +57,29 @@ trap interrupted HUP INT TERM
 # shellcheck disable=SC2016 # expanded by the inner shell
 "${scope[@]}" bash -c '
   unfinished() { [ -n "$(dpkg --audit 2>/dev/null)" ] || [ -n "$(ls /var/lib/dpkg/updates 2>/dev/null)" ]; }
+  apt() { DEBIAN_FRONTEND=noninteractive apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null >&2; }
+  # Packages whose unpacking was cut off, and the version that was configured before.
+  cut_off() { dpkg-query -W -f "\${db:Status-Eflag} \${binary:Package} \${Config-Version}\n" | sed -n "s/^reinstreq //p"; }
   if command -v dpkg >/dev/null && unfinished; then
     echo "finishing an interrupted package installation in the yard" >&2
-    DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null >&2
-    DEBIAN_FRONTEND=noninteractive apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -f install </dev/null >&2
-    ! unfinished || echo "the yard still has unfinished packages; inspect them with: dpkg --audit" >&2
+    for attempt in 1 2 3; do
+      case "$attempt" in
+        2) apt update ;;
+        3) # No archive to be had. One that never worked can go: whoever needs it installs it.
+          while read -r name configured; do
+            [ -n "$configured" ] || dpkg --force-remove-reinstreq --force-depends --remove "$name" </dev/null >&2
+          done < <(cut_off) ;;
+      esac
+      # This comes first: apt refuses to work before dpkg has read its own journal.
+      DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null >&2
+      # dpkg does not configure such a package, and apt alone does not always reinstall it.
+      mapfile -t names < <(cut_off | cut -d " " -f 1)
+      [ "${#names[@]}" = 0 ] || apt -f install --reinstall "${names[@]}"
+      apt -f install
+      unfinished || break
+    done
+    ! unfinished || echo "the yard still has unfinished packages; run there as root: apt-get -f install --reinstall" \
+      $(dpkg-query -W -f "\${db:Status-Abbrev} \${binary:Package}\n" | sed -n "/^.[ inc] /!s/.* //p") >&2
   fi
   exec "$@"
 ' subyard-guest-work "$@" <&3 3<&- 9>&- &

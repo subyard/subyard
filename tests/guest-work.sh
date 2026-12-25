@@ -36,11 +36,28 @@ cat >"$TMP/bin/dpkg" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = --audit ]; then cat "$TEST_ROOT/unfinished" 2>/dev/null; exit 0; fi
 printf 'dpkg %s\n' "$*" >>"$TEST_ROOT/packages"
-: >"$TEST_ROOT/unfinished"
+case "$*" in
+  *--remove*) : >"$TEST_ROOT/cut-off" ;;
+esac
+# As in dpkg, a package that must be reinstalled keeps the rest unfinished.
+[ -s "$TEST_ROOT/cut-off" ] || : >"$TEST_ROOT/unfinished"
+SH
+cat >"$TMP/bin/dpkg-query" <<'SH'
+#!/usr/bin/env bash
+# cut-off: package and, if it was configured before, that version
+case "$*" in
+  *Eflag*) echo 'ok sound 1'; sed 's/^/reinstreq /' "$TEST_ROOT/cut-off" 2>/dev/null ;;
+  *Abbrev*) printf 'ii  sound\nrc  removed\n'; sed 's/^/iUR /; s/ [0-9]*$//' "$TEST_ROOT/cut-off" 2>/dev/null ;;
+esac
 SH
 cat >"$TMP/bin/apt-get" <<'SH'
 #!/usr/bin/env bash
 printf 'apt-get %s\n' "$*" >>"$TEST_ROOT/packages"
+case "$*" in
+  *' update') : >"$TEST_ROOT/no-lists" ;;
+  *--reinstall*) [ -s "$TEST_ROOT/no-lists" ] || [ -s "$TEST_ROOT/no-archive" ] || : >"$TEST_ROOT/cut-off" ;;
+esac
+[ -s "$TEST_ROOT/cut-off" ] || : >"$TEST_ROOT/unfinished"
 SH
 chmod +x "$TMP"/bin/*
 export PATH="$TMP/bin:$PATH"
@@ -60,13 +77,35 @@ echo 'half-configured' >"$TMP/unfinished"
 output="$(echo input | "${guard[@]}" bash -c 'cat; cat "$TEST_ROOT/packages"' 2>/dev/null)"
 case "$output" in input*'--configure -a'*'-f install'*) ;; *) fail "repair before work: $output" ;; esac
 
+# A package whose unpacking was cut off is reinstalled, and no other one. If apt has no
+# archive, it reads its lists again; then only a package that never worked is removed.
+cut_off() { # NAME PACKAGE_AND_VERSION FILE EXPECTED_CALLS EXPECTED_MESSAGE
+  : >"$TMP/no-lists"; : >"$TMP/no-archive"; : >"$TMP/packages"
+  echo "$2" >"$TMP/cut-off"
+  echo 'must be reinstalled' >"$TMP/unfinished"
+  [ -z "$3" ] || echo yes >"$TMP/$3"
+  output="$("${guard[@]}" echo ran 2>&1)" || fail "$1: status $?"
+  calls="$(sed -n 's/^dpkg .*--remove /remove /p; s/^apt-get .* update$/update/p; s/^apt-get .*--reinstall /reinstall /p' "$TMP/packages" | tr '\n' ' ')"
+  [ "$calls" = "$4" ] || fail "$1: calls '$calls'"
+  [ "$output" = "finishing an interrupted package installation in the yard
+${5}ran" ] || fail "$1: output '$output'"
+}
+cut_off 'an archive' 'cut' '' 'reinstall cut ' ''
+cut_off 'no package lists' 'cut' no-lists 'reinstall cut update reinstall cut ' ''
+cut_off 'a new package without an archive' 'cut' no-archive 'reinstall cut update reinstall cut remove cut ' ''
+cut_off 'an upgrade without an archive' 'cut 1' no-archive 'reinstall cut update reinstall cut reinstall cut ' \
+  'the yard still has unfinished packages; run there as root: apt-get -f install --reinstall cut
+'
+: >"$TMP/cut-off"; : >"$TMP/unfinished"
+
 # The work of an earlier command that is still stopping is waited for.
 printf 'busy\nbusy\n' >"$TMP/busy"
 "${guard[@]}" bash -c '[ ! -s "$TEST_ROOT/busy" ]' || fail 'did not wait for earlier work'
 
 # These cases run on a clock of their own: a pause passes at once, and a probe that
 # hangs takes its five seconds. Each line of no-bus is a failing probe and the yard's state.
-clocked=(bash -c 'sleep() { ((SECONDS += 1)); }
+clocked=(bash -c 'unset SECONDS; SECONDS=0 # no longer counts real time
+sleep() { ((SECONDS += 1)); }
 timeout() {
   [ ! -s "$TEST_ROOT/no-bus" ] || sed -n "1{s/ .*//;p}" "$TEST_ROOT/no-bus" >"$TEST_ROOT/state"
   if grep -qs "^[a-z]* hangs" <(head -n 1 "$TEST_ROOT/no-bus"); then
