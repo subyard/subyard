@@ -575,19 +575,19 @@ func TestReleasePlanNamesTheMissingHostToolBesideOtherRefusals(t *testing.T) {
 	fixture.cli.options.InitPlatform = missingToolActivationFixture{newInitPlatformFixture()}
 	keys := fixture.cli.profileActivationReconciler(releasetransition.ProcessRequest{ConfigHome: fixture.cli.env["SUBYARD_CONFIG_HOME"]}, "key-tools-runtime")
 	// One finding of the host: a yard's own finding could be set aside with that yard.
-	_, err := keys.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	_, err := keys.Observe(context.Background(), releasetransition.ReleasePair{From: "release-installed", Target: "release-current"}, releasetransition.ReleaseLinks{})
 	var refusal materializedConfigActivationError
 	if !errors.As(err, &refusal) || strings.Count(err.Error(), "not installed on this host: jq") != 1 || len(refusal.ActivationYardFindings()) != 0 {
 		t.Fatalf("observation of two yards: %v, attributed to %+v", err, refusal.ActivationYardFindings())
 	}
 	transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{
-		ConfigHome: testkit.TempDir(t), Releases: releasetransition.ReleasePair{From: "release-current", Target: "release-current"},
+		ConfigHome: testkit.TempDir(t), Releases: releasetransition.ReleasePair{From: "release-installed", Target: "release-current"},
 		RegistryPayload:     []byte(`{"schemaVersion":2,"minimumEpochs":{"settings":1},"currentEpochs":{"settings":1},"migrations":[]}`),
 		ArtifactDigest:      releasetransition.Fingerprint(strings.Repeat("d", 64)),
 		Reconcilers:         []releasetransition.V2ActivationReconciler{keys, refusingReconciler{}},
 		VerifyAuthorization: func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
 		ObserveLinks: func(context.Context) (releasetransition.ReleaseLinks, error) {
-			return releasetransition.ReleaseLinks{Active: "release-current"}, nil
+			return releasetransition.ReleaseLinks{Active: "release-installed"}, nil
 		},
 		ActivateLinks: func(context.Context, releasetransition.ReleasePair) (releasetransition.ReleaseLinks, error) {
 			return releasetransition.ReleaseLinks{Active: "release-current"}, nil

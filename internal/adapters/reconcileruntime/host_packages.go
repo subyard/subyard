@@ -28,9 +28,9 @@ func (err *MissingHostToolError) ActivationDiagnostic() (string, string) {
 	return "not installed on this host: " + strings.Join(err.Packages, ", "), "run " + err.Command + ", then repeat the command"
 }
 
-// BringUpRefusal reports a host without jq to a resource bring-up. The handler
-// needs jq for its plan, before the init of that bring-up could install it.
-func BringUpRefusal(path, yard string) error {
+// MissingJQ reports a host without jq to a command that needs it and does not
+// install it itself.
+func MissingJQ(path, yard string) error {
 	missing := hostruntime.MissingPackages(path)
 	if !slices.Contains(missing, "jq") {
 		return nil

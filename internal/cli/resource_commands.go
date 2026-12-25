@@ -336,6 +336,8 @@ func (cli *CLI) prepareResourceModeTimeout(
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) && exitError.ExitCode() == 2 {
 			failureClass = resource.ErrResourceUsageInvalid
+		} else if missing := cli.missingJQ(loaded.Context.YardName); missing != nil {
+			return nil, missing
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if detail != "" {

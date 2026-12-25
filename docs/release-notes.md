@@ -8,7 +8,8 @@
   are missing, and its plan names every package before it asks. Without `apt` it names the packages
   that you need to install.
 - On a set-up host that lacks one of these packages, the next `yard init` can ask for root once to
-  install it.
+  install it. Before, a missing `jq` stopped every changing command, also `yard init`, with a message
+  about credential timer files. Now only the commands that need `jq` refuse, and they name that `init`.
 - An update of a set-up host from which `jq` was removed is refused before any change, with the
   command that installs it. The updater of an older release still needs `jq`, and its `yard init`
   does not install it.

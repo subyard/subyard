@@ -229,11 +229,6 @@ func (runtime Runtime) InstalledRuntimePresence(ctx context.Context, id string) 
 		}
 		facts[path] = identity
 	}
-	if presence.KeyTools || presence.KeyTimer {
-		if err := runtime.requireJQ(); err != nil {
-			return ports.RuntimePresence{}, err
-		}
-	}
 	if presence.KeyTimer {
 		owned, err := runtime.scriptConverged(ctx, "install-keys-auto-sync.sh", "--check-owned")
 		if err != nil {

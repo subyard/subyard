@@ -280,7 +280,11 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 		}
 		state, err := reconciler.observeTarget(ctx, operation, target)
 		var missing *reconcileruntime.MissingHostToolError
-		if errors.As(err, &missing) {
+		if errors.As(err, &missing) && releases.From == releases.Target {
+			// A missing package is no state of the installed release. Like a
+			// stopped yard's, the runtime waits for init, which installs it.
+			state, err = ports.RuntimeObservation{State: ports.RuntimeStateDeferred}, nil
+		} else if missing != nil {
 			// A finding of the host: every yard reports the same one.
 			failures = append(failures, reconciler.hostFailure(err))
 			continue
