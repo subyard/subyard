@@ -95,7 +95,7 @@ var specs = map[string]Spec{
 	"profile":     {map[string]string{"list": VerbRead, "enable": VerbWrite, "disable": "profile disable", "setup": VerbWrite, "status": VerbRead}, options("--json", "value:--scope", "--local", "--git", "value:--field")},
 	"config": {map[string]string{"fields": VerbRead, "show": VerbRead, "paths": VerbRead, "validate": VerbEarly, "repair-alias": VerbEarly, "reduce-selection": VerbEarly,
 		"set": "config", "unset": "config", "import": "config", "edit": "config", "repair-registration": VerbWrite, "status": VerbRead, "apply": "config", "sync": "config"},
-		options("--all-local", "--json", "--check", "--adopt", "value:--host-id", "value:--checkout", "--offline", "--apply", "--init", "value:--scope", "--local", "--git", "value:-m", "value:--message")},
+		options("--all-local", "--json", "--check", "--adopt", "value:--host-id", "value:--checkout", "--offline", "--apply", "--init", "value:--scope", "--local", "--git", "--pull", "value:-m", "value:--message")},
 	"help":                {only(VerbRead), map[string]string{}},
 	"rpc":                 {only(VerbWrite), map[string]string{"--stdio": OptionFlag, "--protected-input": OptionFlag}},
 	"svc":                 {only(VerbWrite), options()},

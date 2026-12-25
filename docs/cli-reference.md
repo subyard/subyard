@@ -401,7 +401,7 @@ Disable preserves shared credentials. Status reports selection, connection and o
 inspect, author, sync and reconcile Subyard settings.
 
 ```text
-Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git] | status [--all-local] | apply [--all-local] [--yes] | sync <command>
+Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git [--pull]] | status [--all-local] | apply [--all-local] [--yes] | sync <command>
   fields  list the typed public settings contract (read-only)
   show    explain effective Subyard settings and their sources (read-only)
   paths   list configuration sources and storage roles (read-only)
@@ -410,6 +410,7 @@ Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-l
   repair-alias  canonicalize one to four explicit non-sensitive alias choices in one local scalar file; release readiness requires a separate assessment
   set     save SETTING VALUE pairs in one atomic local write (default/--local) or one commit and push (--git)
   unset   remove a local scalar override or a Git assignment (--git)
+          --pull  with set|unset --git: when the checkout is only behind, receive the new commits in the same plan
   import  save a typed file locally or commit/push it (--git)
   edit    edit a typed file with VISUAL/EDITOR; --git commits and pushes
   repair-registration <yard> [--check] [--yes]  preserve a shadowed flat registration in recovery

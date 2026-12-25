@@ -2,6 +2,7 @@ package testvmsruntime
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -30,6 +31,7 @@ type fakeIncusProject struct {
 	config    map[string]string
 	instances map[string]*fakeIncusVM
 	volumes   map[string]bool
+	devices   map[string]map[string]string
 }
 
 type fakeIncusVM struct {
@@ -162,8 +164,12 @@ func (fake *fakeIncus) incus(args []string) (string, error) {
 	case "profile":
 		if args[1] == "device" && project != nil {
 			switch args[2] {
-			case "list":
-				return "root\neth0\n", nil
+			case "add":
+				if project.devices[args[4]] != nil {
+					return "", errors.New("the device already exists")
+				}
+				project.devices[args[4]] = map[string]string{"type": args[5]}
+				return "", nil
 			case "set":
 				return "", nil
 			}
@@ -180,7 +186,8 @@ func (fake *fakeIncus) project(args []string) (string, error) {
 	project := fake.projects[name]
 	if args[1] == "create" && project == nil {
 		fake.projects[name] = &fakeIncusProject{
-			config: incusSettings(args, "-c"), instances: make(map[string]*fakeIncusVM),
+			devices: make(map[string]map[string]string),
+			config:  incusSettings(args, "-c"), instances: make(map[string]*fakeIncusVM),
 			volumes: make(map[string]bool),
 		}
 		return "", nil
@@ -327,6 +334,9 @@ func (fake *fakeIncus) query(path string) (string, error) {
 		return "", err
 	}
 	project := fake.projects[request.Query().Get("project")]
+	if request.Path == "/1.0/profiles/default" && project != nil {
+		return fakeJSON(map[string]any{"devices": project.devices}), nil
+	}
 	parts := strings.Split(strings.TrimPrefix(request.Path, "/1.0/instances/"), "/")
 	if project == nil || project.instances[parts[0]] == nil {
 		return "", fmt.Errorf("instance query %s not found", path)

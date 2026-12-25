@@ -79,7 +79,7 @@ remove_route() {
     incus config unset "$YARD_INSTANCE_NAME" "$deferred" "${PROJ[@]}" >/dev/null
   fi
   if jq -e '.live != null' <<< "$state" >/dev/null; then
-    incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null
+    incus_detach_route "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$device" || return 1
   fi
   if jq -e '.receipt != ""' <<< "$state" >/dev/null; then
     incus config unset "$YARD_INSTANCE_NAME" "$receipt" "${PROJ[@]}" >/dev/null

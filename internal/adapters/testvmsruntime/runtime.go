@@ -584,18 +584,18 @@ func (runtime *Runtime) ensureProject(ctx context.Context) error {
 			return err
 		}
 	}
-	devices, err := runtime.incus(ctx, "profile", "device", "list", "default", "--project", cfg.Project)
+	devices, err := runtime.profileDevices(ctx)
 	if err != nil {
 		return err
 	}
 	if cfg.systemContainer() {
-		for _, device := range nonemptyLines(devices) {
+		for device := range devices {
 			if device != "root" && device != "eth0" {
 				return fmt.Errorf("unexpected profile device %q in container lease project", device)
 			}
 		}
 	}
-	if !linePresent(devices, "root") {
+	if devices["root"] == nil {
 		if _, err := runtime.incus(ctx, "profile", "device", "add", "default", "root",
 			"disk", "pool=default", "path=/", "--project", cfg.Project); err != nil {
 			return err
@@ -605,7 +605,7 @@ func (runtime *Runtime) ensureProject(ctx context.Context) error {
 		"size", cfg.Disk, "--project", cfg.Project); err != nil {
 		return err
 	}
-	if !linePresent(devices, "eth0") {
+	if devices["eth0"] == nil {
 		if _, err := runtime.incus(ctx, "profile", "device", "add", "default", "eth0",
 			"nic", "network="+cfg.Network, "name=eth0", "--project", cfg.Project); err != nil {
 			return err
@@ -1307,6 +1307,23 @@ func writeAtomic(path string, payload []byte, mode os.FileMode) error {
 func regularNonempty(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// profileDevices reads the default profile's devices from the API, because
+// `incus profile device list` prints a table since Incus 7.7. A missing device
+// map is an unreadable profile, never one without devices.
+func (runtime *Runtime) profileDevices(ctx context.Context) (map[string]map[string]string, error) {
+	body, err := runtime.incus(ctx, "query", "/1.0/profiles/default?project="+url.QueryEscape(runtime.Config.Project))
+	if err != nil {
+		return nil, err
+	}
+	var profile struct {
+		Devices map[string]map[string]string `json:"devices"`
+	}
+	if json.Unmarshal([]byte(body), &profile) != nil || profile.Devices == nil {
+		return nil, fmt.Errorf("devices of the default profile in project %q are unreadable", runtime.Config.Project)
+	}
+	return profile.Devices, nil
 }
 
 func linePresent(value, line string) bool {

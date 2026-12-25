@@ -129,13 +129,12 @@ case "${1:-} ${2:-} ${3:-}" in
     # policy is written before that boot without a stop.
     case " $* " in *' --vm '*) : > "$MOCK_INSTANCE_FILE.fresh" ;; esac ;;
   'profile get default') ;;
-  'config device list')
+  'query /1.0/instances/yard?project=subyard ')
     # A device this run removed and did not re-add is gone.
-    if [ -s "$MOCK_INSTANCE_FILE.removed" ]; then
-      tr ' ' '\n' <<<"$MOCK_INCUS_DEVICES" | grep -Fvx -f "$MOCK_INSTANCE_FILE.removed" || :
-    else
-      tr ' ' '\n' <<<"$MOCK_INCUS_DEVICES"
-    fi
+    removed="$(cat "$MOCK_INSTANCE_FILE.removed" 2>/dev/null || :)"
+    jq -n --arg names "$MOCK_INCUS_DEVICES" --arg removed "$removed" \
+      '{devices: ({eth0: {type: "nic", network: "incusbr0", "ipv4.address": "10.80.0.10"}} +
+        (($names | split(" ")) - ($removed | split("\n")) | map({key: ., value: {}}) | from_entries))}'
     ;;
   'config device get')
     case "${5:-}:${6:-}" in
@@ -211,9 +210,6 @@ case "${1:-} ${2:-} ${3:-}" in
         printf '2: eth0    inet 10.80.0.10/24 brd 10.80.0.255 scope global eth0\n' ;;
       *) printf 'unexpected incus call: %s\n' "$*" >&2; exit 90 ;;
     esac
-    ;;
-  'query /1.0/instances/yard?project=subyard ')
-    printf '%s\n' '{"devices":{"eth0":{"type":"nic","network":"incusbr0","ipv4.address":"10.80.0.10"}}}'
     ;;
   *) printf 'unexpected incus call: %s\n' "$*" >&2; exit 90 ;;
 esac

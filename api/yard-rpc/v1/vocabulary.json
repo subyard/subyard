@@ -326,6 +326,14 @@
       ],
       "deprecated": null
     },
+    "config-set-pull-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
     "operation-output-v1": {
       "since": 7,
       "stability": "stable",

@@ -56,11 +56,14 @@ tools_ready() {
 }
 
 render_receipt() {
-  jq -n --arg age "$AGE_VERSION" --arg sops "$SOPS_VERSION" --arg age_archive "$age_sha" --arg sops_archive "$sops_sha" \
-    --arg age_binary "$(sha256sum "${1:-$AGE_BIN}" | cut -d' ' -f1)" \
-    --arg keygen_binary "$(sha256sum "${2:-$AGE_KEYGEN_BIN}" | cut -d' ' -f1)" \
-    --arg sops_binary "$(sha256sum "${3:-$SOPS_BIN}" | cut -d' ' -f1)" \
-    '{schema:1,age:$age,sops:$sops,age_archive:$age_archive,sops_archive:$sops_archive,age_binary:$age_binary,keygen_binary:$keygen_binary,sops_binary:$sops_binary}'
+  # Without jq: the release gate checks this receipt before init can install jq.
+  python3 -I -X utf8 -c 'import json, sys
+names = "age sops age_archive sops_archive age_binary keygen_binary sops_binary".split()
+print(json.dumps({"schema": 1, **dict(zip(names, sys.argv[1:], strict=True))}, indent=2))' \
+    "$AGE_VERSION" "$SOPS_VERSION" "$age_sha" "$sops_sha" \
+    "$(sha256sum "${1:-$AGE_BIN}" | cut -d' ' -f1)" \
+    "$(sha256sum "${2:-$AGE_KEYGEN_BIN}" | cut -d' ' -f1)" \
+    "$(sha256sum "${3:-$SOPS_BIN}" | cut -d' ' -f1)"
 }
 
 case "${1:-}" in

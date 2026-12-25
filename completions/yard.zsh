@@ -198,8 +198,14 @@ _yard() {
           elif [[ ${words[2]} == set ]]; then
             _arguments '--scope[persistent scope]:scope:(shared host yard)' \
               '--local[save locally (default)]' '--git[save, commit and push in Git]' \
+              '--pull[with --git, receive newer commits first]' \
               '--yes[skip confirmation]' '1:setting:' '2:value:'
-          elif [[ ${words[2]} == unset || ${words[2]} == edit ]]; then
+          elif [[ ${words[2]} == unset ]]; then
+            _arguments '--scope[persistent scope]:scope:(shared host yard)' \
+              '--local[save locally (default)]' '--git[save, commit and push in Git]' \
+              '--pull[with --git, receive newer commits first]' \
+              '--yes[skip confirmation]' '1:setting:'
+          elif [[ ${words[2]} == edit ]]; then
             _arguments '--scope[persistent scope]:scope:(shared host yard)' \
               '--local[save locally (default)]' '--git[save, commit and push in Git]' \
               '--yes[skip confirmation]' '1:setting:'

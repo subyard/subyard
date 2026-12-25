@@ -343,7 +343,7 @@ withdraw() {
   fi
   if [ "$gone" != 1 ] && [ -n "$state" ]; then
     if [ "$current_device" != null ]; then
-      incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
+      incus_detach_route "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$device" || exit 2
       current_device=null
     fi
     if [ -n "$marker" ]; then
@@ -489,7 +489,7 @@ fi
 [ "$withdrawn" = 0 ] || withdraw
 if [ "$adopt" = 1 ] && [ -z "$url" ]; then
   # An adopted device without a route goes; with one, the record below makes it this yard's.
-  incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
+  incus_detach_route "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$device" || exit 2
   current_device=null
 fi
 if [ -n "$url" ]; then

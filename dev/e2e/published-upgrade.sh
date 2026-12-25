@@ -521,11 +521,10 @@ seed_openlit_leftovers() {
 }
 
 verify_openlit_leftovers_removed() {
-  local devices
   [ -z "$(incus config get "$INSTANCE" user.subyard.openlit_dashboard --project "$PROJECT")" ] \
     || die 'the update kept the OpenLIT dashboard marker'
-  devices="$(incus config device list "$INSTANCE" --project "$PROJECT")" || die 'cannot list the yard devices'
-  ! grep -Fxq openlit-dashboard <<<"$devices" || die 'the update kept the OpenLIT dashboard listener'
+  incus query "/1.0/instances/$INSTANCE?project=$PROJECT" \
+    | jq -e '.devices | has("openlit-dashboard") | not' >/dev/null || die 'the update kept the OpenLIT dashboard listener'
   openlit_leftovers verify || die 'the update kept OpenLIT guest leftovers'
   guest rm -f /usr/local/bin/docker
   ok 'the update removed the OpenLIT leftovers and kept everything else'

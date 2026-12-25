@@ -103,16 +103,13 @@ done
 # --- 3. seed the project's default profile (root disk + nic) -----------------
 # restricted.devices.nic defaults to "managed", so a managed bridge ('$INCUS_NETWORK') is allowed.
 echo "Default profile (root + nic):"
-prof_device_exists() {
-  incus profile device list default --project "$INCUS_PROJECT" 2>/dev/null | grep -x >/dev/null "$1"
-}
-if prof_device_exists root; then
+if incus_has_device profile default "$INCUS_PROJECT" root; then
   ok "root disk already on default profile"
 else
   incus profile device add default root disk pool="$ROOT_POOL" path=/ --project "$INCUS_PROJECT" >/dev/null
   ok "added root disk (pool '$ROOT_POOL')"
 fi
-if prof_device_exists eth0; then
+if incus_has_device profile default "$INCUS_PROJECT" eth0; then
   ok "eth0 nic already on default profile"
 else
   incus profile device add default eth0 nic network="$INCUS_NETWORK" --project "$INCUS_PROJECT" >/dev/null

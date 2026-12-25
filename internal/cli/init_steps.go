@@ -54,8 +54,8 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 				if disclosure := execution.bridgeConversionConsequence(); disclosure != "" {
 					desired += "; " + disclosure
 				}
-				if os.Getuid() != 0 {
-					desired += "; install ACL tools if missing for native socket and policy lock access"
+				if disclosure := execution.hostPackagesConsequence(); disclosure != "" {
+					desired += "; " + disclosure
 				}
 				appendStep("init.stage.incus", "owner default Incus server", desired,
 					"native VerifyStage incus confirms operator access, server API, storage and bridge", desired, native.Converged, native.Conditional)
@@ -418,13 +418,33 @@ func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime 
 	return nil
 }
 
+func (execution *initExecution) incusStagePending() bool {
+	return (execution.mode == initReconcile || execution.mode == initReset) && slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+		return step.Stage.ID == ports.ReconcileStageIncus && !step.Converged
+	})
+}
+
+// assessHostPackages records the packages that the pending Incus stage installs.
+func (execution *initExecution) assessHostPackages(runtime reconcileruntime.Runtime) (err error) {
+	execution.hostPackages = nil
+	if execution.incusStagePending() {
+		execution.hostPackages, err = runtime.IncusStagePackages()
+	}
+	return err
+}
+
+func (execution *initExecution) hostPackagesConsequence() string {
+	if len(execution.hostPackages) == 0 {
+		return ""
+	}
+	return "install the missing packages " + strings.Join(execution.hostPackages, ", ")
+}
+
 // assessBridgeConversion records whether the pending Incus stage changes the
 // host bridge's IPv4 filter. Reset runs that stage as well.
 func (execution *initExecution) assessBridgeConversion(ctx context.Context, runtime reconcileruntime.Runtime) error {
 	execution.bridgeConversion = reconcileruntime.BridgeConversionNone
-	if execution.mode != initReconcile && execution.mode != initReset || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
-		return step.Stage.ID == ports.ReconcileStageIncus && !step.Converged
-	}) {
+	if !execution.incusStagePending() {
 		return nil
 	}
 	conversion, err := runtime.BridgeFirewallConversion(ctx)

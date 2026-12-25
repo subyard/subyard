@@ -93,9 +93,12 @@ Orca unit itself, stopped and disabled before the link goes. One fixed-path list
 removal, the runtime observer's link check and the refresh's link refusal: a symbolic link at any of
 those paths is a stale installation that the refresh refuses inside the yard. It never invokes an
 installed Orca helper itself; the only guest helper that runs is the main unit's own `ExecStopPost`
-(`orca-ingress down`) while systemd stops it, and it touches no other path; an unreceipted
-`orca-server` device and an unowned nft table, including one without Orca's marked input chain, are
-left untouched with a warning, and Orca daemon scopes are stopped on a best-effort basis inside the
+(`orca-ingress down`) while systemd stops it, and it touches no other path. An `orca-server` device
+without a receipt goes only when it has exactly the shape Orca publishes; `orca down` decides the
+same way. Any other one belongs to someone else: it stays with a warning that its port may still be
+published and the command that removes it, and is not an unmet item. `orca up` refuses beside such a
+device before it changes anything. An unowned nft table, including one
+without Orca's marked input chain, is left untouched with a warning, and Orca daemon scopes are stopped on a best-effort basis inside the
 guest, while a yard that Incus cannot reach is a non-zero result. Orca state under
 `/srv/agents/orca`, the `orca-ide` package and lingering are kept. It exits zero only when the
 route, Orca's own ingress table, the three units and every fixed path are gone, and a failed Incus

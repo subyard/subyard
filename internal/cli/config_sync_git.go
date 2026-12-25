@@ -134,6 +134,14 @@ func (cli *CLI) prepareConfigGitCandidate(
 	return candidate, nil
 }
 
+// checkoutConfigUpstream moves an isolated candidate to the fetched upstream.
+func (cli *CLI) checkoutConfigUpstream(ctx context.Context, candidate *configGitCandidate) error {
+	if err := cli.configGitRun(ctx, candidate.checkout, "checkout", "--quiet", "--detach", candidate.remoteCommit); err != nil {
+		return fmt.Errorf("prepare upstream candidate: %w", err)
+	}
+	return nil
+}
+
 func (candidate *configGitCandidate) cleanup() {
 	if candidate == nil || candidate.parent == "" ||
 		filepath.Dir(candidate.checkout) != candidate.parent ||

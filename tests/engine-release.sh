@@ -822,7 +822,7 @@ cp "$TMP/full-inventory.before" "$full_inventory"
     "$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json" >/dev/null
   [ -x "$YARD_BIN_DIR/yard" ] || fail 'supported bootstrap retry did not publish entrypoints'
 )
-# A proven cold host needs neither Incus, Go nor privilege escalation to install
+# A proven cold host needs neither Incus, Go, jq nor privilege escalation to install
 # the CLI and commit its reader boundary. Retained state is tested by Incus's probe.
 (
   export HOME="$TMP/bootstrap-cold-home" SUBYARD_OPERATOR_HOME="$TMP/bootstrap-cold-home"
@@ -832,16 +832,18 @@ cp "$TMP/full-inventory.before" "$full_inventory"
   export SUBYARD_INCUS_SOCKET='' INCUS_SOCKET='' INCUS_DIR="$TMP/bootstrap-cold-incus-state"
   native_tools="$TMP/bootstrap-cold-tools"
   mkdir "$native_tools"
-  for tool in bash dirname uname jq sha256sum tar gzip cp chmod mv mktemp cut install readlink basename ln sed awk sort find env date id getent python3 cat head stat tr grep wc realpath flock rm cmp comm mkdir rmdir sync script; do
+  for tool in bash dirname uname sha256sum tar gzip cp chmod mv mktemp cut install readlink basename ln sed awk sort find env date id getent python3 cat head stat tr grep wc realpath flock rm cmp comm mkdir rmdir sync script; do
     ln -s "$(command -v "$tool")" "$native_tools/$tool"
   done
+  checker="$(command -v jq)"
   export PATH="$native_tools"
+  ! command -v jq >/dev/null || fail 'cold host fixture has jq'
   printf -v bootstrap_cmd '%q ' "$release/subyard-install.sh"
   printf 'ы\nн\n' | SHELL=/bin/bash script --echo never -qefc "$bootstrap_cmd" /dev/null > "$TMP/bootstrap-cold.log" 2>&1
   [ "$(grep -Fc 'Proceed? [y/N]' "$TMP/bootstrap-cold.log")" = 2 ] &&
     [ "$(grep -Fc 'Unrecognized answer; asking again.' "$TMP/bootstrap-cold.log")" = 1 ] ||
     fail 'cold bootstrap did not retry before accepting the layout answer'
-  jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
+  "$checker" -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
     "$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json" >/dev/null
   [ -x "$YARD_BIN_DIR/yard" ] || fail 'cold bootstrap did not publish entrypoints'
   # The sealed engine answers the read-only history verdict without a repository.
@@ -849,7 +851,7 @@ cp "$TMP/full-inventory.before" "$full_inventory"
   (cd / && env -i "PATH=$native_tools" "$active_release/bin/yard-engine" _history-compatibility \
     "$YARD_RUNTIME_ROOT" "$SUBYARD_CONFIG_HOME" "$(basename -- "$active_release")") > "$TMP/bootstrap-cold-history.json" \
     || fail 'sealed engine did not admit its own active history'
-  jq -e '.schemaVersion == 1 and .kind == "identity" and .registry == "identical" and .admitted == true and .refusals == []' \
+  "$checker" -e '.schemaVersion == 1 and .kind == "identity" and .registry == "identical" and .admitted == true and .refusals == []' \
     "$TMP/bootstrap-cold-history.json" >/dev/null || fail 'sealed history verdict is not identity'
 )
 # An installed Incus this account cannot reach (no incus-admin, or membership not

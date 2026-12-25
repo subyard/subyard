@@ -19,7 +19,10 @@ set -euo pipefail
 case "$1" in
   list) if [ "${HERDR_TEST_RUNNING:-no}" = yes ]; then printf 'fixture,RUNNING\n'; fi ;;
   info) [ "${HERDR_TEST_RUNNING:-no}" = yes ] ;;
-  query) printf '%s\n' "$HERDR_TEST_ROUTE" ;;
+  query)
+    if [ "${HERDR_TEST_DETACH:-ok}" = ok ] && grep -q '^config device remove ' "$HERDR_TEST_CALLS" 2>/dev/null; then
+      jq -c 'del(.devices["herdr-ssh"]) | .devices //= {}' <<< "$HERDR_TEST_ROUTE"
+    else printf '%s\n' "$HERDR_TEST_ROUTE"; fi ;;
   config) printf '%s\n' "$*" >> "$HERDR_TEST_CALLS" ;;
   exec)
     shift 5
@@ -390,6 +393,7 @@ SUBYARD_RESOURCE_MODE=verify SUBYARD_RESOURCE_STEPS="$steps" "$handler" restart 
   SUBYARD_RESOURCE_ACTION=pair-revoke "$handler" pair --revoke "$key"
   grep -Fxq 'revoke client key' "$HERDR_TEST_CALLS"
 )
+: > "$HERDR_TEST_CALLS"
 
 (
   # Host keys: the owner key, two bare new keys, a granted key, an RSA key the yard
@@ -510,6 +514,16 @@ SUBYARD_RESOURCE_MODE=verify SUBYARD_RESOURCE_STEPS="$steps" "$handler" restart 
   "$handler" down | jq -e '.changed' >/dev/null
 )
 HERDR_TEST_CORE=down "$handler" down | jq -e '.changed and (.consequences[0] | contains("unavailable"))' >/dev/null
+# A route that stays attached keeps its receipt, and down fails.
+: > "$HERDR_TEST_CALLS"
+if result=$(HERDR_TEST_DETACH=ignored SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=fixture "$handler" down 2>&1); then exit 1; fi
+grep -Fq 'its port is still published' <<< "$result"
+if grep -q '^config unset ' "$HERDR_TEST_CALLS"; then exit 1; fi
+# Down removes a Herdr-shaped route that has no receipt: the security check names this command.
+: > "$HERDR_TEST_CALLS"
+HERDR_TEST_ROUTE=$(jq -c 'del(.config)' <<< "$HERDR_TEST_ROUTE") HERDR_TEST_CORE=stopped SUBYARD_RESOURCE_MODE=apply \
+  SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=fixture "$handler" down >/dev/null 2>&1
+grep -Fxq 'config device remove fixture herdr-ssh --project fixture' "$HERDR_TEST_CALLS"
 : > "$HERDR_TEST_CALLS"
 if result=$(HERDR_TEST_CORE=down SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=fixture "$handler" down 2>&1); then exit 1; fi
 [[ "$result" == *'Core shutdown could not be verified'* ]]

@@ -2,7 +2,7 @@
 # 01-install-incus.sh — Phase 1: install Incus, grant the operator incus-admin,
 # init a dir pool under $HOME/.subyard. A named socket ACL activates the approved
 # operator immediately while the parent retains its exact plan. Self-elevates via sudo.
-# QEMU and conntrack are installed only for VM yards.
+# Installs jq, git and curl if missing. QEMU and conntrack are installed only for VM yards.
 # Env: SUBYARD_USER, SUBYARD_HOME, STORAGE_POOL, STORAGE_PATH, INCUS_BRIDGE, MIN_INCUS_VER.
 # Flags: -y; --zabbly (install/upgrade incus from the Zabbly LTS-6.0 repo, for nested Docker);
 #        --upgrade-only (only ensure incus >= MIN_INCUS_VER, skip group/storage/init).
@@ -169,7 +169,7 @@ else
     vm_qemu_note=("Install qemu-system-x86 and conntrack for VM yards if missing (apt).")
   fi
   announce "Subyard Phase 1 — install & initialize Incus" \
-    "Install the 'incus' package if missing (apt)." \
+    "Install the packages 'jq', 'git', 'curl', 'incus' and 'acl' if missing (apt)." \
     "${restart_notes[@]}" \
     "${vm_qemu_note[@]}" \
     "Add user '$OPERATOR_USER' to group 'incus-admin' — this grants Incus access ≈ root on this host." \
@@ -216,6 +216,29 @@ if [ "$OPERATOR_USER" != root ] && [ -e "$operator_incus_config" ]; then
     find "$operator_incus_config" -xdev -uid 0 \
       -exec chown -h "$OPERATOR_USER:$OPERATOR_GROUP" {} +
     ok "repaired operator ownership of $operator_incus_config"
+  fi
+fi
+
+# --- 0. ensure the tools that every later step uses --------------------------
+# A minimal system lacks some of them. Add the Incus repository only after curl.
+if [ "$UPGRADE_ONLY" != 1 ]; then
+  missing_packages=()
+  for host_tool in jq git curl; do
+    command -v "$host_tool" >/dev/null 2>&1 || missing_packages+=("$host_tool")
+  done
+  if [ "${#missing_packages[@]}" -gt 0 ]; then
+    echo "Dependencies: ${missing_packages[*]}"
+    command -v apt-get >/dev/null 2>&1 \
+      || die "no apt-get; install these packages and re-run: ${missing_packages[*]}"
+    info "apt-get update"
+    apt-get update -qq || warn "apt-get update failed; trying the known package lists"
+    info "installing ${missing_packages[*]}"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing_packages[@]}" \
+      || die "could not install ${missing_packages[*]}"
+    for host_tool in "${missing_packages[@]}"; do
+      command -v "$host_tool" >/dev/null 2>&1 || die "$host_tool is unavailable after its installation"
+    done
+    ok "installed ${missing_packages[*]}"
   fi
 fi
 

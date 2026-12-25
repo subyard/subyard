@@ -85,6 +85,18 @@ case "${1:-}" in
   info) [ ! -e "$state_root/missing-yard" ] ;;
   list) if [ -e "$state_root/yard-stopped" ]; then printf '%s,STOPPED\n' "$2"; else printf '%s,RUNNING\n' "$2"; fi ;;
   file) exit 1 ;;
+  query)
+    # Like Incus, a missing yard has no device map. Chosen reads of the map can fail.
+    [ ! -e "$state_root/missing-yard" ] || exit 1
+    [ ! -e "$state_root/fail-device-list" ] || exit 1
+    [ ! -e "$state_root/fail-device-list-started" ] || [ ! -e "$service" ] || exit 1
+    if [ -e "$state_root/fail-device-list-calls" ]; then
+      calls="$(( $(cat "$state_root/device-list-count" 2>/dev/null || printf 0) + 1 ))"
+      printf '%s\n' "$calls" >"$state_root/device-list-count"
+      ! grep -qx "$calls" "$state_root/fail-device-list-calls" || exit 1
+    fi
+    if [ -f "$route" ]; then printf '{"devices":{"orca-server":{}}}\n'; else printf '{"devices":{}}\n'; fi
+    ;;
   config)
     if [ "${2:-}" = get ]; then
       # Chosen reads of one key fail with Incus's own transport status.
@@ -103,16 +115,6 @@ case "${1:-}" in
       exit 0
     fi
     case "${2:-} ${3:-}" in
-      'device list')
-        # An empty device list succeeds, as Incus does. Chosen calls can fail.
-        [ ! -e "$state_root/fail-device-list" ] || exit 1
-        if [ -e "$state_root/fail-device-list-calls" ]; then
-          calls="$(( $(cat "$state_root/device-list-count" 2>/dev/null || printf 0) + 1 ))"
-          printf '%s\n' "$calls" >"$state_root/device-list-count"
-          ! grep -qx "$calls" "$state_root/fail-device-list-calls" || exit 1
-        fi
-        if [ -f "$route" ]; then printf 'orca-server\n'; fi
-        ;;
       'device get')
         [ -f "$route" ] || exit 1
         case "${6:-}" in
@@ -140,7 +142,7 @@ case "${1:-}" in
         done
         printf '%s\n%s\n' "$listen" "$connect" > "$route"
         ;;
-      'device remove') rm -f "$route" ;;
+      'device remove') [ -e "$state_root/ignore-remove" ] || rm -f "$route" ;;
     esac
     ;;
   exec)
@@ -612,6 +614,7 @@ MOCK
 
 cat >"$TMP/bin/ss" <<'MOCK'
 #!/usr/bin/env bash
+[ ! -e "$(dirname "$0")/../port-occupied" ] || printf 'LISTEN 0 5 127.0.0.1:17678 0.0.0.0:*\n'
 exit 0
 MOCK
 
@@ -2082,6 +2085,19 @@ rm -f "$TMP/fail-service-ready"
 assert_down 'readiness failure rollback'
 assert_guest_staging_clean 'readiness failure rollback'
 
+# A device read that fails once the service runs, in the publication or in the rollback, does not
+# end the rollback: the service still stops and the closing message names the unread route.
+for fault in '' fail-service-ready; do
+  touch "$TMP/fail-device-list-started" ${fault:+"$TMP/$fault"}
+  if ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >"$TMP/rollback-read.out" 2>&1; then
+    fail "up accepted a failed device read ($fault)"
+  fi
+  rm -f "$TMP/fail-device-list-started" ${fault:+"$TMP/$fault"}
+  assert_down "rollback with a failed read ($fault)"
+  grep -Fq "the owner route may still be published, run 'yard orca down'" "$TMP/rollback-read.out" \
+    || { cat "$TMP/rollback-read.out" >&2; fail "the rollback did not report the unread route ($fault)"; }
+done
+
 if ORCA_ADVERTISE_HOST='https://bad/path' ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/invalid.out" 2>&1; then
   fail 'unsafe advertised hostname was accepted'
@@ -2343,7 +2359,7 @@ printf '4\n' >"$TMP/fail-device-list-calls"
 rm -f "$TMP/device-list-count"
 touch "$TMP/fail-guest-transport"
 if run_orca remove --yes >"$TMP/remove-continue.out" 2>&1; then fail 'orca remove concealed a failed confirmation read'; fi
-grep -Fq 'cannot confirm the owner route removal' "$TMP/remove-continue.out" &&
+grep -Fq "cannot confirm that route 'orca-server' is detached" "$TMP/remove-continue.out" &&
   grep -Fq 'could not reach the yard to stop the Orca daemon scopes' "$TMP/remove-continue.out" &&
   grep -Fq 'Orca removal is incomplete' "$TMP/remove-continue.out" \
   || { cat "$TMP/remove-continue.out" >&2; fail 'orca remove stopped before its final listing'; }
@@ -2428,22 +2444,86 @@ rm -f "$TMP/fail-nft-delete"
 run_orca remove --yes >/dev/null || fail 'orca remove did not converge after a failed ingress table removal'
 rm -f "$TMP/keep-ingress-on-stop"
 assert_orca_removed 'orca remove after a failed ingress table removal'
-# An unreceipted orca-server device and an unowned nft table are left untouched
-# with a warning; they are not Orca's to remove.
+# An unowned nft table is left untouched with a warning; it is not Orca's to remove.
 ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
 printf foreign >"$TMP/nft-mode"
 run_orca remove --yes >"$TMP/remove-foreign.out" 2>&1 || { cat "$TMP/remove-foreign.out" >&2; fail 'orca remove with an unowned nft table failed'; }
 grep -Fq 'left the unowned nft table inet subyard_orca untouched' "$TMP/remove-foreign.out" || fail 'an unowned nft table was not reported'
 [ -e "$ORCA_TEST_INGRESS" ] || fail 'orca remove deleted an unowned nft table'
 rm -f "$TMP/nft-mode" "$TMP/ingress"
-printf 'tcp:127.0.0.1:17678\ntcp:127.0.0.1:6768\n' >"$ORCA_TEST_ROUTE"
-run_orca remove --yes >"$TMP/remove-device.out" 2>&1 || { cat "$TMP/remove-device.out" >&2; fail 'orca remove with an unreceipted device failed'; }
-grep -Fq "left the unreceipted device 'orca-server' untouched" "$TMP/remove-device.out" || fail 'an unreceipted device was not reported'
-[ -e "$ORCA_TEST_ROUTE" ] || fail 'orca remove deleted an unreceipted device'
-rm -f "$ORCA_TEST_ROUTE"
+# A device without a receipt goes when it has exactly Orca's shape: an earlier release's down
+# could drop the receipt and leave the route published. Any other device is not Orca's: the plan
+# does not announce its removal, it stays with a warning that names the command which removes it,
+# and Orca's own work still succeeds.
+foreign_text="device 'orca-server' of another owner stays attached to yard 'yard'; its port may still be published. If it is not needed, remove it: incus config device remove yard orca-server --project subyard"
+for verb in down remove; do
+  printf 'tcp:127.0.0.1:17678\ntcp:127.0.0.1:6768\n' >"$ORCA_TEST_ROUTE"
+  run_orca "$verb" --yes >"$TMP/device.out" 2>&1 || { cat "$TMP/device.out" >&2; fail "orca $verb refused a leftover route of its own shape"; }
+  [ ! -e "$ORCA_TEST_ROUTE" ] || fail "orca $verb left the leftover route published"
+  for shape in 'tcp:127.0.0.1:17678 tcp:127.0.0.1:22' 'tcp:0.0.0.0:17678 tcp:127.0.0.1:6768'; do
+    ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
+    rm -f "$TMP/config-user.subyard.resource.orca-server"
+    printf '%s\n' $shape >"$ORCA_TEST_ROUTE"
+    SUBYARD_RESOURCE_MODE=prepare "$ROOT/config/profiles/orca/resources/orca/handler.sh" "$verb" 2>/dev/null |
+      jq -e '.steps[] | select(.id == "route") | .decision == "skip"' >/dev/null || fail "the orca $verb plan announced the removal of a foreign device ($shape)"
+    run_orca "$verb" --yes >"$TMP/device.out" 2>&1 || { cat "$TMP/device.out" >&2; fail "orca $verb failed on a foreign device ($shape)"; }
+    grep -Fq "$foreign_text" "$TMP/device.out" \
+      || { cat "$TMP/device.out" >&2; fail "orca $verb did not report a foreign device"; }
+    ! grep -Fq 'unpublished' "$TMP/device.out" || fail "orca $verb claimed that a foreign route is closed"
+    [ -e "$ORCA_TEST_ROUTE" ] || fail "orca $verb deleted a foreign device"
+    [ ! -e "$ORCA_TEST_SERVICE" ] || fail "orca $verb left the service running beside a foreign device"
+    rm -f "$ORCA_TEST_ROUTE"
+  done
+done
+# Up refuses a foreign device before its first change, in the plan and in the apply, whether the
+# service runs or not and even when that device holds Orca's port. That is its only message.
+for service in stopped running; do
+  if [ "$service" = running ]; then
+    rm -f "$ORCA_TEST_ROUTE" "$TMP/port-occupied"
+    ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
+  fi
+  rm -f "$TMP/config-user.subyard.resource.orca-server"
+  printf 'tcp:127.0.0.1:17678\ntcp:127.0.0.1:22\n' >"$ORCA_TEST_ROUTE"
+  touch "$TMP/port-occupied"
+  for mode in prepare apply; do
+    : >"$ORCA_TEST_LOG"
+    if ORCA_ADVERTISE_HOST=127.0.0.1 ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE="$mode" SUBYARD_RESOURCE_ACTION=up \
+      SUBYARD_OPERATION_ID=orca-foreign-up "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/device.out" 2>&1; then
+      fail "orca up $mode accepted a foreign device ($service)"
+    fi
+    [ "$(wc -l <"$TMP/device.out")" -eq 1 ] && grep -Fq "$foreign_text" "$TMP/device.out" \
+      || { cat "$TMP/device.out" >&2; fail "orca up $mode did not report only the foreign device ($service)"; }
+    ! grep -Eq 'systemctl (start|stop|restart|enable|disable)|apt-get|config (set|unset|device (add|remove))|subyard-install-file' "$ORCA_TEST_LOG" \
+      || { cat "$ORCA_TEST_LOG" >&2; fail "orca up $mode changed the yard beside a foreign device ($service)"; }
+    [ "$service" = stopped ] || [ -e "$ORCA_TEST_SERVICE" ] || fail "orca up $mode stopped the service beside a foreign device"
+  done
+done
+rm -f "$ORCA_TEST_ROUTE" "$TMP/port-occupied"
+run_orca down --yes >/dev/null
+# Up replaces a leftover of its own shape, for example after the port changed.
+printf 'tcp:127.0.0.1:17000\ntcp:127.0.0.1:6768\n' >"$ORCA_TEST_ROUTE"
+ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >"$TMP/device.out" 2>&1 || { cat "$TMP/device.out" >&2; fail 'orca up refused a leftover route of its own shape'; }
+grep -Fxq 'tcp:127.0.0.1:17678' "$ORCA_TEST_ROUTE" || fail 'orca up kept the leftover route'
+# Down and remove report success only when a read shows that the route is gone.
+for verb in down remove; do
+  ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
+  touch "$TMP/ignore-remove"
+  if run_orca "$verb" --yes >"$TMP/stuck.out" 2>&1; then fail "orca $verb reported success while the route was attached"; fi
+  grep -Fq 'its port is still published' "$TMP/stuck.out" || { cat "$TMP/stuck.out" >&2; fail "orca $verb did not report the published port"; }
+  [ -s "$TMP/config-user.subyard.resource.orca-server" ] || fail "orca $verb dropped the receipt of an attached route"
+  rm -f "$TMP/ignore-remove"
+  run_orca "$verb" --yes >/dev/null || fail "orca $verb did not converge on rerun"
+  [ ! -e "$ORCA_TEST_ROUTE" ] || fail "orca $verb left the route published"
+done
 # An Incus failure is a non-zero result without classification.
 ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
 touch "$TMP/fail-device-list"
+# An unread route is unknown: status goes on with its report, and readiness gives no answer.
+run_orca status >"$TMP/status-unread.out" 2>&1 || { cat "$TMP/status-unread.out" >&2; fail 'a failed device read ended orca status'; }
+grep -Fq 'owner route unreadable' "$TMP/status-unread.out" && grep -Fq 'automatic project hook' "$TMP/status-unread.out" \
+  || { cat "$TMP/status-unread.out" >&2; fail 'orca status did not report an unread route as unknown'; }
+if "$ROOT/config/profiles/orca/resources/orca/handler.sh" readiness >"$TMP/readiness-unread.json"; then fail 'orca readiness answered without the route'; fi
+[ ! -s "$TMP/readiness-unread.json" ] || fail 'orca readiness printed a state for an unread route'
 if run_orca remove --yes >"$TMP/remove-incus.out" 2>&1; then fail 'orca remove concealed an Incus failure'; fi
 ! grep -Fq 'subyard-profile-runtime-diagnostic-v1' "$TMP/remove-incus.out" || fail 'orca remove classified an Incus failure'
 rm -f "$TMP/fail-device-list"
