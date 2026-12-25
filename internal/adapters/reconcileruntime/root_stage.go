@@ -195,11 +195,12 @@ func (runtime Runtime) rootEnvironment(environment []string) []string {
 	}), authorized+"1")
 }
 
-// refuseUnforeseenRoot runs a stage in a session where nobody can answer a
-// prompt. A root step that StageRoot did not foresee then fails in its script
-// and ends as the refusal of authorize.
-func (runtime Runtime) refuseUnforeseenRoot(ctx context.Context, stage func(Runtime) error) error {
-	if !runtime.noRootPrompts || runtime.rootRefusal != "" || runtime.rootGranted.Load() {
+// askUnforeseenRoot runs a stage whose scripts cannot ask: they run in the
+// background of the terminal, or nobody is there. A root step that StageRoot did
+// not foresee fails in its script. Then authorize asks, or refuses, and the
+// stage runs again.
+func (runtime Runtime) askUnforeseenRoot(ctx context.Context, stage func(Runtime) error) error {
+	if runtime.rootGranted == nil || runtime.rootRefusal != "" || runtime.rootGranted.Load() {
 		return stage(runtime)
 	}
 	directory, err := os.MkdirTemp("", "subyard-root-")
@@ -219,15 +220,12 @@ func (runtime Runtime) refuseUnforeseenRoot(ctx context.Context, stage func(Runt
 	if refusal := runtime.authorizeRoot(ctx, strings.TrimSpace(string(why))); refusal != nil {
 		return fmt.Errorf("%w (%v)", refusal, err)
 	}
-	return err
+	return stage(runtime)
 }
 
 // WithRootAuthorization makes every root step of a stage ask authorize first,
-// right before it: the last guard when nothing foresaw the step. Without
-// prompts, a script's root step that still did not ask is refused; with them,
-// the script asks at the operator's terminal itself.
-func (runtime Runtime) WithRootAuthorization(prompts bool, authorize func(context.Context, string) error) Runtime {
-	runtime.noRootPrompts = !prompts
+// right before it: the last guard when nothing foresaw the step.
+func (runtime Runtime) WithRootAuthorization(authorize func(context.Context, string) error) Runtime {
 	granted := &atomic.Bool{}
 	runtime.rootGranted = granted
 	runtime.AuthorizeRoot = func(ctx context.Context, why string) error {

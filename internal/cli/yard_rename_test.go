@@ -145,7 +145,7 @@ func TestYardRenameCheckAndRename(t *testing.T) {
 func TestYardRenamePendingJournalGatesAndRecovers(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
 	plan, err := yardrename.Prepare(yardrename.Facts{ConfigHome: fixture.ConfigHome, DataHome: fixture.DataHome, OperatorHome: fixture.Home, Old: "vpn", New: "work",
-		Environment: map[string]string{}, Project: "subyard-vpn", Instance: "yard-vpn"})
+		Environment: map[string]string{}, Profiles: []string{"github"}, Project: "subyard-vpn", Instance: "yard-vpn"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,21 @@ func TestYardRenamePendingJournalGatesAndRecovers(t *testing.T) {
 	if other.Code == 0 || !strings.Contains(other.Stderr, "run yard -Y vpn rename work to finish it first") {
 		t.Fatalf("other rename with a pending rename = %+v", other)
 	}
-	resumed := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	// The recovery puts the services back, so it asks first; a refused password changes nothing.
+	bin := testkit.TempDir(t)
+	refuseRootPassword(t, bin)
+	var calls []string
+	options := Options{Incus: incus, Executor: incus, Arguments: []string{"-Y", "vpn", "rename", "work", "--yes"},
+		ProfileRuntime: func(config.Loaded) ProfileServiceRuntime {
+			return renameProfileRuntime{calls: &calls, applyRoot: "publish a route"}
+		}}
+	if code := asRootless(fixture.New(options), true).Run(context.Background()); code == 0 || len(calls) != 0 {
+		t.Fatalf("recovery without the password = %d, calls %v", code, calls)
+	}
+	if _, pending, err := yardrename.Pending(fixture.ConfigHome); err != nil || !pending {
+		t.Fatalf("journal after the refusal: pending=%v err=%v", pending, err)
+	}
+	resumed := fixture.Run(options, "-Y", "vpn", "rename", "work", "--yes")
 	if resumed.Code != 0 || !strings.Contains(resumed.Stdout, "rolled back") || !strings.Contains(resumed.Stdout, "Yard renamed: vpn -> work") {
 		t.Fatalf("resumed rename = %+v", resumed)
 	}
@@ -217,15 +231,15 @@ func writeTestYardID(t *testing.T, configHome, name string) string {
 
 type renameProfileRuntime struct {
 	calls *[]string
-	// root is what the removal of the services needs root for.
-	root string
+	// What the removal and the return of the services need root for.
+	root, applyRoot string
 }
 
 func (runtime renameProfileRuntime) ProfileServiceRoot(_ context.Context, _ string, remove bool) string {
 	if remove {
 		return runtime.root
 	}
-	return ""
+	return runtime.applyRoot
 }
 
 func (runtime renameProfileRuntime) ProfileServiceConverged(context.Context, string) (bool, error) {
@@ -259,6 +273,12 @@ func TestYardRenameMovesProfileOwnerServices(t *testing.T) {
 	}
 }
 
+func refuseRootPassword(t *testing.T, bin string) {
+	t.Helper()
+	writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
 // The owner scripts run in the background of the terminal and cannot ask themselves.
 func TestYardRenameWithoutTheRootPasswordKeepsProfileOwnerServices(t *testing.T) {
 	for _, test := range []struct {
@@ -269,15 +289,11 @@ func TestYardRenameWithoutTheRootPasswordKeepsProfileOwnerServices(t *testing.T)
 	}{{"refused password", true, "take a route down", false}, {"no terminal", false, "take a route down", true}, {"no root work", true, "", true}} {
 		fixture, incus, _ := yardRenameFixture(t)
 		fixture.Write(filepath.Join(fixture.DataHome, "github-broker", "vpn.json"), "{}\n")
-		bin := testkit.TempDir(t)
-		writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
-		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		refuseRootPassword(t, testkit.TempDir(t))
 		var calls []string
 		program := fixture.New(Options{Incus: incus, Executor: incus, Arguments: []string{"-Y", "vpn", "rename", "work", "--yes"},
-			ProfileRuntime: func(config.Loaded) ProfileServiceRuntime { return renameProfileRuntime{&calls, test.root} }})
-		program.effectiveUID = func() int { return 1000 }
-		program.operatorTerminal = func() bool { return test.terminal }
-		code := program.Run(context.Background())
+			ProfileRuntime: func(config.Loaded) ProfileServiceRuntime { return renameProfileRuntime{calls: &calls, root: test.root} }})
+		code := asRootless(program, test.terminal).Run(context.Background())
 		if test.renamed != (code == 0) || test.renamed != (len(calls) == 2) {
 			t.Fatalf("%s: rename = %d, calls %v", test.name, code, calls)
 		}

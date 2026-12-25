@@ -361,8 +361,9 @@ if child == 0:
     os.execvp("bash", ["bash", "-c", '''. "$POWER_LIB"
         power_operator_terminal && exit
         sudo() { return 1; }
-        power_authorize && exit 2
-        case "$POWER_ERROR" in *"repeat the yard command"*) exit 1 ;; *) exit 3 ;; esac'''])
+        power_background_group || exit 4
+        root_ready "test" && exit 2
+        case "$ROOT_REFUSED" in *"never given; run"*) exit 1 ;; *) exit 3 ;; esac'''])
 print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 PY
 )"

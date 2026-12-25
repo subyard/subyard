@@ -586,6 +586,28 @@ func TestScopedProfileSetupPromptDeclineAndCredentialOnlyApply(t *testing.T) {
 	}
 }
 
+// The key ledger of a setup asks before its stage starts.
+func TestScopedProfileSetupAsksBeforeItsKeysNeedRoot(t *testing.T) {
+	cli, _, _, output := scopedProfileSetupFixture(t)
+	source := filepath.Join(testkit.TempDir(t), "download.pem")
+	writeProfileSetupPEM(t, source)
+	cli.options.Stdin = strings.NewReader("42\n987\n" + source + "\n")
+	cli.options.Prompt = &testkit.Prompt{Answers: []bool{true}}
+	platform := rootPlatformFixture{newInitPlatformFixture(), map[ports.ReconcileStageID]string{ports.ReconcileStageKeys: "keep a timer running"}}
+	platform.converged[ports.ReconcileStageKeys] = false
+	cli.options.InitPlatform = platform
+	refuseRootPassword(t, testkit.TempDir(t))
+	prepared, err := prepareScopedProfile(t, asRootless(cli, true), "setup", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Close()
+	if code := cli.runPreparedCommand(context.Background(), prepared, false); code == 0 || len(platform.applied) != 0 ||
+		!strings.Contains(output.String(), "needs root to keep a timer running") {
+		t.Fatalf("setup=%d applied=%v %s", code, platform.applied, output)
+	}
+}
+
 func TestScopedProfileFirstEditPreservesDeclaredDefaultPeers(t *testing.T) {
 	_, cli, _, _, path, output := newScopedProfileFixture(t, "SSH_PORT=2222\n")
 	peer := filepath.Join(cli.options.RepositoryRoot, "config/profiles/peer")

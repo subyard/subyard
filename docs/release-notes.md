@@ -13,8 +13,9 @@
 - `yard profile enable` and `disable`, profile setup, `yard rename` and the restart that moves a yard's
   `/tmp` to disk ask for the root password only when a step needs it, and before they start work on the
   host, not in the middle of it.
-- A repeated command first finishes packages that an interrupted installation left half done inside
-  the yard.
+- A repeated command first finishes packages that its interrupted predecessor left half done inside
+  the yard. Other unfinished packages stay as they are, also those that a command of an older release
+  left: the command names them and what to run in the yard.
 - During the update from an older release, that release still drives the update: after Ctrl+C the
   prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
 

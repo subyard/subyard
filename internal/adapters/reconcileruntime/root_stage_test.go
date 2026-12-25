@@ -150,7 +150,7 @@ func TestApplyStageAsksForRootRightBeforeItsWork(t *testing.T) {
 	fixture := newRootStageFixture(t)
 	var asked []string
 	refusal := errors.New("not authorized")
-	runtime := fixture.runtime.WithRootAuthorization(true, func(_ context.Context, why string) error {
+	runtime := fixture.runtime.WithRootAuthorization(func(_ context.Context, why string) error {
 		asked = append(asked, why)
 		return refusal
 	})
@@ -176,31 +176,34 @@ func TestApplyStageAsksForRootRightBeforeItsWork(t *testing.T) {
 	}
 }
 
-// Root work that StageRoot missed: without prompts it fails at once as the typed
-// refusal; at a terminal the script asks itself.
+// Root work that StageRoot missed: the stage stops, authorize asks for it, and
+// the stage runs again or ends as the typed refusal.
 func TestUnforeseenRootWorkOfAStage(t *testing.T) {
 	library, err := filepath.Abs("../../../scripts/lib-power.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, prompts := range []bool{false, true} {
+	for _, refusal := range []error{errors.New("not authorized"), nil} {
 		fixture := newRootStageFixture(t)
-		fixture.tool(t, "bin/sudo", "exit 1")
+		granted := strconv.Quote(fixture.calls + ".granted")
+		fixture.tool(t, "bin/sudo", "[ -e "+granted+" ]")
 		fixture.tool(t, "scripts/profile-services.sh", `[ "$1" = --yes ] || exit 0
 . `+library+`
-root_never_prompts || { echo prompt >>`+strconv.Quote(fixture.calls)+`; exit 0; }
-root_ready "install a unit" || exit 1`)
-		refusal := errors.New("not authorized")
+root_never_prompts || exit 9
+root_ready "install a unit" || exit 1
+echo installed >>`+strconv.Quote(fixture.calls))
 		var asked []string
-		runtime := fixture.runtime.WithRootAuthorization(prompts, func(_ context.Context, why string) error {
+		runtime := fixture.runtime.WithRootAuthorization(func(_ context.Context, why string) error {
 			asked = append(asked, why)
+			if refusal == nil {
+				testkit.WriteFile(t, fixture.calls+".granted", nil, 0o600)
+			}
 			return refusal
 		})
 		err := runtime.ApplyStage(context.Background(), ports.ReconcileStageProfileServices)
 		calls, _ := os.ReadFile(fixture.calls)
-		if prompts && (err != nil || string(calls) != "prompt\n" || len(asked) != 0) ||
-			!prompts && (!errors.Is(err, refusal) || len(calls) != 0 || !slices.Equal(asked, []string{"install a unit"})) {
-			t.Fatalf("prompts=%t: %v asked=%q calls=%q", prompts, err, asked, calls)
+		if !errors.Is(err, refusal) || (refusal == nil) != (string(calls) == "installed\n") || !slices.Equal(asked, []string{"install a unit"}) {
+			t.Fatalf("refusal=%v: %v asked=%q calls=%q", refusal, err, asked, calls)
 		}
 	}
 }
@@ -210,7 +213,7 @@ func TestEnsureNetworkPolicyAsksForItsRootWork(t *testing.T) {
 	fixture := newRootStageFixture(t)
 	fixture.policy.stage = yardnetwork.StagePlan{Work: true, Root: "apply the VM CPU weight"}
 	refusal := errors.New("not authorized")
-	runtime := fixture.runtime.WithRootAuthorization(false, func(_ context.Context, why string) error {
+	runtime := fixture.runtime.WithRootAuthorization(func(_ context.Context, why string) error {
 		return fmt.Errorf("%s: %w", why, refusal)
 	})
 	if err := runtime.ensureNetworkPolicy(context.Background()); !errors.Is(err, refusal) || !strings.Contains(err.Error(), "CPU weight") {
@@ -223,7 +226,7 @@ func TestEgressAsRootAsksFirst(t *testing.T) {
 	applied := false
 	refusal := errors.New("not authorized")
 	service := &yardnetwork.Service{ApplyEgressAsRoot: func(context.Context) error { applied = true; return nil }}
-	runtime := Runtime{NetworkPolicy: service}.WithRootAuthorization(true, func(context.Context, string) error { return refusal })
+	runtime := Runtime{NetworkPolicy: service}.WithRootAuthorization(func(context.Context, string) error { return refusal })
 	guarded := runtime.NetworkPolicy.(*yardnetwork.Service)
 	if err := guarded.ApplyEgressAsRoot(context.Background()); !errors.Is(err, refusal) || applied {
 		t.Fatalf("egress rules changed without authorization: %v %t", err, applied)

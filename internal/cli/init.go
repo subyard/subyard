@@ -1573,7 +1573,7 @@ func (execution *initExecution) authorizeRoot(ctx context.Context, cli *CLI, dia
 	}
 	execution.rebuildPlatform(cli)
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
-		execution.platform = runtime.WithRootAuthorization(cli.rootPrompts(), func(ctx context.Context, why string) error {
+		execution.platform = runtime.WithRootAuthorization(func(ctx context.Context, why string) error {
 			return cli.authorizeRootSteps(ctx, diagnostics, operation, []rootStep{{why: why}})
 		})
 	}

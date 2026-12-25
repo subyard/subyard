@@ -21,6 +21,10 @@ VERSION = "subyard-producer-v4"
 LEGACY_VERSION = "subyard-producer-v3"
 
 
+# The mark of guest-work.sh: work that may have left packages unfinished.
+MARK = Path("/var/lib/subyard/guest-work-running")
+
+
 def report_failure(error):
     message = "operation failed; inspect preserved storage before retrying"
     for _ in range(4):
@@ -322,6 +326,9 @@ def worker(kind, lock, data, original_ns, bindings, bridge, command):
         # Use systemctl's documented route through the guest's existing bus.
         os.environ["SYSTEMCTL_FORCE_BUS"] = "1"
         command = extract(command[0])
+    applies = kind == "profile" and command[-1] != "--check"
+    if applies:
+        MARK.write_text("profile hook\n")
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, pass_fds=(data, original_ns),
                              stdout=subprocess.DEVNULL if kind == "profile" and command[-1] == "--check" else None)
     if kind == "profile":
@@ -333,6 +340,8 @@ def worker(kind, lock, data, original_ns, bindings, bridge, command):
             os._exit(130)
         threading.Thread(target=disconnected, daemon=True).start()
     status = code(child.wait())
+    if applies and status <= 128:
+        MARK.unlink(missing_ok=True)
     try:
         os.kill(-1, signal.SIGKILL)
     except ProcessLookupError:

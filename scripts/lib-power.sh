@@ -91,7 +91,7 @@ power_nm_binary() {
 }
 
 # Root steps never prompt after the parent command asked for root, nor where it set
-# SUBYARD_ROOT_REFUSAL because nobody can answer a prompt.
+# SUBYARD_ROOT_REFUSAL to ask, or refuse, itself.
 root_never_prompts() { [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; }
 
 # Whether root is available without a prompt. Otherwise ROOT_REFUSED says why, and the parent
@@ -102,6 +102,8 @@ root_ready() { # <what the step does>
   if [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; then
     ROOT_REFUSED="sudo authorization is required to $1"
     printf '%s\n' "$1" > "$SUBYARD_ROOT_REFUSAL"
+  elif [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
+    ROOT_REFUSED="sudo authorization expired or was never given; run 'sudo -v' in an operator terminal"
   fi
   return 1
 }
@@ -158,13 +160,6 @@ power_background_group() {
   # shellcheck disable=SC2086 # fields after the command name: state ppid pgrp session tty tpgid
   set -- ${line##*) }
   [ "$3" != "$6" ]
-}
-
-# Whether `sudo -n` works. The engine asks for the password before it starts a script.
-power_authorize() {
-  sudo -n true </dev/null 2>/dev/null && return 0
-  power_fail "sudo authorization expired or was never given; run 'sudo -v' in an operator terminal, then repeat the yard command there"
-  return 1
 }
 
 power_nm_print_config() {

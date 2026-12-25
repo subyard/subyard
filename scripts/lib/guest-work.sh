@@ -3,6 +3,9 @@
 # leaves nothing running there. Incus signals only this one process, and only kills
 # it when the owner disconnects, so the work runs in a scope that is stopped whole.
 unit=subyard-guest-work.scope
+# Holds the process ID of the work until it ends by itself. A mark that an interrupted run left
+# behind, also before a reboot, makes the next one finish its packages; no others are touched.
+mark=/var/lib/subyard/guest-work-running
 stop() { systemctl stop "$unit" >/dev/null 2>&1; }
 
 # Work of a command that was killed may still be stopping, and a yard that is starting may
@@ -56,37 +59,60 @@ interrupted() {
 trap interrupted HUP INT TERM
 # shellcheck disable=SC2016 # expanded by the inner shell
 "${scope[@]}" bash -c '
+  mark="$1"
+  shift
   unfinished() { [ -n "$(dpkg --audit 2>/dev/null)" ] || [ -n "$(ls /var/lib/dpkg/updates 2>/dev/null)" ]; }
-  apt() { DEBIAN_FRONTEND=noninteractive apt-get -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null >&2; }
+  # A dpkg or apt that runs right now, by the lock both hold.
+  locked() { inode="$(stat -c %i /var/lib/dpkg/lock-frontend 2>/dev/null)" && grep -q "POSIX.*:$inode " /proc/locks; }
+  apt() { apt-get -y -qq -o APT::Get::Remove=false -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null >&2; }
   # Packages whose unpacking was cut off, and the version that was configured before.
   cut_off() { dpkg-query -W -f "\${db:Status-Eflag} \${binary:Package} \${Config-Version}\n" | sed -n "s/^reinstreq //p"; }
-  if command -v dpkg >/dev/null && unfinished; then
+  repair() ( # a subshell: the work keeps its own environment
+    export DEBIAN_FRONTEND=noninteractive
     echo "finishing an interrupted package installation in the yard" >&2
     for attempt in 1 2 3; do
       case "$attempt" in
-        2) apt update ;;
+        2) # apt reinstalls nothing while other packages lack a dependency; dpkg does.
+          apt update
+          mapfile -t names < <(cut_off | cut -d " " -f 1)
+          archives="$(mktemp -d)" && cd "$archives" && apt -o APT::Sandbox::User=root download "${names[@]}"
+          for archive in "$archives"/*.deb; do [ ! -e "$archive" ] || dpkg --force-confdef --force-confold --unpack "$archive" </dev/null >&2; done
+          cd / && rm -rf -- "$archives" ;;
         3) # No archive to be had. One that never worked can go: whoever needs it installs it.
           while read -r name configured; do
             [ -n "$configured" ] || dpkg --force-remove-reinstreq --force-depends --remove "$name" </dev/null >&2
           done < <(cut_off) ;;
       esac
       # This comes first: apt refuses to work before dpkg has read its own journal.
-      DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null >&2
+      dpkg --force-confdef --force-confold --configure -a </dev/null >&2
       # dpkg does not configure such a package, and apt alone does not always reinstall it.
       mapfile -t names < <(cut_off | cut -d " " -f 1)
       [ "${#names[@]}" = 0 ] || apt -f install --reinstall "${names[@]}"
       apt -f install
-      unfinished || break
+      [ -n "$(cut_off)" ] || break
     done
-    ! unfinished || echo "the yard still has unfinished packages; run there as root: apt-get -f install --reinstall" \
-      $(dpkg-query -W -f "\${db:Status-Abbrev} \${binary:Package}\n" | sed -n "/^.[ inc] /!s/.* //p") >&2
+  )
+  owner=$$
+  if command -v dpkg >/dev/null && unfinished; then
+    if locked; then
+      [ ! -e "$mark" ] || owner=later
+      echo "another package manager is running in the yard; its packages are left alone" >&2
+    else
+      [ ! -e "$mark" ] || repair
+      # Without a mark the packages may belong to the operator.
+      ! unfinished || echo "the yard has unfinished packages; to finish them, run there as root: dpkg --configure -a; apt-get -f install --reinstall --allow-change-held-packages" \
+        $(dpkg-query -W -f "\${db:Status-Abbrev} \${binary:Package}\n" | sed -n "/^.[ inc] /!s/.* //p") >&2
+    fi
   fi
+  mkdir -p "${mark%/*}" && echo "$owner" >"$mark"
   exec "$@"
-' subyard-guest-work "$@" <&3 3<&- 9>&- &
+' subyard-guest-work "$mark" "$@" <&3 3<&- 9>&- &
 child=$!
 exec 3<&-
 wait "$child"
 status=$?
+# Above 128 a signal ended the work, as when the yard goes down.
+[ "$status" -gt 128 ] || [ "$(cat "$mark" 2>/dev/null)" != "$child" ] || rm -f "$mark"
 stop
 echo >&9
 exit "$status"
