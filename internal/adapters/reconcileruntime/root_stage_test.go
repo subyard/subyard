@@ -103,6 +103,14 @@ func TestStageRoot(t *testing.T) {
 		{"profile services", ports.ReconcileStageProfileServices, nil, ""},
 		{"profile services with root work", ports.ReconcileStageProfileServices, fails("profile-services.sh", 1), "change profile services"},
 		{"profile services that fail to answer", ports.ReconcileStageProfileServices, fails("profile-services.sh", 2), "change profile services"},
+		{"profile runtimes", ports.ReconcileStageProfileRuntimes, nil, ""},
+		{"profile runtimes that cannot be read", ports.ReconcileStageProfileRuntimes, func(t *testing.T, f *rootStageFixture) {
+			broken := filepath.Join(f.runtime.RepositoryRoot, "config/profiles/broken")
+			if err := os.Mkdir(broken, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(broken, "profile.json"), []byte("{"), 0o600)
+		}, "refresh a profile runtime"},
 		{"power", ports.ReconcileStagePower, nil, "install the host boot reconciler"},
 		{"keys", ports.ReconcileStageKeys, nil, ""},
 		{"keys without lingering", ports.ReconcileStageKeys, fails("install-keys-auto-sync.sh", 1), "keep your user services running"},
@@ -224,7 +232,8 @@ func TestSSHRelayScriptComparesItsUnitsFirst(t *testing.T) {
 	}
 	// The rendering of the script itself is the published unit.
 	socket, service := filepath.Join(units, "subyard-ssh-relay-2222.socket"), filepath.Join(units, "subyard-ssh-relay-2222.service")
-	testkit.WriteFile(t, socket, []byte("[Unit]\nDescription=Subyard VM SSH loopback relay on port 2222\n\n[Socket]\nListenStream=127.0.0.1:2222\nAccept=no\n\n[Install]\nWantedBy=sockets.target\n"), 0o644)
+	currentSocket := "[Unit]\nDescription=Subyard VM SSH loopback relay on port 2222\n\n[Socket]\nListenStream=127.0.0.1:2222\nAccept=no\n\n[Install]\nWantedBy=sockets.target\n"
+	testkit.WriteFile(t, socket, []byte(currentSocket), 0o644)
 	current := "[Unit]\nDescription=Subyard VM SSH relay to 10.0.0.2:22\nAfter=network-online.target\n\n[Service]\nEnvironment=\"SUBYARD_RELAY_OWNER=" + root +
 		"\"\nEnvironment=\"SUBYARD_RELAY_UID=" + strconv.Itoa(os.Getuid()) + "\"\nExecStart=" + filepath.Join(root, "bin/proxyd") +
 		" 10.0.0.2:22\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectHome=yes\nProtectSystem=strict\nPrivateDevices=yes\nRestrictAddressFamilies=AF_INET AF_INET6\n"
@@ -243,8 +252,10 @@ func TestSSHRelayScriptComparesItsUnitsFirst(t *testing.T) {
 			testkit.WriteFile(t, service, []byte(strings.ReplaceAll(current, "10.0.0.2", "10.0.0.3")), 0o644)
 		},
 		"mode":    func() { testkit.WriteFile(t, service, []byte(current), 0o666) },
+		"socket":  func() { testkit.WriteFile(t, socket, []byte("[Socket]\nListenStream=0.0.0.0:2222\n"), 0o644) },
 		"stopped": func() { fixture.tool(t, "bin/systemctl", `[ "$1" != is-active ]`) },
 	} {
+		testkit.WriteFile(t, socket, []byte(currentSocket), 0o644)
 		testkit.WriteFile(t, service, []byte(current), 0o644)
 		fixture.tool(t, "bin/systemctl", "exit 0")
 		drift()
