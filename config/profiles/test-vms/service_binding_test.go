@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,16 @@ func TestServiceProfileAndNativePoolBindingAgree(t *testing.T) {
 	}
 	if strings.TrimSpace(string(actual)) != testvmsruntime.PoolOperationBinding(pool) {
 		t.Fatal("profile/native binding encoding differs")
+	}
+}
+
+// The decoder accepts the field only for retained releases.
+func TestServiceDeclaresNoLiveWorkHandler(t *testing.T) {
+	declaration, err := os.ReadFile("profile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(declaration, []byte("live_work_handler")) {
+		t.Fatal("profile.json declares a handler that nothing runs")
 	}
 }

@@ -16,6 +16,9 @@ type InfrastructureService struct {
 	RouteRoot              string            `json:"route_root"`
 	BindingHandler         string            `json:"binding_handler,omitempty"`
 	RegistrationActivation string            `json:"registration_activation,omitempty"`
+	// LiveWorkHandler is accepted and ignored: releases up to 0.42.1 declare it,
+	// and a rollback reads the declarations of the retained release.
+	LiveWorkHandler string `json:"live_work_handler,omitempty"`
 }
 
 func (service InfrastructureService) validate() error {
