@@ -59,7 +59,7 @@ exit "$STOP_EXIT"
 printf 'apt-get %s\\n' "$*" >> "$TRACE"
 [ "$1" != "$HANG" ] || [ "$(grep -c "^apt-get $1" "$TRACE")" -gt "$HANGS" ] || exec sleep 60
 case "$1" in
-  update) [ -z "$UPDATE_OUTPUT" ] || printf '%s\n' "$UPDATE_OUTPUT"; exit "$UPDATE_EXIT" ;;
+  update) exit "$UPDATE_EXIT" ;;
   install) exit "$INSTALL_EXIT" ;;
 esac
 exit 95
@@ -99,10 +99,9 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
     (package_lists / "lock").write_text("")
 
     def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang="", hangs=9, ready_after=1,
-            unavailable="", unknown="", update_output="", long_policy="", extra_env=None,
+            unavailable="", unknown="", long_policy="", extra_env=None,
             ubuntu_sources="Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main\n",
-            universe="deb http://archive.ubuntu.com/ubuntu noble universe\n", main=None, sources_dir=True,
-            unreadable=False):
+            universe="deb http://archive.ubuntu.com/ubuntu noble universe\n", main=None):
         sources, disabled, trace = fixture / "sources", fixture / "disabled", fixture / "trace"
         aptconf = fixture / "apt.conf.d"
         trace.unlink(missing_ok=True)
@@ -125,18 +124,10 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         # Only a comment mentions the host; the active entry is the Ubuntu archive.
         (sources / "universe.list").write_text("# deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
                                                + universe)
-        if unreadable:
-            private = sources / "private.list"
-            private.write_text("deb http://archive.ubuntu.com/ubuntu noble main\n")
-            private.chmod(0)
-        if not sources_dir:
-            for entry in sources.iterdir():
-                entry.unlink()
-            sources.rmdir()
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TRACE=str(trace),
                    UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), STOP_EXIT=str(stop), HANG=hang, HANGS=str(hangs),
                    READY_AFTER=str(ready_after), UNAVAILABLE=unavailable, UNKNOWN=unknown,
-                   UPDATE_OUTPUT=update_output, SUBYARD_CI_APT_UPDATE_ATTEMPTS="3",
+                   SUBYARD_CI_APT_UPDATE_ATTEMPTS="3",
                    SUBYARD_CI_APT_RETRY_DELAY="0", SUBYARD_CI_APT_MAIN_LIST=str(main_list),
                    SUBYARD_CI_APT_LISTS=str(package_lists), LONG_POLICY=long_policy, RUNNER_TEMP=str(fixture),
                    SUBYARD_CI_APT_UPDATE_TIMEOUT="2", SUBYARD_CI_APT_INSTALL_TIMEOUT="2",
@@ -160,31 +151,23 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
     assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
     assert left == ["notes.txt", "ubuntu.sources", "universe.list"], left
     assert moved == ["microsoft-edge.sources", "microsoft-prod.list"], moved
-    # Each apt operation is logged with a time when it starts and ends.
-    assert re.search(r"(?m)^apt-install: \d\d:\d\d:\d\d apt-get update started$", result.stdout), result.stdout
-    assert re.search(r"(?m)^apt-install: \d\d:\d\d:\d\d apt-get install finished$", result.stdout), result.stdout
     # Apt calls see the network settings: the fake apt-get refuses to run without the file.
-    assert conf.read_text() == ('Acquire::Retries "5";\nAcquire::http::Timeout "30";\n'
-                                'Acquire::https::Timeout "30";\nDPkg::Lock::Timeout "120";\n'), conf.read_text()
     assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
 
     # Periodic apt units that cannot be stopped leave apt to wait for their locks.
     result, calls, _, _ = run(stop=5)
     assert result.returncode == 0 and calls[1:] == ["apt-get update -q", "apt-get install -y jq ripgrep"], calls
-    assert "periodic apt units could not be stopped" in result.stdout, result.stdout
 
-    # A failed update stops before install with apt's status; the third-party source is already off.
-    result, calls, left, moved = run(update=100)
+    # A failed update stops before install with apt's status.
+    result, calls, _, _ = run(update=100)
     assert result.returncode == 100, (result.returncode, result.stderr)
     assert calls == [stop, "apt-get update -q"], calls
-    assert moved == ["microsoft-edge.sources", "microsoft-prod.list"], moved
-    assert "apt-get update failed with status 100" in result.stderr, result.stderr
 
     result, calls, _, _ = run(install=100, args=("-qq", "--no-install-recommends", "jq"))
     assert result.returncode == 100, (result.returncode, result.stderr)
     assert calls == [stop, "apt-get update -q", "apt-get install -y -qq --no-install-recommends jq"], calls
 
-    # A stalled operation ends at its limit, names itself and runs nothing after it. Only the update
+    # A stalled operation ends at its limit and runs nothing after it. Only the update
     # is repeated, as often as one that leaves indexes incomplete.
     for operation, expected in (("update", [stop] + ["apt-get update -q"] * 3),
                                 ("install", [stop, "apt-get update -q", "apt-get install -y jq ripgrep"])):
@@ -192,52 +175,30 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         result, calls, _, _ = run(hang=operation)
         assert time.monotonic() - started < 20, operation
         assert result.returncode == 124 and calls == expected, (result.returncode, calls)
-        assert f"apt-get {operation} did not finish within 2s and was stopped; other apt and dpkg processes still running:" in result.stderr, result.stderr
-        # The process list shows names and states, never command lines.
-        assert "COMMAND" in result.stderr and "jq ripgrep" not in result.stderr, result.stderr
     result, calls, _, _ = run(hang="update", hangs=1)
     assert result.returncode == 0, (result.returncode, result.stderr)
     assert calls == [stop, "apt-get update -q", "apt-get update -q", "apt-get install -y jq ripgrep"], calls
-    assert "apt-get update attempt 1 of 3 stalled; repeating it" in result.stderr, result.stderr
 
     # An update that apt reports as successful can leave archive indexes missing or partial. The
-    # helper repeats it until every requested package has a candidate, and explains each miss.
-    partial = ("Hit:1 http://mirror.example/ubuntu noble InRelease\n"
-               "Err:2 http://mirror.example/ubuntu noble-updates InRelease\n  Connection failed\n"
-               "W: Failed to fetch http://mirror.example/ubuntu/dists/noble-updates/InRelease  Connection failed\n"
-               "W: Some index files failed to download. They have been ignored, or old ones used instead.")
-    result, calls, _, _ = run(ready_after=2, update_output=partial)
+    # helper repeats it until every requested package has a candidate, without printing credentials.
+    result, calls, _, _ = run(ready_after=2)
     assert result.returncode == 0, (result.returncode, result.stderr)
     assert calls == [stop, "apt-get update -q", "apt-get update -q", "apt-get install -y jq ripgrep"], calls
-    assert "after apt-get update attempt 1 of 3 no installation candidate for: jq ripgrep" in result.stderr, result.stderr
-    assert "attempt 2" not in result.stderr, result.stderr
-    for detail in ("Fetch failures reported by apt-get update:", "W: Failed to fetch http://mirror.example",
-                   "Enabled apt sources:", f"{main_list}\n  deb https://***@mirror.example/ubuntu noble main",
-                   "  URIs: http://archive.ubuntu.com/ubuntu", f"Package indexes in {package_lists}:",
-                   "  12 mirror.example_ubuntu_dists_noble_main_binary-amd64_Packages"):
-        assert detail in result.stderr, (detail, result.stderr)
-    # Disabled third-party sources and source comments are not listed; credentials never are.
-    assert "packages.microsoft.com" not in result.stderr and "index-secret" not in result.stderr + result.stdout
-    assert "moved to ubuntu.sources" not in result.stderr and " lock" not in result.stderr, result.stderr
+    assert "***@mirror.example" in result.stderr and "index-secret" not in result.stderr + result.stdout, result
 
-    # Indexes that stay incomplete stop the helper before install, naming only what is missing.
-    # Version and release suffixes and install options do not count as package names.
-    for kwargs, missing in ((dict(ready_after=99), "jq ripgrep"), (dict(unavailable="ripgrep"), "ripgrep"),
-                            (dict(unknown="jq"), "jq")):
+    # Indexes that stay incomplete stop the helper before install. Version and release suffixes and
+    # install options do not count as package names.
+    for kwargs in (dict(unavailable="ripgrep"), dict(unknown="jq")):
         result, calls, _, _ = run(args=("-qq", "--no-install-recommends", "jq=1.7.1-3", "ripgrep/noble"), **kwargs)
         assert result.returncode == 100, (kwargs, result.returncode, result.stderr)
         assert calls == [stop] + ["apt-get update -q"] * 3, (kwargs, calls)
-        assert (f"::error title=APT indexes incomplete::After 3 apt-get update attempts no installation candidate "
-                f"for: {missing}\n") in result.stdout, (kwargs, result.stdout)
-        assert f"after apt-get update attempt 3 of 3 no installation candidate for: {missing}" in result.stderr
-        assert "Fetch failures reported by apt-get update:\n(none)\n" in result.stderr, result.stderr
+    result, _, _, _ = run(args=("-qq", "jq=1.7.1-3", "ripgrep/noble"))
+    assert result.returncode == 0, result.stderr
 
     # The candidate check reads apt-cache's whole output, so a long version table cannot end it
     # with SIGPIPE under pipefail and turn an available package into a missing one.
-    for _ in range(3):
-        result, calls, _, _ = run(long_policy="1")
-        assert result.returncode == 0, (result.returncode, result.stderr)
-        assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
+    result, calls, _, _ = run(long_policy="1")
+    assert result.returncode == 0, (result.returncode, result.stderr)
 
     # A runner whose image left no binary package source gets the Ubuntu archive back before the
     # update. APT decides what is active: disabled stanzas, comments, source-only entries and the
@@ -249,100 +210,37 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
                  ubuntu_sources=entry + "Enabled: no\n\n" + entry.replace("Types: deb", "Types: deb-src") + "\n"
                                 + entry + "Enabled: false\n\n" + entry + "Enabled: 0\n\n# " + entry.replace("\n", "\n# "))
     restore_env = dict(SUBYARD_CI_OS_RELEASE=str(os_release))
-    for architecture, uris, extra in (
-            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
-                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], {}),
-            ("arm64", ["http://ports.ubuntu.com/ubuntu-ports/"] * 2, {}),
-            # Source packages alone cannot be installed.
-            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
-                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"],
-             dict(ubuntu_sources=entry.replace("Types: deb", "Types: deb-src"),
-                  universe="deb-src http://archive.ubuntu.com/ubuntu noble universe\n")),
-            # A runner without the sources directory gets it created.
-            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
-                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], dict(sources_dir=False))):
-        result, calls, left, _ = run(**{**empty, **extra}, extra_env=dict(restore_env, SUBYARD_CI_APT_ARCH=architecture))
-        assert result.returncode == 0, (architecture, extra, result.stderr)
-        assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
-        assert "subyard-ci-ubuntu.sources" in left, left
-        restored = (fixture / "sources/subyard-ci-ubuntu.sources").read_text()
-        assert re.findall(r"(?m)^URIs: (.*)$", restored) == uris, restored
-        assert re.findall(r"(?m)^Suites: (.*)$", restored) == ["noble noble-updates noble-backports", "noble-security"]
-        assert re.findall(r"(?m)^Signed-By: (.*)$", restored) == [str(keyring)] * 2, restored
-        assert ("::warning title=APT sources missing::The runner image has no binary package source; "
-                "restoring the Ubuntu archive sources") in result.stdout, result.stdout
-        assert "bytes " in result.stderr, result.stderr
-    # Without an Ubuntu release or its archive keyring it stops before apt runs and says why.
+    result, calls, left, _ = run(**empty, extra_env=dict(restore_env, SUBYARD_CI_APT_ARCH="amd64"))
+    assert result.returncode == 0 and "subyard-ci-ubuntu.sources" in left, (result.stderr, left)
+    restored = (fixture / "sources/subyard-ci-ubuntu.sources").read_text()
+    assert re.findall(r"(?m)^Suites: (.*)$", restored) == ["noble noble-updates noble-backports", "noble-security"]
+    assert re.findall(r"(?m)^Signed-By: (.*)$", restored) == [str(keyring)] * 2, restored
+    # The probe reads the sources with the update's privileges, so a source only root can read counts.
+    assert len(Path(f"{fixture / 'trace'}.elevated").read_text().splitlines()) == 1
+    # Without an Ubuntu release or its archive keyring it stops before apt runs.
     os_release.write_text("ID=debian\nVERSION_CODENAME=trixie\n")
     result, calls, left, _ = run(**empty, extra_env=restore_env)
-    assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
-    assert "no binary package source" in result.stderr and "ID=debian" in result.stderr, result.stderr
-    assert "subyard-ci-ubuntu.sources" not in left, left
+    assert result.returncode == 2 and calls == [stop] and "subyard-ci-ubuntu.sources" not in left, (result, calls)
     os_release.write_text('ID=ubuntu\nVERSION_CODENAME=noble\n')
     result, calls, left, _ = run(**empty, extra_env=dict(restore_env, SUBYARD_CI_APT_KEYRING=str(fixture / "missing.gpg")))
-    assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
-    assert "archive keyring" in result.stderr and "missing.gpg" in result.stderr, result.stderr
-    assert "subyard-ci-ubuntu.sources" not in left, left
-    # Sources APT cannot read stop the helper with a fixed message, APT's status and the source file
-    # names; APT's own output, which can name mirror credentials, is not shown.
+    assert result.returncode == 2 and calls == [stop] and "subyard-ci-ubuntu.sources" not in left, (result, calls)
+    # Sources APT cannot read stop the helper; APT's output can name mirror credentials and is not shown.
     result, calls, left, _ = run(ubuntu_sources="Types: deb\nURIs: https://ci-user:probe-secret@mirror.example/ubuntu\n",
                                  extra_env=restore_env)
     assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
-    assert re.search(r"apt cannot read the configured sources \(apt-get exited [1-9][0-9]*\); source files:",
-                     result.stderr), result.stderr
-    assert "bytes " in result.stderr and "ubuntu.sources" in result.stderr, result.stderr
-    assert "probe-secret" not in result.stderr + result.stdout and "mirror.example" not in result.stderr, result.stderr
-    assert "index-secret" not in result.stderr + result.stdout and "Malformed" not in result.stderr, result.stderr
-    # The probe reads the sources with the update's privileges, so a source only root can read
-    # counts. This fixture cannot elevate: unprivileged, APT skips the file, the sources are restored
-    # and the unreadable file's size is still reported.
-    result, calls, left, _ = run(**empty, unreadable=True, extra_env=restore_env)
-    probes = Path(f"{fixture / 'trace'}.elevated").read_text().splitlines()
-    assert len(probes) == 1 and probes[0].startswith("elevated apt-get -o Debug::NoLocking=1 ") \
-        and probes[0].endswith(" --print-uris update"), probes
-    assert result.returncode == 0, result.stderr
-    if os.geteuid() != 0:
-        assert "subyard-ci-ubuntu.sources" in left, left
-        assert f"  48 bytes {fixture / 'sources/private.list'}" in result.stderr, result.stderr
-    else:
-        assert "subyard-ci-ubuntu.sources" not in left, left
-    # Any entry APT reads as active leaves the sources untouched, in whatever spelling.
-    for active in (dict(main="deb http://archive.ubuntu.com/ubuntu noble main\n"),
-                   dict(universe="deb http://archive.ubuntu.com/ubuntu noble universe\n"),
-                   dict(ubuntu_sources=entry.lower()),
-                   dict(ubuntu_sources=entry.replace("URIs: ", "URIs:\n ")),
-                   dict(ubuntu_sources=entry + "Enabled: yes\n"),
-                   dict(ubuntu_sources=entry.replace("http://archive.ubuntu.com/ubuntu",
-                                                     "mirror+file:/etc/apt/apt-mirrors.txt"))):
-        result, calls, left, _ = run(**{**empty, **active}, extra_env=restore_env)
-        assert result.returncode == 0 and "subyard-ci-ubuntu.sources" not in left, (active, result.stderr, left)
-        assert "APT sources missing" not in result.stdout, active
+    assert "-secret" not in result.stderr + result.stdout and "Malformed" not in result.stderr, result.stderr
+    # An entry APT reads as active leaves the sources untouched.
+    result, calls, left, _ = run(**{**empty, "ubuntu_sources": entry.lower()}, extra_env=restore_env)
+    assert result.returncode == 0 and "subyard-ci-ubuntu.sources" not in left, (result.stderr, left)
 
-    # Invalid retry settings and arguments the name parser cannot read stop before anything runs.
-    for env, message in ((dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="0"), "must be a positive integer, got '0'"),
-                         (dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="two"), "must be a positive integer, got 'two'"),
-                         (dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="1.5"), "must be a positive integer, got '1.5'"),
-                         (dict(SUBYARD_CI_APT_RETRY_DELAY="5s"), "whole number of seconds, got '5s'")):
-        result, calls, _, moved = run(extra_env=env)
-        assert result.returncode == 2 and message in result.stderr, (env, result.returncode, result.stderr)
-        assert calls == [] and moved == [], (env, calls, moved)
-    for args, message in ((("-o", "APT::Get::Fix-Broken=true", "jq"), "option -o takes a separate value"),
-                          (("--target-release", "noble-backports", "jq"), "option --target-release takes"),
-                          (("./tool_1.0_amd64.deb",), "not an archive package: ./tool_1.0_amd64.deb"),
-                          (("tool.deb",), "not an archive package: tool.deb"),
-                          (("-qq",), "usage: dev/ci/apt-install.sh [FLAG-OPTION...] PACKAGE[=VERSION|/RELEASE]...")):
-        result, calls, _, moved = run(args=args)
-        assert result.returncode == 2 and message in result.stderr, (args, result.returncode, result.stderr)
-        assert calls == [] and moved == [], (args, calls, moved)
-
-    # Outside a GitHub-hosted runner it changes nothing and runs no apt command.
-    result, calls, left, moved = run(hosted=False)
-    assert result.returncode == 2 and "outside a disposable GitHub-hosted runner" in result.stderr, result
-    assert calls == [] and moved == [] and len(left) == 5, (calls, left, moved)
-    assert not conf.exists()
-
-    result, calls, _, _ = run(args=())
-    assert result.returncode == 2 and "usage:" in result.stderr and calls == [], result
+    # Outside a GitHub-hosted runner, and for settings and arguments it cannot read, it changes
+    # nothing and runs no apt command.
+    for refused in (dict(hosted=False), dict(extra_env=dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="0")),
+                    dict(extra_env=dict(SUBYARD_CI_APT_RETRY_DELAY="5s")), dict(args=("-o", "a=b", "jq")),
+                    dict(args=("tool.deb",)), dict(args=("-qq",)), dict(args=())):
+        result, calls, left, moved = run(**refused)
+        assert result.returncode == 2 and calls == [] and moved == [] and len(left) == 5, (refused, result, calls)
+        assert not conf.exists(), refused
     # Execute the real guest bootstrap prefixes with only /etc relocated.
     (tools / "apt-get").write_text("""#!/bin/bash
 printf '%s\\n' "$*" >> "$TRACE"

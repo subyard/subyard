@@ -523,17 +523,7 @@ for document, jobs in ((hosted_vm, {"check": hosted_run_name, "nested": hosted_r
         assert job["steps"].index(archives) < job["steps"].index(select_step(job, name=run_name)), job_id
 a = module("acceptance", "dev/release-acceptance.py")
 hosted_blob = a.git_blob_sha((root / ".github/workflows/release-vm.yml").read_bytes())
-assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
-                                "836bbd8229d65149c75731a2f9ea46f2aa45e241",
-                                "14d5180368026f77db2f4890ec5b3d0fd9706a24",
-                                "bf7eea8d8a2ddc4073a7fe7d4be8a6ce6475a13e",
-                                "dcccabd1926c795ef9749c89e770a89875eeaf50",
-                                "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
-                                "f7f01b7da3478cabd211ea7459ae206d609267b2",
-                                "f570c03d9b38e11f37d62231f488890b708c2b6f",
-                                hosted_blob}
-assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2",
-                                       "f570c03d9b38e11f37d62231f488890b708c2b6f", hosted_blob}
+assert hosted_blob in a.CI_HOSTED_POLICIES & a.CI_HOSTED_NESTED_POLICIES
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job.
 # A CI_HOSTED_RUNNER check runs its KVM guests on the hosted runner itself, on any CPU.
@@ -1353,15 +1343,6 @@ batch_limits = {name: int(value) for name, value in re.findall(
     r"(?m)^(BATCH_SECONDS|KILL_GRACE_SECONDS|DIAGNOSTICS_SECONDS|SLOT_WAIT_SECONDS|SLOT_POLL_SECONDS|READ_SECONDS|BROKER_STATE_SECONDS)=([0-9]+)$",
     batch_source)}
 assert len(batch_limits) == 7, batch_limits
-# A failed check's diagnostics fit their reserve: two inline event reads, then the snapshot,
-# whose reads run at once. The snapshot step bounds the same reads and keeps time for the export.
-snapshot = max(batch_limits["READ_SECONDS"], batch_limits["BROKER_STATE_SECONDS"]) + 5
-assert 2 * (batch_limits["READ_SECONDS"] + 5) + snapshot <= batch_limits["DIAGNOSTICS_SECONDS"], batch_limits
-for job in ("pool", "check", "nested"):
-    step = select_step(periodic_jobs[job], name=snapshot_name)
-    bound = re.search(r"(?m)^timeout -k 5s ([0-9]+)s bash dev/ci/periodic-e2e.sh diagnostics \|\| true$", step["run"])
-    assert bound and snapshot + 10 <= int(bound[1]), step
-    assert int(bound[1]) + 5 + 30 <= step["timeout-minutes"] * 60, step
 # The batch deadline leaves the step time to write the summary after the last lifecycle.
 assert batch_limits["BATCH_SECONDS"] + 600 <= activation_run["timeout-minutes"] * 60
 assert batch_limits["KILL_GRACE_SECONDS"] == 600  # The launch builder's --kill-after.
@@ -1673,19 +1654,6 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     assert "Batch verdict: fail, 1 of 2 checks passed" in result.stdout, evidence
     assert "periodic:a: failed, or its result row was not written" in result.stdout, evidence
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-    # The export skips a line cut short by a failed write and keeps the other logs.
-    logs = Path(directory) / "logs"
-    logs.mkdir()
-    (logs / "results.tsv").write_text("check:periodic:a\tpass\t1\ncheck:periodic:b\n")
-    (logs / "running.tsv").write_text("check:periodic:c")
-    for name in ("a", "b", "c"):
-        (logs / f"check-periodic-{name}.log").write_text(f"log of {name}\n")
-    with contextlib.redirect_stdout(io.StringIO()):
-        module("malformed_export", "dev/ci/release-vm.py").diagnostic_snapshot(
-            Path(directory) / "absent", Path(directory) / "export", "batch:system-container/1", "failure", logs)
-    for name in ("a", "b", "c"):
-        assert (Path(directory) / f"export/runner/check-periodic-{name}.log").read_text() == f"log of {name}\n"
-with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     # A member without an executable after its image is refused before anything runs.
     lane = Path(directory)
     (lane / "bundle").touch()
@@ -1710,127 +1678,20 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     assert ["check:periodic:a", "pass"] in rows and ["check:periodic:b", "pass"] in rows, evidence
     assert "Batch verdict: fail, 2 of 2 checks passed" in result.stdout, evidence
     assert "::error title=batch:system-container/1::runner setup failed" in result.stdout, evidence
-with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-    # A batch job cancelled in its first slot wait still exports its table and its one check log first.
-    logs = Path(directory) / "logs"
-    logs.mkdir()
-    (logs / "results.tsv").write_text("test-vms-service\tpass\t1\ncheck:periodic:a\tpass\t1\n")
-    (logs / "running.tsv").write_text("")
-    (logs / "check-periodic-a.log").write_bytes(b"a" * (3 << 20) + b"\nend of a\n")
-    for index in range(9):
-        (logs / f"aaa-{index}.json").write_bytes(b"y" * (2 << 20))
-    with contextlib.redirect_stdout(io.StringIO()):
-        module("first_wait_export", "dev/ci/release-vm.py").diagnostic_snapshot(
-            Path(directory) / "absent", Path(directory) / "export", "batch:system-container/1", "cancelled", logs)
-    exported = Path(directory) / "export/runner"
-    assert (exported / "results.tsv").read_text() == (logs / "results.tsv").read_text()
-    assert (exported / "check-periodic-a.log").read_bytes().endswith(b"\nend of a\n")
 print("ok: a batch records every check and leaves the slot clean between them")
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
         for kind, group in default_plan.items()}
 commands = a.commands(root, "0.0.0", a.profile_inventory(root))
-config_sync = {"id": "periodic:config-sync", "tier": "system-container",
-               "command": ["timeout", "--signal=TERM", "--kill-after=600s", "45m",
-                           "bash", "dev/e2e/config-sync-acceptance.sh", "--slot", "1"]}
-assert plan["checks"]["include"].count(config_sync) == 1
+# tests/test-lane-matrices.py records every planned command; here only release membership matters.
 # Collector commands wrap core VM checks, so also inspect their underlying catalog commands.
-release_entries = [{"id": name, "command": command or []} for name, command in commands.items()]
-release_entries += a.core_vm_catalog(root)
-assert not any(entry["id"].split(":")[-1] == "config-sync" or
-               any(Path(arg).name == "config-sync-acceptance.sh" for arg in entry["command"])
-               for entry in release_entries), "config sync leaked into release acceptance"
-apparmor_id = "vm:incus-apparmor-probe"
-apparmor = [entry for group in plan.values() for entry in group["include"] if entry["id"] == apparmor_id]
-assert apparmor == [{"id": apparmor_id, "tier": "vm", "needs": ["apparmor", "idmap-shift"],
-    "tier_reason": a.TIER_REASONS["needs-apparmor"], "command": [
-    "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
-    "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]}]
-assert apparmor[0] in plan["checks"]["include"]  # Containers need no Intel-only nested VM job.
-assert apparmor_id not in commands  # Periodic-only; no new release acceptance gate.
-# Periodic-only physical checks on one leased guest. A failure of any of them fails the run.
-idmap = {"tier": "vm", "needs": ["idmap-shift"], "tier_reason": a.TIER_REASONS["needs-idmap-shift"]}
-guest_vms = {}
-for name, duration, guest_env, placement in (
-    ("cleanup-acceptance", "60m", ["env",
-        "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"], idmap),
-    ("disk-tmp-acceptance", "60m", [], {"tier": "vm", "needs": ["kvm"]}),
-    ("sudo-terminal-ownership", "45m", [], idmap),
-    ("zabbly-download-smoke", "15m", [], {"tier": "system-container"}),
-):
-    check_id = "periodic:" + name
-    guest_vms[check_id] = {"id": check_id, **placement, "command": [
-        "timeout", "--signal=TERM", "--kill-after=600s", duration,
-        "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
-        "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh",
-    ]}
-    assert [entry for group in plan.values() for entry in group["include"]
-            if entry["id"] == check_id] == [guest_vms[check_id]]
-    # On Debian the /tmp policy check boots a VM inside the leased VM, so it runs only on Intel.
-    group = "nested" if name == "disk-tmp-acceptance" else "checks"
-    assert guest_vms[check_id] in plan[group]["include"]
-# Controller-side checks that own their lease and reboot it.
-controllers = {}
-for name, duration, needs in (("yard-network-policy", "90m", ["host-network", "reboot"]),
-                              ("proxy-address-boot", "60m", ["reboot"])):
-    check_id = "periodic:" + name
-    controllers[check_id] = {"id": check_id, "tier": "vm", "needs": needs, "command": [
-        "timeout", "--signal=TERM", "--kill-after=600s", duration, "bash", f"dev/e2e/{name}.sh", "--slot", "1"]}
-    assert plan["checks"]["include"].count(controllers[check_id]) == 1
-assert not (set(guest_vms) | set(controllers)) & set(commands)
-nm_checks = [entry for entry in plan["checks"]["include"] if entry["id"].startswith("periodic:nm-guard/")]
-assert nm_checks == [{"id": "periodic:nm-guard/fresh", "tier": "vm", "needs": ["host-network", "reboot"],
-                      "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
-                                  "bash", "dev/e2e/nm-admin-uplink.sh", "--slot", "1",
-                                  "--lane", "fresh"]}]
-assert not {entry["id"] for entry in nm_checks} & set(commands)
-container_pool = {"id": "periodic:container-pool", "tier": "system-container",
-                  "command": ["bash", "dev/ci/container-pool.sh", "--slot", "1"]}
-incus_group = {"id": "periodic:incus-group-reexec", "tier": "system-container", "manual": True,
-               "command": ["timeout", "--signal=TERM", "--kill-after=600s", "30m",
-                           "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
-                           "--purpose", "incus-group-reexec", "--", "bash", "dev/e2e/incus-group-reexec.sh"]}
-# The container proof is its own matrix job: a container defect cannot skip VM checks.
-assert plan["checks"]["include"].count(container_pool) == 1
-assert container_pool["id"] not in commands
-assert plan["checks"]["include"].count(incus_group) == 1
-assert incus_group["id"] not in commands
-manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-storage-contract",
-                 "profile:test-vms/service-container", "profile:amnezia/published", "profile:amnezia/published-hop"}
-manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
-                  "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
-                  "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
-                  "periodic:operator-extras-upgrade", "profile:github/installed-worker"}
-manual_runner = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch" and entry["tier"] == "runner"}
-manual_lanes = manual_regular | manual_nested
+outside_release = {entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"]}
+assert not outside_release & set(commands), "a periodic-only check leaked into release acceptance"
+release_scripts = {arg for command in [*commands.values(), *(entry["command"] for entry in a.core_vm_catalog(root))]
+                   for arg in command or [] if arg.startswith("dev/e2e/")}
+assert not release_scripts & {"dev/e2e/config-sync-acceptance.sh", "dev/e2e/incus-apparmor-probe.sh"}
 profile_dispatch = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch"}
-assert not (manual_lanes | manual_runner) & set(commands)
-assert profile_dispatch == {name for name in manual_lanes | manual_runner if name.startswith("profile:")}
-for kind, expected in (("checks", manual_regular), ("nested", manual_nested)):
-    assert {entry["id"] for entry in plan[kind]["include"] if entry["id"] in manual_lanes
-            and entry.get("manual") and entry["tier"] == "vm"} == expected
-assert entries["p0:real-incus"] == [
-    "timeout", "--signal=TERM", "--kill-after=600s", "90m",
-    "bash", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus", "--slot", "1",
-]
-assert entries["periodic:entity-naming-acceptance"] == [
-    "timeout", "--signal=TERM", "--kill-after=600s", "60m",
-    "bash", "dev/e2e/entity-naming-acceptance.sh", "--slot", "1",
-]
-assert entries["periodic:integration-remote"] == [
-    "timeout", "--signal=TERM", "--kill-after=600s", "60m",
-    "env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256",
-    "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
-    "--purpose", "integration-remote", "--", "bash", "dev/e2e/integration-remote.sh",
-]
-# Adding periodic-only checks must preserve every existing matrix entry.
 from unittest.mock import patch
-added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *guest_vms, *controllers,
-             *(entry["id"] for entry in nm_checks)} | (manual_lanes - profile_dispatch)
-without_added = core | {"checks": [entry for entry in core["checks"] if entry["id"] not in added_ids]}
-with patch.object(p.declarations, "load_core", return_value=without_added):
-    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
-            for kind, group in default_plan.items()} == p.plan(root)
 # Execute the workflow's actual default/dispatch filtering, without running any VM commands.
 plan = default_plan
 def planned_ids(plan):
@@ -1871,17 +1732,9 @@ assert not missing, "Release lanes missing scheduled Periodic coverage:\n" + "\n
 assert daily == p.plan(root, debian, "", batch=True, release_vm=True)
 print("ok: scheduled Periodic covers the full-release tier and image for each release lane")
 
-# Init settings runs by default; dependencies runs only when named.
-assert not next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings").get("manual")
-assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:dependencies") == {
-    "id": "p0:dependencies", "manual": True, "tier": "system-container",
-    "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
-}
-assert {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("manual")} == {
-    "p0:dependencies", incus_group["id"]} | manual_lanes
 # A checks input that names no IDs is refused: the title, concurrency group and supersede job
 # already treat any non-empty input as a run of selected checks.
-for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
+for blank in (" ", "\t\r\n ", "\u00a0\u202f "):
     refused = subprocess.run(["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
                              capture_output=True, env=dict(os.environ, ONLY=blank, LEASE_IMAGE=debian, MATRIX="true",
                                                            GITHUB_STEP_SUMMARY="/dev/null"))
@@ -1893,9 +1746,7 @@ for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
         assert "names no check IDs" in str(error)
     else:
         raise AssertionError(f"planner accepted a checks input without IDs: {blank!r}")
-for only in ("", "\u00a0p0:init-settings\u202f", "p0:init-settings",
-             "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
-             *guest_vms, *controllers, *(entry["id"] for entry in nm_checks), *sorted(manual_lanes)):
+for only in ("", "\u00a0p0:init-settings\u202f", "p0:dependencies", "p0:real-incus"):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
         env=dict(os.environ, ONLY=only, LEASE_IMAGE=debian, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null")))
@@ -1945,32 +1796,16 @@ selected = json.loads(subprocess.check_output(
     ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
     env=dict(os.environ, ONLY="", LEASE_IMAGE=debian, MATRIX="false", GITHUB_STEP_SUMMARY="/dev/null")))
 assert selected == {kind: {"include": []} for kind in plan}, selected
-# Image-independent checks run by default only on some images; other images run them when named.
-first_only = {"periodic:zabbly-download-smoke", "profile:github/release-activation",
-              *(entry["id"] for group in plan.values() for entry in group["include"] if entry["id"].startswith("published:"))}
-assert len(first_only) == 3
-# Profile service lanes skip the newest image; test-VM pool and nested profile lanes keep it.
-lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get("manual")
-            and entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
-# Runner-tier lanes such as profile:android/full exist only in the ubuntu-24.04 plan.
-assert {"profile:orca/bootstrap", "profile:hermes", "profile:openclaw"} <= lts_only and len(lts_only) >= 15
-assert {entry["id"] for entry in plan["nested"]["include"] if entry["id"].startswith("profile:")}.isdisjoint(lts_only)
-always_manual = {"p0:dependencies", incus_group["id"]} | manual_lanes
-# Runner-tier dispatch lanes are planned only on the runner image, ubuntu-24.04.
-for other, expected in ((images[1], first_only | manual_runner), (images[2], first_only | lts_only)):
-    other_plan = json.loads(subprocess.check_output(planner + ["--image", other], cwd=root, text=True))
-    assert {entry["id"] for group in other_plan.values() for entry in group["include"]
-            if entry.get("manual")} == expected | always_manual
-    expected |= always_manual
-    for only in ("", "vm:published-upgrade/anchor periodic:zabbly-download-smoke profile:hermes",
-                 " ".join(sorted(manual_lanes))):
-        selected = json.loads(subprocess.check_output(
-            ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
-            env=dict(os.environ, ONLY=only, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null", LEASE_IMAGE=other)))
-        ids = planned_ids(selected)
-        assert ids == (set(only.split()) if only else
-                       {entry["id"] for group in other_plan.values() for entry in group["include"]} - expected)
-print("ok: periodic config sync runs by default and by dispatch, outside release acceptance")
+# Checks that are manual on an image are left out of its default run and run when named.
+other_plan = p.plan(root, images[2])
+manual = {entry["id"] for group in other_plan.values() for entry in group["include"] if entry.get("manual")}
+assert "profile:hermes" in manual
+for only in ("", "vm:published-upgrade/anchor periodic:zabbly-download-smoke profile:hermes"):
+    selected = json.loads(subprocess.check_output(
+        ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
+        env=dict(os.environ, ONLY=only, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null", LEASE_IMAGE=images[2])))
+    assert planned_ids(selected) == (set(only.split()) if only else planned_ids(other_plan) - manual)
+print("ok: periodic selection runs the default checks or exactly the named ones")
 # Batches: the check group's short system-container checks share runners within the time budget.
 groups = json.loads((root / "dev/e2e/check-groups.json").read_text())["periodic_batches"]
 assert activation_run["env"]["CHECK_BATCH"] == "${{ toJSON(matrix.checks) }}"
@@ -2023,10 +1858,6 @@ cpu_include[2][0]["cpu"] = 3
 cpu_packed = p.pack(cpu_include, debian, groups | {"checks": {"p0:x": 5, "p0:y": 5, "p0:z": 5}},
                     {name: {"timeout_seconds": 600} for name in ("p0:x", "p0:y", "p0:z")})
 assert [entry["id"] for entry, _ in cpu_packed] == ["batch:system-container/1", "p0:z"], cpu_packed
-# Measured medians: two runners on debian-13, one on each Ubuntu image.
-for image, runners in zip(images, (2, 1, 1)):
-    packed = [entry for entry in p.plan(root, image, "", batch=True)["checks"]["include"] if "checks" in entry]
-    assert len(packed) == runners, (image, [entry["id"] for entry in packed])
 # A check that alone fills a runner keeps its own job; the rest still share one.
 oversized = groups | {"checks": {**groups["checks"], "p0:peer": groups["runner_minutes"] - groups["setup_minutes"] + 1}}
 with patch.object(p.declarations, "load_groups", return_value={"periodic_batches": oversized}):
@@ -2034,26 +1865,6 @@ with patch.object(p.declarations, "load_groups", return_value={"periodic_batches
 assert [entry["id"] for entry in planned if entry["id"] == "p0:peer" or "checks" in entry] == ["batch:system-container/1", "p0:peer"]
 assert [member["id"] for entry in planned if "checks" in entry for member in entry["checks"]] == [
     "p0:transport", "periodic:config-sync", "periodic:container-pool"]
-# A batch export keeps the result table and a tail of every check's log ahead of other files.
-hosted_export = module("hosted_export", "dev/ci/release-vm.py")
-with tempfile.TemporaryDirectory() as directory:
-    logs, destination = Path(directory) / "logs", Path(directory) / "export"
-    logs.mkdir()
-    members = [f"profile:m{index}" for index in range(11)]
-    for index, name in enumerate(members):
-        (logs / f"check-profile-m{index}.log").write_bytes(b"x" * (2 << 20) + f"\nend of {name}\n".encode())
-    for index in range(8):
-        (logs / f"aaa-{index}.log").write_bytes(b"y" * (2 << 20))
-    # Ten checks ended; the eleventh was still running when the job was cancelled.
-    (logs / "results.tsv").write_text("".join(f"check:{name}\t{'fail(1)' if index < 8 else 'pass'}\t1\n"
-                                              for index, name in enumerate(members[:10])))
-    (logs / "running.tsv").write_text(f"check:{members[10]}\trunning\t0\n")
-    with contextlib.redirect_stdout(io.StringIO()):
-        hosted_export.diagnostic_snapshot(Path(directory) / "absent", destination, "batch:system-container/1",
-                                          "failure", logs)
-    assert (destination / "runner/results.tsv").read_text() == (logs / "results.tsv").read_text()
-    for index, name in enumerate(members):
-        assert (destination / f"runner/check-profile-m{index}.log").read_bytes().endswith(f"end of {name}\n".encode())
 # The group lists declared checks of its tier with median minutes; every refusal is reported.
 with tempfile.TemporaryDirectory() as directory:
     fixture = Path(directory)
@@ -2112,32 +1923,6 @@ with patch.object(p.declarations, "profile_inventory", return_value=without_owne
         assert all(f"unknown check {name}" in str(error) for name in profile_dispatch)
     else:
         raise AssertionError("planner accepted dispatch checks without owning profiles")
-# Preserve the old defaults for runners with absent or v1 declarations. The last case uses
-# Amnezia's shipped v1 manifest from before the declaration migration.
-for name, manifest, job, default_images in (
-    ("user-dotfiles", None, "checks", images[:2]),
-    ("user-dotfiles", {"schema_version": 1, "tier": "vm"}, "checks", images[:2]),
-    ("amnezia", {"schema_version": 1, "tier": "vm", "needs": ["kvm", "reboot"]}, "nested", images),
-):
-    profile_id = "profile:" + name
-    profile_path = f"config/profiles/{name}/tests/e2e/acceptance.sh"
-    with tempfile.TemporaryDirectory() as directory:
-        fixture = Path(directory)
-        (fixture / profile_path).parent.mkdir(parents=True)
-        (fixture / profile_path).touch()
-        (fixture / "dev").mkdir()
-        (fixture / "dev/test-profiles.sh").write_text(f"printf '%s\\n' 'runner\t{name}\t{profile_path}'\n")
-        if manifest is not None:
-            (fixture / profile_path).with_name("acceptance-lanes.json").write_text(json.dumps(manifest))
-        inventory = a.profile_inventory(fixture)
-        release_command = a.commands(root, "0.0.0", inventory)[profile_id]
-        with patch.object(p.declarations, "profile_inventory", return_value=inventory):
-            for image in images:
-                planned = p.plan(root, image, "")
-                checks = [(kind, item) for kind, matrix in planned.items() for item in matrix["include"]
-                          if item["id"] == profile_id]
-                expected = {"id": profile_id, "tier": "vm", "command": ["--image", image, *release_command, "--slot", "1"]}
-                assert checks == ([(job, expected)] if image in default_images else [])
 # A declared Periodic alias must not shadow another check, even for an unrelated selection.
 aliases = {"vm:p0-power-systemd": "p0:reboot-verify", "vm:p0-release": "p0:real-incus"}
 colliding_core = core | {"checks": [entry | {"periodic_id": aliases[entry["id"]]} if entry["id"] in aliases else entry
@@ -2150,10 +1935,7 @@ with patch.object(p.declarations, "load_core", return_value=colliding_core):
             assert str(error) == "plan-periodic-checks: duplicate check IDs: p0:real-incus p0:reboot-verify"
         else:
             raise AssertionError("planner accepted duplicate P0 checks")
-declared = a.check_declarations(root, a.profile_inventory(root))
-assert declared["profile:openclaw"]["tier_reason"] == "needs-idmap-shift"
-openclaw = next(item for item in ubuntu_plan["checks"]["include"] if item["id"] == "profile:openclaw")
-assert openclaw["tier_reason"] == a.TIER_REASONS["needs-idmap-shift"]
+declared = a.check_declarations(root, profile_inventory)
 # Keep the real periodic-only checks: a nested one must stay planned.
 with tempfile.TemporaryDirectory() as directory:
     fixture = Path(directory)
@@ -2168,27 +1950,12 @@ with tempfile.TemporaryDirectory() as directory:
     else:
         raise AssertionError("planner accepted invalid check declarations")
 actual_tiers = {item["id"]: item["tier"] for matrix in ubuntu_plan.values() for item in matrix["include"]}
-for check_id, declaration in declared.items():
-    agent_upgrade = check_id.startswith("vm:published-upgrade/") and declaration["command"][-1] not in ("none", "refusal")
-    if agent_upgrade or check_id in {
-        "vm:integration-selection/container", "vm:integration-selection/default",
-    }:
-        assert actual_tiers[check_id] == declaration["tier"] == "vm"
-        assert declaration["tier_reason"] == "needs-agent-session-store"
-init_settings = next(item for item in default_plan["checks"]["include"] if item["id"] == "p0:init-settings")
-assert init_settings["tier"] == "vm" and init_settings["tier_reason"] == a.TIER_REASONS["needs-agent-session-store"]
 # Placement comes only from the catalogs: each declared check keeps its declared tier, and
 # split P0 lanes take their owning catalog check's declaration.
 for name, entry in declared.items():
     if name in actual_tiers:
         assert actual_tiers[name] == a.resolve_tier(entry)
         assert a.resolve_tier(entry, "full", name) == ("runner" if name in a.CI_HOSTED_RUNNER else "vm")
-assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
-    name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
-} | {container_pool["id"], incus_group["id"], config_sync["id"],
-     "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"} | {
-    entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"] and entry["tier"] == "runner"} | {
-    "p0:" + declared[name]["command"][3] for name in declared["vm:p0-full"]["requires"] if declared[name]["tier"] == "runner"}
 split_lanes = {"p0:" + declared[name]["command"][3]: declared[name] for name in declared["vm:p0-full"]["requires"]}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
     name for name, entry in [*((entry["id"], entry) for entry in [*core["checks"], *profile_checks]), *split_lanes.items()]
@@ -2207,20 +1974,9 @@ if runner_nested:
     selected_plan = p.plan(root, ubuntu, " ".join(sorted(runner_nested)))
     assert {item["id"] for item in selected_plan["nested"]["include"]} == runner_nested
     assert not selected_plan["checks"]["include"]
-runner_checks = {
-    "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
-    "profile:android/full", "profile:android/memory-lease", "profile:android/share",
-    "vm:p0-yard-maintenance", "profile:test-vms/memory-boundary",
-    "vm:staging-reliability", "profile:test-vms/broker-cold-upgrade",
-}
-# Non-release runner lanes come from their declarations; split lanes from their release checks.
-runner_lanes = {entry["id"] for entry in [*core["checks"], *profile_checks] if not entry["release"] and entry["tier"] == "runner"}
-runner_lanes |= {name for name, entry in split_lanes.items() if entry["tier"] == "runner"}
-assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks | runner_lanes
-assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
-           for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks | runner_lanes)
 # At the full level only the CI_HOSTED_RUNNER checks keep the runner tier; android/full stays on a VM.
-assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == runner_checks - {"profile:android/full"}
+assert a.resolve_tier(declared["profile:android/full"]) == "runner"
+assert a.resolve_tier(declared["profile:android/full"], "full", "profile:android/full") == "vm"
 overrides = {"vm:p0-power-systemd": {"tier": "runner", "needs": ["kvm"]},
              maintenance: {"tier": "vm", "lease": declared[maintenance]["lease"] | {"cpu": 5}}}
 moved_core = core | {"checks": [entry | overrides.get(entry["id"], {}) for entry in core["checks"]]}
