@@ -562,6 +562,9 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
+	ctx = uninstall.WithOwnerLockNotice(ctx, sync.OnceFunc(func() {
+		cli.errorf("another yard command is using this installation; waiting for it to finish")
+	}))
 	code := cli.run(ctx)
 	if cli.yardStateDispatch != nil && !cli.releaseTransitionChild {
 		cli.readiness().AfterDispatch(ctx, *cli.yardStateDispatch)
@@ -2325,12 +2328,12 @@ func (cli *CLI) auditHome() string {
 	return home
 }
 
-func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+func (cli *CLI) audit(ctx context.Context, commandName string, arguments []string, yard, remote string) {
 	if cli.suppressAudit {
 		return
 	}
 	home := cli.auditHome()
-	cli.writeAudit(home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
+	cli.writeAudit(ctx, home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
 }
 
 // A refusal uses ordinary writer admission without waiting. Pending recovery
@@ -2368,8 +2371,8 @@ func (cli *CLI) auditFullTeardownRefusal(ctx context.Context, home string, argum
 	})
 }
 
-func (cli *CLI) writeAudit(home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
-	_ = audit.WriteInvocation(audit.Invocation{
+func (cli *CLI) writeAudit(ctx context.Context, home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
+	_ = audit.WriteInvocation(ctx, audit.Invocation{
 		Home: home, Command: commandName, Arguments: arguments, WorkingDir: cli.options.WorkingDir,
 		Yard: yard, Remote: remote, Maximum: audit.MaximumFrom(cli.env["SUBYARD_AUDIT_MAX_BYTES"]),
 		OperationID: cli.operationID(), BeforeWrite: admit,

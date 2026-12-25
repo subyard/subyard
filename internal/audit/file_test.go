@@ -35,10 +35,10 @@ func TestWriteInvocationRedactsAndRotates(t *testing.T) {
 		OperationID: "op-fixture",
 		Now:         time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC), PID: 42, Maximum: 1,
 	}
-	if err := WriteInvocation(invocation); err != nil {
+	if err := WriteInvocation(t.Context(), invocation); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteInvocation(invocation); err != nil {
+	if err := WriteInvocation(t.Context(), invocation); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"yard.log", "yard.log.1"} {
@@ -92,7 +92,7 @@ func TestAuditWritersRepairBroadOwnedDirectories(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := WriteInvocation(Invocation{Home: home, Command: "status", Now: time.Now(), PID: 1}); err != nil {
+	if err := WriteInvocation(t.Context(), Invocation{Home: home, Command: "status", Now: time.Now(), PID: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := (UpdateHistory{Home: home}).Begin(UpdateRecord{OperationID: "op-repair", Direction: "activate"}); err != nil {
@@ -117,7 +117,7 @@ func TestWriteInvocationRefusesSymlinkedAuditLog(t *testing.T) {
 	if err := os.Symlink(victim, path); err != nil {
 		t.Fatal(err)
 	}
-	err := WriteInvocation(Invocation{Home: home, Command: "status", Now: time.Now(), PID: 1})
+	err := WriteInvocation(t.Context(), Invocation{Home: home, Command: "status", Now: time.Now(), PID: 1})
 	if err == nil || err.Error() != "refusing symbolic link audit log "+path {
 		t.Fatalf("symlinked audit log: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestWriteInvocationFollowsSymlinkedLogsDirectory(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(home, "logs")); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteInvocation(Invocation{Home: home, Command: "status", Now: time.Now(), PID: 1}); err != nil {
+	if err := WriteInvocation(t.Context(), Invocation{Home: home, Command: "status", Now: time.Now(), PID: 1}); err != nil {
 		t.Fatalf("symlinked logs directory: %v", err)
 	}
 	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o700 {

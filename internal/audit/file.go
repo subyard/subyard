@@ -53,16 +53,18 @@ type OperationLog struct {
 	BeforeWrite func(context.Context) (func(), bool, error)
 }
 
-func (sink OperationLog) WriteAudit(_ context.Context, event domain.OperationEvent) error {
-	return WriteInvocation(Invocation{
+func (sink OperationLog) WriteAudit(ctx context.Context, event domain.OperationEvent) error {
+	// The outcome of a cancelled operation is still recorded.
+	return WriteInvocation(context.WithoutCancel(ctx), Invocation{
 		Home: sink.Home, Command: event.Kind, WorkingDir: sink.WorkingDir,
 		Yard: sink.Yard, Remote: sink.Remote, Maximum: sink.Maximum,
 		OperationID: event.OperationID, Now: event.At, BeforeWrite: sink.BeforeWrite,
 	})
 }
 
-func WriteInvocation(invocation Invocation) error {
-	return writeInvocation(context.Background(), invocation, false)
+// WriteInvocation appends an invocation. Cancelling ctx ends the wait for a lock.
+func WriteInvocation(ctx context.Context, invocation Invocation) error {
+	return writeInvocation(ctx, invocation, false)
 }
 
 // TryWriteInvocation appends an invocation without waiting for the log lock.

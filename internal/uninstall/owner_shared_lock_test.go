@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -165,4 +166,35 @@ func TestInheritedOwnerBarrierKeepsItsMode(t *testing.T) {
 			t.Fatalf("refusing an unlocked descriptor took the barrier: %v", err)
 		}
 	})
+}
+
+func TestOwnerLockNoticesAWaitOnce(t *testing.T) {
+	home := filepath.Join(testkit.TempDir(t), "data")
+	notices := make(chan struct{}, 10)
+	ctx := WithOwnerLockNotice(context.Background(), func() { notices <- struct{}{} })
+	_, release, err := OwnerLock(ctx, home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 0 {
+		t.Fatal("a free lock announced a wait")
+	}
+	acquired := make(chan error, 1)
+	go func() {
+		_, unlock, err := OwnerLock(ctx, home, nil)
+		if err == nil {
+			unlock()
+		}
+		acquired <- err
+	}()
+	<-notices
+	// The wait goes on for several more attempts and stays quiet.
+	time.Sleep(300 * time.Millisecond)
+	release()
+	if err := <-acquired; err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 0 {
+		t.Fatal("one wait was announced more than once")
+	}
 }
