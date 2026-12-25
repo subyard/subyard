@@ -96,6 +96,8 @@ type Runtime struct {
 	appliedIntegrationInspection bool
 	profileDiagnostics           bool
 	persistProjection            map[string]string
+	// installedPreviewPort is the port that the installed guest projection read.
+	installedPreviewPort string
 	// InitProven lets yard adoption accept an interrupted initialization.
 	InitProven     bool
 	RepositoryRoot string

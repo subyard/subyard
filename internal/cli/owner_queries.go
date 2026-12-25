@@ -197,14 +197,21 @@ func (handler *rpcHandler) settingsApplied(ctx context.Context) (ownerapi.Settin
 		return ownerapi.SettingsApplied{}, err
 	}
 	// One comparison at a time bounds the guest commands of a session.
-	handler.appliedMu.Lock()
-	defer handler.appliedMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return ownerapi.SettingsApplied{}, err
+	handler.appliedOnce.Do(func() { handler.appliedSlot = make(chan struct{}, 1) })
+	select {
+	case handler.appliedSlot <- struct{}{}:
+		defer func() { <-handler.appliedSlot }()
+	case <-ctx.Done():
+		return ownerapi.SettingsApplied{}, ctx.Err()
 	}
 	names, inventoryErr := config.LocalBatchYardNames(handler.loaded.Context.Paths.ConfigHome)
 	result, err := handler.ownerQueries().SettingsApplied(ctx, names, trackedSettings(config.Loaded{Catalog: handler.cli.catalog}),
 		func(ctx context.Context, yard string) ownerapi.YardComparison {
+			// A read that outlived its time is never joined by a second one.
+			if _, running := handler.appliedReads.LoadOrStore(yard, true); running {
+				return ownerapi.YardComparison{State: ownerapi.AppliedUnreadable, Reason: ownerapi.AppliedTimedOut}
+			}
+			defer handler.appliedReads.Delete(yard)
 			return handler.cli.child(childRPCOperation).compareYardSettings(ctx, yard, handler.loaded)
 		})
 	result.InventoryValid = inventoryErr == nil
@@ -223,18 +230,25 @@ func (cli *CLI) compareYardSettings(ctx context.Context, yard string, session co
 	target := configTarget{Name: yard, Loaded: loaded}
 	assessment, stateErr, err := cli.inspectConfigTarget(ctx, target, true)
 	var foreign *domain.NativeTargetRefusal
-	switch {
-	case errors.As(err, &foreign):
+	if errors.As(err, &foreign) {
 		result.Reason = ownerapi.AppliedForeignInstance
 		return result
-	case stateErr != nil:
-		result.Reason = ownerapi.AppliedIncusUnavailable
-		return result
-	case assessment.State == "absent":
-		result.State = ownerapi.AppliedMissing
-		return result
-	case assessment.State == "stopped":
-		result.State = ownerapi.AppliedStopped
+	}
+	notRunning := func(state string, err error) bool {
+		switch {
+		case err != nil:
+			result.Reason = ownerapi.AppliedIncusUnavailable
+		case state == "absent":
+			result.State, result.Reason = ownerapi.AppliedMissing, ""
+		case state == "stopped":
+			result.State, result.Reason = ownerapi.AppliedStopped, ""
+		default:
+			return false
+		}
+		result.Diagnostic = domain.YardConfigurationDiagnostic{}
+		return true
+	}
+	if notRunning(assessment.State, stateErr) {
 		return result
 	}
 	var installedErr error
@@ -244,6 +258,10 @@ func (cli *CLI) compareYardSettings(ctx context.Context, yard string, session co
 		result.Reason = ownerapi.AppliedReadFailed
 	case result.Diagnostic.Unavailable != "":
 		result.Reason = ownerapi.AppliedNoBaseline
+	}
+	// A yard that stopped during the reads also answers without a baseline.
+	if result.Reason != "" && notRunning(cli.configDiagnosticState(ctx, target)) {
+		return result
 	}
 	if installedErr == nil || len(result.Diagnostic.Equal) != 0 || slices.ContainsFunc(result.Diagnostic.Differences, domain.ConfigurationDifference.Known) {
 		result.State = ownerapi.AppliedCompared

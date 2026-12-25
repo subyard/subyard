@@ -426,8 +426,7 @@ instance belongs to another yard), `incus-unavailable`, `read-failed`, `timed-ou
 `no-baseline`: the yard has no complete record of its installed settings, which the
 next `yard init` writes. A `compared` yard may carry `read-failed` or `no-baseline`
 for a part of its settings. It can also have unknown settings without a reason, such
-as a setting of an integration that the yard does not select. `WEB_PREVIEW_HOST_PORT`
-is only ever reported as different or unknown.
+as a setting of an integration that the yard does not select.
 
 A difference has `installed` and `desired` under the rules of `settings.list`; an absent
 side is not set. With `valueAvailable:false` the setting differs, but its values are
@@ -435,8 +434,9 @@ sensitive, a path, file content or longer than 8,192 bytes, and are not returned
 
 The query is expensive: it runs several commands inside each running yard, usually
 taking seconds. It starts and changes nothing. It reads up to eight yards at a time,
-each for at most 20 seconds, and one query at a time per session. Ask after a change or
-when the user opens the view; do not poll.
+each for at most 20 seconds, and one query at a time per session. A yard whose earlier
+read still hangs is `timed-out` at once and is not read again until that read ends.
+Ask after a change or when the user opens the view; do not poll.
 
 `yard.readiness` returns the recorded readiness of the session's yard without
 probing it: whether the yard is `running`, and one record for the `security` check

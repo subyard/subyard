@@ -12,8 +12,10 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
@@ -31,11 +33,13 @@ type appliedGuests struct {
 	installedSettingsExecutor
 	hanging, mute string
 	release       chan struct{}
+	hung          atomic.Int32
 	tokens        map[string]string
 }
 
 func (guests *appliedGuests) Exec(ctx context.Context, project, instance string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
 	if instance == guests.hanging {
+		guests.hung.Add(1)
 		<-guests.release
 		return ports.InstanceExecResult{}, errors.New("released")
 	}
@@ -46,6 +50,21 @@ func (guests *appliedGuests) Exec(ctx context.Context, project, instance string,
 		return ports.InstanceExecResult{Stdout: payload}, nil
 	}
 	return guests.installedSettingsExecutor.Exec(ctx, project, instance, request)
+}
+
+// stoppingIncus answers that one instance runs only the first time.
+type stoppingIncus struct {
+	*testkit.Incus
+	stopping string
+	seen     atomic.Bool
+}
+
+func (incus *stoppingIncus) Instance(ctx context.Context, project, name string) (ports.InstanceInfo, error) {
+	instance, err := incus.Incus.Instance(ctx, project, name)
+	if name == incus.stopping && incus.seen.Swap(true) {
+		instance.Status = "Stopped"
+	}
+	return instance, err
 }
 
 func handleSettings[Result any](t *testing.T, handler *rpcHandler, method, params string) (Result, *rpc.Error) {
@@ -60,12 +79,12 @@ func handleSettings[Result any](t *testing.T, handler *rpcHandler, method, param
 }
 
 func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
-	fixture := newFixture(t, withCheckoutConfig(), withYards("away", "bare", "build", "files", "foreign", "gone", "mute", "odd", "slow", "work"))
+	fixture := newFixture(t, withCheckoutConfig(), withYards("away", "bare", "build", "files", "foreign", "gone", "halting", "mute", "odd", "partial", "slow", "work"))
 	fixture.Write(filepath.Join(fixture.ConfigHome, "config.env"), "CODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES=\nDEV_SUDO=prompt\n", 0o600)
 	yard := func(name, content string) {
 		fixture.Write(filepath.Join(fixture.ConfigHome, "yards", name, "config.env"), content, 0o600)
 	}
-	for index, name := range []string{"bare", "build", "foreign", "gone", "mute", "slow"} {
+	for index, name := range []string{"bare", "build", "foreign", "gone", "halting", "mute", "partial", "slow"} {
 		yard(name, fmt.Sprintf("SSH_PORT=%d\n", 2310+index))
 	}
 	yard("away", "ACCESS_KIND=remote\nOWNER_ENDPOINT=other.example\nOWNER_YARD_NAME=default\n")
@@ -73,7 +92,7 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 	yard("files", "SSH_PORT=2321\nCODING_TOOL_INTEGRATIONS=codex opencode\n")
 	yard("work", "SSH_PORT=2320\nDEV_SUDO=no\n")
 
-	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{}}
+	incus := &stoppingIncus{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{}}}
 	guests := &appliedGuests{installedSettingsExecutor: installedSettingsExecutor{byInstance: map[string]installedSettingsExecutor{}}}
 	program := fixture.New(Options{Incus: incus, Executor: guests, Stdout: io.Discard, Stderr: io.Discard})
 	loaded, err := program.loadContext("default")
@@ -83,7 +102,7 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 	handler := &rpcHandler{cli: program, loaded: loaded}
 	key := strings.Repeat("a", 64)
 	secret, _ := hex.DecodeString(key)
-	for _, name := range []string{"default", "bare", "build", "files", "foreign", "mute", "slow", "work"} {
+	for _, name := range []string{"default", "bare", "build", "files", "foreign", "halting", "mute", "partial", "slow", "work"} {
 		target, err := program.loadInventoryLoaded(name, loaded)
 		if err != nil {
 			t.Fatal(err)
@@ -105,6 +124,14 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 				"/home/dev/.config/opencode/opencode.jsonc": configmaterial.PayloadToken([]byte("older"))}
 		case "foreign":
 			instance.Config["user.subyard.name"] = "other"
+		case "default":
+			instance.Config["user.subyard.preview_sha256"] = "installed"
+			guest.guest = map[string]string{"WEB_PREVIEW_HOST_PORT": target.Environment["WEB_PREVIEW_HOST_PORT"]}
+		case "halting":
+			incus.stopping = instance.Name
+		case "partial":
+			delete(guest.settings, "CCUSAGE_VERSION") // as a snapshot from before the setting
+			guest.diagnostics = nil
 		case "mute":
 			guests.mute = instance.Name
 		case "slow":
@@ -124,12 +151,37 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 	var result ownerapi.SettingsApplied
 	synctest.Test(t, func(t *testing.T) {
 		guests.release = make(chan struct{})
-		var fault *rpc.Error
-		result, fault = handleSettings[ownerapi.SettingsApplied](t, handler, rpc.MethodSettingsApplied, `{}`)
-		if fault != nil {
-			t.Fatal(fault)
+		query := func() ownerapi.SettingsApplied {
+			result, fault := handleSettings[ownerapi.SettingsApplied](t, handler, rpc.MethodSettingsApplied, `{}`)
+			if fault != nil {
+				t.Error(fault)
+			}
+			return result
+		}
+		first := make(chan ownerapi.SettingsApplied)
+		go func() { first <- query() }()
+		synctest.Wait()
+		// A query that waits for the first one ends with its own deadline.
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := handler.Handle(ctx, rpc.Call{Method: rpc.MethodSettingsApplied}, nil); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Second {
+			t.Errorf("waiting query: %v after %s", err, time.Since(start))
+		}
+		result = <-first
+		// The hanging read is not repeated, and the yard is read again after it.
+		start = time.Now()
+		slow := func(result ownerapi.SettingsApplied) string {
+			return result.Yards[slices.IndexFunc(result.Yards, func(row ownerapi.AppliedYard) bool { return row.Yard == "slow" })].Reason
+		}
+		if reason := slow(query()); reason != ownerapi.AppliedTimedOut || guests.hung.Load() != 1 || time.Since(start) != 0 {
+			t.Errorf("repeated query: %s, %d reads, %s", reason, guests.hung.Load(), time.Since(start))
 		}
 		close(guests.release)
+		synctest.Wait()
+		if reason := slow(query()); reason != ownerapi.AppliedReadFailed {
+			t.Errorf("after the hanging read: %s", reason)
+		}
 	})
 	requireRPCSchema(t, "settings-applied.schema.json", result)
 	states := map[string]string{}
@@ -142,14 +194,20 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 		}
 	}
 	if want := map[string]string{"default": "compared", "bare": "compared no-baseline", "build": "stopped", "files": "compared", "mute": "unreadable read-failed", "foreign": "unreadable foreign-instance",
-		"gone": "missing", "odd": "unreadable configuration-invalid", "slow": "unreadable timed-out", "work": "compared"}; !reflect.DeepEqual(states, want) || !result.InventoryValid {
+		"gone": "missing", "halting": "stopped", "partial": "compared no-baseline", "odd": "unreadable configuration-invalid", "slow": "unreadable timed-out", "work": "compared"}; !reflect.DeepEqual(states, want) || !result.InventoryValid {
 		t.Fatalf("states=%v inventoryValid=%t", states, result.InventoryValid)
 	}
 	if slices.Contains(result.Tracked, "SSH_PORT") {
 		t.Errorf("SSH_PORT is not part of the comparison: %v", result.Tracked)
 	}
-	if row := rows["default"]; len(row.Differences) != 0 || slices.Contains(row.Unknown, "DEV_SUDO") || !slices.Contains(row.Unknown, "WEB_PREVIEW_HOST_PORT") {
+	unselected := []string{"AGENT_claude_CONFIG", "AGENT_claude_PROVISION", "AGENT_codex_CONFIG", "AGENT_codex_PROVISION",
+		"AGENT_codex_RULES", "AGENT_opencode_CONFIG", "AGENT_opencode_PROVISION", "AGENT_pi_CONFIG"}
+	if row := rows["default"]; len(row.Differences) != 0 || !slices.Equal(row.Unknown, unselected) {
 		t.Errorf("default=%+v", row)
+	}
+	// Neither a value filled from the desired settings nor a file's path is evidence.
+	if row := rows["partial"]; len(row.Differences) != 0 || !slices.Contains(row.Unknown, "CCUSAGE_VERSION") || !slices.Contains(row.Unknown, "CCUSAGE_PROVISION") || slices.Contains(row.Unknown, "HOST_LINKS") {
+		t.Errorf("partial=%+v", row)
 	}
 	if row := rows["bare"]; len(row.Differences) != 0 || !slices.Contains(row.Unknown, "HOST_LINKS") {
 		t.Errorf("bare=%+v", row)

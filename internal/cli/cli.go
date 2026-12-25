@@ -2644,7 +2644,9 @@ type rpcHandler struct {
 	loaded              config.Loaded
 	plansMu             sync.Mutex
 	historyMu           sync.Mutex
-	appliedMu           sync.Mutex
+	appliedOnce         sync.Once
+	appliedSlot         chan struct{}
+	appliedReads        sync.Map // yards whose comparison has not returned
 	plans               map[string]*preparedCommand
 	exactPlans          map[string]appoperation.ExactPlan
 	activeProjectCopies map[string]activeProjectCopy
