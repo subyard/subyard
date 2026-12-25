@@ -480,7 +480,8 @@ code is the first that applies: Incus, the yard, the file, the owner's key.
 and also answers before any yard exists and in an `owner-services` session. Each
 finding has a stable `key` and a `level`: `ok`, `pending` (missing now, `init`
 resolves it), `warn` or `fail`. The key is the contract; a client may word the finding
-itself. The yard storage is reported for the session's yard, without its path; the
+itself. `tools.packages` appears only when the host lacks packages that `init`
+installs besides Incus. The yard storage is reported for the session's yard, without its path; the
 yard's SSH port is not checked. `root` says whether this session can run root steps:
 `ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
 password that the session cannot ask for).

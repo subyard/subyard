@@ -328,7 +328,9 @@ func (runtime Runtime) resolveProfileRuntimePlan() {
 }
 
 func (runtime Runtime) nativeObservationUnavailable(err error) bool {
-	if ports.LocalInstallationAbsent(runtime.Incus) {
+	// The Incus stage installs a missing host tool before it is needed.
+	var missing *MissingHostToolError
+	if ports.LocalInstallationAbsent(runtime.Incus) || errors.As(err, &missing) {
 		return true
 	}
 	var networkError *net.OpError

@@ -28,6 +28,12 @@
         "section": "Existing tools",
         "level": "pending",
         "text": "incus not installed — yard init will install it"
+      },
+      {
+        "key": "tools.packages",
+        "section": "Existing tools",
+        "level": "pending",
+        "text": "jq, git not installed — yard init will install them"
       }
     ],
     "root": {
