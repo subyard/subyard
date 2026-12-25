@@ -216,8 +216,8 @@ type preparedCommand struct {
 	// its prepare declared to the gate. Only the gate methods read them.
 	gateRecord   *gateAdmission
 	gateDeclared *releasegate.Subject
-	// gatePlanned is the repair an RPC plan was made under, when execute
-	// re-admitted it.
+	// gatePlanned is what Execute compares under the owner barrier: the repair
+	// an RPC plan was made under, or the history a protected input was admitted on.
 	gatePlanned *gateAdmission
 	// gateSkip are the optional actions its early verdict left out; repairing
 	// is set by Execute's binding decision for a repair.

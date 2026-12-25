@@ -19,9 +19,11 @@ import (
 	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"golang.org/x/sys/unix"
 )
 
@@ -37,6 +39,8 @@ type inputOwner struct {
 
 func newInputOwner(t *testing.T) *inputOwner {
 	t.Helper()
+	// An owner served in this process protects the whole test binary.
+	t.Cleanup(func() { _ = unix.Prctl(unix.PR_SET_DUMPABLE, 1, 0, 0, 0) })
 	fixture := newFixture(t, withCheckoutConfig())
 	directory := testkit.TempDir(t)
 	owner := &inputOwner{fixture: fixture, keys: filepath.Join(directory, "keys"), calls: filepath.Join(directory, "calls"),
@@ -104,7 +108,7 @@ func (owner *inputOwner) values(t *testing.T) []string {
 type inputClient struct {
 	t              *testing.T
 	codec          *rpc.Codec
-	input          *os.File
+	input, output  *os.File
 	stdout, stderr bytes.Buffer
 	cancel         context.CancelFunc
 	code           chan int
@@ -137,6 +141,71 @@ func (owner *inputOwner) serve(t *testing.T) *inputClient {
 		_ = output.Close()
 	})
 	return client
+}
+
+// inputProcessRoot makes TestProtectedInputSurvivesALostClient serve one stream
+// for the repository it names, in a process of its own.
+const inputProcessRoot = "SUBYARD_TEST_PROTECTED_INPUT_ROOT"
+
+// process is serve in a process of its own, whose memory limits are its own.
+func (owner *inputOwner) process(t *testing.T) (*inputClient, *exec.Cmd) {
+	t.Helper()
+	client := &inputClient{t: t, code: make(chan int, 1)}
+	process := exec.Command(os.Args[0], "-test.run=^TestProtectedInputSurvivesALostClient$")
+	process.Env = append(slices.Clone(owner.fixture.Environment), inputProcessRoot+"="+owner.fixture.Root)
+	stdin, input, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, stdout, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.input, client.output, client.codec = input, output, rpc.NewCodec(output, input)
+	process.Stdin, process.Stdout, process.Stderr = stdin, stdout, &client.stderr
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = stdin.Close(), stdout.Close()
+	go func() {
+		_ = process.Wait()
+		client.code <- process.ProcessState.ExitCode()
+	}()
+	t.Cleanup(func() { _, _, _ = input.Close(), output.Close(), process.Process.Kill() })
+	return client, process
+}
+
+// installedRelease gives the owner a completed release whose engine reads its
+// repository root as an installed engine does. It returns the log of the roots
+// read, the journal and the payload of that journal before it completed.
+func (owner *inputOwner) installedRelease(t *testing.T) (calls, journal string, unfinished []byte) {
+	t.Helper()
+	runtimeRoot := filepath.Join(testkit.TempDir(t), "runtime")
+	calls = filepath.Join(testkit.TempDir(t), "calls")
+	journal, _ = installUnfinishedV2MutationGateFixture(t, owner.fixture.Root, owner.fixture.Environment, runtimeRoot, func(engine string) string {
+		return strings.Replace(engine, "request=$(cat)\n", "request=$(cat)\n[ -r \"$SUBYARD_REPOSITORY_ROOT/runtime-files.sha256\" ] || exit 2\n"+
+			"echo \"$SUBYARD_REPOSITORY_ROOT\" >> '"+calls+"'\n", 1)
+	})
+	owner.fixture.Environment = append(slices.Clip(owner.fixture.Environment), "YARD_RUNTIME_ROOT="+runtimeRoot)
+	unfinished = mustReadCLIFile(t, journal)
+	record, err := releasetransition.ParseJournal(unfinished)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Checkpoint = releasetransition.JournalComplete
+	completed, err := releasetransition.MarshalJournal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, journal, completed, 0o600)
+	links, err := releasetransition.NewRuntimeLinkStore(runtimeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := links.Activate(record.Releases); err != nil {
+		t.Fatal(err)
+	}
+	return calls, journal, unfinished
 }
 
 func (client *inputClient) send(method string, params any) {
@@ -512,37 +581,17 @@ func TestProtectedInputIsTakenOrRefused(t *testing.T) {
 // A real process whose client vanished with all its streams finishes a started
 // write and ends by itself, without dying of SIGHUP or SIGPIPE.
 func TestProtectedInputSurvivesALostClient(t *testing.T) {
-	const child = "SUBYARD_TEST_PROTECTED_INPUT_ROOT"
-	if root := os.Getenv(child); root != "" {
+	if root := os.Getenv(inputProcessRoot); root != "" {
 		os.Exit(mustNew(t, Options{RepositoryRoot: root, WorkingDir: root, Environment: os.Environ(), Arguments: []string{"rpc", "--protected-input"},
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}).Run(context.Background()))
 	}
 	owner := newInputOwner(t)
-	process := exec.Command(os.Args[0], "-test.run=^TestProtectedInputSurvivesALostClient$")
-	process.Env = append(slices.Clone(owner.fixture.Environment), child+"="+owner.fixture.Root)
-	stdin, err := process.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := process.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr, err := process.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := process.Start(); err != nil {
-		t.Fatal(err)
-	}
-	client := &inputClient{t: t, codec: rpc.NewCodec(stdout, stdin)}
+	client, process := owner.process(t)
 	client.ready(client.plan("add", "survives"), 5)
 	testkit.WriteFile(t, owner.hold, nil, 0o600)
-	if _, err := io.WriteString(stdin, "value"); err != nil {
-		t.Fatal(err)
-	}
+	client.bytes("value")
 	waitForFile(t, t.Context(), owner.held)
-	_, _, _ = stdin.Close(), stdout.Close(), stderr.Close()
+	_, _ = client.input.Close(), client.output.Close()
 	if err := process.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
@@ -550,10 +599,117 @@ func TestProtectedInputSurvivesALostClient(t *testing.T) {
 	if err := os.Remove(owner.hold); err != nil {
 		t.Fatal(err)
 	}
-	if _ = process.Wait(); process.ProcessState.ExitCode() != 1 {
+	if code := <-client.code; code != 1 {
 		t.Fatalf("the owner ended with %v", process.ProcessState)
 	}
 	requireValues(t, owner, "value")
+}
+
+// The engine of an installed release reads its root through a descriptor of this
+// process, so every inspection comes before the protection, and the protection
+// before the owner asks for the value.
+func TestProtectedInputInspectsTheReleaseBeforeItsProtection(t *testing.T) {
+	owner := newInputOwner(t)
+	calls, _, _ := owner.installedRelease(t)
+	client, process := owner.process(t)
+	plan := client.plan("add", "installed")
+	planned := strings.Count(string(mustReadCLIFile(t, calls)), fmt.Sprintf("/proc/%d/fd/", process.Process.Pid))
+	client.ready(plan, 5)
+	limits := string(mustReadCLIFile(t, fmt.Sprintf("/proc/%d/limits", process.Process.Pid)))
+	if _, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", process.Process.Pid)); !errors.Is(err, os.ErrPermission) ||
+		!strings.Contains(strings.Join(strings.Fields(limits), " "), "Max core file size 0 0 ") {
+		t.Fatalf("the owner asked for the value unprotected: %v\n%s", err, limits)
+	}
+	admitted := string(mustReadCLIFile(t, calls))
+	if planned == 0 || strings.Count(admitted, "/proc/") <= planned {
+		t.Fatalf("the engine ran %d time(s) for the plan, then in all:\n%s", planned, admitted)
+	}
+	client.bytes("value")
+	if code := client.finish(); code != "" {
+		t.Fatalf("%s; stderr %s", code, client.stderr.String())
+	}
+	if all := string(mustReadCLIFile(t, calls)); all != admitted {
+		t.Fatalf("an engine ran after input.ready:\n%s", all)
+	}
+	requireValues(t, owner, "value")
+}
+
+// An update that starts, goes on or completes while the client sends makes the
+// admission stale: the write compares the release history under the owner lock.
+func TestProtectedInputRefusesAnUpdateWhileTheClientSends(t *testing.T) {
+	for _, state := range []string{"unfinished", "completed", "under the owner lock"} {
+		t.Run(state, func(t *testing.T) {
+			owner := newInputOwner(t)
+			_, journal, changed := owner.installedRelease(t)
+			if state == "completed" {
+				changed = bytes.ReplaceAll(mustReadCLIFile(t, journal), []byte("tx-0123456789abcdef"), []byte("tx-fedcba9876543210"))
+			}
+			client, _ := owner.process(t)
+			client.ready(client.plan("add", "late"), 5)
+			client.bytes("valu")
+			release := func() {}
+			if state == "under the owner lock" {
+				var err error
+				if _, release, err = uninstall.OwnerLock(t.Context(), owner.fixture.DataHome, nil); err != nil {
+					t.Fatal(err)
+				}
+				client.bytes("e")
+				time.Sleep(200 * time.Millisecond)
+			}
+			testkit.WriteFile(t, journal, changed, 0o600)
+			release()
+			if state != "under the owner lock" {
+				client.bytes("e")
+			}
+			if code := client.finish(); code != rpc.CodePlanStale {
+				t.Fatalf("got %q; stderr %s", code, client.stderr.String())
+			}
+			requireValues(t, owner)
+		})
+	}
+}
+
+// Without its protection, or for a repair, the owner never asks for the value.
+func TestProtectedInputRefusesBeforeItAsks(t *testing.T) {
+	owner := newInputOwner(t)
+	func() {
+		defer func(protect func() error) { protectProcess = protect }(protectProcess)
+		protectProcess = func() error { return errors.New("refused by the kernel") }
+		client := owner.serve(t)
+		client.confirm(client.plan("add", "unprotected"), 5)
+		if code := client.finish(); code != rpc.CodeInternal {
+			t.Fatalf("got %q", code)
+		}
+	}()
+
+	owner.installedRelease(t)
+	program := owner.fixture.New(Options{Stdout: io.Discard, Stderr: io.Discard})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &rpcHandler{cli: program, loaded: loaded}
+	defer handler.closePlans()
+	source := filepath.Join(testkit.TempDir(t), "value")
+	testkit.WriteFile(t, source, []byte("value"), 0o600)
+	call := rpc.Call{Method: rpc.MethodOperationPlan, OperationID: "input-1",
+		Params: json.RawMessage(`{"command":"keys","arguments":["import","` + source + `"],"exact":true}`)}
+	result, err := handler.Handle(t.Context(), call, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := handler.plans["input-1"].CLI.readReleaseHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.plans["input-1"].gateRecord = &gateAdmission{kind: admissionRepair, history: *history}
+	handler.input = newProtectedInput(t.Context())
+	handler.input.obtain = func() error { t.Error("a repair asked for the value"); return errors.New("asked") }
+	call.Method, call.Params = rpc.MethodOperationExecute, json.RawMessage(`{"confirmed":true,"digest":"`+result.(appoperation.ExactPlan).Digest+`"}`)
+	if _, err := handler.Handle(t.Context(), call, nil); rpc.FaultOf(t.Context(), err).Code != rpc.CodeMutationGateFailed {
+		t.Fatalf("a repair: %v", err)
+	}
+	requireValues(t, owner)
 }
 
 func TestProtectedInputAdmitsOnlyFormsThatReadIt(t *testing.T) {

@@ -2984,6 +2984,15 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else if params.Digest != "" || planned.Definition.Family == command.FamilyIntegration {
 			return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "no exact plan is bound to this operation"}
 		}
+		var history *releaseHistoryToken
+		if handler.input != nil {
+			// The client may send the value long after the admission, so Execute
+			// compares the history read before it under the owner barrier.
+			var err error
+			if history, err = planned.CLI.readReleaseHistory(); err != nil {
+				return nil, operationRPCError(rpcMutationGateFailedCode, err)
+			}
+		}
 		planAdmission := planned.gateAdmission()
 		planned.CLI.gateAdmitted = planAdmission
 		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, classify(planned.Definition, rpcCoreDefinition(planned.CLI, planned.Definition), planned.Arguments, true), true); fault != nil {
@@ -2998,6 +3007,19 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		if planned.Plan.Target == domain.TargetRemoteOwner {
 			return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "execute this plan through owner-host SSH stdio"}
+		}
+		if handler.input != nil {
+			// A repair inspects the release again in Execute, which a process that
+			// holds a value cannot do. No keys operation is one.
+			if planned.gateRecord.repair() || planned.gatePlanned != nil {
+				return nil, operationRPCError(rpcMutationGateFailedCode, errors.New("the release needs repair first; run yard migrate --check"))
+			}
+			if history != nil {
+				planned.gatePlanned = &gateAdmission{history: *history}
+			}
+			if err := handler.input.obtain(); err != nil {
+				return nil, err
+			}
 		}
 		orchestrator := planned.CLI.operationOrchestrator(
 			call.OperationID, planned.Loaded, rpcOperationEvents{emit: emit}, &planned.Definition,

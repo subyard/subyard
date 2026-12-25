@@ -2816,8 +2816,11 @@ transport. Its RPC view projects only allowlisted metadata and never exposes enc
 Secret payload enters only through protected stdin or a mode-0400/0600 file and is never placed in
 command arguments, environment metadata, audit output, or a revision's unencrypted fields. The plan of
 every new value names each host that can read it, and the write is refused for any other set. The
-protected-input stream disables core files and debugger access for its own process; the encryption tool
-it starts inherits only the core-file limit.
+protected-input stream disables core files and debugger access for its own process before it asks for
+the value, and keeps both disabled until it ends; the encryption tool it starts inherits only the
+core-file limit. The release is inspected before that, because an inspecting engine reads through this
+process. The write then compares the release history under the owner lock, so an update that ran while
+the client was sending refuses it.
 
 The public revision shape remains `config/keys/revision.schema.json`. Revision DAG, recipient
 intersection, revoke/tombstone behavior, assignment epoch, append-only verification, quarantine,

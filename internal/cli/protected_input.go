@@ -37,6 +37,7 @@ type protectedInput struct {
 	cancel context.CancelCauseFunc
 	taken  bool
 	value  *bytes.Reader
+	obtain func() error // asks the client for the value, once the operation is admitted
 }
 
 func newProtectedInput(parent context.Context) *protectedInput {
@@ -119,16 +120,18 @@ func (input *protectedInput) receive(codec *rpc.Codec, size int) ([]byte, error)
 	return value[:size], nil
 }
 
+// protectProcess keeps the value out of core files and from any debugger of this
+// user. The encryption tool inherits only the core limit. From then on no child
+// can open /proc/<pid>/fd of this process, which a verified release engine
+// does, so every release inspection comes before it. Tests make it fail.
+var protectProcess = func() error {
+	return errors.Join(unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}), unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0))
+}
+
 // serveProtectedInput runs one operation whose value follows its confirmation
 // on the same stream: plan, confirmed digest with a byte count, input.ready,
 // the raw bytes, one result.
 func (cli *CLI) serveProtectedInput(ctx context.Context, handler *rpcHandler, session rpc.Handler) int {
-	// No core file or debugger of this user may hold the value. The encryption
-	// tool inherits only the core limit.
-	if err := errors.Join(unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}), unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)); err != nil {
-		cli.errorf("protect the input from memory dumps: %v", err)
-		return 1
-	}
 	// A client that is gone must not end this process through SIGPIPE or
 	// SIGHUP in the middle of a write; the end of the input drops it in time.
 	signals := make(chan os.Signal, 1)
@@ -216,23 +219,28 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 	case confirmation.InputBytes < 1 || confirmation.InputBytes > protectedInputLimit:
 		return request, nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: fmt.Sprintf("inputBytes must be from 1 to %d", protectedInputLimit)}
 	}
-	if err := validateExactOperationPlan(exact, handler.plans[operationID], confirmation.Digest, handler.now()); err != nil {
-		return request, nil, operationRPCError(rpc.CodePlanBindingInvalid, err)
+	release := func() {}
+	// operation.execute checks the digest and admits the operation first.
+	input.obtain = func() error {
+		if err := protectProcess(); err != nil {
+			return &rpc.Error{Code: rpc.CodeInternal, Message: fmt.Sprintf("protect the input from memory dumps: %v", err)}
+		}
+		if err := respond(rpc.Response{Type: "event", Sequence: 1, Revision: 1, Event: rpc.EventInputReady, Data: json.RawMessage(`{}`)}); err != nil {
+			return err
+		}
+		value, err := awaitInput(input.ctx, func() ([]byte, error) { return input.receive(codec, confirmation.InputBytes) })
+		if err != nil {
+			return err
+		}
+		input.value = bytes.NewReader(value)
+		expiry.Stop()
+		wait := time.AfterFunc(protectedInputLockWait, func() {
+			input.refuse(rpc.CodeDeadlineExceeded, "another change of this host is still running; nothing was stored")
+		})
+		release = func() { wait.Stop(); clear(value) }
+		return nil
 	}
-	if err := respond(rpc.Response{Type: "event", Sequence: 1, Revision: 1, Event: rpc.EventInputReady, Data: json.RawMessage(`{}`)}); err != nil {
-		return request, nil, err
-	}
-	value, err := awaitInput(input.ctx, func() ([]byte, error) { return input.receive(codec, confirmation.InputBytes) })
-	if err != nil {
-		return request, nil, err
-	}
-	defer clear(value)
-	input.value = bytes.NewReader(value)
-	expiry.Stop()
-	wait := time.AfterFunc(protectedInputLockWait, func() {
-		input.refuse(rpc.CodeDeadlineExceeded, "another change of this host is still running; nothing was stored")
-	})
-	defer wait.Stop()
+	defer func() { release() }()
 	params, err := json.Marshal(map[string]any{"confirmed": true, "digest": confirmation.Digest})
 	if err != nil {
 		return request, nil, err
