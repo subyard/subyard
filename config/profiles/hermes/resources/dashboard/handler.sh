@@ -23,8 +23,7 @@ HERMES_OWNERSHIP_KEY=user.subyard.resource.hermes-dashboard
 HERMES_OWNERSHIP_VERSION=v1
 
 device_exists() {
-  incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null |
-    grep -x >/dev/null "$HERMES_DEVICE"
+  incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$HERMES_DEVICE"
 }
 
 device_value() {
@@ -156,6 +155,26 @@ device_is_authorized() {
     [ "$marker" = "$HERMES_OWNERSHIP_VERSION:pending:$fingerprint" ]
 }
 
+# A route without a receipt that has exactly this resource's shape: an earlier
+# release's down could drop the receipt and leave the route published.
+device_is_leftover() {
+  local marker listen
+  marker="$(ownership_marker)" && [ -z "$marker" ] && device_has_exact_shape &&
+    [ "$(device_value type)" = proxy ] && [ "$(device_value bind)" = host ] &&
+    [ "$(device_value connect)" = "tcp:127.0.0.1:$HERMES_GUEST_PORT" ] || return 1
+  listen="$(device_value listen)" || return 1
+  [[ "$listen" =~ ^tcp:([0-9.]+):[1-9][0-9]{0,4}$ ]] && subyard_owner_tail_address "${BASH_REMATCH[1]}"
+}
+
+require_removable_device() {
+  device_is_authorized || device_is_leftover \
+    || die "refusing to remove foreign or unowned device '$HERMES_DEVICE'"
+}
+
+refuse_unowned_device() {
+  die "device '$HERMES_DEVICE' exists without matching ownership metadata; to remove a leftover route, run '$(yard_cmd_hint) dashboard down'"
+}
+
 device_is_active_owned() {
   local marker fingerprint
   device_exists || return 1
@@ -211,17 +230,15 @@ clear_route_ownership() {
 
 remove_owned_route() {
   if device_exists; then
-    device_is_authorized || die "refusing to remove foreign or unowned device '$HERMES_DEVICE'"
+    require_removable_device
   fi
   # Revoke restore authority before observing absence. A pending restore then
   # loses its ETag; a restore that already committed is caught by the fresh read.
   clear_deferred_route || return 1
   if device_exists; then
-    device_is_authorized || die "refusing to remove foreign or unowned device '$HERMES_DEVICE'"
-    incus config device remove "$YARD_INSTANCE_NAME" "$HERMES_DEVICE" \
-      "${PROJ[@]}" >/dev/null || return 1
+    require_removable_device
+    incus_detach_route "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$HERMES_DEVICE" || return 1
   fi
-  device_exists && return 1
   clear_route_ownership || return 1
 }
 
@@ -272,8 +289,7 @@ ensure_route() {
       set_route_ownership "$active_marker" || return 1
       return 0
     fi
-    device_is_authorized \
-      || die "device '$HERMES_DEVICE' exists without matching ownership metadata"
+    device_is_authorized || refuse_unowned_device
     remove_owned_route || return 1
   else
     remove_owned_route || return 1
@@ -301,7 +317,7 @@ cmd_up() {
   guest_endpoint_ready \
     || die "guest loopback endpoint 127.0.0.1:$HERMES_GUEST_PORT is not listening"
   if device_exists && ! device_is_authorized; then
-    die "device '$HERMES_DEVICE' exists without matching ownership metadata"
+    refuse_unowned_device
   fi
   if route_matches && owner_endpoint_ready; then
     ok "Hermes browser route is already available at $HERMES_DASHBOARD_ADVERTISE_HOST:$HERMES_DASHBOARD_HOST_PORT"
@@ -322,14 +338,15 @@ cmd_up() {
 }
 
 cmd_down() {
-  local changed=0
+  local changed=0 marker
+  marker="$(ownership_marker)" || die 'could not read the Hermes route ownership'
   if device_exists; then
-    device_is_authorized || die "refusing to remove foreign or unowned device '$HERMES_DEVICE'"
+    require_removable_device
     changed=1
-  elif [ -n "$(ownership_marker)" ]; then
+  elif [ -n "$marker" ]; then
     changed=1
   fi
-  remove_owned_route
+  remove_owned_route || die "Hermes browser route was not removed; retry '$(yard_cmd_hint) dashboard down'"
   if [ "$changed" -eq 1 ]; then
     ok "Hermes browser route removed"
   else
@@ -405,7 +422,7 @@ require_resource_apply() {
 }
 
 prepare_resource() {
-  local verb="$1" changed=false
+  local verb="$1" changed=false marker
   shift
   require_no_resource_arguments "$verb" "$@"
   case "$verb" in
@@ -414,7 +431,7 @@ prepare_resource() {
       require_runtime_settings
       resolve_owner_address
       if device_exists && ! device_is_authorized; then
-        die "device '$HERMES_DEVICE' exists without matching ownership metadata"
+        refuse_unowned_device
       fi
       refuse_port_collision
       guest_endpoint_ready \
@@ -427,10 +444,11 @@ prepare_resource() {
       ;;
     down)
       svc_require_yard_running
+      marker="$(ownership_marker)" || die 'could not read the Hermes route ownership'
       if device_exists; then
-        device_is_authorized || die "refusing to remove foreign or unowned device '$HERMES_DEVICE'"
+        require_removable_device
         emit_resource_assessment down true
-      elif [ -n "$(ownership_marker)" ]; then
+      elif [ -n "$marker" ]; then
         emit_resource_assessment down true
       else
         emit_resource_assessment down false

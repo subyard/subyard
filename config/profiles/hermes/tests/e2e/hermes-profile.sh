@@ -125,7 +125,7 @@ cleanup_fixture_pool() {
     *) return 1 ;;
   esac
   [ -z "$(incus list --all-projects --format csv -c n)" ] || return 1
-  if incus profile device list default --project default 2>/dev/null | grep -x root >/dev/null; then
+  if incus query "/1.0/profiles/default?project=default" 2>/dev/null | jq -e '.devices | has("root")' >/dev/null; then
     incus profile device remove default root --project default >/dev/null || return 1
   fi
   while IFS= read -r fingerprint; do
@@ -274,7 +274,7 @@ local_config="$(incus config show "$instance" --project "$project")"
 if grep -Fq 'security.syscalls.intercept.bpf' <<<"$local_config"; then
   die "Hermes yard retained device-cgroup BPF interception"
 fi
-local_devices="$(incus config device list "$instance" --project "$project")"
+local_devices="$(incus query "/1.0/instances/$instance?project=$project" | jq -r '.devices | keys[]')"
 for nested_device in e2e-vsock e2e-vhost-vsock e2e-tun; do
   grep -Fxq "$nested_device" <<<"$local_devices" \
     && die "Hermes yard retained nested-VM device $nested_device"
@@ -358,7 +358,8 @@ if PATH="$STATE/faultbin:$PATH" yard "$YARD" dashboard up --yes \
   >"$STATE/readiness-failure.out" 2>&1; then
   die "injected owner-endpoint readiness failure was accepted"
 fi
-if incus config device list "$instance" --project "$project" | grep -x hermes-dashboard >/dev/null; then
+if ! incus query "/1.0/instances/$instance?project=$project" |
+  jq -e '.devices | has("hermes-dashboard") | not' >/dev/null; then
   die "readiness failure left the owned browser proxy attached"
 fi
 if [ -n "$(incus config get "$instance" user.subyard.resource.hermes-dashboard \
@@ -400,7 +401,8 @@ PATH="$STATE/fakebin:$PATH" yard "$YARD" security --require-live --quiet
 yard "$YARD" config unset HERMES_DASHBOARD_ADVERTISE_HOST --scope yard --yes
 yard "$YARD" config unset HERMES_DASHBOARD_HOST_PORT --scope yard --yes
 PATH="$STATE/fakebin:$PATH" yard "$YARD" dashboard down --yes
-if incus config device list "$instance" --project "$project" | grep -x hermes-dashboard >/dev/null; then
+if ! incus query "/1.0/instances/$instance?project=$project" |
+  jq -e '.devices | has("hermes-dashboard") | not' >/dev/null; then
   die "dashboard down left the owned proxy device"
 fi
 if [ -n "$(incus config get "$instance" user.subyard.resource.hermes-dashboard \

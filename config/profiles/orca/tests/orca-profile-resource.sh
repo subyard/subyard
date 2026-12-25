@@ -85,6 +85,16 @@ case "${1:-}" in
   info) [ ! -e "$state_root/missing-yard" ] ;;
   list) if [ -e "$state_root/yard-stopped" ]; then printf '%s,STOPPED\n' "$2"; else printf '%s,RUNNING\n' "$2"; fi ;;
   file) exit 1 ;;
+  query)
+    # Chosen reads of the device map can fail.
+    [ ! -e "$state_root/fail-device-list" ] || exit 1
+    if [ -e "$state_root/fail-device-list-calls" ]; then
+      calls="$(( $(cat "$state_root/device-list-count" 2>/dev/null || printf 0) + 1 ))"
+      printf '%s\n' "$calls" >"$state_root/device-list-count"
+      ! grep -qx "$calls" "$state_root/fail-device-list-calls" || exit 1
+    fi
+    if [ -f "$route" ]; then printf '{"devices":{"orca-server":{}}}\n'; else printf '{"devices":{}}\n'; fi
+    ;;
   config)
     if [ "${2:-}" = get ]; then
       # Chosen reads of one key fail with Incus's own transport status.
@@ -103,16 +113,6 @@ case "${1:-}" in
       exit 0
     fi
     case "${2:-} ${3:-}" in
-      'device list')
-        # An empty device list succeeds, as Incus does. Chosen calls can fail.
-        [ ! -e "$state_root/fail-device-list" ] || exit 1
-        if [ -e "$state_root/fail-device-list-calls" ]; then
-          calls="$(( $(cat "$state_root/device-list-count" 2>/dev/null || printf 0) + 1 ))"
-          printf '%s\n' "$calls" >"$state_root/device-list-count"
-          ! grep -qx "$calls" "$state_root/fail-device-list-calls" || exit 1
-        fi
-        if [ -f "$route" ]; then printf 'orca-server\n'; fi
-        ;;
       'device get')
         [ -f "$route" ] || exit 1
         case "${6:-}" in
@@ -140,7 +140,7 @@ case "${1:-}" in
         done
         printf '%s\n%s\n' "$listen" "$connect" > "$route"
         ;;
-      'device remove') rm -f "$route" ;;
+      'device remove') [ -e "$state_root/ignore-remove" ] || rm -f "$route" ;;
     esac
     ;;
   exec)
@@ -2314,7 +2314,7 @@ printf '4\n' >"$TMP/fail-device-list-calls"
 rm -f "$TMP/device-list-count"
 touch "$TMP/fail-guest-transport"
 if run_orca remove --yes >"$TMP/remove-continue.out" 2>&1; then fail 'orca remove concealed a failed confirmation read'; fi
-grep -Fq 'cannot confirm the owner route removal' "$TMP/remove-continue.out" &&
+grep -Fq "cannot confirm that route 'orca-server' is detached" "$TMP/remove-continue.out" &&
   grep -Fq 'could not reach the yard to stop the Orca daemon scopes' "$TMP/remove-continue.out" &&
   grep -Fq 'Orca removal is incomplete' "$TMP/remove-continue.out" \
   || { cat "$TMP/remove-continue.out" >&2; fail 'orca remove stopped before its final listing'; }
@@ -2399,19 +2399,38 @@ rm -f "$TMP/fail-nft-delete"
 run_orca remove --yes >/dev/null || fail 'orca remove did not converge after a failed ingress table removal'
 rm -f "$TMP/keep-ingress-on-stop"
 assert_orca_removed 'orca remove after a failed ingress table removal'
-# An unreceipted orca-server device and an unowned nft table are left untouched
-# with a warning; they are not Orca's to remove.
+# An unowned nft table is left untouched with a warning; it is not Orca's to remove.
 ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
 printf foreign >"$TMP/nft-mode"
 run_orca remove --yes >"$TMP/remove-foreign.out" 2>&1 || { cat "$TMP/remove-foreign.out" >&2; fail 'orca remove with an unowned nft table failed'; }
 grep -Fq 'left the unowned nft table inet subyard_orca untouched' "$TMP/remove-foreign.out" || fail 'an unowned nft table was not reported'
 [ -e "$ORCA_TEST_INGRESS" ] || fail 'orca remove deleted an unowned nft table'
 rm -f "$TMP/nft-mode" "$TMP/ingress"
+# A device without a receipt goes when it has exactly Orca's shape: an earlier release's down
+# could drop the receipt and leave the route published. Any other device stays, and the remove
+# fails, because a route is still attached under Orca's name.
 printf 'tcp:127.0.0.1:17678\ntcp:127.0.0.1:6768\n' >"$ORCA_TEST_ROUTE"
-run_orca remove --yes >"$TMP/remove-device.out" 2>&1 || { cat "$TMP/remove-device.out" >&2; fail 'orca remove with an unreceipted device failed'; }
-grep -Fq "left the unreceipted device 'orca-server' untouched" "$TMP/remove-device.out" || fail 'an unreceipted device was not reported'
-[ -e "$ORCA_TEST_ROUTE" ] || fail 'orca remove deleted an unreceipted device'
+run_orca remove --yes >"$TMP/remove-device.out" 2>&1 || { cat "$TMP/remove-device.out" >&2; fail 'orca remove refused a leftover route of its own shape'; }
+[ ! -e "$ORCA_TEST_ROUTE" ] || fail 'orca remove left the leftover route published'
+for shape in 'tcp:127.0.0.1:17678 tcp:127.0.0.1:22' 'tcp:0.0.0.0:17678 tcp:127.0.0.1:6768'; do
+  printf '%s\n' $shape >"$ORCA_TEST_ROUTE"
+  if run_orca remove --yes >"$TMP/remove-device.out" 2>&1; then fail "orca remove reported success with a foreign device attached ($shape)"; fi
+  grep -Fq "left the device 'orca-server' of another owner attached" "$TMP/remove-device.out" \
+    || { cat "$TMP/remove-device.out" >&2; fail 'a foreign device was not reported'; }
+  [ -e "$ORCA_TEST_ROUTE" ] || fail 'orca remove deleted a foreign device'
+done
 rm -f "$ORCA_TEST_ROUTE"
+# Down and remove report success only when a read shows that the route is gone.
+for verb in down remove; do
+  ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
+  touch "$TMP/ignore-remove"
+  if run_orca "$verb" --yes >"$TMP/stuck.out" 2>&1; then fail "orca $verb reported success while the route was attached"; fi
+  grep -Fq 'its port is still published' "$TMP/stuck.out" || { cat "$TMP/stuck.out" >&2; fail "orca $verb did not report the published port"; }
+  [ -s "$TMP/config-user.subyard.resource.orca-server" ] || fail "orca $verb dropped the receipt of an attached route"
+  rm -f "$TMP/ignore-remove"
+  run_orca "$verb" --yes >/dev/null || fail "orca $verb did not converge on rerun"
+  [ ! -e "$ORCA_TEST_ROUTE" ] || fail "orca $verb left the route published"
+done
 # An Incus failure is a non-zero result without classification.
 ORCA_TEST_ADVERTISE=127.0.0.1 run_orca up --yes >/dev/null
 touch "$TMP/fail-device-list"

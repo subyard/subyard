@@ -14,6 +14,8 @@ subyard_require_engine_context
 . "$SCRIPT_DIR/lib/host.sh"
 # shellcheck source=scripts/lib-service.sh
 . "$SCRIPT_DIR/lib-service.sh"
+# shellcheck source=scripts/lib/owner-address.sh
+. "$SCRIPT_DIR/lib/owner-address.sh"
 
 # Within a bracketed step of a runtime apply, a guest command proves that it ran:
 # the guest maps its own failure to status 200, which an Incus transport error
@@ -153,8 +155,7 @@ clear_mobile_request() {
 }
 
 device_exists() {
-  incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null |
-    grep -x >/dev/null "$ORCA_DEVICE"
+  incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$ORCA_DEVICE"
 }
 
 device_value() {
@@ -619,7 +620,7 @@ set_route_receipt() {
 
 remove_route() {
   clear_deferred_route || return 1
-  if device_exists; then incus config device remove "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" "${PROJ[@]}" >/dev/null || return 1; fi
+  if device_exists; then incus_detach_route "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$ORCA_DEVICE" || return 1; fi
   local value
   value="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
   [ -z "$value" ] || incus config unset "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}" >/dev/null
@@ -1796,20 +1797,20 @@ YARD
 }
 
 # The owner route of this yard, in ORCA_REMOVE_ROUTE: "absent" when no owned
-# route remains, "owned:<digest>" for a receipted device or Orca's own metadata,
-# "foreign" for an unreceipted or mismatching orca-server device, which is never
-# removed. ORCA_REMOVE_DEVICE tells whether the device exists. Fails when Incus
-# cannot be read; a failed read is never taken as absence.
+# route remains, "owned:<digest>" for a receipted device, a device of Orca's exact
+# shape without a receipt or Orca's own metadata, "foreign" for any other
+# orca-server device, which is never removed. ORCA_REMOVE_DEVICE tells whether the
+# device exists. Fails when Incus cannot be read; a failed read is never taken as absence.
 remove_route_state() {
   local marker saved devices
   marker="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
   saved="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.deferred_publication.orca-server "${PROJ[@]}")" || return 1
-  devices="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" || return 1
+  devices="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || return 1
   ORCA_REMOVE_DEVICE=0
   if grep -Fxq "$ORCA_DEVICE" <<<"$devices"; then
     ORCA_REMOVE_DEVICE=1
-    # Foreign only when a successful read proves no matching receipt.
-    if ! [[ "$marker" =~ ^v1:[0-9a-f]{64}$ ]]; then ORCA_REMOVE_ROUTE=foreign; return 0; fi
+    # Foreign only when a successful read proves neither a matching receipt nor a leftover.
+    if [ -n "$marker" ] && ! [[ "$marker" =~ ^v1:[0-9a-f]{64}$ ]]; then ORCA_REMOVE_ROUTE=foreign; return 0; fi
     remove_receipt_matches "$marker" || case "$?" in 1) ORCA_REMOVE_ROUTE=foreign; return 0 ;; *) return 1 ;; esac
   elif [ -z "$marker" ] && [ -z "$saved" ]; then
     ORCA_REMOVE_ROUTE=absent; return 0
@@ -1817,8 +1818,10 @@ remove_route_state() {
   ORCA_REMOVE_ROUTE="owned:$(printf '%s\n%s\n%s\n' "$ORCA_REMOVE_DEVICE" "$marker" "$saved" | sha256sum | awk '{print $1}')"
 }
 
-# Whether the receipt matches the live orca-server device: 0 yes, 1 a successful
-# read proves it does not, 2 Incus could not be read.
+# Whether the receipt matches the live orca-server device or, with an empty receipt, the
+# device has exactly the shape Orca publishes: an earlier release's down could drop the
+# receipt and leave the route published. 0 yes, 1 a successful read proves it does not,
+# 2 Incus could not be read.
 remove_receipt_matches() { # <marker>
   local show keys key value fields=""
   show="$(incus config device show "$YARD_INSTANCE_NAME" "${PROJ[@]}")" || return 2
@@ -1829,6 +1832,12 @@ remove_receipt_matches() { # <marker>
     value="$(incus config device get "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" "$key" "${PROJ[@]}")" || return 2
     fields+="$key=$value"$'\n'
   done
+  if [ -z "$1" ]; then
+    [[ "$fields" =~ ^bind=host$'\n'connect=tcp:127\.0\.0\.1:([0-9]+)$'\n'listen=tcp:([0-9.]+):[0-9]+$'\n'type=proxy$'\n'$ ]] &&
+      [ "${BASH_REMATCH[1]}" = "$ORCA_GUEST_PORT" ] || return 1
+    [ "${BASH_REMATCH[2]}" = 127.0.0.1 ] || subyard_owner_tail_address "${BASH_REMATCH[2]}" || return 1
+    return 0
+  fi
   [ "$1" = "v1:$(printf 'v1\n%s' "$fields" | sha256sum | awk '{print $1}')" ] || return 1
 }
 
@@ -1845,7 +1854,6 @@ emit_remove_assessment() {
   if remove_route_state; then route="$ORCA_REMOVE_ROUTE"; else warn 'Orca removal cannot read the owner route' >&2; route=unknown; fi
   ORCA_STEPS='[]'
   observed="$route"
-  [ "$route" != foreign ] || observed=absent
   orca_step_add route "$ORCA_DEVICE" "$observed" absent "$(if [ "$observed" = absent ]; then printf skip; else printf apply; fi)" \
     'no receipted Orca proxy device, saved publication or ownership receipt remains' 'remove the receipted Orca proxy device and its metadata'
   observed="$(awk '$1 == "nft" {print $2}' <<<"$inspection")"
@@ -1876,22 +1884,15 @@ emit_remove_assessment() {
 }
 
 cmd_remove() {
-  local devices class failed=0
+  local class failed=0
   remove_route_state || { warn 'Orca removal cannot read the owner route; it stays until a rerun can'; ORCA_REMOVE_ROUTE=unknown; failed=1; }
   case "$ORCA_REMOVE_ROUTE" in
-    foreign) warn "Orca removal left the unreceipted device '$ORCA_DEVICE' untouched; remove it from the yard instance if it is not needed" ;;
+    foreign) warn "Orca removal left the device '$ORCA_DEVICE' of another owner attached; its port may still be published. Remove it from the yard instance if it is not needed" ;;
     owned:*)
       # The receipt proves ownership of the device, so it is cleared only once
       # the device is confirmed gone.
       if [ "$ORCA_REMOVE_DEVICE" = 1 ]; then
-        incus config device remove "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" "${PROJ[@]}" >/dev/null || {
-          warn "Orca removal could not remove the owner route"; failed=1; }
-        if devices="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")"; then
-          grep -Fxq "$ORCA_DEVICE" <<<"$devices" || ORCA_REMOVE_DEVICE=0
-        else
-          warn "Orca removal cannot confirm the owner route removal; its receipt stays"
-          failed=1
-        fi
+        if incus_detach_route "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$ORCA_DEVICE"; then ORCA_REMOVE_DEVICE=0; else failed=1; fi
       fi
       if [ "$ORCA_REMOVE_DEVICE" = 0 ]; then
         # Both values are read before anything is cleared; a failed read clears

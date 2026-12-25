@@ -26,6 +26,10 @@ printf '%s\n' "$*" >> "$log"
 case "${1:-}" in
   info) [ -e "$state_root/up" ] ;;
   list) [ -e "$state_root/up" ] && printf '%s,RUNNING\n' "$2" ;;
+  query)
+    if [ ! -e "$state_root/up" ]; then printf '{"devices":{}}\n'
+    elif [ -e "$state_root/missing-orca-route" ]; then printf '{"devices":{"unrelated-device":{}}}\n'
+    else printf '{"devices":{"unrelated-device":{},"orca-server":{}}}\n'; fi ;;
   config)
     if [ "${2:-}" = get ]; then
       [ ! -f "$state_root/config-${4:-}" ] || cat "$state_root/config-${4:-}"
@@ -38,14 +42,6 @@ case "${1:-}" in
       exit 0
     fi
     case "${2:-} ${3:-}" in
-      'device list')
-        if [ -e "$state_root/up" ]; then
-          printf 'unrelated-device\n'
-          # Device lists can arrive in chunks; consumers must not close the pipe early.
-          sleep 0.02
-          [ -e "$state_root/missing-orca-route" ] || printf 'orca-server\n'
-        fi
-        ;;
       'device get')
         [ -e "$state_root/up" ] && [ ! -e "$state_root/missing-orca-route" ] || exit 1
         [ "${5:-}" = orca-server ] || exit 1

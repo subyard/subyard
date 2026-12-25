@@ -65,12 +65,15 @@ restore_pending() {
 }
 case "${1:-}" in
   info) exit 0 ;;
+  query)
+    [ "${2:-}" = "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" ] && [ ! -f "$root/fail-query" ] || exit 1
+    if [ -f "$root/route" ]; then jq -n --arg name "$(cat "$root/route-name")" '{devices: {($name): {}}}'; else printf '{"devices":{}}\n'; fi
+    ;;
   list) printf '%s,RUNNING\n' "$2" ;;
   config)
     case "${2:-}" in
       device)
         case "${3:-}" in
-          list) [ ! -f "$root/route" ] || cat "$root/route-name" ;;
           get)
             [ -f "$root/route" ] || exit 1
             [ "${5:-}" = "$(cat "$root/route-name")" ] || exit 1
@@ -107,6 +110,7 @@ case "${1:-}" in
             ;;
           remove)
             [ ! -f "$root/fail-remove" ] || exit 1
+            [ ! -f "$root/ignore-remove" ] || exit 0
             [ "${5:-}" = "$(cat "$root/route-name")" ] || exit 1
             rm -f -- "$root/route" "$root/route-name" "$root/route-extra"
             advance_revision
@@ -377,6 +381,33 @@ SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=op
 [ ! -e "$TMP/route" ] && [ ! -e "$TMP/ownership" ] \
   || fail 'down did not recover an incomplete publication rollback'
 
+# Down reports success only when a read shows that the device is gone. A failed read, a device
+# that stays attached and a failed removal all fail, and none of them drops the receipt.
+SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up SUBYARD_OPERATION_ID=op-stuck-up \
+  "$HANDLER" up >/dev/null || fail 'up before the stuck device cases failed'
+for fault in ignore-remove fail-remove fail-query; do
+  touch "$TMP/$fault"
+  if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=op-stuck-down \
+    "$HANDLER" down >"$TMP/stuck-down.out" 2>&1; then
+    fail "down reported success while the route was attached ($fault)"
+  fi
+  [ "$fault" = fail-query ] || grep -Fq 'its port is still published' "$TMP/stuck-down.out" \
+    || fail "down did not say that the port is still published ($fault)"
+  [ -e "$TMP/route" ] && [ -s "$TMP/ownership" ] || fail "a failed down dropped the route receipt ($fault)"
+  rm -f -- "$TMP/$fault"
+done
+# An earlier release's down could drop the receipt and leave the route published: down removes
+# such a leftover of exactly this route's shape, and up names that command.
+rm -f -- "$TMP/ownership"
+if SUBYARD_RESOURCE_MODE=prepare "$HANDLER" up >"$TMP/leftover-up.out" 2>&1; then
+  fail 'up took over a route without a receipt'
+fi
+grep -Fq 'dashboard down' "$TMP/leftover-up.out" || fail 'up did not name the command that removes a leftover route'
+SUBYARD_RESOURCE_MODE=prepare "$HANDLER" down | jq -e '.changed == true' >/dev/null || fail 'down did not plan a leftover route'
+SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=op-leftover-down \
+  "$HANDLER" down >/dev/null || fail 'down refused a leftover route of its own shape'
+[ ! -e "$TMP/route" ] || fail 'down left the leftover route published'
+
 # If the proxy disappears during readiness rollback, a simultaneous metadata-unset failure must
 # be reported as incomplete rather than claiming that the route and its ownership were removed.
 touch "$TMP/owner-not-ready-remove-route" "$TMP/fail-marker-unset"
@@ -415,6 +446,13 @@ if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID
 fi
 [ "$(sha256sum "$TMP/route")" = "$foreign_before" ] \
   || fail 'failed foreign-device down changed the device'
+for shape in 'tcp:100.64.1.20:19119 tcp:127.0.0.1:22 host' 'tcp:0.0.0.0:19119 tcp:127.0.0.1:9119 host' \
+  'tcp:100.64.1.20:19119 tcp:127.0.0.1:9119 instance'; do
+  printf 'proxy\n%s\n' "${shape// /$'\n'}" >"$TMP/route"
+  if SUBYARD_RESOURCE_MODE=prepare "$HANDLER" down >/dev/null 2>&1; then
+    fail "down accepted a foreign device without a receipt ($shape)"
+  fi
+done
 rm -f -- "$TMP/route" "$TMP/route-name"
 
 touch "$TMP/dns-extra"
