@@ -73,7 +73,7 @@
 - `yard config fields` now says in one line what each setting does.
 - The plan of `yard config set` and `config unset` now says when the change takes effect: with the
   next command, or after `yard init` or `yard config apply` of the yards it names.
-- After a rollback to 0.42.0 or earlier, `yard update --rollback` cannot return to this release,
+- After a rollback to 0.42.1 or earlier, `yard update --rollback` cannot return to this release,
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
 
