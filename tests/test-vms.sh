@@ -74,7 +74,9 @@ expect_failure() {
       : > "$TMP/pool-installed"
     }
     sleep() { [ "$1" = 2 ] && sed -i s/provisioning/held/ "$store"; }
-    E2E_PROVISION_STEP=install PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages
+    E2E_PROVISION_STEP=install PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages > "$TMP/pool-output"
+    [ "$(grep -c 'waiting for test VMs' "$TMP/pool-output")" = 1 ] || fail 'the wait was not reported once'
+    [ -z "$(await_test_vm_acquires)" ] || fail 'a wait was reported without a running acquire'
     [ -e "$TMP/pool-installed" ] || fail 'the packages were not installed'
     open_test_vm_pool
     [ ! -e "$store.update-until" ] || fail 'new leases stayed refused after the package change'
@@ -158,6 +160,15 @@ budget_fixture=(NESTED_E2E_VMS=1 DEV_USER=dev E2E_DISK_BUDGET=120GiB
   E2E_AGENT_PUBLIC_KEY=)
 config_command='. "$1"; prepare_test_vm_config "$2"; cat "$config_candidate"'
 env "${budget_fixture[@]}" bash -c "$config_command" bash "$PROVISION" "$TMP/config" > "$TMP/config-output"
+# The ticker of a step that returns at once is killed before it drops the EXIT trap.
+env "${budget_fixture[@]}" bash -s "$PROVISION" "$TMP/config" > "$TMP/ticker-output" <<'EOF' \
+  || fail 'a killed ticker deleted the settings of the broker'
+. "$1"
+prepare_test_vm_config "$2"
+sleep() { command sleep 0.1; }
+for _ in {1..100}; do run_with_progress step true; [ -s "$config_candidate" ]; done
+EOF
+[ -z "$(find "$TMP/config" -name '.test-vms.env.*' -print)" ] || fail 'the streamed provisioner left its settings candidate'
 cat > "$TMP/config-expected" <<'EOF'
 NESTED_E2E_VMS=1
 DEV_USER=dev

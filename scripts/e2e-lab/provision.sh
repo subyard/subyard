@@ -20,7 +20,8 @@ run_with_progress() {
   ) &
   ticker=$!
   if "$@"; then rc=0; else rc=$?; fi
-  kill "$ticker" 2>/dev/null || true
+  # Killed right after its fork by another signal, it would run the EXIT trap of this shell.
+  kill -KILL "$ticker" 2>/dev/null || true
   wait "$ticker" 2>/dev/null || true
   return "$rc"
 }
@@ -75,7 +76,7 @@ open_test_vm_pool() {
 # itself after 14 minutes, so a killed update opens the pool again; the broker
 # ignores an end more than 15 minutes away.
 await_test_vm_acquires() {
-  local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json" rc
+  local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json" rc waiting=''
   local deadline=$((SECONDS + ${E2E_POOL_WAIT_SECONDS:-1800}))
   [ -f "$store" ] || return 0
   while :; do
@@ -92,6 +93,8 @@ await_test_vm_acquires() {
       printf 'test VMs are still being created; repeat yard update when the acquire has finished\n' >&2
       break
     fi
+    [ -n "$waiting" ] || printf '  [ .. ] waiting for test VMs that are being created\n'
+    waiting=1
     sleep 2
   done
   open_test_vm_pool
@@ -701,7 +704,7 @@ reconcile_inner_packages() {
   [ "${E2E_PROVISION_STEP:-all}" = install ] || download_inner_packages
   export DEBIAN_FRONTEND=noninteractive
   if [ -n "$(report_inner_incus_restart)" ]; then
-    run_with_progress "waiting for test VMs that are being created" await_test_vm_acquires
+    await_test_vm_acquires
   fi
   run_with_progress "installing inner Incus and QEMU" \
     apt-get install -y -qq --no-install-recommends "${INNER_PACKAGES[@]}"
