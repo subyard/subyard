@@ -1,6 +1,6 @@
 {
   "agentSourcesDigest": "589e2b3d40e593048c444c136f421a43e23073d208dedef81205c71435f20ed9",
-  "bundleSHA256": "d9bf3286180ba14853040fa150d52f3442066ed3c178ceddb0346815c175086b",
+  "bundleSHA256": "2caefc103d976ff6af1ca02826653da137c3a30c0a3d5f3a1d121985cb1caf74",
   "predecessorRegistryDigest": "aa4007773efe0e9862479442a5cb2eb4f6f528f86b9047502167d03568f1768b",
   "profileInputs": {
     "0.28.0": {
@@ -5494,6 +5494,367 @@
           }
         ]
       }
+    },
+    "0.42.1": {
+      "amnezia": {
+        "preset": "# Dedicated VPN VM. Initialization does not publish a VPN endpoint.\nYARD_TEMPLATE=amnezia\nYARD_KIND=vm\nYARD_IMAGE=images:debian/13/cloud\nYARD_IMAGE_FALLBACK=images:ubuntu/24.04/cloud\n# Cloud images reserve UID/GID 1000 for their distribution account.\nDEV_UID=1001\nENVIRONMENT_PROFILES=amnezia\nCODING_TOOL_INTEGRATIONS=\nLIMITS_CPU=2\nLIMITS_MEMORY=2GiB\nVM_CPU_WEIGHT=1000\nVM_FREE_PAGE_REPORTING=1\nVM_PIN_IPV4=1\nROOT_DISK_SIZE=10GiB\nSRV_VOLUME_TYPE=block\nSRV_VOLUME_SIZE=2GiB\nHOST_MOUNTS=\nHOST_LINKS=\nYARD_CAPABILITIES=\nFORWARD_SSH_AGENT=0\nDEV_SUDO=no\nNESTED_E2E_VMS=0\nSSH_PORT=2225\nRESOURCE_VPN_IPV4=\nRESOURCE_VPN_INTERFACE=\nRESOURCE_AWG_PORT=51820\nRESOURCE_XRAY_PORT=443\nRESOURCE_VPN_ADMIN_PORT=2226\n"
+      },
+      "android": {
+        "settings": [
+          {
+            "application": "next-command",
+            "default": "5554",
+            "maximum": 65535,
+            "minimum": 1,
+            "name": "ADB_CONSOLE_EMULATOR_PORT",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          },
+          {
+            "application": "next-command",
+            "default": "",
+            "host_listener": true,
+            "maximum": 65535,
+            "minimum": 1,
+            "name": "ADB_CONSOLE_PROXY_PORT",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          },
+          {
+            "application": "next-command",
+            "default": "5555",
+            "maximum": 65535,
+            "minimum": 1,
+            "name": "ADB_EMULATOR_PORT",
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          },
+          {
+            "application": "next-command",
+            "default": "15555",
+            "host_listener": true,
+            "maximum": 65535,
+            "minimum": 1,
+            "name": "ADB_PROXY_PORT",
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          },
+          {
+            "application": "yard-init",
+            "default_from": {
+              "offset": 31000,
+              "setting": "SSH_PORT"
+            },
+            "host_listener": true,
+            "maximum": 65535,
+            "minimum": 1024,
+            "name": "ANDROID_WEB_HOST_PORT",
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          },
+          {
+            "application": "yard-init",
+            "default": "software-gles",
+            "enum": [
+              "software-gles",
+              "software",
+              "host"
+            ],
+            "name": "EMULATOR_GPU",
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "type": "string"
+          },
+          {
+            "application": "yard-init",
+            "default": "2",
+            "maximum": 32,
+            "minimum": 1,
+            "name": "EMULATOR_POOL_SIZE",
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "type": "integer"
+          }
+        ]
+      },
+      "default": {},
+      "git-fetch": {
+        "runtime": {
+          "activation_id": "git-fetch-runtime",
+          "custody": true,
+          "handler": "runtime.sh"
+        }
+      },
+      "github": {
+        "runtime": {
+          "activation_id": "github-runtime",
+          "handler": "runtime.sh"
+        },
+        "settings": [
+          {
+            "application": "yard-init",
+            "default": "off",
+            "enum": [
+              "off",
+              "broker-first",
+              "broker-last"
+            ],
+            "name": "GITHUB_GIT_MODE",
+            "scopes": [
+              "shipped",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "string"
+          }
+        ]
+      },
+      "herdr": {
+        "runtime": {
+          "activation_id": "herdr-runtime",
+          "failure_scope": "yard",
+          "handler": "runtime.sh",
+          "projects_changed_hooks": [
+            "/usr/local/libexec/subyard/projects-changed.d/herdr"
+          ]
+        },
+        "settings": [
+          {
+            "application": "next-command",
+            "name": "HERDR_ADVERTISE_HOST",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "string"
+          },
+          {
+            "application": "next-command",
+            "host_listener": true,
+            "maximum": 65535,
+            "minimum": 1,
+            "name": "HERDR_HOST_PORT",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          }
+        ]
+      },
+      "hermes": {
+        "preset": "ENVIRONMENT_PROFILES=\"hermes github\"\nCODING_TOOL_INTEGRATIONS=\n\nHOST_MOUNTS=\nHOST_LINKS=\n\nYARD_CAPABILITIES=\n\nFORWARD_SSH_AGENT=0\nDEV_SUDO=no\nNESTED_E2E_VMS=0\nSSH_PORT=2224\n",
+        "settings": [
+          {
+            "application": "next-command",
+            "name": "HERMES_DASHBOARD_ADVERTISE_HOST",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "string"
+          },
+          {
+            "application": "next-command",
+            "host_listener": true,
+            "maximum": 65535,
+            "minimum": 1,
+            "name": "HERMES_DASHBOARD_HOST_PORT",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          }
+        ]
+      },
+      "openclaw": {},
+      "orca": {
+        "runtime": {
+          "activation_id": "orca-runtime",
+          "failure_scope": "yard",
+          "handler": "runtime.sh",
+          "projects_changed_hooks": [
+            "/usr/local/libexec/subyard/projects-changed.d/orca"
+          ]
+        },
+        "settings": [
+          {
+            "application": "next-command",
+            "name": "ORCA_ADVERTISE_HOST",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "string"
+          },
+          {
+            "application": "next-command",
+            "host_listener": true,
+            "maximum": 65535,
+            "minimum": 1,
+            "name": "ORCA_HOST_PORT",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "port"
+          }
+        ]
+      },
+      "subyard-dev": {},
+      "telemetry": {
+        "runtime": {
+          "activation_id": "telemetry-runtime",
+          "format": 2,
+          "handler": "runtime.sh",
+          "migrates_from": 1
+        },
+        "settings": [
+          {
+            "application": "next-command",
+            "default": "30GiB",
+            "name": "TELEMETRY_DISK_BUDGET",
+            "scopes": [
+              "shipped",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "size"
+          }
+        ]
+      },
+      "test-vms": {
+        "preset": "# Keep shipped-only service settings in the owning template.\nYARD_TEMPLATE=test-vms\n# Debian cloud images reserve UID 1000 for their image user.\nDEV_UID=1001\n"
+      },
+      "test-vms-client": {
+        "runtime": {
+          "activation_id": "test-vms-client-runtime",
+          "handler": "runtime.sh",
+          "inert_for_older_releases": true,
+          "observes_stopped": true
+        }
+      },
+      "user-dotfiles": {
+        "settings": [
+          {
+            "application": "yard-init",
+            "default": "https://github.com/subyard/yard-dotfiles",
+            "name": "USER_DOTFILES_SOURCE",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "shared",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "string"
+          },
+          {
+            "application": "yard-init",
+            "default": "",
+            "name": "USER_DOTFILES_INSTALL_COMMAND",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "shared",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "string"
+          }
+        ]
+      },
+      "user-skills": {
+        "settings": [
+          {
+            "application": "yard-init",
+            "default": "https://github.com/Dmitry-Borodin/dev-flow",
+            "name": "USER_SKILL_SOURCES",
+            "optional": true,
+            "scopes": [
+              "shipped",
+              "shared",
+              "host",
+              "yard",
+              "command"
+            ],
+            "syncable": true,
+            "type": "string"
+          }
+        ]
+      }
     }
   },
   "profiles": {
@@ -5539,5 +5900,5 @@
     "foreign-source-registry",
     "retired-prefix-dependencies"
   ],
-  "version": "0.42.0"
+  "version": "0.42.1"
 }
