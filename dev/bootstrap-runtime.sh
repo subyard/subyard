@@ -932,7 +932,14 @@ unset SUBYARD_SOURCE_INGRESS_V1_CLASS SUBYARD_SOURCE_INGRESS_V1_ROOT SUBYARD_SOU
 unset SUBYARD_SOURCE_INGRESS_V1_BIN SUBYARD_SOURCE_INGRESS_V1_RC SUBYARD_SOURCE_INGRESS_V1_LOGIN_RC
 if [ "$PUBLISH_ONLY" = 0 ]; then
   trap cleanup_bootstrap EXIT
-  mapfile -d '' -t startup_files < <(printf '%s\0' "${login_rcs[@]}" "${shell_rcs[@]}" | sort -zu)
+  # The engine refuses a file that is listed twice.
+  startup_files=()
+  for file in "${shell_rcs[@]}" "${login_rcs[@]}"; do
+    for known in ${startup_files[@]+"${startup_files[@]}"}; do
+      [ "$known" != "$file" ] || continue 2
+    done
+    startup_files+=("$file")
+  done
   entrypoints="{\"BinDir\":$(json_string "$BIN_DIR"),\"ShellFiles\":$(json_list "${startup_files[@]}")}"
   export SUBYARD_INSTALL_ENTRYPOINTS="$entrypoints"
 fi

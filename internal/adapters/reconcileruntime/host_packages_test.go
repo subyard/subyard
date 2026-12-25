@@ -36,6 +36,14 @@ func TestMissingHostPackagesReopenTheIncusStage(t *testing.T) {
 		runtime.Environment = []string{hostTools(t, slices.DeleteFunc(slices.Clone(all), func(tool string) bool { return tool == missing })...)}
 		assertStage(t, runtime, "incus", false, "host without "+missing)
 	}
+	if os.Getuid() == 0 {
+		return // Root needs no ACL entry.
+	}
+	runtime.Environment = []string{hostTools(t, all...)}
+	runtime.ACLToolsAvailable = func() (bool, error) { return false, nil }
+	if packages, err := runtime.IncusStagePackages(); err != nil || !slices.Equal(packages, []string{"acl"}) {
+		t.Fatalf("host without ACL tools: packages %v, %v", packages, err)
+	}
 }
 
 // Without jq the timer check would report the timer files as foreign. A host
