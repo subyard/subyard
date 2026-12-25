@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -223,8 +224,8 @@ func (cli *CLI) provisionRootSteps(ctx context.Context, loaded config.Loaded, in
 
 // provisionPlanRootSteps states the root steps of a provision plan. A yard that
 // init has yet to create or start is covered by the steps of init.
-func (cli *CLI) provisionPlanRootSteps(ctx context.Context, loaded config.Loaded, execution *provisionExecution) []rootStep {
-	if execution == nil || execution.list || !execution.requiresPowerCycle {
+func (cli *CLI) provisionPlanRootSteps(ctx context.Context, loaded config.Loaded, execution *profiles.Provision) []rootStep {
+	if execution == nil || execution.List || !execution.RequiresPowerCycle {
 		return nil
 	}
 	incus, _ := cli.statusPorts()

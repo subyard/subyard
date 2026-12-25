@@ -956,13 +956,13 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	if err != nil {
 		return err
 	}
-	if execution.list {
-		prepared.displayOnly = func() { execution.printList(prepared.CLI.options.Stdout) }
+	if execution.List {
+		prepared.displayOnly = func() { printProvisionable(prepared.CLI.options.Stdout, execution.Profiles) }
 		return nil
 	}
 	var bootstrap *profileBootstrap
-	if execution.explicitProfile != "" {
-		bootstrap, err = prepared.CLI.prepareProfileBootstrap(ctx, prepared.Loaded, execution.explicitProfile, prepared.Definition.Name, nil, execution.scope)
+	if execution.ExplicitProfile != "" {
+		bootstrap, err = prepared.CLI.prepareProfileBootstrap(ctx, prepared.Loaded, execution.ExplicitProfile, prepared.Definition.Name, nil, execution.Scope)
 		if err != nil {
 			return err
 		}
@@ -981,14 +981,14 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	if readAddresses == nil {
 		readAddresses = hostruntime.OwnerIPv4Addresses
 	}
-	execution.endpoint, notes, err = prepared.CLI.prepareProvisionEndpoint(prepared.Loaded, execution.profiles, readAddresses)
+	execution.Endpoint, notes, err = prepared.CLI.profileService().PrepareProvisionEndpoint(prepared.Loaded, execution.Profiles, readAddresses, nil)
 	if err != nil {
 		return err
 	}
 	for _, note := range notes {
 		fmt.Fprintln(prepared.CLI.options.Stderr, note)
 	}
-	prepared.policy = execution.policy(prepared.Definition, prepared.Loaded.Context)
+	prepared.policy = execution.Policy(prepared.Definition, prepared.Loaded.Context)
 	prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := bootstrap.refresh(ctx, prepared.CLI); err != nil {
 			return "", domain.ActionDelta{}, err
@@ -999,21 +999,21 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 			observation.profileProvision = execution
 			err = prepared.CLI.observeInitProfileProvision(ctx, &observation)
 		} else {
-			err = prepared.CLI.observeProvisionExecution(ctx, prepared.Loaded, prepared.Definition, execution)
+			err = prepared.CLI.profileService().ObserveProvision(ctx, prepared.Loaded, prepared.Definition, execution)
 		}
 		if err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		action, delta, err := execution.actionPlan(prepared.Definition, prepared.Loaded.Context)
+		action, delta, err := execution.ActionPlan(prepared.Definition, prepared.Loaded.Context)
 		assessment := bootstrap.augment(domain.ActionAssessment{Changed: delta.Changed, Consequences: delta.Consequences})
 		delta.Changed, delta.Consequences = assessment.Changed, assessment.Consequences
 		if prepared.exactState == "" {
-			prepared.exactState = appoperation.StateDigest(struct{ Inputs, Provision, Bootstrap string }{inputs.binding(), execution.stateBinding(), bootstrap.stateBinding()})
+			prepared.exactState = appoperation.StateDigest(struct{ Inputs, Provision, Bootstrap string }{inputs.binding(), execution.StateBinding(), bootstrap.stateBinding()})
 		}
 		return action, delta, err
 	}
 	prepared.steps = func() []domain.OperationStep {
-		return append(bootstrap.operationSteps(), execution.operationSteps(prepared.Loaded)...)
+		return append(bootstrap.operationSteps(), execution.OperationSteps(prepared.Loaded)...)
 	}
 	prepared.rootSteps = func(ctx context.Context) []rootStep {
 		return append(bootstrap.rootSteps(ctx, prepared.CLI), prepared.CLI.provisionPlanRootSteps(ctx, prepared.Loaded, execution)...)
@@ -1032,7 +1032,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 			if err := bootstrap.apply(ctx, prepared.CLI); err != nil {
 				return domain.AdapterResult{}, err
 			}
-			if err := execution.endpoint.acceptProfileBootstrap(prepared.CLI, bootstrap); err != nil {
+			if err := prepared.CLI.acceptProfileBootstrap(execution.Endpoint, bootstrap); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}

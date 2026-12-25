@@ -147,7 +147,7 @@ type engine struct {
 	// yardStateSystemd, when set, runs the user-manager commands that arm the
 	// next refresh.
 	yardStateSystemd             func(ctx context.Context, arguments ...string) error
-	provisionEndpointAddresses   func() ([]hostruntime.OwnerIPv4, error)
+	provisionEndpointAddresses   func() ([]resource.OwnerIPv4, error)
 	promptInputTerminal          func() bool
 	operatorTerminal             func() bool
 	openTerminal                 func() (*os.File, error)

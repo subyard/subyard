@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
@@ -449,4 +451,58 @@ func (bootstrap *profileBootstrap) checkSelectionSource() error {
 		return nil
 	}
 	return config.CheckLocalSettingsWritable(bootstrap.loaded.Context.Paths.ConfigHome)
+}
+
+// acceptProfileBootstrap accepts only the exact settings writes already approved and published by init.
+func (cli *CLI) acceptProfileBootstrap(plan *profiles.ProvisionEndpoint, bootstrap *profileBootstrap) error {
+	if plan == nil {
+		return nil
+	}
+	expected := plan.Before.Content
+	var err error
+	if bootstrap.selectionPath == plan.Path {
+		expected, err = cli.catalog.EditPersistentAssignmentsContent(plan.Path, expected, bootstrap.selectionEdit.Assignments)
+		if err != nil {
+			return err
+		}
+	}
+	if bootstrap.init != nil && bootstrap.init.integrationSelection != nil && bootstrap.init.integrationSelection.write != nil {
+		expected = bootstrap.init.integrationSelection.write.Content
+	}
+	current, err := config.ReadOptionalFileSnapshot(plan.Initial.Context.Paths.ConfigHome, plan.Path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current.Content, expected) {
+		return domain.ErrPlanStale
+	}
+	fresh, err := config.Load(config.LoadOptions{RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: plan.Initial.Context.Paths.OperatorHome, YardName: plan.Initial.Context.YardName, Environment: cli.baseEnv})
+	if err != nil {
+		return err
+	}
+	for name, trace := range plan.Initial.Settings {
+		want := trace.EffectiveValue
+		if bootstrap.selectionPath != "" && config.IsProfileSelectionSetting(name) {
+			// The effective set is the approved result of the edit.
+			if fresh.Environment[config.ProfileListSetting] != bootstrap.loaded.Environment[config.ProfileListSetting] {
+				return domain.ErrPlanStale
+			}
+			continue
+		}
+		if bootstrap.init != nil && bootstrap.init.integrationSelection != nil && (name == "CODING_TOOL_INTEGRATIONS" || name == "AGENTS") {
+			continue
+		}
+		if fresh.Settings[name].EffectiveValue != want {
+			return domain.ErrPlanStale
+		}
+	}
+	plan.Initial, plan.Before, plan.Content = fresh, current, current.Content
+	for _, name := range slices.Sorted(maps.Keys(plan.Values)) {
+		value := plan.Values[name]
+		plan.Content, err = cli.catalog.EditPersistentAssignmentContent(plan.Path, plan.Content, name, &value)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

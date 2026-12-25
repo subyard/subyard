@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -129,7 +128,7 @@ func TestProvisionRefusalOrderAfterThePlan(t *testing.T) {
 				runner.Steps = append(runner.Steps, testkit.AdapterStep{Result: domain.AdapterResult{Schema: 1, OperationID: "endpoint", Status: "ok"}, Stderr: "converged\n"})
 			}
 			addresses, _ := program.provisionEndpointAddresses()
-			program.provisionEndpointAddresses = func() ([]hostruntime.OwnerIPv4, error) { return addresses, nil }
+			program.provisionEndpointAddresses = func() ([]resource.OwnerIPv4, error) { return addresses, nil }
 			handler := &rpcHandler{cli: program, loaded: loaded, plans: make(map[string]*preparedCommand)}
 			emit := func(string, any) (uint64, error) { return 1, nil }
 			if _, err := handler.Handle(context.Background(), rpc.Call{ID: "plan", OperationID: "endpoint", Method: "operation.plan", Params: json.RawMessage(`{"command":"provision","arguments":["sample"]}`)}, emit); err != nil {

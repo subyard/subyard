@@ -105,7 +105,7 @@ func (cli *CLI) profileConnection(loaded config.Loaded, definition profile.Defin
 	}
 	path := filepath.Join(loaded.Context.Paths.ConfigHome, schema.ConfigFile)
 	_ = safefs.RepairPath(path, 0o077)
-	before, err := readInitSelectionSnapshot(loaded.Context.Paths.ConfigHome, path)
+	before, err := config.ReadOptionalFileSnapshot(loaded.Context.Paths.ConfigHome, path)
 	if err != nil {
 		return "", err
 	}

@@ -142,3 +142,14 @@ func OperationStepConsequences(steps []OperationStep) []string {
 	}
 	return consequences
 }
+
+// StepState is the decision about one step and the state it was observed in.
+func StepState(converged, conditional bool) (StepDecision, string) {
+	if converged {
+		return StepSkip, "converged"
+	}
+	if conditional {
+		return StepConditional, "unknown"
+	}
+	return StepApply, "not converged"
+}

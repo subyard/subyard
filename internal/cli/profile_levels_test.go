@@ -350,7 +350,7 @@ func TestProvisionEndpointRefusesAnotherEffectiveSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		plan, _, err := program.prepareProvisionEndpoint(bootstrap.loaded, []string{"sample"}, program.provisionEndpointAddresses)
+		plan, _, err := program.profileService().PrepareProvisionEndpoint(bootstrap.loaded, []string{"sample"}, program.provisionEndpointAddresses, nil)
 		if err != nil || plan == nil {
 			t.Fatalf("endpoint plan=%v err=%v", plan, err)
 		}
@@ -360,7 +360,7 @@ func TestProvisionEndpointRefusesAnotherEffectiveSelection(t *testing.T) {
 		if drift {
 			writeCLIFile(t, filepath.Join(root, "state", "config.env"), "ENVIRONMENT_PROFILES=other\n", 0o600)
 		}
-		if err := plan.acceptProfileBootstrap(program, bootstrap); errors.Is(err, domain.ErrPlanStale) != drift || !drift && err != nil {
+		if err := program.acceptProfileBootstrap(plan, bootstrap); errors.Is(err, domain.ErrPlanStale) != drift || !drift && err != nil {
 			t.Fatalf("drift=%t: %v", drift, err)
 		}
 	}

@@ -93,15 +93,15 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(named.profiles, []string{"sample"}) {
-				t.Fatal("named selection expanded", named.profiles)
+			if !slices.Equal(named.Profiles, []string{"sample"}) {
+				t.Fatal("named selection expanded", named.Profiles)
 			}
 			unnamed, err := program.prepareProvisionExecution(loaded, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(unnamed.profiles, []string{"sample", "other"}) {
-				t.Fatal("unnamed selection changed", unnamed.profiles)
+			if !slices.Equal(unnamed.Profiles, []string{"sample", "other"}) {
+				t.Fatal("unnamed selection changed", unnamed.Profiles)
 			}
 			if err := bootstrap.refresh(context.Background(), program); err != nil {
 				t.Fatalf("unchanged native prerequisites rejected: %v", err)

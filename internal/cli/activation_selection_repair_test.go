@@ -175,7 +175,7 @@ func TestActivationProfileSelectionRepairEmptySelectionDoesNotExpand(t *testing.
 		t.Fatal(err)
 	}
 	provision, err := program.prepareProvisionExecution(after, nil, nil)
-	if err != nil || len(provision.profiles) != 0 {
+	if err != nil || len(provision.Profiles) != 0 {
 		t.Fatalf("empty selection provisions hooks: %#v %v", provision, err)
 	}
 	if err := program.checkSelectionReduction(before, after, "ENVIRONMENT_PROFILES"); err != nil {
@@ -201,7 +201,7 @@ func TestActivationProfileSelectionRepairRejectsNamedDescriptorOnlyExpansion(t *
 		t.Fatal(err)
 	}
 	provision, err := program.prepareProvisionExecution(after, nil, nil)
-	if err != nil || len(provision.profiles) != 0 {
+	if err != nil || len(provision.Profiles) != 0 {
 		t.Fatalf("fixture is not descriptor-only: %#v %v", provision, err)
 	}
 	if err := program.checkSelectionReduction(before, after, "ENVIRONMENT_PROFILES"); err == nil || !strings.Contains(err.Error(), "yard neighbor:") {

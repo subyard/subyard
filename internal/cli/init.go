@@ -15,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -65,7 +66,7 @@ type initExecution struct {
 	resourceArguments    []string
 	provisionProfile     string
 	requestedProfile     string
-	profileProvision     *provisionExecution
+	profileProvision     *profiles.Provision
 	profileSetup         *initProfileSet
 	operationID          string
 	integrationSelection *initIntegrationSelection
@@ -1467,7 +1468,7 @@ func (cli *CLI) printInitProvisionHint(
 	if err != nil {
 		return err
 	}
-	profiles := provision.profiles
+	profiles := provision.Profiles
 	hint := cli.yardHint(execution.loaded.Context)
 	if len(profiles) == 0 {
 		fmt.Fprintf(output, "  %s provision -l\n", hint)
