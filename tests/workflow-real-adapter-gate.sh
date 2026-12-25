@@ -157,7 +157,7 @@ assert {"verify", "compatibility"} <= ci.keys()
 assert {"workflow_dispatch", "schedule"} <= triggers(deep).keys()
 deep_runs = runs(deep["jobs"]["deep-go"]["steps"]).splitlines()
 for command in (
-    "make build VERSION=0.29.0-test",
+    "make build VERSION=0.42.0-test",
     "umask 0022 && go test -race -shuffle=on -count=2 -timeout=60m ./...",
     "go test ./internal/command -run '^$' -fuzz '^FuzzParseDoesNotPanic$' -fuzztime=60s",
     "go test ./internal/observation -run '^$' -fuzz '^FuzzValidateJSON$' -fuzztime=60s",
@@ -171,7 +171,7 @@ for document in (ci_workflow, release):
     assert settings["actions/checkout"]["persist-credentials"] is False
     assert settings["actions/setup-go"]["go-version-file"] == "go.mod"
     native_runs = runs(native["steps"]).splitlines()
-    for command in ("make build VERSION=0.29.0-test", ".build/yard version",
+    for command in ("make build VERSION=0.42.0-test", ".build/yard version",
                     "go test -count=1 -timeout=20m ./cmd/... ./internal/..."):
         assert command in native_runs, command
     for step in native["steps"]:
@@ -182,14 +182,33 @@ for document in (ci_workflow, release):
 
 prepare = release_jobs["prepare"]
 assert set(prepare["needs"]) == {"host-free-verify", "native-engine-arm64"}
-verify = release_jobs["host-free-verify"]
-verify_run = runs(verify["steps"])
-for command in ("bash dev/shellcheck.sh", "make cli-docs-check", "bash dev/test-profiles.sh --e2e --list",
-                "make verify 2>&1 | tee .build/ci-logs/verify.log",
-                "unshare --user --map-root-user --mount --pid --fork --kill-child=SIGKILL true"):
-    assert command in verify_run.splitlines(), command
+# The parts run each `make verify` command and each release-only check exactly once.
+verify = release_jobs["host-free-part"]
+parts = verify["strategy"]["matrix"]["include"]
+assert verify["strategy"]["matrix"].keys() == {"include"} and verify["strategy"]["fail-fast"] is False
+shell_count = sum(part["part"].startswith("shell-") for part in parts)
+makefile = (root / "Makefile").read_text()
+prerequisites, recipe = re.search(r"^verify-in-run:(.*)\n((?:\t.*\n)+)", makefile, re.M).groups()
+expected = ["make " + name for name in prerequisites.split()]
+expected += [line.strip().replace("$(MAKE)", "make") for line in recipe.splitlines()]
+expected.remove("./tests/run.sh")
+expected += ["./tests/run.sh --go", *(f"./tests/run.sh --shell --part {i}/{shell_count}" for i in range(1, shell_count + 1))]
+expected += ["bash dev/shellcheck.sh", "make cli-docs-check", "bash dev/test-profiles.sh --e2e --list",
+             "make build VERSION=0.42.0-test", "python3 -B dev/release-acceptance.py run-preflights"]
+assert sorted(line for part in parts for line in part["checks"].splitlines()) == sorted(expected)
+run_part = select_step(verify, name="Verify release candidate")
+assert run_part["env"] == {"PART_CHECKS": "${{ matrix.checks }}"}
+assert 'bash -exo pipefail -c "$PART_CHECKS" 2>&1 | tee .build/ci-logs/verify.log' in run_part["run"].splitlines()
+assert "set -o pipefail" in run_part["run"].splitlines()
+assert "unshare --user --map-root-user --mount --pid --fork --kill-child=SIGKILL true" in runs(verify["steps"])
+# The counted job needs every other host-free job and is skipped unless all of them succeeded.
+counted = release_jobs["host-free-verify"]
+assert {counted["needs"]} == release_jobs.keys() - {"validate", "native-engine-arm64", "host-free-verify", "prepare"}
+for block in (verify, run_part, counted, prepare):
+    assert "if" not in block and "continue-on-error" not in block
 diagnostics = select_step(verify, name="Preserve failed host-free diagnostics")
 assert diagnostics["if"] == "failure()" and ".build/test-runs/" in diagnostics["with"]["path"].splitlines()
+assert diagnostics["with"]["name"] == "release-host-free-${{ matrix.part }}-${{ github.run_attempt }}"
 freeze = select_step(prepare, name="Freeze prepared source and exact assets")
 adapter = select_step(prepare, run="bash tests/real-host/adapter-contracts.sh")
 build = select_step(prepare, name="Build final-version release assets once")
@@ -237,7 +256,7 @@ for lane, command, standalone, extra in (
     ("go", "./tests/run.sh --go", "make cli-docs-check", "make lint 2>&1 | tee .build/ci-logs/lint.log"),
     ("shell", './tests/run.sh --shell --part "$PART" --shuffle "$GITHUB_RUN_ID"', "bash dev/shellcheck.sh", "bash tests/real-host/adapter-contracts.sh"),
     ("profiles", "}", "bash dev/test-profiles.sh --e2e --list",
-     'make build VERSION=0.29.0-test &&\n'
+     'make build VERSION=0.42.0-test &&\n'
      '    bash dev/test-profiles.sh --shuffle "$GITHUB_RUN_ID"'),
 ):
     job = ci[f"verify-{lane}"]
@@ -455,7 +474,7 @@ for name, job in hosted.items():
     assert job["runs-on"] == "ubuntu-24.04", name
     if name != "reschedule":
         assert "write" not in job.get("permissions", {}).values(), name
-assert hosted["check"]["strategy"]["max-parallel"] == 12
+assert hosted["check"]["strategy"]["max-parallel"] == 16
 for name in ("check", "nested"):
     job = hosted[name]
     assert job["timeout-minutes"] == 350 and job["strategy"]["fail-fast"] is False
@@ -507,8 +526,10 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "dcccabd1926c795ef9749c89e770a89875eeaf50",
                                 "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
                                 "f7f01b7da3478cabd211ea7459ae206d609267b2",
+                                "f570c03d9b38e11f37d62231f488890b708c2b6f",
                                 hosted_blob}
-assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2", hosted_blob}
+assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2",
+                                       "f570c03d9b38e11f37d62231f488890b708c2b6f", hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job.
 # A CI_HOSTED_RUNNER check runs its KVM guests on the hosted runner itself, on any CPU.
@@ -1754,11 +1775,10 @@ for name, duration, needs in (("yard-network-policy", "90m", ["host-network", "r
     assert plan["checks"]["include"].count(controllers[check_id]) == 1
 assert not (set(guest_vms) | set(controllers)) & set(commands)
 nm_checks = [entry for entry in plan["checks"]["include"] if entry["id"].startswith("periodic:nm-guard/")]
-assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "tier": "vm", "needs": ["host-network", "reboot"],
+assert nm_checks == [{"id": "periodic:nm-guard/fresh", "tier": "vm", "needs": ["host-network", "reboot"],
                       "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                   "bash", "dev/e2e/nm-admin-uplink.sh", "--slot", "1",
-                                  "--lane", lane]}
-                     for lane in ("fresh", "upgrade")]
+                                  "--lane", "fresh"]}]
 assert not {entry["id"] for entry in nm_checks} & set(commands)
 container_pool = {"id": "periodic:container-pool", "tier": "system-container",
                   "command": ["bash", "dev/ci/container-pool.sh", "--slot", "1"]}
@@ -1922,9 +1942,9 @@ selected = json.loads(subprocess.check_output(
     env=dict(os.environ, ONLY="", LEASE_IMAGE=debian, MATRIX="false", GITHUB_STEP_SUMMARY="/dev/null")))
 assert selected == {kind: {"include": []} for kind in plan}, selected
 # Image-independent checks run by default only on some images; other images run them when named.
-first_only = {"vm:published-upgrade/anchor", "periodic:zabbly-download-smoke", "profile:github/release-activation",
+first_only = {"periodic:zabbly-download-smoke", "profile:github/release-activation",
               *(entry["id"] for group in plan.values() for entry in group["include"] if entry["id"].startswith("published:"))}
-assert len(first_only) == 6
+assert len(first_only) == 3
 # Profile service lanes skip the newest image; test-VM pool and nested profile lanes keep it.
 lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get("manual")
             and entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
@@ -1938,7 +1958,7 @@ for other, expected in ((images[1], first_only | manual_runner), (images[2], fir
     assert {entry["id"] for group in other_plan.values() for entry in group["include"]
             if entry.get("manual")} == expected | always_manual
     expected |= always_manual
-    for only in ("", "published:0.29.0 periodic:zabbly-download-smoke profile:hermes",
+    for only in ("", "vm:published-upgrade/anchor periodic:zabbly-download-smoke profile:hermes",
                  " ".join(sorted(manual_lanes))):
         selected = json.loads(subprocess.check_output(
             ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
@@ -2066,7 +2086,7 @@ baselines = [(fields[0], fields[3]) for line in (root / "dev/e2e/published-upgra
              if line and (fields := line.split("\t"))[3] != "pin"]
 assert {name for name in entries if name.startswith("published:")} == {
     "published:" + version for version, role in baselines if version not in covered
-    if "vm:published-upgrade/" + (role if role in ("anchor", "hop") else version) not in commands}
+    if "vm:published-upgrade/" + ("anchor" if role == "anchor" else version) not in commands}
 # No planned check is nonblocking; a check declared optional would still not fail the run.
 assert not [entry for group in plan.values() for entry in group["include"] if entry.get("optional")]
 assert not {"vm:p0-source-upgrade", *("vm:published-upgrade/" + v for v in ("0.11.0", "0.17.3", "0.27.0"))} & set(commands)

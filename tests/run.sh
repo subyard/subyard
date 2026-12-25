@@ -77,6 +77,9 @@ record_check() {
       printf 'LOG %s/%s (last 40 lines)\n' "$RUN_DIR" "$CHECK_LOG" >&2
       tail -n 40 "$RUN_DIR/$CHECK_LOG" >&2
     fi
+  else
+    # The log of a passed check stays hidden; what it did not run must not.
+    grep '^SKIP: ' "$RUN_DIR/$CHECK_LOG" || true
   fi
   CHECK_NAME=''
 }
@@ -213,7 +216,7 @@ if [ "$selection" != shell ]; then
   run_check gofmt check_format
   run_check go-vet go -C "$ROOT" vet ./cmd/... ./internal/... github.com/Subyard/Subyard/keyanswer/...
 fi
-run_check build make -C "$ROOT" build VERSION="${SUBYARD_TEST_BUILD_VERSION:-0.29.0-test}"
+run_check build make -C "$ROOT" build VERSION="${SUBYARD_TEST_BUILD_VERSION:-0.42.0-test}"
 export SUBYARD_TEST_BUILD_ENGINE="$ROOT/.build/yard"
 if [ "$selection" != shell ]; then
   run_check build-layout check_build_layout
