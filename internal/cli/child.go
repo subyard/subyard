@@ -30,7 +30,7 @@ const (
 	// copy, which its caller selects.
 	childRetainedRuntime
 	// childRPCOperation is one RPC operation: it owns its environment, owner
-	// routes and output state, and reads no framed stdin.
+	// routes and output state, reads no framed stdin and writes no framed stdout.
 	childRPCOperation
 	// childHardCleanup preserves reporting-only values through hard cleanup
 	// recovery, and recreates the yard as its init does.
@@ -53,6 +53,8 @@ func (cli *CLI) child(role childRole) *CLI {
 		child.configResources, child.configResourcesRoot = nil, ""
 		// The session owns framed stdin; native children must see EOF, not RPC frames.
 		child.options.Stdin = strings.NewReader("")
+		// It owns framed stdout too: what a command prints is owner diagnostics.
+		child.options.Stdout = cli.options.Stderr
 		child.env = maps.Clone(cli.env)
 		child.ownerRoutes = cli.ownerRoutes.Clone()
 	case childHardCleanup:
