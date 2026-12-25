@@ -310,14 +310,14 @@ orca_device_exact_shape() { # 0 yes, 1 no, 2 Incus could not be read
 # drop the receipt and leave the route published. up, down and remove all decide by this.
 # 0 yes, 1 a successful read proves it is not, 2 Incus could not be read.
 orca_route_is_ours() { # <receipt>
-  local key value fields=""
+  local key value fields="" nl=$'\n'
   orca_device_exact_shape || return
   for key in bind connect listen type; do
     value="$(incus config device get "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" "$key" "${PROJ[@]}")" || return 2
-    fields+="$key=$value"$'\n'
+    fields+="$key=$value$nl"
   done
   if [ -z "$1" ]; then
-    [[ "$fields" =~ ^bind=host$'\n'connect=tcp:127\.0\.0\.1:([0-9]+)$'\n'listen=tcp:([0-9.]+):[0-9]+$'\n'type=proxy$'\n'$ ]] &&
+    [[ "$fields" =~ ^bind=host${nl}connect=tcp:127\.0\.0\.1:([0-9]+)${nl}listen=tcp:([0-9.]+):[0-9]+${nl}type=proxy${nl}$ ]] &&
       [ "${BASH_REMATCH[1]}" = "$ORCA_GUEST_PORT" ] || return 1
     [ "${BASH_REMATCH[2]}" = 127.0.0.1 ] || subyard_owner_tail_address "${BASH_REMATCH[2]}" || return 1
     return 0
