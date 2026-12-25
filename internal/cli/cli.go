@@ -152,6 +152,7 @@ type engine struct {
 	operatorTerminal             func() bool
 	openTerminal                 func() (*os.File, error)
 	effectiveUID                 func() int
+	networkManager               hostruntime.NetworkManagerUserReader
 	findNFT                      func() (string, bool)
 	retainedAdapterCompatibility bool
 	// sourceBinding replaces the installed-source proof of repair admissions
@@ -2028,23 +2029,55 @@ func (cli *CLI) prepareNetworkManagerPrivileges(
 	if effectiveUID == 0 {
 		return nil
 	}
+	if active, err := cli.networkManagerActive(ctx); err != nil || !active {
+		return err
+	}
+	return cli.prepareSudoPrivileges(ctx, diagnostics, effectiveUID, operation)
+}
+
+// prepareStartNetworkManagerPrivileges asks for root only when this account cannot read
+// NetworkManager's visible configuration completely. A start that already has root
+// authorization reads as root, which also covers NetworkManager's internal file.
+func (cli *CLI) prepareStartNetworkManagerPrivileges(
+	ctx context.Context,
+	diagnostics io.Writer,
+	effectiveUID int,
+	operation string,
+) error {
+	if effectiveUID == 0 || cli.sudoPreauthorized() {
+		return nil
+	}
+	if active, err := cli.networkManagerActive(ctx); err != nil || !active {
+		return err
+	}
+	_, readErr := cli.networkManager.Read(ctx)
+	if readErr == nil {
+		return nil
+	}
+	if err := cli.prepareSudoPrivileges(ctx, diagnostics, effectiveUID, operation); err != nil {
+		return fmt.Errorf("%w; %w", readErr, err)
+	}
+	return nil
+}
+
+func (cli *CLI) networkManagerActive(ctx context.Context) (bool, error) {
 	check := exec.CommandContext(ctx, "systemctl", "is-active", "NetworkManager")
 	check.Env = environmentList(cli.env, nil)
 	output, checkErr := check.Output()
 	state := strings.TrimSpace(string(output))
 	switch state {
 	case "inactive", "failed", "unknown":
-		return nil
+		return false, nil
 	case "active", "activating", "reloading", "deactivating":
+		return true, nil
 	case "":
 		if checkErr != nil {
-			return fmt.Errorf("inspect NetworkManager before host network check: %w", checkErr)
+			return false, fmt.Errorf("inspect NetworkManager before host network check: %w", checkErr)
 		}
-		return errors.New("inspect NetworkManager before host network check: empty service state")
+		return false, errors.New("inspect NetworkManager before host network check: empty service state")
 	default:
-		return fmt.Errorf("inspect NetworkManager before host network check: unexpected state %q", state)
+		return false, fmt.Errorf("inspect NetworkManager before host network check: unexpected state %q", state)
 	}
-	return cli.prepareSudoPrivileges(ctx, diagnostics, effectiveUID, operation)
 }
 
 func terminalStream(stream any) bool {
