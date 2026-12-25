@@ -360,6 +360,13 @@ func TestUpdateBoundariesFollowTheChainRules(t *testing.T) {
 	}
 }
 
+// wantInstallerCommand pins both the download and the installed version: an
+// installer run without --version selects the latest release.
+func wantInstallerCommand(version string) string {
+	return `(set -eu; installer="$(mktemp)"; trap 'rm -f -- "$installer"' EXIT; curl -fsSL --proto '=https' --tlsv1.2 https://github.com/Subyard/Subyard/releases/download/v` +
+		version + `/subyard-install.sh -o "$installer"; bash "$installer" --version ` + version + `)`
+}
+
 func TestSourceAnchorRefusalsPrintTheFullChain(t *testing.T) {
 	boundaries := []updateBoundary{{"1.0.0", "1.0.1"}, {"2.0.0", "2.1.0"}, {"3.0.0", "3.0.2"}}
 	if violations := updateBoundaryViolations(boundaries); len(violations) != 0 {
@@ -407,8 +414,8 @@ func TestSourceAnchorRefusalsPrintTheFullChain(t *testing.T) {
 		{"unversioned target continues from the active release", "0.11.0", first + second + third + "yard update", "1.0.1", journal("development", releasetransition.DirectionActivateTarget)},
 	} {
 		installer := semver.MustParse(scenario.installer)
-		want := fmt.Sprintf("source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: yard update && %s\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v%s installer or use a later v%d.%d.x fix release. Do not uninstall.",
-			scenario.next, scenario.installer, installer.Major, installer.Minor)
+		want := fmt.Sprintf("source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: yard update && %s\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v%s installer, or the same command with a later v%d.%d.x fix release:\n  %s\nDo not uninstall.",
+			scenario.next, scenario.installer, installer.Major, installer.Minor, wantInstallerCommand(scenario.installer))
 		if err := unfinishedBelowAnchorRefusal(scenario.journal, semver.MustParse(scenario.active), boundaries); err.Error() != want {
 			t.Errorf("%s: %v\nwant %s", scenario.name, err, want)
 		}
@@ -416,7 +423,7 @@ func TestSourceAnchorRefusalsPrintTheFullChain(t *testing.T) {
 	// No hop can replace these journals; only the named release has their registry.
 	for target, recovery := range map[string]string{"0.11.1": "0.11.2", "0.17.3": "0.18.6", "0.21.0": "0.25.1"} {
 		err := unfinishedBelowAnchorRefusal(journal(target, releasetransition.DirectionActivateTarget), semver.MustParse(target), boundaries)
-		if want := "\nThis release cannot replace it. If yard update stays blocked, run the v" + recovery + " installer, "; !strings.Contains(err.Error(), want) {
+		if want := "\nThis release cannot replace it. If yard update stays blocked, run the v" + recovery + " installer, which carries the recovery for v" + target + ", and follow the steps it prints before the rest of the chain:\n  " + wantInstallerCommand(recovery) + "\nDo not uninstall."; !strings.HasSuffix(err.Error(), want) {
 			t.Errorf("journal of v%s: %v\nwant %s", target, err, want)
 		}
 	}
@@ -791,7 +798,7 @@ func TestPrepareTransitionExplicitVersionRefusesUnfinishedBelowAnchor(t *testing
 							if target == "1.2.3-aaaaaaaaaaaa" {
 								next = "yard update && yard update"
 							}
-							want := "source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: " + next + "\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v" + installer + " installer or use a later v" + fix + ".x fix release. Do not uninstall."
+							want := "source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: " + next + "\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v" + installer + " installer, or the same command with a later v" + fix + ".x fix release:\n  " + wantInstallerCommand(installer) + "\nDo not uninstall."
 							if target == "0.17.4-older" {
 								// The missing journal target is an independent inspection refusal.
 								unavailable := "code=dependency-unavailable active=" + string(active.release) + " previous=none target=0.17.4-older"
@@ -833,7 +840,7 @@ func TestPrepareTransitionExplicitVersionRefusesUnfinishedBelowAnchor(t *testing
 		// The owner's diagnosis is independent of the source anchor and sorts before it.
 		want := "release transition blocker: code=plan-stale resource=transition.observation-scope; " + blocker.Message + "; next: " + blocker.Retry +
 			"; source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: yard update && yard update --version 0.28.1 && yard update --version 0.42.0 && yard update\n" +
-			"This release cannot replace it. If yard update stays blocked, run the v0.11.2 installer, which carries the recovery for v0.11.1, and follow the steps it prints before the rest of the chain. Do not uninstall."
+			"This release cannot replace it. If yard update stays blocked, run the v0.11.2 installer, which carries the recovery for v0.11.1, and follow the steps it prints before the rest of the chain:\n  " + wantInstallerCommand("0.11.2") + "\nDo not uninstall."
 		before := fixture.snapshot(t)
 		explicit := []string{"--version", fixture.candidateVersion}
 		for _, flags := range [][]string{append(explicit, "--check"), append(explicit, "--offline"), {}, {"--check"}} {

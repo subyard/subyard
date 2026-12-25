@@ -2149,7 +2149,7 @@ Below the [update boundary](reference/legacy-migration-support.md#approved-suppo
 releases after v0.42.x refuse replacement while the installed source is from v0.11.0 to below
 v0.36.0. For generic newer-release recovery described above, `$VERSION` must name v0.42.0 or a later
 v0.42.x fix release, or v0.28.1 when the installed release is below v0.28.0. This does not include the v0.11.1, v0.17.3 and v0.21.0 defects: the refusal
-names their older, matching-registry recovery releases, whose commands are listed below. After recovery, run the chain the refusal prints.
+prints the installer command of their older, matching-registry recovery releases. After recovery, run the chain the refusal prints.
 
 An older or equal version, `--rollback`, `--force`, and an experimental owner keep the exact-target refusal, as do source
 migrations and the v0.11.1, v0.17.3 and v0.21.0 owners with their own historical contracts.
@@ -2222,7 +2222,8 @@ The installer is interactive by default; review its replacement plan. Preserve j
 ledgers, transaction evidence and runtime links until recovery completes. Then take the
 chain the refusal prints. The current release only reads the retained
 superseded archives; it refuses this unfinished below-anchor installation with
-`source-anchor-required` and names the v0.11.2 installer.
+`source-anchor-required` and prints this pinned installer command.
+Without `--version` the installer would select the latest release, which refuses again.
 
 Published v0.17.3 can reopen completed settings inspection during a same-release activation repair:
 a zero-step `reconciling` journal reports one `yard.<name>` unsupported-template blocker.
@@ -2240,7 +2241,7 @@ yard migrate --check
 Then run `yard update --version 0.28.1`, `yard update --version 0.42.0` and `yard update`. The installed v0.17.3 launcher cannot
 perform the delegated repair. Preserve settings, authorization and transaction evidence.
 The current release cannot delegate this repair; it refuses the unfinished below-anchor
-installation with `source-anchor-required` and names the v0.18.6 installer. These two recoveries require their historical registries, which differ
+installation with `source-anchor-required` and prints the pinned v0.18.6 installer command. These two recoveries require their historical registries, which differ
 from v0.28.x and the current release.
 
 Destructive activation owners can implement `V2ActivationPreflighter`. After consent, the transition

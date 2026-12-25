@@ -109,6 +109,13 @@ var belowAnchorRecovery = map[string]string{
 	"0.21.0": "0.25.1",
 }
 
+// pinnedInstallerCommand downloads and runs the standalone installer of one
+// release. Without --version an installer fetches the latest release, which
+// prints the same refusal again.
+func pinnedInstallerCommand(version string) string {
+	return fmt.Sprintf(`(set -eu; installer="$(mktemp)"; trap 'rm -f -- "$installer"' EXIT; curl -fsSL --proto '=https' --tlsv1.2 https://github.com/Subyard/Subyard/releases/download/v%[1]s/subyard-install.sh -o "$installer"; bash "$installer" --version %[1]s)`, version)
+}
+
 // unfinishedBelowAnchorRefusal continues the chain from the release a finished
 // journal leaves active, and names the first hop from the active release as
 // the installer that can replace a journal its owner cannot finish. A forward
@@ -124,7 +131,7 @@ func unfinishedBelowAnchorRefusal(journal releasetransition.JournalRecord, activ
 	next := "yard update && " + updateCommand(updateHops(after, boundaries))
 	if targetErr == nil && forward {
 		if recovery := belowAnchorRecovery[target.String()]; recovery != "" {
-			return fmt.Errorf("source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: %s\nThis release cannot replace it. If yard update stays blocked, run the v%s installer, which carries the recovery for v%s, and follow the steps it prints before the rest of the chain. Do not uninstall.", next, recovery, target)
+			return fmt.Errorf("source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: %s\nThis release cannot replace it. If yard update stays blocked, run the v%s installer, which carries the recovery for v%s, and follow the steps it prints before the rest of the chain:\n  %s\nDo not uninstall.", next, recovery, target, pinnedInstallerCommand(recovery))
 		}
 	}
 	installer := boundaries[len(boundaries)-1].hop
@@ -132,7 +139,7 @@ func unfinishedBelowAnchorRefusal(journal releasetransition.JournalRecord, activ
 		installer = hops[0]
 	}
 	hop := semver.MustParse(installer)
-	return fmt.Errorf("source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: %s\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v%s installer or use a later v%d.%d.x fix release. Do not uninstall.", next, installer, hop.Major, hop.Minor)
+	return fmt.Errorf("source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: %s\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v%s installer, or the same command with a later v%d.%d.x fix release:\n  %s\nDo not uninstall.", next, installer, hop.Major, hop.Minor, pinnedInstallerCommand(installer))
 }
 
 // VerifyLegacyUninstallSource recognizes the sealed historical project-creator

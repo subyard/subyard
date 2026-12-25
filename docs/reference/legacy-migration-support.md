@@ -200,6 +200,9 @@ Never delete or change the published assets of these releases:
 
 | Release | Needed by |
 | --- | --- |
+| v0.11.2 | Installer that recovers a stopped v0.11.1 update; its migration registry matches |
+| v0.18.6 | Installer that recovers a blocked v0.17.3 activation repair; its migration registry matches |
+| v0.25.1 | Installer that recovers a v0.21.0 update with a defective owner; its migration registry matches |
 | v0.28.1 | First hop from v0.11.0 to v0.27.x, and the repair of a stopped v0.28.0 update |
 | v0.32.0 | [Interrupted full uninstall](#interrupted-full-uninstall-from-v0300-or-older) started by v0.28.0 to v0.30.0 |
 | v0.42.0 | Hop from v0.28.0 to v0.35.x, and the last hop from older sources |
