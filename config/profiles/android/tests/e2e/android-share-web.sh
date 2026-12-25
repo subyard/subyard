@@ -145,8 +145,9 @@ case "$(readlink -f "$chromium")" in /snap/*) fail "$chromium is a snap, which t
 
 # --- agent: explicit lease, renewed while working, then shared in a browser.
 started=$SECONDS
-yard_dev python3 -c 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))' \
-  android-broker acquire --device phone --api 36 --purpose android-share-web --lease-file "$lease" > "$work/acquire.json"
+# The broker client ends without a parent process in the yard, and `incus exec` gives it none.
+yard_request() { yard_dev python3 -c 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))' android-broker "$@"; }
+yard_request acquire --device phone --api 36 --purpose android-share-web --lease-file "$lease" > "$work/acquire.json"
 printf 'android-share-web: lease acquired in %ss\n' "$((SECONDS - started))"
 (while sleep 240; do yard_dev android-broker renew --lease-file "$lease" >/dev/null 2>&1 || true; done) &
 pids+=("$!")
@@ -208,10 +209,10 @@ resize_while_leased() {
   grep -F 'android provision: waiting for 001(held)' "$work/provision.log" >/dev/null \
     || { cat "$work/provision.log" >&2; fail 'provisioning did not report the lease it waits for'; }
   pool_status '.maintenance and (.slots | length == 2)' || fail 'the pool does not report maintenance'
-  yard_dev android-broker run --purpose android-resize-refused -- true 2> "$work/refused.log" || status=$?
+  yard_request run --purpose android-resize-refused -- true 2> "$work/refused.log" || status=$?
   [ "$status" = 3 ] && grep -F 'yard provision' "$work/refused.log" >/dev/null \
     || { cat "$work/refused.log" >&2; fail "a request during maintenance exited $status, expected busy"; }
-  yard_dev android-broker run --wait 1800 --purpose android-resize-waiting -- \
+  yard_request run --wait 1800 --purpose android-resize-waiting -- \
     sh -euc '[ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' > "$work/waiting.log" 2>&1 &
   client=$!
   pids+=("$client")
