@@ -112,18 +112,17 @@ func IsRetiredYardTemplate(err error) bool {
 }
 
 func Load(options LoadOptions) (Loaded, error) {
-	tracker := newSettingTracker()
-	tracker.fileOverrides = options.FileOverrides
-	tracker.prospectiveFiles = options.ProspectiveFiles
-	if options.Catalog != nil {
-		tracker.catalog = *options.Catalog
-	} else {
-		var err error
-		tracker.catalog, err = LoadCatalog(options.RepositoryRoot)
+	settings := options.Catalog
+	if settings == nil {
+		shipped, err := LoadCatalog(options.RepositoryRoot)
 		if err != nil {
 			return Loaded{}, err
 		}
+		settings = &shipped
 	}
+	tracker := newSettingTracker(*settings)
+	tracker.fileOverrides = options.FileOverrides
+	tracker.prospectiveFiles = options.ProspectiveFiles
 	ctx, values, err := load(options, tracker)
 	if err != nil {
 		home, _ := ResolveConfigHome(options.OperatorHome, options.Environment)
@@ -156,9 +155,6 @@ func load(
 	root, err := filepath.Abs(options.RepositoryRoot)
 	if err != nil {
 		return domain.Context{}, nil, fmt.Errorf("resolve repository root: %w", err)
-	}
-	if tracker.known == nil {
-		tracker.known = newKnownSettings(tracker.catalog)
 	}
 	values := environmentFrom(options.Environment)
 	for name := range values {
@@ -276,6 +272,17 @@ func load(
 			continue
 		}
 		tracker.record(defaultLayer, definition.Name, values[definition.Name], integrationDefaultSources[definition.Owner], 0, "profile default")
+	}
+	// A refused override leaves its setting unknown, and with it every shipped
+	// default expanded from that setting.
+	overrideRefusals := map[string]error{}
+	for name, value := range commandEnvironment {
+		if _, ok := tracker.catalog.LookupSetting(name); ok && !IsProfileOnlySetting(name) {
+			if err := tracker.catalog.ValidateSetting(ScopeCommand, name, value, false); err != nil {
+				overrideRefusals[name] = err
+				tracker.known.setAvailable(name, false)
+			}
+		}
 	}
 	// Shipped defaults apply in precedence order before selecting user files.
 	for _, name := range []string{"incus.project.env", "subyard.env", "host.env", "agents.env", "ports.env"} {
@@ -478,13 +485,11 @@ func load(
 			tracker.observeProfileOnly(commandLayer, name, value, "", 0)
 			continue
 		}
-		if _, ok := tracker.catalog.LookupSetting(name); ok {
-			if err := tracker.catalog.ValidateSetting(ScopeCommand, name, value, false); err != nil {
-				commandRefusals = append(commandRefusals, sourceContext("", 0, recognizedSettingKey(tracker.catalog, name), "command override", err))
-				delete(values, name)
-				known.setAvailable(name, false)
-				continue
-			}
+		if err := overrideRefusals[name]; err != nil {
+			commandRefusals = append(commandRefusals, sourceContext("", 0, recognizedSettingKey(tracker.catalog, name), "command override", err))
+			delete(values, name)
+			known.setAvailable(name, false)
+			continue
 		}
 		values[name], _ = tracker.catalog.CanonicalSettingValue(name, value)
 		known.setAvailable(name, true)
@@ -1297,7 +1302,7 @@ func applyOptionalShippedDefaults(
 		return err
 	}
 	// Skip old shipped assignments for defaults now owned by the core catalog.
-	policy := discardPolicy{retired: func(name string) bool { return catalog[name].HasDefault }}
+	policy := discardPolicy{retired: func(name string) bool { return catalog[name].HasDefault }, known: tracker.known}
 	return applyShippedEnvFile(path, values, func(name, value string, line int) {
 		tracker.record(layer, name, value, path, line, "")
 	}, policy, tracker.prospectiveReader())

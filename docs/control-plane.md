@@ -509,9 +509,9 @@ command); and that all refusals are reported in stable order. `config.Load` retu
 `domain.Refusals`.
 
 A refused assignment leaves its setting unknown, never at the value of a lower layer, until a
-higher layer assigns it. A check is skipped, without a message, only when it needs an unknown
-setting; every other check runs. The loader code names the edges along which a refusal hides
-another one:
+higher layer assigns it. A shipped default expanded from that setting is unknown too. A check is
+skipped, without a message, only when it needs an unknown setting; every other check runs. The
+loader code names the edges along which a refusal hides another one:
 
 - D1: the bootstrap chain, including command alias conflicts, stops at its first failed step.
 - D2: yard identity (name, registration, template) resolves before the effective settings. An

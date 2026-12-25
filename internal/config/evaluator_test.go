@@ -91,9 +91,7 @@ func TestLocalBatchListenerChecksUseAvailableInputs(t *testing.T) {
 		}, []string{"ENVIRONMENT_PROFILES"}, "WEB_PREVIEW_HOST_PORT collides with SSH_PORT; choose another port"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tracker := newSettingTracker()
-			tracker.catalog = catalog
-			tracker.known = newKnownSettings(catalog)
+			tracker := newSettingTracker(catalog)
 			for _, name := range test.unavailable {
 				tracker.known.setAvailable(name, false)
 			}

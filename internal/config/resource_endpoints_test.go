@@ -159,7 +159,7 @@ func TestLoadSavedEndpointIsScopedToSelectedLocalYard(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			values := environment{"ENVIRONMENT_PROFILES": test.profiles}
 			ctx := resourceEndpointTestContext(root, operatorHome, configHome, dataHome, test.yard, test.yard != "remote")
-			tracker := newSettingTracker()
+			tracker := newSettingTracker(Catalog{})
 			calls := 0
 			if _, err := applySavedResourceEndpoints(root, LoadOptions{
 				Resources:  func(root string) (resource.Registry, error) { calls++; return resource.Load(root) },

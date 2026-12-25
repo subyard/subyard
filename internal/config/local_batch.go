@@ -54,8 +54,8 @@ func (settings Catalog) CheckLocalBatchConstraints(options LoadOptions, scope Se
 			_, batch.assignmentRefusals[index] = yardTemplateFile(configDir, options.YardName, assignment.Value, path)
 		}
 	}
-	tracker := newSettingTracker()
-	tracker.catalog, tracker.batch, tracker.known = settings, batch, batch.knownSettings
+	tracker := newSettingTracker(settings)
+	tracker.batch, tracker.known = batch, batch.knownSettings
 	_, values, err := load(options, tracker)
 	return batch.assignmentRefusals, domain.CollectRefusals(err, batch.checkDependencies(options, tracker, values))
 }

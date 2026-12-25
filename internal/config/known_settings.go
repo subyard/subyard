@@ -77,7 +77,7 @@ func (known *knownSettings) profileSelectionAvailable() bool {
 }
 
 func (tracker *settingTracker) inputsAvailable(names ...string) bool {
-	return tracker.known == nil || tracker.known.available(names...)
+	return tracker.known.available(names...)
 }
 
 func (known *knownSettings) integrationMetadataKnown(values map[string]string, id string) bool {

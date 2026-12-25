@@ -37,7 +37,12 @@ func refusalFixtureRoot(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testkit.WriteFile(t, core, append(content, "SAMPLE_BASE_PORT=5000\n"...), 0o600)
+	defaults := strings.NewReplacer("\nHOST_BASE=$SUBYARD_HOME/host\nRESTRICTED_DISK_PATHS=$SUBYARD_HOME/host\n",
+		"\n: \"${HOST_BASE:=${RESTRICTED_DISK_PATHS:-$SUBYARD_HOME/host}}\"\n: \"${RESTRICTED_DISK_PATHS:=$SUBYARD_HOME/host}\"\n").Replace(string(content))
+	if defaults == string(content) {
+		t.Fatal("the fixture has no path defaults")
+	}
+	testkit.WriteFile(t, core, []byte(defaults+"SAMPLE_BASE_PORT=5000\n"), 0o600)
 	testkit.WriteFile(t, filepath.Join(root, "config", "agents.env"), []byte("HOST_LINKS=\"${HOST_LINKS:-}\"\nAGENT_sample_PERSIST=\"link:target\"\n"+
 		"AGENT_sample_CONFIG=\"$SUBYARD_CONFIG_DIR/agents/sample/config\"\nAGENT_sample_RULES=\"$SUBYARD_CONFIG_DIR/agents/sample/rules\"\n"), 0o600)
 	for _, name := range []string{"config", "rules"} {
@@ -82,6 +87,7 @@ func checkRefusals(t *testing.T, cases []refusalCase) {
 }
 
 func TestLoadReportsStagesPastARefusal(t *testing.T) {
+	const refusedDisk = "configuration: RESTRICTED_DISK_PATHS (command override): invalid path value"
 	collision := map[string]string{"config.env": "SSH_PORT=2300\nWEB_PREVIEW_HOST_PORT=2300\n"}
 	checkRefusals(t, []refusalCase{
 		{name: "context refusal keeps the port checks", files: collision,
@@ -109,6 +115,12 @@ func TestLoadReportsStagesPastARefusal(t *testing.T) {
 		{name: "a port derived from an unknown port is unknown",
 			environment: map[string]string{"SAMPLE_BASE_PORT": "bogus"},
 			want:        []string{"configuration: SAMPLE_BASE_PORT (command override): invalid port value; must be in range 1024..65535"}},
+		{name: "a default expanded from a refused override is unknown", files: collision,
+			environment: map[string]string{"RESTRICTED_DISK_PATHS": `bo gus;\!`},
+			want:        []string{portCollision, refusedDisk}},
+		{name: "a file replaces a default expanded from a refused override", files: map[string]string{"config.env": "HOST_BASE=/home\n"},
+			environment: map[string]string{"RESTRICTED_DISK_PATHS": `bo gus;\!`},
+			want:        []string{refusedDisk, "host base is too broad"}},
 		{name: "underivable port keeps the other collisions", files: collision,
 			environment: map[string]string{"SAMPLE_BASE_PORT": ""},
 			want:        []string{portCollision, "derived port SAMPLE_PORT has invalid source"}},
