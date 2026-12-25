@@ -37,8 +37,9 @@ func ActivationRecoveryLifecycleCapabilities() RecoveryCapabilities {
 	return RecoveryCapabilities{ActivationOnlyRecoveryContractV2, ProcessRecoverySchemaV2, JournalSchemaV2, RecoveryReceiptSchemaV2}
 }
 
-// RollbackSourceActivationCapabilities promises prospective post-source activation
-// planning for fresh rollback, including native settings and owner registration.
+// RollbackSourceActivationCapabilities is the frozen contract that lets a caller
+// plan a fresh rollback to this release while settings or owner-registration work
+// is pending. This release has no source-import work to plan.
 // It grants no migration, recovery or execution authority.
 func RollbackSourceActivationCapabilities() RecoveryCapabilities {
 	return RecoveryCapabilities{"rollback-source-activation-v1", ProcessRecoverySchemaV2, JournalSchemaV2, 0}

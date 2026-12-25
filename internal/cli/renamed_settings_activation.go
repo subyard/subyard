@@ -27,7 +27,7 @@ type renamedSettingsActivation struct {
 func (*renamedSettingsActivation) ID() string { return "renamed-settings" }
 
 func (owner *renamedSettingsActivation) Observe(_ context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
-	plan, err := owner.cli.catalog.PlanRenamedSettings(owner.home, nil)
+	plan, err := owner.cli.catalog.PlanRenamedSettings(owner.home)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}

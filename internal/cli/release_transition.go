@@ -812,7 +812,7 @@ func integrationActivationRetry(cause error, retry string) string {
 	return retry
 }
 func (failure *integrationActivationFailure) diagnostic() string {
-	text := fmt.Sprintf(" (stage=%s projected=false", failure.stage)
+	text := fmt.Sprintf(" (stage=%s", failure.stage)
 	if facts := failure.comparison; facts != nil {
 		text += fmt.Sprintf(" fingerprint_equal=%t scope_equal=%t approved_changed=%t fresh_changed=%t plan_stale=%t",
 			facts.fingerprintEqual, facts.scopeEqual, facts.approvedChanged, facts.freshChanged, errors.Is(failure.cause, domain.ErrPlanStale))

@@ -29,8 +29,8 @@ func TestMaterializedConfigReconcileIdentifiesFailedYard(t *testing.T) {
 		cause          error
 		message, retry string
 	}{
-		{"raw", errors.New("private transport detail"), "yard default: cannot reconcile integrations for release activation (stage=observe-fresh projected=false)", "run yard migrate"},
-		{"stale", domain.ErrPlanStale, "yard default: cannot reconcile integrations for release activation (stage=observe-fresh projected=false)", "run yard migrate"},
+		{"raw", errors.New("private transport detail"), "yard default: cannot reconcile integrations for release activation (stage=observe-fresh)", "run yard migrate"},
+		{"stale", domain.ErrPlanStale, "yard default: cannot reconcile integrations for release activation (stage=observe-fresh)", "run yard migrate"},
 		{"public", fmt.Errorf("private wrapper: %w", publicReconcileTestError{}), "known integration ownership conflict", "run yard migrate"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -289,7 +289,7 @@ func TestIntegrationActivationFailureBoundaries(t *testing.T) {
 			}
 			boundary := materializedConfigActivationError{cause: err, yard: "default", phase: "integrations", action: "reconcile", command: "integration status"}
 			message, retry := boundary.ActivationDiagnostic()
-			attributed := strings.Contains(message, "stage="+stage+" projected=")
+			attributed := strings.Contains(message, "(stage="+stage)
 			if stage == "apply" {
 				// The apply step names itself and keeps the release retry.
 				attributed = message == "integration apply observe failed in yard default" && retry == "run yard migrate"

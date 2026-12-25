@@ -101,10 +101,11 @@ type Runtime struct {
 	// LogicalRepositoryRoot labels durable recipes while RepositoryRoot may be
 	// the helper's own retained descriptor used only for physical source reads.
 	LogicalRepositoryRoot string
-	// SourceReader is read-only prospective desired input; nil uses normal asset policy.
+	// SourceReader replaces the read of a desired asset, for example with bytes an
+	// operation already captured; nil uses normal asset policy.
 	SourceReader func(config.MaterializedAsset) ([]byte, error)
-	// PreparedSources retains only owning prospective file provenance. Its
-	// pinned root proves an approved virtual asset's actual publication.
+	// PreparedSources marks sources that a planned publication would write. No
+	// product operation sets it; nil means every source is a native file.
 	PreparedSources *config.ProspectiveFiles
 	// TeardownResources is the approved pre-consent reset inventory; nil is unprepared.
 	TeardownResources []ports.TeardownResource
