@@ -504,8 +504,9 @@ Independent load stages merge their causes into one stable collection.
 Configuration diagnostics guarantee that no setting value, secret or absolute path is printed,
 including the retired-template guidance; that every typed code renders its fixed text and next
 step, with next steps printed only for config commands (the alias-repair retry applies to every
-command); and that all refusals are reported in stable order. `config.Load` returns them as a
-`LoadError`, whose own text keeps this guarantee for every caller.
+command); and that all refusals are reported in stable order. `config.Load` returns each of them as a
+`LoadError`, whose own text keeps this guarantee for every caller, and several in one
+`domain.Refusals`.
 
 A refused assignment leaves its setting unknown, never at the value of a lower layer, until a
 higher layer assigns it. A check is skipped, without a message, only when it needs an unknown

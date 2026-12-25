@@ -106,6 +106,11 @@ func OwnerMetadataContext(path, role string, cause error) error {
 // OwnerSourceDiagnostic is only for the local operation's stderr boundary.
 // RPC, activation and other remote consumers must use the default diagnostic.
 func OwnerSourceDiagnostic(err error) (string, bool) {
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if _, load := current.(*LoadError); load {
+			return "", false // Its text already renders each source.
+		}
+	}
 	// An owner-local cause must not replace the other refusals or their labels.
 	var refusals *domain.Refusals
 	if errors.As(err, &refusals) {
@@ -128,7 +133,7 @@ func OwnerSourceDiagnostic(err error) (string, bool) {
 	var source *SourceError
 	var load *LoadError
 	if errors.As(err, &load) || !errors.As(err, &source) || !source.ownerLocal {
-		return "", false // A load error already renders each of its sources.
+		return "", false
 	}
 	message := source.Role + ": " + source.Reason
 	if errors.Is(err, domain.ErrPlanStale) {
@@ -538,8 +543,7 @@ func (err *LoadError) Error() string {
 	return Diagnose(err.home, err.cause, known...).Message("an input is invalid or unavailable; run config validate for scoped schema diagnostics")
 }
 
-// Unwrap returns every independent cause, as an aggregate of refusals does.
-func (err *LoadError) Unwrap() []error { return refusalCauses(err.cause) }
+func (err *LoadError) Unwrap() error { return err.cause }
 
 func operationSentinel(err error) (text, next string, ok bool) {
 	switch err {

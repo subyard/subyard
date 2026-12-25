@@ -127,7 +127,11 @@ func Load(options LoadOptions) (Loaded, error) {
 	ctx, values, err := load(options, tracker)
 	if err != nil {
 		home, _ := ResolveConfigHome(options.OperatorHome, options.Environment)
-		return Loaded{}, &LoadError{home: home, yard: options.YardName, cause: err}
+		var refusals []error
+		for _, cause := range refusalCauses(err) {
+			refusals = append(refusals, &LoadError{home: home, yard: options.YardName, cause: cause})
+		}
+		return Loaded{}, domain.CollectOrderedRefusals(refusals...)
 	}
 	environment := make(map[string]string, len(values))
 	for name, value := range values {

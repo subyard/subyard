@@ -448,3 +448,21 @@ func TestLongMetadataPathKeepsBothEndsAndValidUTF8(t *testing.T) {
 		t.Fatalf("bounded path = %q", display)
 	}
 }
+
+// The text of a load refusal hides the paths of the sources it collects, so the
+// owner's stderr must not replace it with their details.
+func TestOwnerSourceDiagnosticKeepsALoadRefusal(t *testing.T) {
+	source := func(name string) error {
+		return OwnerMetadataError("/private/"+name, "record "+name, "invalid", "", nil)
+	}
+	nested := domain.CollectRefusals(source("a"), source("b"))
+	for _, cause := range []error{source("a"), nested, fmt.Errorf("label: %w", nested)} {
+		if message, local := OwnerSourceDiagnostic(fmt.Errorf("load: %w", &LoadError{cause: cause})); local || strings.Contains(message, "/private") {
+			t.Errorf("owner diagnostic of %v = %q", cause, message)
+		}
+	}
+	message, local := OwnerSourceDiagnostic(domain.CollectRefusals(&LoadError{cause: source("a")}, source("b")))
+	if !local || strings.Contains(message, "/private/a") || !strings.Contains(message, "/private/b") {
+		t.Errorf("mixed owner diagnostic = %q", message)
+	}
+}
