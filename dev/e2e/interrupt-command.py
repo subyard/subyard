@@ -3,7 +3,7 @@
 
 usage: interrupt-command.py int|int-created|int-twice|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
 The signal waits until dpkg has unpacked packages that it has not configured yet.
-int-created presses Ctrl+C when init reports the devices of the instance it has created, before the first start.
+int-created presses Ctrl+C when LOG.held exists: the first start of a created instance is held there.
 int-twice makes the guest work ignore TERM and presses Ctrl+C again when the command offers it, so
 that `incus exec` is killed instead of asked.
 LEFTOVER_SECONDS is 0 when the command itself must wait for all of its work.
@@ -85,9 +85,8 @@ def main():
     deadline = time.monotonic() + 1800
     while True:
         if kind == "int-created":
-            with open(log, "rb") as text:
-                if b"KVM:" in text.read():
-                    break
+            if os.path.exists(log + ".held"):
+                break
         elif in_guest(project, instance, HOLD_PACKAGES) == "held":
             break
         drain(terminal, output)

@@ -133,7 +133,15 @@ RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
 CONFIG
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env"
-interrupt init-created int-created "$NAME" 0 -Y "$NAME" init --yes
+# Its first start waits in this client, so Ctrl+C always arrives before it.
+install -d "$STATE/hold"
+cat > "$STATE/hold/incus" <<HOLD
+#!/bin/sh
+[ "\$1 \$2" != 'start yard-$NAME' ] || { : > '$STATE/init-created.log.held'; exec sleep 600; }
+exec /usr/bin/incus "\$@"
+HOLD
+chmod 0755 "$STATE/hold/incus"
+PATH="$STATE/hold:$PATH" interrupt init-created int-created "$NAME" 0 -Y "$NAME" init --yes
 last_power="$(incus config get "yard-$NAME" volatile.last_state.power --project "subyard-$NAME")" \
   || die 'the interrupted init left no instance'
 [ -z "$last_power" ] || die 'the instance had already started'
