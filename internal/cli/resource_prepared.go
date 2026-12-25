@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
@@ -75,7 +76,7 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 		loaded = bootstrap.loaded
 	}
 	loaded = cli.resourceShutdownContext(ctx, loaded, definition, invocation.Verb)
-	output, err := cli.prepareResource(ctx, loaded, definition, invocation.Arguments)
+	output, err := cli.resourceService().Prepare(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		return err
 	}
@@ -86,15 +87,15 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 	if native.Schema != resource.PrepareAssessmentSchemaV2 {
 		return fmt.Errorf("%w: exact resource mutations require a v2 native plan", resource.ErrResourcePlanInvalid)
 	}
-	localAction, ok := localResourceAction(definition, native.Assessment.Action)
+	localAction, ok := resources.LocalAction(definition, native.Assessment.Action)
 	if !ok {
 		return resource.ErrResourceActionUnknown
 	}
-	ingress, err := cli.prepareResourceIngress(ctx, loaded, definition, invocation.Verb)
+	ingress, err := cli.resourceService().PrepareIngress(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		return err
 	}
-	intent, err := cli.prepareResourceStartupIntent(ctx, loaded, definition, invocation.Verb)
+	intent, err := cli.resourceService().PrepareStartupIntent(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		return err
 	}
@@ -113,7 +114,7 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 	subject := releasegate.Subject{Declared: true, Pending: true, Member: releasegate.MemberResourceShutdown}
 	if runner.verb != runner.definition.Shutdown || runner.definition.Shutdown == "" {
 		subject.Unfit = fmt.Errorf("only the declared shutdown of resource %s repairs a yard", runner.definition.Command)
-	} else if err := validateOrphanShutdown(runner.definition, native.Assessment); err != nil {
+	} else if err := resources.CheckShutdown(runner.definition, native.Assessment); err != nil {
 		subject.Unfit = err
 	}
 	prepared.setGateSubject(subject)
@@ -164,8 +165,8 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 func (execution *resourceExecution) assessment() domain.ActionAssessment {
 	runner := execution.runner
 	assessment := runner.bootstrap.augment(execution.current.Assessment.Clone())
-	assessment = runner.startupIntent.augment(assessment)
-	return runner.ingress.augment(assessment)
+	assessment = runner.startupIntent.Augment(assessment)
+	return runner.ingress.Augment(assessment)
 }
 
 func (execution *resourceExecution) steps() []domain.OperationStep {
@@ -187,11 +188,11 @@ func (execution *resourceExecution) steps() []domain.OperationStep {
 	}
 	if ingress := runner.ingress; ingress != nil {
 		decision := domain.StepSkip
-		if ingress.preview.After.Changed {
+		if ingress.Preview.After.Changed {
 			decision = domain.StepApply
 		}
-		step := domain.OperationStep{ID: "owner.ingress", Target: "yard " + ingress.preview.Target.Name + " resource ingress",
-			Observed: "fingerprint:" + ingress.preview.Before.Fingerprint, Desired: "fingerprint:" + ingress.preview.After.Fingerprint,
+		step := domain.OperationStep{ID: "owner.ingress", Target: "yard " + ingress.Preview.Target.Name + " resource ingress",
+			Observed: "fingerprint:" + ingress.Preview.Before.Fingerprint, Desired: "fingerprint:" + ingress.Preview.After.Fingerprint,
 			Decision: decision, Preconditions: []string{"owner ingress configuration and exact network snapshot match their captured baselines"},
 			Verify: "check the owned route, isolation policy and guest readiness", Consequence: "converge the exact owned public UDP ingress"}
 		if len(steps) != 0 {
@@ -201,17 +202,17 @@ func (execution *resourceExecution) steps() []domain.OperationStep {
 	}
 	if intent := runner.startupIntent; intent != nil {
 		decision := domain.StepSkip
-		if intent.before != intent.after {
+		if intent.Before != intent.After {
 			decision = domain.StepApply
 		}
-		observed := intent.before
+		observed := intent.Before
 		if observed == "" {
 			observed = "absent"
 		}
-		step := domain.OperationStep{ID: "owner.startup-intent", Target: "yard " + intent.loaded.Context.YardName + " resource " + runner.definition.Command,
-			Observed: observed, Desired: intent.after, Decision: decision,
+		step := domain.OperationStep{ID: "owner.startup-intent", Target: "yard " + intent.Loaded.Context.YardName + " resource " + runner.definition.Command,
+			Observed: observed, Desired: intent.After, Decision: decision,
 			Preconditions: []string{"the selected dedicated VM and captured desired-startup intent are unchanged"},
-			Verify:        "read the persisted desired-startup intent", Consequence: "record resource startup intent as " + intent.after}
+			Verify:        "read the persisted desired-startup intent", Consequence: "record resource startup intent as " + intent.After}
 		if len(steps) != 0 {
 			step.DependsOn = []string{steps[len(steps)-1].ID}
 		}
@@ -247,16 +248,16 @@ func (execution *resourceExecution) refresh(ctx context.Context) error {
 		return err
 	}
 	if intent := runner.startupIntent; intent != nil {
-		fresh, err := runner.cli.prepareResourceStartupIntent(ctx, runner.loaded, runner.definition, runner.verb)
+		fresh, err := runner.cli.resourceService().PrepareStartupIntent(ctx, runner.loaded, runner.definition, runner.verb)
 		if err != nil {
 			return err
 		}
-		if fresh == nil || fresh.after != intent.after || (fresh.before != intent.before && fresh.before != intent.after) {
+		if fresh == nil || fresh.After != intent.After || (fresh.Before != intent.Before && fresh.Before != intent.After) {
 			return fmt.Errorf("%w: desired startup intent changed", domain.ErrPlanStale)
 		}
 		runner.startupIntent = fresh
 	}
-	if err := runner.ingress.refresh(ctx, runner.cli); err != nil {
+	if err := runner.ingress.Refresh(ctx, runner.cli.resourceService()); err != nil {
 		return err
 	}
 	if err := execution.refreshNative(ctx); err != nil {
@@ -271,7 +272,7 @@ func (execution *resourceExecution) refreshNative(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	output, err := runner.cli.prepareResourceModeTimeout(ctx, runner.loaded, runner.definition, runner.arguments, "prepare", resourcePrepareTimeout,
+	output, err := runner.cli.resourceService().PrepareMode(ctx, runner.loaded, runner.definition, runner.arguments, "prepare",
 		map[string]string{"SUBYARD_RESOURCE_BINDING": execution.approved.Binding, "SUBYARD_RESOURCE_STEPS": string(approvedSteps)})
 	if err != nil {
 		return err
@@ -301,7 +302,7 @@ func (execution *resourceExecution) verify(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	output, err := runner.cli.prepareResourceModeTimeout(ctx, runner.loaded, runner.definition, runner.arguments, "verify", resourcePrepareTimeout,
+	output, err := runner.cli.resourceService().PrepareMode(ctx, runner.loaded, runner.definition, runner.arguments, "verify",
 		map[string]string{"SUBYARD_RESOURCE_BINDING": execution.current.Binding, "SUBYARD_RESOURCE_STEPS": string(steps)})
 	if err != nil {
 		return fmt.Errorf("verify resource postcondition: %w", err)
@@ -360,7 +361,7 @@ func (runner *resourceApplyRunner) runExactResource(ctx context.Context, request
 		return result, "", nil
 	}
 	authorizeIngress := func() error {
-		return runner.cli.authorizeRootSteps(ctx, runner.cli.options.Stderr, runner.definition.Command, runner.ingress.rootSteps(runner.cli))
+		return runner.cli.authorizeRootSteps(ctx, runner.cli.options.Stderr, runner.definition.Command, runner.cli.ingressRootSteps(runner.ingress))
 	}
 	if runner.bootstrap != nil {
 		if err := authorizeIngress(); err != nil {

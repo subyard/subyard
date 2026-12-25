@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -238,16 +239,16 @@ func (cli *CLI) provisionPlanRootSteps(ctx context.Context, loaded config.Loaded
 	return steps
 }
 
-// rootSteps is what publishing the ingress uses root for.
-func (ingress *resourceIngress) rootSteps(cli *CLI) []rootStep {
-	if ingress == nil || !ingress.up || cli.options.NetworkPolicy != nil {
+// ingressRootSteps is what publishing the ingress uses root for.
+func (cli *CLI) ingressRootSteps(ingress *resources.Ingress) []rootStep {
+	if ingress == nil || !ingress.Up || cli.options.NetworkPolicy != nil {
 		return nil
 	}
 	var steps []rootStep
-	if ingress.preview.Protocol == "udp" {
+	if ingress.Preview.Protocol == "udp" {
 		steps = append(steps, rootStep{id: "owner.ingress", why: "clear stale UDP connections"})
 	}
-	if ingress.preview.After.StartsWeightedVM() {
+	if ingress.Preview.After.StartsWeightedVM() {
 		steps = append(steps, rootStep{id: "owner.ingress", why: "apply the VM CPU weight"})
 	}
 	return steps
@@ -258,7 +259,7 @@ func (runner *resourceApplyRunner) rootSteps(ctx context.Context) []rootStep {
 	if !runner.exact.assessment().Changed {
 		return nil
 	}
-	return append(runner.bootstrap.rootSteps(ctx, runner.cli), runner.ingress.rootSteps(runner.cli)...)
+	return append(runner.bootstrap.rootSteps(ctx, runner.cli), runner.cli.ingressRootSteps(runner.ingress)...)
 }
 
 func (bootstrap *profileBootstrap) rootSteps(ctx context.Context, cli *CLI) []rootStep {

@@ -1,4 +1,4 @@
-package cli
+package resources
 
 import (
 	"context"
@@ -16,17 +16,17 @@ import (
 )
 
 const (
-	startupPending  = "pending"
-	startupEnabled  = "enabled"
-	startupDisabled = "disabled"
+	StartupPending  = "pending"
+	StartupEnabled  = "enabled"
+	StartupDisabled = "disabled"
 )
 
-func startupIntentKey(definition resource.Definition) string {
+func StartupIntentKey(definition resource.Definition) string {
 	return "user.subyard.startup." + definition.Proxy.Device
 }
 
 func startupIntent(instance ports.InstanceInfo, definition resource.Definition) (string, error) {
-	key := startupIntentKey(definition)
+	key := StartupIntentKey(definition)
 	value := instance.LocalConfig[key]
 	if value == "" {
 		if instance.LocalConfig != nil && instance.Config[key] != "" {
@@ -38,7 +38,7 @@ func startupIntent(instance ports.InstanceInfo, definition resource.Definition) 
 		return "", fmt.Errorf("conflicting startup intent for %s", definition.Command)
 	}
 	switch value {
-	case "", startupPending, startupEnabled, startupDisabled:
+	case "", StartupPending, StartupEnabled, StartupDisabled:
 		return value, nil
 	default:
 		return "", fmt.Errorf("invalid startup intent for %s", definition.Command)
@@ -48,7 +48,7 @@ func startupIntent(instance ports.InstanceInfo, definition resource.Definition) 
 // A provisioned legacy resource may already own its exact public route without
 // a startup key. Leave it running under its existing guest and ingress state;
 // only a clean resource is armed for first activation.
-func startupSeedEligible(loaded config.Loaded, instance ports.InstanceInfo, definition resource.Definition) (bool, error) {
+func StartupSeedEligible(loaded config.Loaded, instance ports.InstanceInfo, definition resource.Definition) (bool, error) {
 	state, err := startupIntent(instance, definition)
 	if err != nil || state != "" {
 		return false, err
@@ -93,10 +93,10 @@ func startupSeedEligible(loaded config.Loaded, instance ports.InstanceInfo, defi
 	return false, nil
 }
 
-func (cli *CLI) selectedStartupResources(loaded config.Loaded) []resource.Definition {
+func (service *Service) SelectedStartup(loaded config.Loaded) []resource.Definition {
 	selected := strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])
 	var definitions []resource.Definition
-	for _, definition := range cli.resources.Definitions() {
+	for _, definition := range service.Registry.Definitions() {
 		if definition.Startup && slices.Contains(selected, definition.Profile) &&
 			loaded.Environment["EXCLUSIVE_ENVIRONMENT_PROFILE"] == definition.Profile &&
 			loaded.Context.AccessKind == domain.AccessLocal && loaded.Context.YardKind == domain.YardVM &&
@@ -109,9 +109,8 @@ func (cli *CLI) selectedStartupResources(loaded config.Loaded) []resource.Defini
 
 // This value is durable desired intent. Ingress and guest systemd state are
 // observed effects and never substitute for a missing or invalid intent.
-func (cli *CLI) setStartupIntent(ctx context.Context, loaded config.Loaded, definition resource.Definition, from, to string) error {
-	incus, _ := cli.statusPorts()
-	instance, err := incus.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
+func (service *Service) SetStartupIntent(ctx context.Context, loaded config.Loaded, definition resource.Definition, from, to string) error {
+	instance, err := service.Incus.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
 	if err != nil {
 		return err
 	}
@@ -128,27 +127,26 @@ func (cli *CLI) setStartupIntent(ctx context.Context, loaded config.Loaded, defi
 	if current == to {
 		return nil
 	}
-	writer, ok := incus.(ports.InstanceConfigWriter)
+	writer, ok := service.Incus.(ports.InstanceConfigWriter)
 	if !ok {
 		return fmt.Errorf("Incus instance config writer is required for startup intent")
 	}
 	return writer.SetInstanceConfig(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName,
-		map[string]string{startupIntentKey(definition): to})
+		map[string]string{StartupIntentKey(definition): to})
 }
 
-type resourceStartupIntent struct {
-	loaded     config.Loaded
-	definition resource.Definition
-	before     string
-	after      string
+type StartupIntent struct {
+	Loaded     config.Loaded
+	Definition resource.Definition
+	Before     string
+	After      string
 }
 
-func (cli *CLI) prepareResourceStartupIntent(ctx context.Context, loaded config.Loaded, definition resource.Definition, verb string) (*resourceStartupIntent, error) {
+func (service *Service) PrepareStartupIntent(ctx context.Context, loaded config.Loaded, definition resource.Definition, verb string) (*StartupIntent, error) {
 	if !definition.Startup || (verb != definition.BringUp && verb != definition.Shutdown) {
 		return nil, nil
 	}
-	incus, _ := cli.statusPorts()
-	instance, err := incus.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
+	instance, err := service.Incus.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
 	if err != nil {
 		return nil, err
 	}
@@ -159,44 +157,43 @@ func (cli *CLI) prepareResourceStartupIntent(ctx context.Context, loaded config.
 	if err != nil {
 		return nil, err
 	}
-	after := startupDisabled
+	after := StartupDisabled
 	if verb == definition.BringUp {
-		after = startupEnabled
+		after = StartupEnabled
 	}
-	return &resourceStartupIntent{loaded: loaded, definition: definition, before: before, after: after}, nil
+	return &StartupIntent{Loaded: loaded, Definition: definition, Before: before, After: after}, nil
 }
 
-func (intent *resourceStartupIntent) augment(assessment domain.ActionAssessment) domain.ActionAssessment {
-	if intent != nil && intent.before != intent.after {
+func (intent *StartupIntent) Augment(assessment domain.ActionAssessment) domain.ActionAssessment {
+	if intent != nil && intent.Before != intent.After {
 		assessment.Changed = true
 		assessment.Consequences = append(assessment.Consequences,
-			"record "+intent.definition.Command+" startup intent as "+intent.after)
+			"record "+intent.Definition.Command+" startup intent as "+intent.After)
 	}
 	return assessment
 }
 
-func (intent *resourceStartupIntent) refresh(ctx context.Context, cli *CLI) error {
+func (intent *StartupIntent) Refresh(ctx context.Context, service *Service) error {
 	if intent == nil {
 		return nil
 	}
-	incus, _ := cli.statusPorts()
-	instance, err := incus.Instance(ctx, intent.loaded.Context.IncusProject, intent.loaded.Context.YardInstanceName)
+	instance, err := service.Incus.Instance(ctx, intent.Loaded.Context.IncusProject, intent.Loaded.Context.YardInstanceName)
 	if err != nil {
 		return err
 	}
-	current, err := startupIntent(instance, intent.definition)
+	current, err := startupIntent(instance, intent.Definition)
 	if err != nil {
 		return err
 	}
-	if current != intent.before {
+	if current != intent.Before {
 		return domain.ErrPlanStale
 	}
 	return nil
 }
 
-func (intent *resourceStartupIntent) commit(ctx context.Context, cli *CLI) error {
-	if intent == nil || intent.before == intent.after {
+func (intent *StartupIntent) Commit(ctx context.Context, service *Service) error {
+	if intent == nil || intent.Before == intent.After {
 		return nil
 	}
-	return cli.setStartupIntent(ctx, intent.loaded, intent.definition, intent.before, intent.after)
+	return service.SetStartupIntent(ctx, intent.Loaded, intent.Definition, intent.Before, intent.After)
 }

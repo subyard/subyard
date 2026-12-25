@@ -280,11 +280,9 @@ printf '%s=%s\n' "$1" "${SUBYARD_RESOURCE_ENDPOINT:-unset}" >>"$SUBYARD_REPOSITO
 			t.Fatalf("status=%+v err=%v", facts.Shared, err)
 		}
 		definition, _ := program.resources.Lookup("demo")
-		command := "unset"
-		for _, entry := range program.resourceEnvironment(loaded, definition, "", "", "") {
-			if value, ok := strings.CutPrefix(entry, "SUBYARD_RESOURCE_ENDPOINT="); ok {
-				command = value
-			}
+		command, ok := program.resourceService().ApplyEnvironment(loaded, definition, "", "", "")["SUBYARD_RESOURCE_ENDPOINT"]
+		if !ok {
+			command = "unset"
 		}
 		probes, _ := os.ReadFile(filepath.Join(fixture.Root, "endpoint.log"))
 		if string(probes) != "is-up="+test.want+"\nreadiness="+test.want+"\n" || command != test.want {

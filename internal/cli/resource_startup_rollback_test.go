@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -60,7 +61,7 @@ func TestResourceStartupCommitFailureRollsBackPublishedIngress(t *testing.T) {
 	calls := filepath.Join(program.options.RepositoryRoot, "handler-calls")
 	writeCLIFile(t, definition.HandlerPath(), "#!/bin/sh\nprintf '%s\\n' \"$1\" >> "+shellquote.Word(calls)+"\ncase \"$1\" in\n  rollback-ingress) : > "+shellquote.Word(closed)+" ;;\n  up|is-up) ;;\n  *) exit 70 ;;\nesac\n", 0o700)
 	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000", "connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
-	metadata := map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device), startupIntentKey(definition): startupPending}
+	metadata := map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device), resources.StartupIntentKey(definition): resources.StartupPending}
 	instance := ports.InstanceInfo{Name: loaded.Context.YardInstanceName, Project: loaded.Context.IncusProject, Type: domain.YardVM, Status: "Running",
 		LocalDevices: map[string]map[string]string{contract.Device: maps.Clone(device)},
 		Devices:      map[string]map[string]string{contract.Device: maps.Clone(device), "eth0": {"type": "nic", "ipv4.address": "10.80.0.10"}},
@@ -86,8 +87,8 @@ func TestResourceStartupCommitFailureRollsBackPublishedIngress(t *testing.T) {
 	program.options.Incus = writer
 	runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition, verb: definition.BringUp, localAction: definition.BringUp,
 		effect: domain.ActionMutation, arguments: []string{definition.BringUp},
-		ingress:       &resourceIngress{service: service, yards: yards, preview: preview, contract: contract, up: true, address: "10.20.30.40", port: 42000},
-		startupIntent: &resourceStartupIntent{loaded: loaded, definition: definition, before: startupPending, after: startupEnabled}}
+		ingress:       &resources.Ingress{Network: service, Yards: yards, Preview: preview, Contract: contract, Up: true, Address: "10.20.30.40", Port: 42000},
+		startupIntent: &resources.StartupIntent{Loaded: loaded, Definition: definition, Before: resources.StartupPending, After: resources.StartupEnabled}}
 	result, _, err := runner.Run(context.Background(), domain.AdapterRequest{Schema: 1, OperationID: "startup-rollback", Adapter: "resource", Action: definition.BringUp}, nil)
 	if !errors.Is(err, failure) || result.Status != "error" || writer.writes != 1 {
 		t.Fatalf("result=%+v err=%v writes=%d", result, err, writer.writes)

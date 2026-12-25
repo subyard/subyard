@@ -202,7 +202,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				// Exercise the actual session launch sites, not just the helper.
 				testkit.WriteFile(t, definition.HandlerPath(), []byte("#!/bin/sh\n[ -z \"${SUBYARD_OWNER_LOCK_FD:-}\" ] || exit 71\nprintf '{}\\n'\n"), 0700)
 				if scenario == "session-prepare" {
-					_, err = program.prepareResourceModeTimeout(context.Background(), loaded, definition, []string{"view"}, "prepare", time.Second)
+					_, err = program.resourceService().PrepareMode(context.Background(), loaded, definition, []string{"view"}, "prepare", nil)
 				} else {
 					runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition,
 						arguments: []string{"view"}, localAction: "view", effect: domain.ActionSession}
@@ -242,7 +242,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 			}
 			defer release()
 			if scenario != "held" && scenario != "cancelled" {
-				if owner != nil || environmentValue(program.resourceEnvironment(loaded, definition, "prepare", "", ""), "SUBYARD_OWNER_LOCK_FD") != "" {
+				if owner != nil || program.resourceService().ApplyEnvironment(loaded, definition, "", "", "")["SUBYARD_OWNER_LOCK_FD"] != "" {
 					t.Fatal("resource acquired or forwarded unrelated descriptor authority")
 				}
 				if scenario == "absent" {

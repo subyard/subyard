@@ -10,6 +10,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -68,9 +69,9 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 			"inspect declared resource routes after owner Incus access is restored; refuse discovered cleanup", "restore owner Incus access and inspect deselected public ingress", false, true)
 	}
 	if execution.orphanIngress != nil {
-		for _, entry := range execution.orphanIngress.entries {
-			appendStep("init.ingress."+entry.definition.Name, target+":"+entry.contract.Device, "owned public ingress absent; preserve guest state",
-				"inspect local device, ownership marker and native shutdown postcondition", "close owned public ingress for "+entry.definition.Command, false, false)
+		for _, entry := range execution.orphanIngress.Entries {
+			appendStep("init.ingress."+entry.Definition.Name, target+":"+entry.Contract.Device, "owned public ingress absent; preserve guest state",
+				"inspect local device, ownership marker and native shutdown postcondition", "close owned public ingress for "+entry.Definition.Command, false, false)
 		}
 	}
 	if execution.integrationSelection != nil {
@@ -346,7 +347,7 @@ func (execution *provisionExecution) operationSteps(loaded config.Loaded) []doma
 	for _, definition := range execution.startupSlots {
 		eligible := slices.ContainsFunc(execution.startupSeeds, func(seed resource.Definition) bool { return seed.Command == definition.Command })
 		decision, observed := stepState(!eligible, execution.startupSeedDeferred)
-		steps = append(steps, domain.OperationStep{ID: "provision.startup." + definition.Name, Target: target + ":" + startupIntentKey(definition),
+		steps = append(steps, domain.OperationStep{ID: "provision.startup." + definition.Name, Target: target + ":" + resources.StartupIntentKey(definition),
 			Observed: observed, Desired: "pending first-start resource activation", Decision: decision,
 			Preconditions: []string{"native startup seed ownership is clean; no public ingress is opened"}, DependsOn: []string{"provision.profile." + definition.Profile},
 			Verify: "read native startup intent pending or already enabled", Consequence: "arm first-start activation of " + definition.Command})

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -81,7 +82,7 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 	}
 	if p.startupSlots == nil {
 		p.startupSlots = []resource.Definition{}
-		for _, definition := range cli.selectedStartupResources(execution.loaded) {
+		for _, definition := range cli.resourceService().SelectedStartup(execution.loaded) {
 			if slices.Contains(p.profiles, definition.Profile) {
 				p.startupSlots = append(p.startupSlots, definition)
 			}
@@ -108,7 +109,7 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 		p.changedProfiles = slices.Clone(p.profiles)
 		p.requiresPowerCycle = true
 		p.startupSeeds = nil
-		definitions := cli.selectedStartupResources(execution.loaded)
+		definitions := cli.resourceService().SelectedStartup(execution.loaded)
 		if len(definitions) == 0 {
 			return nil
 		}
@@ -131,7 +132,7 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 		for _, definition := range definitions {
 			if slices.Contains(p.profiles, definition.Profile) {
 				if instanceErr == nil {
-					eligible, err := startupSeedEligible(execution.loaded, instance, definition)
+					eligible, err := resources.StartupSeedEligible(execution.loaded, instance, definition)
 					if err != nil {
 						return err
 					}

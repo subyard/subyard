@@ -7,6 +7,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
@@ -897,21 +898,21 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 	if err := prepared.CLI.yardLifecycle(prepared.Loaded).BindOwner(ctx, execution); err != nil {
 		return err
 	}
-	var startup *resourceStartup
+	var startup *resources.Startup
 	var startupScope string
 	if execution.Action == "start" {
-		startupScope, err = prepared.CLI.startupScopeBinding(ctx, prepared.Loaded)
+		startupScope, err = prepared.CLI.resourceService().StartupScope(ctx, prepared.Loaded)
 		if err != nil {
 			return err
 		}
-		startup, err = prepared.CLI.prepareResourceStartup(ctx, prepared.Loaded)
+		startup, err = prepared.CLI.resourceService().PrepareStartup(ctx, prepared.Loaded)
 		if err != nil {
 			return err
 		}
 		if startup != nil {
-			prepared.policy.Consequences = append(prepared.policy.Consequences, startup.consequences...)
+			prepared.policy.Consequences = append(prepared.policy.Consequences, startup.Consequences...)
 			prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-				if err := startup.refresh(ctx, prepared.CLI); err != nil {
+				if err := startup.Refresh(ctx, prepared.CLI.resourceService()); err != nil {
 					return "", domain.ActionDelta{}, err
 				}
 				return "yard.start", domain.ActionDelta{Changed: true, Consequences: slices.Clone(prepared.policy.Consequences)}, nil
@@ -931,10 +932,10 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 		}
 		prepared.refresh = prepared.assess
 	}
-	prepared.exactState = appoperation.StateDigest(struct{ Lifecycle, Startup, Scope string }{execution.Binding(), startup.binding(), startupScope})
-	prepared.stepsComplete = startup.stepsComplete()
+	prepared.exactState = appoperation.StateDigest(struct{ Lifecycle, Startup, Scope string }{execution.Binding(), startup.Binding(), startupScope})
+	prepared.stepsComplete = startup.StepsComplete()
 	prepared.steps = func() []domain.OperationStep {
-		return append(execution.Steps(prepared.Loaded.Context), startup.steps()...)
+		return append(execution.Steps(prepared.Loaded.Context), startup.Steps()...)
 	}
 	prepared.executeNoOp = true
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
@@ -942,14 +943,14 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 		if execution.Action == "start" {
 			activation.Approved = startupScope
 			activation.Scope = func(ctx context.Context) (string, error) {
-				return prepared.CLI.startupScopeBinding(ctx, prepared.Loaded)
+				return prepared.CLI.resourceService().StartupScope(ctx, prepared.Loaded)
 			}
 		}
 		if startup != nil {
 			activation.Lock = func(ctx context.Context) (func(), error) { return lockIntegrationYard(ctx, prepared.Loaded) }
-			activation.Refresh = func(ctx context.Context) error { return startup.refresh(ctx, prepared.CLI) }
+			activation.Refresh = func(ctx context.Context) error { return startup.Refresh(ctx, prepared.CLI.resourceService()) }
 			activation.Apply = func(ctx context.Context, operationID string) error {
-				return startup.apply(ctx, prepared.CLI, operationID)
+				return startup.Apply(ctx, prepared.CLI.resourceService(), operationID)
 			}
 		}
 		return prepared.CLI.yardLifecycle(prepared.Loaded).Execute(ctx, execution, activation,

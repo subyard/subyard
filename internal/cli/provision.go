@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -250,7 +251,7 @@ func (cli *CLI) observeProvisionExecution(
 		if err == nil {
 			if execution.startupSlots == nil {
 				execution.startupSlots = []resource.Definition{}
-				for _, resource := range cli.selectedStartupResources(loaded) {
+				for _, resource := range cli.resourceService().SelectedStartup(loaded) {
 					if slices.Contains(execution.profiles, resource.Profile) {
 						execution.startupSlots = append(execution.startupSlots, resource)
 					}
@@ -276,11 +277,11 @@ func (cli *CLI) observeProvisionExecution(
 	if err != nil {
 		return err
 	}
-	for _, definition := range cli.selectedStartupResources(loaded) {
+	for _, definition := range cli.resourceService().SelectedStartup(loaded) {
 		if !slices.Contains(execution.profiles, definition.Profile) {
 			continue
 		}
-		eligible, err := startupSeedEligible(loaded, instance, definition)
+		eligible, err := resources.StartupSeedEligible(loaded, instance, definition)
 		if err != nil {
 			return err
 		}
@@ -412,7 +413,7 @@ func (cli *CLI) executeProvision(
 					err = readErr
 					break
 				}
-				eligible, readErr := startupSeedEligible(loaded, instance, definition)
+				eligible, readErr := resources.StartupSeedEligible(loaded, instance, definition)
 				if readErr != nil {
 					err = readErr
 					break
@@ -424,7 +425,7 @@ func (cli *CLI) executeProvision(
 					err = domain.ErrPlanStale
 					break
 				}
-				if err = cli.setStartupIntent(ctx, loaded, definition, "", startupPending); err != nil {
+				if err = cli.resourceService().SetStartupIntent(ctx, loaded, definition, "", resources.StartupPending); err != nil {
 					break
 				}
 			}

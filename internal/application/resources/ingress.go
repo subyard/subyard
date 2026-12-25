@@ -1,4 +1,4 @@
-package cli
+package resources
 
 import (
 	"context"
@@ -17,25 +17,34 @@ import (
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
-type resourceIngress struct {
-	loaded   config.Loaded
-	service  *yardnetwork.Service
-	yards    []yardnetwork.Yard
-	preview  yardnetwork.IngressPreview
-	up       bool
-	contract resource.ProxyContract
-	address  string
-	port     int
+// Action is the resource action that an ingress change belongs to.
+type Action struct {
+	Loaded     config.Loaded
+	Definition resource.Definition
+	Local      string
+	Effect     domain.ActionEffect
 }
 
-// resourceOwnsIngress reports whether the verb publishes or closes owned public ingress.
-func resourceOwnsIngress(definition resource.Definition, verb string) bool {
+// Ingress is one planned change of an owned public ingress; nil without one.
+type Ingress struct {
+	Loaded   config.Loaded
+	Network  *yardnetwork.Service
+	Yards    []yardnetwork.Yard
+	Preview  yardnetwork.IngressPreview
+	Up       bool
+	Contract resource.ProxyContract
+	Address  string
+	Port     int
+}
+
+// OwnsIngress reports whether the verb publishes or closes owned public ingress.
+func OwnsIngress(definition resource.Definition, verb string) bool {
 	return definition.Proxy != nil && definition.Proxy.IsOwnerIPv4Ingress() &&
 		(verb == definition.BringUp || verb == definition.Shutdown)
 }
 
-func (cli *CLI) prepareResourceIngress(ctx context.Context, loaded config.Loaded, definition resource.Definition, verb string) (*resourceIngress, error) {
-	if !resourceOwnsIngress(definition, verb) {
+func (service *Service) PrepareIngress(ctx context.Context, loaded config.Loaded, definition resource.Definition, verb string) (*Ingress, error) {
+	if !OwnsIngress(definition, verb) {
 		return nil, nil
 	}
 	if loaded.Context.AccessKind != domain.AccessLocal || loaded.Context.YardKind != domain.YardVM ||
@@ -43,23 +52,20 @@ func (cli *CLI) prepareResourceIngress(ctx context.Context, loaded config.Loaded
 		!slices.Contains(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]), definition.Profile) {
 		return nil, errors.New("public ingress requires a selected resource in a local named VM yard")
 	}
-	contexts, err := cli.powerYardContexts(loaded)
+	contexts, err := service.YardContexts(loaded)
 	if err != nil {
 		return nil, err
 	}
-	service := cli.networkService(contexts)
-	if service == nil {
+	network := service.Network(contexts)
+	if network == nil {
 		return nil, errors.New("owner network policy adapter is unavailable")
-	}
-	if cli.options.NetworkPolicy == nil {
-		service.ClearStaleUDP = cli.native().HostProcesses().ClearStaleUDP
 	}
 	// Use the prepared selection for the target yard while resolving other
 	// yards from their own persisted configuration.
-	selectedSource := service.ContractSource
-	service.ContractSource = func(yard yardnetwork.Yard) ([]resource.ProxyContract, error) {
-		if yard == networkYard(loaded.Context) {
-			return cli.resources.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])), nil
+	selectedSource := network.ContractSource
+	network.ContractSource = func(yard yardnetwork.Yard) ([]resource.ProxyContract, error) {
+		if yard == yardnetwork.ContextYard(loaded.Context) {
+			return service.Registry.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])), nil
 		}
 		if selectedSource == nil {
 			return nil, nil
@@ -68,7 +74,7 @@ func (cli *CLI) prepareResourceIngress(ctx context.Context, loaded config.Loaded
 	}
 	yards := make([]yardnetwork.Yard, 0, len(contexts))
 	for _, selected := range contexts {
-		yards = append(yards, networkYard(selected))
+		yards = append(yards, yardnetwork.ContextYard(selected))
 	}
 	up := verb == definition.BringUp
 	port := 0
@@ -78,115 +84,118 @@ func (cli *CLI) prepareResourceIngress(ctx context.Context, loaded config.Loaded
 			return nil, errors.New("resource owner ingress port is invalid")
 		}
 	}
-	ingress := &resourceIngress{
-		loaded:  loaded,
-		service: service, yards: yards, up: up, port: port, contract: *definition.Proxy,
-		address: loaded.Environment[definition.Proxy.AdvertiseHostSetting],
+	ingress := &Ingress{
+		Loaded:  loaded,
+		Network: network, Yards: yards, Up: up, Port: port, Contract: *definition.Proxy,
+		Address: loaded.Environment[definition.Proxy.AdvertiseHostSetting],
 	}
-	ingress.preview, err = service.PreviewResourceIngress(ctx, yards, networkYard(loaded.Context), ingress.contract, ingress.address, ingress.port, up)
+	ingress.Preview, err = network.PreviewResourceIngress(ctx, yards, yardnetwork.ContextYard(loaded.Context), ingress.Contract, ingress.Address, ingress.Port, up)
 	if err != nil {
 		return nil, err
 	}
 	return ingress, nil
 }
 
-func (ingress *resourceIngress) augment(assessment domain.ActionAssessment) domain.ActionAssessment {
+// Augment adds what the ingress change does to the assessment.
+func (ingress *Ingress) Augment(assessment domain.ActionAssessment) domain.ActionAssessment {
 	if ingress == nil {
 		return assessment
 	}
-	if ingress.up && ingress.preview.Protocol == "udp" && (assessment.Changed || ingress.preview.After.Changed) {
+	if ingress.Up && ingress.Preview.Protocol == "udp" && (assessment.Changed || ingress.Preview.After.Changed) {
 		assessment.Consequences = append(assessment.Consequences,
 			"clear stale UDP connection state for the exact approved owner endpoint")
 	}
-	if !ingress.preview.After.Changed {
+	if !ingress.Preview.After.Changed {
 		return assessment
 	}
 	verb := "remove"
-	if ingress.up {
+	if ingress.Up {
 		verb = "allow"
 	}
 	assessment.Changed = true
-	guestPort := ingress.preview.GuestPort
+	guestPort := ingress.Preview.GuestPort
 	interruption := "update the stopped yard"
-	for _, update := range ingress.preview.After.Updates {
+	for _, update := range ingress.Preview.After.Updates {
 		if strings.EqualFold(update.Yard.InstanceInfo.Status, "running") {
 			interruption = "briefly restart the running yard"
 		}
 	}
 	assessment.Consequences = append(assessment.Consequences,
 		fmt.Sprintf("%s owned %s/%d ingress in yard %s's isolation ACL; %s %s; network fingerprint:%s",
-			verb, strings.ToUpper(ingress.preview.Protocol), guestPort, ingress.preview.Target.Name, interruption, ingress.preview.Target.Name, ingress.preview.After.Fingerprint))
+			verb, strings.ToUpper(ingress.Preview.Protocol), guestPort, ingress.Preview.Target.Name, interruption, ingress.Preview.Target.Name, ingress.Preview.After.Fingerprint))
 	return assessment
 }
 
-func (ingress *resourceIngress) refresh(ctx context.Context, cli *CLI) error {
+// Refresh refuses an ingress whose configuration or network changed.
+func (ingress *Ingress) Refresh(ctx context.Context, service *Service) error {
 	if ingress == nil {
 		return nil
 	}
 	freshLoaded, err := config.Load(config.LoadOptions{
-		Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot,
-		OperatorHome: ingress.loaded.Context.Paths.OperatorHome,
-		YardName:     ingress.loaded.Context.YardName,
-		Environment:  cli.baseEnv,
+		Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot,
+		OperatorHome: ingress.Loaded.Context.Paths.OperatorHome,
+		YardName:     ingress.Loaded.Context.YardName,
+		Environment:  service.BaseEnvironment,
 	})
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(freshLoaded.Context, ingress.loaded.Context) ||
-		len(freshLoaded.Settings) != len(ingress.loaded.Settings) {
+	if !reflect.DeepEqual(freshLoaded.Context, ingress.Loaded.Context) ||
+		len(freshLoaded.Settings) != len(ingress.Loaded.Settings) {
 		return fmt.Errorf("%w: resource yard configuration changed after confirmation", domain.ErrPlanStale)
 	}
-	for name, original := range ingress.loaded.Settings {
+	for name, original := range ingress.Loaded.Settings {
 		if freshLoaded.Settings[name].EffectiveValue != original.EffectiveValue {
 			return fmt.Errorf("%w: resource yard setting %s changed after confirmation", domain.ErrPlanStale, name)
 		}
 	}
-	if freshLoaded.Environment["ENVIRONMENT_PROFILES"] != ingress.loaded.Environment["ENVIRONMENT_PROFILES"] ||
-		freshLoaded.Environment["YARD_TEMPLATE"] != ingress.loaded.Environment["YARD_TEMPLATE"] ||
-		freshLoaded.Environment[ingress.contract.AdvertiseHostSetting] != ingress.address ||
-		freshLoaded.Environment[ingress.contract.HostPortSetting] != ingress.loaded.Environment[ingress.contract.HostPortSetting] ||
-		freshLoaded.Environment[ingress.contract.OwnerInterfaceSetting] != ingress.loaded.Environment[ingress.contract.OwnerInterfaceSetting] {
+	if freshLoaded.Environment["ENVIRONMENT_PROFILES"] != ingress.Loaded.Environment["ENVIRONMENT_PROFILES"] ||
+		freshLoaded.Environment["YARD_TEMPLATE"] != ingress.Loaded.Environment["YARD_TEMPLATE"] ||
+		freshLoaded.Environment[ingress.Contract.AdvertiseHostSetting] != ingress.Address ||
+		freshLoaded.Environment[ingress.Contract.HostPortSetting] != ingress.Loaded.Environment[ingress.Contract.HostPortSetting] ||
+		freshLoaded.Environment[ingress.Contract.OwnerInterfaceSetting] != ingress.Loaded.Environment[ingress.Contract.OwnerInterfaceSetting] {
 		return fmt.Errorf("%w: resource ingress selection or endpoint changed after confirmation", domain.ErrPlanStale)
 	}
-	fresh, err := ingress.service.PreviewResourceIngress(ctx, ingress.yards, ingress.preview.Target, ingress.contract, ingress.address, ingress.port, ingress.up)
+	fresh, err := ingress.Network.PreviewResourceIngress(ctx, ingress.Yards, ingress.Preview.Target, ingress.Contract, ingress.Address, ingress.Port, ingress.Up)
 	if err != nil {
 		return err
 	}
-	if fresh.Before.Fingerprint != ingress.preview.Before.Fingerprint ||
-		fresh.After.Fingerprint != ingress.preview.After.Fingerprint {
+	if fresh.Before.Fingerprint != ingress.Preview.Before.Fingerprint ||
+		fresh.After.Fingerprint != ingress.Preview.After.Fingerprint {
 		return domain.ErrPlanStale
 	}
 	return nil
 }
 
-func (ingress *resourceIngress) apply(ctx context.Context, runner *resourceApplyRunner, operationID string) error {
+// Apply converges the isolation policy and proves the resource behind it.
+func (ingress *Ingress) Apply(ctx context.Context, service *Service, action Action, operationID string) error {
 	if ingress == nil {
 		return nil
 	}
-	actual, err := ingress.service.Prepare(ctx, ingress.yards, yardnetwork.Change{})
+	actual, err := ingress.Network.Prepare(ctx, ingress.Yards, yardnetwork.Change{})
 	if err == nil {
-		err = ingress.preview.ValidateAfter(actual)
+		err = ingress.Preview.ValidateAfter(actual)
 	}
 	if err == nil && actual.Changed {
-		err = ingress.service.Apply(ctx, actual)
+		err = ingress.Network.Apply(ctx, actual)
 	}
 	if err == nil {
 		var verified yardnetwork.Plan
-		verified, err = ingress.service.Prepare(ctx, ingress.yards, yardnetwork.Change{})
+		verified, err = ingress.Network.Prepare(ctx, ingress.Yards, yardnetwork.Change{})
 		if err == nil && verified.Changed {
 			err = errors.New("resource ingress network policy did not converge")
 		}
 	}
-	if err == nil && ingress.up {
-		err = ingress.probeReady(ctx, runner)
+	if err == nil && ingress.Up {
+		err = ingress.probeReady(ctx, service, action)
 	}
-	if err == nil && ingress.up && ingress.preview.Protocol == "udp" {
+	if err == nil && ingress.Up && ingress.Preview.Protocol == "udp" {
 		err = ingress.clearStaleUDP(ctx)
 	}
-	if err == nil && !ingress.up {
+	if err == nil && !ingress.Up {
 		for _, update := range actual.Updates {
-			if update.Yard.Yard == ingress.preview.Target && strings.EqualFold(update.Yard.InstanceInfo.Status, "running") {
-				err = ingress.probeShutdown(ctx, runner)
+			if update.Yard.Yard == ingress.Preview.Target && strings.EqualFold(update.Yard.InstanceInfo.Status, "running") {
+				err = ingress.probeShutdown(ctx, service, action)
 				break
 			}
 		}
@@ -194,28 +203,28 @@ func (ingress *resourceIngress) apply(ctx context.Context, runner *resourceApply
 	if err == nil {
 		return nil
 	}
-	if !ingress.up {
+	if !ingress.Up {
 		return fmt.Errorf("coordinate resource ingress isolation: %w", err)
 	}
-	if rollbackErr := ingress.rollback(runner, operationID); rollbackErr != nil {
+	if rollbackErr := ingress.Rollback(service, action, operationID); rollbackErr != nil {
 		return fmt.Errorf("coordinate resource ingress isolation: %w; rollback ingress failed: %v", err, rollbackErr)
 	}
 	return fmt.Errorf("coordinate resource ingress isolation: %w; owned public ingress rolled back", err)
 }
 
-func (ingress *resourceIngress) clearStaleUDP(ctx context.Context) error {
-	if ingress.preview.Protocol != "udp" {
+func (ingress *Ingress) clearStaleUDP(ctx context.Context) error {
+	if ingress.Preview.Protocol != "udp" {
 		return nil
 	}
-	if ingress.service.ClearStaleUDP == nil {
+	if ingress.Network.ClearStaleUDP == nil {
 		return errors.New("public UDP conntrack cleaner is unavailable")
 	}
-	owner, err := netip.ParseAddr(ingress.address)
-	if err != nil || !resource.ExplicitOwnerIPv4(owner) || ingress.port < 1 || ingress.port > 65535 {
+	owner, err := netip.ParseAddr(ingress.Address)
+	if err != nil || !resource.ExplicitOwnerIPv4(owner) || ingress.Port < 1 || ingress.Port > 65535 {
 		return errors.New("public UDP resource endpoint is invalid")
 	}
-	expected := netip.AddrPortFrom(owner, uint16(ingress.port))
-	verified := *ingress.service
+	expected := netip.AddrPortFrom(owner, uint16(ingress.Port))
+	verified := *ingress.Network
 	verified.UseApprovedIngress = true
 	verified.ContractSource = nil
 	seen := false
@@ -224,7 +233,7 @@ func (ingress *resourceIngress) clearStaleUDP(ctx context.Context) error {
 			return nil
 		}
 		seen = true
-		return ingress.service.ClearStaleUDP(ctx, endpoint)
+		return ingress.Network.ClearStaleUDP(ctx, endpoint)
 	}
 	if verified.Lock == nil {
 		return errors.New("host network policy lock is required for UDP recovery")
@@ -234,7 +243,7 @@ func (ingress *resourceIngress) clearStaleUDP(ctx context.Context) error {
 		return err
 	}
 	defer release()
-	if err := verified.ClearBootStaleUDP(ctx, ingress.preview.Target); err != nil {
+	if err := verified.ClearBootStaleUDP(ctx, ingress.Preview.Target); err != nil {
 		return err
 	}
 	if !seen {
@@ -245,15 +254,15 @@ func (ingress *resourceIngress) clearStaleUDP(ctx context.Context) error {
 
 // Keep the native cause available to errors.Is/As without rendering handler
 // output as retry history. All diagnostic text below consists of closed classes.
-type resourceShutdownProbeFailure struct {
+type shutdownProbeFailure struct {
 	message string
 	cause   error
 }
 
-func (failure *resourceShutdownProbeFailure) Error() string { return failure.message }
-func (failure *resourceShutdownProbeFailure) Unwrap() error { return failure.cause }
+func (failure *shutdownProbeFailure) Error() string { return failure.message }
+func (failure *shutdownProbeFailure) Unwrap() error { return failure.cause }
 
-func resourceShutdownProbeOutcome(err error) string {
+func shutdownProbeOutcome(err error) string {
 	switch {
 	case err == nil:
 		return "converged"
@@ -285,7 +294,7 @@ func resourceShutdownProbeOutcome(err error) string {
 // Removing an ingress ACL can restart a running VM. Wait for its agent and
 // verify the resource's own read-only shutdown assessment before recording a
 // disabled startup intent. Retrying preparation never retries the mutation.
-func (ingress *resourceIngress) probeShutdown(ctx context.Context, runner *resourceApplyRunner) error {
+func (ingress *Ingress) probeShutdown(ctx context.Context, service *Service, action Action) error {
 	const budget = 5 * time.Minute
 	started := time.Now()
 	bounded, cancel := context.WithTimeout(ctx, budget)
@@ -298,7 +307,7 @@ func (ingress *resourceIngress) probeShutdown(ctx context.Context, runner *resou
 		if firstFailure == "none" {
 			firstFailure = lastOutcome
 		}
-		return &resourceShutdownProbeFailure{cause: cause, message: fmt.Sprintf(
+		return &shutdownProbeFailure{cause: cause, message: fmt.Sprintf(
 			"%s: attempts=%d budget_ms=%d elapsed_ms=%d first_attempt_ms=%d last_attempt_ms=%d first_failure=%s last_outcome=%s stop=%s",
 			reason, attempts, budget.Milliseconds(), time.Since(started).Milliseconds(), firstAttempt.Milliseconds(),
 			lastAttempt.Milliseconds(), firstFailure, lastOutcome, stop)}
@@ -306,24 +315,24 @@ func (ingress *resourceIngress) probeShutdown(ctx context.Context, runner *resou
 	for {
 		attempts++
 		attemptStarted := time.Now()
-		output, err := runner.cli.prepareResource(bounded, runner.loaded, runner.definition, []string{runner.definition.Shutdown})
+		output, err := service.Prepare(bounded, action.Loaded, action.Definition, []string{action.Definition.Shutdown})
 		lastAttempt = time.Since(attemptStarted)
 		if attempts == 1 {
 			firstAttempt = lastAttempt
 		}
-		lastOutcome = resourceShutdownProbeOutcome(err)
+		lastOutcome = shutdownProbeOutcome(err)
 		if err != nil && firstFailure == "none" {
 			firstFailure = lastOutcome
 		}
 		if err == nil {
-			assessment, assessErr := runner.cli.resources.AssessPrepareResult(
-				runner.cli.coreActions, runner.definition.Command, runner.definition.Shutdown, output)
+			assessment, assessErr := service.Registry.AssessPrepareResult(
+				service.Actions, action.Definition.Command, action.Definition.Shutdown, output)
 			if assessErr != nil {
 				lastOutcome = "assessment_invalid"
 				return failure("resource shutdown assessment failed", "refused", assessErr)
 			}
-			local, ok := localResourceAction(runner.definition, assessment.Action)
-			if !ok || local != runner.localAction {
+			local, ok := LocalAction(action.Definition, assessment.Action)
+			if !ok || local != action.Local {
 				lastOutcome = "action_changed"
 				return failure("resource shutdown assessment changed action", "refused", domain.ErrPlanStale)
 			}
@@ -340,14 +349,14 @@ func (ingress *resourceIngress) probeShutdown(ctx context.Context, runner *resou
 		lastErr = err
 		if bounded.Err() != nil {
 			if ctx.Err() != nil {
-				return failure("resource shutdown remains unverified after network restart", "parent_"+resourceShutdownProbeOutcome(ctx.Err()), ctx.Err())
+				return failure("resource shutdown remains unverified after network restart", "parent_"+shutdownProbeOutcome(ctx.Err()), ctx.Err())
 			}
 			return failure("resource shutdown remains unverified after network restart", "verification_deadline", lastErr)
 		}
 		select {
 		case <-bounded.Done():
 			if ctx.Err() != nil {
-				return failure("resource shutdown remains unverified after network restart", "parent_"+resourceShutdownProbeOutcome(ctx.Err()), ctx.Err())
+				return failure("resource shutdown remains unverified after network restart", "parent_"+shutdownProbeOutcome(ctx.Err()), ctx.Err())
 			}
 			return failure("resource shutdown remains unverified after network restart", "verification_deadline", lastErr)
 		case <-time.After(2 * time.Second):
@@ -355,24 +364,24 @@ func (ingress *resourceIngress) probeShutdown(ctx context.Context, runner *resou
 	}
 }
 
-func (ingress *resourceIngress) probeReady(ctx context.Context, runner *resourceApplyRunner) error {
+func (ingress *Ingress) probeReady(ctx context.Context, service *Service, action Action) error {
 	// Ingress ACL reconciliation may restart the VM. Match the normal VM
 	// agent boot allowance before requiring the guest resource to be ready.
 	deadline := time.Now().Add(5 * time.Minute)
 	for {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		probe := runner.cli.resourceCall(runner.definition, []string{"is-up"}, runner.cli.resourceEnvironment(runner.loaded, runner.definition, "", "", ""))
+		probe := service.Call(action.Definition, []string{"is-up"}, service.environment(action.Loaded, action.Definition, "", "", ""))
 		probe.Stdout, probe.Stderr = nil, nil
 		release := func() {}
-		if runner.effect != domain.ActionSession {
+		if action.Effect != domain.ActionSession {
 			var err error
-			probe.OwnerLock, release, err = runner.cli.resourceOwnerBarrier(probeCtx, runner.loaded)
+			probe.OwnerLock, release, err = service.OwnerBarrier(probeCtx, action.Loaded)
 			if err != nil {
 				cancel()
 				return err
 			}
 		}
-		probeErr := runner.cli.native().HostProcesses().Probe(probeCtx, probe)
+		probeErr := service.Processes.Probe(probeCtx, probe)
 		release()
 		cancel()
 		if probeErr == nil {
@@ -389,17 +398,18 @@ func (ingress *resourceIngress) probeReady(ctx context.Context, runner *resource
 	}
 }
 
-// resourceIngressCleanupBudget bounds the isolation ACL cleanup after a
+// ingressCleanupBudget bounds the isolation ACL cleanup after a
 // rollback. It can stop and restart the yard: one clean network stop and one
 // start, each with its caller margin, must fit with time left for observation.
-const resourceIngressCleanupBudget = 5 * time.Minute
+const ingressCleanupBudget = 5 * time.Minute
 
-func (ingress *resourceIngress) rollback(runner *resourceApplyRunner, operationID string) error {
-	if ingress == nil || !ingress.up {
+// Rollback closes the route that a failed activation published.
+func (ingress *Ingress) Rollback(service *Service, action Action, operationID string) error {
+	if ingress == nil || !ingress.Up {
 		return nil
 	}
-	if err := ingress.rollbackRoute(runner, operationID); err != nil {
-		return fmt.Errorf("%w; %s", err, ingress.rollbackResidue(runner))
+	if err := ingress.rollbackRoute(service, action, operationID); err != nil {
+		return fmt.Errorf("%w; %s", err, ingress.rollbackResidue(service, action))
 	}
 	return nil
 }
@@ -408,24 +418,24 @@ func (ingress *resourceIngress) rollback(runner *resourceApplyRunner, operationI
 // stop is still pending, Incus refuses instance changes and the route stays
 // published; only an observed stopping yard names that cause. A closed route
 // can still leave resource cleanup incomplete.
-func (ingress *resourceIngress) rollbackResidue(runner *resourceApplyRunner) string {
+func (ingress *Ingress) rollbackResidue(service *Service, action Action) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	shutdown := fmt.Sprintf("yard -Y %s %s %s", runner.loaded.Context.YardName,
-		runner.definition.Command, runner.definition.Shutdown)
-	snapshot, err := ingress.service.Host.InspectNetwork(ctx, []yardnetwork.Yard{ingress.preview.Target})
+	shutdown := fmt.Sprintf("yard -Y %s %s %s", action.Loaded.Context.YardName,
+		action.Definition.Command, action.Definition.Shutdown)
+	snapshot, err := ingress.Network.Host.InspectNetwork(ctx, []yardnetwork.Yard{ingress.Preview.Target})
 	if err != nil {
 		return fmt.Sprintf("owned public ingress state is unknown (%v); close it with %s", err, shutdown)
 	}
 	for _, observed := range snapshot.Yards {
-		if observed.Yard != ingress.preview.Target {
+		if observed.Yard != ingress.Preview.Target {
 			continue
 		}
 		pending := ""
 		if strings.EqualFold(observed.InstanceInfo.Status, "stopping") {
 			pending = "; Incus refuses it until the pending clean stop of the yard has ended"
 		}
-		if len(observed.InstanceInfo.LocalDevices[ingress.contract.Device]) != 0 {
+		if len(observed.InstanceInfo.LocalDevices[ingress.Contract.Device]) != 0 {
 			return "owned public ingress remains published; close it with " + shutdown + pending
 		}
 		return "owned public ingress is closed; resource cleanup is incomplete; finish it with " + shutdown + pending
@@ -433,23 +443,23 @@ func (ingress *resourceIngress) rollbackResidue(runner *resourceApplyRunner) str
 	return "owned public ingress state is unknown; close it with " + shutdown
 }
 
-func (ingress *resourceIngress) rollbackRoute(runner *resourceApplyRunner, operationID string) error {
+func (ingress *Ingress) rollbackRoute(service *Service, action Action, operationID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	call := runner.cli.resourceCall(runner.definition, []string{"rollback-ingress"}, runner.cli.resourceApplyEnvironment(
-		runner.loaded, runner.definition, runner.localAction, operationID, runner.effect))
-	if runner.effect != domain.ActionSession {
-		owner, release, err := runner.cli.resourceOwnerBarrier(ctx, runner.loaded)
+	call := service.Call(action.Definition, []string{"rollback-ingress"}, service.ApplyEnvironment(
+		action.Loaded, action.Definition, action.Local, operationID, action.Effect))
+	if action.Effect != domain.ActionSession {
+		owner, release, err := service.OwnerBarrier(ctx, action.Loaded)
 		if err != nil {
 			return err
 		}
 		defer release()
 		call.OwnerLock = owner
 	}
-	if err := runner.cli.native().HostProcesses().Script(ctx, call); err != nil {
+	if err := service.Processes.Script(ctx, call); err != nil {
 		return fmt.Errorf("run owned ingress rollback: %w", err)
 	}
-	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), resourceIngressCleanupBudget)
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), ingressCleanupBudget)
 	defer cleanupCancel()
 	if err := ingress.cleanupRollbackACL(cleanupCtx); err != nil {
 		return fmt.Errorf("verify owned public ingress rollback and clean isolation ACL: %w", err)
@@ -457,28 +467,28 @@ func (ingress *resourceIngress) rollbackRoute(runner *resourceApplyRunner, opera
 	return nil
 }
 
-func (ingress *resourceIngress) cleanupRollbackACL(ctx context.Context) error {
-	closure, err := ingress.service.PreviewResourceIngress(ctx, ingress.yards,
-		ingress.preview.Target, ingress.contract, "", 0, false)
+func (ingress *Ingress) cleanupRollbackACL(ctx context.Context) error {
+	closure, err := ingress.Network.PreviewResourceIngress(ctx, ingress.Yards,
+		ingress.Preview.Target, ingress.Contract, "", 0, false)
 	if err != nil {
 		return err
 	}
-	if err := ingress.preview.ValidateRollback(closure, ingress.contract); err != nil {
+	if err := ingress.Preview.ValidateRollback(closure, ingress.Contract); err != nil {
 		return err
 	}
 	actual := closure.Before
 	if !actual.Changed {
 		return nil
 	}
-	if err := ingress.service.Apply(ctx, actual); err != nil {
+	if err := ingress.Network.Apply(ctx, actual); err != nil {
 		return err
 	}
-	verified, err := ingress.service.PreviewResourceIngress(ctx, ingress.yards,
-		ingress.preview.Target, ingress.contract, "", 0, false)
+	verified, err := ingress.Network.PreviewResourceIngress(ctx, ingress.Yards,
+		ingress.Preview.Target, ingress.Contract, "", 0, false)
 	if err != nil {
 		return err
 	}
-	if err := ingress.preview.ValidateRollback(verified, ingress.contract); err != nil {
+	if err := ingress.Preview.ValidateRollback(verified, ingress.Contract); err != nil {
 		return err
 	}
 	if verified.Before.Changed {

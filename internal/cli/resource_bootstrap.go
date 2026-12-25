@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -262,7 +263,7 @@ func (cli *CLI) resourceReservedPorts(current config.Loaded, definition resource
 }
 
 func (bootstrap *profileBootstrap) previewEndpoint(ctx context.Context) (resourceendpoint.Plan, error) {
-	bounded, cancel := context.WithTimeout(ctx, resourcePrepareTimeout)
+	bounded, cancel := context.WithTimeout(ctx, resources.PrepareTimeout)
 	defer cancel()
 	return bootstrap.manager.Preview(bounded, bootstrap.request)
 }
@@ -419,7 +420,7 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 		return nil
 	}
 	if bootstrap.endpoint != nil {
-		bounded, cancel := context.WithTimeout(ctx, resourcePrepareTimeout)
+		bounded, cancel := context.WithTimeout(ctx, resources.PrepareTimeout)
 		err := bootstrap.manager.CommitWith(bounded, bootstrap.request, *bootstrap.endpoint, writeSelection)
 		cancel()
 		if err != nil {

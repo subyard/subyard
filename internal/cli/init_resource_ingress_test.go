@@ -16,6 +16,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -119,7 +120,7 @@ func orphanIngressUnixPermission() error {
 func TestSelectedPublicIngressSkipsColdIncusInspection(t *testing.T) {
 	program, loaded, host := orphanIngressFixture(t, true)
 	host.instanceErr = orphanIngressUnixPermission()
-	plan, err := program.prepareOrphanIngress(context.Background(), loaded)
+	plan, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded)
 	if err != nil || plan != nil || len(host.instanceCalls) != 0 || host.networkCalls != 0 {
 		t.Fatalf("selected profile probed inaccessible Incus socket: plan=%+v instance calls=%v network calls=%d err=%v",
 			plan, host.instanceCalls, host.networkCalls, err)
@@ -129,12 +130,12 @@ func TestSelectedPublicIngressSkipsColdIncusInspection(t *testing.T) {
 func TestOrphanIngressReadsOnlyExactInstance(t *testing.T) {
 	program, loaded, host := orphanIngressFixture(t, false)
 	yard := networkYard(loaded.Context)
-	if plan, err := program.prepareOrphanIngress(context.Background(), loaded); err != nil || plan != nil {
+	if plan, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded); err != nil || plan != nil {
 		t.Fatalf("missing target instance was not treated as absent: plan=%+v err=%v", plan, err)
 	}
 	failure := errors.New("instance inspection failed")
 	host.instanceErr = failure
-	if _, err := program.prepareOrphanIngress(context.Background(), loaded); !errors.Is(err, failure) {
+	if _, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded); !errors.Is(err, failure) {
 		t.Fatalf("instance inspection failure was hidden: %v", err)
 	}
 	for _, call := range host.instanceCalls {
@@ -151,7 +152,7 @@ func TestOrphanIngressReadsOnlyExactInstance(t *testing.T) {
 func TestColdNamedYardDefersOnlyUnixSocketPermission(t *testing.T) {
 	program, loaded, host := orphanIngressFixture(t, false)
 	host.instanceErr = orphanIngressUnixPermission()
-	if _, err := program.prepareOrphanIngress(context.Background(), loaded); !errors.Is(err, errOrphanIngressAccessDeferred) {
+	if _, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded); !errors.Is(err, resources.ErrOrphanIngressDeferred) {
 		t.Fatalf("cold named yard was not deferred: %v", err)
 	}
 	execution := &initExecution{loaded: loaded, orphanIngressDeferred: true,
@@ -168,7 +169,7 @@ func TestColdNamedYardDefersOnlyUnixSocketPermission(t *testing.T) {
 		t.Fatalf("deferred inspection repeated the Incus prerequisite: %v", got)
 	}
 	host.instanceErr = &url.Error{Op: "Get", Err: os.ErrPermission}
-	if _, err := program.prepareOrphanIngress(context.Background(), loaded); errors.Is(err, errOrphanIngressAccessDeferred) {
+	if _, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded); errors.Is(err, resources.ErrOrphanIngressDeferred) {
 		t.Fatalf("non-socket permission error was deferred: %v", err)
 	}
 }
@@ -303,8 +304,9 @@ fi
 	host.Incus = &testkit.Incus{}
 	program.options.Incus = host
 	program.options.NetworkPolicy = &yardnetwork.Service{Host: host}
-	plan, err := program.prepareOrphanIngress(context.Background(), loaded)
-	if err != nil || plan == nil || len(plan.entries) != 1 || plan.entries[0].shutdown == nil || !plan.entries[0].shutdown.Changed {
+	plan, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded)
+	if err != nil || plan == nil || len(plan.Entries) != 1 ||
+		!strings.Contains(strings.Join(plan.Consequences(), "\n"), "stop sample relay runtime while preserving state") {
 		t.Fatalf("route-free enabled runtime was not assessed: plan=%+v err=%v", plan, err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "service-enabled")); err != nil {
@@ -313,7 +315,7 @@ fi
 	if _, err := os.Stat(filepath.Join(root, "service-disabled")); !os.IsNotExist(err) {
 		t.Fatalf("prepare ran shutdown before consent: %v", err)
 	}
-	if err := plan.apply(context.Background(), program, loaded, "init-test-operation"); err != nil {
+	if err := plan.Apply(context.Background(), program.resourceService(), loaded, "init-test-operation"); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range host.instanceCalls {
@@ -332,7 +334,7 @@ fi
 	if err != nil || string(key) != "synthetic-key\n" {
 		t.Fatalf("persistent state was not preserved: %v", err)
 	}
-	if retry, err := program.prepareOrphanIngress(context.Background(), loaded); err != nil || retry != nil {
+	if retry, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded); err != nil || retry != nil {
 		t.Fatalf("recovered runtime still needs shutdown: %+v %v", retry, err)
 	}
 
@@ -346,11 +348,11 @@ fi
 	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
 	writeCLIFile(t, filepath.Join(resourceDir, "relay", "handler.sh"), "#!/bin/sh\nexit 1\n", 0o700)
 	program.options.Incus = orphanIngressCloserStub{IncusReader: host, host: host}
-	unavailable, err := program.prepareOrphanIngress(context.Background(), loaded)
-	if err != nil || unavailable == nil || !unavailable.entries[0].shutdownUnavailable {
+	unavailable, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded)
+	if err != nil || unavailable == nil || !strings.Contains(strings.Join(unavailable.Consequences(), "\n"), "guest shutdown for resource relay is unverified") {
 		t.Fatalf("unavailable guest did not preserve native closure plan: %+v %v", unavailable, err)
 	}
-	if err := unavailable.apply(context.Background(), program, loaded, "init-test-operation"); err == nil ||
+	if err := unavailable.Apply(context.Background(), program.resourceService(), loaded, "init-test-operation"); err == nil ||
 		!strings.Contains(err.Error(), "guest shutdown") {
 		t.Fatalf("unverified guest shutdown was reported as success: %v", err)
 	}
@@ -360,86 +362,15 @@ fi
 		t.Fatal("unavailable guest did not close the route and retain pending ownership")
 	}
 	loaded.Environment["EXCLUSIVE_ENVIRONMENT_PROFILE"] = "other"
-	retry, err := program.prepareOrphanIngress(context.Background(), loaded)
-	if err != nil || retry == nil || len(retry.entries) != 1 {
+	retry, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded)
+	if err != nil || retry == nil || len(retry.Entries) != 1 {
 		t.Fatalf("pending route disappeared after role change: %+v %v", retry, err)
 	}
-	if err := retry.apply(context.Background(), program, loaded, "init-retry-operation"); err == nil ||
+	if err := retry.Apply(context.Background(), program.resourceService(), loaded, "init-retry-operation"); err == nil ||
 		!strings.Contains(err.Error(), "guest shutdown") {
 		t.Fatalf("role-changed retry falsely reported complete cleanup: %v", err)
 	}
 	if host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] == "" {
 		t.Fatal("role-changed retry erased pending cleanup intent")
-	}
-}
-
-func TestOrphanIngressPlanClosesOnlyDeselectedOwnedRoute(t *testing.T) {
-	yard := yardnetwork.Yard{Name: "private", Project: "subyard-private", Instance: "yard-private", Network: "incusbr0"}
-	contract := resource.ProxyContract{Profile: "sample", Resource: "relay", Device: "sample-relay",
-		Connect: "udp:guest:41999", AddressPolicy: resource.ProxyAddressOwnerIPv4UDP, OwnershipMetadata: true}
-	definitions := []resource.Definition{{Profile: "sample", Name: "relay", Command: "relay", Shutdown: "down", Proxy: &contract}}
-	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000",
-		"connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
-	instance := ports.InstanceInfo{Type: domain.YardVM,
-		LocalDevices: map[string]map[string]string{contract.Device: device},
-		Devices:      map[string]map[string]string{contract.Device: device},
-		LocalConfig:  map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device)}}
-	plan, err := planOrphanIngress(yard, &instance, nil, "", definitions)
-	if err != nil || plan == nil || len(plan.entries) != 1 || plan.entries[0].contract != contract {
-		t.Fatalf("owned route was not planned for closure: %+v, %v", plan, err)
-	}
-	if got := plan.consequences(); len(got) != 2 || !strings.Contains(got[0], contract.Device) {
-		t.Fatalf("public route closure consequence = %v", got)
-	}
-	if selected, err := planOrphanIngress(yard, &instance, []string{"sample"}, "sample", definitions); err != nil || selected != nil {
-		t.Fatalf("selected route was treated as orphan: %+v, %v", selected, err)
-	}
-	instance.LocalConfig[contract.OwnershipKey()] = "foreign"
-	if _, err := planOrphanIngress(yard, &instance, nil, "", definitions); err == nil {
-		t.Fatal("foreign device ownership was accepted")
-	}
-	instance.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	device["nat"] = "false"
-	instance.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	if _, err := planOrphanIngress(yard, &instance, nil, "", definitions); err == nil {
-		t.Fatal("nonconforming proxy with matching metadata was accepted")
-	}
-	device["nat"] = "true"
-	instance.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	delete(instance.LocalDevices, contract.Device)
-	if _, err := planOrphanIngress(yard, &instance, nil, "", definitions); err == nil {
-		t.Fatal("inherited route was accepted")
-	}
-	delete(instance.Devices, contract.Device)
-	instance.LocalConfig[contract.OwnershipKey()] = "v1:pending:" + strings.Repeat("a", 64)
-	pending, err := planOrphanIngress(yard, &instance, nil, "", definitions)
-	if err != nil || pending == nil || len(pending.entries[0].device) != 0 {
-		t.Fatalf("pending marker could not be closed: %+v, %v", pending, err)
-	}
-}
-
-func TestOrphanIngressRejectsUnsafeDeclaredShutdown(t *testing.T) {
-	definition := resource.Definition{Profile: "sample", Name: "relay", Command: "relay", Shutdown: "down"}
-	for _, test := range []struct {
-		name       string
-		assessment domain.ActionAssessment
-		allowed    bool
-	}{
-		{"reversible closure", domain.ActionAssessment{Action: "resource.sample.relay.down", Effect: domain.ActionMutation,
-			Changed: true, Recovery: domain.RecoveryReversible, Impacts: []domain.ActionImpact{domain.ImpactHostNetwork}}, true},
-		{"read-only no-op", domain.ActionAssessment{Action: "resource.sample.relay.down", Effect: domain.ActionRead,
-			Recovery: domain.RecoveryNotNeeded}, true},
-		{"destructive", domain.ActionAssessment{Action: "resource.sample.relay.down", Effect: domain.ActionDestruction,
-			Changed: true, Recovery: domain.RecoveryIrreversible}, false},
-		{"persistent data", domain.ActionAssessment{Action: "resource.sample.relay.down", Effect: domain.ActionMutation,
-			Changed: true, Recovery: domain.RecoveryReversible, Impacts: []domain.ActionImpact{domain.ImpactPersistentData}}, false},
-		{"nonreversible", domain.ActionAssessment{Action: "resource.sample.relay.down", Effect: domain.ActionMutation,
-			Changed: true, Recovery: domain.RecoveryRecreatable}, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := validateOrphanShutdown(definition, test.assessment); (err == nil) != test.allowed {
-				t.Fatalf("shutdown policy allowed=%v, want=%v: %v", err == nil, test.allowed, err)
-			}
-		})
 	}
 }

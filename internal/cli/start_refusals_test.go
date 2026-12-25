@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -30,7 +31,7 @@ func (writer *planWriter) Write(data []byte) (int, error) {
 func (relay relayStart) setIntent(intent string) {
 	instance := relay.native.Instances[relay.instance.Project+"/"+relay.instance.Name]
 	for _, values := range []map[string]string{instance.Config, instance.LocalConfig} {
-		values[startupIntentKey(relay.definition)] = intent
+		values[resources.StartupIntentKey(relay.definition)] = intent
 	}
 }
 
@@ -69,8 +70,8 @@ func (incus *changingIncus) Instance(ctx context.Context, project, name string) 
 // The startup scope is its own check: the change falls between the check of the
 // captured target and the read of the scope.
 func TestStartRefusesAStartupScopeChangedAfterThePlan(t *testing.T) {
-	relay := relayStartFixture(t, startupDisabled, nil)
-	incus := &changingIncus{stoppedActivationNative: relay.native, change: func() { relay.setIntent(startupPending) }}
+	relay := relayStartFixture(t, resources.StartupDisabled, nil)
+	incus := &changingIncus{stoppedActivationNative: relay.native, change: func() { relay.setIntent(resources.StartupPending) }}
 	runner := &testkit.ScriptedAdapter{}
 	relay.expectStart(t, incus, func() { incus.armed = true }, func(program *CLI) { program.options.AdapterRunner = runner },
 		"", "operation plan is stale: startup resource scope changed")
@@ -80,10 +81,10 @@ func TestStartRefusesAStartupScopeChangedAfterThePlan(t *testing.T) {
 }
 
 func TestStartReportsAPendingResourceActivation(t *testing.T) {
-	relay := relayStartFixture(t, startupPending, nil)
+	relay := relayStartFixture(t, resources.StartupPending, nil)
 	runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{{Result: domain.AdapterResult{Schema: 1, Status: "ok"}, Apply: func(domain.AdapterRequest) {
 		relay.setStatus(t, "Running")
-		relay.setIntent(startupEnabled)
+		relay.setIntent(resources.StartupEnabled)
 	}}}}
 	relay.expectStart(t, relay.native, func() {}, func(program *CLI) { program.options.AdapterRunner = runner },
 		"  [ ok ] yard-private started (desired=running)\n",
@@ -99,7 +100,7 @@ type networkIncus struct {
 // A start with a pending resource asks for privileges last: it already holds
 // the integration lock and has rechecked the captured activation.
 func TestStartAsksForPrivilegesAfterTheLockedRecheck(t *testing.T) {
-	relay := relayStartFixture(t, startupPending, nil)
+	relay := relayStartFixture(t, resources.StartupPending, nil)
 	note := func(line string) string { return "printf '%s\\n' " + line + " >> " + shellquote.Word(relay.calls) }
 	lock := filepath.Join(relay.loaded.Context.Paths.ConfigHome, "generated", "integration-locks", "private.lock")
 	bin := testkit.TempDir(t)

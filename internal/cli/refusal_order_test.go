@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -184,10 +185,10 @@ func TestIngressRollbackHandlerInheritsTheOwnerBarrier(t *testing.T) {
 	contracts := func(yardnetwork.Yard) ([]resource.ProxyContract, error) {
 		return []resource.ProxyContract{*definition.Proxy}, nil
 	}
-	ingress := &resourceIngress{service: &yardnetwork.Service{Host: host, ContractSource: contracts}, yards: []yardnetwork.Yard{yard}, contract: *definition.Proxy, up: true,
-		preview: yardnetwork.IngressPreview{Target: yard}}
+	ingress := &resources.Ingress{Network: &yardnetwork.Service{Host: host, ContractSource: contracts}, Yards: []yardnetwork.Yard{yard}, Contract: *definition.Proxy, Up: true,
+		Preview: yardnetwork.IngressPreview{Target: yard}}
 	runner := &resourceApplyRunner{cli: program, loaded: loaded, definition: definition, localAction: definition.BringUp, effect: domain.ActionMutation}
-	if err := ingress.rollback(runner, "rollback-test"); err != nil {
+	if err := ingress.Rollback(program.resourceService(), runner.action(), "rollback-test"); err != nil {
 		t.Fatal(err)
 	}
 	if observed, err := os.ReadFile(calls); err != nil || string(observed) != "rollback-ingress 3\n" {
