@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### `yard start` without a password
+
+- On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
+  for root only to read NetworkManager's settings. If part of them is closed to your account, the
+  start still asks for root and names the closed path.
+- A start that has other root steps asks before it changes anything and names them. If only the retry
+  of a publication that waits for its address cannot be scheduled, the start now finishes with a
+  warning instead of an error.
+
 ### Agents no longer leave processes running
 
 - When Claude Code or Codex exits, crashes or is killed, the commands it left running now end with it.
@@ -81,6 +90,9 @@
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
   the `endpoint` of a shared resource, which engines already send since 0.39.0.
+- `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
+  stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
+  refusal names `release.readiness`.
 
 ### Teardown that keeps data
 
