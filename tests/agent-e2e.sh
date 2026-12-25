@@ -2009,13 +2009,23 @@ bash -euo pipefail -c '
   done
 ' _ "$(sed -n '/^OWNER_ROOT=/,/^OWNER_TEST_VMS_SINK_TIMER_TEMPLATE=/p;/^prepare_owner_go_cache() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")" \
   || fail 'P0 owner fixture does not isolate its timers and host sink'
+# So does the release-transition fixture, whose homes hold other installations.
+SUBYARD_KEYS_SYSTEMD_DIR=/unrelated bash -euo pipefail -c '
+  source "$1/dev/e2e/release-transition-fixture.sh" 123
+  select_fixture success
+  [ "$(fixture_env printenv SUBYARD_KEYS_SYSTEMD_DIR)" = "$HOME_ROOT/.config/systemd/user" ]
+  for name in SUBYARD_TEST_VMS_SINK_PATH SUBYARD_TEST_VMS_SINK_SERVICE_PATH SUBYARD_TEST_VMS_SINK_TIMER_PATH; do
+    path="$(fixture_env printenv "$name")"
+    [[ "${path##*/}" == subyard-p0-newer-release-success-123-test-vms-* ]]
+  done
+' _ "$ROOT" || fail 'transition fixture does not isolate its timers and host sink'
 
 owner_sink_cleanup_function="$(sed -n '/^p0_capacity_cleanup_fixture_sink() {/,/^}/p' \
   "$ROOT/dev/e2e/lib-p0-capacity.sh")
 $(sed -n '/^cleanup_owner_test_vms_sink() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
 owner_capacity_cleanup_function="$(sed -n '/^cleanup_owner_capacity_state() {/,/^}/p' \
   "$ROOT/dev/e2e/p0-guest.sh")"
-for owner_sink_scenario in success absent metadata-only busy-lock unsafe-lock unsafe-custody timer-failure service-failure foreign-service foreign-timer missing-service malformed-command missing-home duplicate-home wrong-owner symlink; do
+for owner_sink_scenario in success absent metadata-only busy-lock unsafe-lock unsafe-custody timer-failure service-failure foreign-service foreign-timer missing-service malformed-command missing-home duplicate-home wrong-owner symlink changed-sink; do
   owner_sink_fixture="$TMP/owner-sink-$owner_sink_scenario"
   install -d -m 0700 "$owner_sink_fixture"
   OWNER_SINK_SCENARIO="$owner_sink_scenario" OWNER_SINK_FIXTURE="$owner_sink_fixture" \
@@ -2085,6 +2095,7 @@ for owner_sink_scenario in success absent metadata-only busy-lock unsafe-lock un
             [ "$OWNER_SINK_SCENARIO" != timer-failure ]
             ;;
           "-n systemctl stop $OWNER_TEST_VMS_SINK_SERVICE_NAME")
+            [ "$OWNER_SINK_SCENARIO" != changed-sink ] || printf "changed\n" >> "$OWNER_TEST_VMS_SINK"
             [ "$OWNER_SINK_SCENARIO" != service-failure ]
             ;;
           "-n systemctl daemon-reload") ;;
@@ -2107,7 +2118,7 @@ for owner_sink_scenario in success absent metadata-only busy-lock unsafe-lock un
           [ "$cleanup_rc" = 0 ]
           [ ! -e "$OWNER_TEST_VMS_SINK" ] \
             && [ ! -e "$OWNER_TEST_VMS_SINK_SERVICE" ] \
-            && [ ! -e "$OWNER_TEST_VMS_SINK_TIMER" ]
+            && [ ! -e "$OWNER_TEST_VMS_SINK_TIMER" ] || exit 1
           for resource in "$OWNER_TEST_VMS_SINK" "$OWNER_TEST_VMS_SINK_SERVICE" "$OWNER_TEST_VMS_SINK_TIMER"; do
             [ ! -e "${resource%/*}/.${resource##*/}.native-install.lock" ]
             [ ! -e "${resource%/*}/.${resource##*/}.native-custody.json" ]
@@ -2122,25 +2133,25 @@ for owner_sink_scenario in success absent metadata-only busy-lock unsafe-lock un
           [ "$cleanup_rc" = 0 ]
           [ -f "$OWNER_TEST_VMS_SINK" ] \
             && [ -f "$OWNER_TEST_VMS_SINK_SERVICE" ] \
-            && [ -f "$OWNER_TEST_VMS_SINK_TIMER" ]
-          ! grep -q "^-n " "$OWNER_SINK_LOG"
+            && [ -f "$OWNER_TEST_VMS_SINK_TIMER" ] || exit 1
+          ! grep -q "^-n " "$OWNER_SINK_LOG" || exit 1
           [ "$(grep -c "^remove-" "$OWNER_SINK_LOG")" = 3 ]
           ;;
         *)
           [ "$cleanup_rc" -ne 0 ]
-          ! grep -q "^remove-" "$OWNER_SINK_LOG" 2>/dev/null
+          ! grep -q "^remove-" "$OWNER_SINK_LOG" 2>/dev/null || exit 1
           [ -d "$OWNER_ROOT" ]
           [ "$(cat "$OWNER_ROOT/.subyard-p0-marker")" = subyard-p0-123 ]
           if [ "$OWNER_SINK_SCENARIO" = metadata-only ]; then
-            [ -f "$lock" ] && [ -f "$record" ]
+            [ -f "$lock" ] && [ -f "$record" ] || exit 1
           fi
           case "$OWNER_SINK_SCENARIO" in
-            busy-lock|unsafe-lock|unsafe-custody)
-              [ -f "$OWNER_TEST_VMS_SINK" ] && [ -f "$OWNER_TEST_VMS_SINK_SERVICE" ] && [ -f "$OWNER_TEST_VMS_SINK_TIMER" ] ;;
+            busy-lock|unsafe-lock|unsafe-custody|changed-sink)
+              [ -f "$OWNER_TEST_VMS_SINK" ] && [ -f "$OWNER_TEST_VMS_SINK_SERVICE" ] && [ -f "$OWNER_TEST_VMS_SINK_TIMER" ] || exit 1 ;;
           esac
           case "$OWNER_SINK_SCENARIO" in
             metadata-only|foreign-timer|missing-service|malformed-command|missing-home|duplicate-home|wrong-owner|symlink)
-              ! grep -q "^-n " "$OWNER_SINK_LOG" 2>/dev/null ;;
+              ! grep -q "^-n " "$OWNER_SINK_LOG" 2>/dev/null || exit 1 ;;
           esac
           ;;
       esac
