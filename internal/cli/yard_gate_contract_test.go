@@ -97,7 +97,7 @@ func TestCommandSubjectVerdicts(t *testing.T) {
 // goldenPrepared fixes, per mutating command, whether it runs as a prepared command.
 var goldenPrepared = map[string]bool{
 	"network": true, "init": true, "start": true, "stop": true, "cleanup": true, "keys": true, "rename": false,
-	"ssh-agent": false, "shell": false, "provision": true, "service": true, "test-vms": true, "teardown": true,
+	"ssh-agent": true, "shell": false, "provision": true, "service": true, "test-vms": true, "teardown": true,
 	"sync": true, "bind": true, "clone": true, "code": true, "codex": true, "export": true, "remove": true,
 	"up": true, "down": true, "host": true, "remote": true, "update": true, "migrate": true, "integration": true,
 	"profile": true, "config": true, "rpc": false, "svc": false, "_authorize": false, "_state": false,

@@ -88,6 +88,15 @@
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
 
+### Desktop clients see what a yard needs
+
+- Yard RPC has a new query, `yard.readiness`: the recorded security and resource checks of a yard and
+  its temporary SSH key access. Findings and release refusals name the command that repairs them in
+  a form a client can plan, so it can offer a button instead of a text.
+- `yard stop` with an open SSH connection is a typed refusal over RPC, and `yard ssh-agent lock` can be
+  planned there. In the terminal, the last line of that refusal now says that an SSH connection is
+  still active instead of `exit status 1`.
+
 ### Integration status of a remote yard
 
 - `yard integration status ID` for a remote yard no longer ends with `owner returned an invalid

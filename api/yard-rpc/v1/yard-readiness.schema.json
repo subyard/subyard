@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yard-readiness.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "freshness": {
+      "type": "string",
+      "maxLength": 128,
+      "examples": [
+        "absent",
+        "outdated",
+        "stale",
+        "current"
+      ]
+    },
+    "observedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "records": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "security",
+              "resource"
+            ]
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "ready",
+              "drift",
+              "unknown"
+            ]
+          },
+          "findings": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "maxLength": 63
+                },
+                "reason": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "repair": {
+                  "$ref": "frame.schema.json#/$defs/repair"
+                }
+              },
+              "required": [
+                "id",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "diagnostic": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "code",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "kind",
+          "state",
+          "findings"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "sshAgent": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "maxLength": 128,
+          "examples": [
+            "locked",
+            "pending",
+            "unlocked",
+            "reconnecting"
+          ]
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "remainingSeconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "running",
+    "freshness",
+    "records"
+  ],
+  "additionalProperties": false
+}
