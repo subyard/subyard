@@ -156,6 +156,7 @@ engine compatibility surface, not a client fallback.
 | `settings.list` | `{}` | `settings-list.schema.json`, capability `settings-list-v1` |
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
+| `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1` |
 
@@ -361,6 +362,22 @@ hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its
 usable cache `cachedAt` is absent. The query contacts no host and refreshes no
 cache.
 
+`access.list` returns the computers that `access add` let into the session's yard:
+key `type`, `fingerprint`, `label`, and the `source` address the yard accepts the
+key from. The capability `yard-access-v1` also announces the plannable commands
+`access add --key KEY --label LABEL` and `access revoke FINGERPRINT`. KEY is one
+bare public key without options; LABEL has 1-64 letters, digits, `.`, `_`, `-` or
+`@`. `status` is `active`, `stale` (the owner's bridge address changed, so the key
+does not work until `init` runs) or `changed` (someone edited the line in the yard).
+`otherKeys` counts authorized keys that are not managed here, without the owner's
+own; `omitted` counts managed lines beyond the listed 1024. The guest can edit the
+file, so treat labels as untrusted text. The query fails with
+`incus_disconnected` when Incus cannot be read, `session_yard_unavailable` when the
+yard is missing, stopped or has no bridge address, `session_ssh_unavailable` when
+the owner's own key is missing or damaged, and `operation_failed` when the file in
+the yard cannot be read. The message names every reason. With several reasons, the
+code is the first that applies: Incus, the yard, the file, the owner's key.
+
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,
 cached Git relation/dirty counts, sanitized remote, applied commit, generation
@@ -402,8 +419,8 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync`, `keys sync`, `ssh-agent lock` and `host add`, `remove`,
-`repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
+`config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
+`revoke`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current
 fixtures and those from the latest released revision to reach operation

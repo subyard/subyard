@@ -1109,8 +1109,10 @@ func TestFinalizeMapsDesiredPowerToLifecycleAction(t *testing.T) {
 	}
 }
 
-func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
-	root := t.TempDir()
+// convergedSSHFixture is a stopped container yard whose SSH stage is converged.
+func convergedSSHFixture(t *testing.T) (root string, runtime Runtime, incus *testkit.Incus) {
+	t.Helper()
+	root = t.TempDir()
 	home := filepath.Join(root, "home")
 	subyardHome := filepath.Join(root, "subyard")
 	bin := filepath.Join(root, "bin")
@@ -1146,7 +1148,7 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	incus := &testkit.Incus{
+	incus = &testkit.Incus{
 		ServerInfo: ports.ServerInfo{Environment: "incus"},
 		Reconcile: ports.ReconcileState{InstanceFound: true, Instance: ports.InstanceInfo{
 			Status: "Stopped", Config: map[string]string{
@@ -1157,7 +1159,7 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 			}},
 		}},
 	}
-	runtime := Runtime{
+	runtime = Runtime{
 		Incus: incus, Executor: incus,
 		Yard: domain.Context{
 			YardName: "default", IncusProject: "subyard", YardInstanceName: "yard",
@@ -1166,6 +1168,13 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 		},
 		Environment: []string{"PATH=" + bin},
 	}
+	return root, runtime, incus
+}
+
+func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
+	root, runtime, incus := convergedSSHFixture(t)
+	home := runtime.Yard.Paths.OperatorHome
+	identity := filepath.Join(runtime.Yard.Paths.DataHome, "ssh", "id_ed25519")
 	assertStage(t, runtime, "ssh", true, "matching SSH state")
 	snippetPath := filepath.Join(home, ".ssh", "subyard.config")
 	ordinarySnippet, err := os.ReadFile(snippetPath)
@@ -1258,6 +1267,13 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 	assertStage(t, runtime, "ssh", false, "retained owner SSH route of an earlier release")
 	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}}
 	assertStage(t, runtime, "ssh", true, "guest authorizes canonical public key")
+	probes := incus.ExecCalls
+	bridge := incus.Reconcile.HostBridgeConfig
+	incus.Reconcile.HostBridgeConfig = map[string]string{"ipv4.address": "10.7.0.1/24"}
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {Result: ports.InstanceExecResult{Stdout: []byte(
+		`from="10.0.0.1",no-agent-forwarding ` + accessTestKey + " subyard-access:laptop\n")}}}
+	assertStage(t, runtime, "ssh", false, "an added key is bound to the previous bridge address")
+	incus.ExecCalls, incus.Reconcile.HostBridgeConfig = probes, bridge
 	routeProbe := incus.ExecCalls[len(incus.ExecCalls)-1].Request
 	if strings.Join(routeProbe.Command[:3], " ") != "sh -eu -c" || !strings.Contains(routeProbe.Command[3], "/etc/subyard/ssh.json") {
 		t.Fatalf("retired owner SSH route probe = %q", routeProbe.Command)

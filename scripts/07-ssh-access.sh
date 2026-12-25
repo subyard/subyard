@@ -154,6 +154,7 @@ incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" --env PUBKEY="$PUBKEY" --env DEV_U
   [ "$RESTRICT_TO_PROXY" != 1 ] \
     || candidate="from=\"127.0.0.1,::1\" $PUBKEY"
   touch "$ak"
+  [ -z "$(tail -c 1 "$ak")" ] || echo >> "$ak"
   grep -qxF "$candidate" "$ak" || printf "%s\n" "$candidate" >> "$ak"
   chmod 600 "$ak"; chown "$DEV_USER":"$DEV_USER" "$ak"
 ' || die "could not authorize the key in the yard"

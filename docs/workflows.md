@@ -167,6 +167,31 @@ mounts a path from the yard's physical owner.
 Read [configuration](configuration.md) for OwnerHost registration and trust, and [named yards](../config/yards/README.md)
 for local-yard definitions.
 
+## Let another computer into a yard
+
+On the owner host, or for a remote yard through `-Y`, add the public key of the other computer:
+
+```bash
+yard access add --key "ssh-ed25519 AAAA..." --label laptop
+yard access list
+yard access revoke SHA256:...
+```
+
+The added line opens the yard as its developer user, only through the owner host's SSH relay and
+without agent forwarding. A line that someone added by hand for the same key keeps its own limits,
+and sshd still accepts it; the plan and the result say so. The plan shows the key's type, fingerprint, label and allowed source before it
+asks. Adding a key again with another label replaces its line. The command does not set up a route
+from the other computer to the owner host.
+
+- The yard must be running. `list` shows only keys added this way and counts the others. The yard's
+  own users can edit the file, so an edited line shows as `changed`.
+- `revoke` does not close SSH connections that are already open. A line added by hand for the same
+  key keeps that computer's access; the plan and the result say so.
+- After the owner's address on a VM yard's bridge changed, its keys show as `stale` until `yard init`.
+- A recreated yard has no added keys. Release 0.42.1 and earlier keep the keys working after a
+  rollback but cannot list, revoke or renew them.
+- A yard that runs the test VM service admits only its owner's key.
+
 ## Product environments and shared staging
 
 A yard can host agents, their project checkouts, and shared environments for the services they

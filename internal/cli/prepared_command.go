@@ -56,6 +56,8 @@ func coreBehavior(family command.Family) coreCommandBehavior {
 // familyPreparation is the prepare of each family whose Traits are prepared.
 func familyPreparation(family command.Family) func(*preparedCommand, context.Context, *initBootstrap) error {
 	switch family {
+	case command.FamilyAccess:
+		return (*preparedCommand).prepareAccess
 	case command.FamilyClientProjects:
 		return (*preparedCommand).prepareClientProjects
 	case command.FamilyProfile:

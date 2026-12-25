@@ -73,6 +73,16 @@
   staying silent.
 - Ctrl+C ends that wait. `yard update` and `yard rpc --stdio` used to ignore it.
 
+### Let other computers into a yard
+
+- `yard access add --key KEY --label NAME` lets another computer into a yard by its public SSH key,
+  `yard access list` shows which computers have access, and `yard access revoke FINGERPRINT` takes it
+  back. See [Let another computer into a yard](workflows.md#let-another-computer-into-a-yard). A
+  remote yard's owner needs this release too.
+- Yard RPC contract revision 7 also adds `access.list`; add and revoke are exact plans.
+- `yard init` and `yard remote add` no longer glue a new key to the last line of the yard's
+  `authorized_keys` when that line has no newline. Neither key worked then.
+
 ### `yard init --continue-legacy` removed
 
 - `--continue-legacy` is gone. A yard that was initialized with it needs nothing special: after the

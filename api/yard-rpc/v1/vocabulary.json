@@ -276,6 +276,14 @@
         "owner-services"
       ],
       "deprecated": null
+    },
+    "yard-access-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -365,6 +373,9 @@
     },
     "yard.readiness": {
       "capability": "yard-readiness-detail-v1"
+    },
+    "access.list": {
+      "capability": "yard-access-v1"
     }
   },
   "errorCodes": {

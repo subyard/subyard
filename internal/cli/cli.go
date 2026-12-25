@@ -1198,6 +1198,7 @@ home="$(getent passwd "$DEV_USER" | cut -d: -f6)"
 install -d -m 700 -o "$DEV_USER" -g "$DEV_USER" "$home/.ssh"
 ak="$home/.ssh/authorized_keys"
 touch "$ak"
+[ -z "$(tail -c 1 "$ak")" ] || printf '\n' >> "$ak"
 if grep -qxF "$PUBKEY" "$ak"; then printf already; else printf '%s\n' "$PUBKEY" >> "$ak"; printf added; fi
 chmod 600 "$ak"
 chown "$DEV_USER:$DEV_USER" "$ak"`},
@@ -3119,6 +3120,11 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.settingsValidate())
+	case rpc.MethodAccessList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.accessList(ctx))
 	case rpc.MethodHostList:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
