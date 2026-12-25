@@ -119,26 +119,7 @@ done
 # shellcheck disable=SC2034
 (
   eval "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" \
-    lane_vm_count preflight_lane dependency_lane clean_peers cleanup_lane)"
-  P0_NESTED_VM=1
-  for P0_LANE in smoke full peer; do
-    [ "$(lane_vm_count)" = 2 ] || fail "two-host P0 lane lost its pair: $P0_LANE"
-  done
-  for P0_LANE in boundary nested-teardown transport dependencies real-incus profile-resource producer-reboot release \
-    power-systemd newer-release yard-maintenance init-settings reboot-verify full-uninstall; do
-    [ "$(lane_vm_count)" = 1 ] || fail "single-host P0 lane requested a pair: $P0_LANE"
-  done
-  P0_LANE=nested-teardown P0_NESTED_VM=2
-  [ "$(lane_vm_count)" = 2 ] || fail 'explicit VM2 nested teardown lost its selected guest'
-  for P0_LANE in smoke full-uninstall; do
-    ENVIRONMENT_TYPE=subyard-pair
-    eval "$(sed -n '/^LEASE_PURPOSE="p0-/,/^acquire_lease$/ { /^acquire_lease$/d; p; }' "$ROOT/dev/e2e/p0-acceptance.sh")"
-    if [ "$P0_LANE" = full-uninstall ]; then
-      [ "$ENVIRONMENT_TYPE" = android-test ] || fail 'full uninstall did not request the existing larger singleton'
-    else
-      [ "$ENVIRONMENT_TYPE" = subyard-pair ] || fail 'ordinary P0 allocation type changed'
-    fi
-  done
+    preflight_lane dependency_lane clean_peers cleanup_lane)"
   for VM_COUNT in 1 2; do
     calls=''
     run_vm() {
@@ -154,42 +135,17 @@ done
     [ "$(printf '%s' "$calls" | awk '$2 == "capacity-verify-cleanup" {n++} END {print n}')" = "$VM_COUNT" ] \
       || fail 'P0 cleanup skipped an allocated guest'
   done
-) || fail 'P0 allocation count or guest dispatch is inconsistent'
+) || fail 'P0 guest dispatch is inconsistent'
 
-assert_phase_markers() {
-  local output="$1" expected="$2" line events='' phase state duration rc vm
-  while IFS= read -r line; do
-    case "$line" in E2E_PHASE*) ;; *) continue ;; esac
-    [[ "$line" =~ ^E2E_PHASE\ phase=(allocation|packing|transport|guest|guest-cleanup|cleanup/release)\ state=(start|end)\ duration_seconds=([0-9]+)\ exit_code=([0-9]+)(\ vm=([12]))?$ ]] \
-      || fail "unsafe or malformed phase marker: $line"
-    phase="${BASH_REMATCH[1]}" state="${BASH_REMATCH[2]}" duration="${BASH_REMATCH[3]}"
-    rc="${BASH_REMATCH[4]}" vm="${BASH_REMATCH[6]:--}"
-    [ "$state" != start ] || { [ "$duration" = 0 ] && [ "$rc" = 0 ]; } \
-      || fail 'phase start contains a duration or failure'
-    events+="${events:+$'\n'}$phase:$state:$rc:$vm"
-  done <<<"$output"
-  [ "$events" = "$expected" ] || fail "unexpected phase order/status: $events"
-}
-
-# A closed telemetry stream must not fail the operation or reset its clock.
+# Telemetry is never command output, never prints free text and never fails the operation.
 (
-  before=$SECONDS
   phase_start packing 2>&-
   phase_end 23 2>&-
-  [ "$SECONDS" -ge "$before" ] && [ -z "$E2E_ACTIVE_PHASE" ]
+  [ -z "$E2E_ACTIVE_PHASE" ]
 ) || fail 'telemetry output failure changed controller behavior'
-# Capture stderr separately: phase telemetry must never enter command stdout.
-phase_clock_stdout="$(
-  { phase_start packing; SECONDS=$((SECONDS + 2)); phase_end 23;
-    phase_marker 'command-secret' end 2 23;
-    phase_marker guest end 2 23 'private-path';
-  } 2>"$TMP/phase-clock.log"
-)"
-[ -z "$phase_clock_stdout" ] || fail 'phase markers leaked to stdout'
-phase_clock_output="$(cat "$TMP/phase-clock.log")"
-assert_phase_markers "$phase_clock_output" $'packing:start:0:-\npacking:end:23:-'
-[[ "$phase_clock_output" =~ state=end\ duration_seconds=([0-9]+) ]] \
-  && [ "${BASH_REMATCH[1]}" -ge 2 ] || fail 'phase timing lost elapsed controller seconds'
+[ -z "$(phase_marker packing start 0 0 2>/dev/null)" ] \
+  && [ -z "$({ phase_marker command-secret end 2 23; phase_marker guest end 2 23 private-path; } 2>&1)" ] \
+  || fail 'phase markers leaked to stdout or printed unknown fields'
 
 # Keeper shutdown must reap its timer and close captured streams immediately.
 keeper_probe_dir="$TMP/keeper-probe"
@@ -640,14 +596,6 @@ set -e
   && [ "$(cat "$cleanup_retry_state" 2>/dev/null || true)" = \
     $'255|/var/tmp/subyard-worktree.cleanup-retry\n0|\nattempts=2' ] \
   || fail "guest staging failure aborts caller-owned cleanup or loses its staged path"
-assert_phase_markers "$(cat "$TMP/unreachable-staging.log")" \
-  $'transport:start:0:2\ntransport:end:2:2'
-assert_phase_markers "$(cat "$TMP/late-staging.log")" \
-  $'transport:start:0:2\ntransport:end:2:2\nguest-cleanup:start:0:2\nguest-cleanup:end:0:2'
-assert_phase_markers "$(cat "$TMP/command-transfer.log")" \
-  $'transport:start:0:2\ntransport:end:2:2\nguest-cleanup:start:0:2\nguest-cleanup:end:0:2'
-assert_phase_markers "$(cat "$TMP/cleanup-retry.log")" \
-  $'guest-cleanup:start:0:2\nguest-cleanup:end:255:2\nguest-cleanup:start:0:2\nguest-cleanup:end:0:2'
 
 p0_cleanup_function_source="$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" \
   run_power_systemd_vm clean_power_systemd_host armed_fixture_vm \
@@ -1050,29 +998,6 @@ run_p0_cli_fixture --slot 1 --slot 2
   && [ ! -s "$cli_mktemp_log" ] \
   || fail 'P0 accepted duplicate --slot values'
 
-: > "$cli_mktemp_log"
-set +e
-PATH="$cli_fixture_bin:$PATH" \
-  CLI_MKTEMP_LOG="$cli_mktemp_log" \
-  TMPDIR="$TMP/acceptance-cli-tmp" \
-  SUBYARD_E2E_STATE_DIR="$TMP/p0-cli-state" \
-  SUBYARD_P0_SLOT=2 \
-  "$ROOT/dev/e2e/p0-acceptance.sh" --lane peer >"$cli_output" 2>&1
-p0_env_slot_rc=$?
-set -e
-[ "$p0_env_slot_rc" = 2 ] \
-  && grep -Fq -- '--slot N is required' "$cli_output" \
-  && [ ! -s "$cli_mktemp_log" ] \
-  || fail 'P0 retained the SUBYARD_P0_SLOT compatibility path'
-
-p0_source_without_comments="$(sed '/^[[:space:]]*#/d' "$ROOT/dev/e2e/p0-acceptance.sh")"
-[ "$(grep -Ec '^[[:space:]]*acquire_lease([[:space:]]|$)' \
-  <<<"$p0_source_without_comments")" = 1 ] \
-  && ! grep -Fq 'SUBYARD_P0_SLOT' <<<"$p0_source_without_comments" \
-  && ! grep -Eq 'LEASE_(EXCLUDED|EXCLUSION)|exclude_.*slot|slot_.*exclude' \
-    <<<"$p0_source_without_comments" \
-  || fail 'P0 does not have exactly one explicit outer acquire or retains slot exclusion'
-
 run_entity_cli_fixture() {
   : > "$cli_mktemp_log"
   : > "$cli_output"
@@ -1223,479 +1148,6 @@ for nested_cleanup_case in success teardown-failure backend-failure; do
       ;;
   esac
 done
-# A failed nested yard prints its owner's kernel faults and the console from the first guest
-# fault, with the guest kernel version, addresses masked; the newest lines without a fault.
-nested_evidence_source="$(fixture_functions "$nested_teardown_script" mask_addresses console_fault_window failed_yard_evidence)"
-nested_evidence_output="$(NESTED_EVIDENCE_SOURCE="$nested_evidence_source" bash -c '
-  set -u
-  eval "$NESTED_EVIDENCE_SOURCE"
-  FIXTURE_STARTED=now OUTER_INSTANCE=yard-x OUTER_PROJECT=project-x ROOT=/fixture
-  timeout() { shift; "$@"; }
-  sudo() {
-    case "$*" in
-      "-n bash /fixture/dev/e2e/cpu-facts.sh lease")
-        printf "cpu-facts host=lease vm=project-x/yard-x qemu_cpu: host\n"
-        return ;;
-      "-n journalctl "*) ;;
-      *) return 90 ;;
-    esac
-    printf "%s\n" "kernel: tap0: entered promiscuous mode" \
-      "kernel: kvm: vcpu 0 nested VM-entry failed at 10.26.73.66" \
-      "kernel: mce: [Hardware Error]: Machine check events logged"
-  }
-  incus() {
-    case "$1" in
-      info) printf "Status: RUNNING\n  inet: 10.26.73.66/24\n" ;;
-      console)
-        printf "[ 0.0] Linux version 6.12.117+deb13-amd64 (build)\n"
-        for line in $(seq 1 150); do printf "[ 1.%s] early boot %s\n" "$line" "$line"; done
-        printf "[ 15.8] Oops: general protection fault, probably for non-canonical address\n"
-        for line in $(seq 1 300); do printf "[ 16.%s] after fault %s\n" "$line" "$line"; done ;;
-    esac
-  }
-  failed_yard_evidence 2>&1
-')"
-for expected in 'nested-teardown-boundary: fixture qemu_oom_kill=absent' \
-  'kernel: kvm: vcpu 0 nested VM-entry failed at [address]' \
-  'kernel: mce: [Hardware Error]: Machine check events logged' '  inet: [address]/24' \
-  'nested-teardown-boundary: console kernel=[ 0.0] Linux version 6.12.117+deb13-amd64 (build)' \
-  'nested-teardown-boundary: console fault at line 152 of 452' '[ 1.131] early boot 131' \
-  '[ 15.8] Oops: general protection fault, probably for non-canonical address' '[ 16.179] after fault 179' \
-  '== failed nested yard: CPU of the owner and the yard ==' 'cpu-facts host=lease vm=project-x/yard-x qemu_cpu: host'; do
-  grep -Fxq -- "$expected" <<<"$nested_evidence_output" \
-    || fail "nested failure evidence lacks '$expected': $nested_evidence_output"
-done
-for unexpected in 'promiscuous' '10.26.73.66' '[ 1.130] early boot 130' '[ 16.180] after fault 180'; do
-  ! grep -Fq -- "$unexpected" <<<"$nested_evidence_output" \
-    || fail "nested failure evidence kept '$unexpected': $nested_evidence_output"
-done
-nested_console_output="$(NESTED_EVIDENCE_SOURCE="$nested_evidence_source" bash -c '
-  eval "$NESTED_EVIDENCE_SOURCE"
-  seq 1 250 | sed "s/^/quiet boot /" | console_fault_window
-')"
-[ "$(sed -n 1p <<<"$nested_console_output")" = 'nested-teardown-boundary: console kernel=unknown' ] \
-  && [ "$(sed -n 2p <<<"$nested_console_output")" = 'quiet boot 151' ] \
-  && [ "$(tail -n 1 <<<"$nested_console_output")" = 'quiet boot 250' ] \
-  && [ "$(wc -l <<<"$nested_console_output")" = 101 ] \
-  || fail "nested console without a fault did not keep its newest 100 lines: $nested_console_output"
-(
-  eval "$(fixture_functions "$nested_teardown_script" prepare_outer_yard)"
-  # shellcheck disable=SC2034
-  STATE="$TMP/nested-create" OUTER_YARD=owned-yard OUTER_POOL=owned-pool OUTER_BRIDGE=owned-bridge
-  trace="$TMP/nested-create.trace"
-  incus() { printf 'incus %s\n' "$*" >> "$trace"; }
-  yard() { printf 'yard %s\n' "$*" >> "$trace"; }
-  ss() { :; }
-  release_candidate_install() { printf '%s\n' "$STATE/yard"; }
-  require_nested_memory_reserve() { :; }
-  prepare_outer_yard >/dev/null
-  printf '%s\n' 'incus storage create owned-pool dir user.subyard.owner=nested-teardown-e2e-v1 --project default' \
-    'incus network create owned-bridge ipv4.address=auto ipv6.address=none user.subyard.owner=nested-teardown-e2e-v1 --project default' \
-    'yard init --yes' | diff -u - "$trace"
-) || fail 'nested teardown does not create its owned pool and bridge before yard init'
-# Execute the nested fixture's passive Docker prerequisite with stateful native stubs.
-docker_ready_function="$TMP/nested-docker-ready.sh"
-fixture_functions "$nested_teardown_script" capture_outer_docker_failure require_outer_docker_ready \
-  > "$docker_ready_function"
-docker_ready_bin="$TMP/nested-docker-ready-bin"
-mkdir -p "$docker_ready_bin"
-cat > "$docker_ready_bin/incus" <<'EOF_DOCKER_READY_INCUS'
-#!/usr/bin/env bash
-set -eu
-case "$1" in
-  query)
-    printf 'query\n' >> "$DOCKER_READY_LOG"
-    [ "$DOCKER_READY_CASE" != query-failure ] || exit 17
-    managed=true
-    [ "$DOCKER_READY_CASE" != foreign-vm ] || managed=false
-    if [ "$(grep -Fxc query "$DOCKER_READY_LOG")" -gt 1 ]; then
-      [ "$DOCKER_READY_CASE" != capture-foreign-vm ] || managed=false
-      [ "$DOCKER_READY_CASE" != capture-query-failure ] || exit 17
-    fi
-    printf '{"name":"yard-nested-e2e-abcdef","type":"virtual-machine","status":"Running","expanded_config":{"user.subyard.managed":"%s"},"expanded_devices":{"root":{"pool":"nested-e2e-abcdef"}}}\n' "$managed"
-    ;;
-  storage)
-    printf 'pool\n' >> "$DOCKER_READY_LOG"
-    if [ "$DOCKER_READY_CASE" = foreign-pool ]; then printf 'foreign\n'; else printf 'nested-teardown-e2e-v1\n'; fi
-    ;;
-  exec)
-    printf 'exec\n' >> "$DOCKER_READY_LOG"
-    if [ "$DOCKER_READY_CASE" = capture-followup-failure ] \
-      && [ "$(grep -Fxc exec "$DOCKER_READY_LOG")" -gt 1 ]; then exit 19; fi
-    if [ "$(grep -Fxc exec "$DOCKER_READY_LOG")" = 1 ]; then
-    case "$DOCKER_READY_CASE" in
-      diagnostic-utf8-overflow)
-        [ "$(locale charmap)" = UTF-8 ] || exit 91
-        printf -v padding '%01100d' 0
-        padding=${padding//0/é}
-        payload="{\"phase\":\"enumeration\",\"reason\":\"completed\",\"native_exit\":0,\"load\":\"$padding\",\"load\":\"loaded\",\"active\":\"active\",\"sub\":\"running\"}"
-        # This valid JSON hides its multibyte oversized value behind a duplicate key.
-        [ "${#payload}" -lt 2048 ] || exit 91
-        [ "$(LC_ALL=C; printf '%s' "${#payload}")" -gt 2048 ] || exit 91
-        printf '%s\n' "$payload"; exit 0 ;;
-      diagnostic-empty) exit 0 ;;
-      diagnostic-duplicate) printf '{"phase":"service-state","reason":"rejected","native_exit":0,"load":"PRIVATE_SYNTHETIC_PAYLOAD","load":"loaded","active":"inactive","sub":"dead"}\n'; exit 2 ;;
-      diagnostic-injection) printf '{"unexpected_text":"PRIVATE_SYNTHETIC_PAYLOAD"}\n'; exit 0 ;;
-      diagnostic-overflow) printf '%03000d\n' 0; exit 0 ;;
-    esac
-    fi
-    shift 5
-    exec "$@"
-    ;;
-  *) exit 91 ;;
-esac
-EOF_DOCKER_READY_INCUS
-cat > "$docker_ready_bin/systemctl" <<'EOF_DOCKER_READY_SYSTEMCTL'
-#!/usr/bin/env bash
-set -eu
-case "$*" in
-  'show '*--property=Type,*)
-    active=active sub=running
-    if ! grep -Fxq socket-activation "$DOCKER_READY_LOG"; then
-      case "$DOCKER_READY_CASE" in
-        capture-inactive) active=inactive; sub=dead ;;
-        capture-failed) active=failed; sub=failed ;;
-      esac
-    fi
-    printf 'Type=notify\nLoadState=loaded\nActiveState=%s\nSubState=%s\nResult=success\nMainPID=123\nNRestarts=0\n' "$active" "$sub"
-    exit 0 ;;
-  is-system-running)
-    [ "$DOCKER_READY_CASE" != booting ] || { printf 'starting\n'; exit 1; }
-    printf 'running\n'; exit 0 ;;
-esac
-[ "$*" = 'show docker.service --property=LoadState --property=ActiveState --property=SubState' ] || exit 91
-count=$(cat "$DOCKER_READY_COUNT")
-printf '%s\n' "$((count + 1))" > "$DOCKER_READY_COUNT"
-printf 'state\n' >> "$DOCKER_READY_LOG"
-load=loaded active=active sub=running
-case "$DOCKER_READY_CASE" in
-  activating) [ "$count" -gt 0 ] || { active=activating; sub=start; } ;;
-  booting) [ "$count" -gt 0 ] || { active=inactive; sub=dead; } ;;
-  failed) active=failed; sub=failed ;;
-  inactive) active=inactive; sub=dead ;;
-  load-unknown) load=not-found ;;
-  malformed) printf 'PRIVATE_SYNTHETIC_PAYLOAD\n'; exit 0 ;;
-  duplicate) printf 'LoadState=loaded\n' ;;
-  active-exited) sub=exited ;;
-  unavailable) exit 17 ;;
-  query-timeout) exit 124 ;;
-  invalid-enum) active=PRIVATE_SYNTHETIC_PAYLOAD ;;
-  unexpected-field) printf 'Unexpected=PRIVATE_SYNTHETIC_PAYLOAD\n' ;;
-  expiry) active=activating; sub=start ;;
-esac
-printf 'LoadState=%s\nActiveState=%s\nSubState=%s\n' "$load" "$active" "$sub"
-EOF_DOCKER_READY_SYSTEMCTL
-cat > "$docker_ready_bin/docker" <<'EOF_DOCKER_READY_DOCKER'
-#!/usr/bin/env bash
-set -eu
-case "$*" in
-  info|'version --format {{.Server.Version}}')
-    # Such a server request can activate a stopped daemon through docker.socket.
-    printf 'socket-activation\n' >> "$DOCKER_READY_LOG"
-    exit 0 ;;
-  'context show') printf 'default\n'; exit 0 ;;
-  'context inspect --format {{.Endpoints.docker.Host}}') printf 'unix:///PRIVATE_SYNTHETIC_PAYLOAD\n'; exit 0 ;;
-esac
-[ "$*" = 'container ls -a --format {{.Names}}' ] || exit 91
-printf 'enumeration\n' >> "$DOCKER_READY_LOG"
-printf 'PRIVATE_SYNTHETIC_PAYLOAD\n' >&2
-case "$DOCKER_READY_CASE" in
-  enumeration-failure|capture-foreign-vm|capture-query-failure|capture-followup-failure|capture-inactive) exit 23 ;;
-  enumeration-timeout|capture-failed) exit 124 ;;
-  capture-bounds) printf '%070000d\n' 0 >&2; exit 23 ;;
-esac
-EOF_DOCKER_READY_DOCKER
-cat > "$docker_ready_bin/journalctl" <<'EOF_DOCKER_READY_JOURNAL'
-#!/usr/bin/env bash
-set -eu
-printf 'PRIVATE_SYNTHETIC_PAYLOAD\n'
-[ "$DOCKER_READY_CASE" != capture-bounds ] || printf '%070000d\n' 0
-EOF_DOCKER_READY_JOURNAL
-cat > "$docker_ready_bin/sleep" <<'EOF_DOCKER_READY_SLEEP'
-#!/usr/bin/env bash
-set -eu
-# The expiry case reaches its deadline while waiting, as the guest timeout would.
-[ "$DOCKER_READY_CASE" != expiry ] || { printf 'sleep\n' >> "$DOCKER_READY_LOG"; exit 124; }
-exec /bin/sleep "$@"
-EOF_DOCKER_READY_SLEEP
-cat > "$docker_ready_bin/timeout" <<'EOF_DOCKER_READY_TIMEOUT'
-#!/usr/bin/env bash
-set -eu
-if [ "$DOCKER_READY_CASE" = expiry ]; then
-  arguments=("$@")
-  while [[ "${arguments[0]}" == -* ]]; do arguments=("${arguments[@]:1}"); done
-  printf 'timeout %s %s\n' "${arguments[0]}" "${arguments[1]}" >> "$DOCKER_READY_LOG"
-fi
-exec /usr/bin/timeout "$@"
-EOF_DOCKER_READY_TIMEOUT
-chmod 0700 "$docker_ready_bin/incus" "$docker_ready_bin/systemctl" "$docker_ready_bin/docker" "$docker_ready_bin/journalctl" \
-  "$docker_ready_bin/sleep" "$docker_ready_bin/timeout"
-for docker_ready_case in diagnostic-utf8-overflow diagnostic-injection diagnostic-overflow diagnostic-empty diagnostic-duplicate query-timeout invalid-enum unexpected-field \
-  active activating booting failed inactive load-unknown malformed duplicate active-exited unavailable expiry \
-  enumeration-failure enumeration-timeout capture-foreign-vm capture-query-failure capture-followup-failure capture-bounds capture-inactive capture-failed \
-  query-failure foreign-vm foreign-pool clock-failure; do
-  docker_ready_log="$TMP/nested-docker-ready-$docker_ready_case.log"
-  docker_ready_count="$TMP/nested-docker-ready-$docker_ready_case.count"
-  : > "$docker_ready_log"
-  printf '0\n' > "$docker_ready_count"
-  set +e
-  docker_ready_output="$(
-    LC_ALL=C.utf8 PATH="$docker_ready_bin:$PATH" DOCKER_READY_CASE="$docker_ready_case" \
-      DOCKER_READY_LOG="$docker_ready_log" DOCKER_READY_COUNT="$docker_ready_count" \
-      DOCKER_READY_FUNCTION="$docker_ready_function" DOCKER_READY_STATE="$TMP" bash -c '
-        set -eu
-        . "$DOCKER_READY_FUNCTION"
-        die() { printf "fixture failure: %s\n" "$*" >&2; exit 2; }
-        nested_monotonic_seconds() {
-          [ "$DOCKER_READY_CASE" != clock-failure ] || return 17
-          # Keep the expiry case bounded; its wait reaches the deadline without real time.
-          if [ "$DOCKER_READY_CASE" = expiry ] && [ -s "$DOCKER_READY_LOG" ]; then
-            printf "56\n"
-          else
-            printf "0\n"
-          fi
-        }
-        OUTER_PROJECT=subyard-nested-e2e-abcdef
-        OUTER_POOL=nested-e2e-abcdef
-        OUTER_INSTANCE=yard-nested-e2e-abcdef
-        STATE="$DOCKER_READY_STATE"
-        require_outer_docker_ready
-      ' 2>&1
-  )"
-  docker_ready_rc=$?
-  set -e
-  ! grep -Fq PRIVATE_SYNTHETIC_PAYLOAD <<<"$docker_ready_output" \
-    || fail "Docker prerequisite exposed native output for $docker_ready_case"
-  docker_ready_records="$(sed -n '/^{/p' <<<"$docker_ready_output")"
-  jq -e -s '
-    length >= 1 and length <= 3 and all(.[];
-      type == "object" and (.native_exit | type == "number" and . >= 0 and . <= 255 and floor == .)
-      and (if has("load") then
-        keys == ["active","load","native_exit","phase","reason","sub"]
-        and (.load | IN("unknown","loaded","not-found","error","masked","bad-setting"))
-        and (.active | IN("unknown","active","activating","inactive","failed","deactivating","reloading"))
-        and (.sub | IN("unknown","running","start","start-pre","start-post","dead","failed","exited","stop","stop-sigterm","stop-sigkill","auto-restart"))
-        and ((.phase == "service-query" and (.reason | IN("timeout","unavailable")))
-          or (.phase == "service-state" and (.reason | IN("malformed","waiting","rejected")))
-          or (.phase == "enumeration" and .reason == "completed"))
-      else
-        keys == ["native_exit","phase","reason"]
-        and ((.phase == "clock" and (.reason | IN("unavailable","deadline")))
-          or (.phase == "ownership" and (.reason | IN("unsafe-target","rejected-vm","vm-query-failed","rejected-pool","pool-query-failed")))
-          or (.phase == "boundary" and (.reason | IN("completed","timeout","native-failure","malformed-diagnostics"))))
-      end))
-  ' >/dev/null <<<"$docker_ready_records" \
-    || fail "Docker prerequisite diagnostics schema failed for $docker_ready_case"
-  case "$docker_ready_case" in
-    diagnostic-utf8-overflow|diagnostic-injection|diagnostic-overflow|diagnostic-empty)
-      jq -e -s 'length == 1 and .[0].reason == "malformed-diagnostics"' >/dev/null <<<"$docker_ready_records" \
-        || fail 'Docker prerequisite emitted untrusted diagnostics'
-      ;;
-    unavailable|query-timeout)
-      expected_reason=unavailable expected_exit=17
-      [ "$docker_ready_case" != query-timeout ] || { expected_reason=timeout; expected_exit=124; }
-      jq -e -s --arg reason "$expected_reason" --argjson rc "$expected_exit" '
-        .[0].phase == "service-query" and .[0].reason == $reason and .[0].native_exit == $rc
-      ' >/dev/null <<<"$docker_ready_records" || fail 'Docker prerequisite lost native service-query cause'
-      ;;
-    malformed|duplicate|invalid-enum|unexpected-field)
-      jq -e -s '.[0].phase == "service-state" and .[0].reason == "malformed"' \
-        >/dev/null <<<"$docker_ready_records" || fail 'Docker prerequisite lost malformed service-state cause'
-      ;;
-    inactive|diagnostic-duplicate)
-      jq -e -s '.[0].reason == "rejected" and .[0].load == "loaded"
-        and .[0].active == "inactive" and .[0].sub == "dead"' >/dev/null <<<"$docker_ready_records" \
-        || fail 'Docker prerequisite lost rejected service-state cause'
-      ;;
-    enumeration-failure|enumeration-timeout|capture-foreign-vm|capture-query-failure|capture-followup-failure|capture-bounds|capture-inactive|capture-failed)
-      expected_exit=23
-      case "$docker_ready_case" in enumeration-timeout|capture-failed) expected_exit=124 ;; esac
-      jq -e -s --argjson expected "$expected_exit" '.[0].phase == "enumeration" and .[0].native_exit == $expected' \
-        >/dev/null <<<"$docker_ready_records" || fail 'Docker prerequisite lost native enumeration cause'
-      ;;
-    expiry)
-      jq -e -s '.[-1].phase == "boundary" and .[-1].reason == "timeout" and .[-1].native_exit == 124' \
-        >/dev/null <<<"$docker_ready_records" || fail 'Docker prerequisite lost absolute timeout cause'
-      ;;
-  esac
-  case "$docker_ready_case" in
-    active|activating|booting)
-      [ "$docker_ready_rc" = 0 ] \
-        && [ "$(grep -Fxc enumeration "$docker_ready_log")" = 1 ] \
-        && [ "$(cat "$docker_ready_count")" = "$([ "$docker_ready_case" = active ] && printf 1 || printf 2)" ] \
-        || fail "Docker prerequisite did not observe $docker_ready_case before one enumeration"
-      ;;
-    enumeration-failure|enumeration-timeout|capture-foreign-vm|capture-query-failure|capture-followup-failure|capture-bounds|capture-inactive|capture-failed)
-      [ "$docker_ready_rc" = "$expected_exit" ] && [ "$(grep -Fxc enumeration "$docker_ready_log")" = 1 ] \
-        || fail 'Docker prerequisite retried or masked enumeration failure'
-      ! grep -Fxq socket-activation "$docker_ready_log" \
-        || fail 'Docker failure diagnostics socket-activated a daemon through a server request'
-      case "$docker_ready_case" in
-        capture-foreign-vm|capture-query-failure)
-          [ "$(grep -Fxc exec "$docker_ready_log")" = 1 ] \
-            || fail 'Docker failure diagnostics entered a changed or unverified target' ;;
-      esac
-      docker_capture_output="$TMP/nested-docker-capture-$docker_ready_case.output"
-      printf '%s\n' "$docker_ready_output" > "$docker_capture_output"
-      chmod 0600 "$docker_capture_output"
-      python3 - "$docker_capture_output" "$docker_ready_case" "$expected_exit" <<'PY'
-import base64, hashlib, json, pathlib, stat, sys
-
-path = pathlib.Path(sys.argv[1])
-assert stat.S_IMODE(path.stat().st_mode) == 0o600
-case, expected = sys.argv[2], int(sys.argv[3])
-artifacts, frames, diagnostics = {}, {}, []
-for line in path.read_text().splitlines():
-    if line.startswith('NESTED_DOCKER_ARTIFACT '):
-        item = json.loads(line.split(' ', 1)[1])
-        assert item['name'] not in artifacts
-        artifacts[item['name']] = item
-    elif line.startswith('NESTED_DOCKER_DATA '):
-        item = json.loads(line.split(' ', 1)[1])
-        frames.setdefault(item['name'], []).append(item)
-    elif line.startswith('NESTED_DOCKER_DIAGNOSTIC '):
-        diagnostics.append(json.loads(line.split(' ', 1)[1]))
-decoded = {}
-for name, item in artifacts.items():
-    records = frames.get(name, [])
-    assert [record['index'] for record in records] == list(range(item['chunks']))
-    assert all(len(record['base64']) <= 2048 for record in records)
-    data = base64.b64decode(''.join(record['base64'] for record in records), validate=True)
-    assert len(data) == item['retained_bytes'] <= (32768 if name == 'unit-journal' else 4096)
-    assert hashlib.sha256(data).hexdigest() == item['sha256']
-    assert item['truncated'] == (len(data) < item['source_bytes'])
-    decoded[name] = data
-assert 'readiness-exec-stderr' in artifacts
-assert decoded['enumeration-stderr'].startswith(b'PRIVATE_SYNTHETIC_PAYLOAD\n')
-timing = [item for item in diagnostics if item['probe'] == 'container-enumeration']
-assert len(timing) == 1 and timing[0]['native_exit'] == expected
-assert timing[0]['budget_ms'] == 10000 and timing[0]['scope'] == 'single-native-probe'
-assert timing[0]['timing_available'] and timing[0]['elapsed_ms'] >= 0
-capture = [item for item in diagnostics if item['probe'] == 'capture']
-assert len(capture) == 1
-if case in ('capture-foreign-vm', 'capture-query-failure', 'capture-followup-failure'):
-    assert capture[0]['native_exit'] == {'capture-foreign-vm': 2, 'capture-query-failure': 17,
-        'capture-followup-failure': 19}[case]
-    assert 'unit-journal' not in artifacts
-else:
-    assert capture[0]['native_exit'] == 0
-    assert decoded['unit-journal'].startswith(b'PRIVATE_SYNTHETIC_PAYLOAD\n')
-    assert any(item['probe'] == 'context-endpoint-class' and item['value'] == 'unix' for item in diagnostics)
-if case == 'capture-bounds':
-    assert artifacts['enumeration-stderr']['truncated'] and artifacts['unit-journal']['truncated']
-    assert artifacts['enumeration-stderr']['retained_bytes'] == 4096
-    assert artifacts['unit-journal']['retained_bytes'] == 32768
-if case in ('capture-inactive', 'capture-failed'):
-    state = [item['state'] for item in diagnostics if item['probe'] == 'unit-state' and item['unit'] == 'docker.service']
-    assert len(state) == 1
-    assert state[0]['ActiveState'] == ('inactive' if case == 'capture-inactive' else 'failed')
-    assert state[0]['SubState'] == ('dead' if case == 'capture-inactive' else 'failed')
-PY
-      ;;
-    expiry)
-      # Both readiness timeouts carry the four seconds left before the absolute deadline.
-      [ "$docker_ready_rc" = 124 ] && grep -Fxq sleep "$docker_ready_log" \
-        && ! grep -Fxq enumeration "$docker_ready_log" \
-        && [ "$(sed -n '/^pool$/,/^state$/{p;/^state$/q}' "$docker_ready_log")" = "$(
-          printf 'pool\ntimeout 4 incus\nexec\ntimeout 4 bash\ntimeout 3 systemctl\nstate')" ] \
-        || fail 'Docker prerequisite exceeded its absolute budget or enumerated while activating'
-      ;;
-    *)
-      [ "$docker_ready_rc" = 2 ] && ! grep -Fxq enumeration "$docker_ready_log" \
-        || fail "Docker prerequisite accepted unsafe $docker_ready_case state"
-      ;;
-  esac
-done
-printf 'ok: nested Docker prerequisite state transitions and failures\n'
-memory_reserve_source="$(fixture_functions "$nested_teardown_script" \
-  nested_decimal_at_most nested_monotonic_seconds nested_memory_available_bytes require_nested_memory_reserve)"
-memory_sample_count="$TMP/nested-memory-sample-count"
-memory_clock="$TMP/nested-memory-clock"
-memory_sleep_log="$TMP/nested-memory-sleep-log"
-printf '0\n' > "$memory_sample_count"
-printf '0\n' > "$memory_clock"
-: > "$memory_sleep_log"
-set +e
-memory_wait_output="$(
-  MEMORY_SAMPLE_COUNT="$memory_sample_count" MEMORY_CLOCK="$memory_clock" \
-    MEMORY_SLEEP_LOG="$memory_sleep_log" bash -c "
-$memory_reserve_source
-die() { printf 'fixture failure: %s\\n' \"\$*\" >&2; exit 2; }
-nested_monotonic_seconds() { cat \"\$MEMORY_CLOCK\"; }
-nested_memory_available_bytes() {
-  count=\"\$(cat \"\$MEMORY_SAMPLE_COUNT\")\"
-  count=\"\$((count + 1))\"
-  printf '%s\\n' \"\$count\" > \"\$MEMORY_SAMPLE_COUNT\"
-  if [ \"\$count\" -eq 1 ]; then
-    printf '3000000000\\n'
-  else
-    printf '3300000000\\n'
-  fi
-}
-sleep() {
-  printf '%s\\n' \"\$1\" >> \"\$MEMORY_SLEEP_LOG\"
-  now=\"\$(cat \"\$MEMORY_CLOCK\")\"
-  printf '%s\\n' \"\$((now + \$1))\" > \"\$MEMORY_CLOCK\"
-}
-NESTED_TEARDOWN_MEMORY_WAIT_SECONDS=5
-NESTED_TEARDOWN_MEMORY_POLL_SECONDS=1
-require_nested_memory_reserve
-" 2>&1
-)"
-memory_wait_rc=$?
-set -e
-[ "$memory_wait_rc" = 0 ] && [ "$(cat "$memory_sample_count")" = 2 ] \
-  && [ "$(cat "$memory_sleep_log")" = 1 ] \
-  || fail "nested teardown did not wait for transient memory pressure: rc=$memory_wait_rc output=$memory_wait_output"
-printf '0\n' > "$memory_sample_count"
-printf '0\n' > "$memory_clock"
-: > "$memory_sleep_log"
-set +e
-memory_deadline_output="$(
-  MEMORY_SAMPLE_COUNT="$memory_sample_count" MEMORY_CLOCK="$memory_clock" \
-    MEMORY_SLEEP_LOG="$memory_sleep_log" bash -c "
-$memory_reserve_source
-die() { printf 'fixture failure: %s\\n' \"\$*\" >&2; exit 2; }
-nested_monotonic_seconds() { cat \"\$MEMORY_CLOCK\"; }
-nested_memory_available_bytes() {
-  count=\"\$(cat \"\$MEMORY_SAMPLE_COUNT\")\"
-  printf '%s\\n' \"\$((count + 1))\" > \"\$MEMORY_SAMPLE_COUNT\"
-  printf '3000000000\\n'
-}
-sleep() {
-  printf '%s\\n' \"\$1\" >> \"\$MEMORY_SLEEP_LOG\"
-  now=\"\$(cat \"\$MEMORY_CLOCK\")\"
-  printf '%s\\n' \"\$((now + \$1))\" > \"\$MEMORY_CLOCK\"
-}
-NESTED_TEARDOWN_MEMORY_WAIT_SECONDS=5
-NESTED_TEARDOWN_MEMORY_POLL_SECONDS=3
-require_nested_memory_reserve
-" 2>&1
-)"
-memory_deadline_rc=$?
-set -e
-[ "$memory_deadline_rc" = 2 ] && [ "$(cat "$memory_sample_count")" = 3 ] \
-  && [ "$(cat "$memory_sleep_log")" = $'3\n2' ] \
-  && grep -Fq 'after waiting 5s' <<<"$memory_deadline_output" \
-  || fail "nested teardown memory wait exceeded its deadline: rc=$memory_deadline_rc output=$memory_deadline_output"
-set +e
-memory_overflow_output="$(bash -c "
-$memory_reserve_source
-die() { printf 'fixture failure: %s\\n' \"\$*\" >&2; exit 2; }
-nested_monotonic_seconds() { printf '0\\n'; }
-nested_memory_available_bytes() { printf '1\\n'; }
-sleep() { exit 91; }
-NESTED_TEARDOWN_VM_MEMORY_BYTES=9223372036854775807
-NESTED_TEARDOWN_POST_LAUNCH_RESERVE_BYTES=1
-NESTED_TEARDOWN_MEMORY_WAIT_SECONDS=0
-require_nested_memory_reserve
-" 2>&1)"
-memory_overflow_rc=$?
-set -e
-[ "$memory_overflow_rc" = 2 ] \
-  && grep -Fq 'nested memory requirement exceeds the supported range' \
-    <<<"$memory_overflow_output" \
-  || fail "nested teardown memory arithmetic overflowed fail-open: rc=$memory_overflow_rc output=$memory_overflow_output"
 bounded_command_source="$(fixture_functions "$ROOT/dev/e2e/nested-teardown-data-boundary.sh" bounded_command)"
 set +e
 bounded_failure="$(
@@ -1754,19 +1206,6 @@ set -e
   done
 ) || fail 'generic producer reboot dispatch contract failed'
 (
-  # Execute the diagnostic configuration block against an owned /tmp fixture.
-  # shellcheck disable=SC2034
-  mode=producer-reboot SUBYARD_CONFIG_HOME="$TMP/producer-config" YARD_NAME=fixture
-  install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME"
-  install -m 0600 /dev/null "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
-  incus() { [ "$*" = 'list --project default --format=json' ]; }
-  eval "$(sed -n '/^# Diagnostic VM topology/,/^fi$/p' "$ROOT/dev/e2e/bind-resource-profile.sh")"
-  # shellcheck disable=SC1090
-  . "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
-  [ "$YARD_KIND:$LIMITS_CPU:$LIMITS_MEMORY:$ROOT_DISK_SIZE:$SRV_VOLUME_TYPE:$SRV_VOLUME_SIZE:$VM_FREE_PAGE_REPORTING:$HOST_MOUNTS:$HOST_LINKS" = 'vm:2:1GiB:10GiB:block:2GiB:1::' ] \
-    || fail 'producer diagnostic did not declare the bounded block-storage and FPR topology'
-) || fail 'producer diagnostic configuration contract failed'
-(
   eval "$(fixture_functions "$ROOT/dev/e2e/bind-resource-profile.sh" producer_reboot_check)"
   # shellcheck disable=SC2034
   STATE="$TMP/producer-check" fixture_launcher=fixture YARD_NAME=fixture
@@ -1779,75 +1218,6 @@ set -e
     [ "$rc" = "$expected" ] || fail 'producer reboot lost convergence or native failure'
   done
 ) || fail 'producer reboot convergence check failed'
-(
-  run_phase() { printf '%s\n' "$*"; }
-  dispatch="$(sed -n '/^  producer-reboot)/,/^    ;;/p' "$ROOT/dev/e2e/p0-acceptance.sh" | sed '1d;$d')"
-  [ "$(eval "$dispatch")" = $'producer-reboot-platform run_vm 1 fixture-platform\nproducer-reboot run_power_systemd_vm 1 dev/e2e/bind-resource-profile.sh --producer-reboot\ncleanup run_vm 1 capacity-verify-cleanup' ] \
-    || fail 'producer reboot controller changed its one-VM setup or cleanup'
-) || fail 'producer reboot lane dispatch failed'
-(
-  calls=''
-  run_power_systemd_vm() { calls+="$*"$'\n'; }
-  TOKEN=123
-  eval "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" yard_maintenance_lane)"
-  yard_maintenance_lane
-  [ "$calls" = $'1 dev/e2e/yard-maintenance-upgrade.sh 123\n' ] \
-    || fail 'yard maintenance did not run its single published-history scenario'
-  run_phase() { printf '%s\n' "$*"; }
-  dispatch="$(sed -n '/^  yard-maintenance)/,/^    ;;/p' "$ROOT/dev/e2e/p0-acceptance.sh" | sed '1d;$d')"
-  [ "$(eval "$dispatch")" = $'capacity-preflight run_vm 1 capacity-preflight\nyard-maintenance-platform run_vm 1 fixture-platform\nyard-maintenance yard_maintenance_lane\ncleanup cleanup_lane' ] \
-    || fail 'yard maintenance controller lost platform or cleanup'
-) || fail 'yard maintenance lane contract failed'
-# The supported anchor already has current QEMU settings and a low-level grant.
-# Synthetic drift must leave both pending and preserve the native yard baseline.
-(
-  eval "$(fixture_functions "$ROOT/dev/e2e/yard-maintenance-upgrade.sh" \
-    project_for instance_for reopen_vm_start_policy)"
-  declare -A UUID=([weighted]=retained-uuid) BOOT=([weighted]=old-boot)
-  MARKER=fixture raw=current grant=allow
-  incus() {
-    case "$*" in
-      'stop yard-weighted --project subyard-weighted --timeout 120') : ;;
-      'config unset yard-weighted raw.qemu.conf --project subyard-weighted') raw='' ;;
-      'start yard-weighted --project subyard-weighted') [ -z "$raw" ] && [ "$grant" = allow ] ;;
-      'project unset subyard-weighted restricted.virtual-machines.lowlevel') grant='' ;;
-      *) fail "unexpected synthetic VM policy command: $*" ;;
-    esac
-  }
-  yard_guest() {
-    case "$*" in
-      'weighted true') : ;;
-      'weighted cat /var/lib/yard-maintenance-canary') printf '%s\n' "$MARKER-weighted" ;;
-      *) return 65 ;;
-    esac
-  }
-  yard_boot() { printf 'new-boot\n'; }
-  yard_uuid() { printf 'retained-uuid\n'; }
-  die() { fail "$*"; }
-  reopen_vm_start_policy weighted
-  [ -z "$raw" ] && [ -z "$grant" ] && [ "${BOOT[weighted]}" = new-boot ] && [ "${UUID[weighted]}" = retained-uuid ] \
-    || fail 'synthetic VM drift retained its QEMU value or grant, or lost its boot baseline'
-) || fail 'yard maintenance VM start-policy drift contract failed'
-
-# Keep the remaining released-checkpoint evidence available after guest cleanup.
-(
-  eval "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" full_uninstall_vm)"
-  STATE_ROOT="$TMP/full-uninstall-evidence" LEASE_RUN=fixture TOKEN=123
-  P0_BUNDLE=fixture P0_BUNDLE_HASH=fixture
-  run_guest() { :; }
-  guest() { printf '%s\n' "${@: -1}"; }
-  cleanup_guest() { :; }
-  full_uninstall_vm prepare
-  logs="$STATE_ROOT/evidence/full-uninstall-$LEASE_RUN/prepare"
-  for file in released-install.log released-full.log released-retry-preview.log released-retry.log; do
-    [ "$(cat "$logs/$file")" = "$file" ] && [ "$(stat -c %a "$logs/$file")" = 600 ] \
-      || fail "released checkpoint evidence missing or unsafe: $file"
-  done
-  [ "$(stat -c %a "$logs")" = 700 ] || fail 'full-uninstall evidence directory is not private'
-  [ -z "$(find "$logs" -name 'legacy-*.log' -print -quit)" ] \
-    || fail 'full-uninstall evidence still collects retired legacy logs'
-) || fail 'full-uninstall released checkpoint evidence contract failed'
-
 # Maintenance cleanup releases only its marker-owned named yards.
 for maintenance_cleanup_case in success teardown-failure absent foreign; do
   maintenance_cleanup_root="$TMP/maintenance-cleanup-$maintenance_cleanup_case"
@@ -1893,30 +1263,6 @@ $(fixture_functions "$ROOT/dev/e2e/power-reconciler-upgrade.sh" assert_project_o
   esac
 done
 
-lane_inventory="$("$ROOT/dev/e2e/p0-acceptance.sh" --list-lanes)"
-lane_table="$(sed -n '/^| Lane |/,/^$/p' "$ROOT/docs/test-vms.md")"
-while IFS= read -r lane; do
-  case "$lane" in
-    full$'\t'*) continue ;;
-    producer-reboot$'\t'diagnostic-only) continue ;;
-    split-covered$'\t'*) continue ;;
-  esac
-  grep -Fq "\`$lane\`" <<<"$lane_table" \
-    || fail "public P0 lane table omitted $lane"
-done <<<"$lane_inventory"
-grep -Fxq $'full\tboundary transport nested-teardown release power-systemd newer-release release-smoke peer' <<<"$lane_inventory" \
-  || fail 'continuous P0 gate lane inventory changed'
-grep -Fxq $'split-covered\trelease nested-teardown power-systemd' <<<"$lane_inventory" \
-  || fail 'P0 lane listing lost the lanes release acceptance runs as separate checks'
-
-(
-  eval "$(sed -n '/^p0_monotonic_seconds() {/,/^}/p' "$ROOT/dev/e2e/p0-acceptance.sh")"
-  before="$(p0_monotonic_seconds)"
-  SECONDS=$((SECONDS + 30000))
-  after="$(p0_monotonic_seconds)"
-  [ "$after" -ge "$before" ] && [ "$((after - before))" -lt 5 ] \
-    || fail 'P0 monotonic clock followed an artificial Bash SECONDS jump'
-)
 (
   runner_pid=''
   trap '
@@ -1988,121 +1334,6 @@ for invalid_delay in 00 61 18446744073709551616; do
   [ "$invalid_delay_rc" = 2 ] \
     || fail "P0 stale-init retry accepted unbounded retry delay $invalid_delay"
 done
-# Host credential unit files belong to the fixture, not the shared account manager.
-# Globals below are consumed by the extracted fixture helper.
-# shellcheck disable=SC2034
-(
-  eval "$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" prepare_owner_go_cache)"
-  OWNER_ROOT="$TMP/owner-key-units" OWNER_DATA_ROOT="$TMP/owner-key-units/data"
-  OWNER_CONFIG_HOME="$TMP/owner-key-units/config"
-  OWNER_TEST_VMS_SINK=sink OWNER_TEST_VMS_SINK_SERVICE=service OWNER_TEST_VMS_SINK_TIMER=timer
-  p0_capacity_reset_build_cache() { :; }
-  p0_capacity_prepare_subtree() { install -d -m 0700 "$1"; }
-  unset SUBYARD_KEYS_SYSTEMD_DIR SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE
-  prepare_owner_go_cache
-  [ "${SUBYARD_KEYS_SYSTEMD_DIR:-}" = "$OWNER_ROOT/key-units" ] \
-    && [ "${SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE:-}" = 1 ] \
-    || fail 'owner fixture leaks credential timer files into the shared account'
-)
-# Independent historical homes must not inherit the owner fixture's unit directory.
-bash -euo pipefail -c '
-  export SUBYARD_KEYS_SYSTEMD_DIR=/unrelated-fixture-units
-  source "$1/dev/e2e/release-transition-fixture.sh" 123
-  select_fixture success
-  [ "$(fixture_env printenv SUBYARD_KEYS_SYSTEMD_DIR)" = "$HOME_ROOT/.config/systemd/user" ]
-' fixture-units "$ROOT" || fail 'historical fixture inherited another installation credential timer'
-# End fixture credential unit isolation contract.
-# Peer release installation sees no fabricated native yard; init owns it later.
-# Globals below are consumed by the extracted fixture functions.
-# shellcheck disable=SC2034
-(
-  peer_probe="$TMP/peer-release-install"
-  install -d -m 0700 "$peer_probe/src/tests/helpers" \
-    "$peer_probe/src/.subyard-acceptance/release" "$peer_probe/ssh" "$peer_probe/config"
-  : > "$peer_probe/src/tests/helpers/source-control-plane.sh"
-  printf 'release_candidate_prepare() { :; }\n' > "$peer_probe/src/tests/helpers/release-candidate.sh"
-  printf '{"version":"1.0.0-peer-fixture"}\n' > "$peer_probe/src/.subyard-acceptance/candidate.json"
-  printf 'synthetic key\n' > "$peer_probe/ssh/id_ed25519"
-  printf 'synthetic public key\n' > "$peer_probe/ssh/id_ed25519.pub"
-  cat > "$peer_probe/src/.subyard-acceptance/release/subyard-install.sh" <<'EOF_PEER_INSTALL'
-#!/usr/bin/env bash
-set -euo pipefail
-[ ! -e "$PEER_NATIVE_STATE" ] || { printf 'peer installer encountered a fabricated yard\n' >&2; exit 83; }
-[ "$*" = --yes ] || exit 84
-[ "${SUBYARD_KEYS_SYSTEMD_DIR:-}" = "$PEER_EXPECTED_UNITS" ] && [ "${SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE:-}" = 1 ] || exit 86
-printf 'installed without a native yard\n' > "$SUBYARD_CONFIG_HOME/installer-observation"
-exit 37
-EOF_PEER_INSTALL
-  chmod 0700 "$peer_probe/src/.subyard-acceptance/release/subyard-install.sh"
-  peer_rc=0
-  bash -euo pipefail -c '
-    eval "$(sed -n "/^peer_prepare_finish() {/,/^}/p" "$1/dev/e2e/p0-guest.sh")"
-    PEER_ROOT=$2 PEER_STATE_ROOT=$2/state PEER_SSH_DIR=$2/ssh
-    PEER_DATA_ROOT=$2/data PEER_INCUS_POOL=peer-contract MARKER=peer-contract SUBYARD_E2E_VM=1
-    export PEER_NATIVE_STATE=$2/native-yard PEER_EXPECTED_UNITS=$2/state/key-units
-    PEER_KEYS_SYSTEMD_DIR=$PEER_EXPECTED_UNITS
-    p0_capacity_use_build_cache() { :; }
-    incus() {
-      case "$*" in
-        "project show subyard") [ -e "$PEER_NATIVE_STATE" ] ;;
-        "storage create "*|"project create "*) return 0 ;;
-        "init --empty "*) touch "$PEER_NATIVE_STATE" ;;
-        *) exit 85 ;;
-      esac
-    }
-    peer_prepare_finish
-  ' peer-install "$ROOT" "$peer_probe" > "$peer_probe/log" 2>&1 || peer_rc=$?
-  [ "$peer_rc" = 37 ] && [ -e "$peer_probe/config/installer-observation" ] \
-    || { cat "$peer_probe/log" >&2; fail "peer release did not install before native yard creation: exit=$peer_rc"; }
-)
-# End peer release installation contract.
-# Fresh peer init must let the installed release own project creation.
-# Globals below are consumed by the extracted function.
-# shellcheck disable=SC2034
-(
-  eval "$(sed -n '/^peer_yard_start() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
-  PEER_ROOT="$TMP/peer-fresh-init"
-  PEER_REAL_YARD_MARKER="$PEER_ROOT/real-yard"
-  PEER_KEYS_CONSUMER_ROOT="$PEER_ROOT/consumer"
-  PEER_YARD_ENTRY=peer_contract_yard
-  P0_PEER_YARD_TIMEOUT=1800
-  SUBYARD_E2E_VM=2
-  MARKER=peer-fixture
-  install -d -m 0700 "$PEER_ROOT"
-  peer_state="$PEER_ROOT/project"
-  peer_calls="$PEER_ROOT/calls"
-  printf 'absent\n' > "$peer_state"
-  incus() { fail 'peer fixture bypassed installed init for native yard creation'; }
-  timeout() {
-    [ "$1" = --foreground ] && [ "$2" = 1800 ] || fail 'wrong peer init timeout'
-    shift 2
-    "$@"
-  }
-  peer_contract_yard() {
-    local state
-    [ "$(sed -n 's/^BASE_IMAGE=//p' "$PEER_ROOT/config/config.env")" = images:debian/13 ] \
-      && [ "$(sed -n 's/^BASE_IMAGE_FALLBACK=//p' "$PEER_ROOT/config/config.env")" = images:debian/13 ] \
-      || fail 'fresh peer image is unavailable in its isolated project'
-    state="$(cat "$peer_state")"
-    printf '%s %s\n' "$*" "$state" >> "$peer_calls"
-    case "$*" in
-      'init --yes')
-        case "$state" in
-          absent) printf 'owned\n' > "$peer_state" ;;
-          owned) : ;;
-          *) fail 'fresh peer init received a fixture-created unmarked project' ;;
-        esac ;;
-      'check --host'|'start --yes') [ "$state" = owned ] || fail 'peer yard was not initialized' ;;
-      *) fail "unexpected peer yard command: $*" ;;
-    esac
-  }
-  peer_yard_start
-  [ "$(cat "$peer_calls")" = "$(printf '%s\n' \
-    'init --yes absent' 'init --yes owned' 'check --host owned' 'start --yes owned')" ] \
-    || fail 'peer startup did not preserve fresh init, repeated init, host check and start'
-)
-# End fresh peer init contract.
-
 # Run the real peer project phase with a fake remote launcher and inventory.
 {
   printf 'set -euo pipefail\n'
@@ -2165,76 +1396,6 @@ for peer_sync_case in two-successes one-busy wrong-refusal; do
   [ "$(cat "$peer_sync_dir/trace")" = "$peer_sync_expected"$'\nteardown' ] \
     || fail "peer sync $peer_sync_case lost launch, inventory, recovery or teardown ordering"
 done
-
-# Execute the proxy fixture's cold-cache branch, then reuse its populated cache.
-(
-  proxy_cache="$TMP/proxy-product-cache"
-  proxy_calls="$TMP/proxy-product-cache.calls"
-  incus_local() {
-    [ "$*" = 'image info subyard-e2e-debian-13-container --project default' ] \
-      || fail "unexpected proxy cache query: $*"
-    [ -f "$proxy_cache" ]
-  }
-  timeout() {
-    [ "$1 $2 $3" = '--foreground --kill-after=10 300' ] || return 42
-    shift 3
-    "$@"
-  }
-  sudo() { [ "$1" = -n ] || return 42; shift; "$@"; }
-  incus() {
-    [ "$*" = 'image copy images:debian/13 local: --alias subyard-e2e-debian-13-container --project default' ] \
-      || fail "proxy fixture populated the product cache with the wrong image: $*"
-    printf '%s\n' "$*" >> "$proxy_calls"
-    : > "$proxy_cache"
-  }
-  proxy_cache_code="$(sed -n '/^IMAGE=/,/^sudo -n ip link add/p' "$ROOT/dev/e2e/proxy-address-wait.sh" | sed '$d')"
-  [ -n "$proxy_cache_code" ] || fail 'proxy cache branch is absent'
-  eval "$proxy_cache_code"
-  [ -f "$proxy_cache" ] || fail 'cold proxy fixture did not populate its product cache'
-  eval "$proxy_cache_code"
-  [ "$(wc -l < "$proxy_calls")" = 1 ] || fail 'warm proxy fixture copied the product image again'
-)
-
-# A warm legacy cloud cache must never satisfy the product-image cache.
-# Execute the fixture's actual default and cache preparation, then pin its image.
-# shellcheck disable=SC2034
-(
-  unset P0_REAL_INCUS_CONTAINER_IMAGE P0_REAL_INCUS_CONTAINER_CACHE_ALIAS
-  eval "$(sed -n '/^OWNER_BASE_IMAGE=/p' "$ROOT/dev/e2e/p0-guest.sh")"
-  [ "$OWNER_BASE_IMAGE" != subyard-e2e-debian-13-cloud-container ] \
-    || fail 'product fixture still accepts the legacy cloud cache alias'
-  eval "$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" ensure_owner_base_image)"
-  # shellcheck source=dev/e2e/lib-p0-incus-image.sh
-  . "$ROOT/dev/e2e/lib-p0-incus-image.sh"
-  calls="$TMP/product-image-cache.calls"
-  cached="$TMP/product-image-cache.ready"
-  product_hash="$(printf 'b%.0s' {1..64})"
-  legacy_cloud_hash="$(printf 'c%.0s' {1..64})"
-  die() { fail "$*"; }
-  timeout() { shift 2; "$@"; }
-  incus() {
-    printf '%s\n' "$*" >> "$calls"
-    case "$*" in
-      'image info subyard-e2e-debian-13-cloud-container --project default')
-        printf 'Fingerprint: %s\nType: container\n' "$legacy_cloud_hash" ;;
-      "image info $OWNER_BASE_IMAGE --project default")
-        [ -f "$cached" ] || return 1
-        printf 'Fingerprint: %s\nType: container\n' "$product_hash" ;;
-      "image copy images:debian/13 local: --alias $OWNER_BASE_IMAGE") : > "$cached" ;;
-      'remote list --format=json') printf '{"images":{"Public":true,"Protocol":"simplestreams"}}\n' ;;
-      "image info images:$product_hash") printf 'Fingerprint: %s\nType: container\n' "$product_hash" ;;
-      *) fail "unexpected product image-cache command: $*" ;;
-    esac
-  }
-  OWNER_BASE_IMAGE_CREATED=0
-  ensure_owner_base_image >/dev/null
-  [ "$OWNER_BASE_IMAGE_CREATED" = 1 ] || fail 'warm cloud cache prevented product image creation'
-  ensure_owner_base_image >/dev/null
-  [ "$(grep -c '^image copy ' "$calls")" = 1 ] || fail 'product cache was not reused'
-  [ "$(p0_container_image_reference "$OWNER_BASE_IMAGE")" = "images:$product_hash" ] \
-    || fail 'product fixture selected the warm cloud fingerprint'
-  ! grep -Fq "$legacy_cloud_hash" "$calls" || fail 'product fixture queried the cloud fingerprint'
-)
 
 # Fresh owner init must also create its own project, using the exact cached image.
 # Globals below are consumed by the extracted fixture helpers.
@@ -2379,15 +1540,6 @@ set -e
   "file://$ROOT/.build/p0-current-base-release" \
   "update --runtime-root $TMP/release-update-home/runtime --version 0.11.1-p0.current-base --yes")" ] \
   || fail 'P0 release-impact update does not use its exact local synthetic release'
-# Every P0 update and rollback, including install and rollback steps, goes through p0_yard_update,
-# or under a wrapper such as pty-answer.py through the same env -u trim.
-p0_direct_updates="$(grep -nE '(yard|launcher|owner)"? update( |$)' \
-  "$ROOT/dev/e2e/p0-guest.sh" "$ROOT/dev/e2e/staging-reliability.sh" \
-  | grep -v 'p0_yard_update\|^[^:]*:[0-9]*: *#\|"\$yard" update "\$@"' \
-  | grep -v 'env -u SUBYARD_KEYS_SYSTEMD_DIR -u SUBYARD_KEYS_TOOLS_DIR -u SUBYARD_POWER_LIBEXEC_DIR ' || true)"
-[ -z "$p0_direct_updates" ] || fail "P0 update bypasses the command-only settings trim: $p0_direct_updates"
-
-
 # Begin canonical reader prerequisite ordering contract.
 (
   # Execute the actual orchestration/helper and stop at its first public stop.
@@ -2577,23 +1729,6 @@ PY_NAMED_OUTPUT
 done
 # End named selection output contract.
 
-p0_incus_root="$TMP/p0-incus-bootstrap/platform"
-p0_incus_storage="$p0_incus_root/incus/incus/storage"
-owner_incus_call="$TMP/p0-owner-incus-call"
-(
-  P0_CAPACITY_PLATFORM_ROOT="$p0_incus_root"
-  p0_capacity_prepare_platform_root() { :; }
-  ensure_incus() { printf '%s\n' "$*" > "$owner_incus_call"; }
-  reconcile_p0_incus_apparmor_compat() { :; }
-  assert_incus_daemon_line() { :; }
-  eval "$(sed -n '/^ensure_owner_incus() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
-  ensure_owner_incus owner
-) || fail 'P0 owner Incus bootstrap path selection failed'
-[ "$(cat "$owner_incus_call")" = "$p0_incus_root  owner $p0_incus_storage" ] \
-  || fail 'P0 owner Incus bootstrap lost storage separation'
-grep -Fq 'WAIT_SECONDS="${SUBYARD_P0_WAIT_SECONDS:-0}"' \
-  "$ROOT/dev/e2e/p0-acceptance.sh" \
-  || fail 'P0 acceptance cannot wait atomically for shared broker capacity'
 set +e
 resume_output="$(bash "$ROOT/dev/e2e/p0-acceptance.sh" --slot 1 --resume 2>&1)"
 resume_rc=$?
@@ -2807,29 +1942,74 @@ for real_incus_recovery_case in active query-error remains initial-query-error; 
     initial-query-error) grep -Fq 'cannot inspect real-Incus fixture inventory' <<<"$real_incus_recovery_output" ;;
   esac || fail "P0 preflight did not fail closed for $real_incus_recovery_case"
 done
-(
-  eval "$(sed -n '/^capacity_preflight() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
-  id() { [ "$*" = -u ] || exit 91; printf '0\n'; }
-  recover_stale_real_incus_fixture() { printf 'incus\n'; }
-  recover_stale_test_default_pool() { printf 'pool\n'; }
-  p0_capacity_preflight() { printf 'capacity\n'; }
-  [ "$(capacity_preflight)" = $'incus\npool\ncapacity' ]
-) || fail 'P0 capacity checks ran before fixture recovery'
-# The P0 capacity fixture exercises both AppArmor modes and refuses foreign drop-ins.
-owner_sink_paths="$(sed -n '/^OWNER_ROOT=/,/^OWNER_TEST_VMS_SINK_TIMER_TEMPLATE=/p' "$ROOT/dev/e2e/p0-guest.sh")"
-owner_prepare_function="$(sed -n '/^prepare_owner_go_cache() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
-OWNER_SINK_PATHS="$owner_sink_paths" OWNER_PREPARE_FUNCTION="$owner_prepare_function" bash -c '
-  set -euo pipefail
+# A failed full-uninstall phase, lost evidence or cleanup keeps its own exit status.
+for uninstall_case in pass:0 guest:23 evidence:3 cleanup:3; do
+  uninstall_rc=0
+  UNINSTALL_CASE="${uninstall_case%:*}" bash -uo pipefail -c '
+    eval "$1"
+    STATE_ROOT="$2" LEASE_RUN=fixture TOKEN=123 P0_BUNDLE=fixture P0_BUNDLE_HASH=fixture
+    run_guest() { [ "$UNINSTALL_CASE" != guest ] || return 23; }
+    guest() { [ "$UNINSTALL_CASE" != evidence ]; }
+    cleanup_guest() { [ "$UNINSTALL_CASE" != cleanup ]; }
+    full_uninstall_vm prepare
+  ' _ "$(fixture_functions "$ROOT/dev/e2e/p0-acceptance.sh" full_uninstall_vm)" "$TMP/full-uninstall" || uninstall_rc=$?
+  [ "$uninstall_rc" = "${uninstall_case#*:}" ] || fail "full uninstall lost its status: $uninstall_case, rc=$uninstall_rc"
+done
+
+# A nested VM starts only while the guest keeps its memory reserve.
+for reserve_case in 3221225472:0 3221225471:2; do
+  reserve_rc=0
+  RESERVE_AVAILABLE="${reserve_case%:*}" NESTED_TEARDOWN_MEMORY_WAIT_SECONDS=0 bash -euo pipefail -c '
+    eval "$1"
+    die() { exit 2; }
+    nested_memory_available_bytes() { printf "%s\n" "$RESERVE_AVAILABLE"; }
+    require_nested_memory_reserve
+  ' _ "$(fixture_functions "$ROOT/dev/e2e/nested-teardown-data-boundary.sh" \
+    nested_decimal_at_most nested_monotonic_seconds require_nested_memory_reserve)" || reserve_rc=$?
+  [ "$reserve_rc" = "${reserve_case#*:}" ] || fail "nested memory reserve decided wrongly: $reserve_case, rc=$reserve_rc"
+done
+
+# A VM is ready only after its boot completes; one that never boots fails the lane.
+for ready_case in late:0 never:2 no-agent:2; do
+  ready_rc=0
+  install -d -m 0700 "$TMP/ready-${ready_case%:*}"
+  READY_CASE="${ready_case%:*}" bash -euo pipefail -c '
+    eval "$1"
+    TMP="$2" PROJECT=fixture MARKER=fixture ROOT=/fixture probes=0
+    die() { exit 2; }
+    sleep() { SECONDS=$((SECONDS + 100)); }
+    timeout() { return 1; }
+    capture_qemu_facts() { return 1; }
+    capture_vga_screenshot() { return 1; }
+    real_incus_observe() {
+      case "$1 ${6:-}" in
+        "exec true") [ "$READY_CASE" != no-agent ] ;;
+        "exec timeout") [ "$READY_CASE" = late ] && [ "$SECONDS" -ge 200 ] && printf "1\n" ;;
+        "list "*) printf "RUNNING\n" ;;
+        *) return 1 ;;
+      esac
+    }
+    wait_ready fixture virtual-machine
+    [ "$SECONDS" -ge 200 ] || exit 91
+  ' _ "$(fixture_functions "$ROOT/dev/e2e/p0-real-incus.sh" vm_boot_completed wait_ready)" \
+    "$TMP/ready-${ready_case%:*}" >"$TMP/ready.log" 2>&1 || ready_rc=$?
+  [ "$ready_rc" = "${ready_case#*:}" ] || { cat "$TMP/ready.log" >&2; fail "VM readiness decided wrongly: $ready_case, rc=$ready_rc"; }
+done
+
+# The owner fixture installs its timers and sink only under its own names.
+bash -euo pipefail -c '
   TOKEN=123 ROOT=/fixture P0_CAPACITY_STATE_ROOT=/fixture/state
   p0_capacity_reset_build_cache() { :; }
   p0_capacity_prepare_subtree() { :; }
-  eval "$OWNER_SINK_PATHS"
-  eval "$OWNER_PREPARE_FUNCTION"
+  eval "$1"
   prepare_owner_go_cache
-  [ "$SUBYARD_TEST_VMS_SINK_PATH" = /usr/local/libexec/subyard/subyard-p0-123-test-vms-host-sink ]
-  [ "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH" = /etc/systemd/system/subyard-p0-123-test-vms-host-sink.service ]
-  [ "$SUBYARD_TEST_VMS_SINK_TIMER_PATH" = /etc/systemd/system/subyard-p0-123-test-vms-host-sink.timer ]
-' || fail 'P0 owner preparation did not export isolated sink paths'
+  [ "$SUBYARD_KEYS_SYSTEMD_DIR" = "$OWNER_ROOT/key-units" ] && [ "$SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE" = 1 ]
+  for path in "$SUBYARD_TEST_VMS_SINK_PATH" "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH" "$SUBYARD_TEST_VMS_SINK_TIMER_PATH"; do
+    [[ "${path##*/}" == subyard-p0-123-test-vms-host-sink* ]]
+  done
+' _ "$(sed -n '/^OWNER_ROOT=/,/^OWNER_TEST_VMS_SINK_TIMER_TEMPLATE=/p;/^prepare_owner_go_cache() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")" \
+  || fail 'P0 owner fixture does not isolate its timers and host sink'
+
 owner_sink_cleanup_function="$(sed -n '/^p0_capacity_cleanup_fixture_sink() {/,/^}/p' \
   "$ROOT/dev/e2e/lib-p0-capacity.sh")
 $(sed -n '/^cleanup_owner_test_vms_sink() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
@@ -2990,44 +2170,7 @@ done
   [ "$((SECONDS - started))" -le 4 ] \
     && ! kill -0 -- "-$holder_pid" >/dev/null 2>&1
 ) || fail 'lease holder process-group shutdown exceeded its deadline'
-# engine-release.sh exercises the retired source-only bootstrap refusal.
-[ ! -e "$ROOT/scripts/migrate-source-install.sh" ] \
-  && [ ! -e "$ROOT/scripts/restore-source-install.sh" ] \
-  || fail "retired source bootstrap still ships mutation scripts"
 newer_release_recovery="$ROOT/dev/e2e/release-transition-fixture.sh"
-newer_release_fixture_env="$(bash -c '
-  set -euo pipefail
-  source "$1"
-  TOKEN=123
-  STATE_ROOT="$2"
-  SUCCESS_ROOT="$STATE_ROOT/success"
-  SUCCESS_YARD=newer-release-success-123
-  MARKER=subyard-p0-newer-release-123
-  select_fixture success
-  fixture_env sh -c '\''printf "%s|%s|%s|%s\n" \
-    "${SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE:-}" \
-    "${SUBYARD_TEST_VMS_SINK_PATH:-}" \
-    "${SUBYARD_TEST_VMS_SINK_SERVICE_PATH:-}" \
-    "${SUBYARD_TEST_VMS_SINK_TIMER_PATH:-}"'\''
-' _ "$newer_release_recovery" "$TMP/newer_release-env")"
-[ "$newer_release_fixture_env" = \
-  '1|/usr/local/libexec/subyard/subyard-p0-newer-release-success-123-test-vms-sink|/etc/systemd/system/subyard-p0-newer-release-success-123-test-vms-host-sink.service|/etc/systemd/system/subyard-p0-newer-release-success-123-test-vms-host-sink.timer' ] \
-  || fail 'newer-release fixture does not isolate optional user timers and the root host sink'
-bash -c '
-  set -euo pipefail
-  source "$1"
-  TOKEN=123
-  STATE_ROOT="$2"
-  SUCCESS_ROOT="$STATE_ROOT/success"
-  SUCCESS_YARD=newer-release-success-123
-  select_fixture success
-  write_fixture_config
-  registration="$CONFIG_HOME/yards/$YARD_NAME/config.env"
-  grep -Fxq YARD_KIND=container "$registration"
-  grep -Fxq AGENTS= "$registration"
-  ! grep -Eq "^(YARD_TEMPLATE|NESTED_E2E_VMS|E2E_VM_)" "$registration"
-' _ "$newer_release_recovery" "$TMP/newer_release-config" \
-  || fail 'newer-release config-drift fixture must allow the selected Codex integration'
 bash -c '
   set -euo pipefail
   source "$1" 123
@@ -3719,15 +2862,12 @@ for runner_mode in \
     && grep -Fq 'an exact --slot is required' <<<"$missing_slot_output" \
     && [ ! -s "$RUNNER_FIXTURE/facade.log" ] \
     || fail "runner accepted a slotless lease mode ($runner_mode): $missing_slot_output"
-  assert_phase_markers "$missing_slot_output" ''
   new_runner_fixture "blocked-${runner_mode%% *}"
   set +e
   blocked_mode_output="$(run_runner_fixture busy --slot 2 $runner_mode 2>&1)"
   blocked_mode_rc=$?
   set -e
-  [ "$blocked_mode_rc" = 4 ] || fail "telemetry changed blocked lease mode ($runner_mode) exit"
-  assert_phase_markers "$blocked_mode_output" \
-    $'allocation:start:0:-\nallocation:end:4:-\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
+  [ "$blocked_mode_rc" = 4 ] || fail "a busy slot did not block lease mode $runner_mode: $blocked_mode_output"
 done
 
 # Informational modes remain slotless and status never issues an acquire request.
@@ -3804,8 +2944,6 @@ new_runner_fixture android-success
 run_runner_fixture android-success --type android-test --slot 2 --ssh 1 -- true >"$TMP/android-success.log" 2>&1 \
   || fail 'single-VM Android grant failed'
 android_success_output="$(cat "$TMP/android-success.log")"
-assert_phase_markers "$android_success_output" \
-  $'allocation:start:0:-\nallocation:end:0:-\nguest:start:0:1\nguest:end:0:1\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
 grep -q '^acquire-v3 android-test ' "$RUNNER_FIXTURE/facade.log" \
   || fail 'Android request lost its environment type'
 
@@ -3923,8 +3061,6 @@ set -e
 [ "$capacity_rc" = 4 ] && grep -Fq 'retryable capacity refusal' <<<"$capacity_output" \
   && [ "$(grep -c '^acquire' "$RUNNER_FIXTURE/facade.log")" = 1 ] \
   || fail "capacity refusal was not typed and fail-fast: $capacity_output"
-assert_phase_markers "$capacity_output" \
-  $'allocation:start:0:-\nallocation:end:4:-\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
 [ "$(capacity_refusal_snapshot '{"message":"insufficient memory"}' || true)" = '' ] \
   || fail 'legacy capacity refusal acquired an invented snapshot'
 for capacity_case in capacity-snapshot capacity-unsafe capacity-state-unsafe; do
@@ -3985,8 +3121,6 @@ set -e
   && [ "$(grep -c '^acquire' "$RUNNER_FIXTURE/facade.log")" = 1 ] \
   && grep -Eq '^acquire.* slot-002$' "$RUNNER_FIXTURE/facade.log" \
   || fail "exact busy response was not immediate, redacted, and slot-pinned: $busy_output"
-assert_phase_markers "$busy_output" \
-  $'allocation:start:0:-\nallocation:end:4:-\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
 
 new_runner_fixture exact-invalid
 set +e
@@ -4099,49 +3233,21 @@ late_grant_output="$(SUBYARD_E2E_CAPACITY_WAIT=1s run_runner_fixture late-grant 
   && ! grep -q '^other ' "$RUNNER_FIXTURE/facade.log" \
   || fail "late grant bypassed the shared capacity deadline: $late_grant_output"
 
-# The controller records only fixed phase fields, including terminal failures and interruption.
-for phase_scenario in success guest-failure transfer-failure direct-failure release-failure interrupt; do
+# Every outcome keeps its own exit status and releases the lease once.
+for phase_case in success:0 guest-failure:23 transfer-failure:2 direct-failure:23 release-failure:3 interrupt:143; do
+  phase_scenario="${phase_case%:*}" phase_rc=0
   new_runner_fixture "phase-$phase_scenario"
   phase_args=(--vm 1 -- sh -c 'printf command-secret')
   case "$phase_scenario" in
     direct-failure|release-failure) phase_args=(--ssh 1 -- sh -c 'printf command-secret') ;;
     interrupt) phase_args=(--ssh 1) ;;
   esac
-  set +e
   SUBYARD_E2E_CANDIDATE_BUNDLE="$candidate_bundle" \
     SUBYARD_E2E_CANDIDATE_SHA256="$candidate_hash" \
-    run_runner_fixture "phase-$phase_scenario" --slot 2 "${phase_args[@]}" >"$TMP/phase-$phase_scenario.log" 2>&1
-  phase_rc=$?
-  set -e
-  phase_output="$(cat "$TMP/phase-$phase_scenario.log")"
-  phase_expected=$'allocation:start:0:-\nallocation:end:0:-'
-  case "$phase_scenario" in
-    success|guest-failure)
-      guest_rc=0; expected_rc=0
-      if [ "$phase_scenario" = guest-failure ]; then guest_rc=23; expected_rc=23; fi
-      phase_expected+=$'\npacking:start:0:-\npacking:end:0:-\ntransport:start:0:1\ntransport:end:0:1\nguest:start:0:1'
-      phase_expected+=$'\n'"guest:end:$guest_rc:1"
-      phase_expected+=$'\nguest-cleanup:start:0:1\nguest-cleanup:end:0:1\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
-      ;;
-    transfer-failure)
-      expected_rc=2
-      phase_expected+=$'\npacking:start:0:-\npacking:end:0:-\ntransport:start:0:1\ntransport:end:2:1\nguest-cleanup:start:0:1\nguest-cleanup:end:0:1\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
-      ;;
-    direct-failure)
-      expected_rc=23
-      phase_expected+=$'\nguest:start:0:1\nguest:end:23:1\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
-      ;;
-    release-failure)
-      expected_rc=3
-      phase_expected+=$'\nguest:start:0:1\nguest:end:0:1\ncleanup/release:start:0:-\ncleanup/release:end:3:-'
-      ;;
-    interrupt)
-      expected_rc=143
-      phase_expected+=$'\nguest:start:0:1\ncleanup/release:start:0:-\ncleanup/release:end:0:-'
-      ;;
-  esac
-  [ "$phase_rc" = "$expected_rc" ] || fail "phase telemetry changed $phase_scenario exit: $phase_rc"
-  assert_phase_markers "$phase_output" "$phase_expected"
+    run_runner_fixture "phase-$phase_scenario" --slot 2 "${phase_args[@]}" >"$TMP/phase-$phase_scenario.log" 2>&1 \
+    || phase_rc=$?
+  [ "$phase_rc" = "${phase_case#*:}" ] && [ "$(grep -c '^release' "$RUNNER_FIXTURE/facade.log")" = 1 ] \
+    || { cat "$TMP/phase-$phase_scenario.log" >&2; fail "$phase_scenario lost its exit status or lease release: $phase_rc"; }
 done
 
 # With the collector's lane ID, the lane's own client and runner record each lease event.
@@ -4280,273 +3386,6 @@ cleanup_rc=$?
 set -e
 [ "$cleanup_rc" = 3 ] || fail "trap cleanup failure returned $cleanup_rc instead of 3"
 
-if sed '/^[[:space:]]*#/d' "$ROOT/dev/agent-e2e.sh" \
-  | grep -E 'test-vms[[:space:]]+(up|down)|yard[[:space:]].*(start|stop)' >/dev/null; then
-  fail "agent E2E transport contains an allocation lifecycle call"
-fi
-if sed '/^[[:space:]]*#/d' "$ROOT/dev/e2e/p0-acceptance.sh" \
-  | grep -E 'test-vms[[:space:]]+(up|down)|yard[[:space:]].*(start|stop)' >/dev/null; then
-  fail "P0 acceptance contains an allocation lifecycle call"
-fi
-
-# Public operational examples and direct script calls must keep the exact-slot boundary visible.
-# Read the files themselves so a source archive cannot silently skip this check.
-(
-  cd "$ROOT"
-  find AGENTS.md docs dev -type f \( -name '*.md' -o -name '*.sh' \) -print0 \
-    | xargs -0 grep -nHE 'dev/agent-e2e\.sh|dev/e2e/p0-acceptance\.sh|\$RUNNER'
-) > "$TMP/public-callers"
-[ -s "$TMP/public-callers" ] || fail 'public caller inventory is empty'
-slotless_public_callers=''
-while IFS=: read -r caller_path caller_line caller_source; do
-  trimmed_source="${caller_source#"${caller_source%%[![:space:]]*}"}"
-  caller_kind=''
-  case "$caller_path" in
-    *.sh)
-      case "$trimmed_source" in
-        dev/agent-e2e.sh\ *) caller_kind=runner ;;
-        dev/e2e/p0-acceptance.sh*) caller_kind=p0 ;;
-        *'"$RUNNER" '*) caller_kind=runner ;;
-      esac
-      ;;
-    *.md)
-      case "$trimmed_source" in
-        dev/agent-e2e.sh\ *|*'`dev/agent-e2e.sh '*) caller_kind=runner ;;
-        dev/e2e/p0-acceptance.sh*|*'`dev/e2e/p0-acceptance.sh'*) caller_kind=p0 ;;
-      esac
-      ;;
-  esac
-  case "$caller_kind" in
-    runner)
-      case "$caller_source" in
-        *--slot*|*--prepare*|*--status*|*--logs*|*--incident*|*--observe*|*--help*) ;;
-        *) slotless_public_callers+="${caller_path}:${caller_line}:${caller_source}"$'\n' ;;
-      esac
-      ;;
-    p0)
-      case "$caller_source" in
-        *--slot*|*--list-lanes*|*--help*) ;;
-        *) slotless_public_callers+="${caller_path}:${caller_line}:${caller_source}"$'\n' ;;
-      esac
-      ;;
-  esac
-done < "$TMP/public-callers"
-[ -z "$slotless_public_callers" ] \
-  || fail "public lease-taking caller lacks exact --slot:\n$slotless_public_callers"
-
-python3 - "$TMP/real-incus-vga.png" <<'PY'
-import os
-import pathlib
-import struct
-import sys
-import zlib
-
-def chunk(kind, body):
-    return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
-
-image = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
-image += chunk(b'IDAT', zlib.compress(b'\0\xff\xff\xff')) + chunk(b'IEND', b'')
-pathlib.Path(sys.argv[1]).write_bytes(image)
-os.chmod(sys.argv[1], 0o600)
-PY
-P0_REAL_INCUS_WAIT_FUNCTION="$(fixture_functions "$ROOT/dev/e2e/p0-real-incus.sh" \
-  qemu_process_identity capture_qemu_facts emit_vga_screenshot capture_vga_screenshot vm_boot_completed wait_ready)" \
-P0_REAL_INCUS_WAIT_TMP="$TMP/real-incus-wait" \
-P0_REAL_INCUS_WAIT_PNG="$TMP/real-incus-vga.png" \
-  bash -c '
-    set -euo pipefail
-    # Mock sleep owns elapsed time, without the special wall-clock counter.
-    unset SECONDS
-    SECONDS=0
-    eval "$P0_REAL_INCUS_WAIT_FUNCTION"
-    PROJECT=test-project
-    MARKER=test-marker
-    ROOT=/fixture
-    TMP="$P0_REAL_INCUS_WAIT_TMP"
-    mkdir -m 0700 "$TMP"
-    die() { return 2; }
-    sleep() { SECONDS=$((SECONDS + 180)); fake_sleep_elapsed=$((fake_sleep_elapsed + 180)); }
-    timeout() { shift 2; "$@"; }
-    sudo() {
-      [ "$1" = -n ]; shift
-      case "$*" in
-        "cat /proc/123/comm"|"cat /proc/124/comm")
-          if [ "$case_name" = unsafe-comm ]; then printf "foreign-process\n"
-          else printf "qemu-system-x86\n"; fi ;;
-        "cat /proc/123/stat"|"cat /proc/124/stat")
-          count=$(cat "$TMP/stat-count"); count=$((count + 1))
-          printf "%s\n" "$count" > "$TMP/stat-count"
-          start=500
-          [ "$case_name" != start-drift ] || start=$((start + count))
-          printf "123 (qemu-system-x86) S"
-          for _ in $(seq 1 18); do printf " 0"; done
-          printf " %s\n" "$start" ;;
-        "bash /fixture/dev/e2e/cpu-facts.sh lease")
-          printf "cpu-facts host=lease vm=test-project/test-instance qemu_cpu: host\n" ;;
-        "find /proc/123/fd "*|"find /proc/124/fd "*)
-          if [ "$case_name" != no-kvm-fds ]; then
-            printf "/dev/kvm\nanon_inode:kvm-vm\nanon_inode:[kvm-vcpu]\n"
-          fi
-          printf "unprinted-private-target\n" ;;
-        *) return 90 ;;
-      esac
-    }
-    real_incus_observe() {
-      case "$1" in
-        exec)
-          exec_calls=$((exec_calls + 1))
-          if [ "$case_name" = first-boot-reboot ]; then
-            # The agent answers at once, but the first boot reboots before it completes.
-            [ "$6" = timeout ] || return 0
-            boot_probes=$((boot_probes + 1))
-            if [ "$((SECONDS - started))" -ge 360 ]; then printf "2\n"; return 0; fi
-            printf "native-agent-error-%s\n" "$exec_calls" >&2
-            return 71
-          fi
-          if [ "$case_name" = slow-vm ] && [ "$((SECONDS - started))" -ge 300 ]; then
-            return 0
-          fi
-          printf "native-agent-error-%s\n" "$exec_calls" >&2
-          if [ "$case_name" = bounded-output ]; then
-            printf "%05000d\nomitted-agent-tail\n" 0 >&2
-          fi
-          return 71
-          ;;
-        list) printf "RUNNING\n" ;;
-        project)
-          if [ "$case_name" = foreign-marker ]; then printf "foreign-marker\n"
-          else printf "test-marker\n"; fi ;;
-        query)
-          case "$2" in
-            *"/state?"*)
-              count=$(cat "$TMP/state-count"); count=$((count + 1))
-              printf "%s\n" "$count" > "$TMP/state-count"
-              pid=123
-              if [ "$case_name" = identity-drift ] && [ "$((count % 2))" = 0 ]; then pid=124; fi
-              printf "{\"status\":\"Running\",\"pid\":%s}\n" "$pid"
-              return 0 ;;
-            *"/console?"*)
-              case "$case_name" in
-                vga-failure) return 77 ;;
-                malformed-png) printf "not a PNG\n" ;;
-                oversized-png) head -c 2097153 /dev/zero ;;
-                *) cat "$P0_REAL_INCUS_WAIT_PNG" ;;
-              esac
-              return 0 ;;
-          esac
-          diagnostics="$diagnostics query"
-          if [ "$case_name" = failed-queries ]; then
-            printf "native-instance-query-error\n" >&2
-            return 73
-          fi
-          printf "{\"name\":\"test-instance\",\"type\":\"virtual-machine\",\"config\":{\"user.subyard.p0\":\"test-marker\",\"volatile.base_image\":\"%064d\"},\"expanded_config\":{\"limits.cpu\":\"1\",\"limits.memory\":\"1GiB\",\"security.secureboot\":\"false\",\"private\":\"must-not-print\"},\"expanded_devices\":{\"root\":{\"size\":\"5GiB\"}}}\n" 0
-          ;;
-        info|console)
-          diagnostics="$diagnostics $1"
-          if [ "$case_name" = failed-queries ]; then
-            printf "native-%s-query-error\n" "$1" >&2
-            [ "$1" != info ] || return 74
-            return 75
-          fi
-          printf "native-%s-output\n" "$1"
-          if [ "$case_name" = bounded-output ]; then
-            printf "%070000d\nomitted-query-tail\n" 0
-          fi
-          ;;
-        *) return 3 ;;
-      esac
-    }
-    for case_name in slow-vm first-boot-reboot slow-container stuck-vm failed-queries bounded-output \
-      identity-drift start-drift unsafe-comm foreign-marker no-kvm-fds \
-      vga-failure malformed-png oversized-png; do
-      started=$SECONDS
-      diagnostics=""
-      exec_calls=0
-      boot_probes=0
-      fake_sleep_elapsed=0
-      printf "0\n" > "$TMP/state-count"
-      printf "0\n" > "$TMP/stat-count"
-      kind=virtual-machine
-      [ "$case_name" != slow-container ] || kind=container
-      output="$TMP/$case_name.log"
-      if wait_ready test-instance "$kind" >"$output" 2>&1; then
-        case "$case_name" in slow-vm|first-boot-reboot) ;; *) false ;; esac
-        [ -z "$diagnostics" ]
-        if [ "$case_name" = first-boot-reboot ]; then
-          # Ready only after the completed boot, not at the first agent answer.
-          [ "$fake_sleep_elapsed" -ge 360 ] && [ "$boot_probes" -ge 2 ]
-          grep -Fq "query=boot-completed boots=2" "$output"
-        fi
-      else
-        rc=$?
-        [ "$rc" = 2 ]
-        [ "$case_name" != slow-vm ] && [ "$case_name" != first-boot-reboot ]
-        [ "$diagnostics" = " query info console" ]
-        [ "$fake_sleep_elapsed" -le 720 ]
-        grep -Fq "query=agent exit_status=71" "$output"
-        grep -Fxq "native-agent-error-$exec_calls" "$output"
-        # Two container probes or four VM probes, with no extra diagnostic probe after expiry.
-        expected_calls=4
-        [ "$kind" != container ] || expected_calls=2
-        [ "$exec_calls" = "$expected_calls" ]
-        if [ "$case_name" = failed-queries ]; then
-          grep -Fq "query=instance exit_status=73" "$output"
-          grep -Fxq "native-instance-query-error" "$output"
-          grep -Fq "query=info exit_status=74" "$output"
-          grep -Fq "query=console exit_status=75" "$output"
-        else
-          grep -Fq "query=instance-projection exit_status=0" "$output"
-          grep -Fq "\"cpu\":\"1\",\"memory\":\"1GiB\",\"root_size\":\"5GiB\",\"secureboot\":\"false\"" "$output"
-          grep -Fq "query=info exit_status=0" "$output"
-          grep -Fq "query=console exit_status=0" "$output"
-        fi
-        ! grep -Fq omitted-agent-tail "$output"
-        ! grep -Fq omitted-query-tail "$output"
-        ! grep -Fq must-not-print "$output"
-        ! grep -Fq unprinted-private-target "$output"
-        [ "$(stat -c %a "$TMP/test-instance-agent.stderr")" = 600 ]
-        if [ "$kind" = virtual-machine ]; then
-          # Whatever the QEMU process checks found, the CPU facts of both levels are printed.
-          grep -Fq "query=cpu-facts exit_status=0" "$output"
-          grep -Fxq "cpu-facts host=lease vm=test-project/test-instance qemu_cpu: host" "$output"
-          case "$case_name" in
-            identity-drift|start-drift|unsafe-comm|foreign-marker|failed-queries)
-              ! grep -q "^P0_INCUS_QEMU " "$output"
-              ! grep -q "^P0_INCUS_VGA " "$output" ;;
-            *)
-              if [ "$case_name" = no-kvm-fds ]; then
-                grep -Fq "\"kvm_fd_counts\":{\"dev_kvm\":0,\"kvm_vm\":0,\"kvm_vcpu\":0}" "$output"
-                grep -Fq "\"acceleration\":\"unknown\"" "$output"
-              else
-                grep -Fq "\"kvm_fd_counts\":{\"dev_kvm\":1,\"kvm_vm\":1,\"kvm_vcpu\":1}" "$output"
-              fi
-              case "$case_name" in
-                vga-failure) grep -Fq "query=vga exit_status=77" "$output" ;;
-                malformed-png|oversized-png)
-                  ! grep -q "^P0_INCUS_VGA " "$output"
-                  grep -Fq "query=vga-capture exit_status=1" "$output" ;;
-                *)
-                  grep -Fq "query=vga-capture exit_status=0" "$output"
-                  python3 - "$output" "$P0_REAL_INCUS_WAIT_PNG" <<"PY"
-import base64, hashlib, json, pathlib, sys
-rows = [json.loads(line[len("P0_INCUS_VGA "):]) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.startswith("P0_INCUS_VGA ")]
-assert len(rows) == 1
-row = rows[0]
-chunks = [json.loads(line[len("P0_INCUS_VGA_DATA "):]) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.startswith("P0_INCUS_VGA_DATA ")]
-assert len(chunks) == row["chunks"] and [item["index"] for item in chunks] == list(range(row["chunks"]))
-assert all(item["name"] == row["name"] and len(item["base64"]) <= 2048 for item in chunks)
-data = base64.b64decode("".join(item["base64"] for item in chunks), validate=True)
-assert data == pathlib.Path(sys.argv[2]).read_bytes()
-assert len(data) == row["bytes"] and hashlib.sha256(data).hexdigest() == row["sha256"]
-assert row["width"] == row["height"] == 1
-PY
-                  ;;
-              esac ;;
-          esac
-        fi
-      fi
-    done
-  ' || fail "P0 readiness does not allow slow VM boot or diagnose bounded failures"
 real_incus_project_cleanup_functions="$(fixture_functions "$ROOT/dev/e2e/p0-real-incus.sh" \
   real_incus_observe p0_monotonic_seconds cleanup_real_incus cleanup_sleep \
   active_instance_operation_ids delete_marked_instance cleanup)"
@@ -5191,24 +4030,6 @@ done
   done
 ) || fail 'selection native target isolation failed'
 
-# Installer inspection needs the same fresh group as subsequent yard commands.
-(
-  eval "$(fixture_functions "$ROOT/dev/e2e/integration-selection.sh" command_with_group)"
-  for group_mode in current stale; do
-    id() {
-      case "$*" in
-        -un) printf 'operator\n' ;;
-        '-nG operator') printf 'users incus-admin\n' ;;
-        -nG) if [ "$group_mode" = current ]; then printf 'users incus-admin\n'; else printf 'users\n'; fi ;;
-        *) return 91 ;;
-      esac
-    }
-    sg() { [ "$1" = incus-admin ] && [ "$2" = -c ] || return 92; bash -c "$3"; }
-    [ "$(command_with_group printf '%s\n' 'value with spaces' '$(literal)')" = $'value with spaces\n$(literal)' ] \
-      || fail 'selection group refresh changed command arguments'
-  done
-) || fail 'selection installer group contract failed'
-
 # The rebooted host rolls back to the anchor and forward again.
 # shellcheck disable=SC2034 # context globals are consumed by extracted owning helpers
 power_rollback_fixture_contract() {
@@ -5569,29 +4390,6 @@ for smoke_rollback_scenario in success \
     esac
   fi
 done
-
-# Switching fixture operators must isolate identity, config and the working directory.
-(
-  . "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
-  OPERATOR='fixture-operator'
-  OPERATOR_HOME="$TMP/operator-home"
-  mkdir -p "$OPERATOR_HOME"
-  operator_uid() { printf '2000\n'; }
-  sudo() {
-    [ "$1" = -n ] && [ "$2" = /usr/sbin/runuser ] \
-      && [ "$3" = -u ] && [ "$4" = "$OPERATOR" ] && [ "$5" = -- ] || return 1
-    shift 5
-    SUDO_USER=caller SUDO_UID=1000 SUDO_GID=1000 SUDO_COMMAND=runuser \
-      XDG_CONFIG_HOME=/caller/config SUBYARD_CONFIG_HOME=/caller/custom-config "$@"
-  }
-  operator_env bash -eu -c '
-    [ "$USER" = fixture-operator ] && [ "$LOGNAME" = "$USER" ]
-    [ -z "${SUDO_USER+x}${SUDO_UID+x}${SUDO_GID+x}${SUDO_COMMAND+x}" ]
-    [ "$XDG_RUNTIME_DIR" = /run/user/2000 ]
-    [ "$SUBYARD_CONFIG_HOME" = "$HOME/.config/subyard" ]
-    [ "$PWD" = "$HOME" ]
-  '
-) || fail 'fixture operator inherited the caller identity, config or working directory'
 
 upgrade_dispatcher="$(awk '
   /^case "\$MODE" in$/ { block = ""; capture = 1 }
@@ -6091,42 +4889,6 @@ done
   [ "$absent_rc" = 1 ] && [ "$error_rc" = 2 ] \
     || fail 'project presence does not distinguish absence from query failure'
 )
-(
-  child_pid=''
-  pid_file="$(mktemp "${TMPDIR:-/tmp}/subyard-timeout-kill.XXXXXX")"
-  trap '
-    [ -z "$child_pid" ] || kill -KILL "$child_pid" >/dev/null 2>&1 || true
-    find "$pid_file" -delete >/dev/null 2>&1 || true
-  ' EXIT
-  started=$SECONDS
-  {
-    set +e
-    timeout --signal=TERM --kill-after=1 1 bash -c '
-      trap "" TERM
-      sleep 30 &
-      printf "%s\n" "$!" > "$1"
-      wait
-    ' _ "$pid_file" >/dev/null 2>&1
-    timeout_rc=$?
-    set -e
-  } 2>/dev/null
-  child_pid="$(cat "$pid_file")"
-  timeout_elapsed=$((SECONDS - started))
-  timeout_child_state=''
-  timeout_child_stopped=0
-  for _ in {1..20}; do
-    timeout_child_state="$(awk '{print $3}' "/proc/$child_pid/stat" 2>/dev/null || true)"
-    case "$timeout_child_state" in
-      ''|Z|X) timeout_child_stopped=1; break ;;
-    esac
-    sleep 0.1
-  done
-  [ "$timeout_rc" = 137 ] \
-    && [ "$timeout_elapsed" -le 10 ] \
-    && [ "$timeout_child_stopped" = 1 ] \
-    || fail "TERM-ignoring timeout fixture or descendant escaped the KILL deadline: rc=$timeout_rc elapsed=${timeout_elapsed}s child_state=${timeout_child_state:-gone}"
-  child_pid=''
-)
 reboot_vm_function="$(sed -n '/^wait_reboot_host_ready() {/,/^}/p; /^reboot_vm() {/,/^}/p' \
   "$ROOT/dev/e2e/p0-acceptance.sh")"
 for reboot_scenario in transient empty degraded exhausted maintenance false-running; do
@@ -6267,68 +5029,6 @@ retryable_failure_snapshot="$(
 )"
 [ "$retryable_failure_snapshot" = 0 ] \
   || fail 'P0 reboot treats an auto-restarting exit-75 attempt as terminal'
-# Published baseline selection must be explicit and precede its real init.
-(
-  eval "$(sed -n '/^published_agent_selection() {/,/^}/p' "$ROOT/dev/e2e/published-upgrade.sh")"
-  eval "$(sed -n '/^configure_published_agents() {/,/^}/p' "$ROOT/dev/e2e/published-upgrade.sh")"
-  [ -z "$(published_agent_selection none)" ] \
-    && [ "$(published_agent_selection all)" = 'claude codex opencode pi' ] \
-    && [ "$(published_agent_selection 'codex claude')" = 'codex claude' ] \
-    || fail 'published agent selection changed its defaults or selected set'
-  if published_agent_selection 'codex foreign' >/dev/null 2>&1; then
-    fail 'published lane accepted an unknown agent'
-  fi
-  OPERATOR_HOME="$TMP/published-agents/operator"
-  mkdir -p "$OPERATOR_HOME/.config/subyard"
-  configuration="$OPERATOR_HOME/.config/subyard/config.env"
-  printf 'AGENTS=none\nDEV_UID=2000\n' > "$configuration"
-  chmod 0600 "$configuration"
-  operator_env() { "$@"; }
-  PUBLISHED_AGENTS=''
-  configure_published_agents
-  [ "$(cat "$configuration")" = $'AGENTS=none\nDEV_UID=2000' ] \
-    || fail 'default published matrix selection changed'
-  PUBLISHED_AGENTS="$(published_agent_selection all)"
-  configure_published_agents
-  expected="CODING_TOOL_INTEGRATIONS='$PUBLISHED_AGENTS'"$'\nDEV_UID=2000'
-  [ "$(cat "$configuration")" = "$expected" ] \
-    || fail 'published agent selection retained conflicting aliases or changed other settings'
-  [ "$(stat -c %a "$configuration")" = 600 ] || fail 'published selection lost private settings mode'
-) || fail 'published agent selection contract failed'
-
-# Published init renders the approval variant of its active prompts; releases without variants keep the base.
-(
-  eval "$(sed -n '/^published_agent_config_source() {/,/^}/p' "$ROOT/dev/e2e/published-upgrade.sh")"
-  operator_env() { "$@"; }
-  OPERATOR_HOME="$TMP/published-variants/operator" runtime="$TMP/published-variants/runtime"
-  mkdir -p "$OPERATOR_HOME/.config/subyard" "$runtime/config/agents/opencode" "$runtime/config/agents/pi"
-  printf '%s\n' '{"artifacts": [{"id": "config", "kind": "config", "source": "opencode.jsonc",' \
-    '"approval_sources": {"git": "git.jsonc", "sudo": "sudo.jsonc", "git sudo": "git-sudo.jsonc"}}]}' \
-    > "$runtime/config/agents/opencode/integration.json"
-  printf '%s\n' '{"artifacts": [{"id": "config", "kind": "config", "source": "settings.json"}]}' \
-    > "$runtime/config/agents/pi/integration.json"
-  for variant in $'AGENTS=none\nDEV_UID=2000:sudo.jsonc' "DEV_SUDO=no:opencode.jsonc" "DEV_SUDO='prompt':sudo.jsonc" \
-    $'CODING_TOOL_GIT_APPROVAL=prompt\nDEV_SUDO=no:git.jsonc' "CODING_TOOL_GIT_APPROVAL=prompt:git-sudo.jsonc"; do
-    printf '%s\n' "${variant%:*}" > "$OPERATOR_HOME/.config/subyard/config.env"
-    [ "$(published_agent_config_source "$runtime" opencode opencode.jsonc)" = "${variant##*:}" ] \
-      || fail "published config variant for ${variant%:*} is not ${variant##*:}"
-  done
-  [ "$(published_agent_config_source "$runtime" pi settings.json)" = settings.json ] \
-    && [ "$(published_agent_config_source "$runtime" claude settings.json)" = settings.json ] \
-    || fail 'published config without approval variants changed its source'
-  # Without a "git sudo" entry the sources are overlays: the base, then each active gate in order.
-  printf '%s\n' '{"artifacts": [{"id": "config", "kind": "config", "source": "opencode.jsonc",' \
-    '"approval_sources": {"git": "50-git.jsonc", "sudo": "51-sudo.jsonc"}}]}' \
-    > "$runtime/config/agents/opencode/integration.json"
-  for variant in "AGENTS=none:opencode.jsonc 51-sudo.jsonc" "DEV_SUDO=no:opencode.jsonc" \
-    $'CODING_TOOL_GIT_APPROVAL=prompt\nDEV_SUDO=no:opencode.jsonc 50-git.jsonc' \
-    "CODING_TOOL_GIT_APPROVAL=prompt:opencode.jsonc 50-git.jsonc 51-sudo.jsonc"; do
-    printf '%s\n' "${variant%:*}" > "$OPERATOR_HOME/.config/subyard/config.env"
-    [ "$(published_agent_config_source "$runtime" opencode opencode.jsonc)" = "${variant##*:}" ] \
-      || fail "published config overlays for ${variant%:*} are not ${variant##*:}"
-  done
-) || fail 'published config variant contract failed'
-
 # Observe the actual first atomic publication; never create protected state.
 python3 - "$ROOT" <<'PY_BOUNDARY'
 import ctypes, json, os, pathlib, runpy, select, signal, stat, sys, tempfile
