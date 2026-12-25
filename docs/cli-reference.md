@@ -126,7 +126,7 @@ manage the host-only encrypted and versioned credential ledger.
 Usage: yard keys <command> [args]
 
 Host-side encrypted credential ledger:
-  trust @peer [--manual-only]
+  trust @<HostID>|@peer [--manual-only]
   untrust @peer
   add <label> [--kind K] [--zone Z] [--consumer C] [--file PATH] [--local-only] [--exclusive]
   import <file> [--label L] [--kind K] [--zone Z] [--consumer C] [--dry-run]

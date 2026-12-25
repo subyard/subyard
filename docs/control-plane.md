@@ -308,7 +308,8 @@ requests reach the isolated agent. Native key lifetime and worker cancellation e
 including closing existing agent channels. The worker consumes its launch record and cannot
 restore an unlocked key after restart. Status and revocation remain available during release
 recovery, while unlock uses the normal mutation gate. This workflow does not use RPC credential
-payloads or the persistent `yard keys` ledger.
+payloads or the persistent `yard keys` ledger. Over RPC only `lock` is plannable; its plan binds the
+captured grant and `yard.readiness` reports the grant's state.
 
 The shared `scripts/ssh-agent-environment.sh` physical leaf installs and checks the guest shell
 fallback and OpenSSH client default. Shipped `profile.json` declarations supply service-specific
@@ -344,7 +345,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -435,9 +436,14 @@ stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effe
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
-pinned SSH keys and the age of their cached inventories without contacting them. `host.sync.status`
+pinned SSH keys and the age of their cached inventories without contacting them. `yard.readiness`
+(`yard-readiness-detail-v1`) returns the recorded findings of the session's yard and requests the
+background refresh when they are not current. A finding or refusal names its repair only through
+`rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
-it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
+it does not fetch or expose checkout paths, credentials or payloads. `credential.status`
+(`credential-trust-v1`) adds public key fingerprints of this host and its peers, the connected host
+behind a peer and a class of its last sync error, never the error text. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
 launching a tool or authorizing an additional SSH key. Desktop mutations continue through the same
 single-use owner exact plan rather than a parallel domain API.

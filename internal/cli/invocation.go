@@ -908,6 +908,9 @@ func directExact(loaded config.Loaded, definition command.Definition, arguments 
 		return grammar.KeysExact(definition, arguments)
 	case command.FamilyConfig:
 		return configExactInvocation(loaded, arguments)
+	case command.FamilySSHAgent:
+		// The terminal command owns key input and locks without the owner barrier.
+		return false
 	}
 	return true
 }

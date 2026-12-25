@@ -22,6 +22,11 @@ type SSH interface {
 	// ErrIntegrity. An empty root uses the system's temporary directory;
 	// checkProxyTrust also applies the caller's trust gate to proxy hops.
 	Pinned(root, destination string, trust SSHHostTrust, checkProxyTrust bool) ports.RemoteTransport
+	// PinnedOptions returns ssh options that accept only the server key in
+	// trust, whatever the operator's SSH configuration and known_hosts say, and
+	// that apply the caller's trust gate to proxy hops. release removes the
+	// file the options name.
+	PinnedOptions(ctx context.Context, destination string, trust SSHHostTrust) (options []string, release func(), err error)
 }
 
 func (store Connections) TrustedSSHClient(
