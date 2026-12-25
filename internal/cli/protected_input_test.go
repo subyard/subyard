@@ -349,6 +349,26 @@ func TestProtectedInputRefusesWrongBytesAndConfirmations(t *testing.T) {
 	requireValues(t, owner)
 }
 
+// Only the credential operation gets the value, never a prompt of its command.
+func TestProtectedInputIsNotStandardInput(t *testing.T) {
+	owner := newInputOwner(t)
+	program := owner.fixture.New(Options{Stdout: io.Discard, Stderr: io.Discard})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &rpcHandler{cli: program, loaded: loaded, input: newProtectedInput(t.Context())}
+	defer handler.closePlans()
+	handler.input.value = bytes.NewReader([]byte("value"))
+	if _, err := handler.Handle(t.Context(), rpc.Call{Method: rpc.MethodOperationPlan, OperationID: "input-1",
+		Params: json.RawMessage(`{"command":"keys","arguments":["add","x"],"exact":true}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if read, err := io.ReadAll(handler.plans["input-1"].CLI.options.Stdin); err != nil || len(read) != 0 || handler.input.taken {
+		t.Fatalf("the command reads %d bytes of the value from its standard input: %v", len(read), err)
+	}
+}
+
 func TestProtectedInputPlanExpires(t *testing.T) {
 	owner := newInputOwner(t)
 	for _, late := range []time.Duration{appoperation.ExactPlanLifetime, appoperation.ExactPlanLifetime - 300*time.Millisecond} {
@@ -601,6 +621,9 @@ func TestRPCSessionStoresOwnerFiles(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if arguments[0] == "import" && !strings.Contains(strings.Join(result.(appoperation.ExactPlan).Plan.Consequences, "\n"), "/"+filepath.Base(arguments[1])+`" as `) {
+			t.Fatalf("the plan does not name the source: %q", result.(appoperation.ExactPlan).Plan.Consequences)
+		}
 		if change {
 			testkit.WriteFile(t, source, []byte("changed"), 0o600)
 		}
@@ -613,13 +636,21 @@ func TestRPCSessionStoresOwnerFiles(t *testing.T) {
 			t.Fatalf("%v: %v", arguments, err)
 		}
 	}
+	long := filepath.Join(testkit.TempDir(t), strings.Repeat("d", 250), strings.Repeat("d", 250), "long-value")
+	if err := os.MkdirAll(filepath.Dir(long), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, long, []byte("long"), 0o600)
+	if err := run("long", false, "import", long, "--label", "long"); err != nil {
+		t.Fatalf("a long source path: %v", err)
+	}
 	if err := run("c", true, "import", source, "--label", "late"); rpc.FaultOf(t.Context(), err).Code != rpc.CodePlanStale {
 		t.Fatalf("a changed source file: %v", err)
 	}
 	if err := run("d", false, "import", source, "--dry-run"); err == nil {
 		t.Fatal("a dry run was planned")
 	}
-	requireValues(t, owner, "from a file\n", "from a file\n")
+	requireValues(t, owner, "from a file\n", "from a file\n", "long")
 }
 
 // The value reaches the ledger and nothing else, on success and on failure.
@@ -645,6 +676,12 @@ func TestProtectedInputNeverLeaksTheValue(t *testing.T) {
 			client.bytes(value)
 		}
 	}
+	misplaced := owner.serve(t)
+	misplaced.send(rpc.MethodOperationPlan, map[string]any{"command": "keys", "exact": true, marker: "x"})
+	if code := misplaced.finish(); code != rpc.CodeInvalidParams {
+		t.Fatalf("misplaced value: %q", code)
+	}
+	seen.WriteString(misplaced.stdout.String() + misplaced.stderr.String())
 	run("stored", send(marker), "")
 	run("extra", send(marker+marker), rpc.CodeInvalidParams)
 	testkit.WriteFile(t, owner.broken, nil, 0o600)
@@ -655,17 +692,18 @@ func TestProtectedInputNeverLeaksTheValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen.Write(history)
-	files := 0
+	files, logged := 0, false
 	if err := filepath.WalkDir(owner.fixture.Home, func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && entry.Type().IsRegular() {
 			files++
+			logged = logged || entry.Name() == "rpc-errors.log" && strings.Contains(string(mustReadCLIFile(t, path)), "plan takes command")
 			seen.Write(mustReadCLIFile(t, path))
 		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if files == 0 || !strings.Contains(seen.String(), "sops fixture failed") || !strings.Contains(seen.String(), "encrypt --age") {
+	if !logged || !strings.Contains(seen.String(), "sops fixture failed") || !strings.Contains(seen.String(), "encrypt --age") {
 		t.Fatalf("the fixture recorded too little: %d files", files)
 	}
 	for _, form := range forms {

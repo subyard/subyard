@@ -166,6 +166,7 @@ type prepareCommandRequest struct {
 	ReadOnly         bool
 	InteractiveSetup bool
 	Bootstrap        *initBootstrap
+	Input            *protectedInput // the value of a keys operation, when no standard input carries it
 	// OnResolved lets the direct boundary audit canonical inputs before assessment.
 	OnResolved func(config.Loaded, []string)
 }
@@ -183,6 +184,7 @@ type preparedCommand struct {
 	Loaded           config.Loaded
 	Plan             domain.OperationPlan
 	exactState       string
+	input            *protectedInput
 	ownerPlan        bool
 	interactiveSetup bool
 	Project          *projects.Execution
@@ -375,7 +377,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 	}
 	cli.ensureOperationID()
 	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: request.Definition,
-		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, interactiveSetup: request.InteractiveSetup && !request.ReadOnly}
+		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, input: request.Input, interactiveSetup: request.InteractiveSetup && !request.ReadOnly}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, prepared.Close())

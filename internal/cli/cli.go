@@ -2805,6 +2805,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			TargetYard *string                    `json:"targetYard,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
+			if handler.input != nil { // The decoder quotes its input, which may be a misplaced value.
+				return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "plan takes command, arguments, exact and stepSchema"}
+			}
 			return nil, err
 		}
 		if params.StepSchema < 0 || params.StepSchema > 1 || params.StepSchema != 0 && !params.Exact {
@@ -2830,9 +2833,6 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		var err error
 		operationCLI := handler.cli.rpcOperation(call.OperationID)
-		if handler.input != nil {
-			operationCLI.options.Stdin = handler.input
-		}
 		operationLoaded := handler.loaded
 		var bootstrap *initBootstrap
 		if operationCLI.declaredServiceCommand(definition) {
@@ -2891,7 +2891,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else {
 			prepared, err = operationCLI.prepareCommand(ctx, prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
-				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap,
+				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, Input: handler.input,
 			})
 		}
 		if err != nil {

@@ -32,6 +32,10 @@ const (
 	maximumOutput    = 4 << 20
 )
 
+// gitWaitDelay is how long a cancelled git may take to end before it is
+// killed, and how long a descendant of an ended git may hold its output.
+var gitWaitDelay = 5 * time.Second
+
 type Target struct {
 	Name          string
 	Transport     string
@@ -579,6 +583,7 @@ func (runtime *Runtime) runWithEnvironment(
 		// A killed git leaves index.lock, which blocks every later ledger
 		// write; on SIGTERM it removes its lock files.
 		command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+		command.WaitDelay = gitWaitDelay
 	}
 	command.Dir = runtime.config.RepositoryRoot
 	command.Env = append([]string(nil), environment...)
@@ -590,7 +595,7 @@ func (runtime *Runtime) runWithEnvironment(
 	stderr := &limitedBuffer{limit: maximumOutput}
 	command.Stdout = stdout
 	command.Stderr = stderr
-	if err := command.Run(); err != nil {
+	if err := command.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
 			message = err.Error()

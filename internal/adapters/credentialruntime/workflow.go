@@ -524,8 +524,12 @@ func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (
 		return Prepared{}, err
 	}
 	options.readers = spec.Readers
+	source := strconv.Quote(real)
+	if len(source) > 200 { // Within the limit of a step fact the end names the file.
+		source = "..." + strings.ToValidUTF8(source[len(source)-200:], "")
+	}
 	return runtime.mutation("keys.import", true, []string{
-		fmt.Sprintf("import static credential file %q", options.label),
+		fmt.Sprintf("import static credential file %s as %q", source, options.label),
 		"read the protected source only after confirmation",
 		"encrypt it into the host-only ledger and keep the source file",
 	}, func(ctx context.Context) error {

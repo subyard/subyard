@@ -133,8 +133,9 @@ func TestNewValuePlanBindsItsReaders(t *testing.T) {
 	}
 }
 
-// A confirmed add cut at any step and run again stores its value once.
-func TestRepeatedAddStoresOnce(t *testing.T) {
+// One prepared add, cut at any step and executed again, stores its value once.
+// A new plan of the same add is a new credential.
+func TestPreparedAddExecutedAgainStoresOnce(t *testing.T) {
 	for _, step := range []string{"record-written", "signed", "staged", "committed"} {
 		t.Run(step, func(t *testing.T) {
 			runtime, _ := pqLedgerFixture(t)
@@ -195,6 +196,50 @@ exec git "$@"
 	runtime.git = git
 	runtime.config.Stdin = strings.NewReader("value")
 	runKeys(t, runtime, "add", "two")
+}
+
+// A git that ignores the end of its command is killed after a bounded wait,
+// and one that ended does not fail when a descendant keeps its output open.
+func TestStubbornGitIsNotWaitedForLong(t *testing.T) {
+	defer func(delay time.Duration) { gitWaitDelay = delay }(gitWaitDelay)
+	gitWaitDelay = 200 * time.Millisecond
+	runtime, _ := pqLedgerFixture(t)
+	runtime.git = filepath.Join(testkit.TempDir(t), "git")
+	prompt := func(run func() error) error {
+		t.Helper()
+		start := time.Now()
+		err := run()
+		if waited := time.Since(start); waited > 5*time.Second {
+			t.Fatalf("waited %s", waited)
+		}
+		return err
+	}
+	call := newHangingCall(t)
+	testkit.WriteFile(t, runtime.git, []byte("#!/bin/sh\ntrap '' TERM\n"+call.snippet()+"\n"), 0o700)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for i := 0; i < 1200; i++ {
+			if _, err := os.Stat(call.started); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if err := prompt(func() error { _, err := runtime.gitRun(ctx, "", "status"); return err }); err == nil {
+		t.Fatal("the cancelled git reported success")
+	}
+	testkit.WriteFile(t, runtime.git, []byte("#!/bin/sh\nsleep 10 &\necho done\n"), 0o700)
+	if err := prompt(func() error {
+		output, err := runtime.gitRun(t.Context(), "", "status")
+		if err == nil && string(output) != "done\n" {
+			err = fmt.Errorf("output %q", output)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Waiting for the ledger ends with its context, before the value is read.
