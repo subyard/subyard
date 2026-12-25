@@ -22,7 +22,7 @@ import (
 )
 
 func TestStartProfileWaitUsesAppliedOwnerAfterCommitAndPublication(t *testing.T) {
-	for _, scenario := range []string{"ready", "refusal", "rename-marker", "missing-applied", "partial-applied"} {
+	for _, scenario := range []string{"ready", "retry-refused", "refusal", "rename-marker", "missing-applied", "partial-applied"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newConfigApplyRepairFixture(t, false)
 			options := fixture.cli.options
@@ -93,6 +93,10 @@ printf '%%s\n' '%s'
 				}
 				testkit.WriteFile(t, publication, nil, 0600)
 			}}}
+			if scenario == "retry-refused" {
+				testkit.WriteFile(t, publication, nil, 0600)
+				runner.Steps[1].Err = errors.New("synthetic refusal")
+			}
 			orchestrator := program.operationOrchestrator(prepared.Plan.OperationID, loaded, nil, &definition)
 			if _, err := prepared.Confirm(context.Background(), orchestrator, true); err != nil {
 				t.Fatal(err)
@@ -109,8 +113,11 @@ printf '%%s\n' '%s'
 			} else if err != nil || result.Status != "ok" {
 				t.Fatalf("start: %+v %v", result, err)
 			}
+			if warned := strings.Contains(diagnostics.String(), "publication on tcp:192.0.2.12:8080 waits for its address and its retry is not scheduled: synthetic refusal"); warned != (scenario == "retry-refused") {
+				t.Fatalf("publication warning: %s", diagnostics.String())
+			}
 			_, probeErr := os.Stat(checked)
-			if (probeErr == nil) != (scenario == "ready" || scenario == "refusal") {
+			if (probeErr == nil) != (scenario == "ready" || scenario == "retry-refused" || scenario == "refusal") {
 				t.Fatalf("unexpected profile probe in %s: %v", scenario, probeErr)
 			}
 			if actual := native.Instances[key]; actual.Status != "Running" || actual.Config["user.subyard.desired_power"] != "running" || len(runner.Requests) != 2 {

@@ -218,6 +218,9 @@ cat > "$tmp/bin/dispatcher" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
   _nm-guard-violations|_nm-guard-file-id) exec "$TEST_NM_VALIDATOR" "$@" ;;
+  _nm-user-config)
+    [ -z "${MOCK_NM_CLOSED:-}" ] || { printf 'closed %s\n' "$MOCK_NM_CLOSED" >&2; exit 1; }
+    exec "$2" --print-config ;;
   _publications) exit 0 ;;
   *) exit 90 ;;
 esac
@@ -384,6 +387,27 @@ MOCK_NM_REQUIRE_ROOT=0
 power_nm_guard_effective incusbr0 || fail "readable effective configuration required sudo"
 [ ! -s "$MOCK_SUDO_LOG" ] || fail "read-only effective configuration invoked sudo"
 grep -Fq '1:direct' "$MOCK_NM_LOG" || fail "read-only configuration did not use the direct reader"
+
+# An ordinary start reads through the engine, which names closed settings; root authorization
+# keeps the root read.
+reset_case
+POWER_NM_USER_READ=1 MOCK_NM_REQUIRE_ROOT=0
+power_nm_prepare_reader || fail "open settings were refused: $POWER_ERROR"
+power_nm_guard_effective incusbr0 || fail "open settings failed the guard: $POWER_ERROR"
+[ ! -s "$MOCK_SUDO_LOG" ] || fail "open settings asked for root"
+export MOCK_NM_CLOSED=/run/NetworkManager/conf.d MOCK_TERMINAL=0
+if power_nm_guard_effective incusbr0; then fail "settings closed after the check passed the guard"; fi
+if power_nm_prepare_reader; then fail "closed settings were accepted without root"; fi
+case "$POWER_ERROR" in "closed $MOCK_NM_CLOSED; "*"operator terminal"*) ;; *) fail "the refusal does not name the closed path: $POWER_ERROR" ;; esac
+MOCK_TERMINAL=1
+power_nm_prepare_reader || fail "closed settings did not fall back to root: $POWER_ERROR"
+power_nm_guard_effective incusbr0 || fail "root did not read closed settings: $POWER_ERROR"
+unset MOCK_NM_CLOSED
+: > "$MOCK_NM_LOG"
+power_nm_prepare_reader || fail "an authorized start was refused: $POWER_ERROR"
+power_nm_guard_effective incusbr0 || fail "an authorized start failed the guard: $POWER_ERROR"
+grep -Fq ':1' "$MOCK_NM_LOG" || fail "an authorized start did not read as root"
+POWER_NM_USER_READ=0
 
 reset_case
 power_nm_prepare_reader || fail "sudo preparation failed before precheck case"

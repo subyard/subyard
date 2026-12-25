@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -1014,6 +1015,22 @@ func TestMain(m *testing.M) {
 	// Shell teardown fixtures use this executable as their engine dispatcher.
 	if len(os.Args) > 1 && os.Args[1] == "_teardown-guard" {
 		os.Exit(uninstall.RunGuard(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	// The guarded start fixture reads its own NetworkManager directories.
+	if root := os.Getenv("SUBYARD_TEST_NM_ROOT"); root != "" && len(os.Args) > 2 {
+		var output []byte
+		var err error
+		if os.Args[1] == "_nm-user-config" {
+			output, err = hostruntime.NetworkManagerUserReader{Root: root, Binary: os.Args[2]}.Read(context.Background())
+		} else if output, err = io.ReadAll(os.Stdin); err == nil {
+			output = []byte(strings.Join(hostruntime.NetworkManagerConfigViolations(string(output), os.Args[2:]), "\n"))
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.Write(output)
+		os.Exit(0)
 	}
 	if len(os.Args) >= 4 && os.Args[1] == "_profile-services" && os.Getenv("SUBYARD_TEST_DISPATCH_ROOT") != "" {
 		environment := map[string]string{}

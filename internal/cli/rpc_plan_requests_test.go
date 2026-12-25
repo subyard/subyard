@@ -4,15 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
+	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -45,6 +51,81 @@ func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 	testkit.WriteFile(t, configsync.HostIDPath(handler.loaded.Context.Paths.ConfigHome), []byte("local-owner\n"), 0o600)
 	hostAddSSHFixture(t, inventoryResult("owner-a", "default", "").Inventory)
 	return handler
+}
+
+// rpcPlanRequestSessions are the forms that need another owner than rpcPlanRequestSession: a
+// release to install, an unfinished migration, a running yard with a project, or a resource.
+var rpcPlanRequestSessions = map[string]func(*testing.T) *rpcHandler{
+	"request-plan-update": func(t *testing.T) *rpcHandler {
+		fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
+		original := http.DefaultTransport
+		http.DefaultTransport = latestReleaseTransport{tag: "v1.2.3"}
+		t.Cleanup(func() { http.DefaultTransport = original })
+		return rpcFixtureSession(t, fixture, Options{RepositoryRoot: root, WorkingDir: root,
+			Environment: append(environment, "YARD_RUNTIME_ROOT="+runtimeRoot)})
+	},
+	"request-plan-migrate": func(t *testing.T) *rpcHandler {
+		fixture, root, environment, _ := newMigrateCLIFixture(t, true)
+		return rpcFixtureSession(t, fixture, Options{RepositoryRoot: root, Environment: environment})
+	},
+	"request-plan-resource": func(t *testing.T) *rpcHandler {
+		fixture, _ := newResourceExactFixture(t)
+		return rpcFixtureSession(t, fixture, Options{})
+	},
+	"request-plan-clone":               rpcRunningYardSession,
+	"request-plan-remove":              rpcRunningYardSession,
+	"request-plan-cleanup":             rpcRunningYardSession,
+	"request-plan-teardown":            rpcRunningYardSession,
+	"request-plan-integration-enable":  rpcRunningYardSession,
+	"request-plan-integration-disable": rpcRunningYardSession,
+}
+
+// rpcFixtureSession is an RPC session of the fixture's default yard with the shipped commands.
+func rpcFixtureSession(t *testing.T, fixture *cliFixture, options Options) *rpcHandler {
+	t.Helper()
+	fixture.Write(filepath.Join(fixture.Root, "config/commands.registry"),
+		string(mustReadCLIFile(t, filepath.Join(repositoryRoot(t), "config/commands.registry"))))
+	return operationSession(t, configApplyRepairFixture{cli: fixture.New(options)})
+}
+
+// rpcRunningYardSession serves a running yard with one project, one disposable cache and one
+// known integration.
+func rpcRunningYardSession(t *testing.T) *rpcHandler {
+	t.Helper()
+	fixture := newFixture(t)
+	fixture.Write(filepath.Join(fixture.Root, "scripts/lib/yard-cleanup.py"), "# fixture\n")
+	fixture.Write(filepath.Join(fixture.Root, "config/profiles/selected/profile.conf"), "CLEANUP_CACHES=/srv/cache/test\n")
+	store, err := state.NewFileStore(filepath.Join(fixture.ConfigHome, "projects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(context.Background(), projectRemovalRecord(domain.ProjectSync)); err != nil {
+		t.Fatal(err)
+	}
+	incus := lifecycleIncus()
+	incus.Reconcile.InstanceFound = true
+	instance := incus.Instances["subyard/yard"]
+	instance.Status = "Running"
+	incus.Instances["subyard/yard"] = instance
+	return rpcFixtureSession(t, fixture, Options{Incus: incus, ProjectData: rpcPlanYardData{}, NetworkPolicy: allowTestNetworkPolicy(),
+		Environment: append(fixture.Environment, "ENVIRONMENT_PROFILES=selected"),
+		IntegrationRuntime: func(config.Loaded) IntegrationRuntime {
+			return &integrationRuntimeFixture{plan: reconcileruntime.IntegrationPlan{Scope: "fixture integrations", Fingerprint: "stable", Changed: true, Steps: []string{"reconcile"}}}
+		}})
+}
+
+// rpcPlanYardData answers the yard probes of planning.
+type rpcPlanYardData struct{ ports.YardExecutor }
+
+func (rpcPlanYardData) Execute(_ context.Context, _ domain.Context, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+	output := "present"
+	switch {
+	case slices.Contains(request.Command, "ls-remote"):
+		output = strings.Repeat("a", 40) + "\tHEAD\n"
+	case slices.Contains(request.Command, "assess"):
+		output = `[{"path":"/srv/cache/test","identity":null}]`
+	}
+	return ports.InstanceExecResult{Stdout: []byte(output)}, nil
 }
 
 // Refusals the session of rpcPlanRequestSession reaches inside preparation, after the arguments
@@ -97,7 +178,11 @@ func rpcPlanRequestRefusals(t *testing.T, root string, paths []string) []error {
 			refusals = append(refusals, fmt.Errorf("%s: request fixture method %q", label, frame.Method))
 			continue
 		}
-		handler := rpcPlanRequestSession(t)
+		session := rpcPlanRequestSessions[name]
+		if session == nil {
+			session = rpcPlanRequestSession
+		}
+		handler := session(t)
 		result, err := handler.Handle(context.Background(), rpc.Call{Method: frame.Method, OperationID: frame.OperationID, Params: frame.Params},
 			func(string, any) (uint64, error) { return 1, nil })
 		fault, _ := err.(*rpc.Error)
