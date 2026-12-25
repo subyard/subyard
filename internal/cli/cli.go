@@ -3343,7 +3343,11 @@ func (handler *rpcHandler) credentials() ports.CredentialMetadataReader {
 func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.CredentialStatus, error) {
 	reader := handler.credentials()
 	if statusReader, ok := reader.(ports.CredentialStatusReader); ok {
-		return statusReader.ReadCredentialStatus(ctx)
+		status, err := statusReader.ReadCredentialStatus(ctx)
+		if err == nil {
+			handler.ownerQueries().NamePeerHosts(status.Peers)
+		}
+		return status, err
 	}
 	metadata, err := reader.ListMetadata(ctx)
 	if err != nil {
@@ -3353,7 +3357,7 @@ func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.Credent
 	if err != nil {
 		return domain.CredentialStatus{}, err
 	}
-	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerStatus{}}, nil
+	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerTrust{}}, nil
 }
 
 func decodeRPCParams(raw json.RawMessage, target any) error {
