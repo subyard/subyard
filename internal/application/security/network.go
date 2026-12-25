@@ -112,14 +112,14 @@ func (audit NetworkAudit) Findings(ctx context.Context, egress *Egress) (failure
 		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
 		return refusalMessages(refusals), warnings
 	}
-	notChecked = status.Unread
+	notChecked = yardnetwork.UnreadRefusals(status.Unread, yardnetwork.NotChecked)
 	// A disable that has not applied yet still isolates: not converged, and
 	// its service exceptions still apply.
 	active := status.Isolation || status.AppliedIsolation
 	if !active {
 		warnings = append(warnings, "yard network isolation is off: Subyard does not restrict this yard's access to the host, the LAN, the tailnet and other yards")
 	}
-	if !status.Converged && (len(notChecked) == 0 || status.Drifted) {
+	if !status.Converged && !status.OnlyUnread() {
 		reason := errors.New("yard network policy is not converged; run yard network reconcile")
 		if status.Diagnostic != "" {
 			reason = errors.New("yard network policy is not converged: " + status.Diagnostic)

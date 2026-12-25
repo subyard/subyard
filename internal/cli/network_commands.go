@@ -26,7 +26,10 @@ import (
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
-var errNetworkUsage = errors.New("invalid network arguments")
+var (
+	errNetworkUsage    = errors.New("invalid network arguments")
+	errNoNetworkPolicy = errors.New("Incus network policy adapter is unavailable")
+)
 
 func networkArgumentError(message string) error {
 	return fmt.Errorf("%w: %s", errNetworkUsage, message)
@@ -312,6 +315,48 @@ func (cli *CLI) declaredServices(from string, loaded config.Loaded) ([]yardnetwo
 	return services, nil
 }
 
+// networkStatus observes the host network policy from the yard loaded, as yard
+// network status and network.status report it: the yards it cannot read are
+// left out, and the host egress rules count as part of the policy.
+func (cli *CLI) networkStatus(ctx context.Context, loaded config.Loaded) (yardnetwork.Status, error) {
+	contexts, unread, err := cli.reportYardContexts(loaded)
+	if err != nil {
+		return yardnetwork.Status{}, err
+	}
+	service := cli.reportNetworkService(contexts)
+	if service == nil {
+		return yardnetwork.Status{}, errNoNetworkPolicy
+	}
+	cli.declarationSources(service, contexts)
+	status, err := service.Status(ctx, networkYards(contexts), unread...)
+	if err != nil {
+		return yardnetwork.Status{}, domain.CollectOrderedRefusals(append(yardnetwork.UnreadRefusals(unread, yardnetwork.NotChecked), err)...)
+	}
+	if service.Egress == nil {
+		return status, nil
+	}
+	if driftErr := service.CheckEgress(ctx, loaded.Context.IncusBridge); driftErr != nil {
+		// Without isolation a foreign bridge port is a finding, not drift.
+		var finding *yardnetwork.BridgePortError
+		var unread yardnetwork.ReadError
+		if errors.As(driftErr, &unread) {
+			status.Converged, status.Unchecked = false, domain.CollectOrderedRefusals(status.Unchecked, driftErr)
+		} else if !errors.As(driftErr, &finding) || driftErr != error(finding) || status.Isolation || status.AppliedIsolation {
+			status.Converged, status.Drifted = false, true
+		}
+		status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
+	}
+	return status, nil
+}
+
+func networkYards(contexts []domain.Context) []yardnetwork.Yard {
+	yards := []yardnetwork.Yard{}
+	for _, y := range contexts {
+		yards = append(yards, networkYard(y))
+	}
+	return yards
+}
+
 func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBootstrap) error {
 	if prepared.Loaded.Context.AccessKind != domain.AccessLocal {
 		return errors.New("network policy requires the local owner host")
@@ -400,60 +445,17 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return networkArgumentError("--json is supported only by network status")
 	}
 	// Status checks the yards it can read; a change needs them all.
-	var contexts []domain.Context
-	var unread []yardnetwork.UnreadYard
-	var err error
-	networkService := prepared.CLI.networkService
 	if args[0] == "status" {
-		contexts, unread, err = prepared.CLI.reportYardContexts(prepared.Loaded)
-		networkService = prepared.CLI.reportNetworkService
-	} else {
-		contexts, err = prepared.CLI.powerYardContexts(prepared.Loaded)
-	}
-	if err != nil {
-		return err
-	}
-	service := networkService(contexts)
-	if service == nil {
-		return errors.New("Incus network policy adapter is unavailable")
-	}
-	// An apply converges the host egress rules through the root helper before
-	// the yard restarts that wait for them.
-	if service.ApplyEgressAsRoot == nil {
-		service.ApplyEgressAsRoot = prepared.CLI.applyEgressAsRoot
-	}
-	prepared.CLI.declarationSources(service, contexts)
-	yards := []yardnetwork.Yard{}
-	for _, y := range contexts {
-		yards = append(yards, networkYard(y))
-	}
-	// Host egress rules need root; the command applies them through sudo
-	// when isolation toggles or the rules differ from the policy.
-	egressDrift := func(ctx context.Context) error {
-		if service.Egress == nil {
-			return nil
-		}
-		return service.CheckEgress(ctx, prepared.Loaded.Context.IncusBridge)
-	}
-	if args[0] == "status" {
-		status, err := service.Status(ctx, yards, unread...)
+		status, err := prepared.CLI.networkStatus(ctx, prepared.Loaded)
 		if err != nil {
-			return domain.CollectOrderedRefusals(append(yardnetwork.UnreadRefusals(unread, yardnetwork.NotChecked), err)...)
-		}
-		if driftErr := egressDrift(ctx); driftErr != nil {
-			// Without isolation a foreign bridge port is a finding, not drift.
-			var finding *yardnetwork.BridgePortError
-			if !errors.As(driftErr, &finding) || driftErr != error(finding) || status.Isolation || status.AppliedIsolation {
-				status.Converged, status.Drifted = false, true
-			}
-			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
+			return err
 		}
 		converged := strconv.FormatBool(status.Converged)
+		if status.OnlyUnread() {
+			converged = "unknown"
+		}
 		if len(status.Unread) != 0 {
-			if !status.Drifted {
-				converged = "unknown"
-			}
-			notChecked := domain.CollectOrderedRefusals(status.Unread...).Error()
+			notChecked := domain.CollectOrderedRefusals(yardnetwork.UnreadRefusals(status.Unread, yardnetwork.NotChecked)...).Error()
 			status.Diagnostic = strings.TrimSuffix(notChecked+"; "+status.Diagnostic, "; ")
 			prepared.displayErr = errors.New("status is incomplete: repair the yards that could not be checked")
 		}
@@ -492,6 +494,21 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 		return nil
 	}
+	contexts, err := prepared.CLI.powerYardContexts(prepared.Loaded)
+	if err != nil {
+		return err
+	}
+	service := prepared.CLI.networkService(contexts)
+	if service == nil {
+		return errNoNetworkPolicy
+	}
+	// An apply converges the host egress rules through the root helper before
+	// the yard restarts that wait for them.
+	if service.ApplyEgressAsRoot == nil {
+		service.ApplyEgressAsRoot = prepared.CLI.applyEgressAsRoot
+	}
+	prepared.CLI.declarationSources(service, contexts)
+	yards := networkYards(contexts)
 	// nft is needed for a table and to remove one that a record names or an
 	// unreadable record may name, as the root helper decides.
 	recordState := func() (unreadable, table bool) {
@@ -628,10 +645,10 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 		// The apply converged the rules it changed; the helper re-reads the
 		// stored policy for what remains, such as changed host networks.
-		egressErr := egressDrift(ctx)
+		egressErr := service.CheckEgress(ctx, prepared.Loaded.Context.IncusBridge)
 		if egressApplyNeeded(args[0], egressErr) {
 			if egressErr = prepared.CLI.applyEgressAsRoot(ctx); egressErr == nil {
-				egressErr = egressDrift(ctx)
+				egressErr = service.CheckEgress(ctx, prepared.Loaded.Context.IncusBridge)
 			}
 		}
 		return result, domain.CollectRefusals(err, egressErr)
