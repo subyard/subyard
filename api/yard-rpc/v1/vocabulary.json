@@ -292,6 +292,15 @@
         "workspace"
       ],
       "deprecated": null
+    },
+    "host-check-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -387,6 +396,9 @@
     },
     "host.sync.history": {
       "capability": "host-sync-history-v1"
+    },
+    "host.check": {
+      "capability": "host-check-v1"
     }
   },
   "errorCodes": {

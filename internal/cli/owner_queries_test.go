@@ -759,7 +759,7 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			}
 			var typed any
 			switch filepath.Base(path) {
-			case "operation-execute.json":
+			case "operation-execute.json", "operation-execute-follow-ups.json":
 				typed = &struct {
 					Plan   domain.OperationPlan `json:"plan"`
 					Result domain.AdapterResult `json:"result"`
@@ -771,6 +771,8 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 					t.Fatal(err)
 				}
 				typed = &domain.OperationEvent{}
+			case "host-check.json":
+				typed = &hostCheckResult{}
 			case "profile-list.json":
 				typed = &ownerapi.ProfileList{}
 			case "settings-list.json":

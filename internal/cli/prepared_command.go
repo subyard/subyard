@@ -228,6 +228,9 @@ type preparedCommand struct {
 	// is set by Execute's binding decision for a repair.
 	gateSkip  []string
 	repairing bool
+	// sessionRelease refuses an RPC session that outlived its release; Execute
+	// asks it under the owner barrier, which a release switch also holds.
+	sessionRelease func() error
 }
 
 // Both prepared commands and early source recovery capture these read-only
@@ -589,6 +592,11 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 			return domain.AdapterResult{}, lockErr
 		}
 		defer unlock()
+		if prepared.sessionRelease != nil {
+			if err := prepared.sessionRelease(); err != nil {
+				return domain.AdapterResult{}, err
+			}
+		}
 		// Runs before unlock: the change is recorded under the barrier it made.
 		// A full uninstall and its recovery bind the data home and write none.
 		if !recovery {

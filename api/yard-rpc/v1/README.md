@@ -46,6 +46,9 @@ not get it: `root-authorization-unavailable` (this session cannot ask),
 `root-authorization-failed` (asked and not granted) or
 `root-authorization-not-session-wide` (granted, but not for the commands that use it).
 Steps completed before it stay done; plan the same command again to continue.
+The refusal `incus-access-new-login` (source `host`) means that this account is a
+member of the Incus group but its login is older than the membership. A client of a
+remote owner opens a new connection; on the owner itself the user logs in again.
 Other errors carry no `data`. A client skips a refusal whose `source` it does
 not know and treats the data as `incomplete`. `data` is optional: older clients
 ignore it, and older owners omit it, in which case clients keep their fixed text
@@ -157,6 +160,7 @@ engine compatibility surface, not a client fallback.
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
+| `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `host.sync.history` | `range`, optional `offset`, `limit`, `refresh` | `host-sync-history.schema.json`, capability `host-sync-history-v1` |
 | `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1` |
@@ -251,6 +255,16 @@ through an existing owner session. The native preset loader and init preparation
 retain the target context and bootstrap; planning and discard create no yard
 registration. Confirmation, digest, expiry, single-use execution and native
 input guards remain the same. Queries keep the original session context.
+
+A successful `operation.execute` may carry `result.output.followUps`: what the host
+or the session still needs, each with an open `code` and a `text`.
+`host-reboot-required` and `new-login-required` describe the host and can repeat after
+any operation until they are done. `reconnect-required` means that another release is
+active, usually after `update`: the session still runs the previous engine. From then
+on it refuses `operation.plan` and `operation.execute` with `owner_context_changed`,
+also when another client or a terminal switched the release or the update itself ended
+with an error. Queries keep working. Start a new session through the installed `yard`
+to continue.
 
 `update --check` and `migrate --check` are read-only and have no plan: every form
 is refused with `command_not_mutating`. Query `release.readiness` for the installed
@@ -380,6 +394,15 @@ yard is missing, stopped or has no bridge address, `session_ssh_unavailable` whe
 the owner's own key is missing or damaged, and `operation_failed` when the file in
 the yard cannot be read. The message names every reason. With several reasons, the
 code is the first that applies: Incus, the yard, the file, the owner's key.
+
+`host.check` is the host preflight of `yard check --host` as data. It changes nothing
+and also answers before any yard exists and in an `owner-services` session. Each
+finding has a stable `key` and a `level`: `ok`, `pending` (missing now, `init`
+resolves it), `warn` or `fail`. The key is the contract; a client may word the finding
+itself. The yard storage is reported for the session's yard, without its path; the
+yard's SSH port is not checked. `root` says whether this session can run root steps:
+`ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
+password that the session cannot ask for).
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,

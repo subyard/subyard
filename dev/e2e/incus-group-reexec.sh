@@ -397,6 +397,16 @@ ACCESS_SOCKET=/var/lib/incus/unix.socket
 SOCKET_ID="$(stat -c '%d:%i:%u:%g:%a' "$ACCESS_SOCKET")"
 SOCKET_ACL="$(/usr/bin/getfacl -cpnE -- "$ACCESS_SOCKET" | sed '/^mask:/d')"
 
+info 'checking the host with the public installer'
+install_check="$STATE/install-check.json"
+operator_env YARD_RELEASE_BASE_URL="file://$RELEASE" \
+  bash "$RELEASE/subyard-install.sh" --version "$VERSION" --check --json > "$install_check" \
+  || die 'installer check failed'
+jq -e --arg version "$VERSION" '.schemaVersion == 1 and .version == $version and .missingTools == []
+  and .refusals == [] and .existingRuntime == null' "$install_check" >/dev/null \
+  || { cat "$install_check" >&2; die 'installer check did not accept a fresh host'; }
+[ ! -e "$OPERATOR_HOME/.subyard/runtime" ] || die 'installer check created the runtime'
+
 info 'installing the packaged candidate through the public installer without Incus access'
 install_output="$STATE/install.out"
 if ! operator_env YARD_RELEASE_BASE_URL="file://$RELEASE" \

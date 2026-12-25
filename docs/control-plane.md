@@ -345,7 +345,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `access.list`, `host.sync.status`, `host.sync.history`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `access.list`, `host.check`, `host.sync.status`, `host.sync.history`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 protected credential-payload commands keep their dedicated transport rather than treating human
@@ -439,7 +439,9 @@ own configuration does not load. `host.list` (`host-list-v1`) returns the connec
 pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
 (`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
 revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
-at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. `yard.readiness`
+at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. `host.check`
+(`host-check-v1`) returns the host preflight findings and the available root access, also before the
+first `init`. `yard.readiness`
 (`yard-readiness-detail-v1`) returns the recorded findings of the session's yard and requests the
 background refresh when they are not current. A finding or refusal names its repair only through
 `rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`
@@ -987,7 +989,10 @@ Remote CLI updates use the same owner-side flow. An RPC execution, including an
 exact pinned plan, authorizes only its stored plan and never extends consent to
 the follow-up. It returns `transition_required` with the active release, pending
 readiness and remaining plan; the controller must request and authorize a fresh
-operation plan. `update --check` is read-only, including with `--version VERSION`
+operation plan. A session whose release is no longer the active one refuses to plan
+or execute with `owner_context_changed`, so the controller first opens a new session.
+The result of a completed operation names this and other remaining needs, such as a
+host reboot, in `output.followUps`. `update --check` is read-only, including with `--version VERSION`
 and `--json`. It does not activate a release or create an update-history attempt.
 RPC refuses to plan it. What an RPC operation prints goes to the owner's stderr, never into the frames.
 
