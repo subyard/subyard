@@ -165,6 +165,10 @@ type Runtime struct {
 	// names the step. Set it through WithRootAuthorization.
 	AuthorizeRoot func(ctx context.Context, why string) error
 	rootGranted   *atomic.Bool
+	// rootRefusal is the file in which a script records root work it was refused;
+	// "" lets the scripts prompt.
+	rootRefusal   string
+	noRootPrompts bool
 	// ACLToolsAvailable overrides the native read-only prerequisite probe when supplied.
 	ACLToolsAvailable func() (bool, error)
 }
@@ -298,6 +302,10 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 			return err
 		}
 	}
+	return runtime.refuseUnforeseenRoot(ctx, func(runtime Runtime) error { return runtime.applyStage(ctx, stage) })
+}
+
+func (runtime Runtime) applyStage(ctx context.Context, stage ports.ReconcileStageID) error {
 	switch stage {
 	case ports.ReconcileStageProject:
 		return runtime.runScript(ctx, runtime.Stderr, "02-create-project.sh", "--yes")

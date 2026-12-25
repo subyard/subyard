@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func TestStageRoot(t *testing.T) {
 		{"instance under NetworkManager", ports.ReconcileStageInstance, networkManager, "read NetworkManager's settings"},
 		{"instance with a CPU weight", ports.ReconcileStageInstance, weight, "apply the VM CPU weight"},
 		{"instance with unknown NetworkManager", ports.ReconcileStageInstance,
-			func(t *testing.T, f *rootStageFixture) { f.tool(t, "bin/systemctl", "exit 4") }, "read NetworkManager's settings"},
+			func(t *testing.T, f *rootStageFixture) { f.tool(t, "bin/systemctl", "exit 4") }, "start the yard"},
 		{"mounts", ports.ReconcileStageMounts, nil, "mount the yard's host directories"},
 		{"provision", ports.ReconcileStageProvision, networkManager, ""},
 		{"provision with a stale relay", ports.ReconcileStageProvision, func(t *testing.T, f *rootStageFixture) {
@@ -136,7 +137,7 @@ func TestApplyStageAsksForRootRightBeforeItsWork(t *testing.T) {
 	fixture := newRootStageFixture(t)
 	var asked []string
 	refusal := errors.New("not authorized")
-	runtime := fixture.runtime.WithRootAuthorization(func(_ context.Context, why string) error {
+	runtime := fixture.runtime.WithRootAuthorization(true, func(_ context.Context, why string) error {
 		asked = append(asked, why)
 		return refusal
 	})
@@ -162,12 +163,54 @@ func TestApplyStageAsksForRootRightBeforeItsWork(t *testing.T) {
 	}
 }
 
+// Root work that StageRoot missed: without prompts it fails at once as the typed
+// refusal; at a terminal the script asks itself.
+func TestUnforeseenRootWorkOfAStage(t *testing.T) {
+	library, err := filepath.Abs("../../../scripts/lib-power.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prompts := range []bool{false, true} {
+		fixture := newRootStageFixture(t)
+		fixture.tool(t, "bin/sudo", "exit 1")
+		fixture.tool(t, "scripts/profile-services.sh", `[ "$1" = --yes ] || exit 0
+. `+library+`
+root_never_prompts || { echo prompt >>`+strconv.Quote(fixture.calls)+`; exit 0; }
+root_ready "install a unit" || exit 1`)
+		refusal := errors.New("not authorized")
+		var asked []string
+		runtime := fixture.runtime.WithRootAuthorization(prompts, func(_ context.Context, why string) error {
+			asked = append(asked, why)
+			return refusal
+		})
+		err := runtime.ApplyStage(context.Background(), ports.ReconcileStageProfileServices)
+		calls, _ := os.ReadFile(fixture.calls)
+		if prompts && (err != nil || string(calls) != "prompt\n" || len(asked) != 0) ||
+			!prompts && (!errors.Is(err, refusal) || len(calls) != 0 || !slices.Equal(asked, []string{"install a unit"})) {
+			t.Fatalf("prompts=%t: %v asked=%q calls=%q", prompts, err, asked, calls)
+		}
+	}
+}
+
+// Provisioning applies a policy that changed after its own stage.
+func TestEnsureNetworkPolicyAsksForItsRootWork(t *testing.T) {
+	fixture := newRootStageFixture(t)
+	fixture.policy.stage = yardnetwork.StagePlan{Work: true, Root: "apply the VM CPU weight"}
+	refusal := errors.New("not authorized")
+	runtime := fixture.runtime.WithRootAuthorization(false, func(_ context.Context, why string) error {
+		return fmt.Errorf("%s: %w", why, refusal)
+	})
+	if err := runtime.ensureNetworkPolicy(context.Background()); !errors.Is(err, refusal) || !strings.Contains(err.Error(), "CPU weight") {
+		t.Fatalf("policy with root work applied without authorization: %v", err)
+	}
+}
+
 // Host egress rules that drift inside another stage ask through the same path.
 func TestEgressAsRootAsksFirst(t *testing.T) {
 	applied := false
 	refusal := errors.New("not authorized")
 	service := &yardnetwork.Service{ApplyEgressAsRoot: func(context.Context) error { applied = true; return nil }}
-	runtime := Runtime{NetworkPolicy: service}.WithRootAuthorization(func(context.Context, string) error { return refusal })
+	runtime := Runtime{NetworkPolicy: service}.WithRootAuthorization(true, func(context.Context, string) error { return refusal })
 	guarded := runtime.NetworkPolicy.(*yardnetwork.Service)
 	if err := guarded.ApplyEgressAsRoot(context.Background()); !errors.Is(err, refusal) || applied {
 		t.Fatalf("egress rules changed without authorization: %v %t", err, applied)

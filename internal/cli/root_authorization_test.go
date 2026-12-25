@@ -129,6 +129,12 @@ func TestPlanStatesItsPrivilege(t *testing.T) {
 		{name: "none", set: func(rootPlatformFixture) {}, probe: -1, want: domain.PlanPrivilege{Root: "none", Steps: []string{}}},
 		{name: "conditional and ready", set: pendingPower, probe: 0,
 			want: domain.PlanPrivilege{Root: "conditional", Authorization: "ready", Steps: []string{"init.stage.power"}}},
+		{name: "finalize behind a pending instance", set: func(p rootPlatformFixture) {
+			p.converged[ports.ReconcileStageInstance] = false
+			delete(p.root, ports.ReconcileStageInstance)
+			p.converged[ports.ReconcileStageFinalize] = true
+			p.root[ports.ReconcileStageFinalize] = "schedule the publication retry"
+		}, probe: 1, want: domain.PlanPrivilege{Root: "conditional", Authorization: "unavailable", Reason: "no-helper", Steps: []string{"init.finalize"}}},
 		{name: "required without a helper", set: pendingRoot, probe: 1,
 			want: domain.PlanPrivilege{Root: "required", Authorization: "unavailable", Reason: "no-helper", Steps: []string{"init.stage.project"}}},
 		{name: "required beside conditional, at a terminal", set: func(p rootPlatformFixture) { pendingPower(p); pendingRoot(p) }, probe: 1, terminal: true,

@@ -72,6 +72,12 @@ func (cli *CLI) rootAuthorization(ctx context.Context) (state, reason string) {
 	return domain.RootAuthorizationUnavailable, domain.RootReasonNoHelper
 }
 
+// rootPrompts reports whether an operator can answer a prompt of a stage script.
+// A migration child has its parent's terminal.
+func (cli *CLI) rootPrompts() bool {
+	return cli.operatorTerminal != nil && cli.operatorTerminal() || cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1"
+}
+
 // planPrivilege is the plan's statement about root on the host.
 func (cli *CLI) planPrivilege(ctx context.Context, steps []rootStep) *domain.PlanPrivilege {
 	privilege := &domain.PlanPrivilege{Root: domain.PlanRootNone, Steps: []string{}}
@@ -126,22 +132,28 @@ func (execution *initExecution) rootSteps(ctx context.Context, cli *CLI) []rootS
 		steps = append(steps, rootStep{id: "init.reset", why: "remove the yard"})
 	}
 	finalize := application.ReconcileStep{Stage: application.FinalizeStage(), Conditional: true}
+	finalizes := false // the instance stage leaves a yard that finalize must commit
 	for _, step := range append(slices.Clone(execution.plan.Steps), finalize) {
 		if step.Converged {
 			continue
 		}
+		isFinalize := step.Stage.ID == ports.ReconcileStageFinalize
 		conditional := step.Conditional || reset
 		why := runtime.StageRoot(ctx, step.Stage.ID)
-		if why == "" {
+		if why == "" && step.Stage.ID != ports.ReconcileStageInstance {
 			continue
 		}
-		if conditional && !reset {
+		if conditional && !reset && !(isFinalize && finalizes) {
 			if converged, err := runtime.CheckStage(ctx, step.Stage.ID); err == nil && converged {
 				continue
 			}
 		}
+		finalizes = finalizes || step.Stage.ID == ports.ReconcileStageInstance
+		if why == "" {
+			continue
+		}
 		id := "init.stage." + string(step.Stage.ID)
-		if step.Stage.ID == ports.ReconcileStageFinalize {
+		if isFinalize {
 			id = "init.finalize"
 		}
 		steps = append(steps, rootStep{id: id, why: why, conditional: conditional})
@@ -154,17 +166,14 @@ func (cli *CLI) provisionRootSteps(ctx context.Context, loaded config.Loaded, in
 	if !strings.EqualFold(instance.Status, "stopped") || cli.options.AdapterRunner != nil {
 		return nil, nil
 	}
-	const id = "provision.power"
-	active, err := cli.networkManagerActive(ctx)
+	incus, _ := cli.statusPorts()
+	whys, err := application.StartRoot(ctx, incus, instance, loaded.Environment["VM_CPU_WEIGHT"], true, cli.networkManagerActive)
 	if err != nil {
 		return nil, err
 	}
 	var steps []rootStep
-	if active {
-		steps = append(steps, rootStep{id: id, why: "read NetworkManager's settings"})
-	}
-	if instance.Config["user.subyard.vm_cpu_weight"] != "" || loaded.Environment["VM_CPU_WEIGHT"] != "" {
-		steps = append(steps, rootStep{id: id, why: "apply the VM CPU weight"})
+	for _, why := range whys {
+		steps = append(steps, rootStep{id: "provision.power", why: why})
 	}
 	return steps, nil
 }

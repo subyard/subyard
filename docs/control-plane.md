@@ -454,7 +454,10 @@ they use root on the host, in which steps, and how the session would get it.
 stage by the present state, and a fact it cannot read counts as root. A stage behind an unfinished one
 counts only if it is not converged now. Init asks once before its first change when a root step is
 known. A stage that only then turns out to need root asks right before it: earlier stages stay done
-and repeating the command continues there. A new root step in a stage script needs its entry in
+and repeating the command continues there. Root work that the table missed never waits for an answer
+nobody can give: without an operator terminal, `require_root` and `host_sudo` fail at once unless
+root needs no prompt, and the stage ends as the same typed refusal. At a terminal they name the work
+and ask there. `application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
 `StageRoot`; a profile's owner hook declares `owner_service_root`.
 
 `yard-bootstrap-v1` allows an exact `init --profile <preset>` plan to specify `targetYard` on an

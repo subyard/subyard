@@ -2,6 +2,9 @@ package reconcileruntime
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +35,7 @@ func (runtime Runtime) StageRoot(ctx context.Context, stage ports.ReconcileStage
 	case ports.ReconcileStageNetworkPolicy:
 		return runtime.networkPolicyRoot(ctx)
 	case ports.ReconcileStageInstance:
-		return runtime.startRoot(ctx)
+		return runtime.startRoot(ctx, true) // it may restart a running yard
 	case ports.ReconcileStageMounts:
 		return "create and mount the yard's host directories"
 	case ports.ReconcileStageProvision:
@@ -49,7 +52,7 @@ func (runtime Runtime) StageRoot(ctx context.Context, stage ports.ReconcileStage
 		if err == nil && strings.EqualFold(instance.Status, "running") {
 			return ""
 		}
-		return runtime.startRoot(ctx)
+		return runtime.startRoot(ctx, true)
 	case ports.ReconcileStageSSH:
 		if runtime.Yard.YardKind != domain.YardVM || runtime.sshRelayCurrent(ctx) {
 			return ""
@@ -95,21 +98,20 @@ func (runtime Runtime) networkPolicyRoot(ctx context.Context) string {
 	return stage.Root
 }
 
-// startRoot is what a guarded yard start of init needs root for.
-func (runtime Runtime) startRoot(ctx context.Context) string {
-	if active, err := hostruntime.NetworkManagerActive(ctx, runtime.Environment); err != nil || active {
-		return "read NetworkManager's settings"
-	}
-	if runtime.environmentValue("VM_CPU_WEIGHT") != "" {
-		return "apply the VM CPU weight"
-	}
+// startRoot is what a guarded yard start of init needs root for. starts is false
+// when a running yard is known to stay up.
+func (runtime Runtime) startRoot(ctx context.Context, starts bool) string {
 	// An instance that does not exist or cannot be read is created or refused
 	// by the stage without root.
-	if instance, err := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName); err == nil &&
-		instance.Config["user.subyard.vm_cpu_weight"] != "" {
-		return "apply the VM CPU weight"
+	instance, _ := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
+	steps, err := application.StartRoot(ctx, runtime.Incus, instance, runtime.environmentValue("VM_CPU_WEIGHT"), starts,
+		func(ctx context.Context) (bool, error) {
+			return hostruntime.NetworkManagerActive(ctx, runtime.Environment)
+		})
+	if err != nil {
+		return "start the yard"
 	}
-	return ""
+	return strings.Join(steps, " and to ")
 }
 
 func (runtime Runtime) finalizeRoot(ctx context.Context) string {
@@ -120,7 +122,7 @@ func (runtime Runtime) finalizeRoot(ctx context.Context) string {
 	if err == nil && len(ownerpublication.Deferred(instance)) != 0 {
 		return "schedule the publication retry"
 	}
-	return runtime.startRoot(ctx)
+	return runtime.startRoot(ctx, err != nil || !strings.EqualFold(instance.Status, "running"))
 }
 
 func (runtime Runtime) profileRuntimesRoot(ctx context.Context) string {
@@ -170,6 +172,9 @@ func (runtime Runtime) authorizeRoot(ctx context.Context, why string) error {
 // one may read root-owned results back.
 func (runtime Runtime) rootEnvironment(environment []string) []string {
 	if runtime.rootGranted == nil || !runtime.rootGranted.Load() {
+		if runtime.rootRefusal != "" {
+			return append(slices.Clone(environment), "SUBYARD_ROOT_REFUSAL="+runtime.rootRefusal)
+		}
 		return environment
 	}
 	const authorized = "SUBYARD_SUDO_PREAUTHORIZED="
@@ -178,9 +183,39 @@ func (runtime Runtime) rootEnvironment(environment []string) []string {
 	}), authorized+"1")
 }
 
+// refuseUnforeseenRoot runs a stage in a session where nobody can answer a
+// prompt. A root step that StageRoot did not foresee then fails in its script
+// and ends as the refusal of authorize.
+func (runtime Runtime) refuseUnforeseenRoot(ctx context.Context, stage func(Runtime) error) error {
+	if !runtime.noRootPrompts || runtime.rootRefusal != "" || runtime.rootGranted.Load() {
+		return stage(runtime)
+	}
+	directory, err := os.MkdirTemp("", "subyard-root-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(directory)
+	runtime.rootRefusal = filepath.Join(directory, "refusal")
+	err = stage(runtime)
+	if err == nil {
+		return nil
+	}
+	why, readErr := os.ReadFile(runtime.rootRefusal)
+	if readErr != nil {
+		return err
+	}
+	if refusal := runtime.authorizeRoot(ctx, strings.TrimSpace(string(why))); refusal != nil {
+		return fmt.Errorf("%w (%v)", refusal, err)
+	}
+	return err
+}
+
 // WithRootAuthorization makes every root step of a stage ask authorize first,
-// right before it: the last guard when nothing foresaw the step.
-func (runtime Runtime) WithRootAuthorization(authorize func(context.Context, string) error) Runtime {
+// right before it: the last guard when nothing foresaw the step. Without
+// prompts, a script's root step that still did not ask is refused; with them,
+// the script asks at the operator's terminal itself.
+func (runtime Runtime) WithRootAuthorization(prompts bool, authorize func(context.Context, string) error) Runtime {
+	runtime.noRootPrompts = !prompts
 	granted := &atomic.Bool{}
 	runtime.rootGranted = granted
 	runtime.AuthorizeRoot = func(ctx context.Context, why string) error {

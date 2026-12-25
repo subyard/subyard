@@ -2029,21 +2029,6 @@ func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
 	return command.Run() == nil
 }
 
-func (cli *CLI) prepareNetworkManagerPrivileges(
-	ctx context.Context,
-	diagnostics io.Writer,
-	effectiveUID int,
-	operation string,
-) error {
-	if effectiveUID == 0 {
-		return nil
-	}
-	if active, err := cli.networkManagerActive(ctx); err != nil || !active {
-		return err
-	}
-	return cli.prepareSudoPrivileges(ctx, diagnostics, effectiveUID, operation)
-}
-
 // prepareStartNetworkManagerPrivileges asks for root only when this account cannot read
 // NetworkManager's visible configuration completely. A start that already has root
 // authorization reads as root, which also covers NetworkManager's internal file.

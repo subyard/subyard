@@ -1569,7 +1569,7 @@ fi
 		Stdin: strings.NewReader("operator input\n"), Stdout: &diagnostics, Stderr: &diagnostics,
 	})
 	program.operatorTerminal = func() bool { return true }
-	if err := program.prepareNetworkManagerPrivileges(
+	if err := program.prepareSudoPrivileges(
 		context.Background(), &diagnostics, 1000, "start",
 	); err != nil {
 		t.Fatal(err)
@@ -1581,19 +1581,6 @@ fi
 	if string(payload) != "-n true\n-v\n-n true\n" ||
 		!strings.Contains(diagnostics.String(), "authorizing") {
 		t.Fatalf("sudo authorization was not explicit: log=%q diagnostics=%q", payload, diagnostics.String())
-	}
-
-	writeCLIFile(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\nprintf 'inactive\\n'\nexit 3\n", 0o700)
-	if err := os.Remove(logPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := program.prepareNetworkManagerPrivileges(
-		context.Background(), &diagnostics, 1000, "start",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("inactive NetworkManager invoked sudo: %v", err)
 	}
 }
 

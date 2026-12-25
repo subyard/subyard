@@ -90,6 +90,22 @@ power_nm_binary() {
   return 1
 }
 
+# Root steps never prompt after the parent command asked for root, nor where it set
+# SUBYARD_ROOT_REFUSAL because nobody can answer a prompt.
+root_never_prompts() { [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; }
+
+# Whether root is available without a prompt. Otherwise ROOT_REFUSED says why, and the parent
+# command reads from the file SUBYARD_ROOT_REFUSAL what the step it did not foresee does as root.
+root_ready() { # <what the step does>
+  sudo -n true </dev/null 2>/dev/null && return 0
+  ROOT_REFUSED="sudo authorization expired"
+  if [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; then
+    ROOT_REFUSED="sudo authorization is required to $1"
+    printf '%s\n' "$1" > "$SUBYARD_ROOT_REFUSAL"
+  fi
+  return 1
+}
+
 # An ordinary start sets this: without root authorization it may read as the user. Every other
 # caller brings root, whose read also covers NetworkManager's internal file.
 POWER_NM_USER_READ=0
@@ -116,10 +132,10 @@ power_nm_prepare_reader() {
   command -v sudo >/dev/null 2>&1 \
     || { power_fail "${closed}sudo is required to verify NetworkManager configuration"; return 1; }
   # `sudo -v` demands a password when any matching sudoers rule does, even with NOPASSWD:ALL.
-  if sudo -n true </dev/null 2>/dev/null; then
+  if root_ready "read NetworkManager's settings"; then
     :
-  elif [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ]; then
-    power_fail "sudo authorization expired; re-run the yard command in an operator terminal"
+  elif root_never_prompts; then
+    power_fail "$ROOT_REFUSED; re-run the yard command in an operator terminal"
     return 1
   elif ! power_operator_terminal; then
     power_fail "${closed}sudo authorization is required to verify NetworkManager configuration; re-run the yard command in an operator terminal"

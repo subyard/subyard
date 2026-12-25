@@ -242,7 +242,7 @@ func TestLifecycleVMCPUPrivilegesSkipConvergedStart(t *testing.T) {
 			var diagnostics bytes.Buffer
 			err := program.yardLifecycle(config.Loaded{Context: domain.Context{IncusProject: "synthetic", YardInstanceName: "yard"}}).PrepareRoot(context.Background(),
 				&lifecycle.Execution{Action: "start", Changed: scenario.changed, Observed: &ports.InstanceInfo{
-					Config: map[string]string{"user.subyard.vm_cpu_weight": "250", "user.subyard.disk_tmp": "v1"}}},
+					Project: "synthetic", Name: "yard", Config: map[string]string{"user.subyard.vm_cpu_weight": "250", "user.subyard.disk_tmp": "v1"}}},
 				lifecyclePrivileges{cli: program, action: "start", diagnostics: &diagnostics})
 			var calls []testkit.Call
 			if scenario.authorization {
