@@ -115,12 +115,9 @@ func (cli *CLI) prepareConfigSyncPull(
 		fastForward: candidate.behind > 0,
 	}
 	if prepared.fastForward {
-		if err := cli.configGitRun(
-			ctx, candidate.checkout, "checkout", "--quiet", "--detach",
-			candidate.remoteCommit,
-		); err != nil {
+		if err := cli.checkoutConfigUpstream(ctx, candidate); err != nil {
 			prepared.cleanup(cli, ctx)
-			return nil, fmt.Errorf("prepare upstream candidate: %w", err)
+			return nil, err
 		}
 	}
 	if err := hardenConfigCandidate(candidate.checkout); err != nil {

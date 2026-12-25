@@ -2199,6 +2199,9 @@ func TestVMPageReportingIsFixedAndScoped(t *testing.T) {
 
 func TestVMMissingHostToolsAreRepairableIncusStageDrift(t *testing.T) {
 	bin := t.TempDir()
+	for _, tool := range []string{"jq", "git", "curl"} {
+		testkit.WriteFile(t, filepath.Join(bin, tool), []byte("#!/bin/sh\nexit 0\n"), 0o700)
+	}
 	incus := &testkit.Incus{ServerInfo: ports.ServerInfo{Version: "6.0.6"},
 		Reconcile: ports.ReconcileState{HostPoolFound: true, HostNetworkFound: true}}
 	runtime := Runtime{Incus: incus, Yard: domain.Context{YardKind: domain.YardVM},

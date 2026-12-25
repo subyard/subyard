@@ -348,14 +348,22 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 		}
 	}
 	checkout := "advance registered checkout to the approved configuration commit"
+	var received []domain.OperationStep
+	if native.received != 0 {
+		if received, err = cli.configReceivedSteps(ctx, loaded, native, request.authoring); err != nil {
+			return err
+		}
+		checkout = configReceiveConsequence(native, request.authoring)
+	}
 	if len(request.authoring) != 0 && native.createdCommit {
 		checkout = cli.withConfigEffect(checkout, loaded, request.authoring)
 	}
 	execution := &configSyncExecution{approved: native.preview, action: "config.sync.push", metadata: []domain.OperationStep{
-		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, native.candidate, checkout, native.createdCommit),
+		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, native.candidate, checkout, native.candidate != native.expectedHead),
 		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.repairPermissions),
 		configSyncMetadata("upstream", "registered configuration upstream", "fingerprint:"+appoperation.StateDigest(native.expectedRemote), "fingerprint:"+appoperation.StateDigest(native.candidate), "push HEAD to exact upstream without force", native.pushRequired),
 	}}
+	execution.metadata = append(received, execution.metadata...)
 	if len(native.sshCleanupPaths) != 0 {
 		execution.metadata = append(execution.metadata, configSyncMetadata("legacy-ssh", "selected owner's versioned SSH settings",
 			"legacy SSH_PORT assignments", "local-only SSH_PORT; tracked definitions retained",
@@ -420,7 +428,12 @@ func (prepared *preparedCommand) prepareConfigPush(ctx context.Context, request 
 			}
 		}
 		execution.consumersApplied = true
-		fmt.Fprintf(copyCLI.options.Stdout, "config sync push: pushed %s\n", adapter.plan.SourceCommit)
+		if native.received != 0 {
+			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: received %s\n", configCommitCount(native.received))
+		}
+		if native.received == 0 || native.pushRequired {
+			fmt.Fprintf(copyCLI.options.Stdout, "config sync push: pushed %s\n", adapter.plan.SourceCommit)
+		}
 		return adapter.plan, nil
 	}
 	if request.materialize {

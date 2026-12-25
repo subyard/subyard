@@ -39,7 +39,7 @@ type installerHost struct {
 
 func newInstallerHost(t *testing.T) installerHost {
 	host := installerHost{t: t, home: testkit.TempDir(t), tools: testkit.TempDir(t)}
-	for _, tool := range []string{"bash", "python3", "jq", "sha256sum", "tar", "gzip", "rmdir", "flock", "curl", "id",
+	for _, tool := range []string{"bash", "python3", "sha256sum", "tar", "gzip", "rmdir", "flock", "curl", "id",
 		"stat", "uname", "readlink", "dirname", "basename", "grep", "awk", "sed", "mktemp", "rm", "cat"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
@@ -128,7 +128,7 @@ func (host installerHost) files() string {
 func TestInstallerCheckOfAFreshHostNamesEveryMissingTool(t *testing.T) {
 	host := newInstallerHost(t)
 	// The report itself needs none of the tools that it can find missing.
-	for _, tool := range []string{"python3", "jq", "curl"} {
+	for _, tool := range []string{"python3", "curl"} {
 		host.fake(tool, "")
 	}
 	bin := filepath.Join(host.home, "a \"b\"\\c\nd")
@@ -137,7 +137,7 @@ func TestInstallerCheckOfAFreshHostNamesEveryMissingTool(t *testing.T) {
 		report.ExistingRuntime != nil || len(report.Changes) != 5 || len(report.Refusals) != 0 {
 		t.Fatalf("report = %+v", report)
 	}
-	if !slices.Equal(report.MissingTools, []string{"python3", "jq", "curl"}) {
+	if !slices.Equal(report.MissingTools, []string{"python3", "curl"}) {
 		t.Fatalf("missing tools = %v", report.MissingTools)
 	}
 	if data := filepath.Join(host.home, ".subyard"); report.Paths.Data != data || report.Paths.Runtime != filepath.Join(data, "runtime") ||
@@ -321,7 +321,22 @@ func TestInstallerCheckConcludesOnlyFromKnownFacts(t *testing.T) {
 		testkit.WriteFile(t, filepath.Join(recovery, "transaction"), []byte("schema=1\nphase=prepared\nstep=none\n"), 0o600)
 		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "other-runtime")
 		expectRefusals(t, host.check([]string{"YARD_BIN_DIR=" + filepath.Join(host.home, "empty")}, "--version", "1.2.3"), "unsupported-source")
-		host.fake("jq", "")
+		manifest := filepath.Join(recovery, "source-install-manifest.json")
+		valid, err := os.ReadFile(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, change := range map[string][2]string{
+			"duplicate key": {`{`, `{"sourceRoot":"/other",`}, "text schema": {`:2`, `:"2"`}, "other data home": {`.subyard"`, `.other"`},
+			"relative source": {`"sourceRoot":"/`, `"sourceRoot":"`}, "second document": {`"}`, `"}{}`},
+		} {
+			testkit.WriteFile(t, manifest, bytes.Replace(valid, []byte(change[0]), []byte(change[1]), 1), 0o600)
+			if report := host.check(nil, "--version", "1.2.3"); len(report.Refusals) != 2 || report.Refusals[1].Code != "source-recovery-invalid" {
+				t.Errorf("%s: refusals = %+v", name, report.Refusals)
+			}
+		}
+		// Without Python the record stays unread and proves nothing.
+		host.fake("python3", "")
 		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "other-runtime")
 	})
 	t.Run("a newer release counts only in the runtime to install", func(t *testing.T) {

@@ -104,7 +104,7 @@ func (cli *CLI) runConfig(ctx context.Context, loaded config.Loaded, arguments [
 	}
 	if len(arguments) == 0 || grammar.HelpRequested(arguments) {
 		fmt.Fprintf(cli.options.Stdout,
-			"Usage: %s config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git] | status [--all-local] | apply [--all-local] [--yes] | sync <command>\n"+
+			"Usage: %s config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git [--pull]] | status [--all-local] | apply [--all-local] [--yes] | sync <command>\n"+
 				"  fields  list the typed public settings contract (read-only)\n"+
 				"  show    explain effective Subyard settings and their sources (read-only)\n"+
 				"  paths   list configuration sources and storage roles (read-only)\n"+
@@ -113,6 +113,7 @@ func (cli *CLI) runConfig(ctx context.Context, loaded config.Loaded, arguments [
 				"  repair-alias  canonicalize one to four explicit non-sensitive alias choices in one local scalar file; release readiness requires a separate assessment\n"+
 				"  set     save SETTING VALUE pairs in one atomic local write (default/--local) or one commit and push (--git)\n"+
 				"  unset   remove a local scalar override or a Git assignment (--git)\n"+
+				"          --pull  with set|unset --git: when the checkout is only behind, receive the new commits in the same plan\n"+
 				"  import  save a typed file locally or commit/push it (--git)\n"+
 				"  edit    edit a typed file with VISUAL/EDITOR; --git commits and pushes\n"+
 				"  repair-registration <yard> [--check] [--yes]  preserve a shadowed flat registration in recovery\n"+
