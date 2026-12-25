@@ -250,18 +250,6 @@ func (store *POSIXV2Store) ReadCompatibilityEvidence(
 	)
 }
 
-func (store *POSIXV2Store) CreateCompatibilityEvidence(
-	identity Fingerprint,
-	payload []byte,
-) error {
-	if err := validateFingerprint(identity, "compatibility evidence identity"); err != nil {
-		return err
-	}
-	return store.createImmutable(
-		[]string{"release-transition", "v2", "compatibility"}, string(identity)+".json", payload,
-	)
-}
-
 func (store *POSIXV2Store) ReadRecovery(
 	transaction TransactionID,
 	step string,

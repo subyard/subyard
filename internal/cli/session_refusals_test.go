@@ -85,7 +85,7 @@ func TestQueryRefusals(t *testing.T) {
 		}},
 		{name: "host ID", args: "-Y local-owner/default status", want: `status: yard "local-owner/default" was not found in owner inventory`},
 		{name: "host ID", args: "yards", want: "Warning: unknown owner inventory is unavailable: owner host ID: invalid owner host ID (expected a safe native identifier)"},
-		{name: "yard config", args: "check --host", want: `discover local yards: load power context "named": $CONFIG/yards/named/config.env:1: SSH_PORT (scalar settings): invalid port value; must be in range 1..65535`, prepare: func(*Options) {
+		{name: "yard config", args: "check --host", want: `discover local yards: load power context "named": yards/named/config.env:1: SSH_PORT (local scalar settings): invalid port value; must be in range 1..65535`, prepare: func(*Options) {
 			fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "local-owner\n", 0o600)
 			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "named", "config.env"), "SSH_PORT=none\n")
 		}},

@@ -100,10 +100,10 @@ invalid_params: keys trust needs @peer
 invalid_params: keys untrust needs @peer
 
 === keys add
-interactive_or_payload_command: credentials require dedicated owner-local transport
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
 
 === keys import
-interactive_or_payload_command: credentials require dedicated owner-local transport
+invalid_params: keys import needs a source file
 
 === keys list
 interactive_or_payload_command: credentials require dedicated owner-local transport
@@ -124,7 +124,7 @@ interactive_or_payload_command: credentials require dedicated owner-local transp
 plan_failed: host credential ledger is not initialized — run: yard init
 
 === keys rotate
-interactive_or_payload_command: credentials require dedicated owner-local transport
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
 
 === keys rollback
 invalid_params: keys rollback needs a credential ID and revision ID
@@ -151,10 +151,10 @@ invalid_params: keys trust needs @peer
 invalid_params: keys untrust needs @peer
 
 === {"exact":true} keys add
-interactive_or_payload_command: credentials require dedicated owner-local transport
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
 
 === {"exact":true} keys import
-interactive_or_payload_command: credentials require dedicated owner-local transport
+invalid_params: keys import needs a source file
 
 === {"exact":true} keys list
 interactive_or_payload_command: credentials require dedicated owner-local transport
@@ -175,7 +175,7 @@ interactive_or_payload_command: credentials require dedicated owner-local transp
 plan_failed: host credential ledger is not initialized — run: yard init
 
 === {"exact":true} keys rotate
-interactive_or_payload_command: credentials require dedicated owner-local transport
+interactive_or_payload_command: this form reads a value: rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file
 
 === {"exact":true} keys rollback
 invalid_params: keys rollback needs a credential ID and revision ID
@@ -191,6 +191,30 @@ interactive_or_payload_command: credentials require dedicated owner-local transp
 
 === {"exact":true} keys move
 invalid_params: keys move needs a credential ID and @peer
+
+=== access
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== access add
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== access list
+plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
+
+=== access revoke
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== {"exact":true} access
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== {"exact":true} access add
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+
+=== {"exact":true} access list
+plan_failed: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
+
+=== {"exact":true} access revoke
+invalid_params: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
 
 === ssh-agent
 interactive_or_payload_command: ssh-agent

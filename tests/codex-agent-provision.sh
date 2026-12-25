@@ -39,7 +39,7 @@ EOF
 cat > "$tmp/install.sh" <<'INSTALLER'
 set -eu
 printf '%s %s %s\n' "$HOME" "${CODEX_NON_INTERACTIVE:-}" "${PATH%%:*}" >> "$CODEX_TEST_INSTALLER_LOG"
-[ "${CODEX_TEST_INSTALLER_FAIL:-0}" = 0 ] || { echo 'installer refused' >&2; exit 7; }
+[ "$(wc -l < "$CODEX_TEST_INSTALLER_LOG")" -gt "${CODEX_TEST_INSTALLER_FAIL:-0}" ] || { echo 'installer refused' >&2; exit 7; }
 release="$HOME/.codex/packages/standalone/releases/$CODEX_TEST_LATEST-x86_64-unknown-linux-musl"
 mkdir -p "$release/bin" "$HOME/.local/bin"
 cat > "$release/bin/codex" <<EOF
@@ -100,7 +100,9 @@ case "$*" in
   *) exit 90 ;;
 esac
 APT
-chmod +x "$fake_bin/curl" "$fake_bin/bwrap" "$fake_bin/apt-get"
+# The pauses between installer runs prove nothing here.
+printf '#!/bin/sh\nexit 0\n' > "$fake_bin/sleep"
+chmod +x "$fake_bin/curl" "$fake_bin/bwrap" "$fake_bin/apt-get" "$fake_bin/sleep"
 original_path="$PATH"
 export CODEX_TEST_CURL_LOG="$curl_log" CODEX_TEST_INSTALLER="$tmp/install.sh" CODEX_TEST_LATEST=0.150.0
 export CODEX_TEST_INSTALLER_LOG="$tmp/installer.log" CODEX_TEST_BWRAP_READY="$tmp/bwrap-ready"
@@ -447,14 +449,18 @@ grep -Fxq 'Codex provision: installer download from https://chatgpt.com/codex/in
 [ -f "$offline/etc/codex/requirements.toml" ] || fail "a failed install left no approval requirements"
 run_hook "$offline" >/dev/null
 assert_retired "$offline" 'next run'
-# The installer runs once; its failure fails provisioning.
+# The installer runs up to three times; its last failure fails provisioning.
 : > "$CODEX_TEST_INSTALLER_LOG"
-if run_hook "$tmp/installer-broken" CODEX_TEST_INSTALLER_FAIL=1 >/dev/null 2>"$tmp/installer.err"; then
+if run_hook "$tmp/installer-broken" CODEX_TEST_INSTALLER_FAIL=3 >/dev/null 2>"$tmp/installer.err"; then
   fail "a failing installer was accepted"
 fi
-[ "$(installer_runs)" -eq 1 ] || fail "the installer ran more than once"
+[ "$(installer_runs)" -eq 3 ] || fail "a failing installer did not run three times"
 grep -Fxq 'Codex provision: the official installer failed with status 7' "$tmp/installer.err" \
   || fail "the failed installer was not reported"
+: > "$CODEX_TEST_INSTALLER_LOG"
+run_hook "$tmp/installer-recovers" CODEX_TEST_INSTALLER_FAIL=2 >/dev/null 2>"$tmp/installer.err" \
+  || fail "provisioning gave up although the third installer run succeeded"
+[ "$(installer_runs)" -eq 3 ] || fail "a passed installer ran again"
 
 # Existing operator-managed requirements and checks are never overwritten; preflight reports
 # every refusal in order and changes nothing.

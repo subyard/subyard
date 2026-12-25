@@ -16,14 +16,16 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func TestReleaseTransitionIngressFactoryRefusesSourceByClass(t *testing.T) {
+func sourceIngressFixture(source string) *releasetransition.SourceIngressRequest {
+	return &releasetransition.SourceIngressRequest{SchemaVersion: releasetransition.SourceIngressRequestSchemaV1, Kind: releasetransition.SourceIngressPreGoV1,
+		SourceRoot: source, DataHome: "/home/dev/.subyard", BinDir: "/home/dev/.local/bin", RC: "/home/dev/.bashrc", LoginRC: "/home/dev/.profile"}
+}
+
+func TestSourceIngressIsRefusedByClass(t *testing.T) {
 	for _, class := range []string{"legacy", "runtime", "checkout", "", "unknown"} {
 		t.Run(class, func(t *testing.T) {
 			program := &CLI{baseEnv: map[string]string{"SUBYARD_SOURCE_INGRESS_V1_CLASS": class}}
-			factory := program.releaseTransitionIngressFactory(releasetransition.ProcessRequest{
-				SourceIngress: &releasetransition.SourceIngressRequest{SourceRoot: "/checkout"},
-			})
-			_, err := factory(releasetransition.ReleasePair{})
+			err := program.sourceIngressRefusal(releasetransition.ProcessRequest{SourceIngress: sourceIngressFixture("/checkout")})
 			want := "entrypoints point at the checkout /checkout; if this is an installation older than v0.11.0, see docs/reference/legacy-migration-support.md"
 			if class == "legacy" {
 				want = releaseruntime.LegacyReinstallGuidance
@@ -35,7 +37,7 @@ func TestReleaseTransitionIngressFactoryRefusesSourceByClass(t *testing.T) {
 	}
 }
 
-func TestReleaseTransitionIngressFactoryRefusesRuntimeDirectoryWithoutUninstallAdvice(t *testing.T) {
+func TestSourceIngressRefusesRuntimeDirectoryWithoutUninstallAdvice(t *testing.T) {
 	root := testkit.TempDir(t)
 	runtimeRoot := filepath.Join(root, "runtime")
 	sourceRoot := filepath.Join(runtimeRoot, "releases", "installed")
@@ -61,11 +63,7 @@ func TestReleaseTransitionIngressFactoryRefusesRuntimeDirectoryWithoutUninstallA
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			program := &CLI{}
-			factory := program.releaseTransitionIngressFactory(releasetransition.ProcessRequest{
-				RuntimeRoot:   test.runtime,
-				SourceIngress: &releasetransition.SourceIngressRequest{SourceRoot: test.source},
-			})
-			_, err := factory(releasetransition.ReleasePair{})
+			err := program.sourceIngressRefusal(releasetransition.ProcessRequest{RuntimeRoot: test.runtime, SourceIngress: sourceIngressFixture(test.source)})
 			if err == nil || err.Error() != test.want {
 				t.Fatalf("source ingress refusal: %v", err)
 			}
@@ -162,7 +160,7 @@ func TestInterruptedAnchorHopHasNoRecoveryCommandCycle(t *testing.T) {
 			reconciler := &processDriftReconciler{failOnce: true}
 			run := func(request releasetransition.ProcessRequest) releasetransition.ProcessResponse {
 				t.Helper()
-				response, err := executeReleaseTransitionRequest(context.Background(), root, request, func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true }, []releasetransition.V2ActivationReconciler{reconciler}, nil, nil)
+				response, err := executeReleaseTransitionRequest(context.Background(), root, request, func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true }, []releasetransition.V2ActivationReconciler{reconciler}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

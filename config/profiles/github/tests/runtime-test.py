@@ -686,15 +686,15 @@ class OwnerProcessTest(unittest.TestCase):
         self.assertFalse(self.published.exists())
         self.reap_child()
 
-    def test_preauthorized_owner_keeps_the_session_its_sudo_credential_needs(self):
+    def test_owner_keeps_the_session_its_sudo_authorization_needs(self):
         ids = self.root/'ids'
         self.owner.write_text('#!/bin/bash\npython3 -c "import os; print(os.getsid(0), os.getpgid(0), os.getpid())" > '
                               + shlex.quote(str(ids))+'\n')
-        for preauthorized, same_session in (('1', True), ('0', False)):
+        for preauthorized in '1', '0':
             with self.subTest(preauthorized=preauthorized):
                 runtime.apply_owner(dict(os.environ, SUBYARD_SUDO_PREAUTHORIZED=preauthorized))
                 sid, pgid, pid = map(int, ids.read_text().split())
-                self.assertEqual(sid == os.getsid(0), same_session)
+                self.assertEqual(sid, os.getsid(0))
                 # Either way the owner leads its own group, which cancellation drains.
                 self.assertNotEqual(pgid, os.getpgid(0))
         # A preauthorized owner is still drained on timeout.

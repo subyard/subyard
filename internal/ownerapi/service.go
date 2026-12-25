@@ -37,10 +37,16 @@ type Service struct {
 	OperationID     string
 	ProfileCheck    func() ProfileCheck
 	InspectGit      func(context.Context, configsync.SourceRecord) GitState
-	Credentials     ports.CredentialMetadataReader
+	// FetchGit reads the registered upstream without changing the checkout.
+	FetchGit    func(context.Context, configsync.SourceRecord) GitFetch
+	Credentials ports.CredentialMetadataReader
 	// ConfigRefusals renders the typed refusals of a configuration error within
 	// the bounds of RPC error data and reports whether a cause is left out.
 	ConfigRefusals func(error) (refusals []SettingsRefusal, incomplete bool)
+	// Plannable reports whether operation.plan accepts this form in the session.
+	Plannable func(command, verb string) bool
+	// ResourceState is up, down, absent or unknown for a resource in a running yard.
+	ResourceState func(ctx context.Context, definition resource.Definition, instance ports.InstanceInfo) string
 }
 
 // GitState contains inspected registration facts before the public remote redaction.
@@ -48,7 +54,17 @@ type GitState struct {
 	Branch, Upstream, Head, Relation, Worktree, Remote    string
 	Staged, Unstaged, Untracked, Conflicts, Ahead, Behind int
 	LastFetch                                             string
+	Paths                                                 []SyncPath
 	Available                                             bool
+}
+
+// GitFetch is one fetch of the registered upstream: fresh, failed with a
+// class of failure, or unavailable. A fresh one names a private checkout that
+// holds the commits of State until Release.
+type GitFetch struct {
+	Result, Failure, Checkout string
+	State                     configsync.HistoryState
+	Release                   func()
 }
 
 // Native query failures stay independent of the wire transport. The RPC

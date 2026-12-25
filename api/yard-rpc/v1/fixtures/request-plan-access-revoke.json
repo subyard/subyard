@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-access-revoke",
+  "operationId": "operation-access-revoke",
+  "method": "operation.plan",
+  "params": {
+    "command": "access",
+    "arguments": [
+      "revoke",
+      "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

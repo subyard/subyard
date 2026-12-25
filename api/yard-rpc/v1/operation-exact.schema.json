@@ -122,6 +122,45 @@
           "minItems": 1,
           "maxItems": 256
         },
+        "privilege": {
+          "type": "object",
+          "description": "Whether the plan uses root on the host. Absent when the plan does not state it.",
+          "properties": {
+            "root": {
+              "enum": [
+                "none",
+                "required",
+                "conditional"
+              ]
+            },
+            "authorization": {
+              "enum": [
+                "ready",
+                "prompt",
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "enum": [
+                "no-helper",
+                "no-sudo"
+              ]
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "maxItems": 1024
+            }
+          },
+          "required": [
+            "root",
+            "steps"
+          ],
+          "additionalProperties": false
+        },
         "assessment": {
           "type": "object",
           "properties": {
@@ -248,6 +287,19 @@
     "expiresAt": {
       "type": "string",
       "format": "date-time"
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "maxBytes"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [

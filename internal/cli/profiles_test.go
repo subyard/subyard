@@ -23,6 +23,7 @@ type profileRuntimeFixture struct {
 	recordFail bool
 	applied    []string
 	recorded   []string
+	root       string // what its services need root for
 }
 type profileRuntimeSelection struct {
 	fixture  *profileRuntimeFixture
@@ -39,6 +40,10 @@ func (runtime profileRuntimeSelection) ApplyProfileService(_ context.Context, na
 	}
 	runtime.fixture.installed = runtime.selected
 	return nil
+}
+
+func (runtime profileRuntimeSelection) ProfileServiceRoot(context.Context, string, bool) string {
+	return runtime.fixture.root
 }
 
 func (runtime profileRuntimeSelection) RecordAppliedProfile(_ context.Context, name string, selected bool) error {
@@ -334,6 +339,51 @@ func TestScopedProfileEnableUsesPostApplyCheck(t *testing.T) {
 	}
 }
 
+// The owner scripts run in the background of the terminal and cannot ask themselves.
+func TestScopedProfileAsksForRootOnceBeforeItsRuntimeStarts(t *testing.T) {
+	_, cli, _, runtime, path, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
+	bin := testkit.TempDir(t)
+	log := filepath.Join(bin, "log")
+	writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\necho \"$*\" >> "+log+"\n[ \"$1\" = -v ] && : > "+bin+"/cached\n[ -e "+bin+"/cached ]\n", 0o700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	cli.effectiveUID = func() int { return 1000 }
+	cli.operatorTerminal = func() bool { return true }
+	enable := func() int {
+		prepared, err := prepareScopedProfile(t, cli, "enable", "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer prepared.Close()
+		return cli.runPreparedCommand(context.Background(), prepared, true)
+	}
+	runtime.root = "change profile services on the host"
+	for range 2 { // The second one has nothing to do.
+		if code := enable(); code != 0 || strings.Join(runtime.applied, " ") != "fixture" {
+			t.Fatalf("enable=%d applied=%v %s", code, runtime.applied, output)
+		}
+		if calls, _ := os.ReadFile(log); string(calls) != "-n true\n-v\n-n true\n" {
+			t.Fatalf("authorization calls = %q", calls)
+		}
+	}
+
+	// A refused password changes nothing.
+	writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
+	runtime.installed, runtime.applied = false, nil
+	before, _ := os.ReadFile(path)
+	if code := enable(); code == 0 || len(runtime.applied) != 0 {
+		t.Fatalf("enable=%d applied=%v", code, runtime.applied)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("selection = %q", after)
+	}
+
+	// Services that need no root do not ask.
+	runtime.root = ""
+	if code := enable(); code != 0 || len(runtime.applied) != 1 {
+		t.Fatalf("enable without root work=%d applied=%v %s", code, runtime.applied, output)
+	}
+}
+
 func TestScopedProfileFailureRetainsSelectionAndRetryRepairs(t *testing.T) {
 	_, cli, _, runtime, path, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
 	runtime.fail = true
@@ -533,6 +583,28 @@ func TestScopedProfileSetupPromptDeclineAndCredentialOnlyApply(t *testing.T) {
 				t.Fatal("setup changed yard selection")
 			}
 		})
+	}
+}
+
+// The key ledger of a setup asks before its stage starts.
+func TestScopedProfileSetupAsksBeforeItsKeysNeedRoot(t *testing.T) {
+	cli, _, _, output := scopedProfileSetupFixture(t)
+	source := filepath.Join(testkit.TempDir(t), "download.pem")
+	writeProfileSetupPEM(t, source)
+	cli.options.Stdin = strings.NewReader("42\n987\n" + source + "\n")
+	cli.options.Prompt = &testkit.Prompt{Answers: []bool{true}}
+	platform := rootPlatformFixture{newInitPlatformFixture(), map[ports.ReconcileStageID]string{ports.ReconcileStageKeys: "keep a timer running"}}
+	platform.converged[ports.ReconcileStageKeys] = false
+	cli.options.InitPlatform = platform
+	refuseRootPassword(t, testkit.TempDir(t))
+	prepared, err := prepareScopedProfile(t, asRootless(cli, true), "setup", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Close()
+	if code := cli.runPreparedCommand(context.Background(), prepared, false); code == 0 || len(platform.applied) != 0 ||
+		!strings.Contains(output.String(), "needs root to keep a timer running") {
+		t.Fatalf("setup=%d applied=%v %s", code, platform.applied, output)
 	}
 }
 

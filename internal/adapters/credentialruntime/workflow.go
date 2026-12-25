@@ -55,9 +55,36 @@ func (prepared Prepared) withPlan(target, observed, desired, verify string, fact
 	return prepared
 }
 
+// withReaders shows how a new value is classified and every host that can read
+// it. The plan binds what it shows through the operation digest.
+func (prepared Prepared) withReaders(scope ledgerScope, spec revisionSpec) Prepared {
+	step := prepared.Steps[0]
+	show := func(id, desired, consequence string) {
+		prepared.Consequences = append(prepared.Consequences, consequence)
+		prepared.Steps = append(prepared.Steps, domain.OperationStep{ID: id, Target: step.Target, Observed: step.Observed,
+			Desired: desired, Decision: step.Decision, Verify: step.Verify, Consequence: consequence})
+	}
+	sharing, exclusive := "shared through the synchronized ledger", "not exclusive"
+	if scope == localLedger {
+		sharing = "local-only: never leaves this host's ledger"
+	}
+	if spec.Exclusive {
+		exclusive = "exclusive to yard " + spec.AssignedYard
+	}
+	show("classification", "approved classification", fmt.Sprintf("kind %s, zone %s, consumer %s; %s; %s",
+		spec.Kind, spec.Zone, spec.Consumer, sharing, exclusive))
+	for index, actor := range spec.Readers {
+		show(fmt.Sprintf("reader-%d", index+1), "encrypted for host "+actor, "host "+actor+" can read the value")
+	}
+	return prepared
+}
+
 func (prepared Prepared) Execute(ctx context.Context) error {
 	if prepared.run == nil {
 		return errors.New("credential operation is not executable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return prepared.run(ctx)
 }
@@ -226,6 +253,7 @@ type addOptions struct {
 	label, kind, zone, consumer, source string
 	localOnly, exclusive                bool
 	approval                            *protectedApproval
+	readers                             []string // the hosts the plan showed
 }
 
 func parseAdd(arguments []string) (addOptions, error) {
@@ -311,6 +339,11 @@ func (runtime *Runtime) prepareAdd(ctx context.Context, arguments []string) (Pre
 	if err != nil {
 		return Prepared{}, err
 	}
+	scope, spec, err := runtime.addSpec(options)
+	if err != nil {
+		return Prepared{}, err
+	}
+	options.readers = spec.Readers
 	return runtime.mutation("keys.add", true, consequences, func(ctx context.Context) error {
 		return runtime.withLock(ctx, func() error {
 			if err := options.approval.check(ctx, runtime); err != nil {
@@ -331,28 +364,42 @@ func (runtime *Runtime) prepareAdd(ctx context.Context, arguments []string) (Pre
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] added credential %s (%s)\n", credentialID, options.label)
 			return nil
 		})
-	}).withPlan("new credential/consumer/"+options.consumer+"/zone/"+options.zone, "captured recipient and consumer metadata; protected value unread", "publish one signed immutable revision with the approved classification and recipients", "native signed ledger readback has the approved classification and recipient set; protected source retained", []any{options, options.approval.binding}), nil
+	}).withPlan("new credential/consumer/"+options.consumer+"/zone/"+options.zone, "captured recipient and consumer metadata; protected value unread", "publish one signed immutable revision with the approved classification and recipients", "native signed ledger readback has the approved classification and recipient set; protected source retained", []any{options, options.approval.binding}).withReaders(scope, spec), nil
 }
 
 func (runtime *Runtime) add(ctx context.Context, options addOptions, payload []byte) (string, error) {
-	scope := sharedLedger
-	if options.localOnly {
-		scope = localLedger
-	} else if err := runtime.refreshShared(ctx); err != nil {
-		return "", err
+	if !options.localOnly {
+		if err := runtime.refreshShared(ctx); err != nil {
+			return "", err
+		}
 	}
 	if err := options.approval.check(ctx, runtime); err != nil {
 		return "", err
 	}
-	identity, err := runtime.Identity()
+	scope, spec, err := runtime.addSpec(options)
 	if err != nil {
 		return "", err
+	}
+	spec.Readers = options.readers
+	metadata, err := runtime.publish(ctx, scope, spec, payload)
+	return metadata.CredentialID, err
+}
+
+// addSpec is the revision a confirmed add writes, with its current readers.
+func (runtime *Runtime) addSpec(options addOptions) (ledgerScope, revisionSpec, error) {
+	scope := sharedLedger
+	if options.localOnly {
+		scope = localLedger
+	}
+	identity, err := runtime.Identity()
+	if err != nil {
+		return "", revisionSpec{}, err
 	}
 	recipients := []string{identity.ActorID}
 	if scope == sharedLedger {
 		recipients, err = runtime.recipientActors()
 		if err != nil {
-			return "", err
+			return "", revisionSpec{}, err
 		}
 	}
 	spec := revisionSpec{
@@ -365,8 +412,8 @@ func (runtime *Runtime) add(ctx context.Context, options addOptions, payload []b
 		spec.AssignedYard = runtime.ownKey()
 		spec.AssignmentEpoch = 1
 	}
-	metadata, err := runtime.publish(ctx, scope, spec, payload)
-	return metadata.CredentialID, err
+	spec.Readers, err = runtime.withoutRetired(recipients)
+	return scope, spec, err
 }
 
 type importOptions struct {
@@ -475,8 +522,17 @@ func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (
 	if err != nil {
 		return Prepared{}, err
 	}
+	scope, spec, err := runtime.addSpec(options.addOptions)
+	if err != nil {
+		return Prepared{}, err
+	}
+	options.readers = spec.Readers
+	source := strconv.Quote(real)
+	if len(source) > 200 { // Within the limit of a step fact the end names the file.
+		source = "..." + strings.ToValidUTF8(source[len(source)-200:], "")
+	}
 	return runtime.mutation("keys.import", true, []string{
-		fmt.Sprintf("import static credential file %q", options.label),
+		fmt.Sprintf("import static credential file %s as %q", source, options.label),
 		"read the protected source only after confirmation",
 		"encrypt it into the host-only ledger and keep the source file",
 	}, func(ctx context.Context) error {
@@ -499,7 +555,7 @@ func (runtime *Runtime) prepareImport(ctx context.Context, arguments []string) (
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] imported credential %s; source file was kept\n", credentialID)
 			return nil
 		})
-	}).withPlan("new credential/consumer/"+options.consumer+"/zone/"+options.zone, "captured source and recipient metadata; protected value unread", "publish one signed immutable imported revision with the approved classification and recipients", "native signed ledger readback verifies the approved revision; original protected source retained", []any{options, options.approval.binding}), nil
+	}).withPlan("new credential/consumer/"+options.consumer+"/zone/"+options.zone, "captured source and recipient metadata; protected value unread", "publish one signed immutable imported revision with the approved classification and recipients", "native signed ledger readback verifies the approved revision; original protected source retained", []any{options, options.approval.binding}).withReaders(scope, spec), nil
 }
 
 func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (Prepared, error) {
@@ -527,8 +583,12 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 	if err != nil {
 		return Prepared{}, err
 	}
+	expected := specFromMetadata(expectedHead)
+	if expected.Readers, err = runtime.withoutRetired(expected.RecipientActors); err != nil {
+		return Prepared{}, err
+	}
 	return runtime.mutation("keys.rotate", true, []string{
-		fmt.Sprintf("rotate credential %q", credentialID),
+		fmt.Sprintf("rotate credential %q (%s)", expectedHead.Label, credentialID),
 		"read the replacement only after confirmation and publish a signed successor",
 	}, func(ctx context.Context) error {
 		return runtime.withLock(ctx, func() error {
@@ -557,6 +617,7 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 			}
 			spec := specFromMetadata(head)
 			spec.State, spec.Parents, spec.NewValue = "active", []string{head.RevisionID}, true
+			spec.Readers = expected.Readers
 			if err := approval.check(ctx, runtime); err != nil {
 				return err
 			}
@@ -566,7 +627,7 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] rotated credential %q\n", credentialID)
 			return nil
 		})
-	}).withPlan("credential/"+credentialID, "active revision "+expectedHead.RevisionID+"; replacement unread", "publish one successor of the approved revision with its original recipients", "native signed ledger readback verifies the approved parent, classification and recipients", []any{expectedScope, expectedHead, approval.binding}), nil
+	}).withPlan("credential/"+credentialID, "active revision "+expectedHead.RevisionID+"; replacement unread", "publish one successor of the approved revision with its original recipients", "native signed ledger readback verifies the approved parent, classification and recipients", []any{expectedScope, expectedHead, approval.binding}).withReaders(expectedScope, expected), nil
 }
 
 func parseRollback(arguments []string) (string, string, error) {
@@ -781,6 +842,10 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 			return Prepared{}, err
 		}
 	}
+	expected := specFromMetadata(expectedHeads[0])
+	if expected.Readers, err = runtime.withoutRetired(recipients); err != nil {
+		return Prepared{}, err
+	}
 	expectedHeadIDs := headIDs(expectedHeads)
 	actionID := domain.ActionID("keys.resolve-choose")
 	if mode == "rotate" {
@@ -837,7 +902,7 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 			}
 			spec := specFromMetadata(template)
 			spec.State, spec.Parents, spec.RecipientActors = "active", headIDs(heads), recipients
-			spec.NewValue = true
+			spec.NewValue, spec.Readers = true, expected.Readers
 			if mode == "choose" {
 				spec.ValueFrom = []string{chosen}
 			}
@@ -854,7 +919,7 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 	if mode == "choose" {
 		prepared = prepared.withPlan("credential/"+credentialID, "heads "+strings.Join(expectedHeadIDs, ","), "publish chosen revision "+chosen+" as sole successor", "sole active successor contains selected historical encrypted value and approved parent heads", []any{expectedScope, expectedHeads, expectedChosen, recipients})
 	} else {
-		prepared = prepared.withPlan("credential/"+credentialID, "heads "+strings.Join(expectedHeadIDs, ",")+"; replacement unread", "publish sole successor with approved parents and common recipients", "native signed ledger readback verifies original parents and recipient intersection", []any{expectedScope, expectedHeads, recipients, approval.binding})
+		prepared = prepared.withPlan("credential/"+credentialID, "heads "+strings.Join(expectedHeadIDs, ",")+"; replacement unread", "publish sole successor with approved parents and common recipients", "native signed ledger readback verifies original parents and recipient intersection", []any{expectedScope, expectedHeads, recipients, approval.binding}).withReaders(expectedScope, expected)
 	}
 	return prepared, nil
 }

@@ -15,5 +15,7 @@ ACTION="logs logs read-only not-needed"
 ACTION="down down host-change reversible"
 ACTION="remove remove runtime-destruction recreatable"
 READINESS=v1
+PLAN_VERBS="up restart sync down remove"
+CLIENT=pairing-link
 BRINGUP=up
 SHUTDOWN=down

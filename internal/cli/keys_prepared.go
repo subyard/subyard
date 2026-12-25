@@ -16,11 +16,13 @@ import (
 
 func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstrap) error {
 	protected := prepared.Definition.Name == "keys" && keysProtected(prepared.Arguments)
-	if !grammar.KeysExact(prepared.Definition, prepared.Arguments) && !protected {
+	if !protected && !grammar.KeysExact(prepared.Definition, prepared.Arguments) {
 		return errors.New("credential operation requires its dedicated owner-local transport")
 	}
 	var input io.Reader = strings.NewReader("")
-	if protected {
+	if prepared.input != nil {
+		input = prepared.input
+	} else if protected {
 		input = prepared.CLI.options.Stdin
 	}
 	runtime, err := prepared.CLI.credentialRuntimeWithStreams(prepared.Loaded, input, io.Discard, prepared.CLI.options.Stderr)
@@ -34,6 +36,7 @@ func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstr
 	prepared.exactState = native.Binding
 	prepared.stepsComplete = len(native.Steps) != 0 && native.Binding != ""
 	prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(native.Steps) }
+	prepared.ownConsequences = true
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return native.Action, domain.ActionDelta{Changed: native.Changed, Consequences: slices.Clone(native.Consequences)}, nil
 	}

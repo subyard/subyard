@@ -103,6 +103,9 @@ type InstanceExecRequest struct {
 	Stdin       []byte
 	User        uint32
 	Group       uint32
+	// MaxOutput keeps that many bytes of each output stream and drops the
+	// rest; zero keeps everything.
+	MaxOutput int
 }
 
 type InstanceExecResult struct {

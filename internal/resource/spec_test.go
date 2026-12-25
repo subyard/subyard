@@ -65,3 +65,51 @@ func TestResourceContextEnvironmentIsExplicitAndProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestResourceClientDescription(t *testing.T) {
+	base := `COMMAND=demo
+HANDLER=missing.sh
+TITLE=Synthetic
+ACTION="up up yard-change reversible"
+ACTION="down down runtime-destruction recreatable"
+ACTION="sync sync bounded-write not-needed"
+ACTION="pair pair external-change reversible"
+ACTION="list keys read-only not-needed"
+ACTION="add keys security-change reversible"
+ACTION="view view session not-needed"
+`
+	proxy := "PROXY=\"demo-server DEMO_HOST DEMO_PORT tcp:127.0.0.1:6768 owner-metadata-v1 loopback-or-tailscale\"\n"
+	ingress := "PROXY=\"demo-server DEMO_HOST DEMO_PORT DEMO_INTERFACE tcp:guest:22 owner-metadata-v1 owner-ipv4-tcp\"\n"
+	parse := func(records string) (Definition, error) {
+		spec, err := ParseResource("one", "synthetic", strings.NewReader(base+records))
+		return cloneDefinition(spec.definition), err
+	}
+	for records, verbs := range map[string]string{"": "up down", "PLAN_VERBS=none\n": "", "PLAN_VERBS=\"sync down\"\n": "sync down"} {
+		if definition, err := parse(records); err != nil || strings.Join(definition.PlanVerbs, " ") != verbs {
+			t.Errorf("%q: plan verbs %q, %v", records, definition.PlanVerbs, err)
+		}
+	}
+	definition, err := parse(proxy + "YARD_KINDS=\"container vm\"\nCLIENT=pairing-link\n")
+	if err != nil || len(definition.Kinds) != 2 || definition.Client == nil || definition.Client.Kind != ClientPairingLink {
+		t.Fatalf("pairing link client: %+v, %v", definition, err)
+	}
+	if definition, err = parse("CLIENT=\"ssh-machine 32\"\n"); err != nil || *definition.Client != (ClientContract{Kind: ClientSSHMachine, NameLimit: 32}) {
+		t.Fatalf("SSH machine client: %+v, %v", definition.Client, err)
+	}
+	for _, records := range []string{
+		"PLAN_VERBS=\n", "PLAN_VERBS=other\n", "PLAN_VERBS=\"up up\"\n", "PLAN_VERBS=pair\n", "PLAN_VERBS=keys\n", "PLAN_VERBS=view\n", "PLAN_VERBS=\"up none\"\n",
+		"YARD_KINDS=\n", "YARD_KINDS=host\n", "YARD_KINDS=\"vm vm\"\n",
+		"CLIENT=\n", "CLIENT=other\n", "CLIENT=pairing-link\n", ingress + "CLIENT=pairing-link\n", "CLIENT=ssh-machine\n",
+		"CLIENT=\"ssh-machine 0\"\n", "CLIENT=\"ssh-machine 65\"\n", "CLIENT=\"ssh-machine 032\"\n", "CLIENT=\"ssh-machine 32 {host}\"\n",
+	} {
+		if _, err := parse(records); err == nil {
+			t.Errorf("invalid client description accepted: %q", records)
+		}
+	}
+	public := strings.ReplaceAll(strings.ReplaceAll(base, "yard-change reversible", "public-ingress-change reversible"), "runtime-destruction recreatable", "public-ingress-change reversible")
+	for records, valid := range map[string]bool{"PLAN_VERBS=\"up down\"\n": true, "PLAN_VERBS=up\n": false, "PLAN_VERBS=none\n": false} {
+		if _, err := ParseResource("one", "synthetic", strings.NewReader(public+ingress+records)); (err == nil) != valid {
+			t.Errorf("public ingress with %q: %v", records, err)
+		}
+	}
+}

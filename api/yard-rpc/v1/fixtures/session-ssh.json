@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "session-ssh",
+  "result": {
+    "schemaVersion": 1,
+    "kind": "ssh",
+    "scope": "yard",
+    "yardName": "default",
+    "ssh": {
+      "sshAlias": "yard",
+      "devUser": "dev",
+      "address": "127.0.0.1",
+      "port": 2222,
+      "hostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+      "hostKeyFingerprint": "SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA"
+    }
+  }
+}

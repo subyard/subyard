@@ -1,0 +1,37 @@
+=== access --help
+exit: 0
+--- stdout
+Usage: yard access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+--- stderr
+--- effects
+--- audit
+
+=== access list
+exit: 1
+--- stdout
+--- stderr
+yard: prepare access: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init
+--- effects
+--- audit
+
+=== access add --key broken --label two_words!
+exit: 1
+--- stdout
+--- stderr
+yard: prepare access: inspect yard "default": get server extensions: Get "http://unix.socket/1.0": dial unix $SOCKETS/absent-incus.socket: connect: no such file or directory; this host's own SSH key for its yards is missing or damaged; run yard init; the key must be one line with a bare OpenSSH public key, such as the contents of id_ed25519.pub, without options; the label must have 1-64 letters, digits, dots, underscores, hyphens or @, and start with a letter or digit
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- access add --key broken --label two_words!
+
+=== access revoke
+exit: 2
+--- stdout
+--- stderr
+yard: prepare access: usage: access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+--- effects
+file $DATA created dir
+file $DATA/logs created dir
+--- audit
+TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- access revoke

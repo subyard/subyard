@@ -54,7 +54,8 @@ with tempfile.TemporaryDirectory(prefix="producer-lifecycle-", dir="/var/tmp") a
         guest("sh", "-c", "mkdir -p /tmp/producer-legacy; echo old >/tmp/producer-legacy/canary; setsid sleep 293 >/dev/null 2>&1 </dev/null &")
         runtime = fixture / "runtime"
         (runtime / "scripts/lib").mkdir(parents=True)
-        for path in ("scripts/provision-profile.sh", "scripts/lib/engine-context.sh", "scripts/lib/producer-run.py"):
+        for path in ("scripts/provision-profile.sh", "scripts/lib/engine-context.sh", "scripts/lib/guest-work.sh",
+                     "scripts/lib/producer-run.py"):
             shutil.copyfile(ROOT / path, runtime / path)
         profile = runtime / "config/profiles/synthetic"
         profile.mkdir(parents=True)

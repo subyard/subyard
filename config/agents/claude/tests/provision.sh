@@ -22,7 +22,7 @@ set -eu
 printf '%s %s\n' "$HOME" "${PATH%%:*}" >> "$CLAUDE_TEST_ROOT/installer.log"
 # `claude install` creates nothing while the update lock is present.
 [ ! -e "$CLAUDE_TEST_LOCK" ] || { echo 'updates are disabled by the administrator' >&2; exit 0; }
-[ "${CLAUDE_TEST_INSTALLER_FAIL:-0}" = 0 ] || exit 7
+[ "$(wc -l < "$CLAUDE_TEST_ROOT/installer.log")" -gt "${CLAUDE_TEST_INSTALLER_FAIL:-0}" ] || exit 7
 version="$HOME/.local/share/claude/versions/$CLAUDE_TEST_LATEST"
 mkdir -p "$(dirname "$version")" "$HOME/.local/bin"
 if [ "${CLAUDE_TEST_INSTALL_SILENT:-0}" = 1 ]; then
@@ -52,7 +52,9 @@ case "$arguments" in *'--retry 5 --retry-all-errors --retry-max-time 120'*) ;; *
 [ "$url" = https://claude.ai/install.sh ] || exit 90
 cp -- "$CLAUDE_TEST_ROOT/install.sh" "$out"
 CURL
-chmod 0755 "$tmp/bin/curl"
+# The pauses between installer runs prove nothing here.
+printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/sleep"
+chmod 0755 "$tmp/bin/curl" "$tmp/bin/sleep"
 # Running Claude sessions of the caller must not decide when fixture installs go.
 export CLAUDE_TEST_ROOT="$tmp" CODING_TOOL_GIT_APPROVAL=prompt CLAUDE_TEST_LATEST=2.1.0
 export CLAUDE_TEST_PROCESS_NAME="claude-fixture-$$"
@@ -270,7 +272,7 @@ Claude policy: existing file belongs to another policy: $tmp/many/etc/claude-cod
 MANY
 diff "$tmp/many.expected" "$tmp/many.err" >&2 || fail 'the preflight did not report every refusal in order'
 [ ! -e "$tmp/many/usr/local/bin/claude-policy-check" ] || fail 'the preflight wrote before refusing'
-# The download uses curl's own bounded retries; the installer runs once.
+# The download uses curl's own bounded retries; the installer, whose downloads have none, runs up to three times.
 if CLAUDE_TEST_DOWNLOAD_FAIL=1 run_hook "$tmp/unavailable" >/dev/null 2>"$tmp/unavailable.err"; then
   fail 'fresh install accepted an unavailable installer'
 fi
@@ -279,12 +281,16 @@ grep -Fxq 'Claude policy: installer download from https://claude.ai/install.sh f
 [ -f "$tmp/unavailable/etc/claude-code/managed-settings.d/50-subyard-git-approval.json" ] \
   || fail 'a failed install left no approval policy'
 : > "$tmp/installer.log"
-if CLAUDE_TEST_INSTALLER_FAIL=1 run_hook "$tmp/installer-broken" >/dev/null 2>"$tmp/installer.err"; then
+if CLAUDE_TEST_INSTALLER_FAIL=3 run_hook "$tmp/installer-broken" >/dev/null 2>"$tmp/installer.err"; then
   fail 'a failing installer was accepted'
 fi
-[ "$(installer_runs)" -eq 1 ] || fail 'the installer ran more than once'
+[ "$(installer_runs)" -eq 3 ] || fail 'a failing installer did not run three times'
 grep -Fxq 'Claude policy: the official installer failed with status 7' "$tmp/installer.err" \
   || fail 'the failed installer was not reported'
+: > "$tmp/installer.log"
+CLAUDE_TEST_INSTALLER_FAIL=2 run_hook "$tmp/installer-recovers" >/dev/null 2>"$tmp/installer.err" \
+  || fail 'provisioning gave up although the third installer run succeeded'
+[ "$(installer_runs)" -eq 3 ] || fail 'a passed installer ran again'
 # A foreign command at the old path stays unchanged and is no refusal.
 foreign="$tmp/foreign"
 mkdir -p "$foreign/usr/local/bin"

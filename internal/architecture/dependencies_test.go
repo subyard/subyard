@@ -138,7 +138,6 @@ var cliAdapterImports = map[string][]string{
 	"registered_yard_migration.go":      {"reconcileruntime"},
 	"release_configuration.go":          {"reconcileruntime"},
 	"release_pending_init.go":           {"reconcileruntime"},
-	"release_source_activation.go":      {"reconcileruntime"},
 	"release_transition.go":             {"hostruntime", "reconcileruntime", "releaseruntime"},
 	"resource_bootstrap.go":             {"reconcileruntime"},
 	"resource_ingress.go":               {"hostruntime"},

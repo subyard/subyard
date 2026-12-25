@@ -251,7 +251,7 @@ func TestHistoryDiskTmpCompletionAndPolicyCheckContract(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	// Completed migration work trusts the marker and never enters the guest.
-	if err := migration.CompleteRegisteredDiskTmp(ctx, runtime); err != nil {
+	if err := migration.CompleteRegisteredDiskTmp(ctx, runtime, func(context.Context, string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if len(server.ExecCalls()) != 0 || len(server.PowerCalls()) != 0 {
@@ -279,7 +279,7 @@ func TestHistoryDiskTmpCompletionAndPolicyCheckContract(t *testing.T) {
 	if last := calls[len(calls)-1]; !slices.Equal(last.Command, []string{"sh", "-s", "--", "check"}) || !bytes.Equal(last.Stdin, changed) {
 		t.Fatalf("verification did not check the actual policy source: %#v", last.Command)
 	}
-	if err := migration.CompleteRegisteredDiskTmp(ctx, runtime); err != nil {
+	if err := migration.CompleteRegisteredDiskTmp(ctx, runtime, func(context.Context, string) error { return nil }); err != nil {
 		t.Fatalf("source change replayed completed migration: %v", err)
 	}
 	if len(server.ExecCalls()) != len(calls) || len(server.PowerCalls()) != 0 {

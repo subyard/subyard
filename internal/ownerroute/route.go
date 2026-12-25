@@ -17,6 +17,21 @@ func TailscaleAddress(host string) bool {
 	return err == nil && netip.MustParsePrefix("100.64.0.0/10").Contains(address)
 }
 
+// SafeHost accepts the characters of a host name or IPv4 address, without scheme, path or port.
+func SafeHost(value string) bool {
+	if value == "" || len(value) > 253 {
+		return false
+	}
+	for _, character := range value {
+		if (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+			(character >= '0' && character <= '9') || character == '.' || character == '-' {
+			continue
+		}
+		return false
+	}
+	return value[0] != '-' && value[len(value)-1] != '-'
+}
+
 // Host prefers the owner's active Tailscale IPv4; hosts without one retain SSH access.
 func Host(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)

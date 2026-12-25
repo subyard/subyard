@@ -67,6 +67,7 @@ class Profile:
         source = self.helper.read_text()
         moved = source.replace('Path("/var/lib/subyard/profile-operation")', f"Path({str(self.parent / 'profile-operation')!r})")
         assert moved != source
+        moved = moved.replace('MARK = Path("/var/lib/subyard/', f'MARK = Path("{self.parent}/')
         source = self.prefix + moved
         program = f"__file__={str(self.helper)!r}; _SOURCE={source!r}; exec(_SOURCE)"
         return ["python3", "-c", program, "launch", "profile", "", json.dumps(list(self.shared)), "apply"]
@@ -232,6 +233,13 @@ with tempfile.TemporaryDirectory(prefix="producer-test-", dir=ROOT / ".build") a
     for invocation in (old_recovery, recovery, old_recovery):
         result = invocation.run()
         assert result.returncode == 7, (result, userns_hint(result))
+    package_mark = root / "guest-work-running"
+    assert not package_mark.exists(), "a hook that failed by itself left its mark"
+    # A mark that cannot be written or removed does not stop the hook.
+    package_mark.mkdir()
+    result = recovery.run()
+    assert result.returncode == 7 and package_mark.is_dir(), result
+    package_mark.rmdir()
     for cancellation in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         with (root / "out").open("wb") as out, (root / "err").open("wb") as err:
             process = command.start(stdout=out, stderr=err)
@@ -256,6 +264,7 @@ with tempfile.TemporaryDirectory(prefix="producer-test-", dir=ROOT / ".build") a
                 until(gone)
                 # A next invocation cleans stale owned scratch after SIGKILL.
                 until(lambda: not runner.active(json.loads((operation / ".owner").read_text()).get("active")))
+                assert package_mark.exists(), "a cancelled hook left no mark"
                 result = recovery.run()
                 assert result.returncode == 7, result
                 assert not list((operation / "data").iterdir())

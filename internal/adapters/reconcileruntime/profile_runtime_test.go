@@ -474,6 +474,8 @@ func TestApplyProfileRuntimeBindsAssessmentAndVerifies(t *testing.T) {
 	log := filepath.Join(root, "arguments")
 	handler := `#!/bin/sh
 set -eu
+case "$(env)" in *=/proc/self/fd/*) exit 9 ;; esac
+[ -r "$TEMPLATE" ]
 case "$1" in
   observe)
     if [ "$(cat "$STATE")" = stale ]; then
@@ -491,7 +493,14 @@ case "$1" in
 esac
 `
 	runtime := profileRuntimeFixtureAt(t, root, handler)
+	pin, err := os.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
+	runtime.RepositoryRoot = fmt.Sprintf("/proc/self/fd/%d", pin.Fd())
 	runtime.Environment = []string{
+		"TEMPLATE=" + runtime.RepositoryRoot + "/config/profiles/synthetic/profile.json",
 		"STATE=" + state, "LOG=" + log, "OLD=" + testRuntimeOldDigest, "NEW=" + testRuntimeNewDigest,
 		"OPERATION=op-12345678", "SUBYARD_OPERATION_ID=op-12345678",
 	}

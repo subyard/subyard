@@ -8,7 +8,7 @@
     "hostIdPending": false,
     "automation": "manual",
     "offline": true,
-    "registration": "not-configured",
+    "registration": "configured",
     "recoveryRequired": false,
     "generation": 0,
     "appliedCommit": "",
@@ -17,6 +17,33 @@
       "records": 0,
       "conflicts": 0,
       "peers": []
+    },
+    "git": {
+      "branch": "main",
+      "upstream": "origin/main",
+      "head": "1111111111111111111111111111111111111111",
+      "relation": "diverged",
+      "worktree": "conflicted",
+      "remote": "ssh://git.example/config.git",
+      "staged": 1,
+      "unstaged": 1,
+      "untracked": 1,
+      "conflicts": 1,
+      "ahead": 1,
+      "behind": 1,
+      "lastFetch": "2026-01-02T03:04:05Z",
+      "available": true,
+      "paths": [
+        {
+          "path": "shared/config.env",
+          "state": "conflicted"
+        },
+        {
+          "path": "notes.txt",
+          "state": "untracked"
+        }
+      ],
+      "pathsOmitted": 0
     }
   }
 }

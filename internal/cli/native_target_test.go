@@ -90,7 +90,7 @@ func TestNativeTargetChecksRetainIndependentCollisionAndForeignOwner(t *testing.
 	if strings.Count(diagnostics.String(), "yard broken configuration:") != 1 {
 		t.Fatal("duplicate load finding", &diagnostics)
 	}
-	_, targets, err := cli.releaseActivationTargets(context.Background(), "named", home, true, nil)
+	_, targets, err := cli.releaseActivationTargets(context.Background(), "named", home, true)
 	if err == nil || !strings.Contains(err.Error(), "yards alpha and beta") || !strings.Contains(err.Error(), "broken") {
 		t.Fatalf("activation lost independent refusals: %v", err)
 	}
@@ -109,14 +109,14 @@ func TestSelectedActivationIgnoresUnrelatedLoadFailuresAndKeepsRemote(t *testing
 	writeEmptyNamedFile(t, filepath.Join(home, "yards/broken/config.env"), "invalid assignment\n", 0600)
 	writeEmptyNamedFile(t, filepath.Join(home, "yards/remote/config.env"), "ACCESS_KIND=remote\nREMOTE_DEST=owner.example\nREMOTE_YARD=default\n", 0600)
 	for _, name := range []string{"named", "remote"} {
-		_, targets, err := cli.releaseActivationTargets(context.Background(), name, home, false, nil)
+		_, targets, err := cli.releaseActivationTargets(context.Background(), name, home, false)
 		if err != nil || len(targets) != 1 || targets[0].Name != name {
 			t.Fatalf("selected %s lost its scope: %v %+v", name, err, targets)
 		}
 	}
 	// Provisioning can be unreadable while scalar addresses still prove a collision.
 	writeEmptyNamedFile(t, filepath.Join(home, "yards/alias/config.env"), "INCUS_PROJECT=custom\nYARD_INSTANCE_NAME=yard-named\nAGENT_codex_PROVISION="+home+"/missing\n", 0600)
-	_, _, err := cli.releaseActivationTargets(context.Background(), "named", home, false, nil)
+	_, _, err := cli.releaseActivationTargets(context.Background(), "named", home, false)
 	if err == nil || !strings.Contains(err.Error(), "yards alias and named share native target") || strings.Contains(err.Error(), "broken") {
 		t.Fatalf("selected address pair lost: %v", err)
 	}

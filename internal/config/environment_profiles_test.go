@@ -47,7 +47,7 @@ func TestEnvironmentProfileSelectionKeepsAuthoredIntentAndEffectiveSet(t *testin
 			if err := os.MkdirAll(cleanup, 0700); err != nil {
 				t.Fatal(err)
 			}
-			testkit.WriteFile(t, filepath.Join(cleanup, "profile.json"), []byte(`{"schema_version":1,"lifecycle_only":true,"full_cleanup":"cleanup.sh"}`), 0644)
+			testkit.WriteFile(t, filepath.Join(cleanup, "profile.json"), []byte(`{"schema_version":1,"lifecycle_only":true,"full_cleanup":"cleanup.sh","disabled_when":{"NESTED_E2E_VMS":"1"}}`), 0644)
 			testkit.WriteFile(t, filepath.Join(cleanup, "cleanup.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
 			home := filepath.Join(root, "home")
 			path := filepath.Join(home, "config/yards", tc.yard, "config.env")
@@ -72,6 +72,10 @@ func TestEnvironmentProfileSelectionKeepsAuthoredIntentAndEffectiveSet(t *testin
 			}
 			if eligible, reason, err := EnvironmentProfileEligibility(loaded.Context.Paths.ConfigDir, tc.yard, loaded.Environment, loaded.Catalog, "disabled"); err != nil || eligible || reason != "policy-disabled" {
 				t.Fatalf("disabled package eligibility: %t %s %v", eligible, reason, err)
+			}
+			nested := map[string]string{"NESTED_E2E_VMS": "1"}
+			if restrictions, err := EnvironmentProfileRestrictions(loaded.Context.Paths.ConfigDir, tc.yard, nested, loaded.Catalog, "cleanup"); err != nil || !slices.Equal(restrictions, []ProfileRestriction{profileLifecycleOnly, profilePolicyDisabled}) {
+				t.Fatalf("disabled lifecycle-only package: %+v %v", restrictions, err)
 			}
 			if tc.requested == "cleanup" {
 				if proposed, err := plannedProfileList(loaded, []string{"cleanup"}); err != nil || len(proposed.EnvironmentProfiles.Effective) != 0 {
@@ -136,7 +140,7 @@ func TestEnvironmentProfileSelectionSuppressesIneligibleDefaultWithoutAcceptingE
 	}
 	testkit.WriteFile(t, filepath.Join(directory, "profile.conf"), []byte("PROVISION_SCOPE=dedicated\n"), 0644)
 	catalog := Catalog{declarations: []profile.Definition{{Name: "service", DefaultYards: []string{"default"}}}}
-	selection, err := resolveEnvironmentProfiles(root, "default", map[string]string{}, catalog, nil)
+	selection, err := resolveEnvironmentProfiles(root, "default", map[string]string{}, catalog, nil, nil)
 	if err != nil || len(selection.Effective) != 0 || selection.Present {
 		t.Fatalf("ineligible default=%#v %v", selection, err)
 	}

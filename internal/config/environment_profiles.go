@@ -26,7 +26,7 @@ type EnvironmentProfileSelection struct {
 	Steps  map[string][]ProfileStep `json:"-"`
 }
 
-func resolveEnvironmentProfiles(configDir, yard string, values map[string]string, catalog Catalog, levels []ProfileLevel) (EnvironmentProfileSelection, error) {
+func resolveEnvironmentProfiles(configDir, yard string, values map[string]string, catalog Catalog, levels []ProfileLevel, known *knownSettings) (EnvironmentProfileSelection, error) {
 	var unknown []string
 	selection, err := resolveEnvironmentProfilesWith(yard, catalog, levels, func(name string) (bool, error) {
 		if UnknownProfile(configDir, catalog, name) {
@@ -36,7 +36,7 @@ func resolveEnvironmentProfiles(configDir, yard string, values map[string]string
 			return false, nil
 		}
 		eligible, _, err := EnvironmentProfileEligibility(configDir, yard, values, catalog, name)
-		return eligible, err
+		return eligible && (known == nil || known.profilePolicyAvailable(name)), err
 	})
 	selection.Unknown = unknown
 	return selection, err
@@ -80,48 +80,73 @@ func resolveEnvironmentProfilesWith(yard string, catalog Catalog, levels []Profi
 	return selection, domain.CollectRefusals(refusals...)
 }
 
-// EnvironmentProfileEligibility applies package policy and yard-role restrictions
-// independently of authored selection, including descriptorless packages.
+// ProfileRestriction is one reason why a profile cannot run in a yard.
+type ProfileRestriction struct {
+	Code string
+	Text string
+}
+
+var (
+	profileExclusiveRole  = ProfileRestriction{"exclusive-role", "This yard is reserved for another profile."}
+	profileDedicatedRole  = ProfileRestriction{"dedicated-role-required", "This profile needs a yard of its own role."}
+	profilePolicyDisabled = ProfileRestriction{"policy-disabled", "This yard's settings turn this profile off."}
+	profileLifecycleOnly  = ProfileRestriction{"lifecycle-only", "This profile is managed only with the yard itself."}
+)
+
+// EnvironmentProfileEligibility is the decision of EnvironmentProfileRestrictions
+// with the code of the first restriction, or "allowed".
 func EnvironmentProfileEligibility(configDir, yard string, values map[string]string, catalog Catalog, name string) (bool, string, error) {
-	// This disabled profile can remain in authored selections after package removal.
-	if catalog.RetiredProfile(name) {
-		return false, "policy-disabled", nil
-	}
-	scope, err := ProfileProvisionScope(configDir, name)
+	restrictions, err := EnvironmentProfileRestrictions(configDir, yard, values, catalog, name)
 	if err != nil {
 		return false, "", err
 	}
+	if len(restrictions) != 0 {
+		return false, restrictions[0].Code, nil
+	}
+	return true, "allowed", nil
+}
+
+// EnvironmentProfileRestrictions applies package policy and yard-role restrictions
+// independently of authored selection, including descriptorless packages. It
+// returns every restriction, in stable order.
+func EnvironmentProfileRestrictions(configDir, yard string, values map[string]string, catalog Catalog, name string) ([]ProfileRestriction, error) {
+	// This disabled profile can remain in authored selections after package removal.
+	if catalog.RetiredProfile(name) {
+		return []ProfileRestriction{profilePolicyDisabled}, nil
+	}
+	scope, err := ProfileProvisionScope(configDir, name)
+	if err != nil {
+		return nil, err
+	}
+	var restrictions []ProfileRestriction
 	exclusive := values["EXCLUSIVE_ENVIRONMENT_PROFILE"]
 	if exclusive != "" && exclusive != name {
-		return false, "exclusive-role", nil
+		restrictions = append(restrictions, profileExclusiveRole)
 	}
 	if scope == "dedicated" && (exclusive != name || yard == "default") {
-		return false, "dedicated-role-required", nil
+		restrictions = append(restrictions, profileDedicatedRole)
 	}
 	for _, definition := range catalog.Profiles() {
 		if definition.Name != name {
 			continue
 		}
 		if definition.Disabled {
-			return false, "policy-disabled", nil
+			restrictions = append(restrictions, profilePolicyDisabled)
 		}
 		if definition.LifecycleOnly {
-			return false, "lifecycle-only", nil
+			restrictions = append(restrictions, profileLifecycleOnly)
 		}
 		for key, disabled := range definition.DisabledWhen {
-			if actual, ok := values[key]; ok && actual == disabled {
-				return false, "policy-disabled", nil
+			if actual, ok := values[key]; ok && actual == disabled && !slices.Contains(restrictions, profilePolicyDisabled) {
+				restrictions = append(restrictions, profilePolicyDisabled)
 			}
 		}
 	}
-	return true, "allowed", nil
+	return restrictions, nil
 }
 
 func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment, tracker *settingTracker, levels []ProfileLevel) error {
-	selection, err := resolveEnvironmentProfiles(configDir, yard, values, tracker.catalog, levels)
-	if err != nil {
-		return err
-	}
+	selection, err := resolveEnvironmentProfiles(configDir, yard, values, tracker.catalog, levels, tracker.known)
 	assignments := tracker.assignments["ENVIRONMENT_PROFILES"]
 	if len(assignments) != 0 {
 		assignment := assignments[len(assignments)-1]
@@ -140,5 +165,5 @@ func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment
 	// Hooks and child processes must not apply them to the effective set again.
 	delete(values, ProfileAddSetting)
 	delete(values, ProfileRemoveSetting)
-	return nil
+	return err
 }

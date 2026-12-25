@@ -117,7 +117,7 @@ func TestAuditFirstQueriesRetainOriginalInstallation(t *testing.T) {
 			}
 			nativeInstallationFixture(t, environment)
 			gate := program.auditWriteAdmission(loaded.Context.Paths.DataHome)
-			if err = audit.WriteInvocation(audit.Invocation{Home: loaded.Context.Paths.DataHome, Command: "status", BeforeWrite: gate}); err != nil {
+			if err = audit.WriteInvocation(t.Context(), audit.Invocation{Home: loaded.Context.Paths.DataHome, Command: "status", BeforeWrite: gate}); err != nil {
 				t.Fatal(err)
 			}
 			retireWriterInstallation(t, loaded, true)
@@ -243,6 +243,30 @@ type writerBarrierWait struct {
 func (ctx *writerBarrierWait) Done() <-chan struct{} {
 	ctx.once.Do(func() { close(ctx.waiting) })
 	return ctx.Context.Done()
+}
+
+func TestCancelledCommandStartsNoMutation(t *testing.T) {
+	fixture := newFixture(t, withWorkingDir(""))
+	nativeInstallationFixture(t, fixture.Environment)
+	loaded, err := fixture.New(Options{}).loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(loaded.Context.Paths.StateDir, "sample.json")
+	for _, cancelled := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if cancelled {
+			cancel()
+		}
+		var stderr bytes.Buffer
+		program := fixture.New(Options{Arguments: []string{"_state", "upsert-yard", "sample", "sample", "sync", "yard", "yard"}, Stderr: &stderr})
+		code := program.Run(ctx)
+		_, err := os.Lstat(record)
+		if refused := code != 0 && strings.Contains(stderr.String(), "context canceled"); refused != cancelled || os.IsNotExist(err) != cancelled {
+			t.Fatalf("cancelled=%t: exit %d, record %v, %s", cancelled, code, err, stderr.String())
+		}
+	}
 }
 
 func TestStartupRecoveryQueuesBeforeAnyControllerWrite(t *testing.T) {

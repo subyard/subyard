@@ -75,7 +75,7 @@ type releaseYardConfiguration struct {
 // release-wide even without a repair request; source work retains its approved
 // selected scope until its checkpoint is published.
 func (source *releaseConfiguration) materializedScope(cli *CLI, releases releasetransition.ReleasePair,
-	home string, goal releasetransition.Goal, artifact, registry releasetransition.Fingerprint, sourceIngress bool,
+	home string, goal releasetransition.Goal, artifact, registry releasetransition.Fingerprint,
 ) (bool, error) {
 	if source != nil && source.repair {
 		return true, nil
@@ -104,7 +104,7 @@ func (source *releaseConfiguration) materializedScope(cli *CLI, releases release
 			return false, err
 		}
 	}
-	if sourceIngress && !matches || matches && journal.SourceIngress != nil && journal.Checkpoint != releasetransition.JournalComplete {
+	if matches && journal.SourceIngress != nil && journal.Checkpoint != releasetransition.JournalComplete {
 		return false, nil
 	}
 	if releases.From != releases.Target {

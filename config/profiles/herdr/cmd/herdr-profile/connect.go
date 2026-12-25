@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -50,7 +49,8 @@ func (connector connector) yardCommand(ctx context.Context, args ...string) *exe
 		"SUBYARD_OWNER_LOCK_ROOT"}, connector.yard, args...)
 }
 
-var machineName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+// machineNameLimit is Herdr's own limit; herdr.res declares it to clients.
+const machineNameLimit = 32
 
 // machine is an entry of `hc machine ls --json`.
 type machine struct {
@@ -294,9 +294,9 @@ func (connector connector) connectYard(row yardRow, alias string) (string, error
 			}
 		}
 	}
-	name := strings.ToLower(row.YardRef.HostID + "-" + row.YardRef.YardName)
+	name, valid := domain.ClientMachineName(row.YardRef, machineNameLimit)
 	var nameErr error
-	if !machineName.MatchString(name) {
+	if !valid {
 		nameErr = fmt.Errorf("%q is not a Herdr machine name (at most 32 characters of a-z, 0-9, '.', '_' and '-'); add the yard under another name: hc machine add %s --name NAME", name, alias)
 	}
 	var conflicts []error

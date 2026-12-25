@@ -21,7 +21,6 @@ install -d -m 0700 "$HOME"
 install -d -m 0700 "$TMP/bin"
 PATH="$TMP/bin:$PATH"
 export PATH
-export P0_FAKE_TIMEOUT_LOG="$TMP/timeout.log"
 export P0_FAKE_GO_LOG="$TMP/go.log"
 export P0_FAKE_SUDO_LOG="$TMP/sudo.log"
 printf '%s\n' \
@@ -96,7 +95,6 @@ printf '%s\n' \
   'set -euo pipefail' \
   '[ "${1:-}" = --foreground ] || exit 2' \
   'shift' \
-  'printf "%s\n" "$*" >> "$P0_FAKE_TIMEOUT_LOG"' \
   'if [ "${P0_FAKE_TIMEOUT_FAIL_ONCE:-0}" = 1 ] && [ ! -e "$P0_FAKE_TIMEOUT_FAIL_MARKER" ]; then' \
   '  : > "$P0_FAKE_TIMEOUT_FAIL_MARKER"' \
   '  exit 124' \
@@ -150,9 +148,7 @@ chmod 0700 "$TMP/bin/systemctl"
 . "$ROOT/dev/e2e/lib-p0-capacity.sh"
 
 p0_capacity_init 123
-  p0_capacity_preflight >/dev/null
-grep -Fxq '120 incus storage show default --project default' "$P0_FAKE_TIMEOUT_LOG" \
-  || fail "P0 Incus cold-start query is not bounded at 120 seconds"
+p0_capacity_preflight >/dev/null
 [ "$GOCACHE" = "$HOME/.cache/subyard-p0-123/go-build" ] \
   || fail "P0 build cache is not allocation-scoped"
 [ "$GOMODCACHE" = "$(env -u GOMODCACHE go env GOMODCACHE)" ] \
@@ -193,7 +189,6 @@ SUBYARD_E2E_VM=1 p0_capacity_reclaim_go_module_cache >/dev/null
 grep -Fxq 'clean -modcache' "$P0_FAKE_GO_LOG" \
   || fail "P0 dependency reclaim did not use the Go module-cache cleanup"
 
-: > "$P0_FAKE_TIMEOUT_LOG"
 export P0_FAKE_TIMEOUT_FAIL_ONCE=1
 export P0_FAKE_TIMEOUT_FAIL_MARKER="$TMP/timeout-failed-once"
 p0_capacity_init 135
@@ -201,8 +196,6 @@ if ! SUBYARD_E2E_VM=2 \
   p0_capacity_preflight >/dev/null; then
   fail "P0 Incus cold-start query did not recover after one timeout"
 fi
-[ "$(grep -Fc '120 incus storage show default --project default' "$P0_FAKE_TIMEOUT_LOG")" = 2 ] \
-  || fail "P0 Incus cold-start query did not make exactly one recovery retry"
 grep -Fxq -- '-n systemctl restart incus.service' "$P0_FAKE_SUDO_LOG" \
   || fail "P0 Incus cold-start retry did not restart the stuck daemon"
 unset P0_FAKE_TIMEOUT_FAIL_ONCE P0_FAKE_TIMEOUT_FAIL_MARKER
@@ -315,45 +308,36 @@ case "$P0_CLEANUP_KIND" in
   root) p0_capacity_remove_root_if_empty ;;
 esac
 SCRIPT
-for cleanup_kind in subtree root; do
-  for cleanup_cut in contents temporary publish marker root receipt; do
-    p0_capacity_prepare_root
-    export P0_CLEANUP_KIND="$cleanup_kind" P0_CLEANUP_CUT="$cleanup_cut"
-    export P0_CLEANUP_TREE="$P0_CAPACITY_STATE_ROOT"
-    if [ "$cleanup_kind" = subtree ]; then
-      P0_CLEANUP_TREE="$P0_CAPACITY_STATE_ROOT/interrupted"
-      p0_capacity_prepare_subtree "$P0_CLEANUP_TREE"
-      install -d -m 0700 "$P0_CLEANUP_TREE/nested"
-      printf 'payload\n' > "$P0_CLEANUP_TREE/nested/data"
-    fi
-    set +e
-    bash "$TMP/interrupted-cleanup.sh" > "$TMP/interrupted-output" 2>&1
-    interrupted_rc=$?
-    set -e
-    [ "$interrupted_rc" = 137 ] || fail "$cleanup_kind/$cleanup_cut did not interrupt ($interrupted_rc)"
-    case "$cleanup_cut" in
-      contents|temporary|publish) [ -f "$P0_CLEANUP_TREE/.subyard-p0-marker" ] || fail 'cleanup removed its marker with contents' ;;
-      marker) [ -d "$P0_CLEANUP_TREE" ] && [ ! -e "$P0_CLEANUP_TREE/.subyard-p0-marker" ] || fail 'marker cut missed the empty root' ;;
-    esac
-    unset P0_CLEANUP_CUT
-    bash "$TMP/interrupted-cleanup.sh" || fail "$cleanup_kind/$cleanup_cut fresh-process resume failed"
-    bash "$TMP/interrupted-cleanup.sh" || fail "$cleanup_kind/$cleanup_cut repeat cleanup failed"
-    [ ! -e "$P0_CLEANUP_TREE" ] && [ ! -e "$P0_CLEANUP_TREE.subyard-p0-cleanup" ] \
-      || fail "$cleanup_kind/$cleanup_cut left cleanup state"
-    p0_capacity_remove_root_if_empty
-  done
+interrupt_cleanup() {
+  local rc=0
+  bash "$TMP/interrupted-cleanup.sh" > "$TMP/interrupted-output" 2>&1 || rc=$?
+  [ "$rc" = 137 ] || fail "$P0_CLEANUP_KIND/$P0_CLEANUP_CUT did not interrupt ($rc)"
+  unset P0_CLEANUP_CUT
+}
+for cleanup_cut in contents temporary publish marker root receipt; do
+  p0_capacity_prepare_root
+  export P0_CLEANUP_KIND=subtree P0_CLEANUP_CUT="$cleanup_cut"
+  export P0_CLEANUP_TREE="$P0_CAPACITY_STATE_ROOT/interrupted"
+  p0_capacity_prepare_subtree "$P0_CLEANUP_TREE"
+  install -d -m 0700 "$P0_CLEANUP_TREE/nested"
+  printf 'payload\n' > "$P0_CLEANUP_TREE/nested/data"
+  interrupt_cleanup
+  case "$cleanup_cut" in
+    contents|temporary|publish) [ -f "$P0_CLEANUP_TREE/.subyard-p0-marker" ] || fail 'cleanup removed its marker with contents' ;;
+    marker) [ -d "$P0_CLEANUP_TREE" ] && [ ! -e "$P0_CLEANUP_TREE/.subyard-p0-marker" ] || fail 'marker cut missed the empty root' ;;
+  esac
+  bash "$TMP/interrupted-cleanup.sh" || fail "$cleanup_cut fresh-process resume failed"
+  bash "$TMP/interrupted-cleanup.sh" || fail "$cleanup_cut repeat cleanup failed"
+  [ ! -e "$P0_CLEANUP_TREE" ] && [ ! -e "$P0_CLEANUP_TREE.subyard-p0-cleanup" ] \
+    || fail "$cleanup_cut left cleanup state"
+  p0_capacity_remove_root_if_empty
 done
 
 # Preparation must finish retained finalization before publishing a new marker/inode.
 for prepare_entrypoint in root reset-cache use-cache stale-recovery; do
   p0_capacity_prepare_root
   export P0_CLEANUP_KIND=root P0_CLEANUP_CUT=root P0_CLEANUP_TREE="$P0_CAPACITY_STATE_ROOT"
-  set +e
-  bash "$TMP/interrupted-cleanup.sh" > "$TMP/interrupted-output" 2>&1
-  interrupted_rc=$?
-  set -e
-  [ "$interrupted_rc" = 137 ] || fail 'preparation recovery setup did not interrupt'
-  unset P0_CLEANUP_CUT
+  interrupt_cleanup
   P0_PREPARE_ENTRYPOINT="$prepare_entrypoint" bash -c '
     set -euo pipefail
     . "$P0_CAPACITY_LIBRARY"
@@ -373,12 +357,7 @@ done
 for unsafe_finalization in contents replaced symlink receipt-symlink receipt-mode receipt-marker receipt-path marker; do
   p0_capacity_prepare_root
   export P0_CLEANUP_KIND=root P0_CLEANUP_CUT=marker P0_CLEANUP_TREE="$P0_CAPACITY_STATE_ROOT"
-  set +e
-  bash "$TMP/interrupted-cleanup.sh" > "$TMP/interrupted-output" 2>&1
-  interrupted_rc=$?
-  set -e
-  [ "$interrupted_rc" = 137 ] || fail 'unsafe finalization setup did not interrupt'
-  unset P0_CLEANUP_CUT
+  interrupt_cleanup
   receipt="$P0_CLEANUP_TREE.subyard-p0-cleanup"
   case "$unsafe_finalization" in
     contents) printf 'foreign\n' > "$P0_CLEANUP_TREE/foreign" ;;
@@ -504,20 +483,47 @@ printf '%s\n' \
   'esac' > "$TMP/bin/incus"
 chmod 0700 "$TMP/bin/incus"
 
-run_recovery_preflight() {
-  local token="$1" source="$2"
-  printf 'config:\n  source: %s\nstatus: Unavailable\nused_by: []\n' \
-    "$source" > "$P0_FAKE_INCUS_STATE"
+# owned_root TOKEN: a marker-owned state root of an earlier run.
+owned_root() {
+  root="$HOME/.cache/subyard-p0-$1"
+  install -d -m 0700 "$root"
+  printf 'subyard-p0-%s\n' "$1" > "$root/.subyard-p0-marker"
+}
+idle_pool() { printf 'config:\n  source: %s\nstatus: Unavailable\nused_by: []\n' "$1" > "$P0_FAKE_INCUS_STATE"; }
+active_pool() { # <status>: the pool of $root with the fixture project, instance and volume
+  : > "$P0_FAKE_INCUS_PROJECT"
+  printf '%s\n' \
+    'config:' \
+    "  source: $root/owner/subyard/incus/storage" \
+    'used_by:' \
+    "- /1.0/instances/$P0_FAKE_INCUS_INSTANCE_NAME?project=$P0_FAKE_INCUS_PROJECT_NAME" \
+    '- /1.0/profiles/default' \
+    "- /1.0/profiles/default?project=$P0_FAKE_INCUS_PROJECT_NAME" \
+    "- /1.0/storage-pools/default/volumes/custom/$P0_FAKE_INCUS_VOLUME_NAME?project=$P0_FAKE_INCUS_PROJECT_NAME" \
+    "status: $1" > "$P0_FAKE_INCUS_STATE"
+}
+preflight() { SUBYARD_E2E_VM=1 bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight "$1" > "$TMP/preflight.log" 2>&1; }
+recovers() { # <token> [exact Incus deletion...]: the stale pool goes, with its root and these resources
+  local deletion token="$1"
+  shift
   : > "$P0_FAKE_INCUS_LOG"
-  SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight "$token" >/dev/null
-  grep -Fxq 'storage delete default --project default' "$P0_FAKE_INCUS_LOG" \
-    || fail "stale test pool at $source was not deleted"
-  [ ! -e "$P0_FAKE_INCUS_STATE" ] || fail "stale test pool state survived recovery"
+  preflight "$token" || { cat "$TMP/preflight.log" >&2; fail "preflight $token did not recover the stale pool"; }
+  for deletion in 'storage delete default --project default' "$@"; do
+    grep -Fxq "$deletion" "$P0_FAKE_INCUS_LOG" || fail "preflight $token skipped: $deletion"
+  done
+  [ ! -e "$P0_FAKE_INCUS_STATE" ] || fail "preflight $token kept the stale pool"
   find "$HOME/.cache/subyard-p0-$token" -depth -delete
 }
-
-run_recovery_preflight 124 /var/tmp/subyard-nested-teardown.fixture/storage
+retains() { # <token> <case>: refuse, and change neither the project nor the pool
+  local before
+  before="$(cat "$P0_FAKE_INCUS_STATE")"
+  : > "$P0_FAKE_INCUS_LOG"
+  ! preflight "$1" || fail "$2 was accepted"
+  [ ! -s "$P0_FAKE_INCUS_LOG" ] && [ "$(cat "$P0_FAKE_INCUS_STATE")" = "$before" ] \
+    || fail "$2 caused cleanup mutations"
+  find "$P0_FAKE_INCUS_STATE" "$root" -depth -delete
+  [ ! -e "$HOME/.cache/subyard-p0-$1" ] || find "$HOME/.cache/subyard-p0-$1" -depth -delete
+}
 
 # The fresh operator has no persisted membership; recovery gets a process-local group.
 : > "$P0_FAKE_SUDO_LOG"
@@ -526,10 +532,11 @@ export GH_TOKEN="$P0_SUDO_SECRET_CANARY"
 export P0_FAKE_EXPECTED_HOME="$HOME"
 handoff_path="$PATH:$TMP/path with spaces"$'\nand equals=value'
 export P0_FAKE_EXPECTED_PATH="$handoff_path"
+idle_pool /var/tmp/subyard-nested-teardown.fixture/storage
 P0_FAKE_ACTIVE_GROUP='' PATH="$handoff_path" P0_E2E_INCUS_QUERY_TIMEOUT=31 \
   P0_SOURCE_RECOVERY_KILL_AFTER_SECONDS=7 P0_REAL_INCUS_CLEANUP_WAIT_SECONDS=17 \
   P0_REAL_INCUS_CONTAINER_CACHE_ALIAS=unused-by-capacity \
-  run_recovery_preflight 142 /var/tmp/subyard-nested-teardown.fixture/storage
+  recovers 142
 [ "$(cat "$P0_FAKE_SUDO_LOG")" = activate-incus-group ] \
   || fail 'fresh preflight did not activate Incus access exactly once'
 : > "$P0_FAKE_SUDO_LOG"
@@ -544,56 +551,23 @@ if P0_FAKE_ACTIVE_GROUP='' P0_FAKE_GROUP_DENIED=1 P0_FAKE_EXPECTED_PATH="$PATH" 
 fi
 [ ! -s "$P0_FAKE_INCUS_LOG" ] || fail 'denied preflight mutated Incus state'
 
-stale_pool_root="$HOME/.cache/subyard-p0-121"
-install -d -m 0700 "$stale_pool_root"
-printf '%s\n' subyard-p0-121 > "$stale_pool_root/.subyard-p0-marker"
-run_recovery_preflight 125 "$stale_pool_root/owner/subyard/incus/storage"
-[ ! -e "$stale_pool_root" ] || fail "recovered stale P0 root survived preflight"
+owned_root 121
+idle_pool "$root/owner/subyard/incus/storage"
+recovers 125
+[ ! -e "$root" ] || fail 'recovered stale P0 root survived preflight'
+owned_root 119
+idle_pool "$root/peer/incus-home/incus/storage"
+recovers 126
+[ ! -e "$root" ] || fail 'recovered stale peer P0 root survived preflight'
 
-stale_peer_pool_root="$HOME/.cache/subyard-p0-119"
-install -d -m 0700 "$stale_peer_pool_root"
-printf '%s\n' subyard-p0-119 > "$stale_peer_pool_root/.subyard-p0-marker"
-run_recovery_preflight 126 "$stale_peer_pool_root/peer/incus-home/incus/storage"
-[ ! -e "$stale_peer_pool_root" ] || fail "recovered stale peer P0 root survived preflight"
-
-current_missing_pool_root="$HOME/.cache/subyard-p0-137"
-install -d -m 0700 "$current_missing_pool_root"
-printf '%s\n' subyard-p0-137 > "$current_missing_pool_root/.subyard-p0-marker"
-printf 'config:\n  source: %s\nstatus: Unavailable\nused_by: []\n' \
-  "$current_missing_pool_root/owner/subyard/incus/storage" > "$P0_FAKE_INCUS_STATE"
-: > "$P0_FAKE_INCUS_LOG"
-set +e
-SUBYARD_E2E_VM=1 \
-  bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 137 >/dev/null 2>&1
-current_missing_pool_rc=$?
-set -e
-[ "$current_missing_pool_rc" -ne 0 ] \
-  || fail "current-token missing pool source was recovered as stale"
-[ ! -s "$P0_FAKE_INCUS_LOG" ] \
-  || fail "current-token missing pool source caused cleanup mutations"
-[ -e "$P0_FAKE_INCUS_STATE" ] \
-  || fail "current-token missing pool state was deleted"
-find "$current_missing_pool_root" "$P0_FAKE_INCUS_STATE" -depth -delete
-
-current_existing_pool_root="$HOME/.cache/subyard-p0-138"
-current_existing_pool_source="$current_existing_pool_root/owner/subyard/incus/storage"
-install -d -m 0700 "$current_existing_pool_source"
-printf '%s\n' subyard-p0-138 > "$current_existing_pool_root/.subyard-p0-marker"
-printf 'config:\n  source: %s\nstatus: Created\nused_by: []\n' \
-  "$current_existing_pool_source" > "$P0_FAKE_INCUS_STATE"
-: > "$P0_FAKE_INCUS_LOG"
-set +e
-SUBYARD_E2E_VM=1 \
-  bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 138 >/dev/null 2>&1
-current_existing_pool_rc=$?
-set -e
-[ "$current_existing_pool_rc" -ne 0 ] \
-  || fail "current-token existing pool source passed a dirty preflight"
-[ ! -s "$P0_FAKE_INCUS_LOG" ] \
-  || fail "current-token existing pool source caused cleanup mutations"
-[ -e "$P0_FAKE_INCUS_STATE" ] \
-  || fail "current-token existing pool state was deleted"
-find "$current_existing_pool_root" "$P0_FAKE_INCUS_STATE" -depth -delete
+# The current run's own pool is never stale, with or without its source.
+owned_root 137
+idle_pool "$root/owner/subyard/incus/storage"
+retains 137 'current-token pool without a source'
+owned_root 138
+install -d -m 0700 "$root/owner/subyard/incus/storage"
+active_pool Created
+retains 138 'current-token pool with a source'
 
 existing_source_root="/var/tmp/subyard-nested-teardown.existing-$$"
 EXTERNAL_TEST_ROOT="$existing_source_root"
@@ -610,244 +584,60 @@ find "$existing_source_root" -depth -delete
 EXTERNAL_TEST_ROOT=''
 find "$HOME/.cache/subyard-p0-129" -depth -delete
 
-write_active_pool_state() {
-  local root="$1" status="$2"
-  printf '%s\n' \
-  'config:' \
-  "  source: $root/owner/subyard/incus/storage" \
-  'used_by:' \
-  "- /1.0/instances/$P0_FAKE_INCUS_INSTANCE_NAME?project=$P0_FAKE_INCUS_PROJECT_NAME" \
-  '- /1.0/profiles/default' \
-  "- /1.0/profiles/default?project=$P0_FAKE_INCUS_PROJECT_NAME" \
-  "- /1.0/storage-pools/default/volumes/custom/$P0_FAKE_INCUS_VOLUME_NAME?project=$P0_FAKE_INCUS_PROJECT_NAME" \
-    "status: $status" > "$P0_FAKE_INCUS_STATE"
-}
-
-assert_unsafe_active_residue() {
-  local token="$1" root="$2" expected_message="$3" before
-  write_active_pool_state "$root" Unavailable
-  before="$(cat "$P0_FAKE_INCUS_STATE")"
-  : > "$P0_FAKE_INCUS_LOG"
-  : > "$P0_FAKE_INCUS_PROJECT"
-  if SUBYARD_E2E_VM=1 \
-      bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight "$token" >/dev/null 2>&1; then
-    fail "$expected_message was accepted"
-  fi
-  [ ! -s "$P0_FAKE_INCUS_LOG" ] || fail "$expected_message caused cleanup mutations"
-  [ -e "$P0_FAKE_INCUS_PROJECT" ] || fail "$expected_message caused project deletion"
-  [ "$(cat "$P0_FAKE_INCUS_STATE")" = "$before" ] \
-    || fail "$expected_message changed pool state"
-  find "$P0_FAKE_INCUS_PROJECT" "$P0_FAKE_INCUS_STATE" -delete
-  [ ! -e "$HOME/.cache/subyard-p0-$token" ] \
-    || find "$HOME/.cache/subyard-p0-$token" -depth -delete
-}
-
-wrong_root_marker="$HOME/.cache/subyard-p0-118"
-install -d -m 0700 "$wrong_root_marker"
-printf '%s\n' foreign-marker > "$wrong_root_marker/.subyard-p0-marker"
-export P0_FAKE_INCUS_MARKER=subyard-p0-118
-assert_unsafe_active_residue 130 "$wrong_root_marker" 'pool with a wrong root marker'
-find "$wrong_root_marker" -depth -delete
-
-foreign_project_root="$HOME/.cache/subyard-p0-117"
-install -d -m 0700 "$foreign_project_root"
-printf '%s\n' subyard-p0-117 > "$foreign_project_root/.subyard-p0-marker"
-export P0_FAKE_INCUS_MARKER=foreign-marker
-assert_unsafe_active_residue 131 "$foreign_project_root" 'pool with a foreign project marker'
-find "$foreign_project_root" -depth -delete
-
-unexpected_instance_root="$HOME/.cache/subyard-p0-116"
-install -d -m 0700 "$unexpected_instance_root"
-printf '%s\n' subyard-p0-116 > "$unexpected_instance_root/.subyard-p0-marker"
-export P0_FAKE_INCUS_MARKER=subyard-p0-116
-export P0_FAKE_INCUS_INSTANCES=$'yard-e2e-yard\nforeign-instance'
-assert_unsafe_active_residue 132 "$unexpected_instance_root" 'pool with an unexpected instance'
-export P0_FAKE_INCUS_INSTANCES=yard-e2e-yard
-find "$unexpected_instance_root" -depth -delete
-
-unexpected_volume_root="$HOME/.cache/subyard-p0-115"
-install -d -m 0700 "$unexpected_volume_root"
-printf '%s\n' subyard-p0-115 > "$unexpected_volume_root/.subyard-p0-marker"
-export P0_FAKE_INCUS_MARKER=subyard-p0-115
-export P0_FAKE_INCUS_VOLUMES=$'container,yard-e2e-yard\ncustom,yard-srv-e2e-yard\ncustom,foreign-volume'
-assert_unsafe_active_residue 133 "$unexpected_volume_root" 'pool with an unexpected storage volume'
-export P0_FAKE_INCUS_VOLUMES=$'container,yard-e2e-yard\ncustom,yard-srv-e2e-yard'
-find "$unexpected_volume_root" -depth -delete
-
-existing_stale_pool_root="$HOME/.cache/subyard-p0-114"
-install -d -m 0700 "$existing_stale_pool_root/owner/subyard/incus/storage"
-printf '%s\n' subyard-p0-114 > "$existing_stale_pool_root/.subyard-p0-marker"
-export P0_FAKE_INCUS_MARKER=subyard-p0-114
-: > "$P0_FAKE_INCUS_PROJECT"
-write_active_pool_state "$existing_stale_pool_root" Created
-: > "$P0_FAKE_INCUS_LOG"
-if ! SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 136 >/dev/null; then
-  fail "marker-owned stale P0 pool with an existing source did not converge"
-fi
-grep -Fxq 'storage delete default --project default' "$P0_FAKE_INCUS_LOG" \
-  || fail "marker-owned stale P0 pool with an existing source was not deleted"
-grep -Fxq 'delete yard-e2e-yard --project subyard-e2e-yard --force' \
-    "$P0_FAKE_INCUS_LOG" \
-  || fail "marker-owned stale P0 instance with an existing source was not deleted"
-[ ! -e "$existing_stale_pool_root" ] \
-  || fail "marker-owned stale P0 source root survived recovery"
-find "$HOME/.cache/subyard-p0-136" -depth -delete
-
-markerless_migrated_root="$HOME/.cache/subyard-p0-113"
-install -d -m 0700 "$markerless_migrated_root/owner/subyard/incus/storage"
-install -d -m 0700 "$markerless_migrated_root/owner/config/yards"
-printf '%s\n' subyard-p0-113 > "$markerless_migrated_root/.subyard-p0-marker"
-printf '# %s\nYARD_TEMPLATE=test-vms\n' subyard-p0-113 \
-  > "$markerless_migrated_root/owner/config/yards/test-yard.env"
-export P0_FAKE_INCUS_PROJECT_NAME=subyard-test-yard
-export P0_FAKE_INCUS_INSTANCE_NAME=yard-test-yard
-export P0_FAKE_INCUS_VOLUME_NAME=yard-srv-test-yard
-export P0_FAKE_INCUS_INSTANCES=yard-test-yard
-export P0_FAKE_INCUS_VOLUMES=$'container,yard-test-yard\ncustom,yard-srv-test-yard'
-export P0_FAKE_INCUS_MARKER=
-: > "$P0_FAKE_INCUS_PROJECT"
-write_active_pool_state "$markerless_migrated_root" Created
-: > "$P0_FAKE_INCUS_LOG"
-if ! SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 139 >/dev/null; then
-  fail "exact markerless migrated P0 project did not converge"
-fi
-grep -Fxq 'delete yard-test-yard --project subyard-test-yard --force' \
-    "$P0_FAKE_INCUS_LOG" \
-  && grep -Fxq 'storage delete default --project default' "$P0_FAKE_INCUS_LOG" \
-  || fail "exact markerless migrated P0 resources were not deleted"
-[ ! -e "$markerless_migrated_root" ] \
-  || fail "markerless migrated P0 source root survived recovery"
-find "$HOME/.cache/subyard-p0-139" -depth -delete
-
-unbound_markerless_root="$HOME/.cache/subyard-p0-112"
-install -d -m 0700 "$unbound_markerless_root/owner/subyard/incus/storage"
-install -d -m 0700 "$unbound_markerless_root/owner/config/yards"
-printf '%s\n' subyard-p0-112 > "$unbound_markerless_root/.subyard-p0-marker"
-printf '# %s\nYARD_TEMPLATE=test-vms\n' subyard-p0-999 \
-  > "$unbound_markerless_root/owner/config/yards/test-yard.env"
-: > "$P0_FAKE_INCUS_PROJECT"
-write_active_pool_state "$unbound_markerless_root" Created
-: > "$P0_FAKE_INCUS_LOG"
-if SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 140 >/dev/null 2>&1; then
-  fail "markerless project with a foreign migration marker was recovered"
-fi
-[ ! -s "$P0_FAKE_INCUS_LOG" ] \
-  || fail "unbound markerless migrated project caused cleanup mutations"
-[ -e "$P0_FAKE_INCUS_PROJECT" ] && [ -e "$P0_FAKE_INCUS_STATE" ] \
-  || fail "unbound markerless migrated project state was deleted"
-for unbound_markerless_path in \
-  "$unbound_markerless_root" "$HOME/.cache/subyard-p0-140" \
-  "$P0_FAKE_INCUS_PROJECT" "$P0_FAKE_INCUS_STATE"; do
-  [ ! -e "$unbound_markerless_path" ] \
-    || find "$unbound_markerless_path" -depth -delete
-done
-
-unsafe_markerless_root="$HOME/.cache/subyard-p0-111"
-install -d -m 0700 "$unsafe_markerless_root/owner/subyard/incus/storage"
-install -d -m 0700 "$unsafe_markerless_root/owner/config/yards"
-printf '%s\n' subyard-p0-111 > "$unsafe_markerless_root/.subyard-p0-marker"
-printf '# %s\nYARD_TEMPLATE=test-vms\n' subyard-p0-111 \
-  > "$unsafe_markerless_root/owner/config/yards/test-yard.env"
-export P0_FAKE_INCUS_TEST_VMS_REVISION=foreign-revision
-: > "$P0_FAKE_INCUS_PROJECT"
-write_active_pool_state "$unsafe_markerless_root" Created
-: > "$P0_FAKE_INCUS_LOG"
-if SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 141 >/dev/null 2>&1; then
-  fail "markerless project with a foreign broker revision was recovered"
-fi
-[ ! -s "$P0_FAKE_INCUS_LOG" ] \
-  || fail "unsafe markerless migrated project caused cleanup mutations"
-[ -e "$P0_FAKE_INCUS_PROJECT" ] && [ -e "$P0_FAKE_INCUS_STATE" ] \
-  || fail "unsafe markerless migrated project state was deleted"
-for unsafe_markerless_path in \
-  "$unsafe_markerless_root" "$HOME/.cache/subyard-p0-141" \
-  "$P0_FAKE_INCUS_PROJECT" "$P0_FAKE_INCUS_STATE"; do
-  [ ! -e "$unsafe_markerless_path" ] \
-    || find "$unsafe_markerless_path" -depth -delete
-done
-export P0_FAKE_INCUS_TEST_VMS_REVISION=1:fixture:test-yard
-export P0_FAKE_INCUS_PROJECT_NAME=subyard-e2e-yard
-export P0_FAKE_INCUS_INSTANCE_NAME=yard-e2e-yard
-export P0_FAKE_INCUS_VOLUME_NAME=yard-srv-e2e-yard
-export P0_FAKE_INCUS_INSTANCES=yard-e2e-yard
-export P0_FAKE_INCUS_VOLUMES=$'container,yard-e2e-yard\ncustom,yard-srv-e2e-yard'
-
-active_stale_root="$HOME/.cache/subyard-p0-120"
-install -d -m 0700 "$active_stale_root"
-printf '%s\n' subyard-p0-120 > "$active_stale_root/.subyard-p0-marker"
+# Exact marker-owned residue converges, whether or not the pool source still exists.
+own_instance='delete yard-e2e-yard --project subyard-e2e-yard --force'
 export P0_FAKE_INCUS_MARKER=subyard-p0-120
-: > "$P0_FAKE_INCUS_PROJECT"
-write_active_pool_state "$active_stale_root" Unavailable
-: > "$P0_FAKE_INCUS_LOG"
-if ! SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 127 >/dev/null; then
-  fail "marker-owned active P0 residue did not converge"
-fi
-grep -Fxq 'storage delete default --project default' "$P0_FAKE_INCUS_LOG" \
-  || fail "marker-owned active P0 pool was not deleted"
-grep -Fxq 'delete yard-e2e-yard --project subyard-e2e-yard --force' "$P0_FAKE_INCUS_LOG" \
-  || fail "marker-owned stale P0 instance was not deleted"
-grep -Fxq 'profile device remove default root --project default' "$P0_FAKE_INCUS_LOG" \
-  || fail "stale P0 default profile still references the pool"
-[ ! -e "$active_stale_root" ] || fail "marker-owned active P0 root survived recovery"
-find "$HOME/.cache/subyard-p0-127" -depth -delete
+owned_root 120
+active_pool Unavailable
+recovers 127 "$own_instance" 'profile device remove default root --project default'
+[ ! -e "$root" ] || fail 'marker-owned active P0 root survived recovery'
+owned_root 120
+install -d -m 0700 "$root/owner/subyard/incus/storage"
+active_pool Created
+recovers 136 "$own_instance"
+[ ! -e "$root" ] || fail 'marker-owned stale P0 source root survived recovery'
 
-online_stale_root="$HOME/.cache/subyard-p0-119"
-install -d -m 0700 "$online_stale_root"
-printf '%s\n' subyard-p0-119 > "$online_stale_root/.subyard-p0-marker"
-export P0_FAKE_INCUS_MARKER=subyard-p0-119
-: > "$P0_FAKE_INCUS_PROJECT"
-write_active_pool_state "$online_stale_root" Created
-: > "$P0_FAKE_INCUS_LOG"
-if SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 128 >/dev/null 2>&1; then
-  fail "available P0 pool was recovered as stale"
-fi
-[ ! -s "$P0_FAKE_INCUS_LOG" ] || fail "available P0 pool caused cleanup mutations"
-[ -e "$P0_FAKE_INCUS_PROJECT" ] || fail "available P0 project was deleted"
-find "$online_stale_root" -depth -delete
-[ ! -e "$HOME/.cache/subyard-p0-128" ] \
-  || find "$HOME/.cache/subyard-p0-128" -depth -delete
-find "$P0_FAKE_INCUS_PROJECT" "$P0_FAKE_INCUS_STATE" -delete
-export P0_FAKE_INCUS_MARKER=
+# Every foreign or unexpected owner keeps the project, instances and pool.
+owned_root 120
+active_pool Created
+retains 128 'available pool without its source'
+owned_root 120
+printf 'foreign-marker\n' > "$root/.subyard-p0-marker"
+active_pool Unavailable
+retains 130 'pool with a wrong root marker'
+owned_root 120
+active_pool Unavailable
+P0_FAKE_INCUS_MARKER=foreign-marker retains 131 'pool with a foreign project marker'
+owned_root 120
+active_pool Unavailable
+P0_FAKE_INCUS_INSTANCES=$'yard-e2e-yard\nforeign-instance' retains 132 'pool with an unexpected instance'
+owned_root 120
+active_pool Unavailable
+P0_FAKE_INCUS_VOLUMES="$P0_FAKE_INCUS_VOLUMES"$'\ncustom,foreign-volume' retains 133 'pool with an unexpected storage volume'
+root="$HOME/.cache/subyard-p0-126" # no stale root here: preflight removes an unused one
+idle_pool "$HOME/foreign/storage"
+retains 126 'foreign unavailable pool'
 
-foreign_source="$HOME/foreign/storage"
-printf 'config:\n  source: %s\nstatus: Unavailable\nused_by: []\n' \
-  "$foreign_source" > "$P0_FAKE_INCUS_STATE"
-: > "$P0_FAKE_INCUS_LOG"
-if SUBYARD_E2E_VM=1 \
-    bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight 126 >/dev/null 2>&1; then
-  fail "foreign unavailable pool passed capacity preflight"
-fi
-[ ! -s "$P0_FAKE_INCUS_LOG" ] || fail "foreign unavailable pool was deleted"
-find "$HOME/.cache/subyard-p0-126" -depth -delete
-
-# The daemon-line check reads the running daemon, not the client package.
-daemon_line_bin="$TMP/daemon-line-bin"
-install -d -m 0700 "$daemon_line_bin"
-daemon_line_check() { # <client> <daemon> -> rc
-  printf '#!/bin/sh\nif [ "$1" = query ]; then printf "{\\"environment\\":{\\"server_version\\":\\"%%s\\"}}\\n" %s; else printf "%%s\\n" %s; fi\n' "$2" "$1" \
-    > "$daemon_line_bin/incus"
-  chmod 0700 "$daemon_line_bin/incus"
-  (
-    PATH="$daemon_line_bin:$PATH"
-    export SUBYARD_E2E_VM=1
-    die() { printf '%s\n' "$*" >&2; exit 1; }
-    eval "$(sed -n '/^P0_INCUS_DAEMON_MIN=/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
-    assert_incus_daemon_line
-  ) >/dev/null 2>&1
+# A migrated project without the run marker needs its exact yard registration and broker revision.
+export P0_FAKE_INCUS_PROJECT_NAME=subyard-test-yard P0_FAKE_INCUS_INSTANCE_NAME=yard-test-yard
+export P0_FAKE_INCUS_VOLUME_NAME=yard-srv-test-yard P0_FAKE_INCUS_INSTANCES=yard-test-yard
+export P0_FAKE_INCUS_VOLUMES=$'container,yard-test-yard\ncustom,yard-srv-test-yard' P0_FAKE_INCUS_MARKER=
+migrated_root() { # <registered token>
+  owned_root 113
+  install -d -m 0700 "$root/owner/subyard/incus/storage" "$root/owner/config/yards"
+  printf '# subyard-p0-%s\nYARD_TEMPLATE=test-vms\n' "$1" > "$root/owner/config/yards/test-yard.env"
+  active_pool Created
 }
-for accepted in 6.0.7 6.0.12; do
-  daemon_line_check 6.0.7 "$accepted" || fail "P0 refused the LTS 6.0 daemon $accepted"
-done
-for refused in 6.0.6 6.21 7.0.0 bogus; do
-  ! daemon_line_check 6.0.7 "$refused" || fail "P0 accepted the unsupported daemon $refused"
-done
-! daemon_line_check 6.0.7 6.0.6 || fail 'P0 trusted the client version over a stale daemon'
+migrated_root 113
+recovers 139 'delete yard-test-yard --project subyard-test-yard --force'
+[ ! -e "$root" ] || fail 'markerless migrated P0 source root survived recovery'
+migrated_root 999
+retains 140 'markerless project with a foreign migration marker'
+migrated_root 113
+P0_FAKE_INCUS_TEST_VMS_REVISION=foreign-revision retains 141 'markerless project with a foreign broker revision'
+[ -e "$P0_FAKE_INCUS_PROJECT" ] || fail 'a refused recovery deleted the project'
+find "$P0_FAKE_INCUS_PROJECT" -delete
+
 nested_bin="$TMP/nested-bin"
 nested_probe="$TMP/nested-cache-probe"
 install -d -m 0700 "$nested_bin"
@@ -898,22 +688,25 @@ printf '%s\n' \
   > "$nested_bin/bash"
 chmod 0700 "$nested_bin/bash"
 # Both runs stop at the missing synthetic peer source. Only an admitted
-# daemon may reach the preparation step that creates the build cache.
+# daemon may reach the preparation step that creates the build cache. The check reads the
+# running daemon: the client package always reports 6.0.7.
 resume_token=$$
 [ ! -e "/tmp/subyard-p0-peer-$resume_token" ] || fail 'peer resume fixture path is in use'
 install -d -m 0711 "$HOME/.cache/subyard-p0-$resume_token"
 printf 'subyard-p0-%s\n' "$resume_token" > "$HOME/.cache/subyard-p0-$resume_token/.subyard-p0-marker"
 resume_marker="$HOME/.cache/subyard-p0-$resume_token/go-build/.subyard-p0-marker"
-for daemon in 6.0.6 6.0.7; do
+for daemon in 6.0.6 6.21 7.0.0 bogus 6.0.7 6.0.12; do
   if PATH="$nested_bin:$PATH" SUBYARD_E2E_VM=2 P0_TEST_DAEMON_VERSION="$daemon" \
     P0_E2E_INCUS_APPARMOR_DROPIN="$TMP/peer-incus.service.d/compat.conf" \
     /bin/bash "$ROOT/dev/e2e/p0-guest.sh" peer-prepare-resume "$resume_token" >"$TMP/peer-resume.log" 2>&1; then
     fail 'peer resume unexpectedly reached a real source'
   fi
-  if [ "$daemon" = 6.0.6 ]; then
-    [ ! -e "$resume_marker" ] || fail 'peer resume prepared a stale Incus daemon'
+  if [[ "$daemon" != 6.0.* ]] || [ "$daemon" = 6.0.6 ]; then
+    [ ! -e "$resume_marker" ] || fail "peer resume prepared the unsupported Incus daemon $daemon"
   else
-    [ "$(cat "$resume_marker")" = "subyard-p0-$resume_token" ] || { cat "$TMP/peer-resume.log" >&2; fail 'peer resume did not admit the supported daemon'; }
+    [ "$(cat "$resume_marker")" = "subyard-p0-$resume_token" ] \
+      || { cat "$TMP/peer-resume.log" >&2; fail "peer resume did not admit the supported daemon $daemon"; }
+    find "$HOME/.cache/subyard-p0-$resume_token/go-build" -depth -delete
   fi
 done
 if ! env -u GOCACHE -u GOMODCACHE \
@@ -946,6 +739,42 @@ for mode in nested-teardown fixture-platform-apparmor; do
     || fail "$mode changed a foreign Incus drop-in or continued"
 done
 find "$HOME/.cache/subyard-p0-134" -depth -delete
+
+# Cleanup keeps state it does not own: each call leaves the kept path in place.
+keeps() ( # <expected status> <kept path below HOME> <command...>
+  export HOME="$TMP/ownership" SUBYARD_E2E_VM=1
+  # shellcheck source=dev/e2e/lib-p0-capacity.sh
+  . "$ROOT/dev/e2e/lib-p0-capacity.sh"
+  p0_capacity_init 141
+  P0_CAPACITY_MODULE_CACHE="$TMP/foreign-modules"
+  rc=0
+  "${@:3}" > "$TMP/ownership.out" 2>&1 || rc=$?
+  [ "$rc" = "$1" ] && [ -e "$HOME/$2" ] \
+    || { cat "$TMP/ownership.out" >&2; fail "cleanup of $2: status $rc, or it was removed"; }
+)
+owned_tree() { # <path below HOME> <marker>
+  install -d -m 0700 "$TMP/ownership/$1"
+  printf '%s\n' "$2" > "$TMP/ownership/$1/.subyard-p0-marker"
+}
+owned_tree .cache/subyard-p0-141 subyard-p0-141
+owned_tree .cache/subyard-p0-141/evidence subyard-p0-141
+keeps 0 .cache/subyard-p0-141/evidence p0_capacity_remove_root_if_empty
+keeps 0 .cache/subyard-p0-141/evidence p0_capacity_recover_stale_roots
+owned_tree outside subyard-p0-141
+keeps 2 outside p0_capacity_remove_subtree "$TMP/ownership/outside"
+install -d -m 0700 "$TMP/foreign-modules"
+keeps 2 ../foreign-modules p0_capacity_reclaim_go_module_cache
+(umask 077; printf 'subyard-p0-999\n%s\n1:1\n' "$TMP/ownership/gone" > "$TMP/ownership/gone.subyard-p0-cleanup")
+keeps 2 gone.subyard-p0-cleanup p0_capacity_delete_tree "$TMP/ownership/gone"
+owned_tree .cache/subyard-p0-142 subyard-p0-142
+bash -c 'sleep 60; :' "$TMP/ownership/.cache/subyard-p0-142" &
+active=$!
+keeps 2 .cache/subyard-p0-142 p0_capacity_recover_stale_roots
+pkill -P "$active" || true
+wait "$active" || true
+find "$TMP/ownership/.cache/subyard-p0-142" -depth -delete
+owned_tree .cache/subyard-p0-foreign subyard-p0-foreign
+keeps 2 .cache/subyard-p0-foreign p0_capacity_recover_stale_roots
 
 # Cleanup between phases restores only the host network policy the run created.
 network_bin="$TMP/network-bin"

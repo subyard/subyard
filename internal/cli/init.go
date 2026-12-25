@@ -1559,6 +1559,27 @@ func (execution *initExecution) rebuildPlatform(cli *CLI) {
 	}
 }
 
+// authorizeRoot asks for root before the first change of init when a step is
+// known to use it. Root work that shows up later asks right before it.
+func (execution *initExecution) authorizeRoot(ctx context.Context, cli *CLI, diagnostics io.Writer, operation string) error {
+	if execution.mode == initConfigs || execution.hooksOnly() {
+		return nil
+	}
+	if err := cli.authorizeRootSteps(ctx, diagnostics, operation, execution.rootSteps(ctx, cli)); err != nil {
+		return err
+	}
+	if cli.options.InitPlatform != nil {
+		return nil
+	}
+	execution.rebuildPlatform(cli)
+	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
+		execution.platform = runtime.WithRootAuthorization(func(ctx context.Context, why string) error {
+			return cli.authorizeRootSteps(ctx, diagnostics, operation, []rootStep{{why: why}})
+		})
+	}
+	return nil
+}
+
 func (execution *initExecution) checkHookProjects(ctx context.Context) error {
 	if execution.hookPlan == nil {
 		return nil

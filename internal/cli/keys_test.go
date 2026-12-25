@@ -143,6 +143,11 @@ func TestKeysTypedConfirmationProtectsPayloadAndUsesResolvedDefaults(t *testing.
 				prompt.Requests[0].Default != test.wantDefault {
 				t.Fatalf("%s prompt=%#v", test.command, prompt.Requests)
 			}
+			// One step describes the whole action, but the operator sees everything it does.
+			if lines := prompt.Requests[0].Consequences; len(lines) != 2 ||
+				!strings.HasSuffix(lines[1], "revision and remove its materialized consumer") {
+				t.Fatalf("%s prompt consequences=%q", test.command, lines)
+			}
 		})
 	}
 }

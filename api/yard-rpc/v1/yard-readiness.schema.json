@@ -51,7 +51,8 @@
             "examples": [
               "ready",
               "drift",
-              "unknown"
+              "unknown",
+              "absent"
             ]
           },
           "findings": {

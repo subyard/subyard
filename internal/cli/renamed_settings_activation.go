@@ -27,22 +27,7 @@ type renamedSettingsActivation struct {
 func (*renamedSettingsActivation) ID() string { return "renamed-settings" }
 
 func (owner *renamedSettingsActivation) Observe(_ context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
-	return owner.observe(nil)
-}
-
-func (owner *renamedSettingsActivation) ObserveProspective(_ context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks, view releasetransition.V2SettingsSnapshotView) (releasetransition.V2ActivationObservation, error) {
-	if view == nil {
-		return owner.observe(nil)
-	}
-	yards, err := view.ListYards()
-	if err != nil {
-		return releasetransition.V2ActivationObservation{}, err
-	}
-	return owner.observe(&config.ProspectiveFiles{Root: owner.home, Yards: yards, ReadSnapshot: view.ReadSnapshot})
-}
-
-func (owner *renamedSettingsActivation) observe(files *config.ProspectiveFiles) (releasetransition.V2ActivationObservation, error) {
-	plan, err := owner.cli.catalog.PlanRenamedSettings(owner.home, files)
+	plan, err := owner.cli.catalog.PlanRenamedSettings(owner.home)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}

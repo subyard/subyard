@@ -31,6 +31,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -1569,7 +1570,7 @@ fi
 		Stdin: strings.NewReader("operator input\n"), Stdout: &diagnostics, Stderr: &diagnostics,
 	})
 	program.operatorTerminal = func() bool { return true }
-	if err := program.prepareNetworkManagerPrivileges(
+	if err := program.prepareSudoPrivileges(
 		context.Background(), &diagnostics, 1000, "start",
 	); err != nil {
 		t.Fatal(err)
@@ -1582,19 +1583,6 @@ fi
 		!strings.Contains(diagnostics.String(), "authorizing") {
 		t.Fatalf("sudo authorization was not explicit: log=%q diagnostics=%q", payload, diagnostics.String())
 	}
-
-	writeCLIFile(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\nprintf 'inactive\\n'\nexit 3\n", 0o700)
-	if err := os.Remove(logPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := program.prepareNetworkManagerPrivileges(
-		context.Background(), &diagnostics, 1000, "start",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("inactive NetworkManager invoked sudo: %v", err)
-	}
 }
 
 func TestSudoPreauthorizationIsProcessLocal(t *testing.T) {
@@ -1602,11 +1590,12 @@ func TestSudoPreauthorizationIsProcessLocal(t *testing.T) {
 	root, environment := fixture.Root, fixture.Environment
 	program := fixture.New(Options{
 		RepositoryRoot: root,
-		Environment:    append(environment, "SUBYARD_SUDO_PREAUTHORIZED=1"),
+		Environment:    append(environment, "SUBYARD_SUDO_PREAUTHORIZED=1", "SUBYARD_ROOT_REFUSAL=/foreign"),
 	})
-	if program.env["SUBYARD_SUDO_PREAUTHORIZED"] != "" ||
-		program.baseEnv["SUBYARD_SUDO_PREAUTHORIZED"] != "" {
-		t.Fatal("CLI inherited sudo preauthorization from another process")
+	for _, name := range []string{"SUBYARD_SUDO_PREAUTHORIZED", "SUBYARD_ROOT_REFUSAL"} {
+		if program.env[name] != "" || program.baseEnv[name] != "" {
+			t.Fatalf("CLI inherited %s from another process", name)
+		}
 	}
 }
 
@@ -1775,6 +1764,27 @@ fi
 	if string(payload) !=
 		"-n true\n-v\ninput=migration-terminal-input\n-n true\n" {
 		t.Fatalf("migration sudo did not use the controlling terminal: %q", payload)
+	}
+
+	// The /tmp restart asks the same way before it stops the yard, and refuses where nobody
+	// can answer.
+	if err := errors.Join(os.Remove(logPath), os.Remove(logPath+".auth")); err != nil {
+		t.Fatal(err)
+	}
+	program.effectiveUID = func() int { return 1000 }
+	owner := program.registeredYardMigration(releasetransition.ProcessRequest{}, true, "default").(*migration.RegisteredYardMigration)
+	if err := owner.Authorize(context.Background(), "start the yard"); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(logPath); string(again) != string(payload) {
+		t.Fatalf("the restart did not ask through the controlling terminal: %q", again)
+	}
+	if err := errors.Join(os.Remove(logPath), os.Remove(logPath+".auth")); err != nil {
+		t.Fatal(err)
+	}
+	program.openTerminal = func() (*os.File, error) { return nil, errors.New("no terminal") }
+	if err := owner.Authorize(context.Background(), "start the yard"); err == nil || !strings.Contains(err.Error(), "rerun 'yard update'") {
+		t.Fatalf("a restart that needs an answer = %v", err)
 	}
 }
 
@@ -2199,6 +2209,29 @@ func TestNativeAuthorizeValidatesAndWritesOneControllerKey(t *testing.T) {
 	if len(fakeIncus.ExecCalls) != 1 || fakeIncus.ExecCalls[0].Request.Environment["PUBKEY"] != key ||
 		fakeIncus.ExecCalls[0].Request.Environment["DEV_USER"] != "dev" {
 		t.Fatalf("unexpected authorize request: %#v", fakeIncus.ExecCalls)
+	}
+	// A last line without a newline must not swallow the new key.
+	home, bin := testkit.TempDir(t), testkit.TempDir(t)
+	for name, script := range map[string]string{
+		"getent": "echo 'dev:x:1:1::" + home + ":'", "install": `for path; do :; done; mkdir -p "$path"`, "chown": "exit 0",
+	} {
+		testkit.WriteFile(t, filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755)
+	}
+	authorized := filepath.Join(home, ".ssh", "authorized_keys")
+	if err := os.Mkdir(filepath.Dir(authorized), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, authorized, []byte("previous"), 0o600)
+	for range 2 {
+		request := fakeIncus.ExecCalls[0].Request
+		command := exec.Command(request.Command[0], request.Command[1:]...)
+		command.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "DEV_USER=dev", "PUBKEY=" + key}
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+	}
+	if contents, _ := os.ReadFile(authorized); string(contents) != "previous\n"+key+"\n" {
+		t.Fatalf("authorized_keys=%q", contents)
 	}
 }
 
@@ -5631,10 +5664,10 @@ func TestRollbackPreparationIsPresentedAsItsOwnResult(t *testing.T) {
 		!strings.Contains(output, "Status: migration-required") || !strings.Contains(output, "Next: run yard update --rollback") {
 		t.Fatalf("preparation output = %q", output)
 	}
-	if err := program.beginUpdateHistory(domain.OperationPlan{OperationID: "op-1"}, execution); err != nil || execution.history != nil {
+	if err := program.beginUpdateHistory(t.Context(), domain.OperationPlan{OperationID: "op-1"}, execution); err != nil || execution.history != nil {
 		t.Fatalf("preparation began update history: %v", err)
 	}
-	if err := program.recordUpdateTerminal([]string{"--rollback"}, "op-1", "confirmation", "declined", "operator_declined", execution); err != nil {
+	if err := program.recordUpdateTerminal(t.Context(), []string{"--rollback"}, "op-1", "confirmation", "declined", "operator_declined", execution); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {

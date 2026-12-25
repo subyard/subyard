@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "resource-list.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "yardName": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "command": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "selected": {
+            "type": "boolean"
+          },
+          "unsupported": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "examples": [
+                    "yard-kind",
+                    "exclusive-role",
+                    "dedicated-role-required",
+                    "lifecycle-only",
+                    "policy-disabled"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "code",
+                "text"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "up",
+              "down",
+              "absent",
+              "unknown"
+            ]
+          },
+          "bringUp": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "shutdown": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "plannable": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "client": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "maxLength": 128,
+                "examples": [
+                  "ssh-machine",
+                  "pairing-link"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "endpoint": {
+                "type": "object",
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "maxLength": 255
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "route": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "examples": [
+                      "tailscale",
+                      "loopback"
+                    ]
+                  }
+                },
+                "required": [
+                  "host",
+                  "port",
+                  "route"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "profile",
+          "name",
+          "command",
+          "title",
+          "selected",
+          "bringUp",
+          "shutdown",
+          "plannable"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "yardName",
+    "running",
+    "resources"
+  ],
+  "additionalProperties": false
+}

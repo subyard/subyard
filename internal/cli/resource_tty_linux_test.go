@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/uninstall"
@@ -52,7 +53,7 @@ while [ ! -s "$1/child" ]; do sleep 0.01; done
 touch "$1/ready"
 while :; do wait; done
 `, "sh", root)
-				configureResourceProcess(command)
+				childwork.Probe(command)
 				var foreground int
 				var restore func() error
 				if terminal {
@@ -630,7 +631,7 @@ func TestResourceSessionUnwaitableChildDoesNotSignalGroup(t *testing.T) {
 	pidPath := filepath.Join(testkit.TempDir(t), "child.pid")
 	command := exec.CommandContext(context.Background(), "sh", "-c",
 		`sleep 300 >/dev/null 2>&1 & printf '%s\n' "$!" >"$1"`, "sh", pidPath)
-	configureResourceProcess(command)
+	childwork.Probe(command)
 	err := runResourceSession(command, time.Minute)
 	child := resourceTestChildProcess(t, pidPath)
 	if !errors.Is(err, unix.ECHILD) {
@@ -1016,6 +1017,17 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "_teardown-guard" {
 		os.Exit(uninstall.RunGuard(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	// A fake ssh runs this executable as the yard command of an owner.
+	if root := os.Getenv(testOwnerRoot); root != "" {
+		_ = os.Unsetenv(testOwnerRoot)
+		program, err := New(Options{RepositoryRoot: root, Program: "yard", Arguments: os.Args[1:], Environment: os.Environ(),
+			WorkingDir: root, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(program.Run(context.Background()))
+	}
 	// The guarded start fixture reads its own NetworkManager directories.
 	if root := os.Getenv("SUBYARD_TEST_NM_ROOT"); root != "" && len(os.Args) > 2 {
 		var output []byte
@@ -1044,5 +1056,12 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
-	os.Exit(testkit.RunWithOwnerLockRoot(m))
+	cleanup, err := guardRootCommand()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := testkit.RunWithOwnerLockRoot(m)
+	cleanup()
+	os.Exit(code)
 }

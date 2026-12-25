@@ -462,6 +462,8 @@ case "${1:-}" in
         install -D -m "$mode" \
           "$guest$source_path" "$guest$target_path"
         ;;
+      # Its text, which guards the package work, has an rm of its own mark.
+      *' subyard-guest-work apt-get update -qq ') ;;
       *' rm '*|*' rm -'*)
         printf 'unexpected destructive guest command: %s\n' "$*" >&2
         exit 1
@@ -473,7 +475,10 @@ case "${1:-}" in
         [ -f "$service" ]
         ;;
       *' systemctl enable subyard-orca.service '*) rm -f "$state_root/main-disabled" ;;
-      *' systemctl show -p UnitFileState --value subyard-orca.service '*) [ -e "$state_root/service-disabled" ] || printf 'enabled\n' ;;
+      *' systemctl show -p UnitFileState --value subyard-orca.service '*)
+        if [ -e "$state_root/service-absent" ]; then printf '\n'
+        elif [ -e "$state_root/service-disabled" ]; then printf 'disabled\n'
+        else printf 'enabled\n'; fi ;;
       *' systemctl enable --now subyard-orca-discovery.timer '*)
         touch "$state_root/discovery-enabled" "$state_root/discovery-active"
         ;;
@@ -1719,6 +1724,10 @@ rm -f "$TMP/discovery-active"
 orca_readiness 'discovery-timer project-dispatcher launch-settings registration'
 touch "$TMP/service-disabled"
 orca_readiness ''
+touch "$TMP/service-absent"
+[ "$("$ROOT/config/profiles/orca/resources/orca/handler.sh" readiness)" = '{"state":"absent"}' ] ||
+  fail 'readiness did not report a missing service as absent'
+rm -f "$TMP/service-absent"
 rm -f "$TMP/service-disabled" "$TMP/codex-defaults-drift" "$TMP/project-counts-drift" "$TMP/missing-dispatcher"
 touch "$TMP/discovery-active"
 cp "$TMP/invocation" "$TMP/chat-dirty"

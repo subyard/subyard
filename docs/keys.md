@@ -83,7 +83,9 @@ there is no separate credential-ledger initialization step.
 Import accepts only a regular, non-symlink mode-`0600`/`0400` file. Preview reads metadata only. A real
 import keeps the legacy source; verify the materialized consumer and its service before separately
 removing that duplicate. Secret input otherwise comes from a silent TTY, stdin, or `--file`, never an
-argument or environment variable. The OpenClaw profile declares `staging-env`, `qa-secrets` and `qa-pool`, preserving their generated
+argument or environment variable. The plan of `add`, `import`, `rotate` and `resolve --rotate` names
+the classification and every host that can read the new value. A desktop client gives a typed value to
+the same plans over the [protected-input stream](../api/yard-rpc/v1/README.md#protected-input). The OpenClaw profile declares `staging-env`, `qa-secrets` and `qa-pool`, preserving their generated
 staging and QA paths. The GitHub profile owns `github-app-key`. That consumer requires zone `global`
 and materializes App ID, installation ID and PEM together at
 `$SUBYARD_KEYS_CONSUMER_ROOT/github/connection.json` for the owner-side

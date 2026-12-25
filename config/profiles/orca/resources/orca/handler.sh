@@ -350,8 +350,9 @@ YARD
 ensure_dependencies() {
   dependencies_ready && { ok "Orca headless dependencies already installed"; return 0; }
   info "installing Orca headless dependencies"
-  yexec apt-get update -qq
-  yexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+  subyard_guest_work_prefix
+  yexec "${SUBYARD_GUEST_WORK[@]}" apt-get update -qq
+  yexec "${SUBYARD_GUEST_WORK[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
     dbus-user-session file git python3 jq nftables zlib1g-dev \
     libasound2t64 libgbm1 libgtk-3-0t64 libnss3 >/dev/null
   dependencies_ready || die "Orca headless dependencies did not converge"
@@ -362,7 +363,8 @@ install_release() {
   download_release
   local guest_artifact="/tmp/subyard-orca-$ORCA_VERSION.deb"
   svc_install_file "$ORCA_ARTIFACT" "$guest_artifact" 0644 >/dev/null
-  yexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$guest_artifact" >/dev/null
+  subyard_guest_work_prefix
+  yexec "${SUBYARD_GUEST_WORK[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$guest_artifact" >/dev/null
   yexec rm -f -- "$guest_artifact"
   release_ready || die "verified Orca release did not install correctly"
   ORCA_RUNTIME_CHANGED=1
@@ -1325,8 +1327,8 @@ orca_findings() {
   }
 }
 
-# Silent readiness for yard status: JSON findings, nothing else. A disabled
-# service has nothing to repair. A yard that is stopped, before or after the
+# Silent readiness for yard status: JSON findings, nothing else. A service
+# without its unit is not installed, and a disabled one has nothing to repair. A yard that is stopped, before or after the
 # checks, or an unreadable unit state is no answer.
 cmd_readiness() {
   local state findings
@@ -1334,6 +1336,7 @@ cmd_readiness() {
   state="$(yexec systemctl show -p UnitFileState --value "$ORCA_UNIT")" || exit 1
   case "$state" in
     enabled|enabled-runtime|linked|linked-runtime|alias) ;;
+    '') printf '{"state":"absent"}\n'; return 0 ;;
     *) printf '{"state":"ready"}\n'; return 0 ;;
   esac
   orca_observe

@@ -69,6 +69,7 @@ fi
 
 # --- 1. provision inside the yard --------------------------------------------
 # Quoted heredoc: nothing expands on the host; vars arrive via --env.
+subyard_guest_work_prefix
 info "provisioning inside $YARD_INSTANCE_NAME (packages, Docker, user, /srv, services)"
 {
   # Transport the existing download policy as code, without persistent guest files.
@@ -309,7 +310,7 @@ PY
   exit 1
 fi
 EOS
-} | incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" --env DEV_USER="$DEV_USER" --env DEV_UID="$DEV_UID" --env DEV_SUDO="$DEV_SUDO" --env CODING_TOOL_INTEGRATIONS="${CODING_TOOL_INTEGRATIONS:-}" --env HOST_LINKS="${HOST_LINKS:-}" -- bash -euo pipefail -s
+} | incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" --env DEV_USER="$DEV_USER" --env DEV_UID="$DEV_UID" --env DEV_SUDO="$DEV_SUDO" --env CODING_TOOL_INTEGRATIONS="${CODING_TOOL_INTEGRATIONS:-}" --env HOST_LINKS="${HOST_LINKS:-}" -- "${SUBYARD_GUEST_WORK[@]}" bash -euo pipefail -s
 ok "in-yard provisioning complete"
 
 bash "$SCRIPT_DIR/refresh-installed-guest-runtime.sh" --yes

@@ -29,6 +29,7 @@ func CaptureCommandInputs(environment []string, isSetting func(string) bool) Com
 		}
 	}
 	delete(inputs.values, "SUBYARD_SUDO_PREAUTHORIZED")
+	delete(inputs.values, "SUBYARD_ROOT_REFUSAL")
 	delete(inputs.values, "SUBYARD_PRESERVE_VM_REPORTING")
 	inputs.bootstrapDraft = inputs.values[BootstrapDraftInput]
 	delete(inputs.values, BootstrapDraftInput)

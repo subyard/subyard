@@ -81,7 +81,7 @@ func registeredMigrationFixture(t *testing.T) (*RegisteredYardMigration, *regist
 	native := &registeredNativeFixture{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": instance}, Reconcile: ports.ReconcileState{ProjectFound: true, InstanceFound: true, Instance: instance, ProjectConfig: map[string]string{"user.subyard.installation": "1", "user.subyard.operator_uid": strconv.Itoa(os.Getuid()), "user.subyard.config_home": home, "user.subyard.data_home": home + "/data"}}}}
 	loaded := config.Loaded{Catalog: catalog, Context: yard, Environment: map[string]string{"ENVIRONMENT_PROFILES": "sample", "SAMPLE_HOST": "127.0.0.1", "SAMPLE_PORT": "31000"}, Settings: map[string]config.SettingTrace{"SAMPLE_HOST": {EffectiveValue: "127.0.0.1"}, "SAMPLE_PORT": {EffectiveValue: "31000", Resolutions: []config.SettingResolution{{Scope: "default", Role: "shipped defaults", Status: "effective"}}}}}
 	runtime := reconcileruntime.Runtime{Incus: native, Yard: yard}
-	migration := &RegisteredYardMigration{Yard: "default", ConfigHome: home, Resources: resources, LoadTargets: func(context.Context, releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
+	migration := &RegisteredYardMigration{Yard: "default", ConfigHome: home, Resources: resources, LoadTargets: func(context.Context) ([]RegisteredYardTarget, error) {
 		return []RegisteredYardTarget{{Loaded: loaded, Runtime: runtime}}, nil
 	}}
 	return migration, native, path
@@ -292,8 +292,8 @@ func TestRegisteredEndpointKeepsOperatorSettingAndPublishesReceipt(t *testing.T)
 			content := fmt.Sprintf("ENVIRONMENT_PROFILES=sample\nSAMPLE_HOST=%s\nSAMPLE_PORT=%s\n", test.host, test.port)
 			testkit.WriteFile(t, path, []byte(content), 0600)
 			original := owner.LoadTargets
-			owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-				targets, err := original(ctx, view)
+			owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+				targets, err := original(ctx)
 				for index := range targets {
 					loaded := targets[index].Loaded
 					loaded.Environment = maps.Clone(loaded.Environment)
@@ -313,9 +313,9 @@ func TestRegisteredEndpointKeepsOperatorSettingAndPublishesReceipt(t *testing.T)
 			if err != nil || initial.Converged {
 				t.Fatalf("initial: %#v %v", initial, err)
 			}
-			prepared, present, err := owner.ReadPreparedInput(path)
-			if err != nil || !present || string(prepared.Content) != content {
-				t.Fatalf("operator setting prepared for rewrite: %q %v", prepared.Content, err)
+			prepared, present, err := plannedSettings(owner, path)
+			if err != nil || !present || prepared != content {
+				t.Fatalf("operator setting prepared for rewrite: %q %v", prepared, err)
 			}
 			if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
 				t.Fatal(err)
@@ -336,6 +336,17 @@ func TestRegisteredEndpointKeepsOperatorSettingAndPublishesReceipt(t *testing.T)
 	}
 }
 
+// plannedSettings returns the settings content the owner plans for path.
+func plannedSettings(owner *RegisteredYardMigration, path string) (string, bool, error) {
+	plans, err := owner.plans(context.Background())
+	for _, plan := range plans {
+		if plan.settingsPath == path {
+			return string(plan.settingsDesired), true, err
+		}
+	}
+	return "", false, err
+}
+
 func TestRegisteredEndpointImportsOverShippedDefault(t *testing.T) {
 	for _, layout := range []string{"nested", "flat"} {
 		t.Run(layout, func(t *testing.T) {
@@ -350,13 +361,9 @@ func TestRegisteredEndpointImportsOverShippedDefault(t *testing.T) {
 			if _, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil {
 				t.Fatal(err)
 			}
-			paths, err := owner.PreparedInputPaths()
-			if err != nil || !slices.Equal(paths, []string{path}) {
-				t.Fatalf("prepared paths = %v, %v", paths, err)
-			}
-			prepared, present, err := owner.ReadPreparedInput(path)
-			if err != nil || !present || string(prepared.Content) != "ENVIRONMENT_PROFILES=sample\nSAMPLE_PORT='32000'\n" {
-				t.Fatalf("shipped default not imported: %q %v", prepared.Content, err)
+			prepared, present, err := plannedSettings(owner, path)
+			if err != nil || !present || prepared != "ENVIRONMENT_PROFILES=sample\nSAMPLE_PORT='32000'\n" {
+				t.Fatalf("shipped default not imported: %q %v", prepared, err)
 			}
 		})
 	}
@@ -443,7 +450,7 @@ func TestRegisteredMigrationReportsProxyType(t *testing.T) {
 
 func TestRegisteredNativeLimitProjectionPreservesCallerEnvironment(t *testing.T) {
 	owner, native, _ := registeredMigrationFixture(t)
-	targets, err := owner.LoadTargets(context.Background(), nil)
+	targets, err := owner.LoadTargets(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,8 +507,8 @@ func TestRegisteredBindingReadsOnlyFileBackedLayers(t *testing.T) {
 	absent := config.ConfigurationLayer{Scope: "host", Role: "file settings", Path: filepath.Join(owner.ConfigHome, "overrides/absent/agents")}
 	selected := append(slices.Clone(layers), absent)
 	original := owner.LoadTargets
-	owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-		targets, err := original(ctx, view)
+	owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+		targets, err := original(ctx)
 		for index := range targets {
 			targets[index].Loaded.ConfigurationLayers = selected
 		}
@@ -567,8 +574,8 @@ func registeredIngressFixture(t *testing.T, udpListen, tcpListen string, setting
 		t.Fatal(err)
 	}
 	original := owner.LoadTargets
-	owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-		targets, err := original(ctx, view)
+	owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+		targets, err := original(ctx)
 		for index := range targets {
 			loaded := &targets[index].Loaded
 			loaded.Catalog = catalog
@@ -619,12 +626,12 @@ func TestRegisteredOwnerIngressEndpointSettings(t *testing.T) {
 			if _, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil {
 				t.Fatal(err)
 			}
-			prepared, _, err := owner.ReadPreparedInput(path)
+			prepared, _, err := plannedSettings(owner, path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := []string{}
-			for _, line := range strings.Split(string(prepared.Content), "\n") {
+			for _, line := range strings.Split(prepared, "\n") {
 				if strings.HasPrefix(line, "SAMPLE_") {
 					got = append(got, line)
 				}
@@ -657,7 +664,7 @@ func TestRegisteredEndpointVerdicts(t *testing.T) {
 	for _, scenario := range []string{"value", "shadow"} {
 		t.Run(scenario, func(t *testing.T) {
 			owner, native, _ := registeredMigrationFixture(t)
-			targets, err := owner.LoadTargets(context.Background(), nil)
+			targets, err := owner.LoadTargets(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -697,7 +704,7 @@ func TestRegisteredEndpointVerdicts(t *testing.T) {
 
 func TestRegisteredInvalidLimitIsVerdict(t *testing.T) {
 	owner, native, _ := registeredMigrationFixture(t)
-	targets, err := owner.LoadTargets(context.Background(), nil)
+	targets, err := owner.LoadTargets(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

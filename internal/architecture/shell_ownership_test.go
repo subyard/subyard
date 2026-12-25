@@ -394,6 +394,7 @@ func productionShellContracts(t *testing.T) map[string]shellContract {
 		"scripts/lib-vm-page-reporting.sh":     {"library", "scripts/02-create-project.sh", `lib-vm-page-reporting.sh`},
 		"scripts/lib-vm-storage.sh":            {"library", "scripts/03-create-subyard.sh", `lib-vm-storage.sh`},
 		"scripts/lib/engine-context.sh":        {"library", "scripts/01-install-incus.sh", `lib/engine-context.sh`},
+		"scripts/lib/guest-work.sh":            {"embedded", "scripts/lib/engine-context.sh", `guest-work.sh`},
 		"scripts/lib/download.sh":              {"library", "scripts/lib/host.sh", `lib/download.sh`},
 		"scripts/lib/host.sh":                  {"library", "scripts/01-install-incus.sh", `lib/host.sh`},
 		"scripts/lib/runtime.sh":               {"library", "scripts/01-install-incus.sh", `lib/runtime.sh`},

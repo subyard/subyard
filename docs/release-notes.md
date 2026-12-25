@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Ctrl+C stops all work
+
+- Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and
+  inside the yard. The prompt returns when nothing of it is left, and the message names the command
+  that continues. Before, a package installation inside the yard went on and could not be stopped.
+- A second Ctrl+C skips the cleanup time of the running step; work inside the yard may then need a
+  few seconds more to end, and the next command waits for it. A step that already runs as root on the
+  host is not stopped midway: the command says what it waits for and starts nothing after it.
+- `yard profile enable` and `disable`, profile setup, `yard rename` and the restart that moves a yard's
+  `/tmp` to disk ask for the root password only when a step needs it, and before they start work on the
+  host, not in the middle of it.
+- A repeated command first finishes packages that its interrupted predecessor left half done inside
+  the yard. Other unfinished packages stay as they are, also those that a command of an older release
+  left: the command names them and what to run in the yard.
+- During the update from an older release, that release still drives the update: after Ctrl+C the
+  prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
+
 ### Oldest release for a direct update
 
 - `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest
@@ -53,6 +70,11 @@
   [Processes agents leave running](configuration.md#processes-agents-leave-running).
 - Selecting Claude or Codex now turns on systemd lingering for the yard's developer.
 
+### Claude and Codex downloads that break off
+
+- When the official installer of Claude or Codex fails, provisioning now runs it again, up to three times in
+  all. Before, one broken download failed `yard init` or `yard update`.
+
 ### Yards registered through a symbolic link
 
 - A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
@@ -65,9 +87,58 @@
   directory itself.
 - This also applies when Git settings define the yard: the linked local file was silently ignored.
 
+### Android provisioning beside running emulators
+
+- `yard provision android`, also with a changed `EMULATOR_POOL_SIZE`, now waits up to 25 minutes for
+  leased emulators and prints the slots and projects it waits for. Before, it gave up after 30 seconds, and
+  new leases could keep it from ever finishing.
+- Meanwhile leases continue as usual and new requests are refused as busy, with maintenance as the
+  reason. Requests with `--wait` get a slot after provisioning, also across the restart of the pool.
+- A refused, interrupted or killed provisioning opens the pool again at once. A quarantined slot is
+  refused without a wait. The pool status shows `maintenance`. See [Pool size](android.md#pool-size).
+- The first provisioning after this update runs beside the earlier pool service, which still gives out
+  slots during the wait.
+- As during any provisioning, other `yard` commands for all yards of the installation wait until it
+  ends: `yard status`, `yard list`, `yard shell`, `yard provision --list`, new Yard RPC sessions and every
+  command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
+  are not affected. Ctrl-C stops the wait.
+
+### Herdr, Orca and Android commands for a remote yard
+
+- `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
+  with `exact resource mutations require a v2 native plan`.
+- `yard herdr sync` and `yard orca sync` now show their steps and check the result. They still ask for
+  no confirmation. If something else changes the projects during `orca sync`, it can stop with a stale
+  plan; repeat it.
+
+### Yard RPC: apps of a yard and their clients
+
+- `resource.list` returns every app of the shipped profiles with its state, the verbs that can be
+  planned, the reasons why it cannot run in this yard, and what a client on another computer needs to
+  connect.
+- `session.prepare` with kind `ssh` returns the yard's SSH endpoint and pinned host key without a project.
+- `operation.plan` accepts `sync` of Herdr and Orca.
+- `yard.readiness` reports an app that is not installed as `absent`.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.
+
+### Waiting behind another command
+
+- A `yard` command that waits for another one on the same host says so after a second, instead of
+  staying silent.
+- Ctrl+C ends that wait. `yard update` and `yard rpc --stdio` used to ignore it.
+
+### Let other computers into a yard
+
+- `yard access add --key KEY --label NAME` lets another computer into a yard by its public SSH key,
+  `yard access list` shows which computers have access, and `yard access revoke FINGERPRINT` takes it
+  back. See [Let another computer into a yard](workflows.md#let-another-computer-into-a-yard). A
+  remote yard's owner needs this release too.
+- Yard RPC contract revision 7 also adds `access.list`; add and revoke are exact plans.
+- `yard init` and `yard remote add` no longer glue a new key to the last line of the yard's
+  `authorized_keys` when that line has no newline. Neither key worked then.
 
 ### `yard init --continue-legacy` removed
 
@@ -123,6 +194,13 @@
 - After a rollback to 0.42.1 or earlier, `yard update --rollback` cannot return to this release,
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
+- `host.sync.history` lists the commits that a push would send, that a pull would bring or that the
+  configuration repository already has, with the settings each one changes. `host.sync.status` names
+  the changed files that block a sync.
+- Commits that Subyard writes to the configuration repository now end with a `Subyard-Host: HOSTID`
+  line, which shows which computer made the change.
+- Plans of `yard config sync connect`, `pull` and `push` no longer show a change for a step that
+  changes nothing. A pull with only local commits showed the checkout moving to an older commit.
 
 ### Desktop clients see what a yard needs
 
@@ -151,6 +229,9 @@
   refusal names `release.readiness`.
 - `credential.status` now identifies this host and its peers by key fingerprints, names the connected
   host behind a peer and classifies the last sync error.
+- A desktop client can now add or rotate a credential without a terminal, on this computer or on a
+  connected host. It shows the exact plan first; the value itself never enters Yard RPC. `keys import`
+  and `--file` with a file on the owner host are now ordinary plans.
 
 ### Credential trust
 
@@ -160,6 +241,30 @@
   may still have to run. The plan of `yard keys resolve` names the revisions it supersedes.
 - After a rollback to 0.42.1 or earlier, a peer trusted by HostID is reached through the ordinary SSH
   configuration and `known_hosts`, without the pin.
+
+### Root only when a step uses it
+
+- `yard init` and turning on an app no longer ask for root when none of their steps uses it, for
+  example in a yard that is already set up and running. Otherwise they ask once before the first
+  change and name the steps. A step that only later turns out to need root asks right before it.
+- `yard init` of a VM yard leaves its SSH relay alone when it is already current.
+- Over Yard RPC, the plans of `init`, `provision` and an app say whether they need root, and a refused
+  authorization is a typed refusal with its next step.
+
+### Everything a command does, before you confirm
+
+- `yard keys`, `yard host add` and `yard host rename` showed only the first line of what they do, and
+  `yard test-vms recover`, `revoke` and `retire-legacy` only a general sentence. The confirmation now
+  lists all of it: for example that `retire-legacy` deletes guest files that cannot be recovered, or
+  that `yard keys untrust` does not erase values the peer already received.
+
+### Credential plans
+
+- `yard keys add`, `import`, `rotate` and `resolve --rotate` now say before you confirm whether the
+  value is shared or local-only, and name every host that can read it. If that list changes before the
+  write, the command refuses and stores nothing.
+- An interrupted credential command no longer leaves a Git lock file that blocks every later one, and
+  a command that waits for another credential change can be stopped.
 
 ### Teardown that keeps data
 
@@ -173,6 +278,21 @@
   `yard service install test-vms --yard YARD` also replaces the leftover registration, including
   after `yard init` recreated the yard. A registration counts as leftover only when
   Incus can be read and no instance has its recorded UUID.
+
+### Installation and updates from desktop clients
+
+- `subyard-install.sh --check --json` reports what an installation would do, the active release,
+  missing tools, root access and the reasons to refuse that show before the release archive is
+  read. It changes nothing on the host.
+- The installer names all missing tools at once instead of the first one, and checks for `flock`,
+  which it always needed, before it starts.
+- Yard RPC adds `host.check`, the host preflight as data, which also answers before the first
+  `yard init`. A completed operation names what is still needed: a host reboot, a new login or a new
+  session.
+- After an update, an open Yard RPC session refuses further changes with `owner_context_changed`
+  until the client reconnects; before, it planned them with the previous release.
+- When Incus refuses an account whose login is older than its `incus-admin` membership, Yard RPC
+  errors now say so with the refusal `incus-access-new-login`.
 
 ## 0.42.1
 

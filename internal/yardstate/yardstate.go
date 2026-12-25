@@ -48,7 +48,9 @@ const DetailReuseAge = 15 * time.Minute
 const Directory = "yard-state"
 
 const (
-	StateReady   = "ready"
+	StateReady = "ready"
+	// StateAbsent: the resource is not installed; nothing needs repair.
+	StateAbsent  = "absent"
 	StateDrift   = "drift"
 	StateUnknown = "unknown"
 	// SourceSecurity is the record of the yard's security check.
@@ -139,9 +141,9 @@ func (record Record) validate() error {
 		return errors.New("invalid source")
 	}
 	switch record.State {
-	case StateReady:
+	case StateReady, StateAbsent:
 		if len(record.Findings) != 0 || record.Diagnostic != "" {
-			return errors.New("a ready record carries details")
+			return errors.New("a " + record.State + " record carries details")
 		}
 	case StateUnknown:
 		if len(record.Findings) != 0 || !diagnosticPattern.MatchString(record.Diagnostic) {
@@ -208,7 +210,7 @@ func comparableRecord(record Record) Record {
 
 func (snapshot Snapshot) ready() bool {
 	for _, record := range snapshot.Records {
-		if record.State != StateReady {
+		if record.State != StateReady && record.State != StateAbsent {
 			return false
 		}
 	}

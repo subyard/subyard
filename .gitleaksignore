@@ -1,17 +1,20 @@
 # Gitleaks fingerprints for verified false positives.
 # Use path:rule:line so exceptions survive squash merges.
 # A later finding at the same path, rule and line also matches.
-# Master pushes scan the whole history: keep entries for deleted files.
+# Every scan covers the whole history: keep entries for deleted files and for lines that moved.
 
 # Fake JWTs and private-key blocks exercise diagnostic and broker log redaction.
 internal/adapters/testvmsruntime/events_test.go:private-key:607
 internal/adapters/testvmsruntime/events_test.go:private-key:894
 internal/adapters/testvmsruntime/events_test.go:private-key:898
 tests/ci-broker-state.sh:private-key:47
+tests/helpers/hosted-diagnostics-test.py:jwt:50
 tests/helpers/hosted-diagnostics-test.py:jwt:74
+tests/helpers/hosted-diagnostics-test.py:private-key:73
+tests/helpers/hosted-diagnostics-test.py:private-key:97
+tests/helpers/hosted-diagnostics-test.py:private-key:98
 tests/helpers/hosted-diagnostics-test.py:private-key:121
 tests/helpers/hosted-diagnostics-test.py:private-key:122
-tests/helpers/hosted-diagnostics-test.py:private-key:97
 
 # Synthetic bearer headers test telemetry capture privacy, and fake header values test parsing.
 config/profiles/telemetry/collector/testdata/claude-code-2.1.327-logs.json:curl-auth-header:4

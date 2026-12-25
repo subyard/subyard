@@ -359,6 +359,61 @@ The first command checks that `release.yml` built the file from `master` or a `r
 branch; a signer workflow without a ref would accept any branch. Only the second command ties the
 file to the published immutable release, so run both.
 
+### Installer contract for clients
+
+A client that installs Subyard runs the release's own `subyard-install.sh` as the operator's
+account. Its arguments and environment are fixed, the same for the check and the installation:
+
+```sh
+YARD_RELEASE_BASE_URL=file:///PRIVATE_DIRECTORY bash subyard-install.sh --version VERSION --check --json
+YARD_RELEASE_BASE_URL=file:///PRIVATE_DIRECTORY bash subyard-install.sh --version VERSION --yes
+```
+
+`--check` prints one JSON object and writes nothing outside a temporary directory:
+
+| Field | Content |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `version` | the selected version; `null` when it cannot be resolved |
+| `platform` | `os` and `arch` |
+| `paths` | `runtime`, `data`, `config`, `cache`, `bin` and `shellFiles`, the startup files that may change |
+| `changes` | what the installation will do, as text |
+| `existingRuntime` | `release` and `version` of the active release, or `null` |
+| `missingTools` | every required command that is absent |
+| `root` | `ready`, `password` (`sudo` asks for one) or `unavailable` (no `sudo`) |
+| `refusals` | every reason, with `code` and `text`, for which the installation would refuse |
+
+The installation itself needs no root; `root` describes the later `yard init`. The check cannot see
+what needs the archive: its checksum and manifest, and the data of another installation. With
+missing tools it can also leave out refusals that need them. It derives no further refusals from
+the content of a data directory or runtime root that it refuses, nor from the active release while
+the entrypoints belong to another runtime; solve the reported ones and check again. One cause can
+appear as several refusals. An installation repeats every check. Bytes of a path that are not UTF-8
+are shown as U+FFFD.
+
+The `file://` directory tells the installer that the client delivers the release: it uses no network
+and does not ask for `curl`. The check does not read the directory, so it can run before the
+delivery. Without `YARD_RELEASE_BASE_URL` the installer downloads the release itself and needs
+`curl`. The client downloads and verifies the assets, with the
+attestation commands above or their equivalent, and copies these files into a private directory:
+
+- `subyard-VERSION-linux-ARCH.tar.gz` and the same name with `.sha256`, `.manifest.json` and
+  `.provenance.json`;
+- `subyard-install-runtime-release.sh` and `subyard-install-runtime-release.sh.sha256`.
+
+The installer compares checksums but verifies no attestation, so the client also verifies
+`subyard-install.sh` itself before running it.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | done; for `--check` the report is complete, also when it names refusals or missing tools |
+| `1` | refused or failed |
+| `2` | wrong arguments or missing prerequisites |
+| `75` | another installation is running or must be finished first; try again |
+| `130`, `143` | interrupted by SIGINT or SIGTERM |
+
+Any other code is a failure. After an interruption, run the same command again.
+
 ## Agent release workflow
 
 Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodin/dev-flow) process and the Subyard parameters in

@@ -19,10 +19,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -425,6 +425,11 @@ func (runtime Runtime) applyProfileRuntimes(ctx context.Context) error {
 		default:
 			return fmt.Errorf("invalid profile runtime state %q for %s", observation.State, definition.Runtime.ActivationID)
 		}
+		if observation.RootCommand != "" {
+			if err := runtime.authorizeRoot(ctx, "run "+observation.RootCommand); err != nil {
+				return err
+			}
+		}
 		if err := runtime.applyProfileRuntime(ctx, definition, operationID, observation.Actual, observation.Desired); err != nil {
 			return fmt.Errorf("apply profile runtime %s: %w", definition.Runtime.ActivationID, err)
 		}
@@ -605,31 +610,36 @@ func (runtime Runtime) runShippedHandler(ctx context.Context, definition profile
 	root := strings.TrimSuffix(cleanPath, string(filepath.Separator)+handler)
 	callContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	command := exec.CommandContext(callContext, cleanPath, append([]string{action}, arguments...)...)
+	command := exec.Command(cleanPath, append([]string{action}, arguments...)...)
+	if action == "observe" {
+		command = exec.CommandContext(callContext, cleanPath, append([]string{action}, arguments...)...)
+	}
 	command.Dir = root
-	command.Env = environment
+	command.Env = runtime.rootEnvironment(environment)
 	if strings.HasPrefix(runtime.RepositoryRoot, "/proc/self/fd/") {
-		// The hook does not inherit the engine's repository descriptor.
+		// The hook does not inherit the engine's repository descriptor, and the
+		// engine need not be its parent.
 		parentRoot := strings.Replace(runtime.RepositoryRoot, "/proc/self/", fmt.Sprintf("/proc/%d/", os.Getpid()), 1)
+		for index := range environment {
+			environment[index] = replaceRepositoryLabel(environment[index], runtime.RepositoryRoot, parentRoot)
+		}
 		command.Env = append(command.Environ(), "SUBYARD_REPOSITORY_ROOT="+parentRoot)
 	}
 	command.Stdin = nil
 	if action == "observe" && len(runtime.projectMetadataProjection) != 0 {
 		command.Stdin = bytes.NewReader(runtime.projectMetadataProjection)
 	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = 2 * time.Second
 	stdout := &profileRuntimeBoundedBuffer{limit: profileRuntimeOutputLimit}
 	stderr := &profileRuntimeBoundedBuffer{limit: profileRuntimeOutputLimit}
 	command.Stdout = stdout
 	command.Stderr = stderr
-	err = command.Run()
+	if action == "observe" {
+		childwork.Probe(command)
+		err = command.Run()
+	} else {
+		command.WaitDelay = 2 * time.Second
+		err = childwork.RunScript(callContext, command)
+	}
 	if stdout.exceeded || stderr.exceeded {
 		return nil, stderr.Bytes(), errors.New("profile runtime handler output exceeded limit")
 	}

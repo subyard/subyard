@@ -7,6 +7,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
@@ -138,7 +139,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		case errors.Is(err, application.ErrDeclined):
 			if prepared.Definition.Family == command.FamilyUpdate {
 				if historyErr := cli.recordUpdateTerminal(
-					prepared.Arguments, prepared.Plan.OperationID,
+					ctx, prepared.Arguments, prepared.Plan.OperationID,
 					"confirmation", "declined", "operator_declined", prepared.release,
 				); historyErr != nil {
 					cli.errorf("update history: %v", historyErr)
@@ -147,11 +148,11 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.errorf("operation declined")
 		case prepared.Definition.Family == command.FamilyUpdate &&
 			(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-			cli.recordInterruptedUpdateConfirmation(prepared)
+			cli.recordInterruptedUpdateConfirmation(ctx, prepared)
 			cli.errorf("plan %s: %v", prepared.Definition.Name, err)
 		case prepared.Definition.Family == command.FamilyUpdate && cli.releaseRepairTarget != "" && errors.Is(err, domain.ErrConfirmationRequired):
 			if historyErr := cli.recordUpdateTerminal(
-				prepared.Arguments, prepared.Plan.OperationID,
+				ctx, prepared.Arguments, prepared.Plan.OperationID,
 				"confirmation", "declined", "confirmation_required", prepared.release,
 			); historyErr != nil {
 				cli.errorf("update history: %v", historyErr)
@@ -198,7 +199,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		code := cli.runActivationRepair(ctx, prepared.release, assumeYes)
 		if prepared.release.updatePathHop() != nil {
 			// A repair that exits successfully verified the hop's readiness.
-			return cli.finishUpdatePathHop(prepared.release, prepared.Arguments, assumeYes, code == 0, code)
+			return cli.finishUpdatePathHop(ctx, prepared.release, prepared.Arguments, assumeYes, code == 0, code)
 		}
 		return code
 	}
@@ -220,6 +221,11 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.errorf("%s: %v; %s", prepared.Definition.Name, err, message)
 		} else {
 			cli.errorf("%s: %v", prepared.Definition.Name, err)
+		}
+		if ctx.Err() != nil && prepared.release.updatePathHop() == nil {
+			cli.errorf("%s was interrupted and its work has stopped; to continue, run: %s", prepared.Definition.Name,
+				strings.Join(append([]string{cli.options.Program}, yardArguments(prepared.Loaded.Context.YardName,
+					append([]string{prepared.Definition.Name}, prepared.Arguments...)...)...), " "))
 		}
 		cli.reportUpdatePathStop(prepared.release)
 		return 1
@@ -248,7 +254,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.reportUpdatePathStop(prepared.release)
 			return 1
 		}
-		return cli.finishUpdatePathHop(prepared.release, prepared.Arguments, assumeYes, prepared.release.hopReady(), 0)
+		return cli.finishUpdatePathHop(ctx, prepared.release, prepared.Arguments, assumeYes, prepared.release.hopReady(), 0)
 	}
 	if followup := prepared.profileFollowup; followup != nil &&
 		(followup.prepared.Action == "update.activate" || followup.prepared.Action == "migrate.apply") {
@@ -263,9 +269,9 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 	return 0
 }
 
-func (cli *CLI) recordInterruptedUpdateConfirmation(prepared *preparedCommand) {
+func (cli *CLI) recordInterruptedUpdateConfirmation(ctx context.Context, prepared *preparedCommand) {
 	if historyErr := cli.recordUpdateTerminal(
-		prepared.Arguments, prepared.Plan.OperationID,
+		ctx, prepared.Arguments, prepared.Plan.OperationID,
 		"confirmation", "interrupted", "context_cancelled", prepared.release,
 	); historyErr != nil {
 		cli.errorf("update history: %v", historyErr)

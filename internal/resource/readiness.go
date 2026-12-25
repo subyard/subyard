@@ -30,7 +30,8 @@ func (finding ReadinessFinding) Error() string {
 }
 
 // Readiness is a resource's own repair state. Findings collects every
-// ReadinessFinding through domain.CollectRefusals and is nil when ready.
+// ReadinessFinding through domain.CollectRefusals and is nil without drift.
+// State absent means that the resource is not installed in the yard.
 type Readiness struct {
 	State    string
 	Findings error
@@ -94,11 +95,11 @@ func (definition Definition) DecodeReadiness(output []byte) (Readiness, error) {
 		return invalid("unknown or null field")
 	}
 	switch wire.State {
-	case "ready":
+	case "ready", "absent":
 		if wire.Findings != nil {
-			return invalid("a ready state carries findings")
+			return invalid("a " + wire.State + " state carries findings")
 		}
-		return Readiness{State: "ready"}, nil
+		return Readiness{State: wire.State}, nil
 	case "drift":
 		if len(wire.Findings) == 0 || len(wire.Findings) > readinessFindingLimit {
 			return invalid("drift needs 1 to 16 findings")

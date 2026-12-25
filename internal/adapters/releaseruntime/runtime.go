@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -730,7 +731,9 @@ func (runtime *Runtime) prepareTransitionStep(
 	protected, err := runtime.inspectProtectedTransition(
 		ctx, parsed.root, configHome, yard, inheritedSettingIDs,
 	)
-	if parsed.versionExplicit {
+	// Plain update resumes a below-anchor journal through its own release. When
+	// that release refuses, only the anchor refusal names what can finish it.
+	if parsed.versionExplicit || err == nil && len(protectedInspectionRefusals(protected)) != 0 {
 		if refusal := runtime.unfinishedSourceAnchorError(ctx, parsed.root, configHome); refusal != nil {
 			// The protected inspection's own public refusal or blockers are
 			// independent of the source anchor. An inspection that could not be
@@ -787,8 +790,6 @@ func (runtime *Runtime) prepareTransitionStep(
 				}
 			}
 			if newerRelease == nil {
-				runtime.setV0111StandaloneRetry(ctx, parsed.root, protected)
-				runtime.setV0173StandaloneRetry(ctx, parsed.root, protected)
 				if bootstrapDraft != "" {
 					if err := adoptBootstrapDraft(parsed.version == protected.target.version); err != nil {
 						return Prepared{}, err
@@ -1126,20 +1127,6 @@ func (runtime *Runtime) prepareTransitionStep(
 	}
 }
 
-// negotiatedRecoveryRelease names published owners whose unfinished journals
-// keep their own exact recovery contracts.
-func negotiatedRecoveryRelease(target releasetransition.ReleaseID) bool {
-	version, err := releasetransition.ReleaseIDVersion(target)
-	if err != nil {
-		return false
-	}
-	switch version.String() {
-	case "0.11.1", "0.17.3", "0.21.0":
-		return true
-	}
-	return false
-}
-
 // newerReleaseAfterInspectionError lets a newer release take over from an owner
 // that cannot inspect its own journal. Historical compatibility still never
 // adopts experimental owner metadata.
@@ -1201,44 +1188,11 @@ func (runtime *Runtime) verifiedStandaloneCandidateRoot(
 		return nil, false
 	}
 	version, err := semver.Parse(verified.version)
-	if err != nil || version.String() != verified.version ||
-		!version.GT(semver.MustParse("0.11.1")) {
+	if err != nil || version.String() != verified.version {
 		verified.Close()
 		return nil, false
 	}
 	return verified, true
-}
-
-func (runtime *Runtime) setV0111StandaloneRetry(
-	ctx context.Context,
-	runtimeRoot string,
-	protected *protectedTransitionInspection,
-) {
-	if !isV0111ScopeBlocker(protected) {
-		return
-	}
-	retry := "install a verified standalone release newer than v0.11.1, then run it with --offline and its exact --version"
-	if candidate, available := runtime.verifiedStandaloneCandidateRoot(ctx, runtimeRoot); available {
-		candidate.Close()
-		retry = "run the verified standalone release with --offline and its exact --version"
-	}
-	protected.inspection.Blockers[0].Retry = retry
-	protected.inspection.Outcome.Retry = retry
-}
-
-func isV0111ScopeBlocker(protected *protectedTransitionInspection) bool {
-	return protected != nil && protected.target.version == "0.11.1" &&
-		protected.journal.Checkpoint == releasetransition.JournalReconciling &&
-		protected.journal.SourceIngress == nil &&
-		protected.journal.Goal.Direction == releasetransition.DirectionActivateTarget &&
-		protected.inspection.Resume != nil &&
-		*protected.inspection.Resume == protected.journal.Transaction &&
-		protected.inspection.Outcome != nil &&
-		protected.inspection.Outcome.Status == releasetransition.StatusOperatorActionRequired &&
-		protected.inspection.Outcome.Code == releasetransition.CodePlanStale &&
-		len(protected.inspection.Blockers) == 1 &&
-		protected.inspection.Blockers[0].Code == releasetransition.CodePlanStale &&
-		protected.inspection.Blockers[0].Resource == "transition.observation-scope"
 }
 
 func sourceIngressRequestFromEnvironment(
@@ -2575,7 +2529,7 @@ func (runtime *Runtime) installWithOutput(
 	stdout io.Writer,
 	arguments ...string,
 ) error {
-	command := exec.CommandContext(ctx, runtime.config.Installer, arguments...)
+	command := exec.Command(runtime.config.Installer, arguments...)
 	command.Env = commandEnvironment(runtime.config.Inputs.environment(runtime.config.Context))
 	// This leaf is used only for the verified private draft prepared above.
 	// Its runtime scope must not claim the canonical bootstrap inventory.
@@ -2597,12 +2551,10 @@ func (runtime *Runtime) installWithOutput(
 		command.ExtraFiles = []*os.File{owner}
 		command.Env = append(command.Env, "SUBYARD_INSTALL_OWNER_FD=3", fmt.Sprintf("SUBYARD_INSTALL_OWNER_EPOCH=%d", epoch))
 	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = 2 * time.Second
 	command.Stdout = stdout
 	command.Stderr = runtime.config.Stderr
-	return command.Run()
+	return childwork.RunScript(ctx, command)
 }
 
 func commandEnvironment(values map[string]string) []string {

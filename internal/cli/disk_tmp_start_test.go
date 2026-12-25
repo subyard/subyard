@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -33,6 +34,51 @@ type relayStart struct {
 	host       *rollbackIngressHost
 	service    *yardnetwork.Service
 	calls      string
+}
+
+type stoppedActivationNative struct {
+	*adoptionIncus
+	statusPath  string
+	markerPower string
+}
+
+func (native *stoppedActivationNative) Instance(ctx context.Context, project, name string) (ports.InstanceInfo, error) {
+	instance, err := native.Incus.Instance(ctx, project, name)
+	if err != nil {
+		return instance, err
+	}
+	body, _ := json.Marshal(instance)
+	instance = ports.InstanceInfo{}
+	_ = json.Unmarshal(body, &instance)
+	status, err := os.ReadFile(native.statusPath)
+	instance.Status = string(status)
+	return instance, err
+}
+func (native *stoppedActivationNative) ReconcileState(ctx context.Context, project, name, _, _, _ string) (ports.ReconcileState, error) {
+	state := native.Reconcile
+	var err error
+	state.Instance, err = native.Instance(ctx, project, name)
+	return state, err
+}
+func (native *stoppedActivationNative) Exec(ctx context.Context, project, name string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+	if len(request.Command) == 4 && request.Command[0] == "sh" && request.Command[1] == "-s" {
+		return ports.InstanceExecResult{}, nil
+	}
+	return (adoptionHookExecutor{}).Exec(ctx, project, name, request)
+}
+func (native *stoppedActivationNative) AdoptRegisteredInstance(ctx context.Context, before ports.InstanceInfo, values map[string]string) error {
+	actual, err := native.Instance(ctx, before.Project, before.Name)
+	if err != nil {
+		return err
+	}
+	if values["user.subyard.disk_tmp"] != "" {
+		native.markerPower = actual.Status
+	}
+	for key, value := range values {
+		actual.Config[key], actual.LocalConfig[key] = value, value
+	}
+	native.Instances[before.Project+"/"+before.Name] = actual
+	return nil
 }
 
 func (relay relayStart) setStatus(t *testing.T, status string) {
@@ -125,7 +171,7 @@ func TestStartCompletesPendingDiskTmpAndReportsFailures(t *testing.T) {
 					testkit.WriteFile(t, scriptPath, []byte(strings.Replace(string(original), "[ 0 = 0 ]", "[ 1 = 0 ]", 1)), 0700)
 					testkit.WriteFile(t, status, []byte("Running"), 0600)
 					runtime := program.options.InitPlatform.(reconcileruntime.Runtime)
-					if err := migration.CompleteRegisteredDiskTmp(context.Background(), runtime); err == nil {
+					if err := migration.CompleteRegisteredDiskTmp(context.Background(), runtime, func(context.Context, string) error { return nil }); err == nil {
 						t.Fatal("injected physical start succeeded")
 					}
 					actual, err := native.Instance(context.Background(), instance.Project, instance.Name)

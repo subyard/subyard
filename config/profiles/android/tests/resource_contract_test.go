@@ -19,6 +19,10 @@ func TestShippedResourceContract(t *testing.T) {
 		if definition.Profile == "android" && (definition.RemotePolicy("view") != domain.RemoteOnController || definition.RemotePolicy("run") != domain.RemoteOnOwner) {
 			t.Fatal("Android viewer must run on controller while workloads stay on owner")
 		}
+		// The handler prepares no v2 plan, so a remote owner runs every verb itself.
+		if definition.Profile == "android" && len(definition.PlanVerbs) != 0 {
+			t.Fatalf("Android offers plans for %v", definition.PlanVerbs)
+		}
 	}
 	profilecontract.CheckResourceProfileContract(t, root, "android", []profilecontract.ResourceActionExpectation{
 		{Resource: "emulator", LocalID: "catalog", Verb: "catalog", Effect: domain.ActionRead, Recovery: domain.RecoveryNotNeeded},

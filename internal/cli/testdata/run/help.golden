@@ -17,6 +17,7 @@ Yard lifecycle:
   logs                 tail yard runtime logs or show host update/audit/RPC error history
   usage [args]         show coding-agent token usage
   keys [command]       manage the host-only encrypted and versioned credential ledger
+  access <command>     let other computers into the yard by SSH key, list them and take access back
   ssh-agent <command>  grant temporary host SSH-key access to the yard and Orca
   shell [project]      open a dev shell, optionally in a project directory
   provision [profile]  enable a profile, reconcile the yard and install its toolchain

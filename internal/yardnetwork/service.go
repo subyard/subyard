@@ -775,6 +775,8 @@ type StagePlan struct {
 	// Pairs and Services are what the stage saves and removes for the yard.
 	Pairs    [2][]Pair
 	Services [2][]HostService
+	// Root says what applying it changes on the host as root, if anything.
+	Root string
 	// Bridge is the foreign-port finding on the yard's bridge, a refusal
 	// under isolation; Refusal collects every other refusal.
 	Bridge, Refusal error
@@ -841,11 +843,39 @@ func (s *Service) PlanStage(ctx context.Context, y Yard) (StagePlan, error) {
 		refusals = append(refusals, egressErr)
 	}
 	if planErr == nil {
+		if stage.Work {
+			stage.Root = s.rootWork(plan)
+		}
 		stage.Pairs[0], stage.Pairs[1] = plan.pairChanges(y.Name)
 		stage.Services[0], stage.Services[1] = plan.serviceChanges(y.Name)
 	}
 	stage.Bridge, stage.Refusal = domain.CollectRefusals(bridges...), domain.CollectRefusals(refusals...)
 	return stage, nil
+}
+
+// rootWork says what applying plan p changes on the host as root, or "".
+func (s Service) rootWork(p Plan) string {
+	drift := s.EgressDrift(p.FinalPolicy(), p.Snapshot.Networks)
+	if s.Egress != nil && drift != nil && !errors.Is(drift, ErrEgressHostNetworksChanged) {
+		return "apply the host egress rules"
+	}
+	if p.StartsWeightedVM() {
+		return "apply the VM CPU weight"
+	}
+	return ""
+}
+
+// StartsWeightedVM reports whether applying the plan starts a VM whose CPU
+// weight only root can apply.
+func (p Plan) StartsWeightedVM() bool {
+	return p.Changed && slices.ContainsFunc(p.Snapshot.Yards, func(y ObservedYard) bool {
+		if !y.InstanceFound || y.InstanceInfo.Type != domain.YardVM || y.InstanceInfo.Config["user.subyard.vm_cpu_weight"] == "" {
+			return false
+		}
+		running := strings.EqualFold(y.InstanceInfo.Status, "running")
+		return slices.Contains(p.Policy.PendingStart, y.Name) && !running ||
+			p.Physical && running && slices.ContainsFunc(p.Updates, func(u Update) bool { return u.Yard.Yard == y.Yard })
+	})
 }
 
 // Declarations are the pairs and services that the profiles of yard y declare.

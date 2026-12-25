@@ -157,7 +157,7 @@ current epochs and retired-prefix pins. Matching one selected migration is insuf
 The adapter's authoritative ledger revision and historical compatibility revision are
 distinct inputs to its work and source-history consumers.
 
-Work carries one settings, recorded-settings, owner, ingress or ledger recipe variant.
+Work carries one settings, recorded-settings, owner or ledger recipe variant.
 Constructors own nested inputs; reconstruction and per-step guards reject missing,
 foreign and typed-nil recipes before effects. The effect boundary consumes a private
 bound work step that ties its recipe to the exact transaction, intent and evidence
@@ -357,9 +357,9 @@ Production uses filesystem, Incus, systemd and child-process adapters. Tests sub
 in-memory and fault-injection implementations at those boundaries. A registry-selected generic
 `RunMigration(kind, payload)` or arbitrary `CommandRunner` would violate the typed capability boundary.
 
-Source-install and legacy ingress live below the same transition authorization and journal. They
-can inventory prospective imported state without writing it and perform closed typed ingress
-steps; they do not gain independent runtime activation or a second rollback state machine.
+Source-install and legacy ingress steps occur only in journals of earlier releases. The engine
+validates them in completed history and refuses an unfinished journal that contains them before
+any write; it creates and executes none.
 
 ## Supported compatibility and recovery
 
@@ -393,9 +393,8 @@ Three independent policies determine support:
   until it reaches a terminal state, regardless of age or intervening releases. Raising the ordinary
   upgrade floor cannot revoke that recovery contract or permit deletion of its inputs.
 
-Historical `migration-ledger-owner-replacement-v1` is a retained evidence contract. Its frozen
-process-schema-2 capability probe remains available, while the current engine no longer selects
-or writes replacements. Historical writers through v0.25.1 could supersede the exact supported
+Historical `migration-ledger-owner-replacement-v1` is a retained evidence contract. The current
+engine no longer selects or writes replacements and refuses its capability probe. Historical writers through v0.25.1 could supersede the exact supported
 Linux amd64 v0.21.0 manifest and registry after independent proof and fresh authorization;
 version comparison alone never established eligibility. The current registry differs, and
 below-anchor source admission also prevents a new replacement by the current candidate.
@@ -415,9 +414,10 @@ v0.17.3 activation repair. Archive codecs and transaction graph readers remain n
 completed installations. These retirements change no frozen process/journal/activation-recovery
 meaning, domain epoch floor, retained rollback checks or generic activation-only recovery.
 Explicit `--version` selection with an unfinished journal and an installed release from v0.11.0
-to below v0.36.0 returns the existing `source-anchor-required` guidance. Sources before v0.11.0
-retain the full-uninstall and separate clean-install policy. Ordinary installed-owner resume and historical retry hints
-remain available without `--version`; historical recovery still belongs to its compatible release.
+to below v0.36.0 returns the `source-anchor-required` guidance; it names the historical installer
+for the v0.11.1, v0.17.3 and v0.21.0 defects. Sources before v0.11.0
+retain the full-uninstall and separate clean-install policy. Ordinary installed-owner resume
+remains available without `--version`, with the same guidance when that owner is blocked; historical recovery still belongs to its compatible release.
 
 Released-binary acceptance retains a supported baseline for each distinct caller, producer or
 compatibility-bridge contract. Checks use the actual published binaries; rebuilding current source

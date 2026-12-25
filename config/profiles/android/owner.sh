@@ -25,6 +25,7 @@ subyard_require_engine_context || exit 2
 [ "$#" = 1 ] || exit 2
 case "$1" in
   --check) mode=check ;;
+  --check-root) mode=check-root ;;
   --yes) mode=apply ;;
   --remove) mode=remove ;;
   --pause|--resume) exit 0 ;;
@@ -298,6 +299,16 @@ if [ "$gone" != 1 ] && [ "$scope_known" = 1 ] && [ "$instance_read" = 1 ] && [ "
 fi
 [ "${#refusals[@]}" = 0 ] || die "$(printf '%s; ' "${refusals[@]}" | sed 's/; $//')"
 
+# Whether withdraw changes the owner through host_sudo.
+withdraw_needs_root() {
+  local unit
+  for unit in "${record_units[@]}"; do
+    [[ "$unit" != *.socket ]] || return 0
+    [ ! -e "$unit_dir/$unit" ] || return 0
+  done
+  command -v tailscale >/dev/null 2>&1 && [ "$(handler "$record_port")" = "http://127.0.0.1:$record_port" ]
+}
+
 # --- The only mutation path for a recorded route: the serve entry first, then the socket, then
 # its files and the device, and the record last, so a failed step keeps what a repeat needs.
 withdraw() {
@@ -366,6 +377,10 @@ if [ -z "$state" ] || [ "$wanted" != 1 ] || [ "$mode" = remove ]; then
   [ "$state" != RUNNING ] || read_route_file
   if [ "$mode" = check ]; then
     [ -z "$record" ] && [ -z "$marker" ] && [ "$current_device" = null ] && [ -z "$current_file" ] || exit 1
+    exit 0
+  fi
+  if [ "$mode" = check-root ]; then
+    [ -z "$record" ] || ! withdraw_needs_root || exit 1
     exit 0
   fi
   if [ "$mode" = remove ] && [ -e "$record_file" ]; then teardown_guard guard-artifact "$record_file" || exit 75; fi
@@ -464,9 +479,14 @@ if [ "$mode" = check ]; then
   exit 0
 fi
 
-if [ -n "$record" ] && { [ -z "$url" ] || [ "$record" != "$desired_record" ]; }; then
-  withdraw
+withdrawn=0
+[ -z "$record" ] || { [ -n "$url" ] && [ "$record" = "$desired_record" ]; } || withdrawn=1
+if [ "$mode" = check-root ]; then
+  [ "$withdrawn" = 0 ] || ! withdraw_needs_root || exit 1
+  [ -z "$url" ] || { [ "$units_ready" = 1 ] && [ "$current_handler" = "$target" ]; } || exit 1
+  exit 0
 fi
+[ "$withdrawn" = 0 ] || withdraw
 if [ "$adopt" = 1 ] && [ -z "$url" ]; then
   # An adopted device without a route goes; with one, the record below makes it this yard's.
   incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2

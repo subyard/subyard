@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerapi"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/rpc"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 const (
@@ -78,9 +82,52 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 				Relation: state.Relation, Worktree: state.Worktree, Remote: state.RemoteRaw,
 				Staged: state.Staged, Unstaged: state.Unstaged, Untracked: state.Untracked,
 				Conflicts: state.Conflicts, Ahead: state.Ahead, Behind: state.Behind,
-				LastFetch: state.LastFetch, Available: state.Problem == nil}
+				LastFetch: state.LastFetch, Paths: state.Paths, Available: state.Problem == nil}
 		},
+		FetchGit: handler.cli.fetchConfigGitHistory,
 	}
+}
+
+func (handler *rpcHandler) resourceList(ctx context.Context) (ownerapi.ResourceList, error) {
+	service := handler.ownerQueries()
+	facts, _ := handler.cli.statusFacts(handler.loaded, "").(interface {
+		ReadResourceUp(ctx context.Context, command string) (up, answered bool)
+	})
+	service.Plannable = func(command, verb string) bool {
+		_, _, fault := handler.admitPlanForm(command, []string{verb}, true)
+		return fault == nil
+	}
+	service.ResourceState = func(ctx context.Context, definition resource.Definition, instance ports.InstanceInfo) string {
+		if facts == nil {
+			return "unknown"
+		}
+		up, answered := facts.ReadResourceUp(ctx, definition.Command)
+		switch {
+		case !answered:
+			return "unknown"
+		case up:
+			return "up"
+		case handler.recordedAbsent(definition, instance):
+			return yardstate.StateAbsent
+		}
+		return "down"
+	}
+	result, err := service.ResourceList(ctx)
+	if errors.Is(err, ownerapi.ErrInstanceUnreadable) {
+		return result, &rpc.Error{Code: rpc.CodeIncusDisconnected, Message: err.Error()}
+	}
+	return result, ownerQueryError(err)
+}
+
+// recordedAbsent reports whether the last check of this same instance found the
+// resource not installed. A record of an earlier instance says nothing here.
+func (handler *rpcHandler) recordedAbsent(definition resource.Definition, instance ports.InstanceInfo) bool {
+	snapshot, _, ok := handler.cli.readiness().Recorded(handler.loaded.Context, instance)
+	id := instance.Config["volatile.uuid"]
+	return ok && snapshot != nil && id != "" && snapshot.Inputs.Instance == id &&
+		slices.ContainsFunc(snapshot.Records, func(record yardstate.Record) bool {
+			return record.Source == yardstate.ResourcePrefix+definition.Profile+"."+definition.Name && record.State == yardstate.StateAbsent
+		})
 }
 
 func ownerQueryError(err error) error {
@@ -129,6 +176,22 @@ func (handler *rpcHandler) hostSyncStatus(ctx context.Context) (ownerapi.HostSyn
 		return ownerapi.HostSyncStatus{}, err
 	}
 	result, err := handler.ownerQueries().HostSyncStatus(ctx)
+	return result, ownerQueryError(err)
+}
+func (handler *rpcHandler) hostSyncHistory(ctx context.Context, params ownerapi.SyncHistoryParams) (ownerapi.SyncHistory, error) {
+	if err := params.Validate(); err != nil {
+		return ownerapi.SyncHistory{}, ownerQueryError(err)
+	}
+	if err := handler.requireQueryOwner(); err != nil {
+		return ownerapi.SyncHistory{}, err
+	}
+	// One history read at a time bounds the Git processes of a session.
+	handler.historyMu.Lock()
+	defer handler.historyMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ownerapi.SyncHistory{}, err
+	}
+	result, err := handler.ownerQueries().HostSyncHistory(ctx, params)
 	return result, ownerQueryError(err)
 }
 func (handler *rpcHandler) prepareSession(ctx context.Context, params ownerapi.SessionParams) (ownerapi.SessionPreparation, error) {

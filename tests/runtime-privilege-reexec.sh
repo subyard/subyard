@@ -191,6 +191,32 @@ grep -Fq 'sudo authorization expired' "$TMP/expired.out" \
 [ ! -e "$EXPIRED_SUDO_LOG" ] \
   || fail 'expired preauthorized path reached the elevated command'
 
+# Where nobody can answer a prompt, a root step the parent did not foresee fails and names itself.
+for step in 'require_root "change the fixture"' 'host_sudo change fixture'; do
+  REFUSED_SUDO_LOG="$TMP/refused-sudo.argv"
+  if (
+    PATH="$TMP/bin:$PATH"
+    MOCK_SUDO_LOG="$REFUSED_SUDO_LOG"
+    export MOCK_SUDO_EXPIRED=1
+    SUBYARD_ROOT_REFUSAL="$TMP/refusal"
+    SUBYARD_SCRIPT_PATH="$TMP/refused.sh"
+    SUBYARD_SCRIPT_ARGV=(--yes)
+    warn() { printf '%s\n' "$*" >&2; }
+    info() { :; }
+    die() { printf '%s\n' "$*" >&2; exit 1; }
+    # shellcheck source=scripts/lib/engine-context.sh
+    . "$ROOT/scripts/lib/engine-context.sh"
+    # shellcheck source=scripts/lib/host.sh
+    . "$ROOT/scripts/lib/host.sh"
+    eval "$step"
+  ) >"$TMP/refused.out" 2>&1; then
+    fail "an unforeseen root step succeeded: $step"
+  fi
+  [ ! -e "$REFUSED_SUDO_LOG" ] || fail "an unforeseen root step could prompt: $step"
+  grep -Fq 'sudo authorization is required to' "$TMP/refused.out" || fail "the refusal is unclear: $step"
+  case "$(cat "$TMP/refusal")" in 'change the fixture' | 'run change fixture') ;; *) fail "the refusal does not name $step" ;; esac
+done
+
 ROOT_SUDO_LOG="$TMP/root-sudo.argv"
 (
   PATH="$TMP/bin:$PATH"

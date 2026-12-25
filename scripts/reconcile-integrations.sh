@@ -49,6 +49,7 @@ fi
 # Hooks live under config/agents/<name> and run as root in the yard.
 # Resolve the Git approval default here so installed prompt package hashes stay valid.
 echo "Coding integrations:"
+subyard_guest_work_prefix
 for _agent in ${CODING_TOOL_INTEGRATIONS:-}; do
   _provision_var="AGENT_${_agent}_PROVISION"
   _provision="${!_provision_var:-}"
@@ -63,7 +64,7 @@ for _agent in ${CODING_TOOL_INTEGRATIONS:-}; do
     --env YARD_VERSION="${YARD_VERSION:-}"
   )
   incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" "${_agent_env[@]}" \
-    -- bash -euo pipefail -s < "$_provision" \
+    -- "${SUBYARD_GUEST_WORK[@]}" bash -euo pipefail -s < "$_provision" \
     || die "$_agent CLI provisioning failed"
   _check_var="AGENT_${_agent}_CHECK"
   _check="${!_check_var:-}"

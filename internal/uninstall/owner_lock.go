@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -112,6 +113,20 @@ func TryOwnerSharedLock(ctx context.Context, dataHome string) (Tree, func(), err
 // barrier with other observations and waits out a writer.
 func OwnerSharedLock(ctx context.Context, dataHome string) (Tree, func(), error) {
 	return ownerLock(ctx, dataHome, nil, true, true)
+}
+
+type ownerLockNoticeKey struct{}
+
+// ownerLockNoticeDelay keeps the ordinary short waits between commands silent.
+const ownerLockNoticeDelay = time.Second
+
+// WithOwnerLockNotice makes the first lock call that has to wait for another
+// holder call notice. A nested command keeps the notice of its caller.
+func WithOwnerLockNotice(ctx context.Context, notice func()) context.Context {
+	if ctx.Value(ownerLockNoticeKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, ownerLockNoticeKey{}, notice)
 }
 
 // OwnerLockRootEnvironment relocates owner coordination for test runs only.
@@ -234,6 +249,8 @@ func ownerLock(ctx context.Context, dataHome string, expected *Tree, wait, share
 	if shared {
 		mode = syscall.LOCK_SH
 	}
+	notice, _ := ctx.Value(ownerLockNoticeKey{}).(func())
+	started := time.Now()
 	for {
 		err = syscall.Flock(int(file.Fd()), mode|syscall.LOCK_NB)
 		if err == nil {
@@ -246,6 +263,10 @@ func ownerLock(ctx context.Context, dataHome string, expected *Tree, wait, share
 		if !wait {
 			file.Close()
 			return Tree{}, nil, syscall.EWOULDBLOCK
+		}
+		if notice != nil && time.Since(started) >= ownerLockNoticeDelay {
+			notice()
+			notice = nil
 		}
 		select {
 		case <-ctx.Done():
@@ -289,7 +310,10 @@ func ownerLock(ctx context.Context, dataHome string, expected *Tree, wait, share
 	previous := ownerFiles.files[path]
 	ownerFiles.files[path] = file
 	ownerFiles.Unlock()
+	// Work started under the lock keeps it until its processes are gone.
+	releaseWork := childwork.Hold(file)
 	return binding, func() {
+		releaseWork()
 		ownerFiles.Lock()
 		if ownerFiles.files[path] == file {
 			if previous != nil {

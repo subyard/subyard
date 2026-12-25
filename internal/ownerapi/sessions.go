@@ -19,15 +19,15 @@ import (
 
 // ValidateSessionParams preserves parameter validation before owner routing checks.
 func ValidateSessionParams(params SessionParams) error {
-	if params.Kind != "shell" && params.Kind != "resources" && params.Kind != "vscode" {
+	if params.Kind != "shell" && params.Kind != "resources" && params.Kind != "vscode" && params.Kind != "ssh" {
 		return &Error{Code: codeInvalidParams, Message: "unsupported session kind, scope or project selection"}
 	}
 	if params.Scope == "" {
 		params.Scope = "yard"
 	}
 	if params.Scope != "yard" && params.Scope != "host" || params.ProjectID != "" && !domain.SafeID(params.ProjectID) ||
-		params.Scope == "host" && (params.ProjectID != "" || params.Kind == "vscode") ||
-		params.Kind == "resources" && params.ProjectID != "" || params.Kind == "vscode" && params.ProjectID == "" {
+		params.Scope == "host" && (params.ProjectID != "" || params.Kind == "vscode" || params.Kind == "ssh") ||
+		(params.Kind == "resources" || params.Kind == "ssh") && params.ProjectID != "" || params.Kind == "vscode" && params.ProjectID == "" {
 		return &Error{Code: codeInvalidParams, Message: "unsupported session kind, scope or project selection"}
 	}
 	return nil
@@ -50,6 +50,16 @@ type SessionVSCode struct {
 	RemoteAuthentication string `json:"remoteAuthentication"`
 }
 
+// SessionSSH is the yard's SSH endpoint on its owner host.
+type SessionSSH struct {
+	SSHAlias           string `json:"sshAlias"`
+	DevUser            string `json:"devUser"`
+	Address            string `json:"address"`
+	Port               int    `json:"port"`
+	HostKey            string `json:"hostKey"`
+	HostKeyFingerprint string `json:"hostKeyFingerprint"`
+}
+
 type SessionPreparation struct {
 	SchemaVersion  int            `json:"schemaVersion"`
 	Kind           string         `json:"kind"`
@@ -59,6 +69,7 @@ type SessionPreparation struct {
 	OwnerArguments []string       `json:"ownerArguments,omitempty"`
 	LocalArguments []string       `json:"localArguments,omitempty"`
 	VSCode         *SessionVSCode `json:"vscode,omitempty"`
+	SSH            *SessionSSH    `json:"ssh,omitempty"`
 }
 
 func (service Service) PrepareSession(ctx context.Context, params SessionParams) (SessionPreparation, error) {
@@ -103,7 +114,7 @@ func (service Service) PrepareSession(ctx context.Context, params SessionParams)
 		}
 		result.ProjectID = record.ProjectID
 	}
-	if params.Kind != "vscode" {
+	if params.Kind != "vscode" && params.Kind != "ssh" {
 		result.OwnerArguments = []string{"yard", "-Y", yard.YardName, "shell"}
 		if record.ProjectID != "" {
 			result.OwnerArguments = append(result.OwnerArguments, record.ProjectID)
@@ -126,10 +137,16 @@ func (service Service) PrepareSession(ctx context.Context, params SessionParams)
 	if err != nil {
 		return result, &Error{Code: codeSessionHostKeyUnavailable, Message: "protected owner guest SSH pin is unavailable or ambiguous; reconcile the yard explicitly"}
 	}
+	hostKey, fingerprint := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), ssh.FingerprintSHA256(key)
+	if params.Kind == "ssh" {
+		result.SSH = &SessionSSH{SSHAlias: yard.SSHHost, DevUser: yard.DevUser, Address: "127.0.0.1", Port: yard.SSHPort,
+			HostKey: hostKey, HostKeyFingerprint: fingerprint}
+		return result, nil
+	}
 	result.LocalArguments = []string{"yard", "-Y", yard.YardName, "code", record.ProjectID}
 	result.VSCode = &SessionVSCode{SSHAlias: yard.SSHHost, DevUser: yard.DevUser, Address: "127.0.0.1", Port: yard.SSHPort,
-		FolderPath: record.YardPath, HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))),
-		HostKeyFingerprint: ssh.FingerprintSHA256(key), RemoteAuthentication: "already-authorized-desktop-agent-key"}
+		FolderPath: record.YardPath, HostKey: hostKey,
+		HostKeyFingerprint: fingerprint, RemoteAuthentication: "already-authorized-desktop-agent-key"}
 	return result, nil
 }
 
