@@ -642,9 +642,10 @@ packages could not be downloaded again. Everything that can fail without the new
 the package download, runs before the executable is replaced and keeps the working broker; the
 revision is recorded last, so a repeat completes an interrupted update. The broker units only want
 `incus.service`: with `Requires=`, a package upgrade that restarts Incus stopped the broker, whose stop
-drains every lease. The upgrade itself holds the lease store lock
-while no slot is provisioning, so it breaks no acquire. New leases use the new engine and base at once,
-held ones keep theirs, and the reaper removes the old base after its last lease. A change of a stored format needs a forward migration.
+drains every lease. Before the upgrade, new leases are refused and running acquires finish, so it breaks
+none; requests for held leases are answered meanwhile, because the store is locked only for the check.
+New leases use the new engine and base at once, held ones keep theirs, and the reaper removes the old
+base after its last lease. A change of a stored format needs a forward migration.
 Nothing an update does ends a lease or session, so it asks no question about them.
 The engine revision is a digest of the broker's own Go sources, embedded at build, and
 `provision.sh`; it leaves out the version and shared packages, so a release that changes neither
