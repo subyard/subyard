@@ -554,7 +554,8 @@ func TestProfileRuntimeReconcileLeavesUnfinishedFactsToCoreRefresh(t *testing.T)
 type missingToolActivationFixture struct{ *initPlatformFixture }
 
 func (missingToolActivationFixture) ObserveInstalledRuntime(context.Context, string) (ports.RuntimeObservation, error) {
-	return ports.RuntimeObservation{}, &reconcileruntime.MissingHostToolError{}
+	return ports.RuntimeObservation{}, &reconcileruntime.MissingHostToolError{
+		Packages: []string{"jq"}, Command: "sudo apt-get install jq"}
 }
 
 type refusingReconciler struct{}
@@ -576,7 +577,7 @@ func TestReleasePlanNamesTheMissingHostToolBesideOtherRefusals(t *testing.T) {
 	// One finding of the host: a yard's own finding could be set aside with that yard.
 	_, err := keys.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
 	var refusal materializedConfigActivationError
-	if !errors.As(err, &refusal) || strings.Count(err.Error(), "the package jq is not installed") != 1 || len(refusal.ActivationYardFindings()) != 0 {
+	if !errors.As(err, &refusal) || strings.Count(err.Error(), "not installed on this host: jq") != 1 || len(refusal.ActivationYardFindings()) != 0 {
 		t.Fatalf("observation of two yards: %v, attributed to %+v", err, refusal.ActivationYardFindings())
 	}
 	transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{
@@ -601,7 +602,7 @@ func TestReleasePlanNamesTheMissingHostToolBesideOtherRefusals(t *testing.T) {
 	}
 	var missing []string
 	for _, blocker := range inspection.Blockers {
-		if text := fmt.Sprintf("%+v", blocker); strings.Contains(text, "the package jq is not installed on this host") {
+		if text := fmt.Sprintf("%+v", blocker); strings.Contains(text, "not installed on this host: jq") {
 			missing = append(missing, text)
 		}
 	}

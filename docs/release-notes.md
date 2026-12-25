@@ -7,6 +7,8 @@
 - The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they
   are missing, and its plan names every package before it asks. Without `apt` it names the packages
   that you need to install.
+- On a set-up host that lacks one of these packages, the next `yard init` can ask for root once to
+  install it.
 - An update of a set-up host from which `jq` was removed is refused before any change, with the
   command that installs it. The updater of an older release still needs `jq`, and its `yard init`
   does not install it.

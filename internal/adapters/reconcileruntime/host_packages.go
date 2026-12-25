@@ -1,7 +1,6 @@
 package reconcileruntime
 
 import (
-	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -13,14 +12,20 @@ import (
 
 // MissingHostToolError reports a host that lacks jq, which installed scripts
 // and profile handlers need. Only an Incus stage that installs it may continue.
-type MissingHostToolError struct{}
-
-func (*MissingHostToolError) Error() string {
-	return "the package jq is not installed on this host; install it with: sudo apt-get install jq"
+type MissingHostToolError struct {
+	Packages []string
+	// Command installs them. Init does it only in this release: an update can
+	// start from an older one.
+	Command string
 }
 
-func (*MissingHostToolError) ActivationDiagnostic() (string, string) {
-	return "the package jq is not installed on this host", "run sudo apt-get install jq, then repeat the command"
+func (err *MissingHostToolError) Error() string {
+	message, next := err.ActivationDiagnostic()
+	return message + "; " + next
+}
+
+func (err *MissingHostToolError) ActivationDiagnostic() (string, string) {
+	return "not installed on this host: " + strings.Join(err.Packages, ", "), "run " + err.Command + ", then repeat the command"
 }
 
 // BringUpRefusal reports a host without jq to a resource bring-up. The handler
@@ -30,8 +35,7 @@ func BringUpRefusal(path, yard string) error {
 	if !slices.Contains(missing, "jq") {
 		return nil
 	}
-	return fmt.Errorf("not installed on this host: %s; run yard -Y %s init, which installs them, then repeat this command",
-		strings.Join(missing, ", "), yard)
+	return &MissingHostToolError{missing, "yard -Y " + yard + " init"}
 }
 
 func (runtime Runtime) searchPath() string {
@@ -43,7 +47,7 @@ func (runtime Runtime) searchPath() string {
 
 func (runtime Runtime) requireJQ() error {
 	if _, found := hostruntime.FindTool("jq", runtime.searchPath()); !found {
-		return &MissingHostToolError{}
+		return &MissingHostToolError{[]string{"jq"}, "sudo apt-get install jq"}
 	}
 	return nil
 }

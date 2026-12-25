@@ -225,7 +225,8 @@ any supplied operator name that differs from that caller. Non-root Incus readine
 both fixed native ACL tools: missing tools are installed by the approved Incus stage even when
 the server is already running; unsafe existing tools fail closed. The same stage installs a missing
 `jq`, `git` or `curl` after the network guard and the single-installation check, and the plan names
-every missing package. Before that stage the installer and `init` need only Python. A release update
+every missing package. Before that stage `init` needs only
+Python, and the installer also `curl`, `sha256sum`, `tar`, `gzip` and `flock`. A release update
 or a resource bring-up that needs `jq` on a host without it is refused before any change.
 This inode-bound ACL preserves ownership, mode, the mask and unrelated access;
 removing membership requires revoking this entry too. Recreating the lock or rebooting removes

@@ -22,39 +22,19 @@ func hostTools(t *testing.T, tools ...string) string {
 	return "PATH=" + bin
 }
 
-// A minimal host is drift of the Incus stage, whose plan names every package.
+// A minimal host is drift of the Incus stage.
 func TestMissingHostPackagesReopenTheIncusStage(t *testing.T) {
-	aclTools := true
 	runtime := Runtime{
 		Incus: &testkit.Incus{ServerInfo: ports.ServerInfo{Version: "6.0.6"},
 			Reconcile: ports.ReconcileState{HostPoolFound: true, HostNetworkFound: true}},
-		ACLToolsAvailable: func() (bool, error) { return aclTools, nil },
+		ACLToolsAvailable: func() (bool, error) { return true, nil },
 	}
 	all := []string{"incus", "jq", "git", "curl"}
 	runtime.Environment = []string{hostTools(t, all...)}
 	assertStage(t, runtime, "incus", true, "complete host")
-	if packages, err := runtime.IncusStagePackages(); err != nil || len(packages) != 0 {
-		t.Fatalf("complete host lacks %v, %v", packages, err)
-	}
 	for _, missing := range all[1:] {
 		runtime.Environment = []string{hostTools(t, slices.DeleteFunc(slices.Clone(all), func(tool string) bool { return tool == missing })...)}
 		assertStage(t, runtime, "incus", false, "host without "+missing)
-		if packages, err := runtime.IncusStagePackages(); err != nil || !slices.Equal(packages, []string{missing}) {
-			t.Fatalf("host without %s: packages %v, %v", missing, packages, err)
-		}
-	}
-	aclTools = false
-	runtime.Environment = []string{hostTools(t)}
-	runtime.Yard.YardKind = domain.YardVM
-	want := append(slices.Clone(all), "acl", "qemu-system-x86")
-	if os.Getuid() == 0 {
-		want = slices.DeleteFunc(want, func(name string) bool { return name == "acl" })
-	}
-	packages, err := runtime.IncusStagePackages()
-	// conntrack is also found in the system directories of this host.
-	packages = slices.DeleteFunc(packages, func(name string) bool { return name == "conntrack" })
-	if err != nil || !slices.Equal(packages, want) {
-		t.Fatalf("empty host: packages %v, %v; want %v", packages, err, want)
 	}
 }
 

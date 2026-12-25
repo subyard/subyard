@@ -4,8 +4,9 @@ You need a **GNU/Linux host** — laptop, workstation, or server; `yard init` in
 Incus for you. Native Windows/macOS support isn't planned — run Subyard inside a
 Linux VM and follow the steps below.
 
-Release runtimes support amd64 and arm64. The host also needs `curl`, `python3`,
-`sha256sum`, `tar`, `gzip` and `flock`; the installer names every missing one. The first `yard init`
+Release runtimes support amd64 and arm64. The host also needs `python3`, `sha256sum`, `tar`, `gzip`,
+`flock` and `curl`, which a minimal system can lack: `sudo apt-get install -y curl`. The installer
+names every missing one. The first `yard init`
 installs `jq`, `git` and its other packages with `apt`. The installer downloads
 and verifies a self-contained runtime, so the operator CLI does not need Go or a source
 checkout at runtime.

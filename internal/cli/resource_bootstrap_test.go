@@ -523,7 +523,7 @@ func TestResourceBootstrapWithoutJQNamesInitBeforeAnyChange(t *testing.T) {
 		return program.Run(context.Background()), stderr.String()
 	}
 	code, output := run()
-	if code != 1 || !strings.Contains(output, "not installed on this host: jq, git, curl; run yard -Y default init, which installs them") {
+	if code != 1 || !strings.Contains(output, "not installed on this host: jq, git, curl; run yard -Y default init, then repeat the command") {
 		t.Fatalf("exit=%d stderr=%s", code, output)
 	}
 	for _, path := range []string{applyLog, filepath.Join(fixture.Root, "state", "yards", "default", "config.env"), filepath.Join(fixture.Root, "data", "resource-endpoints")} {
