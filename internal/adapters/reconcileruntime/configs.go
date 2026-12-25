@@ -36,15 +36,12 @@ type guestConfigFile struct {
 // PreparedConfigs retains the exact component source/payload/destination set.
 // Its private fields cannot be reconstructed from a binding supplied over IPC.
 type PreparedConfigs struct {
-	files             []guestConfigFile
-	payloads          map[string][]byte
-	entries           []integrationArtifact
-	binding           string
-	runtime           string
-	instance          string
-	sources           map[configSourceKey]configSourceBytes
-	packageSources    []config.MaterializedAsset
-	packageIdentities map[string]string
+	files    []guestConfigFile
+	payloads map[string][]byte
+	entries  []integrationArtifact
+	runtime  string
+	instance string
+	sources  map[configSourceKey]configSourceBytes
 }
 
 type configSourceKey struct {
@@ -142,16 +139,10 @@ func (runtime Runtime) prepareConfigPayloads(instance string) (*PreparedConfigs,
 	if err != nil {
 		return nil, err
 	}
-	packageIdentities := map[string]string{}
 	for _, source := range packageSources {
 		if _, err := reader(source); err != nil {
 			return nil, err
 		}
-		identity, err := materializedSourceIdentity(source.Source)
-		if err != nil {
-			return nil, err
-		}
-		packageIdentities[source.Source] = identity
 	}
 	for index := range files {
 		files[index].readAsset = reader
@@ -193,31 +184,7 @@ func (runtime Runtime) prepareConfigPayloads(instance string) (*PreparedConfigs,
 		return nil, err
 	}
 
-	bindings := map[string]string{}
-	for destination, payload := range payloads {
-		bindings[destination] = fmt.Sprintf("%x", sha256.Sum256(payload))
-	}
-	for _, source := range packageSources {
-		bindings["package:"+runtime.bindingPath(source.Source)] = fmt.Sprintf("%x", sha256.Sum256(sources[configSourceKey{source.Source}].payload))
-	}
-	type sourceBinding struct {
-		Integration, Label, Source, Destination, OwnedFormat string
-	}
-	bindingsSources := make([]sourceBinding, 0, len(files))
-	for _, file := range files {
-		bindingsSources = append(bindingsSources, sourceBinding{file.integration, file.label, runtime.bindingPath(file.source), file.destination, file.ownedFormat})
-	}
-	raw, err := json.Marshal(struct {
-		Payloads map[string]string
-		Entries  []integrationArtifact
-		Runtime  string
-		Sources  []sourceBinding
-		Instance string
-	}{bindings, entries, runtime.configRuntimeBinding(), bindingsSources, instance})
-	if err != nil {
-		return nil, err
-	}
-	return &PreparedConfigs{files: files, payloads: payloads, entries: entries, binding: fmt.Sprintf("%x", sha256.Sum256(raw)), runtime: runtime.configRuntimeBinding(), instance: instance, sources: sources, packageSources: packageSources, packageIdentities: packageIdentities}, nil
+	return &PreparedConfigs{files: files, payloads: payloads, entries: entries, runtime: runtime.configRuntimeBinding(), instance: instance, sources: sources}, nil
 }
 
 // configFiles are the guest files a refresh compares with: each file's
