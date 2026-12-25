@@ -72,6 +72,12 @@
 - When the official installer of Claude or Codex fails, provisioning now runs it again, up to three times in
   all. Before, one broken download failed `yard init` or `yard update`.
 
+### Yard start after an Incus upgrade
+
+- When a yard cannot start because one of its host ports is taken, the error now names the port and what
+  to do. After an upgrade from Incus 6.0 to 7 with a running yard, old Incus processes can keep the
+  port: reboot the host, then start the yard again.
+
 ### Yards registered through a symbolic link
 
 - A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
