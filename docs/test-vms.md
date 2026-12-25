@@ -36,11 +36,12 @@ the yard is provisioned, and the revision is recorded last.
 Packages that restart Incus would break an acquire that is creating its VMs. Before the executable
 is replaced, the update says so and waits at most 30 minutes for running acquires. New leases are
 refused meanwhile with the retryable `capacity` code and the cause "Incus in the test yard is being
-updated". Broker requests then wait for the installation, which is stopped after 8 minutes, before a
-client gives up its lease. The refusal is a file beside the lease store, `leases.json.update-until`,
-that holds its own end: the update removes it when it finishes or fails, and after a kill new leases
-are accepted again within 15 minutes. A broker of 0.42.1 or earlier ignores the file, so the first
-update from it can wait once more after the executable is replaced.
+updated". Requests for held leases are answered during the whole update; one that needs Incus while
+it restarts fails or is repaired as after any Incus outage. The refusal is a file beside the lease
+store, `leases.json.update-until`, that holds its own end: the update removes it when it finishes or
+fails, and after a kill new leases are accepted again within 15 minutes. A broker of 0.42.1 or
+earlier ignores the file, so the first update from it can wait once more after the executable is
+replaced.
 
 A failure before the executable is replaced, such as a dead package source or an acquire that
 outlasts the wait, keeps the broker as it

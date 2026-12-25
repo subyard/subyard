@@ -1088,21 +1088,15 @@ func TestUpdateFenceRefusesNewLeasesUntilItsEnd(t *testing.T) {
 			if test.fence != "" {
 				testkit.WriteFile(t, store.Path+".update-until", []byte(test.fence), 0o600)
 			}
-			acquire := func() {
-				facade := Facade{Store: store, Output: &output, OnAcquire: func(_ context.Context, grant LeaseGrant, _ string) (LeaseGrant, error) { return grant, nil }}
-				if err := facade.Run("acquire-v3 subyard-pair client SHA256:key yard Project run tests " + fixturePublicKey(t) + " slot-001"); err != nil {
-					t.Fatal(err)
-				}
+			facade := Facade{Store: store, Output: &output, OnAcquire: func(_ context.Context, grant LeaseGrant, _ string) (LeaseGrant, error) { return grant, nil }}
+			if err := facade.Run("acquire-v3 subyard-pair client SHA256:key yard Project run tests " + fixturePublicKey(t) + " slot-001"); err != nil {
+				t.Fatal(err)
 			}
 			if !test.refused {
-				acquire()
 				if !strings.Contains(output.String(), `"status":"ok"`) {
 					t.Fatalf("lease refused: %s", output.String())
 				}
 				return
-			}
-			if err := store.withLock(true, func(*LeasePool) error { acquire(); return nil }); err != nil {
-				t.Fatal(err)
 			}
 			var response facadeResponse
 			if err := json.Unmarshal([]byte(output.String()), &response); err != nil {
@@ -1112,6 +1106,36 @@ func TestUpdateFenceRefusesNewLeasesUntilItsEnd(t *testing.T) {
 				t.Fatalf("refusal = %s", output.String())
 			}
 		})
+	}
+}
+
+// An update of the inner Incus outlasts the patience of a client's lease keeper.
+func TestUpdateFenceKeepsHeldLeasesAnswered(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	store := LeaseStore{Path: filepath.Join(testkit.TempDir(t), "leases.json"), SlotCount: 1, Now: func() time.Time { return now }}
+	run := func(command string) (response facadeResponse) {
+		t.Helper()
+		var output strings.Builder
+		facade := Facade{Store: store, Output: &output, OnAcquire: func(_ context.Context, grant LeaseGrant, _ string) (LeaseGrant, error) { return grant, nil }}
+		if err := facade.Run(command); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(output.String()), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	acquire := "acquire-v3 subyard-pair client SHA256:key yard Project run tests " + fixturePublicKey(t) + " slot-001"
+	held := run(acquire).Grant
+	testkit.WriteFile(t, store.Path+".update-until", []byte(fmt.Sprintln(now.Unix()+840)), 0o600)
+	for command, want := range map[string]string{
+		fmt.Sprintf("renew %s %s %d %s", held.SlotID, held.LeaseID, held.LeaseEpoch, held.Capability): "ok",
+		"status": "ok",
+		acquire:  "error",
+	} {
+		if response := run(command); response.Status != want || want == "error" && response.Code != "capacity" {
+			t.Errorf("%s: %+v", strings.Fields(command)[0], response)
+		}
 	}
 }
 

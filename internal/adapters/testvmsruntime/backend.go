@@ -279,19 +279,14 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 		step = "install"
 	}
 	if restarts {
-		fmt.Fprintf(backend.Output, "  [ .. ] updating Incus in the test yard: its requests wait at most %d min, or up to %d min longer if a test VM is still being created\n",
-			int(poolHold/time.Minute), int(acquireWait/time.Minute))
+		fmt.Fprintf(backend.Output, "  [ .. ] updating Incus in the test yard; if a test VM is still being created, this waits for it, at most %d min\n",
+			int(acquireWait/time.Minute))
 	}
 	return backend.provisionBroker(ctx, state, step)
 }
 
-const (
-	// acquireWait bounds the wait for test VMs that are being created.
-	acquireWait = 30 * time.Minute
-	// poolHold bounds the time without an answer to a lease request. A client
-	// gives its lease up after 15 minutes without one.
-	poolHold = 10 * time.Minute
-)
+// acquireWait bounds the wait for test VMs that are being created.
+const acquireWait = 30 * time.Minute
 
 // downloadPackages fetches the inner packages and reports whether their
 // installation restarts the inner Incus. After an interrupted installation
@@ -483,7 +478,6 @@ func (backend *Backend) runProvision(ctx context.Context, state backendState, st
 	}
 	arguments = append(arguments, "--env", "E2E_PROVISION_STEP="+step, "--env", "E2E_AGENT_PUBLIC_KEY=",
 		"--env", fmt.Sprint("E2E_POOL_WAIT_SECONDS=", int(acquireWait/time.Second)),
-		"--env", fmt.Sprint("E2E_POOL_HOLD_SECONDS=", int(poolHold/time.Second)),
 		"--")
 	if step != "wait" {
 		guestWork, err := os.ReadFile(filepath.Join(backend.RepositoryRoot, "scripts", "lib", "guest-work.sh"))

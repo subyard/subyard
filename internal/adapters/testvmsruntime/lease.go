@@ -362,10 +362,6 @@ func (store LeaseStore) acquireSlot(
 		(purpose != "" && !safeLeaseLabel(purpose, 80)) {
 		return LeaseGrant{}, errors.New("invalid display metadata")
 	}
-	// An update that changes packages holds the lock, so refuse before it too.
-	if err := store.updateFence(); err != nil {
-		return LeaseGrant{}, err
-	}
 	var grant LeaseGrant
 	err := store.withLock(true, func(pool *LeasePool) error {
 		if err := store.updateFence(); err != nil {

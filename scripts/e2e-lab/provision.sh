@@ -14,8 +14,6 @@ run_with_progress() {
   shift
   printf '  [ .. ] %s\n' "$label"
   (
-    # A ticker that outlives a killed step must not keep the lease store locked.
-    [ -z "${pool_lock_fd:-}" ] || exec {pool_lock_fd}>&-
     while sleep 10; do
       printf '  [ .. ] %s (still working, %ss elapsed)\n' "$label" "$((SECONDS - started))"
     done
@@ -66,62 +64,38 @@ reconcile_inner_incus_service() {
   return 1
 }
 
-# New leases are refused until SECONDS from now. The end is in the file, so an
-# interrupted update opens the pool again by itself; the broker ignores an end
-# more than 15 minutes away.
-fence_test_vm_pool() {
-  local fence="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json.update-until"
-  printf '%s\n' "$(($(date +%s) + $1))" > "$fence.new"
-  mv -fT -- "$fence.new" "$fence"
-}
-
 open_test_vm_pool() {
   rm -f -- "${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json.update-until"
 }
 
 # A restart of the inner Incus breaks an acquire that is creating its VMs. Refuse
-# new leases, then take the lease store's lock while no slot is provisioning: held
-# leases keep running, and every broker request waits for release_test_vm_pool.
-hold_test_vm_pool() {
-  local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json"
+# new leases, then wait until no slot is provisioning. An acquire looks for the
+# refusal under the store's lock, so the lock is needed only for the check, and
+# requests for held leases are answered during the update. The refusal ends by
+# itself after 14 minutes, so a killed update opens the pool again; the broker
+# ignores an end more than 15 minutes away.
+await_test_vm_acquires() {
+  local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json" rc
   local deadline=$((SECONDS + ${E2E_POOL_WAIT_SECONDS:-1800}))
-  [ -z "${pool_lock_fd:-}" ] && [ -f "$store" ] || return 0
-  exec {pool_lock_fd}>>"$store.lock"
+  [ -f "$store" ] || return 0
   while :; do
-    fence_test_vm_pool 120
-    flock "$pool_lock_fd"
-    if ! grep -Eq '"state": ?"provisioning"' "$store"; then
-      fence_test_vm_pool "$((${E2E_POOL_HOLD_SECONDS:-600} + 60))"
-      return 0
+    printf '%s\n' "$(($(date +%s) + 840))" > "$store.update-until.new"
+    mv -fT -- "$store.update-until.new" "$store.update-until"
+    rc=0
+    flock -w 30 -E 75 "$store.lock" grep -Eq '"state": ?"provisioning"' "$store" || rc=$?
+    case "$rc" in
+      1) return 0 ;; # grep found none
+      0|75) ;;       # one is provisioning, or the lock is busy
+      *) printf 'the lease store of the test VMs cannot be checked\n' >&2; break ;;
+    esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      printf 'test VMs are still being created; repeat yard update when the acquire has finished\n' >&2
+      break
     fi
-    flock -u "$pool_lock_fd"
-    [ "$SECONDS" -lt "$deadline" ] || break
     sleep 2
   done
   open_test_vm_pool
-  exec {pool_lock_fd}>&-
-  pool_lock_fd=''
-  printf 'test VMs are still being created; repeat yard update when the acquire has finished\n' >&2
   return 1
-}
-
-release_test_vm_pool() {
-  open_test_vm_pool
-  [ -n "${pool_lock_fd:-}" ] || return 0
-  flock -u "$pool_lock_fd"
-  exec {pool_lock_fd}>&-
-  pool_lock_fd=''
-}
-
-# The wait before the engine is replaced. New leases stay refused for the few
-# steps until the package step takes the pool again, and during a repair of packages.
-wait_test_vm_pool() {
-  hold_test_vm_pool
-  [ -n "${pool_lock_fd:-}" ] || return 0
-  fence_test_vm_pool 840
-  flock -u "$pool_lock_fd"
-  exec {pool_lock_fd}>&-
-  pool_lock_fd=''
 }
 
 inner_apparmor_unit() {
@@ -149,7 +123,6 @@ reconcile_inner_apparmor_compat() {
   if [ "$changed" = 1 ] && systemctl is-active --quiet incus.service; then
     # Incus reads INCUS_SECURITY_APPARMOR only at daemon startup. QEMU processes are independent
     # of the daemon, so this does not stop an already-running VM during an idempotent init rerun.
-    hold_test_vm_pool
     reconcile_inner_incus_service restart
   else
     reconcile_inner_incus_service start
@@ -724,28 +697,14 @@ report_inner_incus_restart() {
   fi
 }
 
-# Broker requests wait while the pool is held. Two of its minutes are left for the
-# start of Incus, so a client does not give up its lease.
-install_inner_packages() {
-  local limit=() rc=0
-  [ -z "${pool_lock_fd:-}" ] || limit=(timeout -k 10 "$((${E2E_POOL_HOLD_SECONDS:-600} - 120))")
-  "${limit[@]}" apt-get install -y -qq --no-install-recommends "${INNER_PACKAGES[@]}" || rc=$?
-  case "$rc" in
-    124|137)
-      printf 'the installation of the inner packages took too long and was stopped; repeat yard update\n' >&2
-      # guest-work.sh lets the next run repair the packages only after a status of a signal.
-      return 143 ;;
-  esac
-  return "$rc"
-}
-
 reconcile_inner_packages() {
   [ "${E2E_PROVISION_STEP:-all}" = install ] || download_inner_packages
   export DEBIAN_FRONTEND=noninteractive
-  if inner_packages_change; then
-    run_with_progress "waiting for test VMs that are being created" hold_test_vm_pool
+  if [ -n "$(report_inner_incus_restart)" ]; then
+    run_with_progress "waiting for test VMs that are being created" await_test_vm_acquires
   fi
-  run_with_progress "installing inner Incus and QEMU" install_inner_packages
+  run_with_progress "installing inner Incus and QEMU" \
+    apt-get install -y -qq --no-install-recommends "${INNER_PACKAGES[@]}"
   apt-get clean
   command -v mkisofs >/dev/null 2>&1 \
     || { printf 'mkisofs is required for VM cloud-init metadata disks\n' >&2; exit 1; }
@@ -868,7 +827,7 @@ reconcile_test_vm_broker() {
 [ "$(id -u)" = 0 ] || { printf 'test-vms provision requires root inside the yard\n' >&2; exit 1; }
 case "${E2E_PROVISION_STEP:-all}" in
   download) download_inner_packages; report_inner_incus_restart; exit 0 ;;
-  wait) wait_test_vm_pool; exit 0 ;;
+  wait) await_test_vm_acquires; exit 0 ;;
 esac
 prepare_test_vm_config
 
@@ -895,7 +854,7 @@ reconcile_inner_packages
 # mismatch. Disable only the inner daemon's per-instance profiles. The trusted L1 container remains
 # confined by its L0 AppArmor profile and the inner daemon has no L0 socket or host paths.
 reconcile_inner_apparmor_compat
-release_test_vm_pool
+open_test_vm_pool
 
 reconcile_test_vm_access
 

@@ -707,7 +707,7 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 			step := func(name string) error {
 				// The operator reads what is waited for before the wait begins.
 				if name == "wait" && !strings.Contains(output.String(), "being created, at most 30 min") ||
-					name == "install" && test.restarts && !strings.Contains(output.String(), "wait at most 10 min") {
+					name == "install" && test.restarts && !strings.Contains(output.String(), "waits for it, at most 30 min") {
 					t.Errorf("%s began without an announcement: %q", name, output.String())
 				}
 				steps = append(steps, name)
