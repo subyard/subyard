@@ -20,8 +20,6 @@ def published_lanes(root, core):
     for name, version, expectation in declarations.periodic_baselines(root, core):
         agents = "none" if expectation in ("direct", "anchor", "hop") else "refusal"
         placement = {"images": core.get("published_images", declarations.IMAGES)}
-        if tuple(map(int, version.split("."))) < (0, 34, 0):
-            placement["tier_reason"] = "legacy-route-guard"
         yield placement, {"id": name,
                           "command": [*declarations.slot_command(["dev/agent-e2e.sh"], SLOT), "--purpose", "published-upgrade",
                                       "--vm-count", "1", "--vm", "1", "--", "bash", "dev/e2e/published-upgrade.sh",

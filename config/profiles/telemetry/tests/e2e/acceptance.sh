@@ -244,8 +244,8 @@ PY
   exit 0
 fi
 if [ "${1:-}" = --published-rollback ]; then
-  # The core published-upgrade lane from v0.36.0, the oldest rollback target above the
-  # refusing rollback boundaries, with the telemetry rollback scenario before its rollback.
+  # The core published-upgrade lane from v0.36.0, the update anchor and
+  # oldest rollback target, with the telemetry rollback scenario before its rollback.
   [ "$#" = 3 ] && [ "$2" = --slot ] && [[ "$3" =~ ^[1-9][0-9]*$ ]] || {
     printf 'Usage: config/profiles/telemetry/tests/e2e/acceptance.sh --published-rollback --slot N\n' >&2; exit 2;
   }

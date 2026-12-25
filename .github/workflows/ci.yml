@@ -37,7 +37,7 @@ jobs:
         run: bash dev/ci/apt-install.sh binutils curl gcc jq ripgrep
       - name: Build and run native engine
         run: |
-          make build VERSION=0.29.0-test
+          make build VERSION=0.42.0-test
           .build/yard version
       - name: Native engine tests
         run: go test -count=1 -timeout=20m ./cmd/... ./internal/...
@@ -240,7 +240,7 @@ jobs:
           set -o pipefail
           mkdir -p .build/ci-logs
           {
-            make build VERSION=0.29.0-test &&
+            make build VERSION=0.42.0-test &&
               bash dev/test-profiles.sh --shuffle "$GITHUB_RUN_ID"
           } 2>&1 | tee .build/ci-logs/verify-profiles.log
       - name: Preserve failed host-free diagnostics

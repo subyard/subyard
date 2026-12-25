@@ -24,9 +24,6 @@
      "command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "managed-agents"]},
     {"id": "profile:orca/identity-rename", "tier": "system-container", "needs": [], "release": true, "schedule": "periodic",
      "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
-     "command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "identity-rename"]},
-    {"id": "profile:orca/stuck-recovery", "tier": "vm", "needs": [], "release": false, "schedule": "periodic", "tier_reason": "legacy-route-guard",
-     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
-     "command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "stuck-recovery"]}
+     "command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "identity-rename"]}
   ]
 }
