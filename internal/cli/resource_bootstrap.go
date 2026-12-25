@@ -41,16 +41,15 @@ type profileBootstrap struct {
 	manager       resourceendpoint.Manager
 }
 
-// missingJQ refuses a command that needs jq and names the init that installs it.
-func (cli *CLI) missingJQ(yard string) error {
-	return reconcileruntime.MissingJQ(firstNonempty(cli.env["PATH"], os.Getenv("PATH")), yard)
+func (cli *CLI) hostToolPath() string {
+	return firstNonempty(cli.env["PATH"], os.Getenv("PATH"))
 }
 
 func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Loaded, definition resource.Definition, arguments []string) (*profileBootstrap, error) {
 	if !definition.Bootstrap || len(arguments) == 0 || arguments[0] != definition.BringUp {
 		return nil, nil
 	}
-	if err := cli.missingJQ(loaded.Context.YardName); err != nil {
+	if err := reconcileruntime.BringUpRefusal(cli.hostToolPath(), loaded.Context.YardName); err != nil {
 		return nil, err
 	}
 	bootstrap, err := cli.prepareProfileBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)

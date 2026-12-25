@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
@@ -336,7 +337,7 @@ func (cli *CLI) prepareResourceModeTimeout(
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) && exitError.ExitCode() == 2 {
 			failureClass = resource.ErrResourceUsageInvalid
-		} else if missing := cli.missingJQ(loaded.Context.YardName); missing != nil {
+		} else if missing := reconcileruntime.MissingJQ(cli.hostToolPath()); missing != nil {
 			return nil, missing
 		}
 		detail := strings.TrimSpace(stderr.String())

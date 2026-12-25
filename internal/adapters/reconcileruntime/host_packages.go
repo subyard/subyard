@@ -14,8 +14,8 @@ import (
 // and profile handlers need. Only an Incus stage that installs it may continue.
 type MissingHostToolError struct {
 	Packages []string
-	// Command installs them. Init does it only in this release: an update can
-	// start from an older one.
+	// Command installs them. Only a bring-up names init: an update can start from
+	// an older release, whose init does not, and nobody sets up a yard to remove it.
 	Command string
 }
 
@@ -28,9 +28,17 @@ func (err *MissingHostToolError) ActivationDiagnostic() (string, string) {
 	return "not installed on this host: " + strings.Join(err.Packages, ", "), "run " + err.Command + ", then repeat the command"
 }
 
-// MissingJQ reports a host without jq to a command that needs it and does not
-// install it itself.
-func MissingJQ(path, yard string) error {
+// MissingJQ reports a host without jq to a command that needs it.
+func MissingJQ(path string) error {
+	if _, found := hostruntime.FindTool("jq", path); !found {
+		return &MissingHostToolError{[]string{"jq"}, "sudo apt-get install jq"}
+	}
+	return nil
+}
+
+// BringUpRefusal reports a host without jq to a resource bring-up. The handler
+// needs jq for its plan, before the init of that bring-up could install it.
+func BringUpRefusal(path, yard string) error {
 	missing := hostruntime.MissingPackages(path)
 	if !slices.Contains(missing, "jq") {
 		return nil
@@ -46,10 +54,7 @@ func (runtime Runtime) searchPath() string {
 }
 
 func (runtime Runtime) requireJQ() error {
-	if _, found := hostruntime.FindTool("jq", runtime.searchPath()); !found {
-		return &MissingHostToolError{[]string{"jq"}, "sudo apt-get install jq"}
-	}
-	return nil
+	return MissingJQ(runtime.searchPath())
 }
 
 // MissingHostPackages returns the packages besides Incus that this yard needs

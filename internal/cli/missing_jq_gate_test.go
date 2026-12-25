@@ -15,7 +15,7 @@ import (
 
 // On a set-up host without jq the gate reads the answer that this release's own
 // owner gives. A missing package is no state of the release: init must get
-// through and install it, and a command that needs jq names that init.
+// through and install it. Whoever removes a yard is not told to set it up.
 func TestReleaseGateAdmitsCommandsOnAHostWithoutJQ(t *testing.T) {
 	scenario := newYardFailureScenario(t, true, true, "default")
 	fixture := scenario.fixture
@@ -53,7 +53,7 @@ if [ "$1" = --version ]; then echo 'yard-engine 1.2.3'; exit; fi
 		if strings.Contains(output, mutationGateRefusalPrefix) {
 			t.Errorf("yard %s stopped at the release gate: %s\nowner: %s", arguments[0], output, response)
 		}
-		refused := strings.Contains(output, "not installed on this host: jq; run yard -Y default init, then repeat the command")
+		refused := strings.Contains(output, "not installed on this host: jq; run sudo apt-get install jq, then repeat the command")
 		if refused != (arguments[0] == "teardown") {
 			t.Errorf("yard %s refused for jq = %t: %s", arguments[0], refused, output)
 		}
@@ -72,7 +72,7 @@ func TestResourcePlanOnAHostWithoutJQ(t *testing.T) {
 	}
 	definition, _ := program.resources.Lookup("demo")
 	for body, want := range map[string]string{
-		"jq -n 1":                "not installed on this host: jq; run yard -Y default init, then repeat the command",
+		"jq -n 1":                "not installed on this host: jq; run sudo apt-get install jq, then repeat the command",
 		"echo '{}'":              "",
 		"echo usage >&2; exit 2": "usage",
 	} {
