@@ -370,6 +370,10 @@ canonical_broker_release_migration_contract() {
   # Exercise a supported V2 broker update independently from the fresh current
   # owner bootstrap, once stopped and once active.
   write_owner_registration test-yard test-vms 2224
+  # The default memory reserve equals this whole VM, so the broker would refuse every lease.
+  registration_record="$OWNER_YARD_DIR/test-yard/config.env"
+  [ -e "$registration_record" ] || registration_record="$OWNER_YARD_DIR/test-yard.env"
+  printf 'E2E_MEMORY_RESERVE=128MiB\nE2E_DISK_RESERVE=512MiB\n' >> "$registration_record"
   p0_apply_release_update "$old_yard" "$P0_CURRENT_BASE_VERSION"
   p0_retry_init_after_plan_stale "$old_yard" -Y test-yard init --yes
   "$old_yard" -Y test-yard stop --yes
