@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Own the disk scratch and PID namespace of the two temporary producers."""
+import contextlib
 import ctypes
 import fcntl
 import json
@@ -328,7 +329,8 @@ def worker(kind, lock, data, original_ns, bindings, bridge, command):
         command = extract(command[0])
     applies = kind == "profile" and command[-1] != "--check"
     if applies:
-        MARK.write_text("profile hook\n")
+        with contextlib.suppress(OSError):  # Without the mark the hook still runs, as in guest-work.sh.
+            MARK.write_text("profile hook\n")
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, pass_fds=(data, original_ns),
                              stdout=subprocess.DEVNULL if kind == "profile" and command[-1] == "--check" else None)
     if kind == "profile":
@@ -341,7 +343,8 @@ def worker(kind, lock, data, original_ns, bindings, bridge, command):
         threading.Thread(target=disconnected, daemon=True).start()
     status = code(child.wait())
     if applies and status <= 128:
-        MARK.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            MARK.unlink()
     try:
         os.kill(-1, signal.SIGKILL)
     except ProcessLookupError:

@@ -235,6 +235,11 @@ with tempfile.TemporaryDirectory(prefix="producer-test-", dir=ROOT / ".build") a
         assert result.returncode == 7, (result, userns_hint(result))
     package_mark = root / "guest-work-running"
     assert not package_mark.exists(), "a hook that failed by itself left its mark"
+    # A mark that cannot be written or removed does not stop the hook.
+    package_mark.mkdir()
+    result = recovery.run()
+    assert result.returncode == 7 and package_mark.is_dir(), result
+    package_mark.rmdir()
     for cancellation in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         with (root / "out").open("wb") as out, (root / "err").open("wb") as err:
             process = command.start(stdout=out, stderr=err)

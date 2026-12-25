@@ -75,9 +75,11 @@ trap interrupted HUP INT TERM
         2) # apt reinstalls nothing while other packages lack a dependency; dpkg does.
           apt update
           mapfile -t names < <(cut_off | cut -d " " -f 1)
-          archives="$(mktemp -d)" && cd "$archives" && apt -o APT::Sandbox::User=root download "${names[@]}"
-          for archive in "$archives"/*.deb; do [ ! -e "$archive" ] || dpkg --force-confdef --force-confold --unpack "$archive" </dev/null >&2; done
-          cd / && rm -rf -- "$archives" ;;
+          if archives="$(mktemp -d)" && cd "$archives"; then
+            apt -o APT::Sandbox::User=root download "${names[@]}"
+            for archive in "$archives"/*.deb; do [ ! -e "$archive" ] || dpkg --force-confdef --force-confold --unpack "$archive" </dev/null >&2; done
+            cd / && rm -rf -- "$archives"
+          fi ;;
         3) # No archive to be had. One that never worked can go: whoever needs it installs it.
           while read -r name configured; do
             [ -n "$configured" ] || dpkg --force-remove-reinstreq --force-depends --remove "$name" </dev/null >&2

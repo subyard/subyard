@@ -22,7 +22,7 @@ require_root() {
     warn "this needs root: $why"
     if root_never_prompts || power_background_group; then
       info "re-running under pre-authorized sudo…"
-      root_ready "$why" || die "$ROOT_REFUSED; re-run the parent yard command in an operator terminal"
+      root_ready "$why" || die "$ROOT_REFUSED"
       sudo_args=(-n)
     else
       info "re-running under sudo (you'll be asked for your password)…"
@@ -44,7 +44,7 @@ host_sudo() {
     || { warn "sudo is required to change the owner host"; return 1; }
   if root_never_prompts || power_background_group; then
     root_ready "run $*" \
-      || { warn "$ROOT_REFUSED; re-run the parent yard command in an operator terminal"; return 1; }
+      || { warn "$ROOT_REFUSED"; return 1; }
     sudo -n -- "$@"
   else
     sudo -- "$@"

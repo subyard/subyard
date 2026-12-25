@@ -70,6 +70,8 @@ packages_finished() { # YARD
   local audit
   audit="$(incus exec "yard-$1" --project "subyard-$1" -- dpkg --audit)" || die "cannot read the packages of yard $1"
   [ -z "$audit" ] || die "yard $1 kept unfinished packages"
+  incus exec "yard-$1" --project "subyard-$1" -- test ! -e /var/lib/subyard/guest-work-running \
+    || die "a finished command left its mark in yard $1"
 }
 
 for command in incus jq sudo sg python3 curl; do command -v "$command" >/dev/null || die "$command is required"; done

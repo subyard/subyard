@@ -50,13 +50,19 @@ case "$*" in
   *Abbrev*) printf 'ii  sound\nrc  removed\n'; sed 's/^/iUR /; s/ [0-9]*$//' "$TEST_ROOT/cut-off" 2>/dev/null ;;
 esac
 SH
+cat >"$TMP/bin/mktemp" <<'SH'
+#!/usr/bin/env bash
+# Without a directory the name it prints must not be used.
+[ ! -s "$TEST_ROOT/no-temporary" ] || { echo "$TEST_ROOT/foreign"; exit 1; }
+exec /usr/bin/mktemp "$@"
+SH
 cat >"$TMP/bin/apt-get" <<'SH'
 #!/usr/bin/env bash
 printf 'apt-get %s\n' "$*" >>"$TEST_ROOT/packages"
 case "$*" in
   *' update') : >"$TEST_ROOT/no-lists" ;;
   *' download cut') [ -s "$TEST_ROOT/no-lists" ] || [ -s "$TEST_ROOT/no-archive" ] || : >cut.deb ;;
-  *--reinstall*) [ -s "$TEST_ROOT/no-lists" ] || [ -s "$TEST_ROOT/no-archive" ] || [ -s "$TEST_ROOT/unmet" ] || : >"$TEST_ROOT/cut-off" ;;
+  *--reinstall*) [ -s "$TEST_ROOT/no-lists" ] || [ -s "$TEST_ROOT/no-archive" ] || [ -s "$TEST_ROOT/unmet" ] || [ -s "$TEST_ROOT/no-temporary" ] || : >"$TEST_ROOT/cut-off" ;;
 esac
 [ -s "$TEST_ROOT/cut-off" ] || [ -s "$TEST_ROOT/broken" ] || : >"$TEST_ROOT/unfinished"
 SH
@@ -93,7 +99,7 @@ case "$output" in input*'--configure -a'*'-f install'*) ;; *) fail "repair befor
 # A package whose unpacking was cut off is reinstalled, and no other one. If apt has no
 # archive or refuses, it reads its lists again and dpkg unpacks the archive; then only a package that never worked is removed.
 cut_off() { # NAME PACKAGE_AND_VERSION FILE EXPECTED_CALLS EXPECTED_MESSAGE
-  : >"$TMP/no-lists"; : >"$TMP/no-archive"; : >"$TMP/unmet"; : >"$TMP/packages"
+  : >"$TMP/no-lists"; : >"$TMP/no-archive"; : >"$TMP/unmet"; : >"$TMP/no-temporary"; : >"$TMP/packages"
   echo 1 >"$mark"
   echo "$2" >"$TMP/cut-off"
   echo 'must be reinstalled' >"$TMP/unfinished"
@@ -109,6 +115,9 @@ cut_off 'an archive' 'cut' '' 'reinstall cut ' ''
 cut_off 'no package lists' 'cut' no-lists 'reinstall cut update unpack ' ''
 cut_off 'unmet dependencies around it' 'cut' unmet 'reinstall cut update unpack ' ''
 cut_off 'a new package without an archive' 'cut' no-archive 'reinstall cut update reinstall cut remove cut ' ''
+mkdir "$TMP/foreign"; : >"$TMP/foreign/cut.deb"
+cut_off 'no temporary directory' 'cut' no-temporary 'reinstall cut update reinstall cut remove cut ' ''
+[ -e "$TMP/foreign/cut.deb" ] || fail 'a directory of someone else was removed'
 cut_off 'an upgrade without an archive' 'cut 1' no-archive 'reinstall cut update reinstall cut reinstall cut ' \
   'the yard has unfinished packages; to finish them, run there as root: dpkg --configure -a; apt-get -f install --reinstall --allow-change-held-packages cut
 '

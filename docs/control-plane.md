@@ -367,12 +367,14 @@ While guest work runs, the mark `/var/lib/subyard/guest-work-running` exists in 
 profile hook of the producer adapter. It goes when the work ends by itself, with any status, and
 stays when the work was stopped or killed or the yard went down. The next guest work that finds it
 repairs once: it finishes what `dpkg` reports as unfinished and reinstalls packages whose unpacking
-was cut off. If apt cannot reinstall one, the script reads the package lists again and `dpkg` unpacks
-the archive. Without an archive the script removes the package if it was never configured, so that
-its user can install it anew. Apt itself may remove nothing. While another package manager holds the
-`dpkg` lock, the repair waits for a later command. Unfinished packages without a mark, as after a
-command of v0.42.1 or older or from the operator's own work, are not changed; the script names them
-and the command that finishes them.
+was cut off. If apt cannot reinstall one, the script reads the package lists again and `dpkg`
+unpacks the archive: the version that apt would install now, not always the one that was cut off. A
+package on hold is finished in the same way and loses its hold. Without an archive the script
+removes the package if it was never configured, so that its user can install it anew. Apt itself may
+remove nothing. A mark that cannot be written does not stop the work; then nothing is repaired
+later. While another package manager holds the `dpkg` lock, the repair waits for a later command.
+Unfinished packages without a mark, as after a command of v0.42.1 or older or from the operator's
+own work, are not changed; the script names them and the command that finishes them.
 
 On an exact remote operation the controller sends a `cancel` frame and waits up to two minutes for
 the owner's response. A lost connection still lets the owner finish.

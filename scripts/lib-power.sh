@@ -98,12 +98,12 @@ root_never_prompts() { [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUB
 # command reads from the file SUBYARD_ROOT_REFUSAL what the step it did not foresee does as root.
 root_ready() { # <what the step does>
   sudo -n true </dev/null 2>/dev/null && return 0
-  ROOT_REFUSED="sudo authorization expired"
+  ROOT_REFUSED="sudo authorization expired; re-run the yard command in an operator terminal"
   if [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; then
     ROOT_REFUSED="sudo authorization is required to $1"
     printf '%s\n' "$1" > "$SUBYARD_ROOT_REFUSAL"
   elif [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
-    ROOT_REFUSED="sudo authorization expired or was never given; run 'sudo -v' in an operator terminal"
+    ROOT_REFUSED="sudo authorization expired or was never given; run 'sudo -v' in an operator terminal and re-run the yard command"
   fi
   return 1
 }
@@ -137,7 +137,7 @@ power_nm_prepare_reader() {
   if root_ready "read NetworkManager's settings"; then
     :
   elif root_never_prompts; then
-    power_fail "$ROOT_REFUSED; re-run the yard command in an operator terminal"
+    power_fail "$ROOT_REFUSED"
     return 1
   elif ! power_operator_terminal; then
     power_fail "${closed}sudo authorization is required to verify NetworkManager configuration; re-run the yard command in an operator terminal"
