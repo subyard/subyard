@@ -248,6 +248,29 @@ func TestYardRenameMovesProfileOwnerServices(t *testing.T) {
 	}
 }
 
+// The owner scripts run in the background of the terminal and cannot ask themselves.
+func TestYardRenameWithoutTheRootPasswordKeepsProfileOwnerServices(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	fixture.Write(filepath.Join(fixture.DataHome, "github-broker", "vpn.json"), "{}\n")
+	bin := testkit.TempDir(t)
+	writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	var calls []string
+	rename := func(terminal bool) int {
+		program := fixture.New(Options{Incus: incus, Executor: incus, Arguments: []string{"-Y", "vpn", "rename", "work", "--yes"},
+			ProfileRuntime: func(config.Loaded) ProfileServiceRuntime { return renameProfileRuntime{calls: &calls} }})
+		program.effectiveUID = func() int { return 1000 }
+		program.operatorTerminal = func() bool { return terminal }
+		return program.Run(context.Background())
+	}
+	if code := rename(true); code == 0 || len(calls) != 0 {
+		t.Fatalf("rename = %d, calls %v", code, calls)
+	}
+	if code := rename(false); code != 0 || len(calls) != 2 {
+		t.Fatalf("rename without a terminal = %d, calls %v", code, calls)
+	}
+}
+
 // changingPrompt changes the yard while the operator reads the plan.
 type changingPrompt struct{ change func() }
 

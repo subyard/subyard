@@ -347,16 +347,13 @@ case "$POWER_ERROR" in *"operator terminal"*) ;; *) fail "no-terminal sudo refus
 grep -Fxq -- '-v' "$MOCK_SUDO_LOG" && fail "no-terminal sudo attempted a password prompt"
 [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ] || fail "no-terminal refusal recorded preauthorization"
 
-# On a real terminal only the foreground process group may ask for a password, or the group to
-# which the engine that owns the terminal lends it.
-for group in foreground background lent; do
+# On a real terminal only the foreground process group may ask for a password.
+for group in foreground background; do
   output="$(POWER_LIB="$ROOT/scripts/lib-power.sh" python3 - "$group" <<'PY'
 import os, pty, sys
 child, terminal = pty.fork()
 if child == 0:
     if sys.argv[1] != "foreground":
-        if sys.argv[1] == "lent":
-            os.environ["SUBYARD_TERMINAL_GROUP"] = str(os.getpgrp())
         worker = os.fork()
         if worker:
             os._exit(os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1]))
@@ -365,11 +362,11 @@ if child == 0:
         power_operator_terminal && exit
         sudo() { return 1; }
         power_authorize && exit 2
-        case "$POWER_ERROR" in *"needs sudo authorization"*foreground*) exit 1 ;; *) exit 3 ;; esac'''])
+        case "$POWER_ERROR" in *"repeat the yard command"*) exit 1 ;; *) exit 3 ;; esac'''])
 print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 PY
 )"
-  case "$group:$output" in foreground:0|background:1|lent:0) ;; *) fail "$group process group: $output" ;; esac
+  case "$group:$output" in foreground:0|background:1) ;; *) fail "$group process group: $output" ;; esac
 done
 
 # The real /dev/tty probe: setsid leaves no controlling terminal.

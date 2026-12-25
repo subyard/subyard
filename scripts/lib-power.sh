@@ -125,62 +125,29 @@ power_nm_prepare_reader() {
     power_fail "${closed}sudo authorization is required to verify NetworkManager configuration; re-run the yard command in an operator terminal"
     return 1
   else
-    power_sudo_validate \
+    sudo -v \
       || { power_fail "could not authorize NetworkManager configuration check"; return 1; }
   fi
   export SUBYARD_SUDO_PREAUTHORIZED=1
 }
 
-# sudo prompts on the controlling terminal; without one, `sudo -v` can only fail. The engine
-# runs its adapters in a background group and lends them its terminal while it owns that.
-power_operator_terminal() {
-  { : </dev/tty; } 2>/dev/null || return 1
-  ! power_background_group || [ "${SUBYARD_TERMINAL_GROUP:-}" = "$POWER_FOREGROUND_GROUP" ]
-}
+# sudo prompts on the controlling terminal; without one, `sudo -v` can only fail.
+power_operator_terminal() { { : </dev/tty; } 2>/dev/null && ! power_background_group; }
 
-# The kernel stops a process that reads the terminal from a background process group.
+# The kernel stops a process that reads the terminal from a background process group, and the
+# engine runs its scripts in such a group.
 power_background_group() {
   local line
   { : </dev/tty; } 2>/dev/null && read -r line < /proc/self/stat || return 1
   # shellcheck disable=SC2086 # fields after the command name: state ppid pgrp session tty tpgid
   set -- ${line##*) }
-  POWER_FOREGROUND_GROUP="$6"
   [ "$3" != "$6" ]
 }
 
-# Asks for the password. A background group borrows the terminal for the question only, so a
-# root step never holds it. Ctrl+C at the question also reaches the engine, as in the foreground.
-power_sudo_validate() {
-  power_background_group || { sudo -v; return; }
-  python3 -I -c '
-import os, signal, subprocess, sys
-engine, terminal, interrupted = int(sys.argv[1]), os.open("/dev/tty", os.O_RDWR), []
-for ignored in (signal.SIGTTOU, signal.SIGTSTP, signal.SIGQUIT):
-    signal.signal(ignored, signal.SIG_IGN)
-signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
-signal.signal(signal.SIGTERM, lambda *_: None)
-if os.tcgetpgrp(terminal) != engine:
-    sys.exit(1)
-os.tcsetpgrp(terminal, os.getpgrp())
-try:
-    status = subprocess.call(["sudo", "-v"])
-finally:
-    os.tcsetpgrp(terminal, engine)
-    os.kill(0, signal.SIGCONT)  # Ctrl+Z stopped the shells of this group.
-    if interrupted:
-        os.killpg(engine, signal.SIGINT)
-sys.exit(status != 0)' "${SUBYARD_TERMINAL_GROUP:-0}" </dev/null
-}
-
-# Makes `sudo -n` work, with a question where an operator can answer one.
+# Whether `sudo -n` works. The engine asks for the password before it starts a script.
 power_authorize() {
   sudo -n true </dev/null 2>/dev/null && return 0
-  if [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ]; then
-    power_fail "sudo authorization expired; re-run the parent yard command in an operator terminal"
-    return 1
-  fi
-  power_operator_terminal && power_sudo_validate && sudo -n true </dev/null 2>/dev/null && return 0
-  power_fail "this step needs sudo authorization, which was not given; re-run the yard command in the foreground of an operator terminal"
+  power_fail "sudo authorization expired or was never given; run 'sudo -v' in an operator terminal, then repeat the yard command there"
   return 1
 }
 

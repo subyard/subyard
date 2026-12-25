@@ -334,6 +334,44 @@ func TestScopedProfileEnableUsesPostApplyCheck(t *testing.T) {
 	}
 }
 
+// The owner scripts run in the background of the terminal and cannot ask themselves.
+func TestScopedProfileAsksForRootOnceBeforeItsRuntimeStarts(t *testing.T) {
+	_, cli, _, runtime, path, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
+	bin := testkit.TempDir(t)
+	log := filepath.Join(bin, "log")
+	writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\necho \"$*\" >> "+log+"\n[ \"$1\" = -v ] && : > "+bin+"/cached\n[ -e "+bin+"/cached ]\n", 0o700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	cli.effectiveUID = func() int { return 1000 }
+	cli.operatorTerminal = func() bool { return true }
+	enable := func() int {
+		prepared, err := prepareScopedProfile(t, cli, "enable", "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer prepared.Close()
+		return cli.runPreparedCommand(context.Background(), prepared, true)
+	}
+	for range 2 { // The second one has nothing to do.
+		if code := enable(); code != 0 || strings.Join(runtime.applied, " ") != "fixture" {
+			t.Fatalf("enable=%d applied=%v %s", code, runtime.applied, output)
+		}
+		if calls, _ := os.ReadFile(log); string(calls) != "-n true\n-v\n-n true\n" {
+			t.Fatalf("authorization calls = %q", calls)
+		}
+	}
+
+	// A refused password changes nothing.
+	writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
+	runtime.installed, runtime.applied = false, nil
+	before, _ := os.ReadFile(path)
+	if code := enable(); code == 0 || len(runtime.applied) != 0 {
+		t.Fatalf("enable=%d applied=%v", code, runtime.applied)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("selection = %q", after)
+	}
+}
+
 func TestScopedProfileFailureRetainsSelectionAndRetryRepairs(t *testing.T) {
 	_, cli, _, runtime, path, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
 	runtime.fail = true

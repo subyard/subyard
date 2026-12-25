@@ -10,6 +10,8 @@
 - A second Ctrl+C skips the cleanup time of the running step; work inside the yard may then need a
   few seconds more to end, and the next command waits for it. A step that already runs as root on the
   host is not stopped midway: the command says what it waits for and starts nothing after it.
+- `yard profile enable` and `disable`, profile setup and `yard rename` ask for the root password before
+  they start work on the host, not in the middle of it.
 - A repeated command first finishes packages that an interrupted installation left half done inside
   the yard.
 - During the update from an older release, that release still drives the update: after Ctrl+C the

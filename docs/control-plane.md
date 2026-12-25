@@ -325,22 +325,22 @@ An interrupt, SIGTERM or a closed terminal cancels the command's context, and th
 only when none of its work is left. `internal/childwork` owns this for every child that changes
 something:
 
-- A script runs in its own process group with a small keeper as the group's leader. On cancellation,
-  or when the engine dies, the keeper freezes the group and all its descendants, also those in a
-  group or session of their own, sends them TERM, kills what is left after 15 seconds and ends when
-  none remains. The keeper holds a copy of the owner lock, so after a killed engine no other command
-  starts beside the leftovers.
-- A script never gets the terminal as input. A root call in `scripts/lib` that has no cached sudo
-  authorization borrows the terminal for `sudo -v` only, if the engine is in the foreground, and
-  then runs `sudo -n`. Without a foreground terminal, or when sudo keeps no authorization
-  (`timestamp_timeout=0`), it refuses.
+- A keeper, which is the engine's own executable, starts every script as its parent, in a process
+  group of their own. On cancellation, or when the engine dies, the keeper adopts every descendant
+  that loses its parent, also from a group or session of its own, sends the tree TERM, kills what is
+  left after 15 seconds and ends when it has no child. The keeper holds a copy of the owner lock, so
+  after a killed engine no other command starts beside the leftovers. A script that ends by itself
+  may leave a process running, as before.
+- A script runs in the background of the terminal and must not use it. The engine asks for the sudo
+  password in the foreground before it starts work that may need root. A root call in `scripts/lib`
+  without authorization refuses and names `sudo -v`. A script that uses the terminal itself is
+  stopped with a message.
 - A nested engine stays in the terminal's group. The parent sends it TERM and waits for it. The
   parent never kills it, since it may be waiting for a root step; on the second signal the command
   prints the `kill` command for a nested engine that hangs.
 - The same signal again skips the 15 seconds. Guest work may then end a few seconds after the
-  command. A process that runs as root cannot be signalled by the operator: the command names it,
-  waits for it and starts no further step. On a host with `hidepid` for `/proc` the keeper cannot
-  see such a process, so the command returns before it ends.
+  command. A step that runs as root is not stopped midway: the command names it, waits for it
+  and all its children, and starts no further step.
 - A command that was cancelled before it got the owner lock, or while it waited for it, changes
   nothing.
 - Read-only probes are killed at once. Interactive resource sessions keep their own

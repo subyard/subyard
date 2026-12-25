@@ -505,6 +505,10 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		if err := check(ctx); err != nil {
 			return result, err
 		}
+		if err := cli.askBeforeHostWork(ctx, output, "profile "+request.Verb+" "+request.ID,
+			keysPlan.Pending() != 0 || runtime != nil && !converged); err != nil {
+			return result, err
+		}
 		if err := setups.applyWith(ctx, output, func(ctx context.Context) error { return reconciler.Apply(ctx, keysPlan) }); err != nil {
 			return result, err
 		}

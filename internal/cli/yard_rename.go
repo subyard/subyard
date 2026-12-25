@@ -113,7 +113,11 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 			cli.errorf("rename recovery: %v", err)
 			return 1
 		}
-		_, committed, err := renames.Engine(pending.Old).Recover(ctx, home)
+		committed := false
+		err = cli.askBeforeHostWork(ctx, cli.options.Stderr, "rename "+pending.New, len(pending.Profiles) != 0)
+		if err == nil {
+			_, committed, err = renames.Engine(pending.Old).Recover(ctx, home)
+		}
 		unlock()
 		if err != nil {
 			cli.errorf("rename recovery: %v", err)
@@ -159,6 +163,10 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 	// The consent covers exactly the observed state: observe again under the
 	// owner and release locks and refuse a plan whose state digest changed.
 	if err := renames.Recheck(ctx, yard, invocation.Target, confirmed); err != nil {
+		cli.errorf("rename: %v", err)
+		return 1
+	}
+	if err := cli.askBeforeHostWork(ctx, cli.options.Stderr, "rename "+plan.New, len(plan.Profiles) != 0); err != nil {
 		cli.errorf("rename: %v", err)
 		return 1
 	}

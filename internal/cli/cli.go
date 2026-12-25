@@ -2011,6 +2011,16 @@ func (cli *CLI) prepareSudoPrivileges(
 	return nil
 }
 
+// askBeforeHostWork asks for the root password before the scripts of pending host work
+// start: they run in the background of the terminal and cannot ask. Where nobody can
+// answer, a script that needs root refuses.
+func (cli *CLI) askBeforeHostWork(ctx context.Context, diagnostics io.Writer, operation string, pending bool) error {
+	if !pending || cli.operatorTerminal == nil || !cli.operatorTerminal() {
+		return nil
+	}
+	return cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), operation)
+}
+
 func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
 	command := exec.CommandContext(ctx, "sudo", "-n", "true")
 	command.Env = environmentList(cli.env, nil)
