@@ -401,10 +401,14 @@ SOCKET_ACL="$(/usr/bin/getfacl -cpnE -- "$ACCESS_SOCKET" | sed '/^mask:/d')"
 # the fixture operator does not find.
 install -m 0755 "$(command -v jq)" "$STATE/driver-jq"
 jq() { "$STATE/driver-jq" "$@"; }
-DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq jq git >/dev/null || die 'could not remove jq and git'
-for tool in jq git; do
-  if operator_env bash -c 'command -v "$1"' _ "$tool" >/dev/null; then die "$tool is still available"; fi
-done
+remove_packages() {
+  local tool
+  DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq "$@" >/dev/null || die "could not remove $*"
+  for tool in "$@"; do
+    if operator_env bash -c 'command -v "$1"' _ "$tool" >/dev/null; then die "$tool is still available"; fi
+  done
+}
+remove_packages jq git
 
 info 'checking the host with the public installer'
 install_check="$STATE/install-check.json"
@@ -590,5 +594,30 @@ fi
 [ ! -s "$SG_PROOF" ] || die 'converged retry unexpectedly invoked sg'
 [ "$(setting default SSH_PORT)" = 2222 ] \
   || die 'converged retry polluted the default SSH port'
+
+info 'removing jq from the set-up host'
+remove_packages jq
+settings_snapshot() { find "$OPERATOR_HOME/.config/subyard" -type f -exec sha256sum {} + | sort; }
+settings_before="$(settings_snapshot)"
+refused_output="$STATE/refused-up.out"
+if operator_yard -Y "$YARD_NAME" herdr up --yes > "$refused_output" 2>&1; then
+  die 'a resource bring-up continued without jq'
+fi
+grep -Fq "not installed on this host: jq; run yard -Y $YARD_NAME init, then repeat the command" "$refused_output" \
+  || { tail -n 40 "$refused_output" >&2; die 'the bring-up did not name jq and the command that installs it'; }
+[ "$(settings_snapshot)" = "$settings_before" ] && [ "$(instance_snapshot)" = "$before" ] \
+  || die 'the refused bring-up changed the installation'
+repair_output="$STATE/repair-init.out"
+if ! operator_env DEV_UID=1357 "$LAUNCHER" -Y "$YARD_NAME" init --yes > "$repair_output" 2>&1; then
+  tail -n 160 "$repair_output" >&2 || true
+  die 'init failed on a set-up host without jq'
+fi
+grep -Fq 'install the missing packages jq' "$repair_output" && operator_env jq --version >/dev/null \
+  || die 'init did not name and install the missing jq'
+after="$(instance_snapshot)"
+[ "${after##*:}" = "${before##*:}" ] || die 'installing jq restarted the yard'
+operator_env DEV_UID=1357 "$LAUNCHER" -Y "$YARD_NAME" init --yes 2>&1 | grep -F 'Everything is already set up' >/dev/null \
+  || die 'init did not converge after it installed jq'
+ok 'a set-up host without jq refuses a bring-up and gets jq from the next init'
 
 printf 'ok: the public installer and first named init work before incus-admin membership is active, retaining exact approval through native operator access\n'
