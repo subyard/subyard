@@ -38,8 +38,8 @@ func TestGuestTmpFreshnessDoesNotProbeGuestBeforeBootReadiness(t *testing.T) {
 	_, owner, native, _ := pairedRegisteredOwners(t)
 	check := &pendingTmpAssessment{registeredNativeFixture: native, onlyInitial: true}
 	load := owner.LoadTargets
-	owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-		targets, err := load(ctx, view)
+	owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+		targets, err := load(ctx)
 		for i := range targets {
 			targets[i].Runtime.Executor = check
 		}
@@ -80,14 +80,14 @@ func TestPendingGuestTmpSafetyRefusesBeforeEffects(t *testing.T) {
 				check.step.Err = errors.Join(context.Canceled, check.step.Err)
 			}
 			load := owner.LoadTargets
-			owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-				targets, err := load(ctx, view)
+			owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+				targets, err := load(ctx)
 				for i := range targets {
 					targets[i].Runtime.Executor = check
 				}
 				return targets, err
 			}
-			targets, err := owner.LoadTargets(context.Background(), nil)
+			targets, err := owner.LoadTargets(context.Background())
 			if err == nil {
 				err = assessRegisteredDiskTmp(context.Background(), targets[0].Runtime)
 			}
@@ -112,14 +112,14 @@ func TestPendingGuestTmpRefusalNamesYardAndGuestReason(t *testing.T) {
 		_, owner, native, _ := pairedRegisteredOwners(t)
 		check := &pendingTmpAssessment{registeredNativeFixture: native, step: step}
 		load := owner.LoadTargets
-		owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-			targets, err := load(ctx, view)
+		owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+			targets, err := load(ctx)
 			for i := range targets {
 				targets[i].Runtime.Executor = check
 			}
 			return targets, err
 		}
-		targets, err := owner.LoadTargets(context.Background(), nil)
+		targets, err := owner.LoadTargets(context.Background())
 		if err == nil {
 			err = assessRegisteredDiskTmp(context.Background(), targets[0].Runtime)
 		}

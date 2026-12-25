@@ -368,7 +368,7 @@ func TestReleaseRepairDefersUninitializedYardBeforeContextResolution(t *testing.
 	// Registered-yard migration changes only host-side Incus metadata and is
 	// not deferred: the yard left to its init is still its target.
 	migrationOwner := operation.registeredYardMigration(scenario.request, false, "named").(*migration.RegisteredYardMigration)
-	if targets, err := migrationOwner.LoadTargets(context.Background(), nil); err != nil || len(targets) != 1 || targets[0].Loaded.Context.YardName != "named" {
+	if targets, err := migrationOwner.LoadTargets(context.Background()); err != nil || len(targets) != 1 || targets[0].Loaded.Context.YardName != "named" {
 		t.Fatalf("registered-yard migration targets of the uninitialized yard: %d %v", len(targets), err)
 	}
 	if hits != 0 {

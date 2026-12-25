@@ -801,8 +801,7 @@ tools, host power) are repaired as usual; the test-yard route-consumer owner doe
 deferral. The other yards are still assessed
 and repaired. Any other refusal keeps every refusal, pending ones included, as one observation
 failure; a yard refused before its assessment, or more than 256 pending yards, cannot be
-deferred, and the refusal names `yard migrate --check`. An ordinary update, or a prospective
-source publication, does not defer: it stops before activation with the pending refusals and
+deferred, and the refusal names `yard migrate --check`. An ordinary update does not defer: it stops before activation with the pending refusals and
 their next steps. A gate whose inspection still reports any owner's activation drift is never pending
 configuration. The engine reports deferred findings as one bounded warning while other release work remains; when
 the active, completed release has no other work, each finding is its own
@@ -911,8 +910,7 @@ RPC execution prints the listing and commands without running in-process inits. 
 integration settings, no init steps are added.
 When a running yard's repair would change installed integration state while its integration
 configuration awaits init, materialized-config activation also inspects that desired
-configuration read-only, as `yard integration status` does; a planned source publication is
-inspected through its prospective files. This happens in every observation of the repair,
+configuration read-only, as `yard integration status` does. This happens in every observation of the repair,
 including planning and `--check`, so a refusal precedes any effect. An ownership conflict the guest
 reports there, such as changed owned fields of a deselected integration, refuses the repair:
 restoring the installed state first would let the following init retire the operator's change.
@@ -1602,7 +1600,7 @@ reconciliation require an update to supported tooling.
 The [runtime installer](../scripts/install-runtime-release.sh) verifies, unpacks and publishes an
 immutable candidate. It may create the first `current` link during a clean bootstrap, but it does
 not activate an update, perform rollback, or invoke mutating `_migrate` verbs. Installed update,
-same-version retry, source import and explicit rollback all use the candidate-owned
+same-version retry and explicit rollback all use the candidate-owned
 `_release-transition` process contract. Rollback is a newly inspected `activate-previous` goal and
 requires an intact retained runtime within its compatibility horizon.
 
@@ -1694,8 +1692,8 @@ successor. Links and completed ledger bytes stay unchanged. Replacement chains, 
 excluded. The protocol does not reconstruct original inputs from a hash or reset settings.
 
 Historical migration-bearing owner replacement used `migration-owner-capabilities` and
-`migration-ledger-owner-replacement-v1`. The current engine retains the capability probe and
-reads its immutable receipts under `release-transition/migration-owner/v1/transactions` and
+`migration-ledger-owner-replacement-v1`. The current engine refuses that probe as an invalid
+request and still reads its immutable receipts under `release-transition/migration-owner/v1/transactions` and
 successor completion records. Receipt validation binds the exact official Linux amd64 v0.21.0
 manifest and registry, canonical predecessor and initial successor, frozen projection/checkpoint,
 completed evidence and any retained source/previous-release transactions. These references remain
@@ -1853,7 +1851,9 @@ configuration repair and source-history assessment, ignore `migrations/state.jso
 `migrations/transactions/` without reading or deleting them. There is no V1 mutation gate;
 stray V1 files are repaired manually if needed. Current tooling refuses an unfinished V2
 `legacy-v1-import` journal with `compatibility ingress operation is unavailable` before writes,
-including retained-owner inspection, resume or replacement. Completed V2 legacy provenance,
+including retained-owner inspection, resume or replacement. No current release imports a source
+installation: the engine refuses a source ingress request, and an unfinished journal that records
+source-import steps, before writes. Completed V2 legacy provenance,
 evidence, recovery bindings,
 history checkpoints and projections retain their existing validation and readers. The static
 `config/migrations.json` header remains for old released callers' actionable refusal.
@@ -2166,16 +2166,18 @@ journal copy remains. Full uninstall removes them. Add `--runtime-root` on a hos
 Below the [update boundary](reference/legacy-migration-support.md#approved-support-boundary),
 releases after v0.42.x refuse replacement while the installed source is from v0.11.0 to below
 v0.36.0. For generic newer-release recovery described above, `$VERSION` must name v0.42.0 or a later
-v0.42.x fix release, or v0.28.1 when the installed release is below v0.28.0. This does not include the v0.11.1 and v0.17.3 defects: their older,
-matching-registry recovery releases and commands are listed below. After recovery, run the chain the refusal prints.
+v0.42.x fix release, or v0.28.1 when the installed release is below v0.28.0. This does not include the v0.11.1, v0.17.3 and v0.21.0 defects: the refusal
+prints the installer command of their older, matching-registry recovery releases. After recovery, run the chain the refusal prints.
 
 An older or equal version, `--rollback`, `--force`, and an experimental owner keep the exact-target refusal, as do source
 migrations and the v0.11.1, v0.17.3 and v0.21.0 owners with their own historical contracts.
 An explicit `--version` with an unfinished journal and an installed release from v0.11.0 to
 below v0.36.0 returns `source-anchor-required` before selecting another candidate, together with
 the installed owner's inspection refusal or operator-action blockers when it reports them. Its
-`next:` first finishes the installed owner's journal, then takes the remaining hops. Plain `yard update`
-keeps exact-owner resume and its existing recovery hints. The current engine creates neither
+`next:` first finishes the installed owner's journal, then takes the remaining hops. For v0.11.1, v0.17.3
+and v0.21.0 it also names the historical installer to run if plain `yard update` stays blocked. Plain `yard update`
+keeps exact-owner resume; when the installed owner is blocked, it adds the same refusal to the owner's
+blockers. The current engine creates neither
 v0.11.1 post-activation superseded archives nor migration-owner replacements and does not delegate
 v0.17.3 activation repair. It continues to read their retained evidence. The candidate refuses a journal that
 already superseded another, a live recovery reservation, and links the journal does not allow.
@@ -2237,8 +2239,9 @@ PATCH_VERSION=0.11.2
 The installer is interactive by default; review its replacement plan. Preserve journals,
 ledgers, transaction evidence and runtime links until recovery completes. Then take the
 chain the refusal prints. The current release only reads the retained
-superseded archives; with an explicit `--version` it refuses this unfinished below-anchor
-installation with `source-anchor-required`.
+superseded archives; it refuses this unfinished below-anchor installation with
+`source-anchor-required` and prints this pinned installer command.
+Without `--version` the installer would select the latest release, which refuses again.
 
 Published v0.17.3 can reopen completed settings inspection during a same-release activation repair:
 a zero-step `reconciling` journal reports one `yard.<name>` unsupported-template blocker.
@@ -2255,9 +2258,8 @@ yard migrate --check
 
 Then run `yard update --version 0.28.1`, `yard update --version 0.42.0` and `yard update`. The installed v0.17.3 launcher cannot
 perform the delegated repair. Preserve settings, authorization and transaction evidence.
-The current caller keeps its historical retry hints, but its engine cannot delegate this repair;
-with an explicit `--version` it refuses the unfinished below-anchor installation with
-`source-anchor-required`. These two recoveries require their historical registries, which differ
+The current release cannot delegate this repair; it refuses the unfinished below-anchor
+installation with `source-anchor-required` and prints the pinned v0.18.6 installer command. These two recoveries require their historical registries, which differ
 from v0.28.x and the current release.
 
 Destructive activation owners can implement `V2ActivationPreflighter`. After consent, the transition

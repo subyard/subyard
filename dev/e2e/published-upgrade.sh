@@ -1017,7 +1017,6 @@ assert_ready
 [ "$OPENLIT_CHECKS" = 0 ] || verify_openlit_leftovers_removed
 # Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
-guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
 case " $PUBLISHED_AGENTS " in *" claude "*)
   [ "$(guest bash -lc 'echo "$CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT:$CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT"')" = 1:1 ] \

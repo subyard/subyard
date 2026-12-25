@@ -160,7 +160,7 @@ func assembleHistorySelection(request releasetransition.ProcessRequest, links ru
 	// transition creates protected history. Let that same engine initialize it.
 	// Current then names the target, so its registry is the active one.
 	firstPublication := request.Direction == releasetransition.DirectionActivateTarget &&
-		request.Replacement == nil && request.MigrationOwnerReplacement == nil &&
+		request.Replacement == nil &&
 		links.current.target == "releases/"+string(request.Target) && !links.previous.present &&
 		!state.journal.Exists && history.missingHistory
 	if identity != "" && firstPublication {

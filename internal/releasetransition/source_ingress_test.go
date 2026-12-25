@@ -1,228 +1,81 @@
 package releasetransition
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
-
-	"github.com/Subyard/Subyard/internal/config"
 )
 
-type prospectiveActivationFixture struct {
-	t                   *testing.T
-	path                string
-	normal, prospective int
-}
+// Ingress steps come only from releases this engine cannot update from. A
+// journal that stopped after them is refused with its protected state
+// unchanged; completed history stays readable.
+func TestRetiredIngressStepsAreRefusedUnfinishedAndReadWhenComplete(t *testing.T) {
+	for _, kind := range []V2IngressOperationKind{V2LegacyV1Import, V2SourceImport, V2SourceEntrypoints} {
+		for _, stop := range []string{"after-step-evidence", "after-target-active", ""} {
+			complete := stop == ""
+			t.Run(string(kind)+"/"+cmp.Or(stop, "complete"), func(t *testing.T) {
+				transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
+					if !complete && point == stop {
+						return errors.New("interrupted")
+					}
+					return nil
+				})
+				goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
+				inspection, err := transition.Inspect(context.Background(), goal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				outcome, err := transition.Converge(context.Background(), Execution{Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan)})
+				if err != nil || complete != (outcome.Status == StatusReady) {
+					t.Fatalf("fixture outcome: %+v %v", outcome, err)
+				}
+				addRetiredIngressStep(t, transition, kind)
+				before := snapshotStoreV2Tree(t, configHome)
 
-func (*prospectiveActivationFixture) ID() string { return "prospective-fixture" }
-func (observer *prospectiveActivationFixture) Observe(context.Context, ReleasePair, ReleaseLinks) (V2ActivationObservation, error) {
-	observer.normal++
-	return V2ActivationObservation{Actual: digestA, Desired: digestA, Converged: true}, nil
-}
-func (observer *prospectiveActivationFixture) ObserveProspective(_ context.Context, _ ReleasePair, _ ReleaseLinks, view V2SettingsSnapshotView) (V2ActivationObservation, error) {
-	observer.prospective++
-	snapshot, err := view.ReadSnapshot(observer.path)
-	if err != nil || !snapshot.Exists || !strings.Contains(string(snapshot.Content), "YARD_TEMPLATE='test-vms'") || strings.Contains(string(snapshot.Content), "NESTED_E2E_VMS") {
-		observer.t.Fatalf("activation did not receive prospective imported settings: %q %v", snapshot.Content, err)
-	}
-	return V2ActivationObservation{Actual: digestA, Desired: digestA, Converged: true}, nil
-}
-func (*prospectiveActivationFixture) Reconcile(context.Context, ReleaseLinks) error { return nil }
-
-func TestV2ActivationUsesProspectiveIngressSettingsAndOrdinaryNilView(t *testing.T) {
-	transition, _, settingsPath := v2TransitionFixture(t, nil)
-	observer := &prospectiveActivationFixture{t: t, path: settingsPath}
-	transition.options.Reconcilers = []V2ActivationReconciler{observer}
-	transition.options.Ingress = &v2IngressFixture{inspection: V2IngressInspection{
-		Operations: []V2IngressOperation{{
-			Kind: V2SourceImport, Decision: DecisionCanonicalize,
-			Expected: digestB, Desired: digestC,
-		}},
-		Prospective: v2MemorySettingsView{
-			yards: []string{"hermes"},
-			snapshots: map[string]config.PersistentFileSnapshot{
-				settingsPath: {Exists: true, Content: []byte("YARD_TEMPLATE='test-vms'\n")},
-			},
-		},
-	}}
-	if _, err := transition.Inspect(context.Background(), Goal{Target: "release-a", Direction: DirectionActivateTarget}); err != nil {
-		t.Fatal(err)
-	}
-	if observer.prospective == 0 || observer.normal != 0 {
-		t.Fatalf("planning dispatch: normal=%d prospective=%d", observer.normal, observer.prospective)
-	}
-	if err := transition.observeActivation(context.Background(), &v2Observation{}); err != nil {
-		t.Fatal(err)
-	}
-	if observer.normal != 1 {
-		t.Fatalf("nil view did not use ordinary observer: %d", observer.normal)
-	}
-}
-
-func TestV2SourceApplyFaultResumesExactOuterTransactionWithoutNewAuthorization(t *testing.T) {
-	transition, configHome, _ := v2TransitionFixture(t, nil)
-	applyFault := errors.New("source apply interrupted after mutation")
-	source := &v2IngressFixture{
-		inspection: V2IngressInspection{
-			Operations: []V2IngressOperation{
-				{Kind: V2SourceImport, Decision: DecisionCanonicalize, Expected: digestB, Desired: digestC},
-				{Kind: V2SourceEntrypoints, Decision: DecisionCanonicalize, Expected: digestC, Desired: digestA},
-			},
-			Decisions: []RedactedDecision{
-				{Resource: "source-install.config", Scope: "source-install", Decision: DecisionCanonicalize, Result: "imported"},
-				{Resource: "source-install.entrypoints", Scope: "source-install", Decision: DecisionCanonicalize, Result: "stable-runtime"},
-			},
-			Prospective: v2DiskSettingsView{configHome: configHome, yards: []string{"hermes"}},
-		},
-		actual: map[V2IngressOperationKind]Fingerprint{
-			V2SourceImport: digestB, V2SourceEntrypoints: digestC,
-		},
-		applyErr: applyFault,
-	}
-	transition.options.Ingress = source
-	authorizations := 0
-	transition.options.VerifyAuthorization = func(plan PlanToken, authorization Authorization) bool {
-		authorizations++
-		return authorization == v2TestAuthorization(plan)
-	}
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering ||
-		interrupted.Code != CodeVerificationFailed || interrupted.Transaction == nil {
-		t.Fatalf("interrupted source outcome = %#v, err=%v", interrupted, err)
-	}
-	if source.applies != 1 || source.actual[V2SourceImport] != digestC || authorizations != 1 {
-		t.Fatalf("interrupted source state = %#v authorizations=%d", source, authorizations)
-	}
-	transaction := *interrupted.Transaction
-
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil || resume.Resume == nil || *resume.Resume != transaction {
-		t.Fatalf("source resume inspection = %#v, err=%v", resume, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || outcome.Status != StatusReady || outcome.Transaction == nil ||
-		*outcome.Transaction != transaction {
-		t.Fatalf("source resume outcome = %#v, err=%v", outcome, err)
-	}
-	if source.applies != 2 || source.verifies != 2 ||
-		source.actual[V2SourceEntrypoints] != digestA || authorizations != 1 {
-		t.Fatalf("resumed source state = %#v authorizations=%d", source, authorizations)
-	}
-	for _, step := range source.steps {
-		if step.Binding.Transaction != transaction || step.Binding.Plan != inspection.Plan {
-			t.Fatalf("source step escaped outer binding: %#v", step)
+				options := transition.options
+				options.fault = nil
+				resumed, err := NewV2Transition(options)
+				if kind == V2LegacyV1Import && !complete {
+					if !errors.Is(err, ErrCompatibilityIngressUnavailable) {
+						t.Fatalf("unfinished import: %v", err)
+					}
+				} else {
+					if err != nil {
+						t.Fatal(err)
+					}
+					inspection, err = resumed.Inspect(context.Background(), goal)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if complete {
+						if inspection.Outcome == nil || inspection.Outcome.Status != StatusReady {
+							t.Fatalf("completed history was refused: %+v", inspection)
+						}
+					} else {
+						_, _, resource := ingressOperationIDs(kind)
+						if len(inspection.Blockers) != 1 || inspection.Blockers[0].Resource != resource ||
+							inspection.Blockers[0].Code != CodePlanStale || inspection.Blockers[0].Retry != "run yard update --check" {
+							t.Fatalf("unfinished source step: %+v outcome=%+v", inspection, inspection.Outcome)
+						}
+						outcome, err := resumed.Converge(context.Background(), Execution{Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan)})
+						if err == nil && outcome.Status == StatusReady {
+							t.Fatal("unfinished source step converged")
+						}
+					}
+				}
+				if !bytes.Equal(before, snapshotStoreV2Tree(t, configHome)) {
+					t.Fatal("reading retired ingress history changed protected state")
+				}
+			})
 		}
 	}
 }
 
-func TestV2NewIngressImpactReplacesPreActivationJournalWithNewAuthorization(t *testing.T) {
-	activeFault := true
-	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if activeFault && point == "after-journal-authorized" {
-			return errors.New("stop after the first authorization")
-		}
-		return nil
-	})
-	transactions := []TransactionID{"tx-test-001", "tx-test-002"}
-	transition.options.NewTransactionID = func() TransactionID {
-		transaction := transactions[0]
-		transactions = transactions[1:]
-		return transaction
-	}
-	source := &v2IngressFixture{
-		inspection: V2IngressInspection{
-			Operations: []V2IngressOperation{{
-				Kind: V2SourceImport, Decision: DecisionCanonicalize,
-				Expected: digestB, Desired: digestC,
-			}},
-			Prospective: v2DiskSettingsView{configHome: configHome, yards: []string{"hermes"}},
-		},
-		actual: map[V2IngressOperationKind]Fingerprint{V2SourceImport: digestB},
-	}
-	transition.options.Ingress = source
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	first, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: first.Plan, Authorization: v2TestAuthorization(first.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering || interrupted.Transaction == nil ||
-		*interrupted.Transaction != "tx-test-001" {
-		t.Fatalf("first transaction = %#v, err=%v", interrupted, err)
-	}
-
-	activeFault = false
-	source.inspection.Operations = append(source.inspection.Operations, V2IngressOperation{
-		Kind: V2SourceEntrypoints, Decision: DecisionCanonicalize,
-		Expected: digestC, Desired: digestA,
-	})
-	source.actual[V2SourceEntrypoints] = digestC
-	replacement, err := transition.Inspect(context.Background(), goal)
-	if err != nil || replacement.Resume != nil || replacement.Outcome == nil ||
-		replacement.Outcome.Status != StatusMigrationRequired ||
-		replacement.Outcome.Code != CodeTransitionRequired || replacement.Plan == first.Plan {
-		t.Fatalf("replacement inspection = %#v, err=%v", replacement, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: replacement.Plan, Authorization: v2TestAuthorization(replacement.Plan),
-	})
-	if err != nil || outcome.Status != StatusReady || outcome.Transaction == nil ||
-		*outcome.Transaction != "tx-test-002" ||
-		source.actual[V2SourceEntrypoints] != digestA {
-		t.Fatalf("replacement outcome = %#v source=%#v err=%v", outcome, source, err)
-	}
-}
-
-func TestV2SourceWorkUsesTheJournaledImportMigrationEntrypointsOrder(t *testing.T) {
-	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if point == "after-journal-authorized" {
-			return errors.New("inspect journal order")
-		}
-		return nil
-	})
-	transition.options.Ingress = &v2IngressFixture{
-		inspection: V2IngressInspection{
-			Operations: []V2IngressOperation{
-				{Kind: V2LegacyV1Import, Decision: DecisionCanonicalize, Expected: digestB, Desired: digestB, Static: digestC},
-				{Kind: V2SourceImport, Decision: DecisionCanonicalize, Expected: digestB, Desired: digestC},
-				{Kind: V2SourceEntrypoints, Decision: DecisionCanonicalize, Expected: digestC, Desired: digestA},
-			},
-			Prospective: v2DiskSettingsView{configHome: configHome, yards: []string{"hermes"}},
-		},
-		actual: map[V2IngressOperationKind]Fingerprint{
-			V2LegacyV1Import: digestB, V2SourceImport: digestB, V2SourceEntrypoints: digestC,
-		},
-	}
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	store, err := NewPOSIXV2Store(configHome)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := store.ReadCurrentJournal()
+func addRetiredIngressStep(t *testing.T, transition *V2Transition, kind V2IngressOperationKind) {
+	t.Helper()
+	snapshot, err := transition.store.ReadCurrentJournal()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,267 +83,13 @@ func TestV2SourceWorkUsesTheJournaledImportMigrationEntrypointsOrder(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := make([]string, len(journal.Steps))
-	for index, step := range journal.Steps {
-		ids[index] = step.ID
-	}
-	want := []string{
-		"legacy-v1.import",
-		"source-install.import",
-		"introduce-nm-device-guard-v4.ledger",
-		"source-install.entrypoints",
-	}
-	if len(ids) < len(want) || !slices.Equal(ids[:len(want)], want) {
-		t.Fatalf("journaled source/migration order = %v, want prefix %v", ids, want)
-	}
-}
-
-func TestV2SourceDriftBeforeConvergeIsRejectedBeforeMutation(t *testing.T) {
-	transition, configHome, _ := v2TransitionFixture(t, nil)
-	source := &v2IngressFixture{
-		inspection: V2IngressInspection{
-			Operations: []V2IngressOperation{{
-				Kind: V2SourceImport, Decision: DecisionCanonicalize,
-				Expected: digestB, Desired: digestC,
-			}},
-			Decisions: []RedactedDecision{{
-				Resource: "source-install.config", Scope: "source-install",
-				Decision: DecisionCanonicalize, Result: "imported",
-			}},
-			Prospective: v2DiskSettingsView{configHome: configHome, yards: []string{"hermes"}},
-		},
-		actual: map[V2IngressOperationKind]Fingerprint{V2SourceImport: digestB},
-	}
-	transition.options.Ingress = source
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
+	migration, id, resource := ingressOperationIDs(kind)
+	step := JournalStep{ID: id, Migration: migration, Resource: resource, Decision: DecisionCanonicalize, Expected: digestB, Desired: digestC, Checkpoint: StepVerified}
+	evidence := evidenceFor(journal, step, EvidenceVerified, step.Desired, digestD)
+	step.Evidence = &evidence
+	journal.Steps = append([]JournalStep{step}, journal.Steps...)
+	journal.IntentDigest = bindJournalIntent(journal.AuthorizationPlan, journal.ResumePlan, journal.ObservationScope, journal.Steps)
+	if err := transition.persistJournal(&journal, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-
-	source.inspection.Operations[0].Expected = digestD
-	source.actual[V2SourceImport] = digestD
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || outcome.Status != StatusOperatorActionRequired || outcome.Code != CodePlanStale {
-		t.Fatalf("source drift outcome = %#v, err=%v", outcome, err)
-	}
-	if source.applies != 0 {
-		t.Fatalf("source drift was overwritten: %#v", source)
-	}
-	if _, err := os.Lstat(filepath.Join(configHome, "release-transition")); !os.IsNotExist(err) {
-		t.Fatalf("source drift created outer journal: %v", err)
-	}
-}
-
-func TestV2SourceThirdStateRequiresOperatorActionWithoutOverwrite(t *testing.T) {
-	activeFault := true
-	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if activeFault && point == "after-step-evidence" {
-			return errors.New("stop before source apply")
-		}
-		return nil
-	})
-	source := &v2IngressFixture{
-		inspection: V2IngressInspection{
-			Operations: []V2IngressOperation{{
-				Kind: V2SourceImport, Decision: DecisionCanonicalize,
-				Expected: digestB, Desired: digestC,
-			}},
-			Decisions: []RedactedDecision{{
-				Resource: "source-install.config", Scope: "source-install",
-				Decision: DecisionCanonicalize, Result: "imported",
-			}},
-			Prospective: v2DiskSettingsView{configHome: configHome, yards: []string{"hermes"}},
-		},
-		actual: map[V2IngressOperationKind]Fingerprint{V2SourceImport: digestB},
-	}
-	transition.options.Ingress = source
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering {
-		t.Fatalf("source checkpoint outcome = %#v, err=%v", interrupted, err)
-	}
-
-	activeFault = false
-	source.actual[V2SourceImport] = digestD
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil || resume.Resume == nil || resume.Outcome == nil ||
-		resume.Outcome.Status != StatusOperatorActionRequired ||
-		resume.Outcome.Code != CodeMigrationStale {
-		t.Fatalf("source third-state inspection = %#v, err=%v", resume, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || outcome.Status != StatusOperatorActionRequired ||
-		outcome.Code != CodeMigrationStale || source.applies != 0 ||
-		source.actual[V2SourceImport] != digestD {
-		t.Fatalf("source third-state outcome = %#v source=%#v err=%v", outcome, source, err)
-	}
-}
-
-type v2MemorySettingsView struct {
-	yards     []string
-	snapshots map[string]config.PersistentFileSnapshot
-}
-
-func (view v2MemorySettingsView) ListYards() ([]string, error) {
-	return slices.Clone(view.yards), nil
-}
-
-func (view v2MemorySettingsView) ReadSnapshot(path string) (config.PersistentFileSnapshot, error) {
-	return view.snapshots[path], nil
-}
-
-func TestV2IngressInspectionIsReadOnlyAndBindsSourceFactsIntoPlan(t *testing.T) {
-	transition, configHome, _ := v2TransitionFixture(t, nil)
-	source := &v2IngressFixture{inspection: V2IngressInspection{
-		Operations: []V2IngressOperation{
-			{Kind: V2SourceImport, Decision: DecisionCanonicalize, Expected: digestB, Desired: digestC},
-			{Kind: V2SourceEntrypoints, Decision: DecisionCanonicalize, Expected: digestC, Desired: digestA},
-		},
-		Decisions: []RedactedDecision{
-			{Resource: "source-install.config", Scope: "source-install", Decision: DecisionCanonicalize, Result: "imported"},
-			{Resource: "source-install.entrypoints", Scope: "source-install", Decision: DecisionCanonicalize, Result: "stable-runtime"},
-		},
-		Prospective: v2DiskSettingsView{configHome: configHome, yards: []string{"hermes"}},
-	}}
-	transition.options.Ingress = source
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-
-	first, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if source.applies != 0 || source.verifies != 0 || source.observes != 0 {
-		t.Fatalf("source inspection invoked mutation methods: %#v", source)
-	}
-	if !slices.Contains(first.Decisions, source.inspection.Decisions[0]) ||
-		!slices.Contains(first.Decisions, source.inspection.Decisions[1]) {
-		t.Fatalf("source decisions are absent from the combined inspection: %#v", first.Decisions)
-	}
-
-	source.inspection.Operations[0].Expected = digestA
-	second, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Plan == first.Plan {
-		t.Fatalf("source observation did not change the combined plan: %q", first.Plan)
-	}
-	if source.applies != 0 || source.verifies != 0 || source.observes != 0 {
-		t.Fatalf("reinspection invoked source mutation methods: %#v", source)
-	}
-}
-
-func TestV2IngressInspectionNormalizationHasOneCanonicalOrder(t *testing.T) {
-	decisions := []RedactedDecision{
-		{Resource: "source-install.config", Scope: "source-install", Decision: DecisionReset, Result: "reset"},
-		{Resource: "source-install.config", Scope: "source-install", Decision: DecisionCanonicalize, Result: "imported"},
-	}
-	blockers := []Blocker{
-		{Code: CodePlanStale, Resource: "source-install.config", Message: "state changed", Retry: "run yard update again"},
-		{Code: CodeMigrationStale, Resource: "source-install.config", Message: "migration changed", Retry: "inspect source state"},
-	}
-	first, err := normalizeV2IngressInspection(V2IngressInspection{
-		Decisions: slices.Clone(decisions),
-		Blockers:  slices.Clone(blockers),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Reverse(decisions)
-	slices.Reverse(blockers)
-	second, err := normalizeV2IngressInspection(V2IngressInspection{
-		Decisions: decisions,
-		Blockers:  blockers,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(first.Decisions, second.Decisions) ||
-		!slices.Equal(first.Blockers, second.Blockers) {
-		t.Fatalf("normalization depends on adapter order:\nfirst=%#v\nsecond=%#v", first, second)
-	}
-}
-
-type v2DiskSettingsView struct {
-	configHome string
-	yards      []string
-}
-
-func (view v2DiskSettingsView) ListYards() ([]string, error) {
-	return slices.Clone(view.yards), nil
-}
-
-func (view v2DiskSettingsView) ReadSnapshot(path string) (config.PersistentFileSnapshot, error) {
-	return config.ReadPersistentFileSnapshot(view.configHome, path)
-}
-
-type v2IngressFixture struct {
-	inspection V2IngressInspection
-	actual     map[V2IngressOperationKind]Fingerprint
-	applyErr   error
-	applyHook  func(V2IngressStep) error
-	steps      []V2IngressStep
-	applies    int
-	verifies   int
-	observes   int
-}
-
-func (fixture *v2IngressFixture) Inspect(
-	context.Context,
-	*V2IngressBinding,
-) (V2IngressInspection, error) {
-	return fixture.inspection, nil
-}
-
-func (fixture *v2IngressFixture) Observe(
-	_ context.Context,
-	step V2IngressStep,
-) (Fingerprint, error) {
-	fixture.observes++
-	if actual := fixture.actual[step.Kind]; actual != "" {
-		return actual, nil
-	}
-	return digestA, nil
-}
-
-func (fixture *v2IngressFixture) Apply(_ context.Context, step V2IngressStep) error {
-	fixture.applies++
-	fixture.steps = append(fixture.steps, step)
-	actual := fixture.actual[step.Kind]
-	if actual != step.Expected && actual != step.Desired {
-		return fmt.Errorf("source apply saw third state %q", actual)
-	}
-	if fixture.applyHook != nil {
-		if err := fixture.applyHook(step); err != nil {
-			return err
-		}
-	}
-	if actual == step.Expected {
-		fixture.actual[step.Kind] = step.Desired
-	}
-	err := fixture.applyErr
-	fixture.applyErr = nil
-	return err
-}
-
-func (fixture *v2IngressFixture) Verify(_ context.Context, step V2IngressStep) error {
-	fixture.verifies++
-	fixture.steps = append(fixture.steps, step)
-	if fixture.actual[step.Kind] != step.Desired {
-		return fmt.Errorf("source verification did not reach desired state")
-	}
-	return nil
-}
-
-func v2SourceSettingsPath(configHome, yard string) string {
-	return filepath.Join(configHome, "yards", yard, "config.env")
 }

@@ -80,13 +80,10 @@ func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) in
 			}
 			return 0
 		}
-		if parsed.Mode == releasetransition.RecoveryProcessRollbackSourceCapabilities || parsed.Mode == releasetransition.RecoveryProcessCapabilities || parsed.Mode == releasetransition.RecoveryProcessLifecycleCapabilities || parsed.Mode == releasetransition.RecoveryProcessMigrationOwnerCapabilities {
+		if parsed.Mode == releasetransition.RecoveryProcessRollbackSourceCapabilities || parsed.Mode == releasetransition.RecoveryProcessCapabilities || parsed.Mode == releasetransition.RecoveryProcessLifecycleCapabilities {
 			capabilities := releasetransition.ActivationOnlyRecoveryCapabilities()
 			if parsed.Mode == releasetransition.RecoveryProcessLifecycleCapabilities {
 				capabilities = releasetransition.ActivationRecoveryLifecycleCapabilities()
-			}
-			if parsed.Mode == releasetransition.RecoveryProcessMigrationOwnerCapabilities {
-				capabilities = releasetransition.MigrationOwnerReplacementCapabilities()
 			}
 			if parsed.Mode == releasetransition.RecoveryProcessRollbackSourceCapabilities {
 				capabilities = releasetransition.RollbackSourceActivationCapabilities()
@@ -118,27 +115,26 @@ func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) in
 		cli.errorf("release transition operation context is invalid")
 		return 2
 	}
-	if err := releaseruntime.CheckSourcePolicy(ctx, request); err != nil {
+	if err := domain.CollectRefusals(releaseruntime.CheckSourcePolicy(ctx, request), cli.sourceIngressRefusal(request)); err != nil {
 		cli.errorf("release transition: %v", err)
 		return 1
 	}
 	operation := cli.releaseActivationOperation(request)
 	reconcilers := operation.releaseTransitionReconcilers(request)
 	endpointSettings := operation.resources.EndpointSettingNames()
-	ingressFactory := operation.releaseTransitionIngressFactory(request)
 	ctx = releasetransition.WithMigrationDiagnosticWriter(ctx, cli.options.Stderr)
 	response, err := releaseTransitionExecutor(
 		ctx, cli.options.RepositoryRoot, request,
 		func(plan releasetransition.PlanToken, authorization releasetransition.Authorization) bool {
 			return expectedAuthorization != "" && authorization == expectedAuthorization
-		}, reconcilers, endpointSettings, ingressFactory, recovery,
+		}, reconcilers, endpointSettings, recovery,
 	)
 	if err != nil {
 		cli.errorf("release transition: %v", err)
 		return 1
 	}
 	var publicResponse any = response
-	if recovery != nil || request.MigrationOwnerReplacement != nil {
+	if recovery != nil {
 		publicResponse = releasetransition.RecoveryProcessResponse{
 			SchemaVersion:                 releasetransition.ProcessRecoverySchemaV2,
 			ActivationReconciliationOwned: response.ActivationReconciliationOwned,
@@ -163,11 +159,10 @@ func (cli *CLI) activationReconcilers(request releasetransition.ProcessRequest) 
 		},
 		artifactDigest: request.ArtifactDigest,
 		registryDigest: request.RegistryDigest,
-		sourceIngress:  request.SourceIngress != nil,
 		deferral:       &cli.activation.pending,
 	}
 	cli.activation.pending.observe = func(ctx context.Context, releases releasetransition.ReleasePair) (releasetransition.V2ActivationObservation, error) {
-		return materialized.observe(ctx, releases, nil)
+		return materialized.observe(ctx, releases)
 	}
 	return slices.Insert(reconcilers, 1+len(cli.profileRuntimeIDs()), releasetransition.V2ActivationReconciler(materialized))
 }
@@ -206,9 +201,6 @@ type activationApplicability struct {
 	declared string
 }
 
-// desired is a stage owner's Desired. Its native observation and the
-// projection of prepared settings before their import both use it, so the
-// two cannot disagree on the same yard state.
 func (reconciler *activationStageReconciler) desired(applicability activationApplicability, target releasetransition.ReleaseID) (releasetransition.Fingerprint, error) {
 	return activationStageFingerprint(struct {
 		ID     string                      `json:"id"`
@@ -220,8 +212,6 @@ func (reconciler *activationStageReconciler) desired(applicability activationApp
 
 type activationStageReconciler struct {
 	configuration        *CLI
-	prospective          func(releasetransition.V2SettingsSnapshotView) (*activationStageReconciler, error)
-	sourceActivation     func(context.Context, releasetransition.ReleasePair, releasetransition.ReleaseLinks, releasetransition.V2SourceActivationView) (releasetransition.V2SourceActivationPlan, error)
 	id                   string
 	stage                ports.ReconcileStageID
 	inspectApplicability func(context.Context) (activationApplicability, error)
@@ -253,21 +243,6 @@ func (reconciler *activationStageReconciler) failure(phase string, err error) er
 }
 
 func (reconciler *activationStageReconciler) ID() string { return reconciler.id }
-
-func (reconciler *activationStageReconciler) ObserveProspective(ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks, view releasetransition.V2SettingsSnapshotView) (releasetransition.V2ActivationObservation, error) {
-	if view == nil || reconciler.prospective == nil {
-		return reconciler.Observe(ctx, releases, links)
-	}
-	projected, err := reconciler.prospective(view)
-	if err != nil {
-		return releasetransition.V2ActivationObservation{}, err
-	}
-	if projected != nil {
-		projected.planned = reconciler.planned
-		projected.recreation = reconciler.recreation
-	}
-	return projected.Observe(ctx, releases, links)
-}
 
 func (reconciler *activationStageReconciler) Observe(
 	ctx context.Context,
@@ -449,12 +424,42 @@ func (cli *CLI) releaseTransitionReconcilers(request releasetransition.ProcessRe
 func (cli *CLI) brokerActivationReconciler(
 	request releasetransition.ProcessRequest,
 ) releasetransition.V2ActivationReconciler {
-	return cli.brokerActivationWithFiles(request, nil)
+	const id = "test-vm-broker"
+	return &activationStageReconciler{
+		configuration: cli,
+		id:            id, stage: ports.ReconcileStageTestVMs,
+		inspectApplicability: func(ctx context.Context) (activationApplicability, error) {
+			names, err := config.YardNames(request.ConfigHome)
+			if err != nil {
+				return activationApplicability{}, err
+			}
+			return cli.brokerApplicability(ctx, id, names, func(name string) (config.Loaded, error) {
+				return cli.resolveReleaseTransitionContext(ctx, name, request.ConfigHome)
+			})
+		},
+		platform: func(ctx context.Context, applicability activationApplicability) (ports.ReconcileStageRunner, error) {
+			if applicability.target == "" {
+				return nil, errors.New("active test VM broker has no registered yard")
+			}
+			loaded, err := cli.resolveReleaseTransitionContext(ctx,
+				applicability.target,
+				request.ConfigHome,
+			)
+			if err != nil {
+				return nil, err
+			}
+			return cli.initPlatformWithDispatcher(
+				loaded,
+				[]domain.Context{loaded.Context},
+				filepath.Join(cli.options.RepositoryRoot, "bin", "yard-engine"),
+			), nil
+		},
+		authorize: cli.releaseTransitionPrivilegeAuthorization,
+	}
 }
 
 // brokerApplicability is the broker stage's applicability over a set of yard
-// names and their settings. The native observation and the projection of
-// prepared settings both use it, so both see the same deferral and state.
+// names and their settings.
 func (cli *CLI) brokerApplicability(ctx context.Context, id string, names []string, load func(string) (config.Loaded, error)) (activationApplicability, error) {
 	// Release repair leaves a deferred broker yard unread and untouched,
 	// like the materialized configuration of that yard.
@@ -470,73 +475,26 @@ func (cli *CLI) brokerApplicability(ctx context.Context, id string, names []stri
 	return applicability, err
 }
 
-func (cli *CLI) brokerActivationWithFiles(request releasetransition.ProcessRequest, files *config.ProspectiveFiles) *activationStageReconciler {
-	const id = "test-vm-broker"
-	reconciler := &activationStageReconciler{
-		configuration: cli,
-		prospective: func(view releasetransition.V2SettingsSnapshotView) (*activationStageReconciler, error) {
-			yards, err := view.ListYards()
-			if err != nil {
-				return nil, err
-			}
-			return cli.brokerActivationWithFiles(request, &config.ProspectiveFiles{Root: request.ConfigHome, Yards: yards, ReadSnapshot: view.ReadSnapshot}), nil
-		},
-		id: id, stage: ports.ReconcileStageTestVMs,
-		inspectApplicability: func(ctx context.Context) (activationApplicability, error) {
-			names, err := config.YardNames(request.ConfigHome)
-			if err != nil {
-				return activationApplicability{}, err
-			}
-			if files != nil {
-				names = append(names, files.Yards...)
-			}
-			return cli.brokerApplicability(ctx, id, names, func(name string) (config.Loaded, error) {
-				return cli.resolveReleaseTransitionContext(ctx, name, request.ConfigHome, files)
-			})
-		},
-		platform: func(ctx context.Context, applicability activationApplicability) (ports.ReconcileStageRunner, error) {
-			if applicability.target == "" {
-				return nil, errors.New("active test VM broker has no registered yard")
-			}
-			loaded, err := cli.resolveReleaseTransitionContext(ctx,
-				applicability.target,
-				request.ConfigHome, files,
-			)
-			if err != nil {
-				return nil, err
-			}
-			return cli.initPlatformWithDispatcher(
-				loaded,
-				[]domain.Context{loaded.Context},
-				filepath.Join(cli.options.RepositoryRoot, "bin", "yard-engine"),
-			), nil
-		},
-		authorize: cli.releaseTransitionPrivilegeAuthorization,
+// sourceIngressRefusal refuses to migrate a source checkout or an installation
+// older than v0.11.0; this release has no engine for either.
+func (cli *CLI) sourceIngressRefusal(request releasetransition.ProcessRequest) error {
+	if request.SourceIngress == nil {
+		return nil
 	}
-	reconciler.sourceActivation = cli.prepareBrokerSourceActivation(request, reconciler)
-	return reconciler
-}
-
-func (cli *CLI) releaseTransitionIngressFactory(
-	request releasetransition.ProcessRequest,
-) func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error) {
-	return func(_ releasetransition.ReleasePair) (releasetransition.V2Ingress, error) {
-		if request.SourceIngress != nil {
-			sourceRoot, sourceErr := filepath.EvalSymlinks(request.SourceIngress.SourceRoot)
-			runtimeRoot, runtimeErr := filepath.EvalSymlinks(request.RuntimeRoot)
-			if sourceErr == nil && runtimeErr == nil && filepath.IsAbs(sourceRoot) && filepath.IsAbs(runtimeRoot) && pathWithinCLI(sourceRoot, runtimeRoot) {
-				return nil, errors.New("source ingress path is inside the runtime root")
-			}
-			// Bootstrap passes a diagnostic class beside the descriptor in the
-			// inherited environment; missing/unknown classes stay non-destructive.
-			if cli.baseEnv["SUBYARD_SOURCE_INGRESS_V1_CLASS"] == "legacy" {
-				return nil, errors.New(releaseruntime.LegacyReinstallGuidance)
-			}
-			return nil, fmt.Errorf("entrypoints point at the checkout %s; if this is an installation older than v0.11.0, see docs/reference/legacy-migration-support.md", request.SourceIngress.SourceRoot)
-		}
-
-		return &migration.V2CompatibilityIngress{}, nil
+	if err := request.SourceIngress.Validate(); err != nil {
+		return fmt.Errorf("source ingress descriptor is invalid: %w", err)
 	}
+	sourceRoot, sourceErr := filepath.EvalSymlinks(request.SourceIngress.SourceRoot)
+	runtimeRoot, runtimeErr := filepath.EvalSymlinks(request.RuntimeRoot)
+	if sourceErr == nil && runtimeErr == nil && filepath.IsAbs(sourceRoot) && filepath.IsAbs(runtimeRoot) && pathWithinCLI(sourceRoot, runtimeRoot) {
+		return errors.New("source ingress path is inside the runtime root")
+	}
+	// Bootstrap passes a diagnostic class beside the descriptor in the
+	// inherited environment; missing/unknown classes stay non-destructive.
+	if cli.baseEnv["SUBYARD_SOURCE_INGRESS_V1_CLASS"] == "legacy" {
+		return errors.New(releaseruntime.LegacyReinstallGuidance)
+	}
+	return fmt.Errorf("entrypoints point at the checkout %s; if this is an installation older than v0.11.0, see docs/reference/legacy-migration-support.md", request.SourceIngress.SourceRoot)
 }
 
 func (cli *CLI) powerActivationReconciler(
@@ -558,7 +516,7 @@ func (cli *CLI) powerActivationReconciler(
 			}
 			// Host power serves the yards that load. A yard whose own configuration
 			// is invalid is reported by the yard-scoped owners, not here.
-			loaded, targets, _, err := operation.tolerantActivationTargets(ctx, "default", request.ConfigHome, true, nil, false)
+			loaded, targets, _, err := operation.tolerantActivationTargets(ctx, "default", request.ConfigHome, true, false)
 			if err != nil {
 				return nil, err
 			}
@@ -648,19 +606,16 @@ func inspectPowerActivationApplicability(
 }
 
 type materializedConfigActivationReconciler struct {
-	cli                       *CLI
-	yard                      string
-	configHome                string
-	goal                      releasetransition.Goal
-	artifactDigest            releasetransition.Fingerprint
-	registryDigest            releasetransition.Fingerprint
-	allLocal                  bool
-	scopeResolved             bool
-	integrationPlans          map[string]reconcileruntime.IntegrationPlan
-	sourceIngress             bool
-	projectedIntegrationPlans bool
-	projectedUnavailable      map[string]projectedIntegrationUnavailable
-	recoveryApply             *configApplyExecution
+	cli              *CLI
+	yard             string
+	configHome       string
+	goal             releasetransition.Goal
+	artifactDigest   releasetransition.Fingerprint
+	registryDigest   releasetransition.Fingerprint
+	allLocal         bool
+	scopeResolved    bool
+	integrationPlans map[string]reconcileruntime.IntegrationPlan
+	recoveryApply    *configApplyExecution
 	// deferral records the yards this owner defers for pending configuration;
 	// it is the activation's shared record when the owner belongs to one.
 	deferral *pendingYardDeferral
@@ -828,7 +783,6 @@ func (err materializedConfigActivationError) ActivationDiagnostic() (string, str
 type integrationActivationFailure struct {
 	cause      error
 	stage      string
-	projected  bool
 	comparison *integrationComparison
 }
 
@@ -858,7 +812,7 @@ func integrationActivationRetry(cause error, retry string) string {
 	return retry
 }
 func (failure *integrationActivationFailure) diagnostic() string {
-	text := fmt.Sprintf(" (stage=%s projected=%t", failure.stage, failure.projected)
+	text := fmt.Sprintf(" (stage=%s", failure.stage)
 	if facts := failure.comparison; facts != nil {
 		text += fmt.Sprintf(" fingerprint_equal=%t scope_equal=%t approved_changed=%t fresh_changed=%t plan_stale=%t",
 			facts.fingerprintEqual, facts.scopeEqual, facts.approvedChanged, facts.freshChanged, errors.Is(failure.cause, domain.ErrPlanStale))
@@ -924,32 +878,14 @@ func (reconciler *materializedConfigActivationReconciler) Observe(
 	if kept, ok := reconciler.pendingDeferral().take(releases); ok {
 		return kept.observation, kept.err
 	}
-	return reconciler.observe(ctx, releases, nil)
-}
-
-func (reconciler *materializedConfigActivationReconciler) ObserveProspective(
-	ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks,
-	view releasetransition.V2SettingsSnapshotView,
-) (releasetransition.V2ActivationObservation, error) {
-	if view == nil {
-		return reconciler.Observe(ctx, releases, links)
-	}
-	reconciler.pendingDeferral().take(releases)
-	yards, err := view.ListYards()
-	if err != nil {
-		return releasetransition.V2ActivationObservation{}, err
-	}
-	return reconciler.observe(ctx, releases, &config.ProspectiveFiles{Root: reconciler.configHome, ReadSnapshot: view.ReadSnapshot, Yards: yards})
+	return reconciler.observe(ctx, releases)
 }
 
 func (reconciler *materializedConfigActivationReconciler) observe(
-	ctx context.Context, releases releasetransition.ReleasePair, files *config.ProspectiveFiles,
+	ctx context.Context, releases releasetransition.ReleasePair,
 ) (releasetransition.V2ActivationObservation, error) {
 	if reconciler == nil || reconciler.cli == nil {
 		return releasetransition.V2ActivationObservation{}, errors.New("materialized config reconciler is unavailable")
-	}
-	if err := reconciler.verifyProjectedUnavailable(ctx); err != nil {
-		return releasetransition.V2ActivationObservation{}, err
 	}
 	yard := reconciler.yard
 	if yard == "" {
@@ -965,7 +901,7 @@ func (reconciler *materializedConfigActivationReconciler) observe(
 		yard = "default"
 	}
 	operation := reconciler.operation()
-	_, targets, yardRefusals, err := operation.tolerantActivationTargets(ctx, yard, reconciler.configHome, reconciler.allLocal, files, true)
+	_, targets, yardRefusals, err := operation.tolerantActivationTargets(ctx, yard, reconciler.configHome, reconciler.allLocal, true)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, (materializedConfigActivationError{err, yard, "local yard configurations", "config status --all-local", "inspect", reconciler.configHome}).collected()
 	}
@@ -995,11 +931,7 @@ func (reconciler *materializedConfigActivationReconciler) observe(
 			continue
 		}
 		consequences = append(consequences, target.Loaded.IntegrationSelectionExplanation(), target.Loaded.EnvironmentProfileSelectionExplanation())
-		var reader func(config.MaterializedAsset) ([]byte, error)
-		if files != nil {
-			reader = files.ReadAsset
-		}
-		integrationScope, managedPaths, err := operation.materializedIntegrationScope(target.Loaded, reader)
+		integrationScope, managedPaths, err := operation.materializedIntegrationScope(target.Loaded)
 		if err != nil {
 			refusals = materializedConfigActivationError{err, target.Name, "integration scope", "integration status", "inspect", reconciler.configHome}.appendTo(refusals)
 			continue
@@ -1009,10 +941,6 @@ func (reconciler *materializedConfigActivationReconciler) observe(
 		spans[len(spans)-1].deferred = &config.MaterializationActivationTarget{Name: target.Name,
 			Assessment: config.MaterializationAssessment{State: "deferred", DesiredFingerprint: assessment.DesiredFingerprint}, IntegrationScope: integrationScope}
 		platform := operation.initPlatform(target.Loaded, nil)
-		if runtime, ok := platform.(reconcileruntime.Runtime); ok && files != nil {
-			runtime.SourceReader = files.ReadAsset
-			platform = runtime
-		}
 		integration := reconcileruntime.IntegrationPlan{}
 		if _, ok := platform.(reconcileruntime.Runtime); ok && target.Loaded.Integrations.AllowsCodingTools {
 			if assessment.State == "drift" || assessment.State == "converged" {
@@ -1041,7 +969,7 @@ func (reconciler *materializedConfigActivationReconciler) observe(
 		// pending yard init could not retire: that would discard the operator's change.
 		if reconciler.cli.activation != nil && reconciler.cli.activation.repair &&
 			integration.Changed {
-			if err := operation.pendingInitIntegrationRefusal(ctx, target, reconciler.configHome, files); err != nil {
+			if err := operation.pendingInitIntegrationRefusal(ctx, target, reconciler.configHome); err != nil {
 				refusals = append(refusals, err)
 			}
 		}
@@ -1065,9 +993,9 @@ func (reconciler *materializedConfigActivationReconciler) observe(
 			IntegrationScope: integrationScope, IntegrationFingerprint: integration.Fingerprint, IntegrationChanged: integrationChanged,
 		})
 	}
-	// Only release repair of the active release defers. Any other activation,
-	// including a prospective source publication, stops with the findings.
-	deferring := reconciler.cli.activation != nil && reconciler.cli.activation.repair && files == nil
+	// Only release repair of the active release defers. Any other activation
+	// stops with the findings.
+	deferring := reconciler.cli.activation != nil && reconciler.cli.activation.repair
 	pending, err := reconciler.deferPendingYards(refusals, spans, &activationTargets, &consequences, deferring)
 	if err != nil {
 		// The yards observed beside the refused ones keep their drift.
@@ -1516,7 +1444,7 @@ func (reconciler *materializedConfigActivationReconciler) resolveScope(
 	}
 	var err error
 	reconciler.allLocal, err = reconciler.cli.activation.materializedScope(reconciler.cli, releases,
-		reconciler.configHome, reconciler.goal, reconciler.artifactDigest, reconciler.registryDigest, reconciler.sourceIngress)
+		reconciler.configHome, reconciler.goal, reconciler.artifactDigest, reconciler.registryDigest)
 	reconciler.scopeResolved = err == nil
 	return err
 }
@@ -1692,7 +1620,7 @@ func (reconciler *materializedConfigActivationReconciler) Reconcile(
 // native integration effects, materialized refresh and every freshness check.
 // Yards the latest observation deferred are left out, so no effect reaches them.
 func (reconciler *materializedConfigActivationReconciler) configTargets(ctx context.Context, operation *CLI, loaded config.Loaded, allLocal bool) ([]configTarget, error) {
-	_, targets, err := operation.releaseActivationTargets(ctx, loaded.Context.YardName, reconciler.configHome, allLocal, nil)
+	_, targets, err := operation.releaseActivationTargets(ctx, loaded.Context.YardName, reconciler.configHome, allLocal)
 	if err != nil {
 		return nil, err
 	}
@@ -1773,8 +1701,8 @@ func (cli *CLI) resolveInstalledReleaseContext(ctx context.Context, yard, home s
 	return loaded, err
 }
 
-func (cli *CLI) releaseActivationTargets(ctx context.Context, yard, home string, allLocal bool, files *config.ProspectiveFiles) (config.Loaded, []configTarget, error) {
-	loaded, err := cli.resolveReleaseTransitionContext(ctx, yard, home, files)
+func (cli *CLI) releaseActivationTargets(ctx context.Context, yard, home string, allLocal bool) (config.Loaded, []configTarget, error) {
+	loaded, err := cli.resolveReleaseTransitionContext(ctx, yard, home)
 	if err != nil {
 		return loaded, nil, err
 	}
@@ -1821,19 +1749,11 @@ func executeReleaseTransitionRequest(
 	verifyAuthorization func(releasetransition.PlanToken, releasetransition.Authorization) bool,
 	reconcilers []releasetransition.V2ActivationReconciler,
 	endpointSettings []string,
-	ingressFactory func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error),
 	recoveryRequests ...*releasetransition.ActivationOnlyRecoveryRequest,
 ) (releasetransition.ProcessResponse, error) {
 	if request.SchemaVersion != releasetransition.ProcessProtocolSchemaV1 ||
 		(request.Mode != releasetransition.ProcessInspect && request.Mode != releasetransition.ProcessConverge) {
 		return releasetransition.ProcessResponse{}, errors.New("unsupported release transition process request")
-	}
-	if request.SourceIngress != nil {
-		if err := request.SourceIngress.Validate(); err != nil {
-			return releasetransition.ProcessResponse{}, fmt.Errorf(
-				"source ingress descriptor is invalid: %w", err,
-			)
-		}
 	}
 	if !filepath.IsAbs(repositoryRoot) || !filepath.IsAbs(request.RuntimeRoot) ||
 		!filepath.IsAbs(request.ConfigHome) {
@@ -1880,13 +1800,6 @@ func executeReleaseTransitionRequest(
 		SchemaVersion:                 releasetransition.ProcessProtocolSchemaV1,
 		ActivationReconciliationOwned: len(reconcilers) != 0,
 	}
-	var ingress releasetransition.V2Ingress
-	if ingressFactory != nil {
-		ingress, err = ingressFactory(releases)
-		if err != nil {
-			return releasetransition.ProcessResponse{}, err
-		}
-	}
 	transitionOptions := candidateTransitionOptions(request, releasetransition.V2Options{
 		ConfigHome: request.ConfigHome, Releases: releases, Direction: request.Direction,
 		OperatorHome:       os.Getenv("SUBYARD_OPERATOR_HOME"),
@@ -1898,7 +1811,7 @@ func executeReleaseTransitionRequest(
 		ActivateLinks: func(_ context.Context, pair releasetransition.ReleasePair) (releasetransition.ReleaseLinks, error) {
 			return links.Activate(pair)
 		},
-		Reconcilers: reconcilers, Ingress: ingress,
+		Reconcilers: reconcilers,
 		// Source admission validates retained endpoint recovery records.
 		RegisteredEndpointSettings: endpointSettings,
 		ReleaseRetention:           links,
@@ -2008,7 +1921,6 @@ func candidateTransitionOptions(
 	request releasetransition.ProcessRequest,
 	options releasetransition.V2Options,
 ) releasetransition.V2Options {
-	options.SourceIngress = request.SourceIngress
 	options.Replacement = request.Replacement
 	options.CandidateVersion = Version
 	return options
@@ -2043,6 +1955,16 @@ func readReleaseTransitionGrant() (releasetransition.Authorization, error) {
 	return releasetransition.Authorization(payload), nil
 }
 
+// Desired integration identity belongs to the loaded declarations, independently
+// of the platform that supplies native observation and reconciliation.
+func (cli *CLI) materializedIntegrationScope(loaded config.Loaded) (string, []string, error) {
+	if !loaded.Integrations.AllowsCodingTools {
+		return "", nil, nil
+	}
+	runtime := reconcileruntime.Runtime{RepositoryRoot: cli.options.RepositoryRoot, Environment: environmentList(loaded.Environment, nil), Yard: loaded.Context, Integrations: loaded.Catalog.Integrations()}
+	return runtime.IntegrationScope()
+}
+
 func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTarget(ctx context.Context, operation *CLI, target configTarget) (err error) {
 	approved, selected := reconciler.integrationPlans[target.Name]
 	if !selected {
@@ -2052,7 +1974,7 @@ func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTa
 	var comparison *integrationComparison
 	defer func() {
 		if err != nil {
-			err = &integrationActivationFailure{cause: err, stage: stage, projected: reconciler.projectedIntegrationPlans, comparison: comparison}
+			err = &integrationActivationFailure{cause: err, stage: stage, comparison: comparison}
 		}
 	}()
 	platform := operation.initPlatform(target.Loaded, nil)
@@ -2074,18 +1996,12 @@ func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTa
 		return err
 	}
 	defer unlock()
-	if !reconciler.projectedIntegrationPlans {
-		stage = "legacy-adoption"
-		platform, _, err = prepareLegacyIntegrationAdoption(ctx, target.Loaded.Integrations, platform)
-		if err != nil {
-			return err
-		}
+	stage = "legacy-adoption"
+	platform, _, err = prepareLegacyIntegrationAdoption(ctx, target.Loaded.Integrations, platform)
+	if err != nil {
+		return err
 	}
 	runtime := platform.(reconcileruntime.Runtime)
-	if reconciler.projectedIntegrationPlans {
-		runtime.AdoptLegacyIntegrations = approved.AdoptionFingerprint != ""
-		runtime.LegacyIntegrationFingerprint = approved.AdoptionFingerprint
-	}
 	stage = "observe-fresh"
 	plan, err := runtime.IntegrationPlan(ctx)
 	if err != nil {
@@ -2096,16 +2012,9 @@ func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTa
 	if err != nil {
 		return err
 	}
-	if reconciler.projectedIntegrationPlans {
-		stage = "compare-projected"
-		if err := reconcileruntime.CheckIntegrationPlan(approved, compared); err != nil {
-			return err
-		}
-	} else {
-		stage = "compare-exact"
-		if compared.Fingerprint != approved.Fingerprint {
-			return fmt.Errorf("%w: yard %s integrations changed", domain.ErrPlanStale, target.Name)
-		}
+	stage = "compare-exact"
+	if compared.Fingerprint != approved.Fingerprint {
+		return fmt.Errorf("%w: yard %s integrations changed", domain.ErrPlanStale, target.Name)
 	}
 	stage, comparison = "apply", nil
 	return runtime.ApplyIntegrations(ctx, plan)
