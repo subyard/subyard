@@ -16,6 +16,7 @@ cleanup||@cleanup||forward|mutate|dynamic|public|lifecycle|simple|cleanup [--sof
 logs||@logs||forward|read|never|public|lifecycle|simple|logs|tail yard runtime logs or show host update/audit/RPC error history|-f -n --updates --audit --rpc --yes --help|
 usage||@usage||forward|read|never|public|lifecycle|simple|usage [args]|show coding-agent token usage|--help|
 keys||@keys||forward|mutate|dynamic|public|lifecycle|keys|keys [command]|manage the host-only encrypted and versioned credential ledger|--kind --zone --consumer --file --local-only --exclusive --dry-run --manual-only --all --now --yes --help|trust untrust add import list status history sync auto-sync materialize rotate rollback revoke delete resolve move
+access||@access||forward|mutate|dynamic|public|lifecycle|simple|access <command>|let other computers into the yard by SSH key, list them and take access back|--key --label --json --yes --help|add list revoke
 ssh-agent||@ssh-agent||deny|mutate|dynamic|public|lifecycle|ssh-agent|ssh-agent <command>|grant temporary host SSH-key access to the yard and Orca|--key --ttl --json --yes --help|unlock status lock
 shell||@shell||forward|mutate|never|public|lifecycle|project-shell|shell [project]|open a dev shell, optionally in a project directory|--root --yes --help|
 provision||@provision||forward|mutate|dynamic|public|lifecycle|profiles|provision [profile]|enable a profile, reconcile the yard and install its toolchain|-l --list --scope --yes --help|
@@ -45,7 +46,7 @@ integration||@integration||forward|mutate|dynamic|public|lifecycle|integration|i
 profile||@profile||deny|mutate|dynamic|public|lifecycle|profile|profile <command> [id]|list profiles or manage one profile without yard init|--json --scope --local --git --yes --help|list enable disable setup status
 config||@config||local|mutate|dynamic|public|lifecycle|config|config <command>|inspect, author, sync and reconcile Subyard settings|--all-local --json --check --adopt --host-id --checkout --offline --apply --init --scope --local --git -m --message --yes --help|fields show paths validate repair-alias reduce-selection set unset import edit repair-registration status apply sync
 help||@help||local|read|never|hidden|internal|none|help|show top-level help||
-rpc||@rpc||local|mutate|dynamic|hidden|internal|none|rpc --stdio|serve the versioned local RPC protocol|--stdio|
+rpc||@rpc||local|mutate|dynamic|hidden|internal|none|rpc --stdio|serve the versioned local RPC protocol|--stdio --protected-input|
 svc|resource|@resource||forward|mutate|dynamic|hidden|internal|resource|svc <resource> <verb>|dispatch a profile resource by registry name|--yes --help|
 _info||@info||local|read|never|hidden|internal|none|_info|machine-readable owner probe||
 _authorize||@authorize||forward|mutate|dynamic|hidden|internal|none|_authorize|authorize a controller key inside a yard||

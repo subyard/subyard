@@ -25,6 +25,9 @@ import (
 type HostCheck interface {
 	// Observe reports the findings of an installation, not of a new yard.
 	Observe(context.Context) []domain.Inspected
+	// Report returns the observed findings, met requirements included and
+	// without host paths.
+	Report(context.Context) ([]domain.HostFinding, error)
 	// Preflight writes its findings and returns domain.ErrHostNotReady for a
 	// hard requirement that is not met.
 	Preflight(context.Context) error

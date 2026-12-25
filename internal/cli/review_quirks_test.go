@@ -93,6 +93,7 @@ func TestIncusPlanningFailuresKeepOperationStatus(t *testing.T) {
 func TestCoreFamilyUsageRefusals(t *testing.T) {
 	// Missing forms are listed only for an invocation that requires an operand.
 	cases := []struct{ unknown, missing string }{
+		{"access bogus", "access add"},
 		{"_authorize --bogus", ""},
 		{"check --bogus", ""},
 		{"cleanup --bogus", ""},

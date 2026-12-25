@@ -200,15 +200,19 @@ func TestCodecHandlesPartialIOAndOversize(t *testing.T) {
 	if err := codec.Write(Response{Version: 1, Type: "response", ID: "one"}); err != nil {
 		t.Fatal(err)
 	}
-	reader := NewCodec(&oneByteReader{value: writer.value}, io.Discard)
-	response, err := reader.ReadResponse()
-	if err != nil || response.ID != "one" {
-		t.Fatalf("partial frame failed: %#v, %v", response, err)
-	}
 	header := make([]byte, 4)
 	binary.BigEndian.PutUint32(header, MaxFrameSize+1)
-	if _, err := NewCodec(strings.NewReader(string(header)), io.Discard).ReadRequest(); err == nil {
-		t.Fatal("oversized frame was accepted")
+	for name, open := range map[string]func(io.Reader, io.Writer) *Codec{"session": NewCodec, "stream": NewStreamCodec} {
+		response, err := open(&oneByteReader{value: writer.value}, io.Discard).ReadResponse()
+		if err != nil || response.ID != "one" {
+			t.Fatalf("%s: partial frame failed: %#v, %v", name, response, err)
+		}
+		if _, err := open(strings.NewReader(string(header)), io.Discard).ReadRequest(); err == nil {
+			t.Fatalf("%s: oversized frame was accepted", name)
+		}
+		if _, err := open(bytes.NewReader(writer.value[:9]), io.Discard).ReadRequest(); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("%s: a cut frame: %v", name, err)
+		}
 	}
 }
 

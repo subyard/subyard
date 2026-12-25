@@ -292,6 +292,39 @@
         "owner-services"
       ],
       "deprecated": null
+    },
+    "yard-access-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "host-sync-history-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "host-check-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "operation-input-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
     }
   },
   "methods": {
@@ -384,6 +417,15 @@
     },
     "yard.readiness": {
       "capability": "yard-readiness-detail-v1"
+    },
+    "access.list": {
+      "capability": "yard-access-v1"
+    },
+    "host.sync.history": {
+      "capability": "host-sync-history-v1"
+    },
+    "host.check": {
+      "capability": "host-check-v1"
     }
   },
   "errorCodes": {
@@ -648,6 +690,9 @@
     },
     "incus.network-acl": {
       "since": 3
+    },
+    "input.ready": {
+      "since": 7
     }
   }
 }

@@ -2188,6 +2188,29 @@ func TestNativeAuthorizeValidatesAndWritesOneControllerKey(t *testing.T) {
 		fakeIncus.ExecCalls[0].Request.Environment["DEV_USER"] != "dev" {
 		t.Fatalf("unexpected authorize request: %#v", fakeIncus.ExecCalls)
 	}
+	// A last line without a newline must not swallow the new key.
+	home, bin := testkit.TempDir(t), testkit.TempDir(t)
+	for name, script := range map[string]string{
+		"getent": "echo 'dev:x:1:1::" + home + ":'", "install": `for path; do :; done; mkdir -p "$path"`, "chown": "exit 0",
+	} {
+		testkit.WriteFile(t, filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755)
+	}
+	authorized := filepath.Join(home, ".ssh", "authorized_keys")
+	if err := os.Mkdir(filepath.Dir(authorized), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, authorized, []byte("previous"), 0o600)
+	for range 2 {
+		request := fakeIncus.ExecCalls[0].Request
+		command := exec.Command(request.Command[0], request.Command[1:]...)
+		command.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "DEV_USER=dev", "PUBKEY=" + key}
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+	}
+	if contents, _ := os.ReadFile(authorized); string(contents) != "previous\n"+key+"\n" {
+		t.Fatalf("authorized_keys=%q", contents)
+	}
 }
 
 func TestNativeStatusUsesTypedPortsAndRendersParityFields(t *testing.T) {

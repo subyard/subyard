@@ -253,7 +253,7 @@ func (cli *CLI) prepareConfigSyncPush(
 		if message == "" {
 			message = "Remove owner-local SSH ports from versioned settings"
 		}
-		if err := cli.configGitRun(ctx, repository.checkout, "commit", "--quiet", "-m", message); err != nil {
+		if err := cli.configGitRun(ctx, repository.checkout, "commit", "--quiet", "-m", message, "-m", configsync.WriterTrailer+": "+syncState.HostID); err != nil {
 			prepared.cleanup(cli, ctx)
 			return nil, fmt.Errorf("create configuration commit: %w", err)
 		}

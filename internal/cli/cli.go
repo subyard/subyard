@@ -1198,6 +1198,7 @@ home="$(getent passwd "$DEV_USER" | cut -d: -f6)"
 install -d -m 700 -o "$DEV_USER" -g "$DEV_USER" "$home/.ssh"
 ak="$home/.ssh/authorized_keys"
 touch "$ak"
+[ -z "$(tail -c 1 "$ak")" ] || printf '\n' >> "$ak"
 if grep -qxF "$PUBKEY" "$ak"; then printf already; else printf '%s\n' "$PUBKEY" >> "$ak"; printf added; fi
 chmod 600 "$ak"
 chown "$DEV_USER:$DEV_USER" "$ak"`},
@@ -2430,8 +2431,13 @@ func environmentList(values map[string]string, extra map[string]string) []string
 }
 
 func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) int {
-	if len(arguments) != 1 || arguments[0] != "--stdio" {
-		cli.errorf("rpc requires exactly --stdio")
+	if len(arguments) != 1 || arguments[0] != "--stdio" && arguments[0] != "--protected-input" {
+		cli.errorf("rpc requires exactly --stdio or --protected-input")
+		return 2
+	}
+	protected := arguments[0] == "--protected-input"
+	if file, ok := cli.options.Stdin.(*os.File); protected && ok && term.IsTerminal(int(file.Fd())) {
+		cli.errorf("rpc --protected-input is for programs and does not read a terminal; run yard keys")
 		return 2
 	}
 	loaded, err := cli.loadContext(yard)
@@ -2460,6 +2466,9 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 		audit.RPCErrorLog{Home: home, BeforeWrite: cli.sessionLogAdmission(home)}, session, cli.hostErrorsPublisher())
 	// Runs after Serve has joined the handlers and session writer.
 	defer closeRecorder()
+	if protected {
+		return cli.serveProtectedInput(ctx, handler, recorder)
+	}
 	served := rpc.Session{Handler: recorder,
 		EngineVersion: Version, Capabilities: rpc.CapabilitiesForSession("workspace"), DrainOnEOF: true}
 	if ownerServicesOnly {
@@ -2594,7 +2603,7 @@ func (recorder rpcErrorRecorder) Handle(ctx context.Context, call rpc.Call, emit
 		code, message = rpc.FaultOf(ctx, err).Code, err.Error()
 	}
 	recorder.recordOutcome(call, yard, code, message)
-	return result, err
+	return result, withHostRefusals(ctx, err)
 }
 
 func (recorder rpcErrorRecorder) recordOutcome(call rpc.Call, yard domain.Context, code rpc.ErrorCode, message string) {
@@ -2617,11 +2626,14 @@ type rpcHandler struct {
 	cli                 *CLI
 	loaded              config.Loaded
 	plansMu             sync.Mutex
+	historyMu           sync.Mutex
 	plans               map[string]*preparedCommand
 	exactPlans          map[string]appoperation.ExactPlan
 	activeProjectCopies map[string]activeProjectCopy
 	executingPlans      map[string]struct{}
 	clock               func() time.Time
+	// input is the value of the one operation of rpc --protected-input.
+	input *protectedInput
 }
 
 type activeProjectCopy struct {
@@ -2697,7 +2709,9 @@ func operationRPCError(fallback rpc.ErrorCode, err error) *rpc.Error {
 		domain.ActionPolicyErrorClass(err) == domain.ActionPolicyInvalid {
 		code = rpc.CodeActionPolicyInvalid
 	}
-	return rpc.RefusalError(code, err.Error(), configRefusalData(err))
+	data := configRefusalData(err)
+	data.Refusals = append(data.Refusals, hostRefusals(err)...)
+	return rpc.RefusalError(code, err.Error(), data)
 }
 
 func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.Emit) (any, error) {
@@ -2770,6 +2784,12 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			TargetYard *string                    `json:"targetYard,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
+			if handler.input != nil { // The decoder quotes its input, which may be a misplaced value.
+				return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "plan takes command, arguments, exact and stepSchema"}
+			}
+			return nil, err
+		}
+		if err := handler.requireActiveRelease(); err != nil {
 			return nil, err
 		}
 		if params.StepSchema < 0 || params.StepSchema > 1 || params.StepSchema != 0 && !params.Exact {
@@ -2853,7 +2873,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else {
 			prepared, err = operationCLI.prepareCommand(ctx, prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
-				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true,
+				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true, Input: handler.input,
 			})
 		}
 		if err != nil {
@@ -2905,14 +2925,21 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 
 	case rpc.MethodOperationExecute:
 		var params struct {
-			Confirmed bool   `json:"confirmed"`
-			Digest    string `json:"digest,omitempty"`
+			Confirmed  bool            `json:"confirmed"`
+			Digest     string          `json:"digest,omitempty"`
+			InputBytes json.RawMessage `json:"inputBytes,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
 			return nil, err
 		}
+		if params.InputBytes != nil && handler.input == nil {
+			return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "inputBytes belongs to yard rpc --protected-input"}
+		}
 		if !params.Confirmed {
 			return nil, &rpc.Error{Code: rpc.CodeConfirmationRequired, Message: "execute requires confirmed=true"}
+		}
+		if err := handler.requireActiveRelease(); err != nil {
+			return nil, err
 		}
 		handler.plansMu.Lock()
 		planned, ok := handler.plans[call.OperationID]
@@ -2946,6 +2973,15 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else if params.Digest != "" || planned.Definition.Family == command.FamilyIntegration {
 			return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "no exact plan is bound to this operation"}
 		}
+		var history *releaseHistoryToken
+		if handler.input != nil {
+			// The client may send the value long after the admission, so Execute
+			// compares the history read before it under the owner barrier.
+			var err error
+			if history, err = planned.CLI.readReleaseHistory(); err != nil {
+				return nil, operationRPCError(rpcMutationGateFailedCode, err)
+			}
+		}
 		planAdmission := planned.gateAdmission()
 		planned.CLI.gateAdmitted = planAdmission
 		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, classify(planned.Definition, rpcCoreDefinition(planned.CLI, planned.Definition), planned.Arguments, true), true); fault != nil {
@@ -2961,6 +2997,19 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if planned.Plan.Target == domain.TargetRemoteOwner {
 			return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "execute this plan through owner-host SSH stdio"}
 		}
+		if handler.input != nil {
+			// A repair inspects the release again in Execute, which a process that
+			// holds a value cannot do. No keys operation is one.
+			if planned.gateRecord.repair() || planned.gatePlanned != nil {
+				return nil, operationRPCError(rpcMutationGateFailedCode, errors.New("the release needs repair first; run yard migrate --check"))
+			}
+			if history != nil {
+				planned.gatePlanned = &gateAdmission{history: *history}
+			}
+			if err := handler.input.obtain(); err != nil {
+				return nil, err
+			}
+		}
 		orchestrator := planned.CLI.operationOrchestrator(
 			call.OperationID, planned.Loaded, rpcOperationEvents{emit: emit}, &planned.Definition,
 		)
@@ -2968,6 +3017,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
+		planned.sessionRelease = handler.requireActiveRelease
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
 		// Execute recorded the change under the barrier; refresh in the background.
 		handler.cli.readiness().RefreshRecorded()
@@ -3010,7 +3060,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			retainCopy = true
 		}
 
-		return map[string]any{"plan": plan, "result": result}, nil
+		return map[string]any{"plan": plan, "result": handler.cli.withFollowUps(result)}, nil
 	case rpc.MethodProjectCopyFinalize:
 		var params struct {
 			Digest string `json:"digest"`
@@ -3128,16 +3178,32 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.settingsValidate())
+	case rpc.MethodAccessList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.accessList(ctx))
 	case rpc.MethodHostList:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.hostList())
+	case rpc.MethodHostCheck:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostCheck(ctx))
 	case rpc.MethodHostSyncStatus:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.hostSyncStatus(ctx))
+	case rpc.MethodHostSyncHistory:
+		var params ownerapi.SyncHistoryParams
+		if err := decodeRPCParams(call.Params, &params); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostSyncHistory(ctx, params))
 	case rpc.MethodReleaseReadiness:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

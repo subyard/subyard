@@ -34,7 +34,7 @@ func ownerPreparedInvocation(definition command.Definition, arguments []string) 
 		return false
 	}
 	switch definition.Family {
-	case command.FamilyIntegration, command.FamilyInit, command.FamilyLifecycle, command.FamilyTeardown, command.FamilyService:
+	case command.FamilyAccess, command.FamilyIntegration, command.FamilyInit, command.FamilyLifecycle, command.FamilyTeardown, command.FamilyService:
 		return true
 	case command.FamilyProvision:
 		return !grammar.ProvisionList(arguments)
@@ -112,6 +112,11 @@ func (prepared *preparedCommand) prepareRemoteOperation(ctx context.Context) err
 	}
 	if (prepared.Definition.Family == command.FamilyService || prepared.Definition.Family == command.FamilyTestVMs) && !slices.Contains(session.Capabilities(), ownerServicesCapability) {
 		return errors.New("owner service routing unavailable; update Subyard on the owner host")
+	}
+	if prepared.Definition.Family == command.FamilyAccess {
+		if done, err := prepared.prepareRemoteAccess(ctx, session); done || err != nil {
+			return err
+		}
 	}
 	if err = session.RequireOperationSteps(); err != nil {
 		return err

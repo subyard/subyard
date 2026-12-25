@@ -2,7 +2,7 @@
 exit: 2
 --- stdout
 --- stderr
-yard: rpc requires exactly --stdio
+yard: rpc requires exactly --stdio or --protected-input
 --- effects
 file $DATA created dir
 file $DATA/logs created dir

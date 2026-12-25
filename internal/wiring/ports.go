@@ -157,6 +157,11 @@ func (Native) SpaceCache(executor ports.InstanceExecutor, now func() time.Time) 
 // HostRebootReminder is the reboot this host still needs.
 func (Native) HostRebootReminder() string { return hostruntime.LocalNetworkManagerReminder() }
 
+// HostRebootRequired is HostRebootReminder without the notice that init resolves.
+func (Native) HostRebootRequired() string {
+	return hostruntime.RebootRequired(hostruntime.LocalNetworkManagerReminder())
+}
+
 // HostCheck checks this host for yard and its neighbours.
 func (Native) HostCheck(yard domain.Context, yards []domain.Context, environment map[string]string, incus ports.Incus, output io.Writer) installation.HostCheck {
 	return hostCheck{hostruntime.HostCheck{Yard: yard, Yards: yards, Environment: environment, Incus: incus, Output: output}}

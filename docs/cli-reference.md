@@ -148,6 +148,14 @@ Profile consumer: qa-secrets (* zone).
 Profile consumer: qa-pool (* zone).
 ```
 
+## access
+
+let other computers into the yard by SSH key, list them and take access back.
+
+```text
+Usage: yard access add --key <public key> --label <name> | list [--json] | revoke <fingerprint>
+```
+
 ## ssh-agent
 
 grant temporary host SSH-key access to the yard and Orca.

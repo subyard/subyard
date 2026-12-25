@@ -26,10 +26,12 @@ type configSyncExecution struct {
 	run               func(context.Context, *CLI, domain.AdapterRequest) (configsync.Plan, error)
 }
 
+// configSyncMetadata shows a skipped step with one state: nothing changes there,
+// so the observed state is the desired one.
 func configSyncMetadata(id, target, before, desired, consequence string, changed bool) domain.OperationStep {
-	decision := domain.StepSkip
-	if changed {
-		decision = domain.StepApply
+	decision := domain.StepApply
+	if !changed {
+		decision, before = domain.StepSkip, desired
 	}
 	return domain.OperationStep{ID: "config.sync." + id, Target: target, Observed: before, Desired: desired, Decision: decision,
 		Preconditions: []string{"native source registration, checkout and exact upstream remain captured"}, Verify: "read native registration and checkout facts against the approved target", Consequence: consequence}
@@ -288,8 +290,13 @@ func (prepared *preparedCommand) prepareConfigPull(ctx context.Context, argument
 		return err
 	}
 	prepared.closeResource = func() error { native.cleanup(cli, context.Background()); release(); return nil }
+	// A checkout that is only ahead of its upstream stays at its own commit.
+	checkout := native.expectedHead
+	if native.fastForward {
+		checkout = native.expectedRemote
+	}
 	execution := &configSyncExecution{approved: native.preview, action: "config.sync.pull", metadata: []domain.OperationStep{
-		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, native.expectedRemote, "fast-forward the registered configuration checkout", native.fastForward),
+		configSyncMetadata("checkout", "registered configuration checkout", native.expectedHead, checkout, "fast-forward the registered configuration checkout", native.fastForward),
 		configSyncMetadata("permissions", "configuration checkout permissions", "native permission baseline", "operator-owned protected files", "remove group/world write permissions from the registered configuration checkout", native.repairPermissions),
 	}}
 	guard, err := cli.configRegistrationGuard(prepared.Loaded)
@@ -484,10 +491,14 @@ func (prepared *preparedCommand) prepareConfigConnect(ctx context.Context, argum
 		return err
 	}
 	prepared.closeResource = func() error { native.cleanup(); return nil }
+	upstream := "native upstream baseline"
+	if native.initialPush {
+		upstream = "fingerprint:" + appoperation.StateDigest(native.initialCommit)
+	}
 	execution := &configSyncExecution{approved: native.preview, action: "config.sync.connect", metadata: []domain.OperationStep{
 		configSyncMetadata("checkout", "owner configuration checkout", "fingerprint:"+appoperation.StateDigest(native.checkout), "fingerprint:"+appoperation.StateDigest(struct{ Checkout, Commit string }{native.checkout, native.preview.SourceCommit}), "install or initialize the prepared private Git checkout", native.needsClone || native.initialCandidate != ""),
 		configSyncMetadata("registration", "owner configuration source registration", "captured source registration", "fingerprint:"+appoperation.StateDigest(struct{ Origin, Checkout string }{native.origin, native.checkout}), "register the approved owner configuration source", native.needsRegister),
-		configSyncMetadata("upstream", "configuration source upstream", "native upstream baseline", "fingerprint:"+appoperation.StateDigest(native.initialCommit), "push the initial approved configuration commit without force", native.initialPush),
+		configSyncMetadata("upstream", "configuration source upstream", "native upstream baseline", upstream, "push the initial approved configuration commit without force", native.initialPush),
 	}}
 	guard, err := cli.configRegistrationGuard(loaded)
 	if err != nil {

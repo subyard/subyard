@@ -5,12 +5,25 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
+
+const (
+	maxSyncPaths = 64
+	maxSyncPath  = 1024
+)
+
+// SyncPath is one changed path of the checkout, relative to its root.
+type SyncPath struct {
+	Path  string `json:"path"`
+	State string `json:"state"`
+}
 
 type SyncGit struct {
 	Branch    string `json:"branch"`
@@ -27,6 +40,9 @@ type SyncGit struct {
 	Behind    int    `json:"behind"`
 	LastFetch string `json:"lastFetch"`
 	Available bool   `json:"available"`
+	// Paths has the conflicted ones first.
+	Paths        []SyncPath `json:"paths"`
+	PathsOmitted int        `json:"pathsOmitted"`
 }
 
 type SyncCredentials struct {
@@ -69,6 +85,7 @@ func (service Service) HostSyncStatus(ctx context.Context) (HostSyncStatus, erro
 			Relation: state.Relation, Worktree: state.Worktree, Remote: publicConfigRemote(state.Remote), Staged: state.Staged,
 			Unstaged: state.Unstaged, Untracked: state.Untracked, Conflicts: state.Conflicts, Ahead: state.Ahead,
 			Behind: state.Behind, LastFetch: state.LastFetch, Available: state.Available}
+		result.Git.Paths, result.Git.PathsOmitted = syncPaths(state.Paths)
 	}
 	credentials, err := service.credentialStatus(ctx)
 	if err == nil {
@@ -86,6 +103,31 @@ func (service Service) HostSyncStatus(ctx context.Context) (HostSyncStatus, erro
 		return result, ctx.Err()
 	}
 	return result, nil
+}
+
+func syncPaths(paths []SyncPath) (public []SyncPath, omitted int) {
+	public = []SyncPath{}
+	for _, conflicted := range []bool{true, false} {
+		for _, path := range paths {
+			switch {
+			case (path.State == "conflicted") != conflicted:
+			case len(public) == maxSyncPaths || !publicPath(path.Path):
+				omitted++
+			default:
+				public = append(public, path)
+			}
+		}
+	}
+	return public, omitted
+}
+
+// publicPath reports whether a repository path can be shown as it is.
+func publicPath(path string) bool {
+	return len(path) <= maxSyncPath && utf8.ValidString(path) && !strings.ContainsFunc(path, hiddenRune)
+}
+
+func hiddenRune(char rune) bool {
+	return unicode.IsControl(char) || unicode.In(char, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 func publicConfigRemote(value string) string {

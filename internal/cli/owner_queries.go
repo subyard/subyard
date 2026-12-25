@@ -82,8 +82,9 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 				Relation: state.Relation, Worktree: state.Worktree, Remote: state.RemoteRaw,
 				Staged: state.Staged, Unstaged: state.Unstaged, Untracked: state.Untracked,
 				Conflicts: state.Conflicts, Ahead: state.Ahead, Behind: state.Behind,
-				LastFetch: state.LastFetch, Available: state.Problem == nil}
+				LastFetch: state.LastFetch, Paths: state.Paths, Available: state.Problem == nil}
 		},
+		FetchGit: handler.cli.fetchConfigGitHistory,
 	}
 }
 
@@ -175,6 +176,22 @@ func (handler *rpcHandler) hostSyncStatus(ctx context.Context) (ownerapi.HostSyn
 		return ownerapi.HostSyncStatus{}, err
 	}
 	result, err := handler.ownerQueries().HostSyncStatus(ctx)
+	return result, ownerQueryError(err)
+}
+func (handler *rpcHandler) hostSyncHistory(ctx context.Context, params ownerapi.SyncHistoryParams) (ownerapi.SyncHistory, error) {
+	if err := params.Validate(); err != nil {
+		return ownerapi.SyncHistory{}, ownerQueryError(err)
+	}
+	if err := handler.requireQueryOwner(); err != nil {
+		return ownerapi.SyncHistory{}, err
+	}
+	// One history read at a time bounds the Git processes of a session.
+	handler.historyMu.Lock()
+	defer handler.historyMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ownerapi.SyncHistory{}, err
+	}
+	result, err := handler.ownerQueries().HostSyncHistory(ctx, params)
 	return result, ownerQueryError(err)
 }
 func (handler *rpcHandler) prepareSession(ctx context.Context, params ownerapi.SessionParams) (ownerapi.SessionPreparation, error) {

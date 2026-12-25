@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Bootstrap a host from release assets.
 set -euo pipefail
+# An interruption always has an exit code, also before there is anything to clean up.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 REPOSITORY="${YARD_RELEASE_REPOSITORY:-Subyard/Subyard}"
 CHANNEL=stable
@@ -12,6 +15,8 @@ CACHE_ROOT="${YARD_RELEASE_CACHE:-$DATA_HOME/releases}"
 BIN_DIR="${YARD_BIN_DIR:-$HOME/.local/bin}"
 OFFLINE=0
 PUBLISH_ONLY=0
+CHECK=0
+JSON=0
 ASSUME_YES="${ASSUME_YES:-0}"
 channel_explicit=0
 runtime_root_explicit=0
@@ -48,23 +53,51 @@ while [ $# -gt 0 ]; do
     --runtime-root) [ $# -ge 2 ] || { printf 'bootstrap-runtime: --runtime-root needs a path\n' >&2; exit 2; }; RUNTIME_ROOT="$2"; runtime_root_explicit=1; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
     --publish-only) PUBLISH_ONLY=1; shift ;;
+    --check) CHECK=1; shift ;;
+    --json) JSON=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     -h|--help)
       printf 'Usage: bootstrap-runtime.sh [--version VERSION] [--offline] [--runtime-root PATH] [--publish-only] [--yes]\n'
+      printf '       bootstrap-runtime.sh --check --json [--version VERSION] [--offline] [--runtime-root PATH]\n'
       exit 0 ;;
     *) printf 'bootstrap-runtime: unknown option: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
+[ "$CHECK" = "$JSON" ] || { printf 'bootstrap-runtime: --check and --json are used together\n' >&2; exit 2; }
+[ "$CHECK" = 0 ] || [ "$PUBLISH_ONLY" = 0 ] \
+  || { printf 'bootstrap-runtime: --check inspects a full installation, not --publish-only\n' >&2; exit 2; }
+
+# An installation stops at its first refusal. --check collects every refusal it
+# can determine, so code after refuse must also be safe when it returns. A check
+# reads facts, never other refusals: where a refusal leaves a fact unknown, the
+# fact's own variable says so and the checks that read it are skipped.
+# Bash before 4.4 needs the guarded form for an array that can be empty.
+refusal_codes=()
+refusal_texts=()
+refuse() { # <code> <exit status> <text>
+  if [ "$CHECK" = 1 ]; then
+    refusal_codes+=("$1")
+    refusal_texts+=("$3")
+    return 0
+  fi
+  printf 'bootstrap-runtime: %s\n' "$3" >&2
+  exit "$2"
+}
 
 # Apply the updater's rule and refuse unclaimed paths under shared parents.
+# Prints the normalized path, or fails and prints the reason.
 validate_ancestry() {
   python3 - "$1" "$2" <<'PY'
 import os, stat, sys
 
+def refuse(text):
+    print(text)
+    sys.exit(1)
+
 path, name = sys.argv[1:]
 root = "/" + os.path.normpath(path).lstrip("/")
 if not os.path.isabs(path) or root == "/":
-    sys.exit(f"bootstrap-runtime: {name} must be an absolute non-root path")
+    refuse(f"{name} must be an absolute non-root path")
 uid = os.getuid()
 current, private = "/", False
 parent_mode = os.lstat(current).st_mode
@@ -75,29 +108,31 @@ for index, part in enumerate(parts):
         info = os.lstat(current)
     except FileNotFoundError:
         if parent_mode & 0o022 and not private:
-            sys.exit(f"bootstrap-runtime: {name} has a missing component under a shared parent: {current!r}")
+            refuse(f"{name} has a missing component under a shared parent: {current!r}")
         break
+    except OSError as error:
+        refuse(f"{name} cannot be read: {current!r}: {error.strerror}")
     final = index == len(parts) - 1
     if not stat.S_ISDIR(info.st_mode):
-        sys.exit(f"bootstrap-runtime: {name} has a symlink or non-directory ancestor: {current!r}")
+        refuse(f"{name} has a symlink or non-directory ancestor: {current!r}")
     if info.st_uid not in (0, uid):
-        sys.exit(f"bootstrap-runtime: {name} has unsafe ownership: {current!r}")
+        refuse(f"{name} has unsafe ownership: {current!r}")
     sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX and not final
     contained = info.st_uid == uid and private and not final
     if info.st_mode & 0o022 and not (sticky or contained):
-        sys.exit(f"bootstrap-runtime: {name} has unsafe permissions: {current!r}")
+        refuse(f"{name} has unsafe permissions: {current!r}")
     private = private or (info.st_uid == uid and not info.st_mode & 0o077)
     if final and info.st_uid != uid:
-        sys.exit(f"bootstrap-runtime: {name} is not operator-owned: {current!r}")
+        refuse(f"{name} is not operator-owned: {current!r}")
     parent_mode = info.st_mode
-print(root)
+sys.stdout.buffer.write(os.fsencode(root) + b"\n")
 PY
 }
 
 # Validate existing installation ownership without changing the target.
 if [ -e "$DATA_HOME" ] || [ -L "$DATA_HOME" ]; then
   validate_data_directory \
-    || { printf 'bootstrap-runtime: unsafe installation data directory\n' >&2; exit 1; }
+    || refuse unsafe-data-directory 1 'unsafe installation data directory'
 fi
 [ "$PUBLISH_ONLY" = 0 ] || [ -n "$VERSION" ] \
   || { printf 'bootstrap-runtime: --publish-only requires an explicitly chosen --version\n' >&2; exit 2; }
@@ -105,9 +140,33 @@ fi
 [ "$CHANNEL" = stable ] || { printf 'bootstrap-runtime: unsupported channel: %s\n' "$CHANNEL" >&2; exit 2; }
 case "$RUNTIME_ROOT" in /*) ;; *) printf 'bootstrap-runtime: runtime root must be absolute\n' >&2; exit 2 ;; esac
 [ "$RUNTIME_ROOT" != / ] || { printf 'bootstrap-runtime: refusing filesystem root\n' >&2; exit 2; }
-command -v python3 >/dev/null 2>&1 \
-  || { printf 'bootstrap-runtime: python3 is required\n' >&2; exit 2; }
-RUNTIME_ROOT="$(validate_ancestry "$RUNTIME_ROOT" 'runtime root')"
+tools=(python3 jq sha256sum tar gzip rmdir flock)
+if [ "$OFFLINE" = 0 ]; then
+  # Only a chosen version from a local directory needs no download.
+  case "${VERSION:+${YARD_RELEASE_BASE_URL:-}}" in
+    file://*) ;;
+    *) tools+=(curl) ;;
+  esac
+fi
+missing_tools=()
+for tool in "${tools[@]}"; do
+  command -v "$tool" >/dev/null 2>&1 || missing_tools+=("$tool")
+done
+if [ "$CHECK" = 0 ] && [ "${#missing_tools[@]}" != 0 ]; then
+  printf 'bootstrap-runtime: %s is required\n' "${missing_tools[@]}" >&2
+  exit 2
+fi
+has_tool() { [[ " ${missing_tools[*]-} " != *" $1 "* ]]; }
+# Nothing is concluded from below a runtime root that is refused.
+active_release_known=1
+if has_tool python3; then
+  if runtime_path="$(validate_ancestry "$RUNTIME_ROOT" 'runtime root')"; then
+    RUNTIME_ROOT="$runtime_path"
+  else
+    active_release_known=0
+    refuse unsafe-runtime-root 1 "${runtime_path:-could not inspect the runtime root}"
+  fi
+fi
 existing_runtime=0
 if [ -e "$RUNTIME_ROOT/current" ] || [ -L "$RUNTIME_ROOT/current" ]; then
   existing_runtime=1
@@ -116,19 +175,10 @@ fi
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) os=linux; arch=amd64 ;;
   Linux/aarch64|Linux/arm64) os=linux; arch=arm64 ;;
-  *) printf 'bootstrap-runtime: unsupported platform: %s/%s\n' "$(uname -s)" "$(uname -m)" >&2; exit 2 ;;
+  *)
+    os="$(uname -s)"; arch="$(uname -m)"
+    refuse unsupported-platform 2 "unsupported platform: $os/$arch" ;;
 esac
-for dependency in jq sha256sum tar gzip rmdir; do
-  command -v "$dependency" >/dev/null 2>&1 \
-    || { printf 'bootstrap-runtime: %s is required\n' "$dependency" >&2; exit 2; }
-done
-if [ "$OFFLINE" = 0 ]; then
-  case "${YARD_RELEASE_BASE_URL:-}" in
-    file://*) ;;
-    *) command -v curl >/dev/null 2>&1 \
-      || { printf 'bootstrap-runtime: curl is required\n' >&2; exit 2; } ;;
-  esac
-fi
 
 valid_release_repository() {
   [[ "$1" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ && "$1" != */. && "$1" != */.. ]]
@@ -246,16 +296,24 @@ tag=""
 channel_selected=0
 if [ -z "$VERSION" ]; then
   [ "$OFFLINE" = 0 ] || { printf 'bootstrap-runtime: offline mode requires --version\n' >&2; exit 2; }
-  tag="$(latest_release_tag)" || exit 1
+  if [ "$CHECK" = 0 ]; then
+    tag="$(latest_release_tag)" || exit 1
+  elif has_tool curl && ! tag="$(latest_release_tag 2>&1)"; then
+    refuse release-unresolved 1 "${tag//bootstrap-runtime: /}"
+    tag=''
+  fi
   VERSION="${tag#v}"
   channel_selected=1
 else
   tag="${YARD_RELEASE_TAG:-v$VERSION}"
 fi
-[[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] \
-  || { printf 'bootstrap-runtime: unsafe version\n' >&2; exit 2; }
-[[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] \
-  || { printf 'bootstrap-runtime: invalid release tag\n' >&2; exit 2; }
+# Only --check gets here without a version: the latest release is unknown.
+if [ -n "$VERSION" ]; then
+  [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] \
+    || { printf 'bootstrap-runtime: unsafe version\n' >&2; exit 2; }
+  [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] \
+    || { printf 'bootstrap-runtime: invalid release tag\n' >&2; exit 2; }
+fi
 
 if [ "$PUBLISH_ONLY" = 0 ]; then
 # Pick the files that new interactive and login shells actually read. The stable `current` link
@@ -334,9 +392,10 @@ if [ -L "$yard_link" ] && [ -L "$sy_link" ]; then
            [ -f "$candidate_source/bin/yard-engine" ] && [ -L "$source_runtime/current" ] &&
            [ "$source_runtime" != "$physical_runtime_root" ]; then
           SOURCE_INGRESS_CLASS=runtime
-          printf 'bootstrap-runtime: entrypoints belong to runtime %s; re-run with --runtime-root %q\n' \
-            "$source_runtime" "$source_runtime" >&2
-          exit 1
+          printf -v other_runtime 'entrypoints belong to runtime %s; re-run with --runtime-root %q' \
+            "$source_runtime" "$source_runtime"
+          active_release_known=0
+          refuse other-runtime 1 "$other_runtime"
         fi
         ;;
     esac
@@ -349,67 +408,64 @@ fi
 source_recovery="$DATA_HOME/recovery/pre-go-source"
 source_manifest="$source_recovery/source-install-manifest.json"
 source_transaction="$source_recovery/transaction"
-if [ -z "$SOURCE_INGRESS_ROOT" ] &&
-   { [ -e "$source_recovery" ] || [ -L "$source_recovery" ]; }; then
-  if [ ! -d "$source_recovery" ] || [ -L "$source_recovery" ] || [ ! -O "$source_recovery" ] ||
-     [ ! -f "$source_manifest" ] || [ -L "$source_manifest" ] || [ ! -O "$source_manifest" ] ||
-     [ ! -f "$source_transaction" ] || [ -L "$source_transaction" ] ||
-     [ ! -O "$source_transaction" ]; then
-    printf 'bootstrap-runtime: source recovery metadata is unsafe or invalid\n' >&2
-    exit 1
-  fi
-  source_recovery_state="$(<"$source_transaction")"
-  case "$source_recovery_state" in
-    $'schema=1\nphase=complete\nstep=complete') ;;
+# Prints the source root of a pending recovery and nothing for a finished one.
+# Fails with 1 when the metadata is unsafe or invalid, with 2 without jq.
+pending_recovery_source() {
+  local file state root physical_home physical_source
+  [ -d "$source_recovery" ] && [ ! -L "$source_recovery" ] && [ -O "$source_recovery" ] || return 1
+  for file in "$source_manifest" "$source_transaction"; do
+    [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] || return 1
+  done
+  [ -r "$source_transaction" ] && state="$(<"$source_transaction")" || return 1
+  case "$state" in
+    $'schema=1\nphase=complete\nstep=complete') return 0 ;;
     $'schema=1\nphase=prepared\nstep=none'|\
     $'schema=1\nphase=applying\nstep=config-import'|\
     $'schema=1\nphase=applying\nstep=legacy-archive'|\
     $'schema=1\nphase=applying\nstep=state-migration'|\
     $'schema=1\nphase=applying\nstep=source-import-ready'|\
     $'schema=1\nphase=applying\nstep=shell-integration'|\
-    $'schema=1\nphase=applying\nstep=entrypoint-switch')
-      recovered_source="$(jq -er --arg data "$DATA_HOME" --arg config "$CONFIG_HOME" '
-        select(.schemaVersion == 2 and .dataHome == $data and .configHome == $config) |
-        .sourceRoot | select(type == "string" and startswith("/"))
-      ' "$source_manifest" 2>/dev/null)" || recovered_source=''
-      case "$recovered_source" in
-        *$'\n'*|*$'\t'*|'')
-          printf 'bootstrap-runtime: source recovery metadata is unsafe or invalid\n' >&2
-          exit 1
-          ;;
-      esac
-      physical_home="$(readlink -f -- "$HOME")" || physical_home=''
-      physical_source="$(readlink -f -- "$recovered_source")" || physical_source=''
-      if [ -n "$physical_home" ] && [ -n "$physical_source" ] &&
-         [[ "$physical_source" == "$physical_home"/* ]]; then
-        SOURCE_INGRESS_ROOT="$recovered_source"
-        SOURCE_INGRESS_CLASS=legacy
-      else
-        printf 'bootstrap-runtime: source recovery metadata is unsafe or invalid\n' >&2
-        exit 1
-      fi
-      ;;
-    *)
-      printf 'bootstrap-runtime: source recovery metadata is unsafe or invalid\n' >&2
-      exit 1
-      ;;
+    $'schema=1\nphase=applying\nstep=entrypoint-switch') ;;
+    *) return 1 ;;
   esac
+  has_tool jq || return 2
+  root="$(jq -er --arg data "$DATA_HOME" --arg config "$CONFIG_HOME" '
+    select(.schemaVersion == 2 and .dataHome == $data and .configHome == $config) |
+    .sourceRoot | select(type == "string" and startswith("/"))
+  ' "$source_manifest" 2>/dev/null)" || return 1
+  case "$root" in *$'\n'*|*$'\t'*|'') return 1 ;; esac
+  physical_home="$(readlink -f -- "$HOME")" && physical_source="$(readlink -f -- "$root")" &&
+    [[ "$physical_source" == "$physical_home"/* ]] || return 1
+  printf '%s\n' "$root"
+}
+# What the metadata says about a source: none, pending, or unknown when it is
+# invalid, needs jq, or lies in a data directory that is refused.
+recovery=none
+if [ -e "$source_recovery" ] || [ -L "$source_recovery" ]; then
+  recovery=unknown
+  if validate_data_directory; then
+    SOURCE_INGRESS_ROOT="$(pending_recovery_source)" && recovery_status=0 || recovery_status=$?
+    case "$recovery_status" in
+      0) recovery=none; [ -z "$SOURCE_INGRESS_ROOT" ] || { recovery=pending; SOURCE_INGRESS_CLASS=legacy; } ;;
+      2) ;;
+      *) refuse source-recovery-invalid 1 'source recovery metadata is unsafe or invalid' ;;
+    esac
+  fi
 fi
 # A pending recovery keeps its exact source descriptor and owner. Without it,
 # only the dispatcher proves a legacy source; a native marker stays ambiguous.
-if [ -z "$SOURCE_INGRESS_ROOT" ] && [ -n "$candidate_source" ]; then
+if [ "$recovery" = none ] && [ "$SOURCE_INGRESS_CLASS" = none ] && [ -n "$candidate_source" ]; then
   case "$yard_target" in
     "$physical_runtime_root"/*) ;;
     *)
       if [ -f "$candidate_source/config/commands.registry" ] &&
          [ -f "$candidate_source/completions/yard.bash" ]; then
-        if grep -Fq 'thin dispatcher over scripts/' "$yard_target"; then
+        if grep -Fqs 'thin dispatcher over scripts/' "$yard_target"; then
           SOURCE_INGRESS_ROOT="$candidate_source"
           SOURCE_INGRESS_CLASS=legacy
-        elif grep -Fq 'Stable launcher for a release-installed native Go control-plane engine.' "$yard_target"; then
+        elif grep -Fqs 'Stable launcher for a release-installed native Go control-plane engine.' "$yard_target"; then
           SOURCE_INGRESS_CLASS=checkout
-          printf 'bootstrap-runtime: entrypoints point at the checkout %s; if this is an installation older than v0.11.0, see docs/reference/legacy-migration-support.md\n' "$candidate_source" >&2
-          exit 1
+          refuse checkout-entrypoints 1 "entrypoints point at the checkout $candidate_source; if this is an installation older than v0.11.0, see docs/reference/legacy-migration-support.md"
         fi
       fi
       ;;
@@ -418,27 +474,106 @@ fi
 # Source-only installations cannot enter the supported update boundary. Refuse
 # before publishing a runtime or changing their entrypoints. Existing protected
 # journals still route through their exact sealed release owner.
-if [ -n "$SOURCE_INGRESS_ROOT" ] && [ "$existing_runtime" = 0 ]; then
-  printf '%s\n' "bootstrap-runtime: Sources before v0.11.0 are unsupported. Stage verified current tooling with subyard-install.sh --version <version> --publish-only, then run the printed candidate's bin/yard uninstall --full. Full uninstall deletes this installation's owned data; review and confirm its removal plan. After verified cleanup, install a new version separately." >&2
-  exit 1
+if [ -n "$SOURCE_INGRESS_ROOT" ] && [ "$active_release_known" = 1 ] && [ "$existing_runtime" = 0 ]; then
+  refuse unsupported-source 1 "Sources before v0.11.0 are unsupported. Stage verified current tooling with subyard-install.sh --version <version> --publish-only, then run the printed candidate's bin/yard uninstall --full. Full uninstall deletes this installation's owned data; review and confirm its removal plan. After verified cleanup, install a new version separately."
 fi
 
 # A channel selection, like a plain yard update, never installs a release older
 # than the active one. It refuses before any prompt, cache directory or download;
 # explicit selections stay with the candidate's own update.
-if [ "$channel_selected" = 1 ] && installed_version="$(installed_core_newer "$VERSION")"; then
+if [ "$channel_selected" = 1 ] && [ "$active_release_known" = 1 ] && installed_version="$(installed_core_newer "$VERSION")"; then
   root_argument=''
   [ "$RUNTIME_ROOT" = "$DATA_HOME/runtime" ] || root_argument=" --runtime-root $(printf '%q' "$RUNTIME_ROOT")"
-  printf 'bootstrap-runtime: installed version %s is newer than the latest published release %s; no release was selected and nothing was changed\n' "$installed_version" "$VERSION" >&2
-  printf '  to re-run the installed release, which also completes an interrupted install: subyard-install.sh --version %s%s\n' "$installed_version" "$root_argument" >&2
-  printf '  (an unpublished build needs its own assets: YARD_RELEASE_BASE_URL, or --offline with a complete release cache)\n' >&2
-  printf '  to select the older release explicitly, use its own subyard-install.sh --version %q%s from %q\n' "$VERSION" "$root_argument" "https://github.com/$REPOSITORY/releases/tag/$tag" >&2
-  exit 1
+  refuse newer-release-installed 1 "$(
+    printf 'installed version %s is newer than the latest published release %s; no release was selected and nothing was changed\n' "$installed_version" "$VERSION"
+    printf '  to re-run the installed release, which also completes an interrupted install: subyard-install.sh --version %s%s\n' "$installed_version" "$root_argument"
+    printf '  (an unpublished build needs its own assets: YARD_RELEASE_BASE_URL, or --offline with a complete release cache)\n'
+    printf '  to select the older release explicitly, use its own subyard-install.sh --version %q%s from %q\n' "$VERSION" "$root_argument" "https://github.com/$REPOSITORY/releases/tag/$tag"
+  )"
 fi
 fi
 
+installation_changes=(
+  "use verified Subyard $VERSION for $os/$arch"
+  "install the immutable runtime under $RUNTIME_ROOT"
+  'complete the installed release transition before publishing CLI entrypoints'
+  "link yard and sy under $BIN_DIR"
+  'configure login PATH and shell completion'
+)
+[ -z "${SOURCE_INGRESS_ROOT:-}" ] \
+  || installation_changes+=('assess the recognized source state with the selected release before continuing')
+
+describe_installation() {
+  printf 'Install the yard CLI\nThis will:\n'
+  printf '  - %s;\n' "${installation_changes[@]:0:4}"
+  printf '  - %s.\n' "${installation_changes[@]:4}"
+}
+
+if [ -n "$VERSION" ] && has_tool python3; then
+  release_dir="$(validate_ancestry "$CACHE_ROOT/$VERSION" 'versioned release cache')" \
+    || refuse unsafe-release-cache 1 "${release_dir:-could not inspect the versioned release cache}"
+fi
+
+# The report is written without the tools that can be missing. Bytes that are
+# not UTF-8 become U+FFFD: the report stays JSON, but such a path is not exact.
+json_string() {
+  local LC_ALL=C text="$1" slash="\\" code hex char
+  local c=$'[\x80-\xbf]'
+  local utf8=$'[\x01-\x7f]|[\xc2-\xdf]'"$c"$'|\xe0[\xa0-\xbf]'"$c"$'|[\xe1-\xec\xee\xef]'"$c$c"
+  utf8+=$'|\xed[\x80-\x9f]'"$c"$'|\xf0[\x90-\xbf]'"$c$c"$'|[\xf1-\xf3]'"$c$c$c"$'|\xf4[\x80-\x8f]'"$c$c"
+  [[ "$text" =~ ^($utf8)*$ ]] || text="${text//[$'\x80'-$'\xff']/$'\xef\xbf\xbd'}"
+  text="${text//"$slash"/"$slash$slash"}"
+  text="${text//'"'/"$slash\""}"
+  for code in {1..31}; do
+    printf -v hex '%02x' "$code"
+    printf -v char '%b' "\\x$hex"
+    text="${text//"$char"/"${slash}u00$hex"}"
+  done
+  printf '"%s"' "$text"
+}
+json_list() {
+  local separator='' item
+  printf '['
+  for item in "$@"; do printf '%s' "$separator"; json_string "$item"; separator=,; done
+  printf ']'
+}
+root_access() {
+  if [ "$(id -u)" = 0 ]; then printf ready
+  elif ! command -v sudo >/dev/null 2>&1; then printf unavailable
+  elif sudo -n true </dev/null >/dev/null 2>&1; then printf ready
+  else printf password
+  fi
+}
+report_check() {
+  local version=null existing=null active index separator=''
+  local -a changes=()
+  if [ -n "$VERSION" ]; then
+    version="$(json_string "$VERSION")"
+    changes=("${installation_changes[@]}")
+  fi
+  if [ "$existing_runtime" = 1 ]; then
+    active="$(readlink -- "$RUNTIME_ROOT/current")" || active=''
+    active="${active##*/}"
+    existing="{\"release\":$(json_string "$active"),\"version\":$(json_string "${active%-*}")}"
+  fi
+  printf '{"schemaVersion":1,"version":%s,"platform":{"os":%s,"arch":%s}' \
+    "$version" "$(json_string "$os")" "$(json_string "$arch")"
+  printf ',"paths":{"runtime":%s,"data":%s,"config":%s,"cache":%s,"bin":%s,"shellFiles":%s}' \
+    "$(json_string "$RUNTIME_ROOT")" "$(json_string "$DATA_HOME")" "$(json_string "$CONFIG_HOME")" \
+    "$(json_string "$CACHE_ROOT")" "$(json_string "$BIN_DIR")" "$(json_list "${login_rcs[@]}" "${shell_rcs[@]}")"
+  printf ',"changes":%s,"existingRuntime":%s,"missingTools":%s,"root":"%s","refusals":[' \
+    "$(json_list ${changes[@]+"${changes[@]}"})" "$existing" "$(json_list ${missing_tools[@]+"${missing_tools[@]}"})" "$(root_access)"
+  for ((index = 0; index < ${#refusal_codes[@]}; index++)); do
+    printf '%s{"code":"%s","text":%s}' "$separator" "${refusal_codes[index]}" "$(json_string "${refusal_texts[index]}")"
+    separator=,
+  done
+  printf ']}\n'
+}
+if [ "$CHECK" = 1 ]; then
+  report_check
+  exit 0
+fi
 name="subyard-$VERSION-$os-$arch.tar.gz"
-release_dir="$(validate_ancestry "$CACHE_ROOT/$VERSION" 'versioned release cache')"
 
 safe_release_input() {
   local owner mode
@@ -526,17 +661,11 @@ cleanup_bootstrap() {
   fi
 }
 
-enable_cleanup() {
-  trap cleanup_bootstrap EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-}
-
 # Verify the exact archive before starting its engine. Online inputs are kept
 # in private scratch until the probe and any first-install confirmation pass.
 probe_dir="$release_dir"
 if [ "$OFFLINE" = 0 ]; then
-  enable_cleanup
+  trap cleanup_bootstrap EXIT
   preflight_dir="$(umask 077; mktemp -d /tmp/subyard-bootstrap-preflight.XXXXXX)"
   probe_dir="$preflight_dir"
   for suffix in '' .sha256 .provenance.json; do
@@ -634,18 +763,6 @@ except KeyboardInterrupt:
 except (OSError, tarfile.TarError, subprocess.TimeoutExpired):
     sys.exit("bootstrap-runtime: could not query the verified release engine")
 PY
-}
-
-describe_installation() {
-  printf 'Install the yard CLI\nThis will:\n'
-  printf '  - use verified Subyard %s for %s/%s;\n' "$VERSION" "$os" "$arch"
-  printf '  - install the immutable runtime under %s;\n' "$RUNTIME_ROOT"
-  printf '  - complete the installed release transition before publishing CLI entrypoints;\n'
-  printf '  - link yard and sy under %s;\n' "$BIN_DIR"
-  printf '  - configure login PATH and shell completion.\n'
-  if [ -n "$SOURCE_INGRESS_ROOT" ]; then
-    printf '  - assess the recognized source state with the selected release before continuing.\n'
-  fi
 }
 
 confirmation=none
@@ -753,7 +870,7 @@ unset YARD_ENGINE_PATH
 unset SUBYARD_SOURCE_INGRESS_V1_CLASS SUBYARD_SOURCE_INGRESS_V1_ROOT SUBYARD_SOURCE_INGRESS_V1_DATA
 unset SUBYARD_SOURCE_INGRESS_V1_BIN SUBYARD_SOURCE_INGRESS_V1_RC SUBYARD_SOURCE_INGRESS_V1_LOGIN_RC
 if [ "$PUBLISH_ONLY" = 0 ]; then
-  enable_cleanup
+  trap cleanup_bootstrap EXIT
   inventory_shell_files="$(printf '%s\n' "${login_rcs[@]}" "${shell_rcs[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')"
   SUBYARD_INSTALL_ENTRYPOINTS="$(jq -n --arg bin "$BIN_DIR" --argjson shellFiles "$inventory_shell_files" '{BinDir:$bin,ShellFiles:$shellFiles}')"
   export SUBYARD_INSTALL_ENTRYPOINTS
