@@ -6,6 +6,10 @@ import tarfile
 
 arguments = sys.argv[1:]
 assert arguments[0] == 'exec', arguments
+if arguments[-2:] == ['subyard-guest-work', 'true']:
+    # The package repair before a hook installs nothing of the profile.
+    assert os.environ['EXPECTED_ACTION'] == 'apply', arguments
+    sys.exit()
 environment = {}
 for index, argument in enumerate(arguments[:arguments.index('--')]):
     if argument == '--env':
