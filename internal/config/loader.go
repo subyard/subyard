@@ -153,6 +153,9 @@ func load(
 	if err != nil {
 		return domain.Context{}, nil, fmt.Errorf("resolve repository root: %w", err)
 	}
+	if tracker.known == nil {
+		tracker.known = newKnownSettings(tracker.catalog)
+	}
 	values := environmentFrom(options.Environment)
 	for name := range values {
 		if tracker.catalog.RetiredSetting(name) {
@@ -338,10 +341,8 @@ func load(
 	yardPresent := false
 	yardProbeFailed := yardErr != nil
 	templateSource := gitYard
-	batch := tracker.batch
-	if batch != nil {
-		tracker.batch = batch.fork()
-	}
+	batch, known := tracker.batch, tracker.known
+	tracker.known = known.fork()
 	for _, path := range []string{gitYard, localYard} {
 		if options.LayerPaths != nil && path == localYard && options.LayerPaths.ExcludedLocalPaths[path] {
 			continue
@@ -368,17 +369,17 @@ func load(
 	if yardName != "default" && !yardPresent && !yardProbeFailed && !(options.AllowResetYard && resetFallback) {
 		sourceRefusals = append(sourceRefusals, fmt.Errorf("%w %q", ErrUnknownYard, yardName))
 	}
-	templateAvailable := !yardProbeFailed && (tracker.batch == nil || tracker.batch.available("YARD_TEMPLATE"))
-	tracker.batch = batch
+	templateAvailable := !yardProbeFailed && tracker.known.available("YARD_TEMPLATE")
+	tracker.known = known
 	err = nil
 	if templateAvailable {
 		err = applyYardTemplateTracked(configDir, yardName, probe["YARD_TEMPLATE"], templateSource, values, tracker)
 	}
 	if batch != nil {
-		batch.templateUnavailable = !templateAvailable || err != nil
+		known.templateUnavailable = !templateAvailable || err != nil
 		if err != nil {
 			// The failed source did not apply any values or declarations.
-			clear(batch.unavailable)
+			clear(known.unavailable)
 			batch.templateRefusal = err
 		}
 	} else {
@@ -472,33 +473,25 @@ func load(
 		if _, ok := tracker.catalog.LookupSetting(name); ok {
 			if err := tracker.catalog.ValidateSetting(ScopeCommand, name, value, false); err != nil {
 				commandRefusals = append(commandRefusals, sourceContext("", 0, recognizedSettingKey(tracker.catalog, name), "command override", err))
-				if len(tracker.assignments[name]) == 0 {
-					// The refused value came only from the command; later checks must not see it.
-					delete(values, name)
-				}
+				delete(values, name)
+				known.setAvailable(name, false)
 				continue
 			}
 		}
 		values[name], _ = tracker.catalog.CanonicalSettingValue(name, value)
-		if batch != nil {
-			batch.setAvailable(name, true)
-		}
+		known.setAvailable(name, true)
 		tracker.record(commandLayer, name, value, "environment", 0, "")
 	}
 	if len(sourceRefusals) != 0 {
 		return domain.Context{}, nil, domain.CollectRefusals(append(sourceRefusals, commandRefusals...)...)
 	}
-	// A refused override is not applied; later independent checks still run on
-	// the remaining layers and every refusal is reported together below.
 	values["SUBYARD_CONFIG_DIR"] = configDir
 	// Config-directory env files are compatibility defaults, not authority for
 	// immutable package inputs. Report the same canonical value hooks receive.
 	for _, owner := range tracker.catalog.Integrations() {
 		for _, input := range owner.Inputs {
 			values[input.Name] = input.Value
-			if batch != nil {
-				batch.setAvailable(input.Name, true)
-			}
+			known.setAvailable(input.Name, true)
 			tracker.record(defaultLayer, input.Name, input.Value, filepath.Join(owner.Root, "integration.json"), 0, "immutable shipped input")
 		}
 	}
@@ -529,46 +522,13 @@ func load(
 	if batch != nil {
 		return domain.Context{}, values, batch.checkConstraints(options, root, configDir, yardName, values, tracker, defaultLayer, normalizationLayer, commandRefusals)
 	}
-	// One collection point: command overrides, asset sources, integration
-	// selection, role, profile and context refusals are reported together.
-	roleRefusals := append(commandRefusals, refusalCauses(normalizeAgentAssetPaths(values, tracker))...)
-	integrationRefusal, err := resolveLoadedIntegrations(values, tracker)
-	roleRefusals = append(roleRefusals, integrationRefusal)
-	if err != nil {
-		// Edge D5: unresolved integration roots select nothing for the checks below.
-		roleRefusals = append(roleRefusals, refusalCauses(err)...)
-		values["CODING_TOOL_INTEGRATIONS"] = ""
-	}
-	normalizeAgentPersistLinks(values, tracker, defaultLayer)
-	// Role, profile and context checks read independent settings, so each stage
-	// runs and every refusal is reported. Edge D6: any earlier refusal (command
-	// override, asset source, integration, role or profile constraint) skips
-	// profile resolution, which only adds shipped package integrity refusals.
-	var refusals []error
-	levels := tracker.applyProfileLevels(yardName, values)
-	if err := validateProfileConstraints(configDir, yardName, values, roleRefusals...); err != nil {
-		refusals = append(refusals, refusalCauses(err)...)
-	} else if err := resolveLoadedEnvironmentProfiles(configDir, yardName, values, tracker, levels); err != nil {
-		refusals = append(refusals, err)
-	}
-	ctx, err := contextFrom(root, yardName, values, tracker, defaultLayer, normalizationLayer)
-	// Edge D8: any refusal up to the context skips saved endpoints, derived
-	// ports and all collision checks, which need a valid context.
-	if err := domain.CollectRefusals(append(refusals, refusalCauses(err)...)...); err != nil {
+	// One collection point: a context is returned only without any refusal.
+	refusals := append(commandRefusals, refusalCauses(normalizeAgentAssetPaths(values, tracker))...)
+	ctx, effective := tracker.checkEffective(options, root, configDir, yardName, values, defaultLayer, normalizationLayer)
+	if err := domain.CollectRefusals(append(refusals, effective...)...); err != nil {
 		return domain.Context{}, nil, err
 	}
-	// Edge D10: an unreadable saved endpoint skips only the collisions of the
-	// listener ports it would provide; the other port checks still run.
-	unchecked, endpointErr := applySavedResourceEndpoints(root, options, ctx, values, tracker)
-	// Edge D9: a derived-port source failure skips collisions and the web
-	// preview check. Collisions are otherwise collected once per pair.
-	collisions := newPortCollisions()
-	collisions.unchecked = unchecked
-	if err := normalizeDerivedPorts(values, tracker, collisions); err != nil {
-		return ctx, values, domain.CollectRefusals(append(refusalCauses(endpointErr), err)...)
-	}
-	webPreview := normalizeWebPreviewPort(values, tracker, ctx.SSHPort, collisions)
-	return ctx, values, domain.CollectRefusals(append(append(refusalCauses(endpointErr), collisions.refusals...), webPreview)...)
+	return ctx, values, nil
 }
 
 // refusalCauses lets independent stages merge into one stable collection.
@@ -635,16 +595,6 @@ func normalizeWebPreviewPort(values environment, tracker *settingTracker, sshPor
 	return nil
 }
 
-// normalizeDerivedPorts returns only a derived-source failure; collisions are
-// recorded in collisions.
-func normalizeDerivedPorts(values environment, tracker *settingTracker, collisions *portCollisions) error {
-	if err := normalizeDerivedPortValues(values, tracker, func(string) bool { return true }); err != nil {
-		return err
-	}
-	addDerivedPortCollisions(values, tracker, collisions)
-	return nil
-}
-
 func normalizeDerivedPortValues(values environment, tracker *settingTracker, available func(string) bool) error {
 	var derive func(string) error
 	derive = func(name string) error {
@@ -657,16 +607,12 @@ func normalizeDerivedPortValues(values environment, tracker *settingTracker, ava
 			return err
 		}
 		if !available(sourceName) {
-			if tracker.batch != nil {
-				tracker.batch.setAvailable(name, false)
-			}
+			tracker.known.setAvailable(name, false)
 			return nil
 		}
 		source, err := strconv.Atoi(values[sourceName])
 		if err != nil {
-			if tracker.batch != nil {
-				tracker.batch.setAvailable(name, false)
-			}
+			tracker.known.setAvailable(name, false)
 			return domain.SettingRefusal(domain.ConfigDerivedPortSource, name)
 		}
 		width := definition.Maximum - definition.Minimum + 1
@@ -764,6 +710,10 @@ func normalizeAgentPersistLinks(
 	values["INTEGRATION_HOST_LINKS"] = ""
 	assignments := tracker.assignments["HOST_LINKS"]
 	if len(assignments) == 0 || assignments[len(assignments)-1].Layer != defaultLayer {
+		return
+	}
+	if !tracker.inputsAvailable("CODING_TOOL_INTEGRATIONS") {
+		tracker.known.setAvailable("HOST_LINKS", false)
 		return
 	}
 	var selected strings.Builder
@@ -1116,19 +1066,19 @@ type ignoredObserver func(name, value string, line int)
 // applied or observed as a setting; an unknown one is only checked for secret
 // material and name length.
 func (settings Catalog) applyEnvReaderValidatedIgnoring(reader io.Reader, path string, values environment, scope SettingScope, requireSyncable bool, observer assignmentObserver, ignored ignoredObserver) error {
-	return settings.evaluateScalarSource(reader, path, values, scope, requireSyncable, observer, ignored, nil)
+	return settings.evaluateScalarSource(reader, path, values, scope, requireSyncable, observer, ignored, nil, nil)
 }
 
-func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, values environment, scope SettingScope, requireSyncable bool, observer assignmentObserver, ignored ignoredObserver, batch *localBatch) error {
+func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, values environment, scope SettingScope, requireSyncable bool, observer assignmentObserver, ignored ignoredObserver, batch *localBatch, known *knownSettings) error {
 	probe := cloneEnvironment(values)
 	var assignments []observedAssignment
 	var discarded []observedAssignment
-	policy := discardPolicy{retired: settings.RetiredSetting, batch: batch}
+	policy := discardPolicy{retired: settings.RetiredSetting, known: known}
 	if scope != ScopeShipped {
 		policy.ignored = func(name string) bool { return IsProfileOnlySetting(name) || settings.UnknownSetting(name) }
 	}
 	observe := func(name, value string, line int) {
-		unknown := batch != nil && !batch.available(name)
+		unknown := known != nil && !known.available(name)
 		assignments = append(assignments, observedAssignment{name: name, value: value, line: line, unavailable: unknown})
 	}
 	discard := func(name, value string, line int) {
@@ -1541,33 +1491,26 @@ func contextFrom(
 		ctx.OwnerYardName = "default"
 	}
 	normalized, err := domain.NormalizeContext(ctx)
-	if tracker.batch != nil {
-		for _, cause := range refusalCauses(err) {
-			if tracker.batch.contextRefusalAvailable(cause) && !sshPortRefusedFor(cause, sshPortRefused) {
-				refusals = append(refusals, cause)
-			}
-		}
-		if err == nil {
-			ctx = normalized
-		}
-		return ctx, domain.CollectRefusals(refusals...)
+	if err == nil {
+		ctx = normalized
 	}
-	if len(refusals) == 0 {
-		return normalized, err
-	}
-	// Context validation is independent of the setting checks above, except that
-	// an unparsed SSH_PORT already explains the port range refusal.
 	for _, cause := range refusalCauses(err) {
-		if !sshPortRefusedFor(cause, sshPortRefused) {
+		// An unparsed SSH_PORT already explains the port range refusal.
+		portRange := isSSHPortRange(cause)
+		if tracker.known.contextRefusalAvailable(cause) && !(portRange && sshPortRefused) {
 			refusals = append(refusals, cause)
 		}
+		sshPortRefused = sshPortRefused || portRange
 	}
-	return domain.Context{}, domain.CollectRefusals(refusals...)
+	if sshPortRefused {
+		tracker.known.setAvailable("SSH_PORT", false)
+	}
+	return ctx, domain.CollectRefusals(refusals...)
 }
 
-func sshPortRefusedFor(cause error, sshPortRefused bool) bool {
+func isSSHPortRange(cause error) bool {
 	var typed *domain.ConfigRefusal
-	return sshPortRefused && errors.As(cause, &typed) && typed.Code() == domain.ConfigSSHPortRange
+	return errors.As(cause, &typed) && typed.Code() == domain.ConfigSSHPortRange
 }
 
 func resolveE2EVMCPU(value string, hostCPUs int) (string, error) {

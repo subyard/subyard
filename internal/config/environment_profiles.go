@@ -26,7 +26,7 @@ type EnvironmentProfileSelection struct {
 	Steps  map[string][]ProfileStep `json:"-"`
 }
 
-func resolveEnvironmentProfiles(configDir, yard string, values map[string]string, catalog Catalog, levels []ProfileLevel) (EnvironmentProfileSelection, error) {
+func resolveEnvironmentProfiles(configDir, yard string, values map[string]string, catalog Catalog, levels []ProfileLevel, known *knownSettings) (EnvironmentProfileSelection, error) {
 	var unknown []string
 	selection, err := resolveEnvironmentProfilesWith(yard, catalog, levels, func(name string) (bool, error) {
 		if UnknownProfile(configDir, catalog, name) {
@@ -36,6 +36,10 @@ func resolveEnvironmentProfiles(configDir, yard string, values map[string]string
 			return false, nil
 		}
 		eligible, _, err := EnvironmentProfileEligibility(configDir, yard, values, catalog, name)
+		if known != nil && (err != nil || !known.profilePolicyAvailable(name)) {
+			known.unavailableProfiles[name] = true
+			return false, err
+		}
 		return eligible, err
 	})
 	selection.Unknown = unknown
@@ -118,10 +122,7 @@ func EnvironmentProfileEligibility(configDir, yard string, values map[string]str
 }
 
 func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment, tracker *settingTracker, levels []ProfileLevel) error {
-	selection, err := resolveEnvironmentProfiles(configDir, yard, values, tracker.catalog, levels)
-	if err != nil {
-		return err
-	}
+	selection, err := resolveEnvironmentProfiles(configDir, yard, values, tracker.catalog, levels, tracker.known)
 	assignments := tracker.assignments["ENVIRONMENT_PROFILES"]
 	if len(assignments) != 0 {
 		assignment := assignments[len(assignments)-1]
@@ -140,5 +141,5 @@ func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment
 	// Hooks and child processes must not apply them to the effective set again.
 	delete(values, ProfileAddSetting)
 	delete(values, ProfileRemoveSetting)
-	return nil
+	return err
 }

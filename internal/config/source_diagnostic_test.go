@@ -236,10 +236,11 @@ func TestDiagnoseRendersEveryClassifiedRefusalWithoutValues(t *testing.T) {
 		fmt.Errorf("%w in /secret/SENTINEL", domain.NewConfigRefusal(domain.ConfigRoleForbidsCodingTools)),
 		namedRefusal(domain.ConfigRoleForbidsSetting, domain.ConfigSettingName, "AGENT_SAMPLE_SOURCE"),
 	}
-	err := validateProfileConstraints(root, "default", environment{
+	constraints := validateProfileConstraints(root, "default", environment{
 		"ENVIRONMENT_PROFILES": "route-client", "EXCLUSIVE_ENVIRONMENT_PROFILE": "route-client",
 		"ALLOWS_HOST_ACCESS": "false", "HOST_LINKS": "SENTINEL", "FORWARD_SSH_AGENT": "SENTINEL",
-	}, prior...)
+	})
+	err := domain.CollectRefusals(append(prior, refusalCauses(constraints)...)...)
 	diagnostic := Diagnose("", fmt.Errorf("yard default: %w", err))
 	want := []string{
 		"exclusive environment profiles require a dedicated named yard",
@@ -433,7 +434,7 @@ func TestEnvironmentProfileResolutionReportsEveryBrokenPackage(t *testing.T) {
 		testkit.WriteFile(t, filepath.Join(root, "profiles", name, "profile.conf"), []byte("PROVISION_SCOPE=unknown\n"), 0o644)
 	}
 	_, err := resolveEnvironmentProfiles(root, "named", environment{}, Catalog{},
-		[]ProfileLevel{{Scope: ScopeYard, Values: map[string]string{ProfileListSetting: "one two"}}})
+		[]ProfileLevel{{Scope: ScopeYard, Values: map[string]string{ProfileListSetting: "one two"}}}, nil)
 	if got := strings.Join(Diagnose("", err).Refusals, "; "); got != `profile "one" has an unsupported PROVISION_SCOPE; profile "two" has an unsupported PROVISION_SCOPE` {
 		t.Fatalf("profile resolution refusals = %q", got)
 	}

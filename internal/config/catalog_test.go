@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -264,8 +265,8 @@ func TestProfileDefaultsLayersAndListenerCollision(t *testing.T) {
 	tracker := newSettingTracker()
 	tracker.catalog = settings
 	values := environment{"SSH_PORT": "2345", "ENVIRONMENT_PROFILES": "fixture", "FIXTURE_PORT": "2345"}
-	collisions := newPortCollisions()
-	if err := normalizeDerivedPorts(values, tracker, collisions); err != nil || len(collisions.refusals) == 0 {
+	tracker.known = newKnownSettings(settings)
+	if err := tracker.checkPorts(root, LoadOptions{SyncSource: true}, domain.Context{SSHPort: 2345}, values); err == nil || !strings.Contains(err.Error(), "collides with") {
 		t.Fatalf("profile host listener collision was ignored: %v", err)
 	}
 }

@@ -92,6 +92,7 @@ type settingAssignment struct {
 
 type settingTracker struct {
 	batch                 *localBatch
+	known                 *knownSettings // set by load; nil knows every setting
 	catalog               Catalog
 	fileOverrides         map[string]string
 	prospectiveFiles      *ProspectiveFiles

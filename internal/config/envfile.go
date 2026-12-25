@@ -80,7 +80,7 @@ func applyShippedEnvFile(path string, values environment, observer assignmentObs
 // discardPolicy keeps retired settings and operator-only discards out of the resolved environment.
 type discardPolicy struct {
 	retired, ignored func(string) bool
-	batch            *localBatch
+	known            *knownSettings
 	unavailable      *bool
 	literal          bool
 }
@@ -184,8 +184,8 @@ func applyLiteralAssignment(name, value string, line int, values environment, ob
 		return
 	}
 	values[name] = value
-	if policy.batch != nil {
-		policy.batch.setAvailable(name, true)
+	if policy.known != nil {
+		policy.known.setAvailable(name, true)
 	}
 	if observe != nil {
 		observe(name, value, line)
@@ -303,7 +303,7 @@ func applyRecordRetired(record string, values environment, observer func(name, v
 		// defaults to affect current settings, provenance, or sync exports.
 		values = cloneEnvironment(values)
 		observer = nil
-		policy.batch = nil
+		policy.known = nil
 	}
 	raw := strings.TrimSpace(record[separator+1:])
 	value, expand := decodeValue(raw)
@@ -318,8 +318,8 @@ func applyRecordRetired(record string, values environment, observer func(name, v
 		return nil
 	}
 	values[name] = value
-	if policy.batch != nil {
-		policy.batch.setAvailable(name, !unavailable)
+	if policy.known != nil {
+		policy.known.setAvailable(name, !unavailable)
 	}
 	if observer != nil {
 		observer(name, value)
@@ -392,7 +392,7 @@ func expandValue(
 			continue
 		}
 		name := value[index+1 : end]
-		if policy.batch != nil && !policy.batch.available(name) {
+		if policy.known != nil && !policy.known.available(name) {
 			*policy.unavailable = true
 		}
 		result.WriteString(values[name])
@@ -434,10 +434,10 @@ func expandParameter(
 		// A default of a discarded name stays inside this expansion.
 		values = cloneEnvironment(values)
 		observer = nil
-		policy.batch = nil
+		policy.known = nil
 	}
 	current := values[name]
-	if policy.batch != nil && !policy.batch.available(name) {
+	if policy.known != nil && !policy.known.available(name) {
 		*policy.unavailable = true
 		return current, nil
 	}
@@ -467,8 +467,8 @@ func expandParameter(
 		}
 		if operator == ":=" {
 			values[name] = expanded
-			if policy.batch != nil {
-				policy.batch.setAvailable(name, !unavailable)
+			if policy.known != nil {
+				policy.known.setAvailable(name, !unavailable)
 			}
 			if observer != nil {
 				observer(name, expanded)
