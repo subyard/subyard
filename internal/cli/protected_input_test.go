@@ -474,6 +474,9 @@ func TestProtectedInputIsTakenOrRefused(t *testing.T) {
 	if count, err := refused.Read(make([]byte, 8)); count != 0 || rpc.FaultOf(t.Context(), err).Code != rpc.CodeCancelled {
 		t.Fatalf("a refused value was read: %d, %v", count, err)
 	}
+	if err := refused.outcome(errors.New("signal: terminated")); rpc.FaultOf(t.Context(), err).Code != rpc.CodeCancelled {
+		t.Fatalf("the reason of a refusal is lost: %v", err)
+	}
 	taken := newProtectedInput(t.Context())
 	taken.value = bytes.NewReader([]byte("value"))
 	if value, err := io.ReadAll(taken); err != nil || string(value) != "value" {
@@ -566,8 +569,12 @@ func TestProtectedInputAdmitsOnlyFormsThatReadIt(t *testing.T) {
 	if _, _, fault := limited.admitPlanForm("keys", []string{"add", "x"}, true); fault == nil || fault.Code != rpc.CodeOwnerConfigurationInvalid {
 		t.Errorf("owner-services session: %v", fault)
 	}
+	single := &rpcHandler{cli: program, loaded: loaded, input: newProtectedInput(t.Context())}
+	if _, _, fault := single.admitPlanForm("keys", []string{"add", "x"}, false); fault == nil || fault.Code != rpc.CodeExactPlanRequired {
+		t.Errorf("an inexact plan of protected input: %v", fault)
+	}
 	session := &rpcHandler{cli: program, loaded: loaded}
-	for _, arguments := range [][]string{{"add", "x"}, {"rotate", "x"}, {"resolve", "x", "--rotate"}} {
+	for _, arguments := range [][]string{{"add", "x"}, {"rotate", "x"}, {"resolve", "x", "--rotate"}, {"import", "/tmp/value", "--dry-run"}} {
 		if _, _, fault := session.admitPlanForm("keys", arguments, true); fault == nil || fault.Code != rpc.CodeInteractiveOrPayloadCommand {
 			t.Errorf("RPC session %v: %v", arguments, fault)
 		}
