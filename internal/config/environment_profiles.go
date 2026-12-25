@@ -133,8 +133,8 @@ func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment
 		selection.Provenance = SettingResolution{Scope: layer.Scope, Role: layer.Role, Path: assignment.Path,
 			Line: assignment.Line, Value: assignment.Value, Status: "effective", Detail: assignment.Detail}
 	}
-	for _, name := range selection.Unknown {
-		tracker.observeUnknownSelection("ENVIRONMENT_PROFILES", UnknownProfileInput, name)
+	if len(selection.Unknown) != 0 {
+		tracker.observeUnknownSelection("ENVIRONMENT_PROFILES", UnknownProfileInput)
 	}
 	tracker.environmentProfiles = selection
 	values["ENVIRONMENT_PROFILES"] = strings.Join(selection.Effective, " ")

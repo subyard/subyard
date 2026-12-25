@@ -101,7 +101,7 @@ done
 printf 'contract.sh\nafter-input.sh\n' > "$fixture/tests/suites/contract.list"
 printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf "hidden successful output\\n"\n' \
   > "$fixture/tests/contract.sh"
-printf '#!/usr/bin/env bash\nprintf "following test ran\\n"\n' > "$fixture/tests/after-input.sh"
+printf '#!/usr/bin/env bash\nprintf "following test ran\\nSKIP: fixture reason\\n"\n' > "$fixture/tests/after-input.sh"
 
 run_fixture() {
   local label="$1"; shift
@@ -137,6 +137,7 @@ awk -F '\t' '
   END { if (!native || !race || long_tmp != 1 || suites["unit"] != 1 || suites["contract"] != 2 || suites["integration"] != 1 || completed != 1) exit 1 }
 ' "$summary" || fail 'successful result is incomplete or malformed'
 ! grep -q 'hidden successful output' "$tmp/success.out" || fail 'successful output leaked to console'
+grep -Fxq 'SKIP: fixture reason' "$tmp/success.out" || fail 'a passed check hid what it skipped'
 while IFS=$'\t' read -r kind _ _ _ _ _ log; do
   [ "$kind" != check ] || [ -f "$(dirname "$summary")/$log" ] || fail 'missing check log'
 done < "$summary"

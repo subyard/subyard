@@ -205,8 +205,8 @@ func TestReleaseTransitionIngressBindsServiceRecreation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSealedRollbackTarget(t, runtimeRoot, "0.30.0-aaaaaaaaaaaa", "0.30.0", registry)
-	if err := os.Symlink("releases/0.30.0-aaaaaaaaaaaa", filepath.Join(runtimeRoot, "current")); err != nil {
+	writeSealedRollbackTarget(t, runtimeRoot, "0.36.0-aaaaaaaaaaaa", "0.36.0", registry)
+	if err := os.Symlink("releases/0.36.0-aaaaaaaaaaaa", filepath.Join(runtimeRoot, "current")); err != nil {
 		t.Fatal(err)
 	}
 	payload, err := json.Marshal(releasetransition.ProcessRequest{

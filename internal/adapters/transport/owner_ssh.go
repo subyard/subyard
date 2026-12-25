@@ -38,6 +38,55 @@ func (ssh OwnerSSH) Pinned(root, destination string, trust ownerinventory.SSHHos
 	}
 }
 
+func (ssh OwnerSSH) PinnedOptions(
+	ctx context.Context, destination string, trust ownerinventory.SSHHostTrust,
+) ([]string, func(), error) {
+	if err := trust.Validate(); err != nil {
+		return nil, nil, err
+	}
+	proxy, err := SSHOptions(ctx, ssh.Program, destination)
+	if err != nil {
+		return nil, nil, err
+	}
+	knownHostsPath, release, err := pinnedKnownHosts("", trust.KnownHostsLine)
+	if err != nil {
+		return nil, nil, err
+	}
+	var options []string
+	// OpenSSH keeps the first value of an option: these precede the gate's and
+	// the operator's. The last three close the other sources of accepted keys.
+	for _, option := range append(pinnedKeyOptions(knownHostsPath),
+		"KnownHostsCommand=none", "VerifyHostKeyDNS=no", "NoHostAuthenticationForLocalhost=no") {
+		options = append(options, "-o", option)
+	}
+	return append(options, proxy...), release, nil
+}
+
+// pinnedKnownHosts writes line as the only entry of a private known_hosts file
+// below root, or below the system's temporary directory.
+func pinnedKnownHosts(root, line string) (string, func(), error) {
+	if root != "" {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return "", nil, err
+		}
+	}
+	temporary, err := os.MkdirTemp(root, ".ssh-trust-*")
+	if err != nil {
+		return "", nil, err
+	}
+	release := func() { _ = os.RemoveAll(temporary) }
+	path := filepath.Join(temporary, "known_hosts")
+	err = os.Chmod(temporary, 0o700)
+	if err == nil {
+		err = safefs.WriteFile(path, []byte(line+"\n"), safefs.Options{Durability: safefs.BestEffort})
+	}
+	if err != nil {
+		release()
+		return "", nil, err
+	}
+	return path, release, nil
+}
+
 func (ssh OwnerSSH) AssessHostKey(
 	ctx context.Context, root, target string,
 ) (ownerinventory.SSHHostTrust, error) {
@@ -89,23 +138,11 @@ type managedTrustTransport struct {
 func (transport *managedTrustTransport) Call(
 	ctx context.Context, _ string, request []byte,
 ) ([]byte, error) {
-	if transport.root != "" {
-		if err := os.MkdirAll(transport.root, 0o700); err != nil {
-			return nil, err
-		}
-	}
-	temporary, err := os.MkdirTemp(transport.root, ".ssh-trust-*")
+	knownHostsPath, release, err := pinnedKnownHosts(transport.root, transport.knownHostsLine)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(temporary)
-	if err := os.Chmod(temporary, 0o700); err != nil {
-		return nil, err
-	}
-	knownHostsPath := filepath.Join(temporary, "known_hosts")
-	if err := safefs.WriteFile(knownHostsPath, []byte(transport.knownHostsLine+"\n"), safefs.Options{Durability: safefs.BestEffort}); err != nil {
-		return nil, err
-	}
+	defer release()
 	process, err := SSHPinned(
 		transport.program, transport.target, knownHostsPath, transport.timeout,
 	)
@@ -126,7 +163,7 @@ func (transport *managedTrustTransport) Call(
 		process.Timeout = 8 * time.Second
 	}
 	response, err := process.Call(ctx, "", request)
-	if err != nil && sshHostKeyChanged(err.Error()) {
+	if err != nil && HostKeyChanged(err.Error()) {
 		return response, fmt.Errorf(
 			"%w: OwnerHost SSH server key changed (expected %s); run yard host repair",
 			ownerinventory.ErrIntegrity, fingerprintFromKnownHostsLine(transport.knownHostsLine),
@@ -143,7 +180,8 @@ func fingerprintFromKnownHostsLine(line string) string {
 	return trust.Fingerprint
 }
 
-func sshHostKeyChanged(message string) bool {
+// HostKeyChanged reports that OpenSSH refused the server key with message.
+func HostKeyChanged(message string) bool {
 	message = strings.ToLower(message)
 	return strings.Contains(message, "remote host identification has changed") ||
 		strings.Contains(message, "host key verification failed") ||

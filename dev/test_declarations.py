@@ -64,13 +64,9 @@ def periodic_baselines(root, core):
     rows = baseline_rows(root)
     covered = covered_baselines(rows, core)
     for version, _, _, expectation in rows:
-        catalog_version = expectation if expectation in ("anchor", "hop") else version
+        catalog_version = expectation if expectation == "anchor" else version
         if expectation != "pin" and version not in covered and UPGRADE_LANE + catalog_version not in declared:
             yield "published:" + version, version, expectation
-
-
-# Direct baselines older than this release have no release lane; Periodic E2E covers them.
-FIRST_BASELINE_LANE = (0, 31, 0)
 
 
 def baseline_lanes(root):
@@ -84,7 +80,7 @@ def baseline_lanes(root):
     for version, _, _, role in rows:
         if role == "anchor":
             lanes[UPGRADE_LANE + "anchor"] = role
-        elif role == "direct" and version_key(version) >= FIRST_BASELINE_LANE and version not in covered:
+        elif role in ("hop", "direct") and version not in covered:
             lanes[UPGRADE_LANE + version] = version
     return lanes
 
@@ -436,7 +432,6 @@ TIER_REASONS = {
     "needs-idmap-shift": "needs idmapped shift=true mounts unavailable in system-container leases",
     "needs-apparmor": "the live AppArmor confinement probe requires shifted Incus mounts",
     "needs-kvm-vsock": "the test-vms role requires KVM and vsock devices unavailable in system-container leases",
-    "legacy-route-guard": "the published baseline's route guard rejects the veth uplink of a system-container lease",
 }
 
 

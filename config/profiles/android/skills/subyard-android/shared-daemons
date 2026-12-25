@@ -1,0 +1,5 @@
+java org.gradle.launcher.daemon.bootstrap.GradleDaemon
+java org.jetbrains.kotlin.daemon.KotlinCompileDaemon
+adb fork-server server
+client.py _relay
+client.py _share

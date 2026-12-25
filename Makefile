@@ -1,7 +1,7 @@
 GO ?= go
 PYTHON ?= python3
 VERSION ?= 0.1.0-dev
-TEST_VERSION ?= 0.29.0-test
+TEST_VERSION ?= 0.42.0-test
 
 .PHONY: build package test test-in-run lint verify verify-in-run clean cli-docs cli-docs-engine cli-docs-check \
 	testing-docs testing-docs-check rpc-vocabulary rpc-vocabulary-check litdiff-check

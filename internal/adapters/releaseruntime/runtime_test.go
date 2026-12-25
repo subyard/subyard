@@ -341,7 +341,7 @@ func TestRollbackFailuresHaveStructuredPublicOutcomes(t *testing.T) {
 }
 
 func TestRollbackToRetainedPreAnchorReleaseRefusesBeforeDispatch(t *testing.T) {
-	for _, targetVersion := range []string{"0.8.0", "0.11.0", "0.26.0", UpdateAnchorVersion + "-rc.1"} {
+	for _, targetVersion := range []string{"0.8.0", "0.11.0", "0.35.0", UpdateAnchorVersion + "-rc.1"} {
 		t.Run(targetVersion, func(t *testing.T) {
 			testRollbackBelowAnchor(t, targetVersion)
 		})
@@ -1474,7 +1474,7 @@ func TestV0111ScopeBlockerReportsTruthfulStandaloneRetry(t *testing.T) {
 			// assertions above remain exact.
 			if err == nil || !strings.HasPrefix(err.Error(), "release transition blocker: code=plan-stale resource=transition.observation-scope; ") ||
 				!strings.Contains(err.Error(), "; source-anchor-required: ") ||
-				!strings.Contains(err.Error(), "next: yard update && yard update --version 0.28.1 && yard update\n") ||
+				!strings.Contains(err.Error(), "next: yard update && yard update --version 0.28.1 && yard update --version 0.42.0 && yard update\n") ||
 				!strings.HasSuffix(err.Error(), "Do not uninstall.") {
 				t.Fatalf("explicit-version refusal = %v", err)
 			}

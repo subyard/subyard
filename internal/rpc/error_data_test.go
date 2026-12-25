@@ -1,7 +1,10 @@
 package rpc
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -130,5 +133,28 @@ func TestBoundTextReplacesControlAndFormatCharacters(t *testing.T) {
 	}
 	if got := BoundText("café ok", MaxRefusalText); got != "café ok" {
 		t.Fatalf("ordinary text changed: %q", got)
+	}
+}
+
+// A repair belongs to the host that offered it, so a session that relays an
+// owner's error sends the refusal without it.
+func TestRelayedErrorsLoseTheirRepairs(t *testing.T) {
+	own := RefusalError(CodePlanFailed, "refused", ErrorData{Refusals: []Refusal{{Source: RefusalSourceGate, Code: "c", Text: "t",
+		Action: &RefusalAction{Verb: "migrate", Command: "yard migrate"}, Repair: &Repair{Command: "migrate", Arguments: []string{}}}}})
+	if data, _ := DecodeErrorData(FaultOf(context.Background(), own)); data.Refusals[0].Repair == nil {
+		t.Fatal("an own refusal lost its repair")
+	}
+	var wire bytes.Buffer
+	codec := NewCodec(&wire, &wire)
+	if err := codec.Write(Response{Version: ProtocolVersion, Type: "response", ID: "owner", Error: own}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := codec.ReadResponse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, ok := DecodeErrorData(FaultOf(context.Background(), fmt.Errorf("owner: %w", response.Error)))
+	if !ok || len(data.Refusals) != 1 || data.Refusals[0].Repair != nil || data.Refusals[0].Action == nil {
+		t.Fatalf("data=%+v", data)
 	}
 }

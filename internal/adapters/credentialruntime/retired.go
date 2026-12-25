@@ -15,13 +15,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
 const (
 	// unverifiedHistory marks a refusal of history signed by an untrusted
 	// key; it crosses the transport as text.
-	unverifiedHistory = "has a commit without an allowed SSH signature"
+	unverifiedHistory = credential.SyncErrorUnverifiedHistory
 	// retiredUnknownExchange is how an older peer answers the retired export.
 	retiredUnknownExchange = `unknown keys exchange action "retired-actors"`
 )

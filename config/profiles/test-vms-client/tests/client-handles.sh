@@ -304,6 +304,14 @@ for protocol in v3 v4; do
   client leases | grep -E "^$handle +slot-002 .* active " >/dev/null || fail "$protocol leases does not show the handle"
   wait_for '[ "$(count renew)" -ge 2 ]' || fail "$protocol keeper did not renew"
   keeper="$(keeper_pid "$handle")"
+  # The core owner of agent processes must recognize the keeper by this profile's list.
+  python3 -B - "$PROFILE" "$keeper" <<'PY' || fail "$protocol keeper does not match the shared-daemons list"
+import runpy, sys
+owner = runpy.run_path(sys.argv[1] + '/../../skills/core/subyard-cleanup/agent-processes.py')
+owner['load_rules'].__globals__['SHARED'] = sys.argv[1] + '/skills/subyard-test-vms/shared-daemons'
+owner['load_rules']()
+sys.exit(not owner['is_shared'](sys.argv[2]))
+PY
   # Renewal and release use the route captured at acquire, not a later publication.
   mv "$TMP/routes" "$TMP/routes.away"
   client release "$handle" 2>"$TMP/release.err" || { cat "$TMP/release.err" >&2; fail "$protocol release failed"; }

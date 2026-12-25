@@ -120,13 +120,14 @@ func TestSourcePolicyUsesSealedVersionAndV2Provenance(t *testing.T) {
 // separately validates checkpoint/link consistency, replacement bindings and consent.
 func TestSourcePolicyUnfinishedAnchorHop(t *testing.T) {
 	// Literal expectations: moving the anchor must revisit this table.
-	if UpdateAnchorVersion != "0.28.0" || UpdateHopVersion != "0.28.1" {
+	if UpdateAnchorVersion != "0.36.0" || UpdateHopVersion != "0.42.0" {
 		t.Fatalf("update the literal anchor and hop expectations for v%s and v%s", UpdateAnchorVersion, UpdateHopVersion)
 	}
 	const (
-		replace = "yard update --version 0.28.1 && yard update"
-		resume  = "yard update && yard update"
-		chain   = "yard update && yard update --version 0.28.1 && yard update"
+		last    = "yard update --version 0.42.0 && yard update"
+		replace = "yard update --version 0.28.1 && " + last
+		resume  = "yard update && " + last
+		chain   = "yard update && " + replace
 		legacy  = "legacy"
 	)
 	modern := semver.MustParse(UpdateAnchorVersion)
@@ -139,11 +140,16 @@ func TestSourcePolicyUnfinishedAnchorHop(t *testing.T) {
 				name, from, target string
 				want               map[string]string
 			}{
-				{"anchor hop", "0.27.0", "0.28.0", map[string]string{
+				{"previous anchor", "0.27.0", "0.28.0", map[string]string{
 					"from/complete": replace, "from/target": resume, "from/previous": chain,
+					"target/complete": last, "target/target": resume, "target/previous": resume,
 				}},
-				{"hop", "0.27.0", "0.28.1", map[string]string{
+				{"previous hop", "0.27.0", "0.28.1", map[string]string{
 					"from/complete": replace, "from/target": resume, "from/previous": chain,
+					"target/complete": last, "target/target": resume, "target/previous": resume,
+				}},
+				{"hop", "0.35.0", "0.42.0", map[string]string{
+					"from/complete": last, "from/target": "yard update && yard update", "from/previous": resume,
 				}},
 				{"below-anchor journal", "0.21.3", "0.27.0", map[string]string{
 					"from/complete": replace, "from/target": chain, "from/previous": chain,
@@ -153,7 +159,7 @@ func TestSourcePolicyUnfinishedAnchorHop(t *testing.T) {
 					"from/complete": legacy, "from/target": legacy, "from/previous": legacy,
 					"target/complete": replace, "target/target": chain, "target/previous": chain,
 				}},
-				{"modern", "0.28.0", modern.String(), map[string]string{}},
+				{"modern", "0.36.0", modern.String(), map[string]string{}},
 			} {
 				for _, direction := range []releasetransition.Direction{releasetransition.DirectionActivateTarget, releasetransition.DirectionActivatePrevious} {
 					name := fmt.Sprintf("%s/activated=%t/%s/%s", checkpoint, activated, pair.name, direction)
@@ -229,7 +235,10 @@ func TestSourcePolicyUnfinishedAnchorHop(t *testing.T) {
 						default:
 							key += "previous"
 						}
-						next := pair.want[key]
+						next, installer := pair.want[key], "0.28.1"
+						if semver.MustParse(version).GTE(semver.MustParse("0.28.0")) {
+							installer = "0.42.0"
+						}
 						activeBelow := next != ""
 						request := releasetransition.ProcessRequest{RuntimeRoot: fixture.runtimeRoot, ConfigHome: fixture.configHome, Target: "1.2.3-cccccccccccc", Direction: releasetransition.DirectionActivateTarget, Mode: releasetransition.ProcessInspect}
 						err = CheckSourcePolicy(context.Background(), request)
@@ -245,7 +254,7 @@ func TestSourcePolicyUnfinishedAnchorHop(t *testing.T) {
 								!strings.Contains(err.Error(), "next: "+next+"\n") && !strings.HasSuffix(err.Error(), "next: "+next) {
 								t.Fatalf("lost single continuation %q: %v", next, err)
 							}
-							if unfinished && (!strings.Contains(err.Error(), "run the v0.28.1 installer") || !strings.Contains(err.Error(), "Do not uninstall.") || strings.Contains(err.Error(), "uninstall --full")) {
+							if unfinished && (!strings.Contains(err.Error(), "run the v"+installer+" installer") || !strings.Contains(err.Error(), "Do not uninstall.") || strings.Contains(err.Error(), "uninstall --full")) {
 								t.Fatalf("lost repair guidance: %v", err)
 							}
 						}
@@ -516,7 +525,7 @@ func TestHistoricalUninstallSourceIgnoresMigrationReadiness(t *testing.T) {
 func TestSourceVersionRefusalsDistinguishInvalidFromUnsupported(t *testing.T) {
 	aboveAnchor := semver.MustParse(UpdateAnchorVersion)
 	aboveAnchor.Patch++
-	for _, version := range []string{"0.10.0", "development", "0.26.0.next", "0.11.0", "0.26.0", "0.26.0-p0.15", UpdateAnchorVersion + "-rc.1", UpdateAnchorVersion, aboveAnchor.String()} {
+	for _, version := range []string{"0.10.0", "development", "0.26.0.next", "0.11.0", "0.26.0", "0.26.0-p0.15", "0.28.1", "0.35.0", UpdateAnchorVersion + "-rc.1", UpdateAnchorVersion, aboveAnchor.String()} {
 		t.Run(version, func(t *testing.T) {
 			err := sourceVersionError(version)
 			switch version {
@@ -528,8 +537,12 @@ func TestSourceVersionRefusalsDistinguishInvalidFromUnsupported(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "source release version is invalid") || strings.Contains(err.Error(), "uninstall") {
 					t.Fatal("invalid version became uninstall guidance", err)
 				}
-			case "0.11.0", "0.26.0", "0.26.0-p0.15", UpdateAnchorVersion + "-rc.1":
-				want := fmt.Sprintf("source-anchor-required: installed v%s. Direct update requires installed v%s or newer; next: yard update --version %s && yard update", version, UpdateAnchorVersion, UpdateHopVersion)
+			case "0.11.0", "0.26.0", "0.26.0-p0.15", "0.28.1", "0.35.0", UpdateAnchorVersion + "-rc.1":
+				first := ""
+				if semver.MustParse(version).LT(semver.MustParse("0.28.0")) {
+					first = "yard update --version 0.28.1 && "
+				}
+				want := fmt.Sprintf("source-anchor-required: installed v%s. Direct update requires installed v0.36.0 or newer; next: %syard update --version 0.42.0 && yard update", version, first)
 				if err == nil || err.Error() != want {
 					t.Fatalf("anchor guidance = %v, want %s", err, want)
 				}
@@ -730,7 +743,7 @@ func TestActivatedTakeoverRequiresCompleteOriginalAuthority(t *testing.T) {
 }
 
 func TestPrepareTransitionExplicitVersionRefusesUnfinishedBelowAnchor(t *testing.T) {
-	for _, installed := range []string{"0.10.0", "0.11.0", "0.11.1", "0.17.3", "0.21.0", "0.27.0", "0.28.0", "0.28.1"} {
+	for _, installed := range []string{"0.10.0", "0.11.0", "0.11.1", "0.17.3", "0.21.0", "0.27.0", "0.28.1", "0.35.0", "0.36.0", "0.42.0"} {
 		for _, target := range []string{"0.17.3-older", "1.2.3-aaaaaaaaaaaa"} {
 			for _, checkpoint := range []releasetransition.JournalCheckpoint{releasetransition.JournalAuthorized, releasetransition.JournalReconciling, releasetransition.JournalComplete} {
 				t.Run(fmt.Sprintf("%s/%s/%s", installed, target, checkpoint), func(t *testing.T) {
@@ -763,11 +776,14 @@ func TestPrepareTransitionExplicitVersionRefusesUnfinishedBelowAnchor(t *testing
 						args := append([]string{"--runtime-root", fixture.runtimeRoot, "--version", "1.2.3"}, flags...)
 						_, err := runtime.PrepareTransition(context.Background(), args, fixture.configHome, "default")
 						if wantRefusal {
-							next := "yard update && yard update --version 0.28.1 && yard update"
+							next, installer, fix := "yard update && yard update --version 0.28.1 && yard update --version 0.42.0 && yard update", "0.28.1", "0.28"
+							if version.GTE(semver.MustParse("0.28.0")) {
+								installer, fix = "0.42.0", "0.42"
+							}
 							if target == "1.2.3-aaaaaaaaaaaa" {
 								next = "yard update && yard update"
 							}
-							want := "source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: " + next + "\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v0.28.1 installer or use a later v0.28.x fix release. Do not uninstall."
+							want := "source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: " + next + "\nThis release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v" + installer + " installer or use a later v" + fix + ".x fix release. Do not uninstall."
 							if target == "0.17.3-older" {
 								// The missing journal target is an independent inspection refusal.
 								unavailable := "code=dependency-unavailable active=" + string(active.release) + " previous=none target=0.17.3-older"
@@ -808,7 +824,7 @@ func TestPrepareTransitionExplicitVersionRefusesUnfinishedBelowAnchor(t *testing
 		blocker := protected.inspection.Blockers[0]
 		// The owner's diagnosis is independent of the source anchor and sorts before it.
 		want := "release transition blocker: code=plan-stale resource=transition.observation-scope; " + blocker.Message + "; next: " + blocker.Retry +
-			"; source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: yard update && yard update --version 0.28.1 && yard update\n" +
+			"; source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: yard update && yard update --version 0.28.1 && yard update --version 0.42.0 && yard update\n" +
 			"This release cannot replace it. If the installed release cannot finish it (yard update reports that the journal-selected release cannot provide a valid transition inspection), run the v0.28.1 installer or use a later v0.28.x fix release. Do not uninstall."
 		before := fixture.snapshot(t)
 		for _, flags := range [][]string{{"--check"}, {"--offline"}} {

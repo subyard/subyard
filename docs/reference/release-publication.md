@@ -186,7 +186,8 @@ code; Go caching remains disabled. A ref is compatible only when its
 `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`
 and `dev/release-assets.sh` blobs equal the candidate's and the candidate's `release.yml` blob is a
 registered preparation policy. An explicit `--workflow-ref BRANCH` must name an allowed branch and gets
-the same check.
+the same check. Drive an older-line release from a checkout of its own release branch: a newer controller
+rejects its check catalog or leaves the lanes it does not pin pending, and acceptance then refuses.
 `prepare` also refuses a new request when tag `vX.Y.Z` already exists, naming the owning candidate
 when the tag belongs to this commit. Refusals list every examined ref and happen before dispatch.
 
@@ -391,7 +392,9 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   and archive SHA-256 values as a `direct` row in
   `dev/e2e/published-upgrade-baselines.tsv`. Add its all-agent published-upgrade check to
   `dev/e2e/release-vm-checks.json`, so the next release accepts a direct upgrade from the previous
-  published release. These two files are the only lists of upgrade lanes: hosted checks, tests and
+  published release. Never delete the published assets of a release that an
+  [update chain or recovery route names](legacy-migration-support.md#published-assets-that-must-stay-available),
+  today v0.28.1, v0.32.0 and v0.42.0. These two files are the only lists of upgrade lanes: hosted checks, tests and
   lane goldens derive from the pins and refuse a pin without its catalog check.
   `published_classes` in the same catalog groups consecutive `direct` releases that are equal in the
   listed contracts (`TestPublishedClassContracts` owns the list), so the oldest member's lane covers
