@@ -2028,6 +2028,7 @@ func (cli *CLI) askBeforeHostWork(ctx context.Context, diagnostics io.Writer, op
 }
 
 // askBeforeHostRestart asks before the /tmp restart; it refuses if the start could not ask.
+// The retry is always "yard update": a second "yard start" does nothing on a running yard.
 func (cli *CLI) askBeforeHostRestart(ctx context.Context) error {
 	if err := cli.askBeforeHostWork(ctx, cli.options.Stderr, "update", true); err != nil {
 		return err

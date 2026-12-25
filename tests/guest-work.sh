@@ -42,10 +42,7 @@ cat >"$TMP/bin/apt-get" <<'SH'
 #!/usr/bin/env bash
 printf 'apt-get %s\n' "$*" >>"$TEST_ROOT/packages"
 SH
-# Only the guard's own wait passes at once.
-printf '#!/bin/sh\n[ "$1" = 0.5 ] || exec /bin/sleep "$@"\n' >"$TMP/bin/sleep"
 chmod +x "$TMP"/bin/*
-echo initializing >"$TMP/state"
 export PATH="$TMP/bin:$PATH"
 guard=(bash -c "$(cat "$ROOT/scripts/lib/guest-work.sh")" subyard-guest-work)
 
@@ -67,31 +64,66 @@ case "$output" in input*'--configure -a'*'-f install'*) ;; *) fail "repair befor
 printf 'busy\nbusy\n' >"$TMP/busy"
 "${guard[@]}" bash -c '[ ! -s "$TEST_ROOT/busy" ]' || fail 'did not wait for earlier work'
 
-# The system bus of a starting yard is waited for, and briefly one that is being restarted.
-lines() { local n; for ((n = 0; n < $1; n++)); do echo x; done; }
-for late in degraded:5 initializing:20; do
-  echo "${late%:*}" >"$TMP/state"
-  lines "${late#*:}" >"$TMP/no-bus"
+# These cases run on a clock of their own: a pause passes at once, and a probe that
+# hangs takes its five seconds. Each line of no-bus is a failing probe and the yard's state.
+clocked=(bash -c 'sleep() { ((SECONDS += 1)); }
+timeout() {
+  [ ! -s "$TEST_ROOT/no-bus" ] || sed -n "1{s/ .*//;p}" "$TEST_ROOT/no-bus" >"$TEST_ROOT/state"
+  if grep -qs "^[a-z]* hangs" <(head -n 1 "$TEST_ROOT/no-bus"); then
+    ((SECONDS += 5)); sed -i 1d "$TEST_ROOT/no-bus"; return 124
+  fi
+  "${@:2}"
+}
+'"$(cat "$ROOT/scripts/lib/guest-work.sh")" subyard-guest-work)
+lines() { local n; for ((n = 0; n < $1; n++)); do echo "$2"; done; }
+waiting='waiting for the yard to finish starting'
+warning='its work may go on in the yard'
+# case: the expected status, message and use of a scope for the probes in no-bus
+expect() {
+  local name="$1" want="$2" message="$3" scoped="$4" status=0 output
   : >"$TMP/scope"
-  output="$("${guard[@]}" cat "$TMP/scope" 2>&1)" || fail "$late: a late bus was refused"
-  [ -n "$output" ] && [ "$output" = "$(cat "$TMP/scope")" ] || fail "$late: no scope: $output"
-done
+  : >"$TMP/ran"
+  output="$(echo input | "${clocked[@]}" bash -c 'cat >"$TEST_ROOT/ran"; exit 7' 2>&1)" || status=$?
+  [ "$status" = "$want" ] || fail "$name: status $status, $output"
+  # shellcheck disable=SC2254 # the message may be a pattern
+  case "$output" in $message) ;; *) fail "$name: message '$output'" ;; esac
+  if [ "$want" = 7 ]; then [ "$(cat "$TMP/ran")" = input ]; else [ ! -s "$TMP/ran" ]; fi || fail "$name: work and refusal disagree"
+  if [ "$scoped" = yes ]; then [ -s "$TMP/scope" ]; else [ ! -s "$TMP/scope" ]; fi || fail "$name: scope, expected $scoped"
+}
+lines 2 initializing >"$TMP/no-bus"
+expect 'a normal start' 7 '' yes
+{ lines 100 initializing; lines 100 starting; } >"$TMP/no-bus"
+expect 'a slow start' 7 "$waiting" yes
+{ lines 10 'starting hangs'; echo 'running hangs'; } >"$TMP/no-bus"
+expect 'a bus that is still starting' 7 "$waiting" yes
+: >"$TMP/no-bus"
+echo starting >"$TMP/state"
+expect 'a boot job that hangs beside a working bus' 7 '' yes
+lines 300 'starting hangs' >"$TMP/no-bus"
+expect 'an endless start' 75 "$waiting
+the yard has not finished starting; run the command again" no
+[ "$(wc -l <"$TMP/no-bus")" = 149 ] || fail "an endless start: $(wc -l <"$TMP/no-bus") probes left"
+lines 9 stopping >"$TMP/no-bus"
+expect 'a yard that goes down' 75 'the yard is shutting down; run the command again when it has started' no
+lines 3 degraded >"$TMP/no-bus"
+expect 'a bus that is being restarted' 7 '' yes
+lines 99 'degraded hangs' >"$TMP/no-bus"
+expect 'a bus that hangs' 7 "*$warning" no
+[ "$(wc -l <"$TMP/no-bus")" = 97 ] || fail "a bus that hangs: $(wc -l <"$TMP/no-bus") probes left"
 
-# A start that never ends is refused as such, and the work does not start.
-lines 200 >"$TMP/no-bus"
-status=0
-output="$("${guard[@]}" echo ran 2>&1)" || status=$?
-[ "$status" = 75 ] && [ "$output" = 'the yard has not finished starting; run the command again' ] || fail "unfinished start: $status, $output"
-
-# A started yard without a bus still does the work, even its own repair, and says what is lost.
-echo degraded >"$TMP/state"
+# A started yard without a bus still finishes its packages, which may be the repair.
+lines 99 degraded >"$TMP/no-bus"
 echo 'half-configured' >"$TMP/unfinished"
 : >"$TMP/packages"
-status=0
-output="$(echo input | "${guard[@]}" bash -c 'cat; exit 7' 2>&1)" || status=$?
-[ "$status" = 7 ] && grep -q 'configure -a' "$TMP/packages" || fail "no bus: $status, $output"
-case "$output" in *'its work may go on in the yard'*input) ;; *) fail "no bus: $output" ;; esac
+expect 'no bus' 7 "*$warning*" no
+grep -q 'configure -a' "$TMP/packages" || fail 'no bus: packages were not finished'
 : >"$TMP/no-bus"
+
+# Earlier work that never ends is refused after half a minute.
+lines 99 busy >"$TMP/busy"
+expect 'endless earlier work' 75 'earlier work is still running*' no
+[ "$(wc -l <"$TMP/busy")" = 68 ] || fail "endless earlier work: $(wc -l <"$TMP/busy") reads left"
+: >"$TMP/busy"
 
 # A signal and a kill of the one process Incus knows both end all of the work.
 for signal in TERM KILL; do

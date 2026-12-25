@@ -5,28 +5,35 @@
 unit=subyard-guest-work.scope
 stop() { systemctl stop "$unit" >/dev/null 2>&1; }
 
-# Work of a command that was killed may still be stopping, and a yard that has only
-# just started has no system bus yet, which a scope needs.
+# Work of a command that was killed may still be stopping, and a yard that is starting may
+# have no system bus yet, which a scope needs. Once it has, a boot job that hangs is no matter.
 scope=(systemd-run --scope --quiet --collect --unit="$unit" --property=TimeoutStopSec=5s --)
-for ((attempt = 0; ; attempt++)); do
+refuse() { echo "$1" >&2; exit 75; }
+state='' told=''
+while :; do
   case "$(systemctl show -P ActiveState "$unit" 2>/dev/null)" in
-    active | activating | deactivating) reason="earlier work is still running in this yard ($unit); run the command again when it has ended" ;;
+    active | activating | deactivating) now=busy ;;
     *)
       timeout 5 systemd-run --scope --quiet --collect -- true </dev/null >/dev/null 2>&1 && break
-      if [ "$(systemctl is-system-running 2>/dev/null)" = initializing ]; then
-        reason='the yard has not finished starting; run the command again'
-      elif [ "$attempt" -ge 10 ]; then
-        # The start is over, so the bus is broken or missing. The work may be its repair.
+      now="$(systemctl is-system-running 2>/dev/null | sed s/initializing/starting/)"
+      ;;
+  esac
+  [ "$now" = "$state" ] || state="$now" since=$SECONDS
+  waited=$((SECONDS - since))
+  case "$state" in
+    busy) [ "$waited" -lt 30 ] || refuse "earlier work is still running in this yard ($unit); run the command again when it has ended" ;;
+    stopping) refuse 'the yard is shutting down; run the command again when it has started' ;;
+    starting) # The bound of guest-disk-tmp.sh for a boot.
+      [ "$waited" -lt 900 ] || refuse 'the yard has not finished starting; run the command again'
+      [ "$waited" -lt 3 ] || [ -n "$told" ] || { told=1; echo 'waiting for the yard to finish starting' >&2; }
+      ;;
+    *) # The bus is broken or missing. The work may be its repair.
+      [ "$waited" -lt 5 ] || {
         echo 'warning: this yard has no working system bus (D-Bus); if you stop this command, its work may go on in the yard' >&2
         scope=()
         break
-      fi
-      ;;
+      } ;;
   esac
-  [ "$attempt" -lt 60 ] || {
-    echo "$reason" >&2
-    exit 75
-  }
   sleep 0.5
 done
 
