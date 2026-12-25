@@ -175,10 +175,10 @@ Usage: yard shell [--root] [PROJECT] [-- COMMAND...]
 enable a profile, reconcile the yard and install its toolchain.
 
 ```text
-Usage: yard provision [profile | --list]
+Usage: yard provision [profile [--scope shared|host|yard] | --list]
 With a profile, reconcile prerequisites and install its toolchain under one confirmation.
-A new profile is added to this yard's local selection, including with a registered Git source.
-Use config set ENVIRONMENT_PROFILES with --scope yard --git to save the selection in Git explicitly.
+A new profile is recorded in this yard's local ENVIRONMENT_PROFILES_ADD, or in its own ENVIRONMENT_PROFILES list when it has one. --scope records it for this host or for the shared settings instead; both reach only the yard default.
+Use config set ENVIRONMENT_PROFILES_ADD with --scope shared --git to add a profile on every machine that syncs the settings repository.
 Existing profiles are preserved. Profiles without an install hook only reconcile the yard; dedicated-role restrictions still apply.
 Without a profile, install the selected toolchains without changing profile selection. --list lists available install hooks.
 ```
@@ -377,12 +377,15 @@ Usage: yard integration enable|disable <id> | status [id] [--json]
 list profiles or manage one profile without yard init.
 
 ```text
-Usage: yard profile list [--json] | enable|disable|setup|status <id> [--yes] [--json]
+Usage: yard profile list [--json] | enable|disable <id> [--scope shared|host|yard] [--local|--git] [--yes] | setup|status <id> [--yes] [--json]
 Manage a profile that declares an owner service, without general yard initialization.
 Enable and disable require an existing running yard; only that profile's owner/guest hook runs.
+They record the change in ENVIRONMENT_PROFILES_ADD or ENVIRONMENT_PROFILES_REMOVE of this yard, or edit its own ENVIRONMENT_PROFILES list when it has one.
+--scope host or shared records it at that level instead; both reach only the yard default. --git saves it in the registered settings repository, so that shared additions and removals reach your other machines. The profile's service changes only in this yard.
+List shows which settings level selects or removes each profile, and what it overrides.
 Enable offers missing setup interactively. Setup prepares the owner connection separately, even while the yard is stopped.
 Run setup on the owner host. --yes and non-interactive commands require an existing protected connection.
-Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to status.
+Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to list and status.
 ```
 
 ## config

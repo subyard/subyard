@@ -74,11 +74,11 @@ func TestEnvironmentProfileSelectionKeepsAuthoredIntentAndEffectiveSet(t *testin
 				t.Fatalf("disabled package eligibility: %t %s %v", eligible, reason, err)
 			}
 			if tc.requested == "cleanup" {
-				if proposed, err := WithEnvironmentProfiles(loaded, []string{"cleanup"}); err != nil || len(proposed.EnvironmentProfiles.Effective) != 0 {
+				if proposed, err := plannedProfileList(loaded, []string{"cleanup"}); err != nil || len(proposed.EnvironmentProfiles.Effective) != 0 {
 					t.Fatalf("lifecycle-only planned selection=%#v %v", proposed.EnvironmentProfiles, err)
 				}
 			}
-			proposed, err := WithEnvironmentProfiles(loaded, []string{"declared", "legacy"})
+			proposed, err := plannedProfileList(loaded, []string{"declared", "legacy"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,12 +136,12 @@ func TestEnvironmentProfileSelectionSuppressesIneligibleDefaultWithoutAcceptingE
 	}
 	testkit.WriteFile(t, filepath.Join(directory, "profile.conf"), []byte("PROVISION_SCOPE=dedicated\n"), 0644)
 	catalog := Catalog{declarations: []profile.Definition{{Name: "service", DefaultYards: []string{"default"}}}}
-	selection, err := resolveEnvironmentProfiles(root, "default", map[string]string{}, catalog)
+	selection, err := resolveEnvironmentProfiles(root, "default", map[string]string{}, catalog, nil)
 	if err != nil || len(selection.Effective) != 0 || selection.Present {
 		t.Fatalf("ineligible default=%#v %v", selection, err)
 	}
 	loaded := Loaded{Catalog: catalog, Context: domain.Context{YardName: "default", Paths: domain.RuntimePaths{ConfigDir: root}}, Environment: map[string]string{}}
-	if _, err := WithEnvironmentProfiles(loaded, []string{"service"}); err == nil {
+	if _, err := plannedProfileList(loaded, []string{"service"}); err == nil {
 		t.Fatal("explicit dedicated request accepted on ordinary yard")
 	}
 }

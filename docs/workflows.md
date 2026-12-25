@@ -196,8 +196,10 @@ yard provision android
 yard -Y default provision subyard-dev
 ```
 
-An explicit profile is appended to the selected yard's local `ENVIRONMENT_PROFILES`, including
-when a configuration sync source is registered. Other profiles and host-wide settings are
+An explicit profile is recorded in the selected yard's local `ENVIRONMENT_PROFILES_ADD`, or appended
+to its `ENVIRONMENT_PROFILES` list when it has one, including when a configuration sync source is
+registered. `--scope host` or `--scope shared` records it at that
+[level](configuration.md#adding-and-removing-profiles-by-level) instead. Other profiles and host-wide settings are
 preserved. The command plans profile selection, yard initialization and toolchain installation
 together, then asks for one confirmation. Profiles without a `provision.sh` hook still enable
 their yard requirements. Dedicated profiles continue to require their matching named-yard preset.

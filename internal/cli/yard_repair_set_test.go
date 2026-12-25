@@ -399,6 +399,9 @@ func TestRepairOnlyYardRefusesOtherCommands(t *testing.T) {
 		{"-Y", "named", "provision"},
 		{"-Y", "named", "init", "--configs"},
 		{"-Y", "named", "integration", "enable", "codex"},
+		{"-Y", "named", "profile", "disable", "owned", "--git"},
+		{"-Y", "named", "profile", "disable", "owned", "--scope", "host"},
+		{"-Y", "named", "profile", "disable", "owned", "--scope", "shared"},
 		{"-Y", "named", "relay", "up"},
 		{"-Y", "named", "relay", "purge"},
 	} {

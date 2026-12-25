@@ -21,11 +21,14 @@ type EnvironmentProfileSelection struct {
 	// ones a newer release added. They stay requested and are never effective.
 	// Diagnostics count them; the names are not rendered.
 	Unknown []string `json:"-"`
+	// Levels are the folded settings layers; Steps are their decisions by profile.
+	Levels []ProfileLevel           `json:"-"`
+	Steps  map[string][]ProfileStep `json:"-"`
 }
 
-func resolveEnvironmentProfiles(configDir, yard string, values map[string]string, catalog Catalog) (EnvironmentProfileSelection, error) {
+func resolveEnvironmentProfiles(configDir, yard string, values map[string]string, catalog Catalog, levels []ProfileLevel) (EnvironmentProfileSelection, error) {
 	var unknown []string
-	selection, err := resolveEnvironmentProfilesWith(yard, values, catalog, func(name string) (bool, error) {
+	selection, err := resolveEnvironmentProfilesWith(yard, catalog, levels, func(name string) (bool, error) {
 		if UnknownProfile(configDir, catalog, name) {
 			if !slices.Contains(unknown, name) {
 				unknown = append(unknown, name)
@@ -58,20 +61,13 @@ func UnknownProfile(configDir string, catalog Catalog, name string) bool {
 	return true
 }
 
-func resolveEnvironmentProfilesWith(yard string, values map[string]string, catalog Catalog, eligibleProfile func(string) (bool, error)) (EnvironmentProfileSelection, error) {
-	value, present := values["ENVIRONMENT_PROFILES"]
-	selection := EnvironmentProfileSelection{Requested: strings.Fields(value), Effective: []string{}, Present: present}
-	candidates := slices.Clone(selection.Requested)
-	if !present {
-		for _, definition := range catalog.Profiles() {
-			if slices.Contains(definition.DefaultYards, yard) {
-				candidates = append(candidates, definition.Name)
-			}
-		}
-	}
+func resolveEnvironmentProfilesWith(yard string, catalog Catalog, levels []ProfileLevel, eligibleProfile func(string) (bool, error)) (EnvironmentProfileSelection, error) {
+	fold := foldProfileLevels(yard, catalog.defaultProfiles(yard), levels)
+	selection := EnvironmentProfileSelection{Requested: fold.requested(), Effective: []string{}, Present: fold.present,
+		Levels: levels, Steps: fold.steps}
 	// Every broken candidate package is reported, not only the first.
 	var refusals []error
-	for _, name := range candidates {
+	for _, name := range fold.names {
 		eligible, err := eligibleProfile(name)
 		if err != nil {
 			refusals = append(refusals, err)
@@ -121,8 +117,8 @@ func EnvironmentProfileEligibility(configDir, yard string, values map[string]str
 	return true, "allowed", nil
 }
 
-func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment, tracker *settingTracker) error {
-	selection, err := resolveEnvironmentProfiles(configDir, yard, values, tracker.catalog)
+func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment, tracker *settingTracker, levels []ProfileLevel) error {
+	selection, err := resolveEnvironmentProfiles(configDir, yard, values, tracker.catalog, levels)
 	if err != nil {
 		return err
 	}
@@ -133,10 +129,16 @@ func resolveLoadedEnvironmentProfiles(configDir, yard string, values environment
 		selection.Provenance = SettingResolution{Scope: layer.Scope, Role: layer.Role, Path: assignment.Path,
 			Line: assignment.Line, Value: assignment.Value, Status: "effective", Detail: assignment.Detail}
 	}
-	if len(selection.Unknown) != 0 {
-		tracker.observeUnknownSelection("ENVIRONMENT_PROFILES", UnknownProfileInput)
+	for _, name := range selection.Unknown {
+		steps := selection.Steps[name]
+		if step := steps[len(steps)-1]; step.Setting != "" {
+			tracker.observeUnknownEntry(step.layer, step.Setting, step.Path, step.Line, UnknownProfileInput)
+		}
 	}
 	tracker.environmentProfiles = selection
 	values["ENVIRONMENT_PROFILES"] = strings.Join(selection.Effective, " ")
+	// Hooks and child processes must not apply them to the effective set again.
+	delete(values, ProfileAddSetting)
+	delete(values, ProfileRemoveSetting)
 	return nil
 }
