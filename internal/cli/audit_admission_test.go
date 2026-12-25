@@ -6,7 +6,6 @@ import (
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,9 +206,9 @@ func TestCommandBehindAnotherSaysSoAndCanBeCancelled(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var stderr bytes.Buffer
+			var stdout, stderr bytes.Buffer
 			cli := fixture.New(Options{
-				Arguments: arguments, Stdin: strings.NewReader(""), Stdout: io.Discard,
+				Arguments: arguments, Stdin: strings.NewReader(""), Stdout: &stdout,
 				Stderr: stderrFunc(func(data []byte) (int, error) {
 					stderr.Write(data)
 					cancel()
@@ -220,8 +219,8 @@ func TestCommandBehindAnotherSaysSoAndCanBeCancelled(t *testing.T) {
 			go func() { finished <- cli.Run(ctx) }()
 			select {
 			case <-finished:
-				if strings.Count(stderr.String(), "waiting for it to finish") != 1 {
-					t.Fatalf("stderr=%q", &stderr)
+				if strings.Count(stderr.String(), "waiting for it to finish") != 1 || strings.Contains(stdout.String(), "waiting") {
+					t.Fatalf("stdout=%q stderr=%q", &stdout, &stderr)
 				}
 			case <-time.After(20 * time.Second):
 				t.Fatal("the cancelled command still waits for the lock")

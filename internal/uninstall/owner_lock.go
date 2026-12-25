@@ -119,9 +119,12 @@ type ownerLockNoticeKey struct{}
 // ownerLockNoticeDelay keeps the ordinary short waits between commands silent.
 const ownerLockNoticeDelay = time.Second
 
-// WithOwnerLockNotice makes a lock call that has to wait for another holder
-// call notice once.
+// WithOwnerLockNotice makes the first lock call that has to wait for another
+// holder call notice. A nested command keeps the notice of its caller.
 func WithOwnerLockNotice(ctx context.Context, notice func()) context.Context {
+	if ctx.Value(ownerLockNoticeKey{}) != nil {
+		return ctx
+	}
 	return context.WithValue(ctx, ownerLockNoticeKey{}, notice)
 }
 

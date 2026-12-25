@@ -618,10 +618,6 @@ func (cli *CLI) recordUpdateTerminal(ctx context.Context, arguments []string, op
 	}, phase, status, code)
 }
 
-// updateHistoryGrace is how long a cancelled update still waits for the owner
-// barrier to record its outcome.
-const updateHistoryGrace = 250 * time.Millisecond
-
 func (cli *CLI) updateHistory(ctx context.Context) audit.UpdateHistory {
 	home := cli.env["SUBYARD_HOME"]
 	if home == "" {
@@ -635,13 +631,12 @@ func (cli *CLI) updateHistory(ctx context.Context) audit.UpdateHistory {
 	}
 	clock := cli.options.Clock
 	admit := cli.auditWriteAdmission(home)
-	admitUntilCancelled := func(context.Context) (func(), bool, error) {
-		wait, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	untilCancelled := func(context.Context) (func(), bool, error) {
+		wait, cancel := audit.RecordContext(ctx)
 		defer cancel()
-		defer context.AfterFunc(ctx, func() { time.AfterFunc(updateHistoryGrace, cancel) })()
 		return admit(wait)
 	}
-	return audit.UpdateHistory{Home: home, BeforeWrite: admitUntilCancelled, Now: func() time.Time {
+	return audit.UpdateHistory{Home: home, BeforeWrite: untilCancelled, Now: func() time.Time {
 		if clock != nil {
 			return clock.Now()
 		}

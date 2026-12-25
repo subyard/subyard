@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,5 +147,33 @@ func TestWriteInvocationFollowsSymlinkedLogsDirectory(t *testing.T) {
 	}
 	if content, err := os.ReadFile(filepath.Join(target, "yard.log")); err != nil || !strings.Contains(string(content), "status") {
 		t.Fatalf("audit entry not written through the link: %q %v", content, err)
+	}
+}
+
+func TestRecordOfACancelledCommand(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	home := testkit.TempDir(t)
+	if err := WriteInvocation(ctx, Invocation{Home: home, Command: "status", Now: time.Now(), PID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(home, "logs", "yard.log")); err != nil || !strings.Contains(string(body), "status") {
+		t.Fatalf("a free log lost the record: %q %v", body, err)
+	}
+	locked := OperationLog{Home: home, BeforeWrite: func(ctx context.Context) (func(), bool, error) {
+		<-ctx.Done()
+		return nil, false, ctx.Err()
+	}}
+	written := make(chan error, 1)
+	go func() {
+		written <- locked.WriteAudit(ctx, domain.OperationEvent{OperationID: "op-1", Kind: "operation.started", At: time.Now()})
+	}()
+	select {
+	case err := <-written:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("record behind another command: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the record of a cancelled command still waits")
 	}
 }

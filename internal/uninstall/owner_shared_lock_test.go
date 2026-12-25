@@ -180,14 +180,19 @@ func TestOwnerLockNoticesAWaitOnce(t *testing.T) {
 		t.Fatal("a free lock announced a wait")
 	}
 	acquired := make(chan error, 1)
+	started := time.Now()
 	go func() {
-		_, unlock, err := OwnerLock(ctx, home, nil)
+		// A nested command wraps the context again.
+		_, unlock, err := OwnerLock(WithOwnerLockNotice(ctx, func() { t.Error("a nested command announced the wait itself") }), home, nil)
 		if err == nil {
 			unlock()
 		}
 		acquired <- err
 	}()
 	<-notices
+	if waited := time.Since(started); waited < ownerLockNoticeDelay {
+		t.Fatalf("a wait of %v was announced", waited)
+	}
 	// The wait goes on for several more attempts and stays quiet.
 	time.Sleep(300 * time.Millisecond)
 	release()
