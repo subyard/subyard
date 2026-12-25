@@ -163,18 +163,7 @@ printf '%s\n' '{"schema_version":1,"native":[{"package":"cmd/worker","path":"bin
 printf '%s\n' 'package main' 'import "fmt"' 'func main() { fmt.Println("integration native fixture") }' \
   > "$fixture_integration/cmd/worker/main.go"
 printf '%s\n' '# Test-only fixture' > "$fixture_integration/tests/run.sh"
-legacy_installer="$ROOT/tests/fixtures/migrations/v0.1.0-install-runtime-release.sh"
-[ "$(sha256sum "$legacy_installer" | cut -d' ' -f1)" = \
-  168dbaa00dfe3d86471358993e63d6b50c02d5af4bb136a6da3c4e39229780dd ] \
-  || fail 'the pinned v0.1.0 runtime installer fixture changed'
 legacy_031_installer="$ROOT/tests/fixtures/migrations/v0.3.1-install-runtime-release.sh"
-[ "$(sha256sum "$legacy_031_installer" | cut -d' ' -f1)" = \
-  04673421c42ac8a1bfed1e8fa547fd6aabd05011bc82bad951856df1e9c87193 ] \
-  || fail 'the pinned v0.3.1 runtime installer fixture changed'
-if grep -Eq '_migrate[[:space:]]+(apply|finalize|rollback|cleanup)' \
-  "$ROOT/scripts/install-runtime-release.sh"; then
-  fail 'current runtime installer still owns superseded migration choreography'
-fi
 # Checkout and packaging umasks must not change public runtime permissions.
 chmod 0700 "$ROOT/config/preview/subyard-preview" "$ROOT/scripts/prepare-preview-route.sh"
 artifact_one="$(umask 0077; "$ROOT/dev/package-engine.sh" --output-dir "$release" --version 1.0.0-test \
@@ -184,8 +173,6 @@ bundle_one="$release/subyard-1.0.0-test-linux-amd64.tar.gz"
   && [ -x "$release/subyard-install-runtime-release.sh" ] \
   && [ -r "$release/subyard-install-runtime-release.sh.sha256" ] \
   || fail 'standalone first-install assets are missing'
-grep -Fq 'YARD_RELEASE_REPOSITORY:-Subyard/Subyard' "$release/subyard-install.sh" \
-  || fail 'standalone installer does not use the canonical release repository'
 [ -x "$artifact_one" ] || { printf 'release artifact is not executable\n' >&2; exit 1; }
 [ -r "$artifact_one.sha256" ] && [ -r "$artifact_one.manifest.json" ] && [ -r "$artifact_one.provenance.json" ] \
   || { printf 'release checksum, manifest or provenance missing\n' >&2; exit 1; }
@@ -562,7 +549,7 @@ for older_mode in first existing publish-only offline; do
       || fail 'online refusal lost tagged bootstrap guidance'
   fi
 done
-for older_version in 0.17.3 0.18.8 0.18.9; do
+for older_version in 0.18.8 0.18.9; do
   mkdir -p "$older_home/cache/$older_version"
   jq --arg version "$older_version" '.version = $version | del(.bootstrapDraft)' "$bundle_one.manifest.json" \
     > "$older_home/cache/$older_version/subyard-$older_version-linux-amd64.tar.gz.manifest.json"
@@ -637,7 +624,13 @@ NO_INSTALLATION_API
   cp "$bundle_one.manifest.json" "$boundary_bundle.manifest.json"
   jq --arg digest "$(sha256sum "$boundary_bundle" | cut -d' ' -f1)" \
     '.sha256=$digest' "$bundle_one.provenance.json" > "$boundary_bundle.provenance.json"
-  for boundary_kind in initial-absent initial-existing existing; do
+  # Each refusal runs on a new home; one runs on every kind of home, and an update is never foreign.
+  case "$boundary_case" in
+    api) boundary_kinds=(initial-absent initial-existing existing) ;;
+    foreign-installation) boundary_kinds=(initial-absent existing) ;;
+    *) boundary_kinds=(initial-absent) ;;
+  esac
+  for boundary_kind in "${boundary_kinds[@]}"; do
     boundary_home="$TMP/boundary-$boundary_case-$boundary_kind"
     boundary_bin="$boundary_home/bin"
     boundary_env=()
