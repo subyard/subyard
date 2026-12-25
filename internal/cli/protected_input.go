@@ -104,9 +104,11 @@ func (input *protectedInput) receive(codec *rpc.Codec, size int) ([]byte, error)
 	for count := 0; count < size; {
 		read, err := codec.Read(value[count:])
 		if count += read; count > size {
+			clear(value)
 			return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "more input arrived than announced"}
 		}
 		if err != nil && count < size {
+			clear(value)
 			return nil, &rpc.Error{Code: rpc.CodeCancelled, Message: "the input ended before every announced byte arrived"}
 		}
 	}
@@ -142,7 +144,8 @@ func (cli *CLI) serveProtectedInput(ctx context.Context, handler *rpcHandler, se
 	defer input.cancel(nil)
 	defer context.AfterFunc(ctx, func() { input.refuse(rpc.CodeCancelled, "operation cancelled") })()
 	handler.input = input
-	codec := rpc.NewCodec(cli.options.Stdin, cli.options.Stdout)
+	// A value sent too early stays in the pipe until the process is protected.
+	codec := rpc.NewStreamCodec(cli.options.Stdin, cli.options.Stdout)
 	request, result, err := input.run(codec, handler, session)
 	response := rpc.Response{Version: rpc.ProtocolVersion, Type: "response", ID: request.ID, OperationID: request.OperationID, Result: result}
 	if err = input.outcome(err); err != nil {

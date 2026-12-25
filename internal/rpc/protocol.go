@@ -54,12 +54,18 @@ type Error struct {
 func (fault *Error) Error() string { return string(fault.Code) + ": " + fault.Message }
 
 type Codec struct {
-	reader *bufio.Reader
+	reader io.Reader
 	writer io.Writer
 }
 
 func NewCodec(reader io.Reader, writer io.Writer) *Codec {
 	return &Codec{reader: bufio.NewReader(reader), writer: writer}
+}
+
+// NewStreamCodec reads no byte past the current frame, so raw bytes that follow
+// it stay with their sender until Read asks for them.
+func NewStreamCodec(reader io.Reader, writer io.Writer) *Codec {
+	return &Codec{reader: reader, writer: writer}
 }
 
 func (codec *Codec) ReadRequest() (Request, error) {

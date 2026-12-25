@@ -108,6 +108,7 @@ func (owner *inputOwner) values(t *testing.T) []string {
 type inputClient struct {
 	t              *testing.T
 	codec          *rpc.Codec
+	stdin          *os.File // the owner's end of an in-process stream
 	input, output  *os.File
 	stdout, stderr bytes.Buffer
 	cancel         context.CancelFunc
@@ -125,7 +126,7 @@ func (owner *inputOwner) serve(t *testing.T) *inputClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.input = input
+	client.stdin, client.input = stdin, input
 	client.codec = rpc.NewCodec(io.TeeReader(output, &client.stdout), input)
 	ctx, cancel := context.WithCancel(context.Background())
 	client.cancel = cancel
@@ -632,6 +633,67 @@ func TestProtectedInputInspectsTheReleaseBeforeItsProtection(t *testing.T) {
 		t.Fatalf("an engine ran after input.ready:\n%s", all)
 	}
 	requireValues(t, owner, "value")
+}
+
+// A value sent together with the confirmation stays in the pipe until the
+// process is protected.
+func TestProtectedInputLeavesAnEarlyValueInThePipe(t *testing.T) {
+	owner := newInputOwner(t)
+	client := owner.serve(t)
+	plan := client.plan("add", "early")
+	waiting := -1
+	defer func(protect func() error) { protectProcess = protect }(protectProcess)
+	protect := protectProcess
+	protectProcess = func() error {
+		connection, err := client.stdin.SyscallConn()
+		if err == nil {
+			err = connection.Control(func(descriptor uintptr) { waiting, _ = unix.IoctlGetInt(int(descriptor), unix.TIOCINQ) })
+		}
+		return errors.Join(err, protect())
+	}
+	value := strings.Repeat("early", 600)
+	var sent bytes.Buffer
+	codec := client.codec
+	client.codec = rpc.NewCodec(nil, &sent)
+	client.confirm(plan, len(value))
+	client.codec = codec
+	client.bytes(sent.String() + value)
+	if event := client.read(); event.Event != rpc.EventInputReady {
+		t.Fatalf("want input.ready, got %+v", event)
+	}
+	if code := client.finish(); code != "" {
+		t.Fatalf("%s; stderr %s", code, client.stderr.String())
+	}
+	if waiting != len(value) {
+		t.Fatalf("%d of %d bytes were still in the pipe when the process was protected", waiting, len(value))
+	}
+	requireValues(t, owner, value)
+}
+
+// Both refusals of a transfer leave nothing of it in the buffer it filled.
+func TestProtectedInputClearsARefusedTransfer(t *testing.T) {
+	for _, sent := range []string{"four", "value and more"} {
+		reader := &keepingReader{Reader: strings.NewReader(sent)}
+		if _, err := newProtectedInput(t.Context()).receive(rpc.NewStreamCodec(reader, io.Discard), 5); err == nil {
+			t.Fatalf("%q was accepted", sent)
+		}
+		if len(reader.buffer) != 6 || !bytes.Equal(reader.buffer, make([]byte, 6)) {
+			t.Fatalf("%q left %q", sent, reader.buffer)
+		}
+	}
+}
+
+// keepingReader keeps the first buffer it was given.
+type keepingReader struct {
+	io.Reader
+	buffer []byte
+}
+
+func (reader *keepingReader) Read(buffer []byte) (int, error) {
+	if reader.buffer == nil {
+		reader.buffer = buffer
+	}
+	return reader.Reader.Read(buffer)
 }
 
 // An update that starts, goes on or completes while the client sends makes the
