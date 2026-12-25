@@ -3,7 +3,8 @@
 
 usage: interrupt-command.py int|int-twice|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
 The signal waits until dpkg has unpacked packages that it has not configured yet.
-int-twice presses Ctrl+C again at once, so that `incus exec` is killed instead of asked.
+int-twice makes the guest work ignore TERM and presses Ctrl+C again when the command offers it, so
+that `incus exec` is killed instead of asked.
 LEFTOVER_SECONDS is 0 when the command itself must wait for all of its work.
 """
 import os
@@ -14,19 +15,30 @@ import sys
 import time
 
 
-# The yard's own package timers are not work of the command.
-GUEST_WORK = """for pid in $(pgrep -x 'apt-get|dpkg|apt'); do
-  grep -q 'apt-daily\\|unattended' "/proc/$pid/cgroup" 2>/dev/null || ps -o pid=,stat=,args= -p "$pid"
+# The yard's own package timers are not work of the command. An ended process may stay as Z.
+GUEST_WORK = """for pid in $(pgrep -x 'apt-get|dpkg|apt'; pgrep -f '[d]eaf-fixture'); do
+  grep -q 'apt-daily\\|unattended' "/proc/$pid/cgroup" 2>/dev/null \\
+    || ps -o pid=,stat=,args= -p "$pid" | grep -v '^ *[0-9]* Z'
 done
 systemctl is-active --quiet subyard-guest-work.scope && echo 'the work scope is active'
 true"""
-UNFINISHED = "\n[ -z \"$(dpkg --audit 2>/dev/null)\" ] || echo 'packages are unfinished'"
+# Holds dpkg still while packages are unfinished, so they are when the signal arrives. The stop of
+# the work scope ends a held process too.
+HOLD_PACKAGES = """held=
+for pid in $(pgrep -x dpkg); do
+  grep -q 'apt-daily\\|unattended' "/proc/$pid/cgroup" 2>/dev/null || { kill -STOP "$pid" && held="$held $pid"; }
+done
+[ -n "$held" ] || exit 0
+if [ -n "$(dpkg --audit 2>/dev/null)" ]; then echo held; else kill -CONT $held; fi"""
+# A process of the work that ignores TERM keeps the stop open until systemd kills it.
+DEAF = """group=/sys/fs/cgroup$(systemctl show -P ControlGroup subyard-guest-work.scope)/cgroup.procs
+setsid sh -c 'trap "" HUP INT TERM; while :; do sleep 1; done' deaf-fixture </dev/null >/dev/null 2>&1 &
+echo $! > "$group" && echo started"""
 
 
-def guest_work(project, instance, more=""):
+def in_guest(project, instance, text):
     result = subprocess.run(
-        ["sudo", "-n", "/usr/bin/incus", "exec", instance, "--project", project, "--",
-         "sh", "-c", GUEST_WORK + more],
+        ["sudo", "-n", "/usr/bin/incus", "exec", instance, "--project", project, "--", "sh", "-c", text],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     return result.stdout.strip()
 
@@ -71,8 +83,7 @@ def main():
     output = open(log, "wb")
     deadline = time.monotonic() + 1800
     while True:
-        work = guest_work(project, instance, UNFINISHED)
-        if "apt" in work and "packages are unfinished" in work:
+        if in_guest(project, instance, HOLD_PACKAGES) == "held":
             break
         drain(terminal, output)
         done, status = os.waitpid(child, os.WNOHANG)
@@ -82,12 +93,14 @@ def main():
             os.kill(child, signal.SIGTERM)
             sys.exit("the command installed no guest packages in time")
         time.sleep(0.2)
+    if kind == "int-twice" and in_guest(project, instance, DEAF) != "started":
+        sys.exit("the guest work accepted no process that ignores TERM")
+    drain(terminal, output)
+    shown = output.tell()
     started = time.monotonic()
+    pressed_again = kind != "int-twice"
     if kind.startswith("int"):
         os.write(terminal, b"\x03")
-        if kind == "int-twice":
-            time.sleep(0.2)
-            os.write(terminal, b"\x03")
     elif kind == "term":
         os.kill(child, signal.SIGTERM)
     else:
@@ -96,6 +109,12 @@ def main():
     while True:
         if kind != "hangup":
             drain(terminal, output)
+        if not pressed_again:
+            with open(log, "rb") as text:
+                text.seek(shown)
+                if b"press Ctrl+C again" in text.read():
+                    pressed_again = True
+                    os.write(terminal, b"\x03")
         done, status = os.waitpid(child, os.WNOHANG)
         if done:
             break
@@ -105,11 +124,13 @@ def main():
     stopped = time.monotonic()
     if status == 0:
         sys.exit("the interrupted command reported success")
+    if not pressed_again:
+        sys.exit("the command ended without offering the second Ctrl+C")
     if kind != "hangup":
         drain(terminal, output)
     while True:
         left = host_work(child, instance)
-        if work := guest_work(project, instance):
+        if work := in_guest(project, instance, GUEST_WORK):
             left.append("guest: " + work)
         if not left:
             break
