@@ -386,6 +386,41 @@ die() {{ exit 2; }}
         assert disk['error_kind'] == 'telemetry_unavailable', disk
 print('cold backing capacity receipts bind explicit fixture reserve and preserve strict refusal boundaries')
 
+# An update with another revision installs the pending packages; the same one replaces only the executable.
+functions = '\n'.join(re.search(rf'^{name}\(\) \{{\n.*?^\}}', fixture, re.MULTILINE | re.DOTALL)[0]
+                      for name in ('upgrade_broker_state', 'assert_update_scope'))
+PENDING, REAL = '1:6.0.0-subyard-staging', '1:7.0-test'
+for name, after, version, expected in [
+        ('another revision', 'r2 m2 e2 20', REAL, {'provisioned': True, 'base_changed': True}),
+        ('same revision', 'r1 m1 e2 10', PENDING, {'provisioned': False, 'base_changed': False}),
+        ('same revision, other recipes', 'r1 m2 e2 10', PENDING, {'provisioned': False, 'base_changed': True}),
+        ('another revision without packages', 'r2 m2 e2 20', PENDING, None),
+        ('same revision with packages', 'r1 m1 e2 20', REAL, None),
+        ('same revision with a restart', 'r1 m1 e2 20', PENDING, None),
+        ('same executable', 'r1 m1 e1 10', PENDING, None),
+        ('no revision', '- m2 e2 20', REAL, None)]:
+    revision, manifest, engine, started = after.replace('-', '').split(' ') if after.startswith('-') else after.split()
+    script = f'''set -euo pipefail
+INSTANCE=yard PROJECT=subyard UPGRADE_INCUS_VERSION={REAL}
+die() {{ exit 2; }}
+incus() {{ printf '%s\\n' '{revision}'; }}
+outer_exec() {{
+  case "$*" in
+    *manifest.sha256) printf '%s  x\\n' '{manifest}' ;;
+    *test-vms-inner) printf '%s  x\\n' '{engine}' ;;
+    systemctl*) printf '%s\\n' '{started}' ;;
+    dpkg-query*) printf '%s' '{version}' ;;
+    sed*) printf 'RESTORED\\n' ;;
+  esac
+}}
+''' + functions + "\nassert_update_scope $'r1\\nm1\\ne1\\n10'\n"
+    result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == (2 if expected is None else 0), (name, result)
+    if expected is not None:
+        assert json.loads(result.stdout.split('STAGING_UPDATE_SCOPE=', 1)[1]) == expected, (name, result)
+        assert ('RESTORED' in result.stdout) == (not expected['provisioned']), (name, result)
+print('update scope follows the broker revision and the recipes')
+
 measure = fixture.split("<<'PYDISPOSABLE'", 1)[1].split('\n', 1)[1].split('\nPYDISPOSABLE', 1)[0]
 with tempfile.TemporaryDirectory(prefix='subyard-disposable-sizes-', dir='/tmp') as directory:
     root = pathlib.Path(directory)

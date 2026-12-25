@@ -1069,6 +1069,7 @@ upgrade_settings() { grep -v '^#' "$1" | tr -d "'\"" | sort | sha256sum | cut -d
 # The package source rarely offers a second version. Record the installed Incus
 # packages as an older one, so that the next provisioning upgrades them for real.
 make_incus_upgrade_pending() {
+  UPGRADE_INCUS_VERSION="$(outer_exec dpkg-query -W -f='${Version}' incus-base)"
   outer_exec bash -euo pipefail -c '
     version="$(dpkg-query -W -f="\${Version}" incus-base)"
     sed -i "s|${version//./\\.}|1:6.0.0-subyard-staging|g" /var/lib/dpkg/status
@@ -1078,18 +1079,62 @@ make_incus_upgrade_pending() {
   ' || die 'could not leave an Incus upgrade pending in the broker'
 }
 
-# After a changed-identity update a new lease gets a VM of the new base, while
-# the earlier lease keeps its own.
+# The revision decides whether an update provisions, the recipes whether it
+# builds another base.
+upgrade_broker_state() {
+  printf '%s\n' "$(incus config get "$INSTANCE" user.subyard.test_vms_revision --project "$PROJECT")" \
+    "$(outer_exec sha256sum /usr/local/libexec/subyard/e2e-recipes/manifest.sha256 | cut -d' ' -f1)" \
+    "$(outer_exec sha256sum /usr/local/libexec/subyard/test-vms-inner | cut -d' ' -f1)" \
+    "$(outer_exec systemctl show -P ActiveEnterTimestampMonotonic incus.service)"
+}
+
+# assert_update_scope BEFORE compares the state of upgrade_broker_state. Another
+# revision installs the pending packages. The same one replaces the executable
+# and leaves the packages and Incus alone.
+assert_update_scope() {
+  local before after version provisioned=false
+  mapfile -t before <<<"$1"
+  mapfile -t after < <(upgrade_broker_state)
+  [ "${#before[@]}" = 4 ] && [ "${#after[@]}" = 4 ] && [ -n "${after[0]}" ] && [ -n "${after[1]}" ] \
+    || die 'the state of the broker around the update is incomplete'
+  version="$(outer_exec dpkg-query -W -f='${Version}' incus-base)"
+  UPGRADE_BASE_CHANGED=0
+  [ "${before[1]}" = "${after[1]}" ] || UPGRADE_BASE_CHANGED=1
+  if [ "${before[0]}" != "${after[0]}" ]; then
+    provisioned=true
+    [ "$version" != 1:6.0.0-subyard-staging ] && [ "${before[3]}" != "${after[3]}" ] \
+      || die 'the update did not install the pending Incus upgrade'
+  else
+    [ "$version" = 1:6.0.0-subyard-staging ] && [ "${before[3]}" = "${after[3]}" ] \
+      || die 'an update without a new revision changed the Incus packages'
+    outer_exec sed -i "s|1:6.0.0-subyard-staging|$UPGRADE_INCUS_VERSION|g" /var/lib/dpkg/status
+  fi
+  [ "${before[2]}" != "${after[2]}" ] || die 'the update did not replace the broker executable'
+  printf 'STAGING_UPDATE_SCOPE={"provisioned":%s,"base_changed":%s}\n' "$provisioned" \
+    "$([ "$UPGRADE_BASE_CHANGED" = 1 ] && echo true || echo false)"
+}
+
+# A lease acquired after the update gets a VM of the new base, if the recipes
+# changed, while the earlier lease keeps its own.
 acquire_beside_upgrade_lease() {
-  local handle
+  local handle base_changed=1
   upgrade_client acquire --slot 2 --type system-container --purpose staging-after-update > "$STATE_PARENT/after-update-handle" \
     || die 'the updated broker did not grant a lease beside the earlier one'
   handle="$(tail -n 1 "$STATE_PARENT/after-update-handle")"
   upgrade_client exec "$handle" -- true || die 'the lease acquired after the update is unreachable'
-  [ "$(upgrade_lease_identity slot-002 | jq -er '.[3]')" != "$(jq -er '.[3]' <<<"$UPGRADE_LEASE")" ] \
-    || die 'the lease acquired after the update uses the previous base'
+  [ "$(upgrade_lease_identity slot-002 | jq -er '.[3]')" != "$(jq -er '.[3]' <<<"$UPGRADE_LEASE")" ] || base_changed=0
+  [ "$base_changed" = "$UPGRADE_BASE_CHANGED" ] \
+    || die "the base of the lease acquired after the update does not follow the recipes: changed=$base_changed"
   assert_updated_in_place new-base-beside-held-lease "$1"
   upgrade_client release "$handle" >/dev/null || die 'the lease acquired after the update was not released'
+}
+
+previous_base_as_expected() {
+  if [ "$UPGRADE_BASE_CHANGED" = 1 ]; then
+    ! upgrade_bases | grep -Fx "$1" >/dev/null && ! outer_exec incus image info "$1" --project default >/dev/null 2>&1
+  else
+    upgrade_bases | grep -Fx "$1" >/dev/null
+  fi
 }
 
 # Returning the last earlier lease removes what only it needed. The cold
@@ -1102,13 +1147,14 @@ finish_upgrade_work() {
   upgrade_client release "$UPGRADE_HANDLE" >/dev/null || die 'the lease held across the updates was not released'
   for _ in $(seq 1 90); do
     recipes="$(outer_exec sh -c 'ls -d /usr/local/libexec/subyard/e2e-recipes-* | wc -l')"
-    ! upgrade_bases | grep -Fx "$old_base" >/dev/null && [ "$recipes" = 1 ] && break
+    previous_base_as_expected "$old_base" && [ "$recipes" = 1 ] && break
     sleep 10
   done
-  ! upgrade_bases | grep -Fx "$old_base" >/dev/null && ! outer_exec incus image info "$old_base" --project default >/dev/null 2>&1 \
-    || die 'the previous base stayed after its last lease was returned'
+  previous_base_as_expected "$old_base" \
+    || die "the previous base is wrong after its last lease was returned: changed=$UPGRADE_BASE_CHANGED"
   [ "$recipes" = 1 ] || die 'a replaced recipe generation stayed after its last use'
-  printf 'STAGING_UPGRADE_CLEANUP={"previous_base_removed":true,"previous_recipes_removed":true}\n'
+  printf 'STAGING_UPGRADE_CLEANUP={"previous_base_removed":%s,"previous_recipes_removed":true}\n' \
+    "$([ "$UPGRADE_BASE_CHANGED" = 1 ] && echo true || echo false)"
   for fingerprint in $(upgrade_bases); do outer_exec incus image delete "$fingerprint" --project default; done
   outer_exec python3 -c '
 import json, os
@@ -1196,7 +1242,7 @@ init_upgrade_predecessor() {
 # The normal staging fixture retains its independent synthetic owner history.
 prepare_supported_upgrade_owner() {
   local baseline assets installer name suffix baseline_owner candidate_engine before_owner before_state after_state info
-  local installer_sha settings route incus_started
+  local installer_sha settings route broker_state
   local rollback_release rollback_owner rollback_compatible=0
   # shellcheck source=tests/helpers/release-candidate.sh
   . "$ROOT/tests/helpers/release-candidate.sh"
@@ -1327,15 +1373,13 @@ PYBASELINE
   cmp -s "$SUBYARD_HOME/runtime/current/config/release-transition.json" \
     "$ROOT/.subyard-acceptance/runtime/config/release-transition.json" && rollback_compatible=1
   start_upgrade_work
-  # The packages of this update restart the inner Incus.
+  # With another revision the packages of this update restart the inner Incus.
   make_incus_upgrade_pending
-  incus_started="$(outer_exec systemctl show -P ActiveEnterTimestampMonotonic incus.service)"
+  broker_state="$(upgrade_broker_state)"
   YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
     p0_yard_update "$baseline_owner" --version "$P0_OWNER_VERSION" --offline --yes
   [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not activated'
-  [ "$(outer_exec dpkg-query -W -f='${Version}' incus-base)" != 1:6.0.0-subyard-staging ] \
-    && [ "$(outer_exec systemctl show -P ActiveEnterTimestampMonotonic incus.service)" != "$incus_started" ] \
-    || die 'the update did not install the pending Incus upgrade'
+  assert_update_scope "$broker_state"
   assert_updated_in_place incus-upgrade "$before_owner"
   acquire_beside_upgrade_lease "$before_owner"
   [ -f "$SUBYARD_HOME/services/test-vms/default.json" ] || die 'upgrade did not register the broker'
@@ -1373,7 +1417,9 @@ PYBASELINE
     assert_broker_bridge_filter_disabled
   fi
   finish_upgrade_work "$settings"
+  # Unchanged recipes keep the manifest of the engine that installed them.
   outer_exec cat /usr/local/libexec/subyard/e2e-recipes/manifest.sha256 \
+    | { if [ "$UPGRADE_BASE_CHANGED" = 1 ]; then cat; else grep -v '  bin/yard-engine$'; fi; } \
     | (cd "$ROOT/.subyard-acceptance/runtime" && sha256sum -c - >/dev/null) \
     || die 'installed recipe bytes differ from frozen candidate'
   printf 'STAGING_RECIPE_BINDING='
