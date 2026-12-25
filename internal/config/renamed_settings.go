@@ -106,7 +106,7 @@ func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles
 		}) != nil {
 			continue
 		}
-		selected := strings.Fields(values["ENVIRONMENT_PROFILES"])
+		selected := strings.Fields(values[ProfileListSetting] + " " + values[ProfileAddSetting])
 		var assignments []PersistentAssignment
 		relevant := false
 		for _, rename := range settings.renamed {

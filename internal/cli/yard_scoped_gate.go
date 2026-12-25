@@ -334,7 +334,7 @@ func (cli *CLI) provisionalSubject(request gateRequest) releasegate.Subject {
 		if err != nil {
 			return releasegate.Subject{Declared: true, Member: releasegate.MemberProfileDisable, Unfit: err}
 		}
-		return releasegate.VerbSubject(parsed.Verb, releasegate.MemberProfileDisable)
+		return profileSubject(request.yard, parsed)
 	case command.FamilyIntegration:
 		parsed, err := grammar.ParseIntegration(request.arguments)
 		if err != nil {
