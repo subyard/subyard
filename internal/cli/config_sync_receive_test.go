@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -228,6 +229,48 @@ func TestConfigSetPullRefusals(t *testing.T) {
 		if code := newFixture(t, withCheckoutConfig()).New(Options{Arguments: arguments}).Run(context.Background()); code != 2 {
 			t.Errorf("%v: code=%d", arguments, code)
 		}
+	}
+}
+
+func TestConfigSetPullListsOnlyThisHostCompletely(t *testing.T) {
+	for _, test := range []struct{ name, owner string }{{"broken file of another host", "owner-b"}, {"many settings of this host", "owner-a"}} {
+		t.Run(test.name, func(t *testing.T) {
+			_, handler, _, publisher := receiveSource(t)
+			files := map[string]string{"shared/config.env": "GIT_USER_NAME=Jane\n"}
+			if test.owner == "owner-b" {
+				files["hosts/owner-b/config.env"] = "not an assignment\n"
+			} else {
+				// The shipped defaults of every setting that Git accepts, on three levels.
+				catalog, count := handler.loaded.Catalog, 0
+				for _, definition := range config.ResolvedSettingCatalog(handler.loaded) {
+					for scope, path := range map[config.SettingScope]string{config.ScopeShared: "shared/config.env",
+						config.ScopeHost: "hosts/owner-a/config.env", config.ScopeYard: "hosts/owner-a/yards/default/config.env"} {
+						if definition.Kind == config.SettingScalar && definition.Default != "" && definition.Name != "DEV_UID" &&
+							catalog.ValidateSetting(scope, definition.Name, definition.Default, true) == nil {
+							files[path] += definition.Name + "='" + definition.Default + "'\n"
+							count++
+						}
+					}
+				}
+				if count <= 64 {
+					t.Fatalf("only %d settings", count)
+				}
+			}
+			receivePublish(t, publisher, "other", files)
+			plan, err := receivePlan(t, handler, "save", "set", "GIT_USER_EMAIL", "jane@example.com", "--scope", "host", "--git", "--pull")
+			if test.owner == "owner-a" {
+				if err == nil || !strings.Contains(err.Error(), "cannot be listed completely") {
+					t.Fatalf("incomplete list: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if settings := receiveSteps(plan, "config.sync.received-setting."); len(settings) != 1 || settings[0].ID != "config.sync.received-setting.0" {
+				t.Errorf("received settings: %+v", settings)
+			}
+		})
 	}
 }
 

@@ -172,7 +172,7 @@ func (service Service) HostSyncHistory(ctx context.Context, params SyncHistoryPa
 }
 
 // SyncIncoming describes a fast-forward from the head to the upstream: at most
-// limit of its commits, newest first, and their combined change.
+// limit of its commits, newest first, and their combined change on this host.
 func (service Service) SyncIncoming(ctx context.Context, checkout string, state configsync.HistoryState, hostID string, limit int) ([]SyncHistoryCommit, SyncHistoryCommit, error) {
 	files := service.historyFiles()
 	assets := slices.Sorted(maps.Keys(files))
@@ -184,6 +184,9 @@ func (service Service) SyncIncoming(ctx context.Context, checkout string, state 
 	if err != nil {
 		return nil, SyncHistoryCommit{}, err
 	}
+	change.Files = slices.DeleteFunc(change.Files, func(file configsync.HistoryFile) bool {
+		return file.Source.HostID != "" && file.Source.HostID != hostID
+	})
 	var commits []SyncHistoryCommit
 	for _, commit := range page.Commits {
 		commits = append(commits, service.historyCommit(commit, hostID, files))

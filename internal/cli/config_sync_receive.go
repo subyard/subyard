@@ -44,9 +44,6 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, n
 		steps = append(steps, configSyncMetadata("receive.more", "older upstream commits", "not received", "received", fmt.Sprintf("receive %d more commits", rest), true))
 	}
 	for index, setting := range change.Settings {
-		if setting.HostID != "" && setting.HostID != hostID {
-			continue
-		}
 		scope, level := config.SettingScope(setting.Scope), loaded
 		place := setting.Name + " in " + setting.Scope + " settings"
 		if scope == config.ScopeYard {
