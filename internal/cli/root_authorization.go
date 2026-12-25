@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -66,16 +67,33 @@ func (cli *CLI) rootAuthorization(ctx context.Context) (state, reason string) {
 	if _, err := exec.LookPath("sudo"); err != nil {
 		return domain.RootAuthorizationUnavailable, domain.RootReasonNoSudo
 	}
-	if cli.operatorTerminal != nil && cli.operatorTerminal() {
+	if cli.rootPrompts() {
 		return domain.RootAuthorizationPrompt, ""
 	}
 	return domain.RootAuthorizationUnavailable, domain.RootReasonNoHelper
 }
 
-// rootPrompts reports whether an operator can answer a prompt of a stage script.
-// A migration child has its parent's terminal.
+// rootTerminal is the only decision on whether an operator can answer a root
+// prompt. A nil terminal means this process's own streams. A migration child gets
+// its parent's controlling terminal, which the caller closes.
+func (cli *CLI) rootTerminal() (terminal *os.File, ok bool) {
+	if cli.operatorTerminal != nil && cli.operatorTerminal() {
+		return nil, true
+	}
+	if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] != "1" || cli.openTerminal == nil {
+		return nil, false
+	}
+	terminal, err := cli.openTerminal()
+	return terminal, err == nil
+}
+
+// rootPrompts reports whether an operator can answer a root prompt.
 func (cli *CLI) rootPrompts() bool {
-	return cli.operatorTerminal != nil && cli.operatorTerminal() || cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1"
+	terminal, ok := cli.rootTerminal()
+	if terminal != nil {
+		_ = terminal.Close()
+	}
+	return ok
 }
 
 // planPrivilege is the plan's statement about root on the host.
@@ -167,7 +185,7 @@ func (cli *CLI) provisionRootSteps(ctx context.Context, loaded config.Loaded, in
 		return nil, nil
 	}
 	incus, _ := cli.statusPorts()
-	whys, err := application.StartRoot(ctx, incus, instance, loaded.Environment["VM_CPU_WEIGHT"], true, cli.networkManagerActive)
+	whys, err := application.StartRoot(ctx, incus, loaded.Context, instance, loaded.Environment["VM_CPU_WEIGHT"], true, cli.networkManagerActive)
 	if err != nil {
 		return nil, err
 	}

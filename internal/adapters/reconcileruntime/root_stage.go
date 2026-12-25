@@ -104,7 +104,7 @@ func (runtime Runtime) startRoot(ctx context.Context, starts bool) string {
 	// An instance that does not exist or cannot be read is created or refused
 	// by the stage without root.
 	instance, _ := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
-	steps, err := application.StartRoot(ctx, runtime.Incus, instance, runtime.environmentValue("VM_CPU_WEIGHT"), starts,
+	steps, err := application.StartRoot(ctx, runtime.Incus, runtime.Yard, instance, runtime.environmentValue("VM_CPU_WEIGHT"), starts,
 		func(ctx context.Context) (bool, error) {
 			return hostruntime.NetworkManagerActive(ctx, runtime.Environment)
 		})

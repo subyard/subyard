@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
@@ -12,7 +13,7 @@ import (
 // keeps the instance's own. starts is false for a running yard that stays up: its
 // CPU weight then needs root only when it is not in force. networkManagerActive is
 // nil for a start that reads NetworkManager's settings as the user.
-func StartRoot(ctx context.Context, incus any, instance ports.InstanceInfo, weight string, starts bool,
+func StartRoot(ctx context.Context, incus any, yard domain.Context, instance ports.InstanceInfo, weight string, starts bool,
 	networkManagerActive func(context.Context) (bool, error)) ([]string, error) {
 	var steps []string
 	if networkManagerActive != nil {
@@ -38,7 +39,7 @@ func StartRoot(ctx context.Context, incus any, instance ports.InstanceInfo, weig
 		if !ok {
 			return nil, errors.New("native VM host CPU scheduling is unavailable")
 		}
-		if ready, err := scheduler.VMCPUConverged(ctx, instance.Project, instance.Name, false); err != nil || ready {
+		if ready, err := scheduler.VMCPUConverged(ctx, yard.IncusProject, yard.YardInstanceName, false); err != nil || ready {
 			return steps, err
 		}
 	}

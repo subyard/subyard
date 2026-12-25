@@ -363,7 +363,7 @@ func (service Service) PrepareRoot(ctx context.Context, execution *Execution, pr
 // belongs here.
 func (service Service) rootSteps(ctx context.Context, execution *Execution, privileges Privileges) ([]string, error) {
 	// NetworkManager's settings: see above.
-	steps, err := application.StartRoot(ctx, service.Incus, *execution.Observed, "", execution.Changed, nil)
+	steps, err := application.StartRoot(ctx, service.Incus, service.Loaded.Context, *execution.Observed, "", execution.Changed, nil)
 	if err != nil {
 		return nil, err
 	}

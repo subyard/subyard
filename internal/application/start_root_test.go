@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
@@ -43,7 +44,7 @@ func TestStartRoot(t *testing.T) {
 		{name: "unreadable NetworkManager", starts: true, manager: manager(false, unreadable), err: true},
 	} {
 		instance := ports.InstanceInfo{Config: map[string]string{"user.subyard.vm_cpu_weight": test.configured}}
-		got, err := StartRoot(context.Background(), test.scheduler, instance, test.weight, test.starts, test.manager)
+		got, err := StartRoot(context.Background(), test.scheduler, domain.Context{}, instance, test.weight, test.starts, test.manager)
 		if (err != nil) != test.err || !test.err && !slices.Equal(got, test.want) {
 			t.Errorf("%s: %q %v", test.name, got, err)
 		}

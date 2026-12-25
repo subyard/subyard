@@ -1589,11 +1589,12 @@ func TestSudoPreauthorizationIsProcessLocal(t *testing.T) {
 	root, environment := fixture.Root, fixture.Environment
 	program := fixture.New(Options{
 		RepositoryRoot: root,
-		Environment:    append(environment, "SUBYARD_SUDO_PREAUTHORIZED=1"),
+		Environment:    append(environment, "SUBYARD_SUDO_PREAUTHORIZED=1", "SUBYARD_ROOT_REFUSAL=/foreign"),
 	})
-	if program.env["SUBYARD_SUDO_PREAUTHORIZED"] != "" ||
-		program.baseEnv["SUBYARD_SUDO_PREAUTHORIZED"] != "" {
-		t.Fatal("CLI inherited sudo preauthorization from another process")
+	for _, name := range []string{"SUBYARD_SUDO_PREAUTHORIZED", "SUBYARD_ROOT_REFUSAL"} {
+		if program.env[name] != "" || program.baseEnv[name] != "" {
+			t.Fatalf("CLI inherited %s from another process", name)
+		}
 	}
 }
 

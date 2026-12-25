@@ -184,6 +184,44 @@ func TestRootAuthorizationWithoutTheCommandIsUnavailable(t *testing.T) {
 	}
 }
 
+// Whether scripts may prompt and whether the session can be authorized is one decision.
+func TestRootPromptNeedsATerminal(t *testing.T) {
+	const child = "SUBYARD_INTERNAL_MIGRATION_CHILD=1"
+	for _, test := range []struct {
+		name        string
+		environment string
+		own, opens  bool
+		want        bool
+	}{
+		{name: "migration child without a terminal", environment: child},
+		{name: "migration child with a terminal", environment: child, opens: true, want: true},
+		{name: "terminal session", own: true, want: true},
+		{name: "RPC on a host with a terminal", opens: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newFixture(t, withCommands("sudo"))
+			fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{Exit: 1}).
+				On(testkit.Match{Tool: "sudo", Args: []string{"-v"}}, testkit.Reply{Exit: 1})
+			program := asRootless(fixture.New(Options{Environment: append(fixture.Environment, test.environment),
+				Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}), test.own)
+			program.openTerminal = func() (*os.File, error) {
+				if !test.opens {
+					return nil, os.ErrNotExist
+				}
+				return os.OpenFile(os.DevNull, os.O_RDWR, 0)
+			}
+			if got := program.rootPrompts(); got != test.want {
+				t.Errorf("scripts may prompt = %t", got)
+			}
+			err := program.prepareSudoPrivileges(context.Background(), io.Discard, 1000, "init")
+			data, _ := rootRefusalData(err)
+			if len(data.Refusals) != 1 || (data.Refusals[0].Code != "root-authorization-unavailable") != test.want {
+				t.Errorf("authorization refusal = %+v of %v", data, err)
+			}
+		})
+	}
+}
+
 func TestRootRefusalsAreTyped(t *testing.T) {
 	for _, test := range []struct {
 		code     string

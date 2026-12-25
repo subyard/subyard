@@ -523,6 +523,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	}
 	baseEnvironment := environmentMap(options.Environment)
 	delete(baseEnvironment, "SUBYARD_SUDO_PREAUTHORIZED")
+	delete(baseEnvironment, "SUBYARD_ROOT_REFUSAL")
 	delete(baseEnvironment, "SUBYARD_PRESERVE_VM_REPORTING")
 	delete(baseEnvironment, releaseruntime.BootstrapDraftInput)
 	configRefusals := inheritedConfigRefusals(baseEnvironment)
@@ -1972,27 +1973,20 @@ func (cli *CLI) prepareSudoPrivileges(
 		return fmt.Errorf("authorize root steps for %s: %w", operation, err)
 	}
 	stdin, stdout, stderr := cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
-	var terminal *os.File
-	if cli.operatorTerminal == nil || !cli.operatorTerminal() {
-		if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] != "1" ||
-			cli.openTerminal == nil {
-			return &rootAuthorizationError{
-				code: rootAuthorizationUnavailable, next: "run yard " + operation + " in an operator terminal on this host",
-				err: fmt.Errorf(
-					"sudo authorization is required for root steps in %s; rerun 'yard %s' in an operator terminal",
-					operation, operation,
-				)}
+	terminal, ok := cli.rootTerminal()
+	if !ok {
+		rerun := operation
+		if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1" {
+			rerun = "update"
 		}
-		var err error
-		terminal, err = cli.openTerminal()
-		if err != nil {
-			return &rootAuthorizationError{
-				code: rootAuthorizationUnavailable, next: "run yard update in an operator terminal on this host",
-				err: fmt.Errorf(
-					"sudo authorization is required for root steps in %s; rerun 'yard update' in an operator terminal",
-					operation,
-				)}
-		}
+		return &rootAuthorizationError{
+			code: rootAuthorizationUnavailable, next: "run yard " + rerun + " in an operator terminal on this host",
+			err: fmt.Errorf(
+				"sudo authorization is required for root steps in %s; rerun 'yard %s' in an operator terminal",
+				operation, rerun,
+			)}
+	}
+	if terminal != nil {
 		defer terminal.Close()
 		stdin, stdout, stderr = terminal, terminal, terminal
 	}
