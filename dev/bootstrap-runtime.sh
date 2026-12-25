@@ -414,9 +414,9 @@ pending_recovery_source() {
   local file state root physical_home physical_source
   [ -d "$source_recovery" ] && [ ! -L "$source_recovery" ] && [ -O "$source_recovery" ] || return 1
   for file in "$source_manifest" "$source_transaction"; do
-    [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] && [ -r "$file" ] || return 1
+    [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] || return 1
   done
-  state="$(<"$source_transaction")" || return 1
+  [ -r "$source_transaction" ] && state="$(<"$source_transaction")" || return 1
   case "$state" in
     $'schema=1\nphase=complete\nstep=complete') return 0 ;;
     $'schema=1\nphase=prepared\nstep=none'|\

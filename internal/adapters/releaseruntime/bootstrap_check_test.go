@@ -369,6 +369,10 @@ esac`)
 		recovery := filepath.Join(host.home, ".subyard", "recovery", "pre-go-source")
 		testkit.WriteFile(t, filepath.Join(recovery, "source-install-manifest.json"), []byte("{}"), 0o600)
 		testkit.WriteFile(t, filepath.Join(recovery, "transaction"), []byte("schema=1\nphase=complete\nstep=complete\n"), 0o600)
+		// Only a pending recovery needs the manifest's contents.
+		if err := os.Chmod(filepath.Join(recovery, "source-install-manifest.json"), 0); err != nil {
+			t.Fatal(err)
+		}
 		expectRefusals(t, host.check(nil, "--version", "1.2.3"))
 		if err := os.Chmod(filepath.Join(recovery, "transaction"), 0); err != nil {
 			t.Fatal(err)
