@@ -8,8 +8,9 @@ freeze  Run with --version after a release is published. Records the
         release on its revision's line and keeps a snapshot of the latest released revision
         from its tag. If the default branch moved past the tag, its tree becomes the next
         revision (as by pin).
-verify  Checks the latest released snapshot against its pin and release tags, and checks pins
-        of older revisions against any of their tags available locally. Every published baseline
+verify  Checks the contract against the pin of the current revision and the latest released
+        snapshot against its pin and release tags, and checks pins of older revisions against
+        any of their tags available locally. Every published baseline
         since the first frozen release must be recorded. --fetch REMOTE fetches missing tags of
         the latest released revision.
 
@@ -241,6 +242,10 @@ def verify(root, manifest, remote):
         else:
             if files is None or tree_digest(files) != revisions[str(released)].get("sha256"):
                 refusals.append(f"released snapshot for revision {released} differs from its pinned digest")
+    current = max(revisions, key=int)
+    if tree_digest(directory_files(root / CONTRACT)) != revisions[current].get("sha256"):
+        refusals.append(f"{CONTRACT} differs from the pin of revision {current}; "
+                        "run python3 dev/rpc-contract-revision.py pin")
     frozen = set()
     for key, value in sorted(revisions.items(), key=lambda item: int(item[0])):
         pin_digest = value.get("sha256")
