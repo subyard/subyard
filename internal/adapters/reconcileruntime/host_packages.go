@@ -17,7 +17,7 @@ type MissingHostToolError struct {
 	// Command installs them. Only work on a yard names init: an update can start from
 	// an older release, whose init does not, and nobody sets up a yard to remove it.
 	Command string
-	// Yard is the set-up yard whose finding this is, if any.
+	// Yard is the configured yard whose finding this is, if any.
 	Yard string
 }
 
@@ -35,7 +35,7 @@ func (err *MissingHostToolError) ActivationDiagnostic() (string, string) {
 }
 
 // MissingJQ reports a host without jq to a command that needs it, or as the
-// finding of a set-up yard.
+// finding of a configured local yard.
 func MissingJQ(path, yard string) error {
 	if _, found := hostruntime.FindTool("jq", path); !found {
 		return &MissingHostToolError{[]string{"jq"}, "sudo apt-get install jq", yard}
@@ -43,9 +43,9 @@ func MissingJQ(path, yard string) error {
 	return nil
 }
 
-// BringUpRefusal reports a host without jq to a command that needs the yard's
+// MissingJQBeforeInit reports a host without jq to a command that needs the yard's
 // init first, which installs it.
-func BringUpRefusal(path, yard string) error {
+func MissingJQBeforeInit(path, yard string) error {
 	missing := hostruntime.MissingPackages(path)
 	if !slices.Contains(missing, "jq") {
 		return nil

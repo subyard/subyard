@@ -17,10 +17,14 @@ import (
 // The sample handler itself works without jq.
 func newHarnessWithoutJQ(t *testing.T, path string) *repairHarness {
 	t.Helper()
-	return newRepairHarnessWith(t, func(scenario yardFailureScenario, _ string) {
+	harness := newRepairHarnessWith(t, func(scenario yardFailureScenario, _ string) {
 		options := &scenario.fixture.cli.options
 		options.Environment = append(slices.Clone(options.Environment), "PATH="+path)
 	})
+	harness.scenario.owners = []releasetransition.V2ActivationReconciler{
+		mustNew(t, harness.scenario.fixture.cli.options).profileActivationReconciler(harness.scenario.request, "core-guest-runtime")}
+	recordReadiness(t, harness.scenario, harness.inspect)
+	return harness
 }
 
 // A set-up yard on a host without jq needs its init, whatever its handlers
@@ -84,12 +88,20 @@ func TestSetUpYardWithoutJQWaitsForItsInit(t *testing.T) {
 }
 
 // An update is refused in its plan where a yard is set up, beside the other
-// findings. A computer without a local installation has no yard that needs jq.
+// findings and once for its yard, also when that yard waits for its disk-/tmp
+// migration. A computer without a local installation has no yard that needs jq.
 // Both hold while pending source migrations hide the yards.
 func TestUpdateWithoutJQIsRefusedOnlyWhereAYardIsSetUp(t *testing.T) {
 	for _, pending := range []bool{false, true} {
-		for _, cold := range []bool{false, true} {
+		for _, yard := range []string{"cold", "current", "waiting for disk-/tmp"} {
+			cold := yard == "cold"
 			scenario := newYardFailureScenario(t, true, true, "default")
+			markYard(t, scenario.fixture, "default", "true")
+			if yard == "waiting for disk-/tmp" {
+				for _, instance := range scenario.fixture.cli.options.Incus.(*testkit.Incus).Instances {
+					delete(instance.Config, "user.subyard.disk_tmp")
+				}
+			}
 			options := scenario.fixture.cli.options
 			options.Environment = append(slices.Clone(options.Environment), "PATH="+pathWithoutJQ(t))
 			if cold {
@@ -129,11 +141,15 @@ func TestUpdateWithoutJQIsRefusedOnlyWhereAYardIsSetUp(t *testing.T) {
 				case blocker.Resource == "activation.other-runtime":
 					others++
 				default:
-					t.Errorf("pending %t, cold %t: %+v", pending, cold, blocker)
+					t.Errorf("pending %t, yard %s: %+v", pending, yard, blocker)
 				}
 			}
-			if (refused != 0) == cold || others != 1 {
-				t.Errorf("pending %t, cold %t: blockers = %+v", pending, cold, inspection.Blockers)
+			want := 1
+			if cold {
+				want = 0
+			}
+			if refused != want || others != 1 {
+				t.Errorf("pending %t, yard %s: blockers = %+v", pending, yard, inspection.Blockers)
 			}
 		}
 	}

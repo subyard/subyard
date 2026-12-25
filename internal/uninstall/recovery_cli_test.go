@@ -19,7 +19,7 @@ import (
 // A failed observation stops store removal without compensation, and the sweep rejects any
 // observation after the cut, so Fail mode leaves what a crash at that point would.
 func TestStoreRemovalResumesAtEveryInterruption(t *testing.T) {
-	t.Setenv("PATH", testkit.TempDir(t))
+	t.Setenv("PATH", pathWithJQ(t))
 	type state struct {
 		store uninstall.RecoveryStore
 		plan  uninstall.RecoveryPlan
@@ -113,7 +113,7 @@ func TestStoreRemovalResumesAtEveryInterruption(t *testing.T) {
 // Every run is another host boot with an empty /tmp: a reboot at any point of
 // moving the plan to the new owner lock leaves a plan the next boot resumes.
 func TestRebootResumesAtEveryInterruption(t *testing.T) {
-	t.Setenv("PATH", testkit.TempDir(t))
+	t.Setenv("PATH", pathWithJQ(t))
 	type state struct {
 		store uninstall.RecoveryStore
 		home  string
@@ -219,4 +219,12 @@ func TestResumeRefusesSchemaOnePlanWithItsNextStep(t *testing.T) {
 	if _, err := os.Lstat(launcher); err != nil {
 		t.Fatal("retained launcher was removed", err)
 	}
+}
+
+// pathWithJQ holds only the jq that every teardown asks for. It must not run here.
+func pathWithJQ(t *testing.T) string {
+	t.Helper()
+	bin := testkit.TempDir(t)
+	testkit.WriteFile(t, filepath.Join(bin, "jq"), []byte("#!/bin/sh\nexit 1\n"), 0700)
+	return bin
 }

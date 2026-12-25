@@ -95,10 +95,6 @@ func recoveryState(state ports.RuntimeObservation) ports.RuntimeObservation {
 
 func (reconciler *profileRuntimeActivationReconciler) observeTarget(ctx context.Context, operation *CLI, target configTarget) (ports.RuntimeObservation, error) {
 	if reconciler.id != "key-tools-runtime" {
-		// A set-up yard cannot be kept without jq, whatever its handlers need.
-		if err := reconcileruntime.MissingJQ(operation.hostToolPath(), target.Name); err != nil {
-			return ports.RuntimeObservation{}, err
-		}
 		if err := operation.checkNativeOwner(ctx, target.Loaded); err != nil {
 			return ports.RuntimeObservation{}, err
 		}
@@ -285,6 +281,13 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	}
 	var yards []releasetransition.V2YardAttribution
 	for _, target := range targets {
+		// Without jq a yard waits for its init, whatever its handlers need. One owner reports it.
+		if err := reconcileruntime.MissingJQ(operation.hostToolPath(), target.Name); err != nil && reconciler.id != "key-tools-runtime" {
+			if reconciler.id == "core-guest-runtime" {
+				failures = append(failures, reconciler.failure(target.Name, "inspect", err))
+			}
+			continue
+		}
 		if _, ok := deferred[target.Name]; ok {
 			continue
 		}

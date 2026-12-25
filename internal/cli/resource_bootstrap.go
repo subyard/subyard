@@ -45,11 +45,15 @@ func (cli *CLI) hostToolPath() string {
 	return firstNonempty(cli.env["PATH"], os.Getenv("PATH"))
 }
 
+func (cli *CLI) missingJQBeforeInit(yard string) error {
+	return reconcileruntime.MissingJQBeforeInit(cli.hostToolPath(), yard)
+}
+
 func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Loaded, definition resource.Definition, arguments []string) (*profileBootstrap, error) {
 	if !definition.Bootstrap || len(arguments) == 0 || arguments[0] != definition.BringUp {
 		return nil, nil
 	}
-	if err := reconcileruntime.BringUpRefusal(cli.hostToolPath(), loaded.Context.YardName); err != nil {
+	if err := cli.missingJQBeforeInit(loaded.Context.YardName); err != nil {
 		return nil, err
 	}
 	bootstrap, err := cli.prepareProfileBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)

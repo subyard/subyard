@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -383,7 +382,7 @@ func (cli *CLI) admitGate(
 		// Without jq only init, which installs it, and stop work. Teardown names
 		// the package command itself.
 		if !slices.Contains([]releasegate.Member{releasegate.MemberInit, releasegate.MemberInitReset, releasegate.MemberStop, releasegate.MemberTeardown}, cli.provisionalSubject(request).Member) {
-			if refusal = reconcileruntime.BringUpRefusal(cli.hostToolPath(), request.yard); refusal != nil {
+			if refusal = cli.missingJQBeforeInit(request.yard); refusal != nil {
 				return nil, outcome, inspection, refusal, true, nil
 			}
 		}
