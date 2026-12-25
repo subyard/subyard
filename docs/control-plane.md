@@ -319,6 +319,33 @@ and the distinction between expiring signatures and already authenticated SSH se
 
 The CLI uses exit status 2 for usage errors and 1 for operation failures.
 
+### Stopping a command
+
+An interrupt, SIGTERM or a closed terminal cancels the command's context, and the command returns
+only when none of its work is left. `internal/childwork` owns this for every child that changes
+something:
+
+- A script runs in its own process group with a small keeper as the group's leader. On cancellation,
+  or when the engine dies, the keeper sends TERM to the group, kills what is left after 15 seconds
+  and ends when the group is empty. The keeper holds a copy of the owner lock, so after a killed
+  engine no other command starts beside the leftovers. A script never gets the terminal as input,
+  and `scripts/lib` root calls refuse instead of asking for a password from that background group.
+- A nested engine stays in the terminal's group. The parent sends it TERM and waits for it.
+- The same signal again skips the 15 seconds. A process that runs as root cannot be signalled by the
+  operator: the command names it, waits for it and starts no further step.
+- A command that was cancelled before it got the owner lock, or while it waited for it, changes
+  nothing.
+- Read-only probes are killed at once. Interactive resource sessions keep their own
+  [cancellation rules](#profile-resources).
+
+Incus signals one guest process, and kills only that one when its client disconnects. Long guest work
+that installs packages therefore starts through `scripts/lib/guest-work.sh`, which runs it in the
+transient scope `subyard-guest-work.scope` and stops the whole scope on a signal or when it is killed.
+A later start waits up to 30 seconds for the scope of a killed command. Before the work, it finishes
+packages that `dpkg` reports as unfinished; the producer adapter does the same before a profile hook.
+On an exact remote operation the controller sends a `cancel` frame and waits up to two minutes for
+the owner's response. A lost connection still lets the owner finish.
+
 ### RPC
 
 `yard rpc --stdio` is the only machine protocol. Each frame is a four-byte big-endian length
@@ -584,8 +611,8 @@ multiplexing setting disables this sharing; see [Versioned private configuration
 Structured system adapters are selected from the validated command manifest and receive only declared
 non-secret context keys. Metadata uses a dedicated file descriptor and protected input uses stdin.
 Leaf commands report diagnostics normally; the runner converts their exit status into a typed result.
-The runner supplies a fixed `PATH`, enforces output/time limits and terminates the process group on
-cancellation.
+The runner supplies a fixed `PATH`, enforces output/time limits and stops the process group on
+cancellation, as [Stopping a command](#stopping-a-command) describes.
 
 ### Project state and routing
 
