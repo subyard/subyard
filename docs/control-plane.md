@@ -223,7 +223,10 @@ host policy lock. Native setup captures the kernel UID and passes its resolved a
 both elevated adapters, even when ambient sudo or user names describe another caller. It rejects
 any supplied operator name that differs from that caller. Non-root Incus readiness also checks
 both fixed native ACL tools: missing tools are installed by the approved Incus stage even when
-the server is already running; unsafe existing tools fail closed.
+the server is already running; unsafe existing tools fail closed. The same stage installs a missing
+`jq`, `git` or `curl` after the network guard and the single-installation check, and the plan names
+every missing package. Before that stage the installer and `init` need only Python. A release update
+or a resource bring-up that needs `jq` on a host without it is refused before any change.
 This inode-bound ACL preserves ownership, mode, the mask and unrelated access;
 removing membership requires revoking this entry too. Recreating the lock or rebooting removes
 the grant. Active UFW rule files keep their existing

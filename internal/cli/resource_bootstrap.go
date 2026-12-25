@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -43,6 +44,9 @@ type profileBootstrap struct {
 func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Loaded, definition resource.Definition, arguments []string) (*profileBootstrap, error) {
 	if !definition.Bootstrap || len(arguments) == 0 || arguments[0] != definition.BringUp {
 		return nil, nil
+	}
+	if err := reconcileruntime.BringUpRefusal(firstNonempty(cli.env["PATH"], os.Getenv("PATH")), loaded.Context.YardName); err != nil {
+		return nil, err
 	}
 	bootstrap, err := cli.prepareProfileBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)
 	if err != nil {

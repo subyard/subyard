@@ -279,6 +279,12 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 			continue
 		}
 		state, err := reconciler.observeTarget(ctx, operation, target)
+		var missing *reconcileruntime.MissingHostToolError
+		if errors.As(err, &missing) {
+			// A finding of the host: every yard reports the same one.
+			failures = append(failures, reconciler.hostFailure(err))
+			continue
+		}
 		if err != nil {
 			err = reconciler.probedFailure(ctx, operation, target, err)
 			failures = append(failures, reconciler.failure(target.Name, "inspect", err))

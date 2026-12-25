@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Installation without `jq`
+
+- The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they
+  are missing, and its plan names every package before it asks. Without `apt` it names the packages
+  that you need to install.
+- An update of a set-up host from which `jq` was removed is refused before any change, with the
+  command that installs it. The updater of an older release still needs `jq`, and its `yard init`
+  does not install it.
+- The installer no longer loads Python modules from the directory in which you run it.
+- `yard check --host` and `host.check` name the packages that `yard init` will install.
+
 ### Oldest release for a direct update
 
 - `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest

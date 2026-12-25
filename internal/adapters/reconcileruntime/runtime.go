@@ -32,7 +32,6 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/operatoraccess"
 	"github.com/Subyard/Subyard/internal/ownerpublication"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -1005,34 +1004,8 @@ func (runtime Runtime) incusReady(ctx context.Context) (bool, error) {
 }
 
 func (runtime Runtime) incusConverged(ctx context.Context) (bool, error) {
-	if os.Getuid() != 0 {
-		probe := runtime.ACLToolsAvailable
-		if probe == nil {
-			probe = operatoraccess.NativeACLToolsAvailable
-		}
-		available, err := probe()
-		if err != nil || !available {
-			return false, err
-		}
-	}
-	if runtime.Yard.YardKind == domain.YardVM {
-		path := runtime.environmentValue("PATH")
-		if path == "" {
-			path = os.Getenv("PATH")
-		}
-		qemuFound := false
-		for _, directory := range filepath.SplitList(path) {
-			if executable(filepath.Join(directory, "qemu-system-x86_64")) {
-				qemuFound = true
-				break
-			}
-		}
-		if !qemuFound {
-			return false, nil
-		}
-		if _, found := hostruntime.FindConntrack(path, "/usr/sbin", "/sbin"); !found {
-			return false, nil
-		}
+	if missing, err := runtime.MissingHostPackages(); err != nil || len(missing) != 0 {
+		return false, err
 	}
 	if runtime.Incus == nil {
 		return false, errors.New("Incus reader is required")

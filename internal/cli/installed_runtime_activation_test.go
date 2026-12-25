@@ -550,3 +550,62 @@ func TestProfileRuntimeReconcileLeavesUnfinishedFactsToCoreRefresh(t *testing.T)
 		t.Fatalf("unfinished facts stopped the release retry: %v", err)
 	}
 }
+
+type missingToolActivationFixture struct{ *initPlatformFixture }
+
+func (missingToolActivationFixture) ObserveInstalledRuntime(context.Context, string) (ports.RuntimeObservation, error) {
+	return ports.RuntimeObservation{}, &reconcileruntime.MissingHostToolError{}
+}
+
+type refusingReconciler struct{}
+
+func (refusingReconciler) ID() string { return "other-runtime" }
+func (refusingReconciler) Observe(context.Context, releasetransition.ReleasePair, releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
+	return releasetransition.V2ActivationObservation{}, errors.New("another refusal")
+}
+func (refusingReconciler) Reconcile(context.Context, releasetransition.ReleaseLinks) error {
+	return errors.New("applied a refused plan")
+}
+
+// A release update of a set-up host without jq is refused in its plan, once for
+// all yards and beside the other findings, with the package and the command.
+func TestReleasePlanNamesTheMissingHostToolBesideOtherRefusals(t *testing.T) {
+	fixture := newConfigApplyRepairFixture(t, true)
+	fixture.cli.options.InitPlatform = missingToolActivationFixture{newInitPlatformFixture()}
+	keys := fixture.cli.profileActivationReconciler(releasetransition.ProcessRequest{ConfigHome: fixture.cli.env["SUBYARD_CONFIG_HOME"]}, "key-tools-runtime")
+	// One finding of the host: a yard's own finding could be set aside with that yard.
+	_, err := keys.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	var refusal materializedConfigActivationError
+	if !errors.As(err, &refusal) || strings.Count(err.Error(), "the package jq is not installed") != 1 || len(refusal.ActivationYardFindings()) != 0 {
+		t.Fatalf("observation of two yards: %v, attributed to %+v", err, refusal.ActivationYardFindings())
+	}
+	transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{
+		ConfigHome: testkit.TempDir(t), Releases: releasetransition.ReleasePair{From: "release-current", Target: "release-current"},
+		RegistryPayload:     []byte(`{"schemaVersion":2,"minimumEpochs":{"settings":1},"currentEpochs":{"settings":1},"migrations":[]}`),
+		ArtifactDigest:      releasetransition.Fingerprint(strings.Repeat("d", 64)),
+		Reconcilers:         []releasetransition.V2ActivationReconciler{keys, refusingReconciler{}},
+		VerifyAuthorization: func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
+		ObserveLinks: func(context.Context) (releasetransition.ReleaseLinks, error) {
+			return releasetransition.ReleaseLinks{Active: "release-current"}, nil
+		},
+		ActivateLinks: func(context.Context, releasetransition.ReleasePair) (releasetransition.ReleaseLinks, error) {
+			return releasetransition.ReleaseLinks{Active: "release-current"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := transition.Inspect(context.Background(), releasetransition.Goal{Target: "release-current", Direction: releasetransition.DirectionActivateTarget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing []string
+	for _, blocker := range inspection.Blockers {
+		if text := fmt.Sprintf("%+v", blocker); strings.Contains(text, "the package jq is not installed on this host") {
+			missing = append(missing, text)
+		}
+	}
+	if len(inspection.Blockers) != 2 || len(missing) != 1 || !strings.Contains(missing[0], "apt-get install jq, then repeat the command") {
+		t.Fatalf("blockers = %+v", inspection.Blockers)
+	}
+}
