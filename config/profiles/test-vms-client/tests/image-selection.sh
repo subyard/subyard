@@ -112,7 +112,7 @@ for image in default debian-13 ubuntu-24.04 ubuntu-26.04; do
     if [ "$image" = default ]; then
       controller_main --slot 1 --lane fresh
     else
-      controller_main --slot 1 --lane upgrade --image "$image"
+      controller_main --slot 1 --lane fresh --image "$image"
     fi
   )
   expected="$image"
@@ -125,4 +125,4 @@ if (
     export TMPDIR="$fixture"
   controller_main --slot 1 --lane fresh --image unsupported
 ) >/dev/null 2>&1; then fail 'NM guard controller accepted an unsupported image'; fi
-printf 'ok: NM guard fresh/upgrade controller forwards image selection\n'
+printf 'ok: NM guard controller forwards image selection\n'

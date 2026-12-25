@@ -290,3 +290,32 @@ func writeVMRollbackSettings(t *testing.T, root, name, reporting string) {
 	}
 	testkit.WriteFile(t, filepath.Join(directory, "config.env"), []byte("YARD_KIND=vm\nVM_FREE_PAGE_REPORTING="+reporting+"\n"), 0o600)
 }
+
+func TestRollbackRefusesUnknownTargetVersion(t *testing.T) {
+	runtime, _, target, request, _ := vmQEMURollbackFixture(t, false)
+	defer runtime.Close()
+	verified, err := runtime.verifyPublishedCandidate(context.Background(), target, request.RuntimeRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verified.Close()
+	verified.version = "invalid"
+	_, err = runtime.rollbackCompatibility(context.Background(), verified, request, nil, false)
+	if outcome := outcomeOf(t, err); outcome.Retry != "retain a release with a valid version" ||
+		!strings.Contains(outcome.Message, "cannot determine the target version") {
+		t.Fatalf("unknown target version = %v", err)
+	}
+
+	runtime.config.YardInstance = func(context.Context, config.Loaded) (ports.InstanceInfo, error) {
+		return ports.InstanceInfo{Type: domain.YardVM, LocalConfig: map[string]string{"raw.qemu.conf": domain.VMRawQEMUConfig(true)}}, nil
+	}
+	for i := range 12 {
+		writeVMRollbackSettings(t, request.ConfigHome, fmt.Sprintf("yard-%02d", i), "1")
+	}
+	_, err = runtime.rollbackCompatibility(context.Background(), verified, request, nil, false)
+	if outcome := outcomeOf(t, err); outcome.Retry != "retain a release with a valid version" ||
+		!strings.Contains(outcome.Message, "rollback requires a retained release with a valid version") ||
+		!strings.Contains(err.Error(), "cannot determine the target version") {
+		t.Fatalf("bounded unknown target version = %v", err)
+	}
+}

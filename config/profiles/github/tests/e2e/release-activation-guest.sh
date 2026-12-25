@@ -474,8 +474,6 @@ verify_runtime() {
   [ "$(guest sha256sum /usr/local/bin/subyard-preview | cut -d' ' -f1)" = "$preview" ] || die 'preview helper differs'
   [ "$(guest stat -c '%a:%u:%g' /usr/local/bin/subyard-preview)" = 755:0:0 ] || die 'preview helper permissions differ'
   [ "$(guest stat -c '%a:%u:%g' /etc/subyard/preview.json)" = 644:0:0 ] || die 'preview metadata permissions differ'
-  guest test ! -e /home/dev/.claude/CLAUDE.md \
-    || die 'activation kept the unchanged host instruction copy'
   guest test -r /home/dev/.agents/skills/subyard-preview/SKILL.md
   guest test ! -L /home/dev/.codex/skills/subyard-github
   [ "$(guest sha256sum /etc/subyard/preview.json | cut -d' ' -f1)" = \
@@ -699,14 +697,9 @@ HOST_MOUNTS=
 HOST_LINKS=
 RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
-HOST_CLAUDE_MD=$STATE/preview-host-instructions
-HOST_CODEX_AGENTS_MD=
-HOST_OPENCODE_AGENTS_MD=
 BASE_IMAGE=subyard-e2e-debian-13-container
 BASE_IMAGE_FALLBACK=subyard-e2e-debian-13-container
 EOF
-printf 'Keep these unmarked operator instructions.\n' > "$STATE/preview-host-instructions"
-chmod 0600 "$STATE/preview-host-instructions"
 cat > "$SUBYARD_CONFIG_HOME/yards/default/config.env" <<EOF
 INCUS_PROJECT=$PROJECT
 YARD_INSTANCE_NAME=$INSTANCE
@@ -784,9 +777,6 @@ for target in default "$NAMED"; do
   yard -Y "$target" start --yes > "$STATE/start-$target.log" 2>&1
   [ "$(incus exec "$instance" --project "$project" -- id -u dev)" = "$FIXTURE_DEV_UID" ] || die 'published baseline created an unexpected dev UID'
 done
-# The anchor already owns modern preview skills and a copy of the host instructions,
-# which the candidate removes unchanged.
-guest test -f /home/dev/.claude/CLAUDE.md || die 'the anchor did not copy host instructions'
 guest_dev /usr/local/bin/subyard-github status | jq -e '.configured==false' >/dev/null
 incus exec "$NAMED_INSTANCE" --project "$NAMED_PROJECT" -- test ! -e /usr/local/libexec/subyard/github-client
 stage synthetic-credentials-and-intent
@@ -899,8 +889,6 @@ trace_deferred_migration
 claim_units
 incus exec "$NAMED_INSTANCE" --project "$NAMED_PROJECT" -- runuser -u dev -- \
   /usr/local/bin/subyard-github status --runtime | jq -e --arg wanted "$wanted" '.broker_sha256==$wanted and .client_sha256==$wanted' >/dev/null
-incus exec "$NAMED_INSTANCE" --project "$NAMED_PROJECT" -- test ! -e /home/dev/.claude/CLAUDE.md \
-  || die 'deferred activation kept the unchanged host instruction copy'
 incus exec "$NAMED_INSTANCE" --project "$NAMED_PROJECT" -- test -r /home/dev/.agents/skills/subyard-preview/SKILL.md
 ready
 

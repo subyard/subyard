@@ -9,85 +9,6 @@
   ],
   "boundaries": [
     {
-      "component": "agents",
-      "throughVersion": "0.30.0",
-      "reason": "Agent configuration, approval policies, hooks and the project dispatcher changed or added since 0.30.0 survive a release rollback.",
-      "recovery": "Stop agent sessions before rollback. After rollback, back up the listed files, remove only Subyard-managed approval hook and policy files, restore the target release's agent configuration and project dispatcher, and run yard init in each affected yard before restarting agents. Preserve operator-owned content.",
-      "sourceDigest": "16d7bf324dec53c2dbb75b027622f476f5402f402c325db202c19683b847be42",
-      "files": [
-        "/etc/claude-code/managed-settings.d/48-subyard-update-lock.json",
-        "/etc/claude-code/managed-settings.d/49-subyard-approval-hook.json",
-        "/etc/claude-code/managed-settings.d/50-subyard-git-approval.json",
-        "/etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json",
-        "/etc/claude-code/subyard-git-approval-hook",
-        "/etc/codex/49-subyard-approval-hook.toml",
-        "/etc/codex/50-subyard-git-approval.rules.inc",
-        "/etc/codex/51-subyard-sudo-approval.rules.inc",
-        "/etc/codex/requirements.toml",
-        "/etc/codex/subyard-git-approval-hook",
-        "/usr/local/bin/claude-policy-check",
-        "/usr/local/bin/codex-policy-check",
-        "/usr/local/libexec/subyard/projects-changed",
-        "~/.codex/config.toml",
-        "~/.config/opencode/opencode.jsonc"
-      ]
-    },
-    {
-      "component": "agents",
-      "throughVersion": "0.31.0",
-      "reason": "Split Claude approval drop-ins remain active after rollback; Codex approval fragments survive but are inert in 0.31.0.",
-      "recovery": "Stop agent sessions before rollback. After rollback, back up and remove only the listed Subyard-managed files in each affected yard, then run yard init before restarting agents. Preserve operator-owned policies and account for custom installation paths.",
-      "sourceDigest": "16d7bf324dec53c2dbb75b027622f476f5402f402c325db202c19683b847be42",
-      "files": [
-        "/etc/claude-code/managed-settings.d/48-subyard-update-lock.json",
-        "/etc/claude-code/managed-settings.d/49-subyard-approval-hook.json",
-        "/etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json",
-        "/etc/codex/49-subyard-approval-hook.toml",
-        "/etc/codex/50-subyard-git-approval.rules.inc",
-        "/etc/codex/51-subyard-sudo-approval.rules.inc"
-      ]
-    },
-    {
-      "component": "registry",
-      "throughVersion": "0.31.0",
-      "reason": "The migration registry retires the six 0.28-era migrations; releases through 0.31.0 cannot read registries with dependencies on retired history.",
-      "recovery": "Keep the current release active. To return to 0.31.0 or older, restore a complete pre-upgrade backup into a clean installation of that release."
-    },
-    {
-      "component": "agents",
-      "throughVersion": "0.32.0",
-      "reason": "Releases through 0.32.0 copy host instruction files to the agent instruction paths; 0.31.0 and 0.32.0 refuse a file or link there, such as a link from a user-dotfiles install script, and 0.30.0 replaces it. Managed Claude instructions added after 0.32.0 remain active after rollback.",
-      "recovery": "Before rollback, in each yard using user-dotfiles run yard -Y NAME profile disable user-dotfiles (runs uninstall.sh, keeps the clone) and move leftovers at these paths away. After rollback, back up and remove /etc/claude-code/CLAUDE.md if unwanted, run yard init, then restart agent sessions. Account for custom installation paths.",
-      "sourceDigest": "7ac3f41f97f8be1a8222f7676d957c38419621ceb7a0a8989a19919783b4b52f",
-      "files": [
-        "/etc/claude-code/CLAUDE.md",
-        "~/.claude/CLAUDE.md",
-        "~/.codex/AGENTS.md",
-        "~/.config/opencode/AGENTS.md"
-      ]
-    },
-    {
-      "component": "agents",
-      "throughVersion": "0.33.0",
-      "reason": "The updated project hook dispatcher and Codex packages installed while retrying transient release metadata failures survive rollback.",
-      "recovery": "After rollback, restore the target release's project dispatcher and run yard init in each affected yard to reconcile hook wiring and retained Codex packages. Preserve user authorization and operator-owned content.",
-      "sourceDigest": "461646c84ab0cd67bbbdd9e3f8e77b5cbb2acd2491ea8234700d925781101f27",
-      "files": [
-        "/opt/subyard/codex/releases",
-        "/usr/local/libexec/subyard/projects-changed"
-      ]
-    },
-    {
-      "component": "agents",
-      "throughVersion": "0.34.0",
-      "reason": "Codex packages installed after retrying transient release download failures, including GitHub HTTP 403 throttling, survive rollback.",
-      "recovery": "Run yard init in each affected yard to reconcile retained Codex packages before restarting Codex sessions. Preserve operator-owned content.",
-      "sourceDigest": "83823414779629216c3d4f939886aeab82932fe459fffbbede319887329de6f6",
-      "files": [
-        "/opt/subyard/codex/releases"
-      ]
-    },
-    {
       "component": "core:credentials",
       "throughVersion": "0.35.0",
       "reason": "Credential ledgers hold post-quantum age identities, statements and records; releases through 0.35.0 cannot verify or decrypt them.",
@@ -137,7 +58,7 @@
     },
     {
       "component": "agents",
-      "throughVersion": "0.42.0",
+      "throughVersion": "0.42.1",
       "reason": "The Claude and Codex SessionStart hook registrations, the extended managed Claude instructions, the readiness checks and the developer's systemd lingering survive rollback. The hook does nothing once the target release has removed its script.",
       "recovery": "Restart agent sessions after rollback. Run yard init in each affected yard to restore the target release's Codex requirements, Claude instructions and checks, and remove 52-subyard-agent-processes.json. Lingering may stay on. Preserve operator-owned content.",
       "sourceDigest": "4cf48b13ccde95f61b514b4949d83527a6f866fc0c597647219ab57f487639c8",

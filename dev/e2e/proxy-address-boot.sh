@@ -275,7 +275,7 @@ assert_release() {
   done
   [ "$(sudo -n stat -c %a "$RECONCILER")" = 755 ] \
     && [ "$(sudo -n stat -c %a "$UNIT")" = 644 ] || die 'unexpected boot runtime permissions'
-  assert_unit_matches "$OPERATOR_HOME/.subyard/runtime/$target/config/systemd/subyard-power-reconcile.service.in" loaded candidate
+  assert_unit_matches "$OPERATOR_HOME/.subyard/runtime/$target/config/systemd/subyard-power-reconcile.service.in" loaded
   snapshot="$(sudo -n systemctl show subyard-power-reconcile.service -p FragmentPath -p DropInPaths)"
   grep -Fxq "FragmentPath=$UNIT" <<<"$snapshot" \
     && grep -Fxq 'DropInPaths=' <<<"$snapshot" || die 'unexpected boot unit override'

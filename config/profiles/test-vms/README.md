@@ -28,7 +28,7 @@ the preflight. The core suite owns the separate installer identity regression.
 
 Recipe/archive producer, installer or called library, broker activation and release migration
 changes require `tests/e2e/acceptance.sh --slot N --lane broker-cold-upgrade`. It installs the
-checksum-pinned published 0.28.0 direct-update anchor, initializes a disposable broker owner,
+checksum-pinned published direct-update anchor, initializes a disposable broker owner,
 and invokes its supported updater with the frozen candidate. The update recreates the registered broker: a new
 runtime with empty leases and the same yard settings.
 With no cached base, the candidate's first acquire builds and validates its base, grants a

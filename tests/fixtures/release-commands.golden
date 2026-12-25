@@ -61,7 +61,7 @@
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "full-uninstall"], "id": "p0-full-uninstall", "timeout_seconds": 5400}
 {"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "yard-maintenance"], "id": "p0-yard-maintenance", "timeout_seconds": 7200}
 {"command": ["bash", "dev/e2e/disabled-components-release.sh"], "id": "disabled-components", "timeout_seconds": 5400}
-{"command": ["bash", "dev/e2e/published-upgrade.sh", "anchor", "claude opencode pi"], "id": "published-upgrade/anchor", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "anchor", "all"], "id": "published-upgrade/anchor", "lease": {}, "timeout_seconds": 3600}
 {"command": ["bash", "dev/e2e/published-upgrade.sh", "VERSION", "all"], "id": "published-upgrade/VERSION", "lease": {}, "timeout_seconds": 3600}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "container"], "id": "integration-selection/container", "lease": {}, "timeout_seconds": 3000}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "default"], "id": "integration-selection/default", "lease": {}, "timeout_seconds": 1200}

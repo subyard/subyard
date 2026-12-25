@@ -76,7 +76,7 @@ func newPreparedRollbackFixture(t *testing.T, options preparedRollbackOptions) *
 	}
 	activeVersion := options.activeVersion
 	if activeVersion == "" {
-		activeVersion = "0.31.0"
+		activeVersion = "0.41.0"
 	}
 	fixture := &preparedRollbackFixture{runtime: runtime, runtimeRoot: filepath.Join(root, "runtime"), home: home, log: filepath.Join(root, "engine.log"),
 		drift: filepath.Join(root, "drift.json"), activeID: activeVersion + "-active", targetID: targetVersion + "-target",
@@ -1009,8 +1009,8 @@ func TestExplicitVersionRefusesAnotherRuntimeFormat(t *testing.T) {
 	}
 }
 
-// A forward update ignores runtime formats: from the active 0.31.0 release,
-// 0.33.0 is admitted with another declared format, and with no formats but a
+// A forward update ignores runtime formats: from the active 0.41.0 release,
+// 0.43.0 is admitted with another declared format, and with no formats but a
 // profile field only it can read, whether staged fresh or already retained.
 func TestForwardUpdateIgnoresRuntimeFormats(t *testing.T) {
 	for _, staged := range []string{"fresh", "retained"} {
@@ -1019,7 +1019,7 @@ func TestForwardUpdateIgnoresRuntimeFormats(t *testing.T) {
 			"no formats, new field": {extra: `{"schema_version":1,"legacy_field":true}`},
 		} {
 			t.Run(staged+" "+name, func(t *testing.T) {
-				const version = "0.33.0"
+				const version = "0.43.0"
 				fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{target: test.target})
 				if err := os.Remove(filepath.Join(fixture.home, "release-transition/v2/journal.json")); err != nil {
 					t.Fatal(err)
@@ -1253,7 +1253,7 @@ func TestForwardUpdateAcceptsAForeignNewerRegistry(t *testing.T) {
 		`{"id":"future-settings-v2","domain":"settings","fromEpoch":1,"toEpoch":2,"kind":"future-settings-kind-v1"}]}`
 	for _, staged := range []string{"fresh", "retained", "staged", "retained without history", "retained without history or active registry"} {
 		t.Run(staged, func(t *testing.T) {
-			const version = "0.33.0"
+			const version = "0.43.0"
 			options := preparedRollbackOptions{}
 			if staged == "retained without history or active registry" {
 				options.activeRegistry = foreign

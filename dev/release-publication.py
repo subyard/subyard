@@ -60,8 +60,9 @@ PREPARATION_WORKFLOW_POLICIES = {
     "0ef67f88483eef59ffd15a1801e2be133aecb26f": PREPARATION_JOBS,
     # host-free-verify also runs every profile preflight within 90 minutes; preparation jobs are unchanged.
     "79380f0e9a349c5581363a98565fa65271cdbf19": PREPARATION_JOBS,
-    # host-free-verify succeeds only after the parallel parts that run its commands.
-    "19a5428caffaceefe44b5ebda445a363d00bf750": PARALLEL_PREPARATION_JOBS,
+    # host-free-verify succeeds only after the parallel parts that run its commands, and they build the
+    # test engine above the 0.36.0 update anchor.
+    "8e8776a7af6b893f36b92467c33b8cebfe087ac7": PARALLEL_PREPARATION_JOBS,
 }
 
 

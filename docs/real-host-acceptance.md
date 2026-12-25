@@ -72,7 +72,7 @@ and bounded debugging options. Reconnect deadline and worker failure behavior
 also have focused runtime tests with real OpenSSH agents.
 
 The default release smoke checks the pool boundary and disconnect handling, exercises real Incus on
-VM1, then upgrades a checksum-pinned published v0.28.0 runtime to the candidate. It runs candidate
+VM1, then upgrades a checksum-pinned published v0.36.0 runtime to the candidate. It runs candidate
 `init` twice, preserves operator and guest data across one reboot, exports the changed project,
 rolls back and forward, and tears the yard down without removing the installed runtime. Its scoped
 two-owner peer phase starts a fresh candidate yard twice and exercises real remote projects and RPC;
@@ -101,7 +101,7 @@ offline and incomplete-download behavior, atomic upgrade/rollback layout, stdio 
 supported/unsupported protocol negotiation. On the E2E lane, install two versioned runtimes on VM1,
 connect from VM2 over SSH stdio, upgrade the owner while the controller stays on the previous
 version, and then run `yard update --rollback`. Published upgrade coverage starts at the checksum-pinned
-v0.28.0 anchor. Retained-data/reboot and compatible rollback/roll-forward checks use
+v0.36.0 anchor. Retained-data/reboot and compatible rollback/roll-forward checks use
 supported published sources and current candidate bundles; older migration support
 remains in product code and host-free reader contracts.
 
@@ -141,7 +141,7 @@ second peer and verify revoke materialization. They do not replace the real SSH
 peer/exclusive-handoff check.
 
 The post-quantum peers check (`--check pq-credential-peers`) also downloads the published v0.35.0
-bundle at the checksum in `dev/e2e/published-upgrade-baselines.tsv` and runs it as a peer over
+bundle at its pinned checksum and runs it as a peer over
 loopback OpenSSH. It covers trust refusal in both directions with that release and a new
 installation, a restore without `age-pq.txt`, trust order and gossip across three hosts, and two
 active peers that synchronize each other at the same time.
