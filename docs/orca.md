@@ -119,7 +119,12 @@ service is left unchanged. Updating to the newer release again converges `orca u
 Paste the final `orca://pair?...` line into **Settings → Remote Orca Servers → Add
 Server** on the laptop. This is a private single-client capability: do not put it in
 config, shell history, tickets or logs. Generate a separate link for each laptop.
-`pair` briefly restarts the service; existing grants and server state survive.
+`pair` briefly restarts the service; existing grants and server state survive. Agents that run
+inside the Orca service itself end; the plan says whether there are any now.
+
+A desktop client can ask for the link without a terminal: it shows the same plan, and after
+the confirmation it receives the link once and passes it to Orca. Subyard keeps the link in no log or
+record. This needs a Tailscale address; with the loopback setup below, run `yard orca pair` in a terminal.
 
 For another client computer, run `yard orca pair` again on the server and import the new
 link on that laptop. Existing clients may briefly disconnect during the restart,

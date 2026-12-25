@@ -34,8 +34,9 @@ func (handler *rpcHandler) admitPlanForm(name string, arguments []string, exact 
 	if definition.Effect != command.EffectMutate {
 		return refuse(rpc.CodeCommandNotMutating, name)
 	}
+	link := !core && handler.cli.resourceLinkInvocation(resource, arguments)
 	if handler.input != nil {
-		if !grammar.KeysInput(definition, arguments) && !grammar.ProfileInput(definition, arguments) {
+		if !grammar.KeysInput(definition, arguments) && !grammar.ProfileInput(definition, arguments) && !link {
 			return refuse(rpc.CodeInteractiveOrPayloadCommand, protectedInputForms)
 		}
 		if !exact {
@@ -61,6 +62,9 @@ func (handler *rpcHandler) admitPlanForm(name string, arguments []string, exact 
 	case command.FamilyResourceVerb:
 		if !found || !handler.cli.resourceExactInvocation(resource, arguments) {
 			return refuse(rpc.CodeInteractiveOrPayloadCommand, "resource requires dedicated transport")
+		}
+		if handler.input == nil && link {
+			return refuse(rpc.CodeInteractiveOrPayloadCommand, "this form returns a link: "+protectedInputForms)
 		}
 	case command.FamilySSHAgent:
 		if !sshAgentLock(arguments) {

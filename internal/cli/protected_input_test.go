@@ -260,7 +260,7 @@ func (client *inputClient) finish() rpc.ErrorCode {
 
 type inputPlan struct {
 	appoperation.ExactPlan
-	Input struct{ MaxBytes int }
+	Input, Output struct{ MaxBytes int }
 }
 
 func (client *inputClient) plan(arguments ...string) inputPlan {

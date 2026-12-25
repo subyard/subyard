@@ -318,6 +318,18 @@ ordinary session: a plan without changes means connected. A connection that exis
 refused with its command, usually `keys rotate`, which keeps the fields. Setup does not
 select the profile; `profile enable ID` is an ordinary plan.
 
+With capability `operation-output-v1` the stream also returns a link: plan the `client.verb`
+of a `pairing-link` client from `resource.list`, with its `command`. The response has
+`output.maxBytes` instead of `input.maxBytes`, `operation.execute` has no `inputBytes`, and after
+the operation succeeded the owner sends the event `output.ready` with `outputBytes`, exactly that
+many raw bytes, and the final response. The link gives access: use it only after a successful final
+response, hand it to the application once and never store or log it. Planning is refused when the
+endpoint is not a `tailscale` one or is not assigned; the refusal names the setting. Closing
+the input cancels the operation at any time. After `operation.execute`, `plan_binding_invalid`,
+`invalid_params`, `invalid_request` and `confirmation_required` mean that nothing was changed; any
+other error or a lost connection means unknown: the app may have restarted and no link counts as
+delivered. Read `resource.list`, then plan again for a new link.
+
 The stream admits no other form, and a session refuses these with
 `interactive_or_payload_command`. An error never repeats the value
 or a request that the owner could not decode; it may quote the command and its arguments.
@@ -442,7 +454,8 @@ accept it. Prepare its connection with `session.prepare` kind `ssh`, and add the
 only while `state` is `up`. A client must not assume that a machine is missing because its
 name is absent: the user can have added it under another name. `pairing-link` means that the
 application connects with a link from the resource's own pairing. `resource.list` returns
-only the endpoint; the link itself is not available over RPC yet. `endpoint` is the assigned `host`, a name or an IPv4
+only the endpoint; `verb`, when present, issues the link over [protected input](#protected-input)
+and is never in `plannable`. `endpoint` is the assigned `host`, a name or an IPv4
 address, and `port`. `route` says who reaches it: `loopback` only the owner host,
 `tailscale` the owner's tailnet. The owner reads both from its settings and does not
 resolve a name; the resource's bring-up refuses a `tailscale` host that is not the

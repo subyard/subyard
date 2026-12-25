@@ -1132,8 +1132,10 @@ require_pair_ready() {
   service_ready || die "Orca is not ready; run '$(yard_cmd_hint) orca up' first"
 }
 
+# The link goes to the engine's descriptor when it returns the link to another
+# program, and is otherwise the last line of standard output.
 cmd_pair() {
-  local scope=runtime
+  local scope=runtime link
   require_pair_ready
   if [ "${1:-}" = --mobile ]; then
     scope=mobile
@@ -1162,11 +1164,16 @@ cmd_pair() {
   wait_owner_endpoint || die "Orca owner endpoint is not reachable after restart"
   run_project_sync
   projects_settled || die "Orca project registrations did not converge"
-  yexec jq -er --arg scope "$scope" '
+  link="$(yexec jq -er --arg scope "$scope" '
     select(.type == "orca_server_ready" and .schemaVersion == 1) |
     .pairing | select(.available == true and .scope == $scope) |
     .url | select(type == "string" and startswith("orca://pair?code="))
-  ' "$ORCA_READY" || die "Orca did not publish a $scope pairing link"
+  ' "$ORCA_READY")" || die "Orca did not publish a $scope pairing link"
+  if [ -n "${SUBYARD_RESOURCE_OUTPUT_FD:-}" ]; then
+    printf '%s\n' "$link" >&"$SUBYARD_RESOURCE_OUTPUT_FD"
+  else
+    printf '%s\n' "$link"
+  fi
 }
 
 cmd_sync() {
@@ -1601,8 +1608,13 @@ STEPS
   local chat_available=false
   if [ "$available" = true ] && registration_contract_ready && service_endpoint_ready; then chat_available=true; fi
   chat_reset_step_add "$CHAT_RESET_UP_DESIRED" "$CHAT_RESET_CONSEQUENCE" "$chat_available"
-  observed=unknown; decision=conditional
-  if [ "$available" = true ] && registration_contract_ready && service_endpoint_ready; then
+  settled_registration_step_add "$available"
+  orca_steps_emit up "$ORCA_STEPS"
+}
+
+settled_registration_step_add() { # <yard available>
+  local observed=unknown decision=conditional
+  if [ "$1" = true ] && registration_contract_ready && service_endpoint_ready; then
     observed="$(orca_registration_observation up)"; decision=apply
     if [ "$observed" = registered ]; then decision=skip; fi
     if [ "$observed" = unavailable ]; then observed=unknown; decision=conditional; fi
@@ -1610,10 +1622,10 @@ STEPS
   orca_step_add registration workspace-driver/srv/workspaces "$observed" registered "$decision" \
     'native verified local roots registered in their project groups; sessions of removed projects closed and their records removed, or kept as protected' \
     'reconcile only the captured native verified-root catalog, or the bounded catalog revealed by approved startup'
-  orca_steps_emit up "$ORCA_STEPS"
 }
 
-emit_restart_assessment() {
+# Start ORCA_STEPS with the restart of the captured service and its timer.
+restart_steps_add() { # <service consequence>
   local invocation previous desired observed decision
   svc_require_yard_running
   yexec systemctl is-active --quiet "$ORCA_UNIT" || die 'Orca is not running'
@@ -1627,15 +1639,41 @@ emit_restart_assessment() {
   desired="running-after:$previous"; observed="invocation:$invocation"; decision=apply
   if [ "$invocation" != "$previous" ] && service_endpoint_ready; then observed="$desired"; decision=skip; fi
   ORCA_STEPS='[]'
-  orca_step_add service "$ORCA_UNIT" "$observed" "$desired" "$decision" 'new native service invocation is running and its loopback endpoint is ready' 'restart the captured Orca service invocation'
+  orca_step_add service "$ORCA_UNIT" "$observed" "$desired" "$decision" 'new native service invocation is running and its loopback endpoint is ready' "$1"
   observed=inactive;decision=apply
   if yexec systemctl is-active --quiet "$ORCA_DISCOVERY_TIMER";then observed=active;decision=skip;fi
   orca_step_add discovery "$ORCA_DISCOVERY_TIMER" "$observed" active "$decision" 'native discovery timer is active' 'start the selected Orca discovery timer'
+}
+
+emit_restart_assessment() {
+  restart_steps_add 'restart the captured Orca service invocation'
   # A stale helper cannot reset chats; restart stays available and the next init or up resets them.
   if registration_contract_ready; then
     chat_reset_step_add "$CHAT_RESET_UP_DESIRED" "$CHAT_RESET_CONSEQUENCE" true
   fi
   orca_steps_emit restart "$ORCA_STEPS"
+}
+
+emit_pair_assessment() { # [--mobile]
+  local consequence hosted approved=''
+  svc_require_yard_running
+  require_pair_ready
+  consequence="restart Orca to issue one ${1:+mobile }single-client pairing link: connected clients disconnect briefly and keep their access, and agents inside the Orca service itself end"
+  [ -z "${SUBYARD_RESOURCE_STEPS:-}" ] ||
+    approved="$(jq -r '.[]|select(.id == "service")|.consequence' <<<"$SUBYARD_RESOURCE_STEPS")"
+  hosted=absent
+  if [ "${SUBYARD_RESOURCE_MODE:-}" != verify ]; then hosted="$(service_hosts_agents)" || hosted=unavailable; fi
+  case "$hosted" in
+    service) consequence+=' (some run there now)' ;;
+    absent) consequence+=' (none run there now)' ;;
+    *) consequence+=' (whether any run there now could not be read)' ;;
+  esac
+  # Fewer agents than approved need no new consent.
+  if [ "$hosted" = absent ] && [ -n "$approved" ]; then consequence="$approved"; fi
+  restart_steps_add "$consequence"
+  # The new service always reconciles, so its catalog is read only afterwards.
+  settled_registration_step_add "$([ "${SUBYARD_RESOURCE_MODE:-}" = verify ] && printf true || printf false)"
+  orca_steps_emit pair "$ORCA_STEPS"
 }
 
 emit_sync_assessment() {
@@ -1665,7 +1703,7 @@ emit_sync_assessment() {
 orca_native_guard() {
   [ -n "${SUBYARD_RESOURCE_STEPS:-}" ] || return 0
   local fresh
-  fresh="$("emit_${1}_assessment")"
+  fresh="$("emit_${1}_assessment" "${@:2}")"
   [ "$(jq -r .binding <<<"$fresh")" = "${SUBYARD_RESOURCE_BINDING:-}" ] || die 'plan_stale: Orca native desired scope changed'
   jq -en --argjson approved "$SUBYARD_RESOURCE_STEPS" --argjson current "$(jq -c .steps <<<"$fresh")" '
     ($approved|length) == ($current|length) and all(range(0; $approved|length); . as $i |
@@ -2054,13 +2092,7 @@ prepare_resource() { # <public-verb>
   validate_resource_arguments "$verb" "$@"
   case "$verb" in
     up) emit_up_assessment ;;
-    pair)
-      svc_require_yard_running
-      require_pair_ready
-      emit_resource_assessment pair true \
-        "briefly restart the Orca service, preserving existing client grants and server state" \
-        "reconcile project groups and checkouts and issue one ${1:+mobile }single-client pairing link"
-      ;;
+    pair) emit_pair_assessment "$@" ;;
     restart) emit_restart_assessment ;;
     sync) emit_sync_assessment ;;
     down)
@@ -2199,6 +2231,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
   verify)
     case "$sub" in
       up) validate_resource_arguments up "$@"; emit_up_assessment; exit ;;
+      pair) validate_resource_arguments pair "$@"; emit_pair_assessment "$@"; exit ;;
       restart) validate_resource_arguments restart "$@"; emit_restart_assessment; exit ;;
       sync) validate_resource_arguments sync "$@"; emit_sync_assessment; exit ;;
       remove) validate_resource_arguments remove "$@"; svc_require_yard_running; emit_remove_assessment; exit ;;
@@ -2221,7 +2254,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
     case "$sub" in
       up) orca_native_guard up; cmd_up ;;
       status) cmd_status ;;
-      pair) cmd_pair "$@" ;;
+      pair) orca_native_guard pair "$@"; cmd_pair "$@" ;;
       restart) orca_native_guard restart; cmd_restart ;;
       sync) orca_native_guard sync; cmd_sync ;;
       remove) orca_native_guard remove; cmd_remove ;;

@@ -102,6 +102,14 @@
 - `operation.plan` accepts `sync` of Herdr and Orca.
 - `yard.readiness` reports an app that is not installed as `absent`.
 
+### Orca link from a desktop client
+
+- A desktop client can now request the Orca pairing link without a terminal. It receives the link once,
+  after the restart succeeded, and only when Orca uses a Tailscale address. The link enters no Yard
+  RPC message, log or record.
+- The plan of `yard orca pair` now says whether agents run inside the Orca service, which the restart
+  ends. In a terminal the link is still the last line.
+
 ### GitHub setup from a desktop client
 
 - A desktop client can now connect a GitHub App without a terminal, on this computer or on a connected

@@ -1371,9 +1371,29 @@ fi
 restart_count="$(count_log 'systemctl restart subyard-orca.service')"
 ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" pair --mobile >"$TMP/mobile-plan.json"
-jq -e '.action == "pair" and .changed == true' "$TMP/mobile-plan.json" >/dev/null \
+jq -e '.action == "pair" and .changed == true and .schema == "yard.resource-action-assessment.v2" and
+  any(.consequences[]; contains("mobile single-client pairing link") and contains("agents inside the Orca service itself end (none run there now)"))' \
+  "$TMP/mobile-plan.json" >/dev/null \
   || fail 'mobile pair was not assessed through the normal resource action'
 [ ! -e "$mobile_request" ] || fail 'mobile pairing prepare created a request'
+touch "$TMP/daemon-in-service"
+ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
+  "$ROOT/config/profiles/orca/resources/orca/handler.sh" pair >"$TMP/pair-hosted-plan.json"
+rm -f "$TMP/daemon-in-service"
+jq -e 'any(.consequences[]; contains("(some run there now)"))' "$TMP/pair-hosted-plan.json" >/dev/null \
+  || fail 'the pair plan does not name agents that the restart ends'
+# These agents ended since; agents that appeared need a new consent.
+for approved in pair-hosted-plan:0 mobile-plan:1; do
+  touch "$TMP/daemon-in-service"
+  [ "${approved#*:}" = 1 ] || rm -f "$TMP/daemon-in-service"
+  ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
+    SUBYARD_RESOURCE_STEPS="$(jq -c .steps "$TMP/${approved%:*}.json")" \
+    "$ROOT/config/profiles/orca/resources/orca/handler.sh" pair >"$TMP/pair-refreshed-plan.json"
+  kept="$(jq -n --slurpfile old "$TMP/${approved%:*}.json" --slurpfile new "$TMP/pair-refreshed-plan.json" \
+    '$old[0].steps[0].consequence == $new[0].steps[0].consequence')"
+  [ "$kept" = "$([ "${approved#*:}" = 0 ] && printf true || printf false)" ] || fail "a refreshed pair plan mishandled a change of hosted agents: $approved"
+done
+rm -f "$TMP/daemon-in-service"
 [ "$(count_log 'systemctl restart subyard-orca.service')" -eq "$restart_count" ] \
   || fail 'mobile pairing prepare restarted the service'
 for invalid in '--unknown' '--mobile --mobile' '--mobile extra'; do
@@ -1876,7 +1896,7 @@ if grep -Fq 'orca://pair?' "$TMP/pair-drift.out"; then
 fi
 rm -f "$TMP/project-counts-drift"
 
-sync_count="$(count_log 'runuser -u dev -- /usr/local/libexec/subyard/projects-changed.d/orca')"
+sync_count="$(count_log 'env SUBYARD_ORCA_REGISTRATION_SCOPE=conditional /usr/local/libexec/subyard/projects-changed.d/orca')"
 mobile_pairing="$(run_orca pair --mobile --yes | tail -n1)"
 [ "$mobile_pairing" = 'orca://pair?code=mobile-fixture' ] \
   || fail 'mobile pair did not return the stock mobile startup link'
@@ -1884,7 +1904,7 @@ mobile_pairing="$(run_orca pair --mobile --yes | tail -n1)"
 [ "$(count_log 'orca-ide mobile=1')" -eq 1 ] \
   || fail 'capture wrapper did not add mobile pairing exactly once'
 [ "$(stat -c %a "$ready_file")" = 600 ] || fail 'mobile capture changed readiness mode'
-[ "$(count_log 'runuser -u dev -- /usr/local/libexec/subyard/projects-changed.d/orca')" \
+[ "$(count_log 'env SUBYARD_ORCA_REGISTRATION_SCOPE=conditional /usr/local/libexec/subyard/projects-changed.d/orca')" \
   -eq $((sync_count + 1)) ] \
   || fail 'mobile pair did not reconcile canonical project roots before returning the link'
 
@@ -1895,9 +1915,18 @@ pairing="$(run_orca pair --yes | tail -n1)"
   || fail 'ordinary pairing reused the mobile one-shot request'
 grep -Fq 'systemctl restart subyard-orca.service' "$ORCA_TEST_LOG" \
   || fail 'pair did not mint a fresh startup offer'
-[ "$(count_log 'runuser -u dev -- /usr/local/libexec/subyard/projects-changed.d/orca')" \
+[ "$(count_log 'env SUBYARD_ORCA_REGISTRATION_SCOPE=conditional /usr/local/libexec/subyard/projects-changed.d/orca')" \
   -eq $((sync_count + 2)) ] \
   || fail 'pair did not reconcile canonical project roots before returning the link'
+
+# The engine returns the link to another program through its own descriptor.
+exec 7>"$TMP/pair-link"
+SUBYARD_RESOURCE_OUTPUT_FD=7 run_orca pair --yes >"$TMP/pair-fd.out" 2>&1
+exec 7>&-
+[ "$(cat "$TMP/pair-link")" = 'orca://pair?code=runtime-fixture' ] || fail 'pair did not return the link through the engine descriptor'
+if grep -Fq 'orca://pair?' "$TMP/pair-fd.out"; then
+  fail 'pair printed a link that the engine returns itself'
+fi
 
 touch "$TMP/wrong-pairing-scope"
 if run_orca pair --mobile --yes >"$TMP/pair-wrong-scope.out" 2>&1; then
@@ -1997,7 +2026,7 @@ pairing="$(run_orca pair --yes | tail -n1)"
 [ "$pairing" = 'orca://pair?code=runtime-fixture' ] \
   || fail 'ordinary pair did not recover after failed mobile pairing'
 run_orca sync >/dev/null
-grep -Fq 'runuser -u dev -- /usr/local/libexec/subyard/projects-changed.d/orca' "$ORCA_TEST_LOG" \
+grep -Eq 'runuser -u dev -- env SUBYARD_ORCA_REGISTRATION_SCOPE=[0-9a-f]{64} /usr/local/libexec/subyard/projects-changed\.d/orca' "$ORCA_TEST_LOG" \
   || fail 'sync did not invoke the resource-owned project hook as dev'
 
 mkdir -p "$ORCA_TEST_GUEST/srv/agents/orca/state"

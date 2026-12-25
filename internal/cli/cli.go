@@ -3016,7 +3016,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		if handler.input != nil {
 			// A repair inspects the release again in Execute, which a process that
-			// holds a value cannot do. No keys operation is one.
+			// holds a value cannot do. No operation of this stream is one.
 			if planned.gateRecord.repair() || planned.gatePlanned != nil {
 				return nil, operationRPCError(rpcMutationGateFailedCode, errors.New("the release needs repair first; run yard migrate --check"))
 			}

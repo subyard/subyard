@@ -326,6 +326,14 @@
       ],
       "deprecated": null
     },
+    "operation-output-v1": {
+      "since": 7,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
     "profile-setup-input-v1": {
       "since": 7,
       "stability": "stable",
@@ -700,6 +708,9 @@
       "since": 3
     },
     "input.ready": {
+      "since": 7
+    },
+    "output.ready": {
       "since": 7
     }
   }
