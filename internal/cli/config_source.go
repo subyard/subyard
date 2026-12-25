@@ -263,7 +263,12 @@ func (cli *CLI) prepareConfigSource(
 				return nil, errors.New("empty configuration checkout has no unborn branch")
 			}
 		}
-		branch, branchErr := cli.initializeConfigSource(ctx, sourceRoot)
+		hostID, _, err := configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, environment)
+		if err != nil {
+			prepared.cleanup()
+			return nil, err
+		}
+		branch, branchErr := cli.initializeConfigSource(ctx, sourceRoot, hostID)
 		if branchErr != nil {
 			prepared.cleanup()
 			return nil, branchErr
@@ -337,6 +342,7 @@ func (cli *CLI) cloneInitialConfigSourceCandidate(
 func (cli *CLI) initializeConfigSource(
 	ctx context.Context,
 	checkout string,
+	hostID string,
 ) (string, error) {
 	if _, err := cli.configGitOutput(
 		ctx, checkout, "var", "GIT_AUTHOR_IDENT",
@@ -370,7 +376,7 @@ func (cli *CLI) initializeConfigSource(
 	}
 	if err := cli.configGitRun(
 		ctx, checkout, "commit", "--quiet", "-m",
-		"Initialize Subyard configuration",
+		"Initialize Subyard configuration", "-m", configsync.WriterTrailer+": "+hostID,
 	); err != nil {
 		return "", fmt.Errorf("create initial configuration commit: %w", err)
 	}

@@ -56,6 +56,8 @@ func coreBehavior(family command.Family) coreCommandBehavior {
 // familyPreparation is the prepare of each family whose Traits are prepared.
 func familyPreparation(family command.Family) func(*preparedCommand, context.Context, *initBootstrap) error {
 	switch family {
+	case command.FamilyAccess:
+		return (*preparedCommand).prepareAccess
 	case command.FamilyClientProjects:
 		return (*preparedCommand).prepareClientProjects
 	case command.FamilyProfile:
@@ -168,6 +170,7 @@ type prepareCommandRequest struct {
 	Bootstrap        *initBootstrap
 	// StatePrivilege makes the plan say whether it uses root on the host.
 	StatePrivilege bool
+	Input          *protectedInput // the value of a keys operation, when no standard input carries it
 	// OnResolved lets the direct boundary audit canonical inputs before assessment.
 	OnResolved func(config.Loaded, []string)
 }
@@ -185,6 +188,7 @@ type preparedCommand struct {
 	Loaded           config.Loaded
 	Plan             domain.OperationPlan
 	exactState       string
+	input            *protectedInput
 	ownerPlan        bool
 	interactiveSetup bool
 	Project          *projects.Execution
@@ -199,6 +203,7 @@ type preparedCommand struct {
 	stepsComplete    bool
 	statePrivilege   bool
 	rootSteps        func(context.Context) []rootStep // nil: the plan does not state its root steps
+	ownConsequences  bool                             // The plan lists every assessed consequence, not one per step.
 	execute          func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error)
 	closeResource    func() error
 	preview          func()
@@ -218,13 +223,16 @@ type preparedCommand struct {
 	// its prepare declared to the gate. Only the gate methods read them.
 	gateRecord   *gateAdmission
 	gateDeclared *releasegate.Subject
-	// gatePlanned is the repair an RPC plan was made under, when execute
-	// re-admitted it.
+	// gatePlanned is what Execute compares under the owner barrier: the repair
+	// an RPC plan was made under, or the history a protected input was admitted on.
 	gatePlanned *gateAdmission
 	// gateSkip are the optional actions its early verdict left out; repairing
 	// is set by Execute's binding decision for a repair.
 	gateSkip  []string
 	repairing bool
+	// sessionRelease refuses an RPC session that outlived its release; Execute
+	// asks it under the owner barrier, which a release switch also holds.
+	sessionRelease func() error
 }
 
 // Both prepared commands and early source recovery capture these read-only
@@ -384,7 +392,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 	}
 	cli.ensureOperationID()
 	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: request.Definition,
-		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, interactiveSetup: request.InteractiveSetup && !request.ReadOnly, statePrivilege: request.StatePrivilege}
+		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, input: request.Input, interactiveSetup: request.InteractiveSetup && !request.ReadOnly, statePrivilege: request.StatePrivilege}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, prepared.Close())
@@ -463,7 +471,7 @@ func (prepared *preparedCommand) preparePlan(ctx context.Context) error {
 		}
 	}
 	if prepared.assess != nil {
-		if prepared.steps != nil && prepared.release == nil {
+		if prepared.steps != nil && prepared.release == nil && !(prepared.ownConsequences && delta.Changed) {
 			delta.Consequences = domain.OperationStepConsequences(steps)
 		}
 		prepared.Plan, err = orchestrator.PrepareAction(prepared.Loaded.Context, prepared.policy.Name, prepared.policy.RemotePolicy, action, delta)
@@ -591,6 +599,11 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 			return domain.AdapterResult{}, lockErr
 		}
 		defer unlock()
+		if prepared.sessionRelease != nil {
+			if err := prepared.sessionRelease(); err != nil {
+				return domain.AdapterResult{}, err
+			}
+		}
 		// Runs before unlock: the change is recorded under the barrier it made.
 		// A full uninstall and its recovery bind the data home and write none.
 		if !recovery {

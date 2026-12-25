@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "host-check",
+  "result": {
+    "schemaVersion": 1,
+    "findings": [
+      {
+        "key": "os",
+        "section": "OS",
+        "level": "ok",
+        "text": "Debian GNU/Linux 13 (trixie) (kernel 6.12.0)"
+      },
+      {
+        "key": "kvm",
+        "section": "KVM device",
+        "level": "warn",
+        "text": "/dev/kvm missing — needed for hardware-accelerated virtualization"
+      },
+      {
+        "key": "storage",
+        "section": "Storage",
+        "level": "fail",
+        "text": "only 1 GiB free on the yard storage; need 2 GiB (fs: 0xef53)"
+      },
+      {
+        "key": "tools.incus",
+        "section": "Existing tools",
+        "level": "pending",
+        "text": "incus not installed — yard init will install it"
+      }
+    ],
+    "root": {
+      "authorization": "unavailable",
+      "reason": "no-helper"
+    }
+  }
+}

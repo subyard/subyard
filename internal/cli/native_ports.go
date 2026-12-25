@@ -61,6 +61,8 @@ type NativePorts interface {
 	SpaceCache(executor ports.InstanceExecutor, now func() time.Time) yardstatus.SpaceCache
 	// HostRebootReminder is the reboot this host still needs; empty without one.
 	HostRebootReminder() string
+	// HostRebootRequired is HostRebootReminder without the notice that init resolves.
+	HostRebootRequired() string
 	// HostCheck checks this host for yard and its neighbours; a preflight writes to output.
 	HostCheck(yard domain.Context, yards []domain.Context, environment map[string]string, incus ports.Incus, output io.Writer) installation.HostCheck
 	SecurityChecker(security.Contract) ports.SecurityChecker

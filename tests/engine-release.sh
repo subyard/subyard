@@ -163,7 +163,6 @@ printf '%s\n' '{"schema_version":1,"native":[{"package":"cmd/worker","path":"bin
 printf '%s\n' 'package main' 'import "fmt"' 'func main() { fmt.Println("integration native fixture") }' \
   > "$fixture_integration/cmd/worker/main.go"
 printf '%s\n' '# Test-only fixture' > "$fixture_integration/tests/run.sh"
-legacy_031_installer="$ROOT/tests/fixtures/migrations/v0.3.1-install-runtime-release.sh"
 # Checkout and packaging umasks must not change public runtime permissions.
 chmod 0700 "$ROOT/config/preview/subyard-preview" "$ROOT/scripts/prepare-preview-route.sh"
 artifact_one="$(umask 0077; "$ROOT/dev/package-engine.sh" --output-dir "$release" --version 1.0.0-test \
@@ -360,6 +359,9 @@ touch '$TMP/standalone-go-invoked'
 exit 99
 EOF
 chmod 0700 "$standalone_no_go/go"
+# An install from delivered files downloads nothing.
+sed 's/standalone-go-invoked/standalone-curl-invoked/' "$standalone_no_go/go" > "$standalone_no_go/curl"
+chmod 0700 "$standalone_no_go/curl"
 if HOME="$TMP/unconfirmed-home" YARD_RUNTIME_ROOT="$TMP/unconfirmed-runtime" \
   YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.0.0-test \
   "$release/subyard-install.sh" </dev/null >/dev/null 2>&1; then
@@ -430,6 +432,7 @@ HOME="$standalone_home" SUBYARD_HOME="$standalone_home/.subyard" \
   || fail 'bootstrap changed existing default shell parent or binary directory identity'
 [ "$($standalone_bin/yard version)" = 'yard 1.0.0-test' ] \
   && [ -L "$standalone_bin/sy" ] && [ ! -e "$TMP/standalone-go-invoked" ] \
+  && [ ! -e "$TMP/standalone-curl-invoked" ] \
   || fail 'standalone installer did not publish a usable runtime without a checkout'
 standalone_ledger="$standalone_home/.config/subyard/release-transition/v2/ledger.json"
 jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
@@ -1309,15 +1312,11 @@ pre_retirement_next="$TMP/pre-retirement-next"
   [ "$(history_files)" = "$history_before" ] || fail 'equivalent rollback cycle rewrote the migration history'
 )
 
-# A verified standalone bootstrap is the one-time bridge for an active runtime
-# whose installed release installer predates immutable publish-only support.
-# The candidate must own the transition; the legacy installer is never asked
-# to run the superseded mutating _migrate protocol.
+# The standalone installer refuses a source below v0.11.0 before any change.
 legacy_bridge_release="$TMP/legacy-bridge-release"
 "$ROOT/dev/package-engine.sh" \
   --output-dir "$legacy_bridge_release" --version 0.3.1-test \
-  --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
-  --runtime-installer "$legacy_031_installer" >/dev/null
+  --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" >/dev/null
 legacy_bridge_bundle="$legacy_bridge_release/subyard-0.3.1-test-linux-amd64.tar.gz"
 legacy_bridge_home="$TMP/legacy-bridge-home"
 legacy_bridge_runtime="$legacy_bridge_home/.subyard/runtime"
@@ -1332,9 +1331,6 @@ HOME="$legacy_bridge_home" SUBYARD_HOME="$legacy_bridge_home/.subyard" \
   --manifest "$legacy_bridge_bundle.manifest.json" \
   --provenance "$legacy_bridge_bundle.provenance.json" >/dev/null
 legacy_bridge_initial="$(readlink "$legacy_bridge_runtime/current")"
-grep -Fq -- '--publish-only' \
-  "$legacy_bridge_runtime/current/scripts/install-runtime-release.sh" \
-  && fail 'legacy bridge fixture unexpectedly supports immutable publication'
 HOME="$legacy_bridge_home" SUBYARD_HOME="$legacy_bridge_home/.subyard" \
   SUBYARD_CONFIG_HOME="$legacy_bridge_home/.config/subyard" \
   YARD_RUNTIME_ROOT="$legacy_bridge_runtime" YARD_BIN_DIR="$legacy_bridge_bin" \

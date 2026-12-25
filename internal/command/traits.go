@@ -79,6 +79,7 @@ const (
 )
 
 var familyTraits = [familyCount]Traits{
+	FamilyAccess:            {Prepared: true, PrepareFailure: PreparePlanFailed, ReadOnlyRoute: true, Subject: SubjectPending},
 	FamilyAuthorize:         {NonRPC: nonRPCInternal, Subject: SubjectPending},
 	FamilyCheck:             {NonRPC: nonRPCQuery},
 	FamilyCleanup:           {Prepared: true, PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Subject: SubjectPending},

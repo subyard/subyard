@@ -250,7 +250,7 @@ resized pool. `maintenance` in the pool status is `true` during that time.
 The wait ends after 25 minutes, longer than an abandoned lease lives. Provisioning then reports
 `Android SDK is in use`, names the slots and changes nothing in the pool. Ctrl-C stops the wait
 earlier. In each case the pool gives out slots again at once. As during any provisioning,
-other `yard` commands for all yards of this installation wait until it ends: `yard status`, `yard list`,
+other `yard` commands for all yards of this installation say so and wait until it ends: `yard status`, `yard list`,
 `yard shell`, `yard provision --list`, new Yard RPC sessions and every command that changes something. That
 includes `yard emu revoke`, so stop the wait before you revoke a lease. `yard emu status` and
 `yard config show` work meanwhile, and agents inside a yard are not affected.
