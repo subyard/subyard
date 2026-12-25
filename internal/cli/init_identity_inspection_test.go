@@ -132,8 +132,11 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 			key := loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName
 			uuid := "11111111-1111-1111-1111-111111111111"
 			native.Instances[key] = ports.InstanceInfo{Name: loaded.Context.YardInstanceName, Status: "Stopped", Config: map[string]string{"volatile.uuid": uuid}}
-			if scenario == "unstarted" { // an init interrupted before the first start
+			if scenario == "unstarted" || scenario == "mismatch" { // an init interrupted before the first start
 				maps.Copy(native.Instances[key].Config, map[string]string{"user.subyard.managed": "true", "user.subyard.initialized": "false"})
+			}
+			if scenario == "mismatch" { // a copied yard has no power state either, but its init had finished
+				native.Instances[key].Config["user.subyard.ever_initialized"] = "true"
 			}
 			runtime := cli.initPlatform(loaded, nil).(reconcileruntime.Runtime)
 			source, _, err := runtime.DeveloperIdentityObservationBinding(context.Background())

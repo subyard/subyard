@@ -231,7 +231,8 @@ if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1; then
     ok "reconciled security.nesting=true"
   fi
   # An init interrupted before the first start left a new guest: finish its first boot below.
-  if [ "$(instance_get "$POWER_KEY_INITIALIZED")" = false ]; then
+  # A copied or moved instance has no recorded power state either, but it can hold a finished yard.
+  if power_never_initialized "$INCUS_PROJECT" "$YARD_INSTANCE_NAME"; then
     last_power="$(incus config get "$YARD_INSTANCE_NAME" volatile.last_state.power "${PROJ[@]}")" \
       || die 'could not read whether the yard has ever started'
     [ -n "$last_power" ] || created=1
