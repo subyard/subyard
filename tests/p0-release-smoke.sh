@@ -9,7 +9,7 @@ eval "$(sed -n '/^write_retired_release_inputs() {/,/^}/p' "$ROOT/dev/e2e/p0-rel
 STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/p0-release-smoke.XXXXXX")"
 trap 'rm -rf -- "$STATE_ROOT"' EXIT
 RELEASE_ROOT="$STATE_ROOT/release assets"
-CANDIDATE_VERSION=0.31.0-test
+CANDIDATE_VERSION=0.42.0-test
 RETIRED_REGISTRY="$STATE_ROOT/retired.json"
 RETIRED_DECLARATION="$STATE_ROOT/declaration.json"
 mkdir -p "$RELEASE_ROOT" "$STATE_ROOT/runtime/config"

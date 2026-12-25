@@ -110,7 +110,7 @@ var familyTraits = [familyCount]Traits{
 	FamilyService:           {Prepared: true, PrepareFailure: PreparePlanFailed, Subject: SubjectPending},
 	FamilyShell:             {NonRPC: "interactive terminal session", Subject: SubjectShell},
 	FamilySpace:             {NonRPC: nonRPCQuery},
-	FamilySSHAgent:          {NonRPC: "protected owner-host credential transport", ReadOnlyOnly: true, Subject: SubjectPending},
+	FamilySSHAgent:          {Prepared: true, PrepareFailure: PreparePlanFailed, ReadOnlyOnly: true, RPCGateExempt: true, Subject: SubjectPending},
 	FamilyState:             {NonRPC: nonRPCInternal, Subject: SubjectPending},
 	FamilyStatus:            {NonRPC: nonRPCQuery},
 	FamilyTeardown:          {Prepared: true, PrepareFailure: PreparePlanFailed, OwnsRecovery: true, ReadOnlyRoute: true, Gate: GateAfterScope, Subject: SubjectVariant},

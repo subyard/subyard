@@ -208,7 +208,11 @@ run_hook "$root" CODING_TOOL_GIT_APPROVAL=off >/dev/null
 python3 - "$requirements" <<'PY'
 import pathlib, sys, tomllib
 policy = tomllib.loads(pathlib.Path(sys.argv[1]).read_text())
-assert policy == {'allowed_approval_policies': ['on-request'], 'allowed_approvals_reviewers': ['user']}, policy
+# The agent process hook is independent of the approval hook.
+hooks = policy.pop('hooks')
+assert hooks.pop('SessionStart') and hooks == {'managed_dir': str(pathlib.Path(sys.argv[1]).parent)}, hooks
+assert policy == {'allowed_approval_policies': ['on-request'], 'allowed_approvals_reviewers': ['user'],
+    'features': {'hooks': True}}, policy
 PY
 [ "$(stat -c '%a' "$requirements")" = 644 ] || fail "off-mode requirements mode drifted"
 [ ! -e "$git_policy" ] && [ ! -e "$hook_policy" ] || fail "off mode kept Git rules or the hook registration"
@@ -242,6 +246,7 @@ assert rules == fragment(git) + fragment(sudo)
 assert [rule['pattern'] for rule in fragment(sudo)] == [
     [{'token': name}] for name in ('sudo', 'su', 'doas', 'pkexec', 'sudoedit', 'run0')]
 assert {rule['decision'] for rule in rules} == {'prompt'}
+assert policy['hooks'].pop('SessionStart')
 assert policy['hooks'] == tomllib.loads(registration.read_text())['hooks']
 hook, = policy['hooks']['PreToolUse'][0]['hooks']
 assert shlex.split(hook['command']) == [str(path.parent / 'subyard-git-approval-hook'),

@@ -38,7 +38,7 @@ func (reader Reader) ReadCredentialStatus(ctx context.Context) (domain.Credentia
 	if err != nil {
 		return domain.CredentialStatus{}, err
 	}
-	return domain.CredentialStatus{Credentials: summaries, Peers: peers}, nil
+	return domain.CredentialStatus{Credentials: summaries, Self: reader.ownKeys(), Peers: peers}, nil
 }
 
 func (reader Reader) ListMetadata(ctx context.Context) ([]domain.CredentialMetadata, error) {
@@ -132,19 +132,19 @@ func readMetadata(path string) (domain.CredentialMetadata, error) {
 	return metadata, nil
 }
 
-func (reader Reader) readPeerStatus(ctx context.Context) ([]domain.CredentialPeerStatus, error) {
+func (reader Reader) readPeerStatus(ctx context.Context) ([]domain.CredentialPeerTrust, error) {
 	if !filepath.IsAbs(reader.Root) {
 		return nil, errors.New("credential root must be absolute")
 	}
 	directory := filepath.Join(reader.Root, "peers")
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, os.ErrNotExist) {
-		return []domain.CredentialPeerStatus{}, nil
+		return []domain.CredentialPeerTrust{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	result := make([]domain.CredentialPeerStatus, 0, len(entries))
+	result := make([]domain.CredentialPeerTrust, 0, len(entries))
 	for _, entry := range entries {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
@@ -178,11 +178,16 @@ func (reader Reader) readPeerStatus(ctx context.Context) ([]domain.CredentialPee
 		if peer.Transport == "local" || peer.Transport == "ssh" {
 			role = "active"
 		}
-		result = append(result, domain.CredentialPeerStatus{
-			Name: peer.Name, Role: role, ManualOnly: peer.ManualOnly, Trusted: peer.Trusted,
-			LastAttempt: state.LastAttempt, LastSuccess: state.LastSuccess,
-			ConsecutiveFailures: state.ConsecutiveFailures, NextRetry: state.NextRetry,
-			Failed: state.Error != "",
+		result = append(result, domain.CredentialPeerTrust{
+			CredentialPeerStatus: domain.CredentialPeerStatus{
+				Name: peer.Name, Role: role, ManualOnly: peer.ManualOnly, Trusted: peer.Trusted,
+				LastAttempt: state.LastAttempt, LastSuccess: state.LastSuccess,
+				ConsecutiveFailures: state.ConsecutiveFailures, NextRetry: state.NextRetry,
+				Failed: state.Error != "",
+			},
+			CredentialKeys: reader.keys(peer.ActorID, peer.AgeRecipient, peer.SigningPublic, "no"),
+			ErrorClass:     credential.SyncErrorClass(state.Error),
+			Destination:    peer.Dest,
 		})
 	}
 	sort.Slice(result, func(left, right int) bool { return result[left].Name < result[right].Name })

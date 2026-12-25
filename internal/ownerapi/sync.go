@@ -73,7 +73,9 @@ func (service Service) HostSyncStatus(ctx context.Context) (HostSyncStatus, erro
 	credentials, err := service.credentialStatus(ctx)
 	if err == nil {
 		result.Credentials.State, result.Credentials.Records = "available", len(credentials.Credentials)
-		result.Credentials.Peers = append([]domain.CredentialPeerStatus{}, credentials.Peers...)
+		for _, peer := range credentials.Peers {
+			result.Credentials.Peers = append(result.Credentials.Peers, peer.CredentialPeerStatus)
+		}
 		for _, credential := range credentials.Credentials {
 			if credential.Conflict || credential.NeedsMerge {
 				result.Credentials.Conflicts++
@@ -140,5 +142,5 @@ func (service Service) credentialStatus(ctx context.Context) (domain.CredentialS
 	if err != nil {
 		return domain.CredentialStatus{}, err
 	}
-	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerStatus{}}, nil
+	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerTrust{}}, nil
 }

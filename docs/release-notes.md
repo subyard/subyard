@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Oldest release for a direct update
+
+- `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest
+  release to which rollback is still possible. An older installation is refused before any change,
+  and the refusal prints the command to run:
+  - from 0.28.0 to 0.35.x: `yard update --version 0.42.0 && yard update`
+  - from 0.11.0 to 0.27.x:
+    `yard update --version 0.28.1 && yard update --version 0.42.0 && yard update`
+- If an earlier update of such an installation is unfinished, the refusal prints how to finish it
+  first.
+
 ### `yard start` without a password
 
 - On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
@@ -10,6 +21,19 @@
 - A start that has other root steps asks before it changes anything and names them. If only the retry
   of a publication that waits for its address cannot be scheduled, the start now finishes with a
   warning instead of an error.
+
+### Agents no longer leave processes running
+
+- When Claude Code or Codex exits, crashes or is killed, the commands it left running now end with it.
+  `/clear` ends them too, except Claude's own background tasks. Other sessions and shared daemons such
+  as Gradle, Kotlin and `adb` keep running. This also ends `nohup` jobs: start a job that must outlive
+  the agent from your own terminal.
+- It applies to sessions started after the update and `yard init`. Plain interactive `codex` runs its
+  commands on a shared server and is not covered; `codex --no-daemon`, `codex exec` and Orca are.
+- If this cannot be set up when an agent starts, the agent works as before and what it leaves keeps
+  running. A report lists such agents and the processes that agents left; see
+  [Processes agents leave running](configuration.md#processes-agents-leave-running).
+- Selecting Claude or Codex now turns on systemd lingering for the yard's developer.
 
 ### Yards registered through a symbolic link
 
@@ -70,9 +94,18 @@
 - `yard config fields` now says in one line what each setting does.
 - The plan of `yard config set` and `config unset` now says when the change takes effect: with the
   next command, or after `yard init` or `yard config apply` of the yards it names.
-- After a rollback to 0.42.0 or earlier, `yard update --rollback` cannot return to this release,
+- After a rollback to 0.42.1 or earlier, `yard update --rollback` cannot return to this release,
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
+
+### Desktop clients see what a yard needs
+
+- Yard RPC has a new query, `yard.readiness`: the recorded security and resource checks of a yard and
+  its temporary SSH key access. Findings and release refusals name the command that repairs them in
+  a form a client can plan, so it can offer a button instead of a text.
+- `yard stop` with an open SSH connection is a typed refusal over RPC, and `yard ssh-agent lock` can be
+  planned there. In the terminal, the last line of that refusal now says that an SSH connection is
+  still active instead of `exit status 1`.
 
 ### Integration status of a remote yard
 
@@ -90,6 +123,17 @@
 - `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
   stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
   refusal names `release.readiness`.
+- `credential.status` now identifies this host and its peers by key fingerprints, names the connected
+  host behind a peer and classifies the last sync error.
+
+### Credential trust
+
+- `yard keys trust @<HostID>` trusts a host added with `yard host add`, over its pinned SSH key only.
+  `yard remote add` is no longer needed for it; peers trusted that way keep working.
+- The plan of `yard keys untrust` says how many shared credentials it re-encrypts and where untrust
+  may still have to run. The plan of `yard keys resolve` names the revisions it supersedes.
+- After a rollback to 0.42.1 or earlier, a peer trusted by HostID is reached through the ordinary SSH
+  configuration and `known_hosts`, without the pin.
 
 ### Teardown that keeps data
 

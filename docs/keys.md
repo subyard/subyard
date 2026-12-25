@@ -23,10 +23,27 @@ is never mounted wholesale into a yard. `yard teardown` preserves it. Back it up
 with `$SUBYARD_CONFIG_HOME`; losing the age identity makes old revisions undecryptable. Treat a copied
 identity as credential compromise and rotate every upstream credential it could decrypt.
 
-Credential trust currently resolves a safe-name remote-yard context rather than an OwnerHost
-inventory selector. Create that compatibility route with `yard remote add`; the command and project
-`sync` remain secret-free. One confirmed `yard keys trust @peer` exchanges both owner hosts' public
-age recipients and signing identities, creating reciprocal cryptographic trust without transferring
+Connect the other host with `yard host add`, then trust it by its HostID from `yard host list`:
+`yard keys trust @<HostID>`. Every call to that peer goes to the registered destination and accepts
+only its pinned SSH server key; `known_hosts` and the SSH configuration cannot add another key. The
+plan names the host, its SSH key and the peer's key fingerprints. Trust is refused before any change
+when the host is not connected or not pinned, does not answer, has another key or now reports another
+HostID, when another connected host has the same key, or when a yard of the same name leads elsewhere.
+After a confirmed `yard host repair` the peer follows the new key; after `yard host remove` its sync
+refuses until the host is added again. The peer name is the HostID in lowercase, with characters other
+than `a-z`, `0-9`, `_` and `-` replaced by `-`; use it in the other `keys` commands. The peer's default
+yard receives the assignments of `keys move`.
+
+The pin is recorded under `routes/` in the keys root. Releases up to 0.42.1 ignore that record: after a
+rollback the same peer is reached through the ordinary SSH configuration and `known_hosts`. A peer on
+such a release can be trusted by HostID like any other.
+
+A safe-name remote-yard context made with the older `yard remote add` keeps working as `@peer`, with
+the keys in `known_hosts`. When such a yard and a connected host at the same destination share a name,
+`trust` takes the route of the yard and drops an existing pin; the plan says so. That command and
+project `sync` remain secret-free.
+
+One confirmed `yard keys trust @peer` exchanges both owner hosts' public age recipients and signing identities, creating reciprocal cryptographic trust without transferring
 either private identity. The side with the known local/SSH route is `active` and initiates automatic
 ciphertext sync unless `--manual-only` is selected. The reciprocal side is `passive` (`respond-only`)
 when it has no reverse route. If that side later enrolls its own route, both sides may be active; an
@@ -35,7 +52,8 @@ into its ledger before it moves to it; a refusal keeps the new enrollment and na
 passive side still has to trust.
 
 `yard keys untrust @peer` acts on this host and the removed peer only, so run it on every host that
-trusts that peer; it lists the other peers where it still has to run. It publishes successors without
+trusts that peer; its plan names the other peers where it may still have to run and how many shared
+credentials it re-encrypts. It publishes successors without
 that recipient, keeps the peer's public keys and the shared ledger commit at its retirement, and asks
 the peer to drop its trust in this host, which keeps this host's keys and commit the same way. The
 peer's revisions in that commit keep counting. A revision not yet in this host's ledger when it ran
@@ -50,9 +68,8 @@ before this behavior existed recover with `yard keys trust @peer` followed by
 
 ```bash
 yard init
-yard remote add srv1 me@srv1
-yard -Y srv1 init
-yard keys trust @srv1
+yard host add me@srv1        # srv1 already runs its own yard init
+yard keys trust @srv1        # the HostID shown by yard host list
 
 yard keys import ~/.config/subyard/secrets/legacy/staging/canonical.env --dry-run
 yard keys import ~/.config/subyard/secrets/legacy/staging/canonical.env

@@ -19,10 +19,11 @@ disabled="${SUBYARD_CI_APT_DISABLED:-/etc/apt/sources.disabled-by-ci}"
 conf="${SUBYARD_CI_APT_CONF:-/etc/apt/apt.conf.d}/80-subyard-ci-network"
 # Both normally take seconds. A stalled operation ends here, names itself and shows the apt
 # processes, so it frees the shared runner instead of holding it until the job's own limit.
-update_limit="${SUBYARD_CI_APT_UPDATE_TIMEOUT:-300}"
+update_limit="${SUBYARD_CI_APT_UPDATE_TIMEOUT:-120}"
 install_limit="${SUBYARD_CI_APT_INSTALL_TIMEOUT:-900}"
-# An update can succeed while archive indexes stay missing or partial. It is repeated this many
-# times in all, this many seconds apart, until every requested package has a candidate.
+# An update can stall on a slow mirror, or succeed while archive indexes stay missing or partial.
+# It is repeated this many times in all, this many seconds apart, until every requested package has
+# a candidate.
 update_attempts="${SUBYARD_CI_APT_UPDATE_ATTEMPTS:-3}"
 retry_delay="${SUBYARD_CI_APT_RETRY_DELAY:-30}"
 [[ "$update_attempts" =~ ^[1-9][0-9]*$ ]] \
@@ -181,7 +182,16 @@ index_diagnostics() {
 attempt=1
 while :; do
   # Each source's fetch is listed, so a slow mirror shows in the log.
-  run_apt "$update_limit" update -q
+  rc=0
+  run_apt "$update_limit" update -q || rc=$?
+  if [ "$rc" = 124 ]; then
+    [ "$attempt" -lt "$update_attempts" ] || exit 124
+    say "apt-get update attempt $attempt of $update_attempts stalled; repeating it" >&2
+    attempt=$((attempt + 1))
+    sleep "$retry_delay"
+    continue
+  fi
+  [ "$rc" = 0 ] || exit "$rc"
   missing="$(missing_candidates | xargs)"
   [ -n "$missing" ] || break
   say "after apt-get update attempt $attempt of $update_attempts no installation candidate for: $missing" >&2

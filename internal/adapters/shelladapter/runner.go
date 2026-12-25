@@ -171,6 +171,9 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 	if refusal != "" {
 		return domain.AdapterResult{}, redactedStderr, errors.New(refusal)
 	}
+	if typed := action.ExitErrors[command.ProcessState.ExitCode()]; direct && typed != nil {
+		waitErr = typed
+	}
 	if waitErr != nil {
 		return domain.AdapterResult{}, redactedStderr, fmt.Errorf("adapter failed: %w", waitErr)
 	}

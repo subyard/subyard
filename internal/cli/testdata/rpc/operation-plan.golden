@@ -226,7 +226,7 @@ interactive_or_payload_command: ssh-agent
 interactive_or_payload_command: ssh-agent
 
 === ssh-agent lock
-interactive_or_payload_command: ssh-agent
+planned
 
 === {"exact":true} ssh-agent
 interactive_or_payload_command: ssh-agent
@@ -238,7 +238,7 @@ interactive_or_payload_command: ssh-agent
 interactive_or_payload_command: ssh-agent
 
 === {"exact":true} ssh-agent lock
-interactive_or_payload_command: ssh-agent
+planned
 
 === shell
 interactive_or_payload_command: shell

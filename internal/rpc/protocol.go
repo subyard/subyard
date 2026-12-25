@@ -46,7 +46,7 @@ type Response struct {
 type Error struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
-	// Data is an encoded ErrorData; relays forward it verbatim.
+	// Data is an encoded ErrorData; relays forward it without its repairs.
 	Data    json.RawMessage `json:"data,omitempty"`
 	relayed bool            // Set only when decoding an owner response; never serialized.
 }
@@ -260,7 +260,7 @@ func FaultOf(ctx context.Context, err error) *Error {
 func asFault(err error) *Error {
 	var fault *Error
 	if errors.As(err, &fault) {
-		return fault
+		return fault.withoutPeerRepairs()
 	}
 	if errors.Is(err, contextCanceled) || errors.Is(err, context.Canceled) {
 		return &Error{Code: CodeCancelled, Message: "operation cancelled"}

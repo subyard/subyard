@@ -326,7 +326,7 @@ func TestOwnerHostSyncStatusProjectsRegisteredGitAndCredentialsReadOnly(t *testi
 	}
 	handler.cli.options.Credentials = &ownerCredentialReader{status: domain.CredentialStatus{
 		Credentials: []domain.CredentialSummary{{CredentialID: "sample", Label: "private-fixture-label", Conflict: true}},
-		Peers:       []domain.CredentialPeerStatus{{Name: "peer-a", Role: "trusted", Trusted: true, LastSuccess: 100}},
+		Peers:       []domain.CredentialPeerTrust{{CredentialPeerStatus: domain.CredentialPeerStatus{Name: "peer-a", Role: "trusted", Trusted: true, LastSuccess: 100}}},
 	}}
 	before := snapshotConfigCheckoutRaw(t, checkout)
 	result, err := handler.hostSyncStatus(context.Background())
