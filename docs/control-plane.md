@@ -443,7 +443,9 @@ pinned SSH keys and the age of their cached inventories without contacting them.
 background refresh when they are not current. A finding or refusal names its repair only through
 `rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
-it does not fetch or expose checkout paths, credentials or payloads. `session.prepare`
+it does not fetch or expose checkout paths, credentials or payloads. `credential.status`
+(`credential-trust-v1`) adds public key fingerprints of this host and its peers, the connected host
+behind a peer and a class of its last sync error, never the error text. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
 launching a tool or authorizing an additional SSH key. Desktop mutations continue through the same
 single-use owner exact plan rather than a parallel domain API.

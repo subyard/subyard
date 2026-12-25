@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -36,9 +37,22 @@ type Target struct {
 	Transport     string
 	Destination   string
 	OwnerYardName string
+	// HostID and Fingerprint name the connected host that ResolveTrust proved.
+	// An unpinned target has HostID when its yard name is also that host's.
+	HostID, Fingerprint string
+	// Pinned accepts only the server key pinned for the host at Destination.
+	Pinned bool
 }
 
 type Resolver func(context.Context, string) (Target, error)
+
+// toolError is a failed external command with the text it printed.
+type toolError struct {
+	message  string
+	exitCode int
+}
+
+func (err *toolError) Error() string { return err.message }
 
 type Config struct {
 	RepositoryRoot string
@@ -62,7 +76,12 @@ type Config struct {
 	Stdin             io.Reader
 	Stdout            io.Writer
 	Stderr            io.Writer
-	Resolve           Resolver
+	// Resolve finds a yard by name. ResolveTrust also finds a connected host by
+	// HostID and proves its identity.
+	Resolve, ResolveTrust Resolver
+	// PinnedSSH returns the ssh options that reach the connected host at a
+	// destination over its pinned server key; release removes their files.
+	PinnedSSH func(ctx context.Context, destination string) (options []string, release func(), err error)
 }
 
 type Runtime struct {
@@ -429,7 +448,7 @@ func (runtime *Runtime) withLock(ctx context.Context, run func() error) error {
 
 // ledgerBusy marks a peer-invoked exchange action that found this ledger
 // locked; the calling peer treats it as "deliver on a later sync".
-const ledgerBusy = "credential ledger is busy"
+const ledgerBusy = credential.SyncErrorLedgerBusy
 
 // withPeerLock serves an exchange action that a peer calls while it holds its
 // own ledger lock. Two mutually active peers that sync each other at once
@@ -576,7 +595,12 @@ func (runtime *Runtime) runWithEnvironment(
 		if message == "" {
 			message = err.Error()
 		}
-		return nil, errors.New(message)
+		exitCode := -1
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			exitCode = exit.ExitCode()
+		}
+		return nil, &toolError{message: message, exitCode: exitCode}
 	}
 	if stdout.exceeded || stderr.exceeded {
 		return nil, errors.New("credential tool output exceeded limit")

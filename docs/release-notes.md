@@ -113,9 +113,20 @@
 - `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
   stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
   refusal names `release.readiness`.
+- `credential.status` now identifies this host and its peers by key fingerprints, names the connected
+  host behind a peer and classifies the last sync error.
 - A desktop client can now add or rotate a credential without a terminal, on this computer or on a
   connected host. It shows the exact plan first; the value itself never enters Yard RPC. `keys import`
   and `--file` with a file on the owner host are now ordinary plans.
+
+### Credential trust
+
+- `yard keys trust @<HostID>` trusts a host added with `yard host add`, over its pinned SSH key only.
+  `yard remote add` is no longer needed for it; peers trusted that way keep working.
+- The plan of `yard keys untrust` says how many shared credentials it re-encrypts and where untrust
+  may still have to run. The plan of `yard keys resolve` names the revisions it supersedes.
+- After a rollback to 0.42.1 or earlier, a peer trusted by HostID is reached through the ordinary SSH
+  configuration and `known_hosts`, without the pin.
 
 ### Credential plans
 
