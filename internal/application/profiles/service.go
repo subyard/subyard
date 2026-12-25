@@ -17,7 +17,8 @@ type Service struct {
 	*resources.Service
 	OperationID, DispatcherPath string
 	// Hold takes the lock of the yard's integrations.
-	Hold func(context.Context, config.Loaded) (func(), error)
+	Hold             func(context.Context, config.Loaded) (func(), error)
+	PlanIntegrations func(context.Context, config.Loaded) (IntegrationPlan, error)
 	// CheckRunner runs the read-only checks of a command's adapter.
 	CheckRunner func(config.Loaded, command.Definition) ports.AdapterRunner
 	Power       func() (application.PowerService, error)

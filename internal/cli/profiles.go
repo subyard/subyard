@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
@@ -590,7 +591,7 @@ func (cli *CLI) checkProfileCandidate(candidate config.Loaded) error {
 	if err != nil {
 		return err
 	}
-	if integrationConfigurationFingerprint(fresh) != integrationConfigurationFingerprint(candidate) {
+	if profiles.IntegrationFingerprint(fresh) != profiles.IntegrationFingerprint(candidate) {
 		return fmt.Errorf("%w: profile configuration changed during apply; inspect status and retry", domain.ErrPlanStale)
 	}
 	return nil

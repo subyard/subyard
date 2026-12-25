@@ -113,7 +113,7 @@ func printProvisionable(output io.Writer, names []string) {
 // profileService runs profile commands with this invocation's current call state.
 func (cli *CLI) profileService() *profiles.Service {
 	return &profiles.Service{Service: cli.resourceService(), OperationID: cli.operationID(), DispatcherPath: cli.options.DispatcherPath,
-		Hold: lockIntegrationYard, Power: cli.lifecyclePowerService,
+		Hold: lockIntegrationYard, PlanIntegrations: cli.planIntegrations, Power: cli.lifecyclePowerService,
 		CheckRunner: func(loaded config.Loaded, definition command.Definition) ports.AdapterRunner {
 			return cli.operationOrchestrator(cli.operationID(), loaded, nil, &definition).Runner
 		}}

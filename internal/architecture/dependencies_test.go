@@ -126,7 +126,7 @@ var cliAdapterImports = map[string][]string{
 	"init_registration.go":              {"reconcileruntime"},
 	"init_steps.go":                     {"reconcileruntime"},
 	"installation.go":                   {"releaseruntime"},
-	"integrations.go":                   {"reconcileruntime", "statusruntime"},
+	"integrations.go":                   {"reconcileruntime"},
 	"invocation.go":                     {"releaseruntime"},
 	"keys.go":                           {"credentialruntime"},
 	"lifecycle_steps.go":                {"reconcileruntime", "sshagentruntime"},
