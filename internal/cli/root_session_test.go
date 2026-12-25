@@ -127,8 +127,7 @@ func startRootClient(t *testing.T, askpass string, environment ...string) *rootC
 		client.command.Env = append(client.command.Env, "SUDO_ASKPASS="+program)
 	}
 	client.command.Env = append(client.command.Env, environment...)
-	foreign := slices.ContainsFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, envRootTerminal+"=") })
-	client.command.SysProcAttr = &syscall.SysProcAttr{Setsid: !foreign}
+	client.command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	client.command.Stderr = os.Stderr
 	if client.input, err = client.command.StdinPipe(); err != nil {
 		t.Fatal(err)
@@ -308,14 +307,13 @@ func TestSSHSessionNeverOpensADialog(t *testing.T) {
 }
 
 // A variable from elsewhere must not make the server take over that terminal.
-func TestForeignRootTerminalIsIgnored(t *testing.T) {
+func TestForeignRootTerminalIsRefused(t *testing.T) {
 	_, terminal := testkit.OpenTerminal(t)
-	client := startRootClient(t, "echo secret", "SUBYARD_ROOT_TERMINAL="+terminal.Name())
-	client.plan("own")
-	if code := client.refusal("own"); code != "" {
-		t.Fatal(code)
+	fixture := newFixture(t)
+	program := fixture.New(Options{Environment: append(fixture.Environment, envRootTerminal+"="+terminal.Name()), Stdin: strings.NewReader("")})
+	if code := program.serveRPC(context.Background(), "", []string{"--stdio"}); code != 2 {
+		t.Errorf("exit = %d", code)
 	}
-	client.ended()
 }
 
 // Answers that nobody reads must not fill the terminal.

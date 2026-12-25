@@ -61,19 +61,11 @@ func (cli *CLI) askpassWanted() bool {
 	return cli.rootSession == nil && cli.baseEnv[envAskpass] != "" && cli.baseEnv["SSH_CONNECTION"] == "" && cli.effectiveUID() != 0
 }
 
-// dropForeignRootSession forgets a session that this RPC server does not lead: its
-// variable came from elsewhere.
-func (cli *CLI) dropForeignRootSession() {
-	if leader, err := unix.Getsid(0); cli.rootSession == nil || err == nil && leader == os.Getpid() {
-		return
-	}
-	for _, environment := range []map[string]string{cli.env, cli.baseEnv} {
-		delete(environment, envRootTerminal)
-		if cli.rootSession.askpass != "" {
-			environment[envAskpass] = cli.rootSession.askpass
-		}
-	}
-	cli.rootSession = nil
+// leadsRootSession reports whether serveInRootSession started this process. Otherwise
+// the variable came from elsewhere and may name a terminal of the operator.
+func (cli *CLI) leadsRootSession() bool {
+	leader, err := unix.Getsid(0)
+	return err == nil && leader == os.Getpid() && cli.baseEnv["SSH_CONNECTION"] == ""
 }
 
 // serveInRootSession runs this RPC server again as the leader of a session on a

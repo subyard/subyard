@@ -2481,11 +2481,14 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 		return 2
 	}
 	if !protected { // Protected input runs keys operations, which need no root.
-		cli.dropForeignRootSession()
 		if cli.askpassWanted() {
 			return cli.serveInRootSession(ctx, yard)
 		}
 		if cli.rootSession != nil {
+			if !cli.leadsRootSession() {
+				cli.errorf("%s is set by Subyard itself; start rpc without it", envRootTerminal)
+				return 2
+			}
 			leave, err := cli.rootSession.enter(cli.baseEnv[envRootTerminal])
 			if err != nil {
 				cli.errorf("take over the private terminal for root steps: %v", err)
