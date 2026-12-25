@@ -66,11 +66,15 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, n
 			if own.action == "set" {
 				desired = configReceivedValue(&own.value, "")
 			}
-			if desired == after {
+			// This host never had the received value: the step goes from its
+			// present value, and changes nothing when that is the own one.
+			kept := own.action == "unset" && setting.Change == "added" ||
+				own.action == "set" && setting.Before != nil && !setting.ValueTruncated && *setting.Before == own.value
+			if !kept && desired == before {
 				desired = "your value"
 			}
-			steps = append(steps, configSyncMetadata(id, target, after, desired,
-				configStepText(fmt.Sprintf("replace the received change of %s (%s -> %s) with yours: %s", place, before, after, desired), domain.MaxOperationStepTextBytes), true))
+			steps = append(steps, configSyncMetadata(id, target+", received as "+after, before, desired,
+				configStepText(fmt.Sprintf("replace the received change of %s (%s -> %s) with yours: %s", place, before, after, desired), domain.MaxOperationStepTextBytes), !kept))
 			continue
 		}
 		steps = append(steps, configSyncMetadata(id, target, before, after, cli.withConfigEffect(

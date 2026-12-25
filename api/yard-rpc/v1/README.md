@@ -284,8 +284,9 @@ operation; an older engine refuses the argument. Send it only when the user agre
 receive changes. When the checkout is behind, the plan has a `config.sync.receive.*`
 step for each received commit (one step counts those beyond 20) and a
 `config.sync.received-setting.*` step for each setting that they change on this host,
-from `observed` to `desired`. Its consequence says when the setting takes effect, or
-that your value replaces the received one. Values follow the rules of
+from `observed`, its present value here, to `desired`. Its consequence says when the
+setting takes effect, or that your value replaces the received one; then `target` also
+names the received value, and the step is `skip` when yours is already the present one. Values follow the rules of
 `host.sync.history`; a value that is not shown is described in words. A checkout that
 is up to date gives the ordinary plan. If the upstream moves after the plan,
 `operation.execute` returns `plan_stale` and changes nothing: plan again. If only the

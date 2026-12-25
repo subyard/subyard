@@ -125,15 +125,16 @@ func TestConfigSetPullShowsTheReplacedValue(t *testing.T) {
 		name      string
 		arguments []string
 		published string
+		received  string // the replaced value of others, if any
 		observed  string
 		desired   string
-		replaced  bool
 		effective string
 	}{
-		{"set", []string{"set", "DEV_UID", "2401"}, "DEV_UID=2400\n", `"2400"`, `"2401"`, true, "2401"},
-		{"unset", []string{"unset", "DEV_UID"}, "DEV_UID=2400\n", `"2400"`, "not set", true, ""},
-		{"removed by others", []string{"set", "DEV_UID", "2401"}, "DEV_SUDO=no\n", "not set", `"2401"`, true, "2401"},
-		{"same value", []string{"set", "DEV_UID", "2400"}, "DEV_UID='2400'\n", `"2295"`, `"2400"`, false, "2400"},
+		{"set", []string{"set", "DEV_UID", "2401"}, "DEV_UID=2400\n", `"2400"`, `"2295"`, `"2401"`, "2401"},
+		{"keep the present value", []string{"set", "DEV_UID", "2295"}, "DEV_UID=2400\n", `"2400"`, `"2295"`, `"2295"`, "2295"},
+		{"unset", []string{"unset", "DEV_UID"}, "DEV_UID=2400\n", `"2400"`, `"2295"`, "not set", ""},
+		{"removed by others", []string{"set", "DEV_UID", "2401"}, "DEV_SUDO=no\n", "not set", `"2295"`, `"2401"`, "2401"},
+		{"same value", []string{"set", "DEV_UID", "2400"}, "DEV_UID='2400'\n", "", `"2295"`, `"2400"`, "2400"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture, handler, checkout, publisher := receiveSource(t)
@@ -148,8 +149,9 @@ func TestConfigSetPullShowsTheReplacedValue(t *testing.T) {
 					step = candidate
 				}
 			}
-			if step.Observed != test.observed || step.Desired != test.desired || strings.HasPrefix(step.Consequence, "replace ") != test.replaced ||
-				test.replaced && !strings.Contains(step.Consequence, `"2295" -> `+test.observed) {
+			if step.Observed != test.observed || step.Desired != test.desired || (step.Decision == domain.StepSkip) != (test.observed == test.desired) ||
+				strings.HasPrefix(step.Consequence, "replace ") != (test.received != "") || !strings.Contains(step.Consequence, `"2295" -> `+test.received) ||
+				test.received != "" && !strings.HasSuffix(step.Target, "received as "+test.received) {
 				t.Errorf("same key: %+v", step)
 			}
 			if err := receiveExecute(handler, "save", plan); err != nil {
@@ -160,7 +162,7 @@ func TestConfigSetPullShowsTheReplacedValue(t *testing.T) {
 			}
 			received := receiveHead(t, publisher)
 			runConfigSyncGit(t, publisher, "pull", "-q", "--ff-only")
-			if head := receiveHead(t, publisher); head != receiveHead(t, checkout) || (head == received) == test.replaced {
+			if head := receiveHead(t, publisher); head != receiveHead(t, checkout) || (head == received) != (test.received == "") {
 				t.Errorf("published %s after %s", head, received)
 			}
 		})
