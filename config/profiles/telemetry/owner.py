@@ -168,9 +168,6 @@ def main():
             if not path:
                 continue
             try:
-                # A retained release may anchor the source directory by descriptor.
-                if path.startswith('/proc/self/fd/'):
-                    path = path.replace('/proc/self/', f'/proc/{os.getppid()}/', 1)
                 with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as template:
                     if not stat.S_ISREG(os.fstat(template.fileno()).st_mode):
                         raise ValueError('not regular')
