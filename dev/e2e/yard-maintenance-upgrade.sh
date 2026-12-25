@@ -99,7 +99,6 @@ done
 lowlevel() { incus project get "$(project_for "$1")" restricted.virtual-machines.lowlevel; }
 [ "$(lowlevel weighted)" = allow ] && [ "$(lowlevel z-last)" = allow ] || die 'anchor did not grant the VM start policy'
 # Exercise the supported anchor-to-hop update before the candidate.
-# A stopped published 0.28.0 update and its installer exit belong to the hop's own acceptance.
 read -r hop _ archive_sha _ < <(published_hop)
 operator_yard update --version "$hop" --yes > "$STATE_ROOT/hop.log" 2>&1 || { rc=$?; tail -c 16384 "$STATE_ROOT/hop.log" >&2; exit "$rc"; }
 [ "$(operator_env sha256sum "$OPERATOR_HOME/.subyard/releases/$hop/subyard-$hop-linux-amd64.tar.gz" | awk '{print $1}')" = "$archive_sha" ] || die 'hop baseline changed'

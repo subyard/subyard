@@ -12,6 +12,7 @@ INSTALLER_URL=https://claude.ai/install.sh
 POLICY_DIR="${CLAUDE_POLICY_DIR:-/etc/claude-code/managed-settings.d}"
 CHECK_PATH="${CLAUDE_POLICY_CHECK_PATH:-/usr/local/bin/claude-policy-check}"
 MARKER='Subyard Claude permission policy'
+PROCESSES=/usr/local/share/subyard/skills/subyard-cleanup/agent-processes.py
 DEV_USER="${DEV_USER:-dev}"
 # Root provisioning resolves the account; hermetic non-root callers name their fixture home.
 DEV_HOME=''
@@ -429,12 +430,15 @@ hook_policy="$POLICY_DIR/49-subyard-approval-hook.json"
 git_policy="$POLICY_DIR/50-subyard-git-approval.json"
 sudo_policy="$POLICY_DIR/51-subyard-sudo-approval.json"
 git_hook="$(dirname "$POLICY_DIR")/subyard-git-approval-hook"
+processes_policy="$POLICY_DIR/52-subyard-agent-processes.json"
 # Claude Code loads this managed memory file in every session; nothing else may own it.
 instructions="$(dirname "$POLICY_DIR")/CLAUDE.md"
 instructions_md="$(printf '<!-- %s: yard init installs and checks this file. -->\n' "$MARKER"; cat <<'INSTRUCTIONS'
 # Subyard rules
 
 - Delete by literal absolute path: no globs, relative paths, variables or `$(...)` in `rm` targets.
+- `kill $!` ends one process of a pipeline or of `cd DIR && COMMAND &` and leaves the rest running.
+  Stop the whole job, for example a background task by its ID.
 INSTRUCTIONS
 )"
 if [ "$policy_paths_valid" = 1 ]; then
@@ -457,7 +461,7 @@ if [ "$policy_paths_valid" = 1 ]; then
       refuse 'existing approval hook belongs to another policy'
     fi
   fi
-  for path in "$update_policy" "$hook_policy" "$git_policy" "$sudo_policy" "$instructions" "$CHECK_PATH"; do
+  for path in "$update_policy" "$hook_policy" "$git_policy" "$sudo_policy" "$processes_policy" "$instructions" "$CHECK_PATH"; do
     if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
       refuse "managed path is not a regular file: $path"
     elif [ -f "$path" ] && ! grep -Fq "$MARKER" "$path"; then
@@ -488,6 +492,13 @@ approval_hook_policy() {
   jq -n --arg marker "$MARKER" --argjson command "$(approval_command)" '
     {"$comment": $marker, hooks: {PreToolUse: [{matcher: "Bash", hooks: [{
       type: "command", command: $command, timeout: 3, onFailure: "block"
+    }]}]}}'
+}
+processes_policy() {
+  # The core skill delivers the script. A session starts normally while it is missing.
+  jq -n --arg marker "$MARKER" --arg script "$PROCESSES" '
+    {"$comment": $marker, hooks: {SessionStart: [{hooks: [{
+      type: "command", command: "[ ! -r \($script) ] || /usr/bin/python3 -IS \($script) hook", timeout: 5
     }]}]}}'
 }
 check_policy_json() {
@@ -626,6 +637,7 @@ install -d -m 0755 "$(dirname "$POLICY_DIR")" "$POLICY_DIR" "$(dirname "$CHECK_P
 git_policy_json="$(git_approval_policy)"
 sudo_policy_json="$(sudo_approval_policy)"
 hook_policy_json="$(approval_hook_policy)"
+processes_policy_json="$(processes_policy)"
 reconcile_approval_file "$update_policy" ''
 if [ -n "$hook_policy_json" ]; then
   git_approval_hook | publish_approval_file "$git_hook" 755
@@ -636,6 +648,13 @@ reconcile_approval_file "$sudo_policy" "$sudo_policy_json"
 reconcile_approval_file "$git_policy" "$git_policy_json"
 [ -n "$hook_policy_json" ] || reconcile_approval_file "$hook_policy" ''
 reconcile_approval_file "$instructions" "$instructions_md"
+reconcile_approval_file "$processes_policy" "$processes_policy_json"
+# In a yard shell, which opens no login session, only the developer's lingering service manager can
+# give an agent a cgroup of its own. Without it agents run as before and keep what they leave.
+if [ "$(id -u)" = 0 ] && [ "$(loginctl show-user "$DEV_USER" --property=Linger --value 2>/dev/null)" != yes ]; then
+  loginctl enable-linger "$DEV_USER" \
+    || printf 'Lingering is off for %s: processes that agents leave in a yard shell are not ended\n' "$DEV_USER"
+fi
 # /etc/profile.d covers login shells; PAM reads /etc/environment for yard shell -- cmd.
 # These Claude safety switches are ignored in settings env: they must precede CLI startup.
 install -d -m 0755 "$ETC_DIR/profile.d"
@@ -681,6 +700,7 @@ stage="$(mktemp "$(dirname "$CHECK_PATH")/.claude-policy-check.XXXXXX")"
     "$update_policy" "$hook_policy" "$git_policy" "$sudo_policy"
   printf 'hook_policy_json=%q\ngit_policy_json=%q\nsudo_policy_json=%q\n' \
     "$hook_policy_json" "$git_policy_json" "$sudo_policy_json"
+  printf 'processes_policy=%q\nprocesses_policy_json=%q\n' "$processes_policy" "$processes_policy_json"
   printf 'dev_uid=%q\ndev_home_fixture=%q\n' "$DEV_UID" "$DEV_HOME_FIXTURE"
   printf 'git_hook=%q\ngit_hook_sha=%q\n' "$git_hook" "$(git_approval_hook | sha256sum | cut -d' ' -f1)"
   printf 'instructions=%q\ninstructions_sha=%q\n' "$instructions" "$(printf '%s\n' "$instructions_md" | sha256sum | cut -d' ' -f1)"
@@ -696,6 +716,7 @@ check_policy_json "$update_policy" '' 'Claude update lock'
 check_policy_json "$git_policy" "$git_policy_json" 'managed Git approval policy'
 check_policy_json "$sudo_policy" "$sudo_policy_json" 'managed sudo approval policy'
 check_policy_json "$hook_policy" "$hook_policy_json" 'managed approval hook registration'
+check_policy_json "$processes_policy" "$processes_policy_json" 'agent process hook registration'
 claude_dir="$(dirname "$git_hook")"
 [ ! -L "$claude_dir" ] && [ "$(stat -c '%a:%u:%g' "$claude_dir" 2>/dev/null)" = "755:$expected_owner" ] \
   || refuse 'managed Claude directory drifted; run yard init'

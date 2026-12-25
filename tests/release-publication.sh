@@ -249,6 +249,7 @@ class FakeGitHub:
         self.workflow_revision = "b" * 40
         self.workflow_blob = "e952002eada45e0d6f245fbc61f5403c7325ae5d"
         self.host_free_verify = True
+        self.failed_job = None
         self.immutable = True
         # Release workflow files by ref: the candidate commit and a default branch at that commit.
         workflow_files = dict(zip(m.WORKFLOW_REF_FILES, (CURRENT_POLICY, "1" * 40, "2" * 40)))
@@ -314,12 +315,16 @@ class FakeGitHub:
 
     def pages(self, path, key=None):
         if path.startswith("actions/runs/") and path.endswith("/jobs"):
+            # The names GitHub returned for the serial releases, not the table under test.
             names = ["validate", "native-engine-arm64", "prepare"]
             if self.host_free_verify:
                 names.append("host-free-verify")
+            if self.workflow_blob == CURRENT_POLICY:
+                names += ["host-free-" + part for part in ("go", "shell-1", "shell-2", "shell-3", "profiles")]
             if not self.complete_jobs:
                 names.remove("native-engine-arm64")
-            return [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+            return [{"name": name, "status": "completed",
+                     "conclusion": "failure" if name == self.failed_job else "success"} for name in names]
         if path == "releases":
             return [copy.deepcopy(self.release)] if self.release else []
         if path == "releases/7/assets":
@@ -500,10 +505,15 @@ class Contracts(unittest.TestCase):
     def test_preparation_workflow_revision_policies(self):
         current = "e952002eada45e0d6f245fbc61f5403c7325ae5d"
         latest = m.a.git_blob_sha((ROOT / ".github/workflows/release.yml").read_bytes())
-        for blob, host_free in ((current, True), (latest, True)):
+        for blob in m.PREPARATION_WORKFLOW_POLICIES:
             self.github.workflow_blob = blob
-            self.github.host_free_verify = host_free
             self.assertEqual(m.verify_run(self.github, "r123-a1")["head_sha"], self.github.workflow_revision)
+        self.github.workflow_blob = latest
+        for part in m.PREPARATION_WORKFLOW_POLICIES[latest] - {"validate", "native-engine-arm64", "prepare"}:
+            self.github.failed_job = part
+            with self.assertRaisesRegex(ValueError, "job inventory"):
+                m.verify_run(self.github, "r123-a1")
+        self.github.failed_job = None
         self.github.workflow_blob = current
         self.github.host_free_verify = False
         with self.assertRaisesRegex(ValueError, "job inventory"):
@@ -1535,7 +1545,9 @@ class Contracts(unittest.TestCase):
         workflows = load_workflows(ROOT, "release.yml", "release-publish.yml")
         prep, publish = workflows["release.yml"], workflows["release-publish.yml"]
         policy = m.PREPARATION_WORKFLOW_POLICIES.get(m.a.git_blob_sha((ROOT / ".github/workflows/release.yml").read_bytes()))
-        self.assertEqual(policy, {"validate", "host-free-verify", "native-engine-arm64", "prepare"})
+        parts = prep["jobs"]["host-free-part"]["strategy"]["matrix"]["include"]
+        self.assertEqual(prep["jobs"]["host-free-part"]["name"], "host-free-${{ matrix.part }}")
+        self.assertEqual(policy, (prep["jobs"].keys() - {"host-free-part"}) | {"host-free-" + part["part"] for part in parts})
         self.assertNotIn("push", triggers(prep))
         self.assertFalse(any("git/refs" in value for value in scalar_strings(prep)),
                          "preparation workflow must not write Git refs")
@@ -1557,12 +1569,8 @@ class Contracts(unittest.TestCase):
             self.assertIn(gate, runs(prepare["steps"]))
         self.assertIn("release-candidate-${{ github.run_attempt }}",
                       [step["with"]["name"] for step in prepare["steps"] if action(step) == "actions/upload-artifact"])
-        verify = prep["jobs"]["host-free-verify"]
+        verify = prep["jobs"]["host-free-part"]
         self.assertIn(verify["needs"], ("validate", ["validate"]))
-        verify_run = runs(verify["steps"])
-        for gate in ("make verify", "make cli-docs-check", "dev/test-profiles.sh --e2e --list",
-                     "python3 -B dev/release-acceptance.py run-preflights"):
-            self.assertIn(gate, verify_run)
         self.assertEqual(set(prepare["needs"]), {"host-free-verify", "native-engine-arm64"})
         self.assertEqual(publish["concurrency"], {
             "group": "subyard-release-publication-stable", "cancel-in-progress": False, "queue": "max",

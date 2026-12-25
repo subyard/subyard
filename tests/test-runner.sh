@@ -91,7 +91,7 @@ cat >/dev/null
 SH
 done
 printf 'contract.sh\nafter-input.sh\n' > "$fixture/tests/suites/contract.list"
-printf '#!/usr/bin/env bash\n' > "$fixture/tests/after-input.sh"
+printf '#!/usr/bin/env bash\nprintf "SKIP: fixture reason\\n"\n' > "$fixture/tests/after-input.sh"
 
 run_fixture() {
   local label="$1"; shift
@@ -124,6 +124,7 @@ for check in syntax gofmt go-vet build build-layout go-race go-long-tmpdir go-fu
   tests/{preflight,unit,contract,after-input,integration}.sh checkout-unchanged run; do
   [ "$(recorded success | grep -c "^$check ")" = 1 ] || fail "successful run did not record $check once"
 done
+grep -Fxq 'SKIP: fixture reason' "$tmp/success.out" || fail 'a passed check hid what it skipped'
 
 # The parts of the shell checks are disjoint and cover the whole selection, also when shuffled
 # and for a check without a measured duration.

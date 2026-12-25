@@ -31,11 +31,13 @@ dev/release.sh publish --candidate rRUN_ID-aATTEMPT [--level full --level-reason
 
 ### Preparation
 
-`prepare` pins a full lowercase 40-character commit SHA and stable version. Release preparation
-runs native ARM64 and host-free verification in parallel after input validation.
-Host-free verification runs core and profile checks, CLI freshness, the profile inventory and every
-declared profile preflight (`release-acceptance.py run-preflights`). Final preparation waits for these
-same-attempt jobs before running local adapters and the complete released-caller compatibility matrix.
+`prepare` pins a full lowercase 40-character commit SHA and stable version. Release preparation runs
+native ARM64 and the host-free parts (Go, three shell parts, profiles) in parallel after input
+validation. The parts together run every `make verify` check once, and `host-free-verify` succeeds
+only when every part succeeded. Host-free verification runs core and profile checks, CLI freshness,
+the profile inventory and every declared profile preflight (`release-acceptance.py run-preflights`).
+Final preparation waits for these same-attempt jobs before running local adapters and the complete
+released-caller compatibility matrix.
 It builds final-version assets once and uploads their source archive, exact inventory and SHA-256
 identity manifest for 90 days. While waiting under `subyard-github run`, the CLI refreshes an expired
 broker token after HTTP 401 and retries the failed API call or download once.
@@ -65,8 +67,9 @@ The request needs a branch whose head is the candidate commit and a candidate `r
 nothing. Repeating preparation discovers the durable request in `ci-hosted.json` instead of
 dispatching another, and refuses a retained request whose check inventory changed. The workflow
 downloads the exact preparation run/attempt artifact, uses the shared hosted pool setup, and runs one
-fresh collector selection per job (up to 12 jobs at once, each bounded to 350 minutes; one failed job
-never cancels the others).
+fresh collector selection per job (up to 16 jobs at once, each bounded to 350 minutes; one failed job
+never cancels the others). With up to 4 nested jobs a release can use the whole account-wide pool of 20,
+and ordinary CI waits.
 
 Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`: the Android `share`,
 `gradle` and `memory-lease` lanes, the telemetry `local` and `resources` lanes,
@@ -183,7 +186,8 @@ code; Go caching remains disabled. A ref is compatible only when its
 `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`
 and `dev/release-assets.sh` blobs equal the candidate's and the candidate's `release.yml` blob is a
 registered preparation policy. An explicit `--workflow-ref BRANCH` must name an allowed branch and gets
-the same check.
+the same check. Drive an older-line release from a checkout of its own release branch: a newer controller
+rejects its check catalog or leaves the lanes it does not pin pending, and acceptance then refuses.
 `prepare` also refuses a new request when tag `vX.Y.Z` already exists, naming the owning candidate
 when the tag belongs to this commit. Refusals list every examined ref and happen before dispatch.
 
@@ -388,7 +392,9 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   and archive SHA-256 values as a `direct` row in
   `dev/e2e/published-upgrade-baselines.tsv`. Add its all-agent published-upgrade check to
   `dev/e2e/release-vm-checks.json`, so the next release accepts a direct upgrade from the previous
-  published release. These two files are the only lists of upgrade lanes: hosted checks, tests and
+  published release. Never delete the published assets of a release that an
+  [update chain or recovery route names](legacy-migration-support.md#published-assets-that-must-stay-available),
+  today v0.28.1, v0.32.0 and v0.42.0. These two files are the only lists of upgrade lanes: hosted checks, tests and
   lane goldens derive from the pins and refuse a pin without its catalog check.
   `published_classes` in the same catalog groups consecutive `direct` releases that are equal in the
   listed contracts (`TestPublishedClassContracts` owns the list), so the oldest member's lane covers

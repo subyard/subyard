@@ -218,7 +218,7 @@ bash() { printf '%s\\n' "$@"; return 23; }
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 2)
 
-    def identity(self, version='0.29.0', baseline=ANCHOR_VERSION, **changes):
+    def identity(self, version='0.43.0', baseline=ANCHOR_VERSION, **changes):
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             metadata = Path(temporary)/'candidate.json'
             value = dict(version=version,
@@ -230,8 +230,8 @@ bash() { printf '%s\\n' "$@"; return 23; }
                 capture_output=True, text=True, check=False)
 
     def test_current_and_original_candidate_select_greater_synthetic_successor(self):
-        for candidate, baseline, successor in (('0.29.0', ANCHOR_VERSION, '0.29.1-activation-fixture'),
-                ('0.29.0-activation-e2e', ANCHOR_VERSION, '0.29.1-activation-fixture')):
+        for candidate, baseline, successor in (('0.43.0', ANCHOR_VERSION, '0.43.1-activation-fixture'),
+                ('0.43.0-activation-e2e', ANCHOR_VERSION, '0.43.1-activation-fixture')):
             with self.subTest(candidate=candidate, baseline=baseline):
                 result = self.identity(candidate, baseline)
                 self.assertEqual(result.returncode, 0, result.stderr)

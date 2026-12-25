@@ -2,8 +2,9 @@
 # Host-free contract for the CI apt helper: periodic apt jobs are stopped, the runner image's
 # packages.microsoft.com source is disabled and libapt retries, timeouts and lock waits are
 # configured before apt runs, every apt failure stops the helper with apt's own status, a
-# stalled apt operation ends at its limit with the operation named, and an update that leaves a
-# requested package without a candidate is repeated, explained and finally refused before install.
+# stalled apt operation ends at its limit with the operation named, and an update that stalls or
+# leaves a requested package without a candidate is repeated, explained and finally refused before
+# install.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT" <<'PY'
@@ -56,7 +57,7 @@ exit "$STOP_EXIT"
 [ -f "$CONF" ] || exit 97
 [ "$DEBIAN_FRONTEND" = noninteractive ] || exit 96
 printf 'apt-get %s\\n' "$*" >> "$TRACE"
-[ "$1" != "$HANG" ] || exec sleep 60
+[ "$1" != "$HANG" ] || [ "$(grep -c "^apt-get $1" "$TRACE")" -gt "$HANGS" ] || exec sleep 60
 case "$1" in
   update) exit "$UPDATE_EXIT" ;;
   install) exit "$INSTALL_EXIT" ;;
@@ -97,7 +98,7 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
     (package_lists / "mirror.example_ubuntu_dists_noble_main_binary-amd64_Packages").write_text("Package: jq\n")
     (package_lists / "lock").write_text("")
 
-    def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang="", ready_after=1,
+    def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang="", hangs=9, ready_after=1,
             unavailable="", unknown="", long_policy="", extra_env=None,
             ubuntu_sources="Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main\n",
             universe="deb http://archive.ubuntu.com/ubuntu noble universe\n", main=None):
@@ -124,7 +125,7 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         (sources / "universe.list").write_text("# deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
                                                + universe)
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TRACE=str(trace),
-                   UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), STOP_EXIT=str(stop), HANG=hang,
+                   UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), STOP_EXIT=str(stop), HANG=hang, HANGS=str(hangs),
                    READY_AFTER=str(ready_after), UNAVAILABLE=unavailable, UNKNOWN=unknown,
                    SUBYARD_CI_APT_UPDATE_ATTEMPTS="3",
                    SUBYARD_CI_APT_RETRY_DELAY="0", SUBYARD_CI_APT_MAIN_LIST=str(main_list),
@@ -166,13 +167,17 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
     assert result.returncode == 100, (result.returncode, result.stderr)
     assert calls == [stop, "apt-get update -q", "apt-get install -y -qq --no-install-recommends jq"], calls
 
-    # A stalled operation ends at its limit and runs nothing after it.
-    for operation, expected in (("update", [stop, "apt-get update -q"]),
+    # A stalled operation ends at its limit and runs nothing after it. Only the update
+    # is repeated, as often as one that leaves indexes incomplete.
+    for operation, expected in (("update", [stop] + ["apt-get update -q"] * 3),
                                 ("install", [stop, "apt-get update -q", "apt-get install -y jq ripgrep"])):
         started = time.monotonic()
         result, calls, _, _ = run(hang=operation)
         assert time.monotonic() - started < 20, operation
         assert result.returncode == 124 and calls == expected, (result.returncode, calls)
+    result, calls, _, _ = run(hang="update", hangs=1)
+    assert result.returncode == 0, (result.returncode, result.stderr)
+    assert calls == [stop, "apt-get update -q", "apt-get update -q", "apt-get install -y jq ripgrep"], calls
 
     # An update that apt reports as successful can leave archive indexes missing or partial. The
     # helper repeats it until every requested package has a candidate, without printing credentials.
