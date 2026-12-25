@@ -38,6 +38,7 @@ type RegisteredYardMigration struct {
 	ConfigHome                      string
 	Resources                       resource.Registry
 	GuestTmp                        bool
+	Authorize                       func(context.Context) error // Asks for root before a restart for GuestTmp.
 	attempted                       bool
 	restartAllowed                  bool // Per-owner approval: a newly running yard requires a fresh plan.
 }
@@ -377,7 +378,7 @@ func (m *RegisteredYardMigration) Reconcile(ctx context.Context, _ releasetransi
 			if strings.EqualFold(plan.instance.Status, "running") && plan.instance.LocalConfig["user.subyard.disk_tmp"] != "v1" && !m.restartAllowed {
 				return domain.ErrPlanStale
 			}
-			err := CompleteRegisteredDiskTmp(ctx, plan.runtime, checkFresh)
+			err := CompleteRegisteredDiskTmp(ctx, plan.runtime, m.Authorize, checkFresh)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
