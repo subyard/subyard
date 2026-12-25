@@ -27,8 +27,8 @@ case "${1:-}" in
   info) [ -e "$state_root/up" ] ;;
   list) [ -e "$state_root/up" ] && printf '%s,RUNNING\n' "$2" ;;
   query)
-    if [ ! -e "$state_root/up" ]; then printf '{"devices":{}}\n'
-    elif [ -e "$state_root/missing-orca-route" ]; then printf '{"devices":{"unrelated-device":{}}}\n'
+    [ -e "$state_root/up" ] || exit 1
+    if [ -e "$state_root/missing-orca-route" ]; then printf '{"devices":{"unrelated-device":{}}}\n'
     else printf '{"devices":{"unrelated-device":{},"orca-server":{}}}\n'; fi ;;
   config)
     if [ "${2:-}" = get ]; then

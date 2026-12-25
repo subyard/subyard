@@ -80,7 +80,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 [ -z "$(incus list --all-projects --format csv -c n)" ] || die 'the leased host already has an instance'
-before="$(incus version | sed -n 's/^Server version: //p')"
+server_version() { incus version | sed -n 's/^Server version: //p'; }
+before="$(server_version)"
 sudo -n env ROOT="$ROOT" bash -euc '
   . "$ROOT/scripts/lib/ui.sh"
   . "$ROOT/scripts/lib/host.sh"
@@ -91,7 +92,7 @@ sudo -n env ROOT="$ROOT" bash -euc '
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq incus incus-client
 ' || die 'could not move the host to the Zabbly stable channel'
-after="$(incus version | sed -n 's/^Server version: //p')"
+after="$(server_version)"
 printf 'evidence: incus_before=%s incus_stable=%s\n' "$before" "$after"
 dpkg --compare-versions "$after" ge 7.7 || die "the stable channel served Incus $after"
 
@@ -136,4 +137,6 @@ e2e_seed_close || die 'could not close the seeded image remote'
 seed_listener=''
 unset SUBYARD_OPERATOR_HOME SUBYARD_CONFIG_HOME SUBYARD_HOME YARD_RUNTIME_ROOT
 bash "$ROOT/$profile_lane" || die "the profile route lane failed on Incus $after"
+# The product installs from the LTS channel; a silent move back would test the wrong Incus.
+[ "$(server_version)" = "$after" ] || die "the lane ended on Incus $(server_version), not $after"
 pass "the profile route opens and closes on Incus $after"

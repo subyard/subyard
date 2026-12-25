@@ -67,6 +67,7 @@ case "${1:-}" in
   info) exit 0 ;;
   query)
     [ "${2:-}" = "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" ] && [ ! -f "$root/fail-query" ] || exit 1
+    [ ! -f "$root/fail-query-published" ] || [ ! -f "$root/route" ] || exit 1
     if [ -f "$root/route" ]; then jq -n --arg name "$(cat "$root/route-name")" '{devices: {($name): {}}}'; else printf '{"devices":{}}\n'; fi
     ;;
   list) printf '%s,RUNNING\n' "$2" ;;
@@ -200,6 +201,7 @@ cat >"$TMP/bin/timeout" <<'MOCK'
 #!/usr/bin/env sh
 [ ! -f "${HERMES_ROUTE_TEST_ROOT:?}/owner-not-ready-remove-route" ] \
   || { rm -f -- "$HERMES_ROUTE_TEST_ROOT/route" "$HERMES_ROUTE_TEST_ROOT/route-name"; exit 1; }
+[ ! -f "${HERMES_ROUTE_TEST_ROOT:?}/owner-not-ready-fail-query" ] || { touch "$HERMES_ROUTE_TEST_ROOT/fail-query"; exit 1; }
 [ ! -f "${HERMES_ROUTE_TEST_ROOT:?}/owner-not-ready" ] || exit 1
 [ -f "${HERMES_ROUTE_TEST_ROOT:?}/route" ]
 MOCK
@@ -380,6 +382,21 @@ SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=op
   "$HANDLER" down >"$TMP/recover-down.out"
 [ ! -e "$TMP/route" ] && [ ! -e "$TMP/ownership" ] \
   || fail 'down did not recover an incomplete publication rollback'
+
+# A device read that fails during the publication or its rollback still reaches the closing message.
+for fault in fail-query-published owner-not-ready-fail-query; do
+  touch "$TMP/$fault"
+  if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up SUBYARD_OPERATION_ID=op-rollback-read \
+    "$HANDLER" up >"$TMP/rollback-read.out" 2>&1; then
+    fail "up accepted a failed device read ($fault)"
+  fi
+  rm -f -- "$TMP/$fault" "$TMP/fail-query"
+  grep -Fq 'rollback is incomplete; retry dashboard down' "$TMP/rollback-read.out" \
+    || { cat "$TMP/rollback-read.out" >&2; fail "a failed read hid the incomplete rollback ($fault)"; }
+  SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=down SUBYARD_OPERATION_ID=op-rollback-read-down \
+    "$HANDLER" down >/dev/null || fail "down did not recover from a failed read ($fault)"
+  [ ! -e "$TMP/route" ] && [ ! -e "$TMP/ownership" ] || fail "down left the route of a failed up ($fault)"
+done
 
 # Down reports success only when a read shows that the device is gone. A failed read, a device
 # that stays attached and a failed removal all fail, and none of them drops the receipt.

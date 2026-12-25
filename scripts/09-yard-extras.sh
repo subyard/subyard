@@ -229,6 +229,14 @@ else
 fi
 
 # --- 3. devices (/dev passthrough as unix-char) ------------------------------
+detach_device() { # <device-name>
+  # Incus mounts /dev/fuse into every container itself. Our device then lies on top: the first
+  # detach takes that mount and fails on the busy node below, the second completes.
+  if [ "$1" = yx-dev-fuse ]; then
+    incus config device remove "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" >/dev/null 2>&1 && return 0
+  fi
+  incus config device remove "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" >/dev/null
+}
 ensure_unix_char() {  # <device-name> <host-source>
   local name="$1" source="$2" err
   [ -e "$source" ] || { warn "$source absent on host — skipping $name"; return; }
@@ -240,7 +248,7 @@ ensure_unix_char() {  # <device-name> <host-source>
       return
     fi
     warn "$name drifted — re-attaching"
-    incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
+    detach_device "$name"
   fi
   # Nested hosts reject the mode property on unix-char devices — retry without it
   # (in-yard perms then follow the source node; consumers may need the device group).
@@ -281,15 +289,12 @@ done
 # One cleanup pass for every extras-owned device. Doing this after mounts and passthrough devices
 # are reconciled avoids detaching valid yx-dev-* entries just to add them again.
 attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || die "could not read the yard's devices"
-for d in $attached; do
+while IFS= read -r d; do
   case "$d" in yx-*) ;; *) continue ;; esac
   case " $want_devices " in *" $d "*) continue ;; esac
   warn "detaching '$d' — no project requests it"
-  # Incus mounts some device nodes (/dev/fuse) into every container itself. Our device then lies on
-  # top: the first detach takes that mount and fails on the busy node below, the second completes.
-  incus config device remove "$YARD_INSTANCE_NAME" "$d" "${PROJ[@]}" >/dev/null 2>&1 \
-    || incus config device remove "$YARD_INSTANCE_NAME" "$d" "${PROJ[@]}" >/dev/null
-done
+  detach_device "$d"
+done <<<"$attached"
 
 # --- summary -----------------------------------------------------------------
 echo

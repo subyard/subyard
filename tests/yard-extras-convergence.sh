@@ -46,6 +46,13 @@ case "${1:-} ${2:-} ${3:-}" in
     sed -i "/^${device}$/d" "$MOCK_DEVICES"
     printf 'remove-device %s\n' "$device" >> "$MOCK_LOG"
     ;;
+  'config device get')
+    case "${5:-} ${6:-}" in
+      'yx-dev-fuse type') echo unix-char ;;
+      'yx-dev-fuse source' | 'yx-dev-fuse path') cat "$MOCK_DEVICES.fuse-path" ;;
+    esac ;;
+  'config device add')
+    printf '%s\n' "${5:-}" >> "$MOCK_DEVICES"; echo /dev/fuse > "$MOCK_DEVICES.fuse-path" ;;
   'config get yard')
     key="${4:-}"
     sed -n "s/^${key}=//p" "$MOCK_CONFIG"
@@ -84,5 +91,24 @@ printf 'yx-dev-fuse\n' | tee "$MOCK_DEVICES" "$MOCK_DEVICES.mounted-twice" >/dev
 printf 'yx-dev-fuse\n' | tee "$MOCK_DEVICES" "$MOCK_DEVICES.mounted-twice" "$MOCK_DEVICES.stuck" >/dev/null
 if "$ROOT/scripts/09-yard-extras.sh" --yes >"$TMP/output" 2>&1; then fail 'a device that stays busy was reported as detached'; fi
 grep -Fq 'device or resource busy' "$TMP/output" || fail 'the failed detach lost the Incus error'
+rm "$MOCK_DEVICES.mounted-twice" "$MOCK_DEVICES.stuck"
+
+# Names are read line by line, and only /dev/fuse gets a second detach.
+printf 'yx-old one\n' > "$MOCK_DEVICES"
+"$ROOT/scripts/09-yard-extras.sh" --yes >"$TMP/output" 2>&1 || fail 'a device name with a space was not detached'
+[ ! -s "$MOCK_DEVICES" ] || fail 'a device name with a space was split'
+printf 'yx-last\n' | tee "$MOCK_DEVICES" "$MOCK_DEVICES.mounted-twice" >/dev/null
+if "$ROOT/scripts/09-yard-extras.sh" --yes >"$TMP/output" 2>&1; then fail 'a failed detach of an ordinary device was retried'; fi
+grep -Fq 'device or resource busy' "$TMP/output" || fail 'the failed detach of an ordinary device lost the Incus error'
+
+# A drifted /dev/fuse device is replaced at the first attempt too.
+if [ -e /dev/fuse ]; then
+  printf 'yx-dev-fuse\n' | tee "$MOCK_DEVICES" "$MOCK_DEVICES.mounted-twice" >/dev/null
+  echo /dev/old > "$MOCK_DEVICES.fuse-path"
+  SUBYARD_EXTRAS_DEVICES=fuse "$ROOT/scripts/09-yard-extras.sh" --yes >"$TMP/output" 2>&1 \
+    || { cat "$TMP/output" >&2; fail 'a drifted /dev/fuse device was not replaced'; }
+  [ "$(cat "$MOCK_DEVICES")" = yx-dev-fuse ] && [ "$(cat "$MOCK_DEVICES.fuse-path")" = /dev/fuse ] \
+    || fail 'the drifted /dev/fuse device was not re-attached'
+fi
 
 printf 'ok: yard extras reconciler removes the final extra\n'

@@ -310,6 +310,14 @@ ensure_route() {
   set_route_ownership "$active_marker" || return 1
 }
 
+# The route code ends its shell on a failed read, so cmd_up runs it in a subshell
+# and always reaches its closing message.
+rollback_publication() {
+  device_exists || return 0
+  device_is_authorized || return 1
+  remove_owned_route
+}
+
 cmd_up() {
   require_runtime_settings
   resolve_owner_address
@@ -323,14 +331,13 @@ cmd_up() {
     ok "Hermes browser route is already available at $HERMES_DASHBOARD_ADVERTISE_HOST:$HERMES_DASHBOARD_HOST_PORT"
     return 0
   fi
-  if ! ensure_route; then
-    if device_exists && device_is_authorized && ! remove_owned_route; then
-      die "Hermes route publication failed and rollback is incomplete; retry dashboard down"
-    fi
+  if ! (ensure_route); then
+    (rollback_publication) \
+      || die "Hermes route publication failed and rollback is incomplete; retry dashboard down"
     die "Hermes route publication failed"
   fi
   if ! wait_owner_endpoint; then
-    remove_owned_route \
+    (remove_owned_route) \
       || die "Hermes endpoint failed readiness and rollback is incomplete; retry dashboard down"
     die "Hermes owner endpoint failed readiness; the route was removed"
   fi

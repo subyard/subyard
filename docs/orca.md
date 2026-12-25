@@ -94,8 +94,9 @@ removal, the runtime observer's link check and the refresh's link refusal: a sym
 those paths is a stale installation that the refresh refuses inside the yard. It never invokes an
 installed Orca helper itself; the only guest helper that runs is the main unit's own `ExecStopPost`
 (`orca-ingress down`) while systemd stops it, and it touches no other path. An `orca-server` device
-without a receipt goes only when it has exactly the shape Orca publishes; any other one stays, and
-the command fails because its port may still be published. An unowned nft table, including one
+without a receipt goes only when it has exactly the shape Orca publishes; `orca down` decides the
+same way. Any other one belongs to someone else: it stays with a warning that its port may still be
+published, and is not an unmet item. An unowned nft table, including one
 without Orca's marked input chain, is left untouched with a warning, and Orca daemon scopes are stopped on a best-effort basis inside the
 guest, while a yard that Incus cannot reach is a non-zero result. Orca state under
 `/srv/agents/orca`, the `orca-ide` package and lingering are kept. It exits zero only when the
