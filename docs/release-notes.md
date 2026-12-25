@@ -102,6 +102,14 @@
 - `operation.plan` accepts `sync` of Herdr and Orca.
 - `yard.readiness` reports an app that is not installed as `absent`.
 
+### GitHub setup from a desktop client
+
+- A desktop client can now connect a GitHub App without a terminal, on this computer or on a connected
+  host. The plan shows both identifiers and every host that can read the key; the key itself is sent
+  only after the confirmation and never enters Yard RPC. See
+  [Setup from a desktop client](github.md#setup-from-a-desktop-client). Terminal setup is unchanged.
+- `profile.list` describes the fields that such a setup needs. The host needs this release.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.

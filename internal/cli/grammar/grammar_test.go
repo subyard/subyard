@@ -1,6 +1,7 @@
 package grammar
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -30,11 +31,15 @@ func TestParseProfileLevelFlags(t *testing.T) {
 		{arguments: "enable sample --scope command"},
 		{arguments: "enable sample --scope host --scope host"},
 		{arguments: "list --scope host"},
+		{"setup sample --field a=1 --field b=x=y", Profile{Verb: "setup", ID: "sample", Scope: "yard", Fields: []string{"a=1", "b=x=y"}}},
 		{arguments: "setup sample --local"},
+		{arguments: "setup sample --field"},
+		{arguments: "setup sample --field value"},
+		{arguments: "enable sample --field a=1"},
 		{arguments: "status sample --git"},
 	} {
 		got, err := ParseProfile(strings.Fields(tc.arguments))
-		if refused := tc.want.Verb == ""; refused != (err != nil) || !refused && got != tc.want {
+		if refused := tc.want.Verb == ""; refused != (err != nil) || !refused && !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("profile %s = %+v, %v", tc.arguments, got, err)
 		}
 	}

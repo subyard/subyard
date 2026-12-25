@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	protectedInputForms = "rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file"
+	protectedInputForms = "rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file, and profile setup with --field"
 	// protectedInputLimit is the largest value the credential ledger stores.
 	protectedInputLimit = 1 << 20
 )

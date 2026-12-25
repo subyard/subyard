@@ -35,7 +35,7 @@ func (handler *rpcHandler) admitPlanForm(name string, arguments []string, exact 
 		return refuse(rpc.CodeCommandNotMutating, name)
 	}
 	if handler.input != nil {
-		if !grammar.KeysInput(definition, arguments) {
+		if !grammar.KeysInput(definition, arguments) && !grammar.ProfileInput(definition, arguments) {
 			return refuse(rpc.CodeInteractiveOrPayloadCommand, protectedInputForms)
 		}
 		if !exact {
@@ -43,6 +43,10 @@ func (handler *rpcHandler) admitPlanForm(name string, arguments []string, exact 
 		}
 	}
 	switch definition.Family {
+	case command.FamilyProfile:
+		if handler.input == nil && grammar.ProfileInput(definition, arguments) {
+			return refuse(rpc.CodeInteractiveOrPayloadCommand, "this form reads a value: "+protectedInputForms)
+		}
 	case command.FamilyKeys:
 		if handler.input == nil && grammar.KeysInput(definition, arguments) {
 			return refuse(rpc.CodeInteractiveOrPayloadCommand, "this form reads a value: "+protectedInputForms)

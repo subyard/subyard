@@ -286,7 +286,7 @@ operation. Otherwise the value never enters a session: with capability
 owner's pinned SSH connection, without a terminal. One process carries one operation
 on one stream, in this order and without negotiation:
 
-1. The client sends the `operation.plan` request with `command:"keys"`, `arguments`,
+1. The client sends the `operation.plan` request with `command`, `arguments`,
    `exact:true` and `stepSchema:1`. The response is the exact plan with
    `input.maxBytes`. Its consequences name the classification and every host that can
    read the value.
@@ -307,6 +307,16 @@ sent, `plan_stale`, any other error or a lost connection means unknown: show the
 credentials and ask again; never report success and never resend by itself. A new
 stream is a new operation: `keys add` with the same label stores a second credential, so
 the client reads the current state first.
+
+With capability `profile-setup-input-v1` the stream also connects a profile whose
+`profile.list` entry has `setup`: `profile setup ID`, with one `--field NAME=VALUE` for
+every entry of `setup.fields`, and the profile's credential as the value. `title`, `instructions`
+and each field's `label` and `kind` (`numeric-string` or `positive-integer`) are for the
+client's form. `invalid_params` after the bytes means that the credential was refused and
+nothing was stored. When the result is unknown, plan `profile setup ID` without fields in an
+ordinary session: a plan without changes means connected. A connection that exists already is
+refused with its command, usually `keys rotate`, which keeps the fields. Setup does not
+select the profile; `profile enable ID` is an ordinary plan.
 
 The stream admits no other form, and a session refuses these with
 `interactive_or_payload_command`. An error never repeats the value
@@ -364,7 +374,8 @@ from it), `add` or `remove`. The last entry decides, the earlier ones are overri
 `ENVIRONMENT_PROFILES_REMOVE` drops the profile. For settings with `merge:union`,
 `settings.list` reports as `value` the names that all effective levels contribute.
 `hasYardPreset` reports a protected regular non-symlink shipped `yard.env`;
-it exposes no preset content or path. The native loader validates the selected
+it exposes no preset content or path. `setup` is present when a client can
+[connect the profile](#protected-input). The native loader validates the selected
 preset when planning a named yard. Dedicated and
 exclusive roles control eligibility. Convergence uses only the existing
 `profile-check` contract for selected eligible hooks in an already running yard.

@@ -410,7 +410,8 @@ The switched surface exposes `command.list`, `context.get`, `operation.route`, `
 public mutating core command whose handler family supports preparation. Interactive terminal and
 credential values keep their dedicated transport rather than treating human
 stdin/stdout as a typed result: a value from a file of the owner is an ordinary exact plan, and any
-other value uses `yard rpc --protected-input` (capability `operation-input-v1`). Its server-side plan is bounded and single-use; execution requires an
+other value uses `yard rpc --protected-input` (capability `operation-input-v1`), as does the credential of
+a profile setup, whose fields are plan arguments (`profile-setup-input-v1`). Its server-side plan is bounded and single-use; execution requires an
 explicit `confirmed=true`. The `operation-exact-plan-v1` capability adds `exact:true` to
 `operation.plan`. Its response contains `schema`, the owner `plan`, its `digest` and `expiresAt`.
 An unavailable Incus backend during command preparation yields `plan_failed`. Invalid
@@ -3468,6 +3469,8 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
 - `setup` declares nonsecret fields, prompts, config filename and an owned credential consumer.
   Interactive init and scoped profile enable/setup prepare these inputs before their single confirmation. They check
   descriptor/config/source drift before applying; automation never answers profile prompts.
+  A profile with `owner_service` publishes the fields in `profile.list`, and an RPC client can set it
+  up over the protected-input stream without any code of the profile.
   `sync_fields` includes declared fields with the key in the encrypted consumer; local key override
   paths remain excluded. Existing protected settings and key-only entries can migrate under normal
   init consent; synchronized settings restore without interactive input. Validation is generic;

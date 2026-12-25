@@ -440,7 +440,8 @@ durable release/config authorization survives outer plan expiry/disconnect.
 Protected input never enters an RPC frame, argument, environment, audit, log or error. `yard rpc
 --protected-input` carries one operation on one stream: the owner shows the exact plan, takes its
 digest as the confirmation, only then asks for the announced number of raw bytes, and executes once.
-It admits only the operations that read such a value, through the admission of the RPC session, and
+It admits only the operations that read such a value (credential values and the credential of a new
+profile connection, whose nonsecret fields are ordinary plan arguments), through the admission of the RPC session, and
 the owner issues every deadline. Until the operation reads the value under its lock, a lost client, a
 signal or a deadline stores nothing; from then on nothing cuts the write. A client that lost the
 result must treat it as unknown and read the current state first: a new stream is a new operation and
@@ -734,7 +735,7 @@ consumer file prevents mixing IDs and keys across revisions; local paths and tra
 are excluded. Existing PEM-only entries migrate through ordinary init, preserving local-only scope.
 
 Long-lived App private keys/PATs/refresh tokens stay on owner in protected encrypted-ledger
-consumer. Short-lived installation token may enter L1 command environment without Git/gh
+consumer; a desktop client may deliver a new App key to it once over protected input and keeps nothing. Short-lived installation token may enter L1 command environment without Git/gh
 auth-store persistence, remaining valid until GitHub expiry (up to an hour), not revoked at
 command completion. Installed App permissions/repositories define scope. Per-call approval/typed
 operation allowlists/hard push boundary are outside current credential contract; agent

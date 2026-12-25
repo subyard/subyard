@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
@@ -21,6 +22,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasegate"
+	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -347,7 +349,16 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		}
 	}
 	var setups *initProfileSet
-	if request.Verb != "disable" && definition.Setup != nil && prepared.interactiveSetup {
+	if prepared.input != nil {
+		item, err := prepared.prepareProfileInput(ctx, definition, request.Fields, connectionErr == nil)
+		if err != nil {
+			return err
+		}
+		setups = &initProfileSet{root: cli.options.RepositoryRoot, definitions: definitions, items: []*initProfileSetup{item}}
+		prepared.ownConsequences = true // They name every host that can read the credential.
+	} else if request.Fields != nil {
+		return domain.UsageError{Cause: fmt.Errorf("--field is for programs, over yard rpc --protected-input; run yard profile setup %s in a terminal", request.ID)}
+	} else if request.Verb != "disable" && definition.Setup != nil && prepared.interactiveSetup {
 		item, err := cli.prepareInitProfile(ctx, &initExecution{loaded: candidate}, prepared.Arguments, definition)
 		if err != nil {
 			return err
@@ -362,7 +373,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	stage := application.ReconcileStage{ID: ports.ReconcileStageKeys, Label: "Initialize the encrypted credential ledger and sync timer"}
 	reconciler := application.Reconciler{Stages: []application.ReconcileStage{stage}, Runner: cli.initPlatform(candidate, nil), Reporter: initReporter{output: cli.options.Stderr}}
 	var keysPlan application.ReconcilePlan
-	if setups != nil && setups.items[0].key != nil {
+	if setups != nil && setups.items[0].key != nil && prepared.input == nil {
 		keysPlan, err = reconciler.Plan(ctx)
 		if err != nil {
 			return err
@@ -526,7 +537,14 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 		if err := cli.askBeforeHostWork(ctx, output, "profile "+request.Verb+" "+request.ID, whys...); err != nil {
 			return result, err
 		}
-		if err := setups.applyWith(ctx, output, func(ctx context.Context) error { return reconciler.Apply(ctx, keysPlan) }); err != nil {
+		initialize := func(ctx context.Context) error { return reconciler.Apply(ctx, keysPlan) }
+		if prepared.input != nil {
+			initialize = func(context.Context) error { return nil } // The plan required the ledger.
+		}
+		if err := setups.applyWith(ctx, output, initialize); err != nil {
+			if errors.Is(err, credentialruntime.ErrValueRejected) {
+				err = &rpc.Error{Code: rpc.CodeInvalidParams, Message: err.Error()}
+			}
 			return result, err
 		}
 		if request.Verb != "disable" {
