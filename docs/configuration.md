@@ -1654,8 +1654,7 @@ managed local file, complete this migration with `yard config sync` for a regist
 `yard config sync <checkout>` for an existing committed checkout imported directly. Restore that
 checkout first if it is unavailable. Sync prints its plan and requires confirmation; `--yes`
 provides explicit automation consent. Neither `--apply` nor a network pull is needed to separate
-the storage roles. Test-yard recreation guidance includes this prerequisite only while the old
-Git ownership remains. Runtime rollback verifies
+the storage roles. Runtime rollback verifies
 that the retained release supports the installed Git cache before planning or executing the rollback.
 
 Release installation and migration never ask for a Git URL or require network access. Connect the

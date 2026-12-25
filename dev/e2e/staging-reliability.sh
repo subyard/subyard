@@ -1243,7 +1243,7 @@ init_upgrade_predecessor() {
 prepare_supported_upgrade_owner() {
   local baseline assets installer name suffix baseline_owner candidate_engine before_owner before_state after_state info
   local installer_sha settings route broker_state
-  local rollback_release rollback_owner rollback_compatible=0
+  local rollback_release rollback_compatible=0
   # shellcheck source=tests/helpers/release-candidate.sh
   . "$ROOT/tests/helpers/release-candidate.sh"
   candidate_engine="$(release_candidate_prepare "$ROOT")" || die 'verified frozen candidate required'
@@ -1353,17 +1353,16 @@ PYBASELINE
   rollback_release="$(tail -n 1 "$ROOT/dev/e2e/published-upgrade-baselines.tsv" | cut -f1)"
   [[ "$rollback_release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'missing newest published release'
   if [ "$rollback_release" != "$baseline" ]; then
-    rollback_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
     p0_yard_update "$baseline_owner" --version "$rollback_release" --yes || die 'published broker update failed'
     [ "$(runtime_yard --version)" = "yard $rollback_release" ] || die 'newest published release was not activated'
     before_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
-    [[ "$before_owner" =~ ^[a-f0-9-]{36}$ ]] && [ "$before_owner" != "$rollback_owner" ] \
-      || die 'published update did not recreate the broker'
+    # Releases up to 0.42.1 replace the broker's yard, later ones keep it.
+    [[ "$before_owner" =~ ^[a-f0-9-]{36}$ ]] || die 'published update left no broker'
     route="$SUBYARD_HOME/e2e/routes/services/test-vms/default.json"
     [ "$(jq -er .runtime_uuid "$SUBYARD_HOME/services/test-vms/default.json")" = "$before_owner" ] \
       && [ "$(jq -er .runtime_uuid "$route")" = "$before_owner" ] \
-      || die 'published broker registration or route does not bind the new runtime'
-    # The verified successor belongs to this fixture; restore its cleanup marker.
+      || die 'published broker registration or route does not bind its runtime'
+    # The verified broker belongs to this fixture; restore its cleanup marker.
     name="$(incus project get "$PROJECT" user.subyard-e2e.image-cache)"
     [ -z "$name" ] || [ "$name" = "$MARKER" ] || die 'published broker has a foreign fixture marker'
     incus project set "$PROJECT" "user.subyard-e2e.image-cache=$MARKER"
