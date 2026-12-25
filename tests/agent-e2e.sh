@@ -1859,9 +1859,8 @@ owner_cleanup_rc=0
   eval "$owner_cleanup_source"
   eval "$(fixture_functions "$ROOT/dev/e2e/p0-guest.sh" reclaim_owner_project_if_present)"
   # shellcheck disable=SC2034 # Read by the extracted owner cleanup.
-  TOKEN=42 MARKER=subyard-p0-42 OWNER_BASELINE_CAPTURED=0
-  OWNER_YARD_DIR="$TMP/owner-yards" OWNER_ROOT="$TMP/absent-owner-root"
-  SUBYARD_HOME="$TMP/absent-owner-home"
+  TOKEN=42 MARKER=subyard-p0-42 OWNER_BASELINE_CAPTURED=0 \
+    OWNER_YARD_DIR="$TMP/owner-yards" OWNER_ROOT="$TMP/absent-owner-root" SUBYARD_HOME="$TMP/absent-owner-home"
   clean_tree() { :; }
   die() { printf '%s\n' "$1" >&2; exit 2; }
   incus() {
@@ -2954,7 +2953,6 @@ done
 new_runner_fixture android-success
 run_runner_fixture android-success --type android-test --slot 2 --ssh 1 -- true >"$TMP/android-success.log" 2>&1 \
   || fail 'single-VM Android grant failed'
-android_success_output="$(cat "$TMP/android-success.log")"
 grep -q '^acquire-v3 android-test ' "$RUNNER_FIXTURE/facade.log" \
   || fail 'Android request lost its environment type'
 
