@@ -60,9 +60,12 @@ type HostCheck struct {
 	// it never probes or reports the yard SSH port, and reports yard storage and
 	// nested devices only for a configured Yard.
 	Observation bool
+	// hidePaths keeps the storage path out of the findings.
+	hidePaths bool
 }
 
-// finding is one keyed host preflight fact; level is ok, warn or fail.
+// finding is one keyed host preflight fact; level is ok, warn, fail or
+// pending, a warning that init resolves itself.
 type finding struct {
 	key     string
 	section string
@@ -154,22 +157,26 @@ func (check HostCheck) evaluate(facts HostFacts, options CheckOptions) []finding
 		floor = resumeMinimum
 	}
 	free := facts.StorageFree / (1024 * 1024 * 1024)
+	storage, place := "Storage ("+check.Yard.Paths.StoragePath+")", facts.StoragePath
+	if check.hidePaths {
+		storage, place = "Storage", "the yard storage"
+	}
 	switch {
 	case !configured:
 	case !facts.StorageKnown:
-		add("storage", "Storage ("+check.Yard.Paths.StoragePath+")", "warn",
-			"cannot determine free space for "+facts.StoragePath)
+		add("storage", storage, "warn",
+			"cannot determine free space for "+place)
 	case free >= minimum:
-		add("storage", "Storage ("+check.Yard.Paths.StoragePath+")", "ok",
-			fmt.Sprintf("%d GiB free on %s (fs: %s)", free, facts.StoragePath, facts.StorageFS))
+		add("storage", storage, "ok",
+			fmt.Sprintf("%d GiB free on %s (fs: %s)", free, place, facts.StorageFS))
 	case free >= floor && resume && free < minimum:
-		add("storage", "Storage ("+check.Yard.Paths.StoragePath+")", "warn",
+		add("storage", storage, "warn",
 			fmt.Sprintf("%d GiB free on %s — enough to repair this managed yard; a new yard needs >= %d GiB (fs: %s)",
-				free, facts.StoragePath, minimum, facts.StorageFS))
+				free, place, minimum, facts.StorageFS))
 	default:
-		add("storage", "Storage ("+check.Yard.Paths.StoragePath+")", "fail",
+		add("storage", storage, "fail",
 			fmt.Sprintf("only %d GiB free on %s; need >= %d GiB (fs: %s)",
-				free, facts.StoragePath, floor, facts.StorageFS))
+				free, place, floor, facts.StorageFS))
 	}
 
 	if facts.IncusPresent {
@@ -184,7 +191,7 @@ func (check HostCheck) evaluate(facts HostFacts, options CheckOptions) []finding
 				fmt.Sprintf("incus %s < %s — nested Docker requires an Incus upgrade", version, minimumVersion))
 		}
 	} else {
-		add("tools.incus", "Existing tools", "warn", "incus not installed — yard init will install it")
+		add("tools.incus", "Existing tools", "pending", "incus not installed — yard init will install it")
 	}
 	if facts.DockerPresent {
 		add("tools.docker", "Existing tools", "warn", "docker present on host — Subyard runs Docker inside the yard")
@@ -239,6 +246,20 @@ func (check HostCheck) evaluate(facts HostFacts, options CheckOptions) []finding
 	return result
 }
 
+// Report returns the observation's findings without host paths.
+func (check HostCheck) Report(ctx context.Context) ([]domain.HostFinding, error) {
+	check.Observation, check.hidePaths = true, true
+	findings, err := check.inspect(ctx, CheckOptions{})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]domain.HostFinding, 0, len(findings))
+	for _, fact := range findings {
+		result = append(result, domain.HostFinding{Key: fact.key, Section: fact.section, Level: fact.level, Text: fact.message})
+	}
+	return result, nil
+}
+
 // Observe projects the observation onto installation inspection: ok facts
 // are convergence, warnings are notices and hard failures block.
 func (check HostCheck) Observe(ctx context.Context) []domain.Inspected {
@@ -275,12 +296,12 @@ func renderHostCheck(output io.Writer, findings []finding) (int, int) {
 			section = item.section
 		}
 		fmt.Fprintf(output, "  [%s] %s\n", map[string]string{
-			"ok": " ok ", "warn": "warn", "fail": "fail",
+			"ok": " ok ", "warn": "warn", "pending": "warn", "fail": "fail",
 		}[item.level], item.message)
 		switch item.level {
 		case "fail":
 			failures++
-		case "warn":
+		case "warn", "pending":
 			warnings++
 		}
 	}

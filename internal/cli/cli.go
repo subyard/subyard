@@ -523,6 +523,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	}
 	baseEnvironment := environmentMap(options.Environment)
 	delete(baseEnvironment, "SUBYARD_SUDO_PREAUTHORIZED")
+	delete(baseEnvironment, "SUBYARD_ROOT_REFUSAL")
 	delete(baseEnvironment, "SUBYARD_PRESERVE_VM_REPORTING")
 	delete(baseEnvironment, releaseruntime.BootstrapDraftInput)
 	configRefusals := inheritedConfigRefusals(baseEnvironment)
@@ -562,6 +563,9 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
+	ctx = uninstall.WithOwnerLockNotice(ctx, sync.OnceFunc(func() {
+		cli.errorf("another yard command is using this installation; waiting for it to finish")
+	}))
 	code := cli.run(ctx)
 	if cli.yardStateDispatch != nil && !cli.releaseTransitionChild {
 		cli.readiness().AfterDispatch(ctx, *cli.yardStateDispatch)
@@ -1194,6 +1198,7 @@ home="$(getent passwd "$DEV_USER" | cut -d: -f6)"
 install -d -m 700 -o "$DEV_USER" -g "$DEV_USER" "$home/.ssh"
 ak="$home/.ssh/authorized_keys"
 touch "$ak"
+[ -z "$(tail -c 1 "$ak")" ] || printf '\n' >> "$ak"
 if grep -qxF "$PUBKEY" "$ak"; then printf already; else printf '%s\n' "$PUBKEY" >> "$ak"; printf added; fi
 chmod 600 "$ak"
 chown "$DEV_USER:$DEV_USER" "$ak"`},
@@ -1972,23 +1977,20 @@ func (cli *CLI) prepareSudoPrivileges(
 		return fmt.Errorf("authorize root steps for %s: %w", operation, err)
 	}
 	stdin, stdout, stderr := cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
-	var terminal *os.File
-	if cli.operatorTerminal == nil || !cli.operatorTerminal() {
-		if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] != "1" ||
-			cli.openTerminal == nil {
-			return fmt.Errorf(
+	terminal, ok := cli.rootTerminal()
+	if !ok {
+		rerun := operation
+		if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1" {
+			rerun = "update"
+		}
+		return &rootAuthorizationError{
+			code: rootAuthorizationUnavailable, next: "run yard " + rerun + " in an operator terminal on this host",
+			err: fmt.Errorf(
 				"sudo authorization is required for root steps in %s; rerun 'yard %s' in an operator terminal",
-				operation, operation,
-			)
-		}
-		var err error
-		terminal, err = cli.openTerminal()
-		if err != nil {
-			return fmt.Errorf(
-				"sudo authorization is required for root steps in %s; rerun 'yard update' in an operator terminal",
-				operation,
-			)
-		}
+				operation, rerun,
+			)}
+	}
+	if terminal != nil {
 		defer terminal.Close()
 		stdin, stdout, stderr = terminal, terminal, terminal
 	}
@@ -1999,13 +2001,18 @@ func (cli *CLI) prepareSudoPrivileges(
 	command.Stdout = stdout
 	command.Stderr = stderr
 	if err := command.Run(); err != nil {
-		return fmt.Errorf("authorize root steps for %s: %w", operation, err)
+		return &rootAuthorizationError{
+			code: rootAuthorizationFailed, next: "repeat the command and authorize its root steps",
+			err: fmt.Errorf("authorize root steps for %s: %w", operation, err),
+		}
 	}
 	if !cli.sudoAvailableWithoutPrompt(ctx) {
-		return fmt.Errorf(
-			"sudo authorization for root steps in %s did not create a non-interactive credential",
-			operation,
-		)
+		return &rootAuthorizationError{
+			code: rootAuthorizationNotSessionWide, next: "let the host's sudo policy keep an authorization for the session, then repeat the command",
+			err: fmt.Errorf(
+				"sudo authorization for root steps in %s did not create a non-interactive credential",
+				operation,
+			)}
 	}
 	cli.setSudoPreauthorized()
 	return nil
@@ -2018,21 +2025,6 @@ func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
 	return command.Run() == nil
-}
-
-func (cli *CLI) prepareNetworkManagerPrivileges(
-	ctx context.Context,
-	diagnostics io.Writer,
-	effectiveUID int,
-	operation string,
-) error {
-	if effectiveUID == 0 {
-		return nil
-	}
-	if active, err := cli.networkManagerActive(ctx); err != nil || !active {
-		return err
-	}
-	return cli.prepareSudoPrivileges(ctx, diagnostics, effectiveUID, operation)
 }
 
 // prepareStartNetworkManagerPrivileges asks for root only when this account cannot read
@@ -2061,23 +2053,7 @@ func (cli *CLI) prepareStartNetworkManagerPrivileges(
 }
 
 func (cli *CLI) networkManagerActive(ctx context.Context) (bool, error) {
-	check := exec.CommandContext(ctx, "systemctl", "is-active", "NetworkManager")
-	check.Env = environmentList(cli.env, nil)
-	output, checkErr := check.Output()
-	state := strings.TrimSpace(string(output))
-	switch state {
-	case "inactive", "failed", "unknown":
-		return false, nil
-	case "active", "activating", "reloading", "deactivating":
-		return true, nil
-	case "":
-		if checkErr != nil {
-			return false, fmt.Errorf("inspect NetworkManager before host network check: %w", checkErr)
-		}
-		return false, errors.New("inspect NetworkManager before host network check: empty service state")
-	default:
-		return false, fmt.Errorf("inspect NetworkManager before host network check: unexpected state %q", state)
-	}
+	return hostruntime.NetworkManagerActive(ctx, environmentList(cli.env, nil))
 }
 
 func terminalStream(stream any) bool {
@@ -2325,12 +2301,12 @@ func (cli *CLI) auditHome() string {
 	return home
 }
 
-func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+func (cli *CLI) audit(ctx context.Context, commandName string, arguments []string, yard, remote string) {
 	if cli.suppressAudit {
 		return
 	}
 	home := cli.auditHome()
-	cli.writeAudit(home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
+	cli.writeAudit(ctx, home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
 }
 
 // A refusal uses ordinary writer admission without waiting. Pending recovery
@@ -2368,8 +2344,8 @@ func (cli *CLI) auditFullTeardownRefusal(ctx context.Context, home string, argum
 	})
 }
 
-func (cli *CLI) writeAudit(home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
-	_ = audit.WriteInvocation(audit.Invocation{
+func (cli *CLI) writeAudit(ctx context.Context, home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
+	_ = audit.WriteInvocation(ctx, audit.Invocation{
 		Home: home, Command: commandName, Arguments: arguments, WorkingDir: cli.options.WorkingDir,
 		Yard: yard, Remote: remote, Maximum: audit.MaximumFrom(cli.env["SUBYARD_AUDIT_MAX_BYTES"]),
 		OperationID: cli.operationID(), BeforeWrite: admit,
@@ -2627,7 +2603,7 @@ func (recorder rpcErrorRecorder) Handle(ctx context.Context, call rpc.Call, emit
 		code, message = rpc.FaultOf(ctx, err).Code, err.Error()
 	}
 	recorder.recordOutcome(call, yard, code, message)
-	return result, err
+	return result, withHostRefusals(ctx, err)
 }
 
 func (recorder rpcErrorRecorder) recordOutcome(call rpc.Call, yard domain.Context, code rpc.ErrorCode, message string) {
@@ -2650,6 +2626,7 @@ type rpcHandler struct {
 	cli                 *CLI
 	loaded              config.Loaded
 	plansMu             sync.Mutex
+	historyMu           sync.Mutex
 	plans               map[string]*preparedCommand
 	exactPlans          map[string]appoperation.ExactPlan
 	activeProjectCopies map[string]activeProjectCopy
@@ -2732,7 +2709,9 @@ func operationRPCError(fallback rpc.ErrorCode, err error) *rpc.Error {
 		domain.ActionPolicyErrorClass(err) == domain.ActionPolicyInvalid {
 		code = rpc.CodeActionPolicyInvalid
 	}
-	return rpc.RefusalError(code, err.Error(), configRefusalData(err))
+	data := configRefusalData(err)
+	data.Refusals = append(data.Refusals, hostRefusals(err)...)
+	return rpc.RefusalError(code, err.Error(), data)
 }
 
 func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.Emit) (any, error) {
@@ -2808,6 +2787,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			if handler.input != nil { // The decoder quotes its input, which may be a misplaced value.
 				return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "plan takes command, arguments, exact and stepSchema"}
 			}
+			return nil, err
+		}
+		if err := handler.requireActiveRelease(); err != nil {
 			return nil, err
 		}
 		if params.StepSchema < 0 || params.StepSchema > 1 || params.StepSchema != 0 && !params.Exact {
@@ -2891,7 +2873,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else {
 			prepared, err = operationCLI.prepareCommand(ctx, prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
-				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, Input: handler.input,
+				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true, Input: handler.input,
 			})
 		}
 		if err != nil {
@@ -2955,6 +2937,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		if !params.Confirmed {
 			return nil, &rpc.Error{Code: rpc.CodeConfirmationRequired, Message: "execute requires confirmed=true"}
+		}
+		if err := handler.requireActiveRelease(); err != nil {
+			return nil, err
 		}
 		handler.plansMu.Lock()
 		planned, ok := handler.plans[call.OperationID]
@@ -3032,6 +3017,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
+		planned.sessionRelease = handler.requireActiveRelease
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
 		// Execute recorded the change under the barrier; refresh in the background.
 		handler.cli.readiness().RefreshRecorded()
@@ -3049,6 +3035,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			if errors.Is(err, domain.ErrPlanStale) || errors.Is(err, domain.ErrActionPolicyInvalid) ||
 				domain.ActionPolicyErrorClass(err) == domain.ActionPolicyInvalid {
 				return nil, operationRPCError(rpc.CodeOperationFailed, err)
+			}
+			if data, ok := rootRefusalData(err); ok {
+				return nil, rpc.RefusalError(rpc.CodeOperationFailed, err.Error(), data)
 			}
 			if errors.Is(err, domain.ErrYardSSHActive) {
 				return nil, handler.yardSSHActiveError(ctx, planned.Loaded, err)
@@ -3071,7 +3060,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			retainCopy = true
 		}
 
-		return map[string]any{"plan": plan, "result": result}, nil
+		return map[string]any{"plan": plan, "result": handler.cli.withFollowUps(result)}, nil
 	case rpc.MethodProjectCopyFinalize:
 		var params struct {
 			Digest string `json:"digest"`
@@ -3180,16 +3169,32 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.settingsValidate())
+	case rpc.MethodAccessList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.accessList(ctx))
 	case rpc.MethodHostList:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.hostList())
+	case rpc.MethodHostCheck:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostCheck(ctx))
 	case rpc.MethodHostSyncStatus:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.hostSyncStatus(ctx))
+	case rpc.MethodHostSyncHistory:
+		var params ownerapi.SyncHistoryParams
+		if err := decodeRPCParams(call.Params, &params); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.hostSyncHistory(ctx, params))
 	case rpc.MethodReleaseReadiness:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

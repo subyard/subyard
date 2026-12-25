@@ -142,7 +142,7 @@ func TestUpdateHistoryPreservesRefreshFailureWhenPruningFails(t *testing.T) {
 func TestAuditRotationRetainsFiveGenerationsAndViewerReadsAcrossThem(t *testing.T) {
 	home := testkit.TempDir(t)
 	for index := 0; index < 7; index++ {
-		if err := WriteInvocation(Invocation{
+		if err := WriteInvocation(t.Context(), Invocation{
 			Home: home, Command: "status", Arguments: []string{fmt.Sprintf("%02d", index)}, Maximum: 1,
 			Now: time.Date(2026, 9, 12, 12, 0, index, 0, time.UTC), PID: index + 1,
 		}); err != nil {

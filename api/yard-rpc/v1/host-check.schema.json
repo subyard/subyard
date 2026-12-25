@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "host-check.schema.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "findings": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "section": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "level": {
+            "type": "string",
+            "maxLength": 128,
+            "examples": [
+              "ok",
+              "pending",
+              "warn",
+              "fail"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        },
+        "required": [
+          "key",
+          "section",
+          "level",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "root": {
+      "type": "object",
+      "properties": {
+        "authorization": {
+          "type": "string",
+          "maxLength": 128,
+          "examples": [
+            "ready",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 128,
+          "examples": [
+            "no-sudo",
+            "no-helper"
+          ]
+        }
+      },
+      "required": [
+        "authorization"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "findings",
+    "root"
+  ],
+  "additionalProperties": false
+}

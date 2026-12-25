@@ -72,7 +72,7 @@ func TestNetworkReportsCheckTheOtherYardsBesideBrokenOnes(t *testing.T) {
 		binding   = "yard beta could not be checked: its registration differs from its saved network binding, instance yard-beta in project subyard-beta on bridge incusbr0 (next: restore these settings)"
 		drift     = "the network settings of yard alpha are not converged; repair the yards that could not be checked, then run yard network reconcile"
 		loadBeta  = `load power context "beta": ` + twice
-		loadGamma = `load power context "gamma": $CONFIG/yards/gamma/config.env:1: SSH_PORT (scalar settings): invalid port value; must be in range 1..65535`
+		loadGamma = `load power context "gamma": yards/gamma/config.env:1: SSH_PORT (local scalar settings): invalid port value; must be in range 1..65535`
 	)
 	registerTwice := func(fixture *cliFixture) {
 		fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "beta.env"), "SSH_PORT=2232\n")

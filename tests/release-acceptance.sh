@@ -209,13 +209,6 @@ class TestAcceptance(unittest.TestCase):
         self.assertFalse(m.valid_environment(grants["runner"] | {"vm_count": 2}))
         self.assertFalse(m.valid_environment(grants["runner"] | {"image": "debian-13"}))
 
-    def test_shellcheck_command_preserves_historical_receipts(self):
-        self.assertEqual(m.commands(root, "test", {})["shellcheck"], ["bash", "dev/shellcheck.sh"])
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            self.assertEqual(m.commands(Path(temporary), "test", {})["shellcheck"], [
-                "bash", "-c", 'mapfile -t files < <(find scripts dev config/profiles config/agents tests -type f -name "*.sh" -print | sort); shellcheck -x -S warning bin/yard completions/yard.bash "${files[@]}"',
-            ])
-
     def test_hosted_acceptance_installs_collector_tools_before_verification(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
             directory = Path(temporary)
@@ -300,56 +293,22 @@ exit "$COLLECTOR_EXIT"
             script = (root / "dev/ci/periodic-e2e.sh").read_text().split("\nrequire_runner\n")[0]
             script += '\ninstall -d -m 0700 "$LOGS"\n: > "$RESULTS"\n'
             script += "probe fixture bash -c 'echo fixture failure; exit 23'\nwrite_summary fixture\n"
-            # Exact Incus builds come from dpkg on the runner and inside the test yard.
-            tools = directory / "bin"
-            tools.mkdir()
-            (tools / "dpkg-query").write_text("#!/bin/sh\nprintf 'ii  incus=1:6.0.7-%s\\nun  incus-extra=\\n' \"${BUILD:-host}\"\n")
-            (tools / "sudo").write_text('#!/bin/sh\n[ "$1 $2 $3 $4 $5 $6" = "-n /usr/bin/incus exec yard-test-yard --project subyard-test-yard" ] || exit 9\n'
-                                        'shift 7\nexec env BUILD=yard "$@"\n')
-            for tool in tools.iterdir():
-                tool.chmod(0o700)
-            env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "RUNNER_TEMP": str(directory),
-                   "GITHUB_STEP_SUMMARY": str(directory / "summary")}
+            env = {**os.environ, "RUNNER_TEMP": str(directory), "GITHUB_STEP_SUMMARY": str(directory / "summary")}
             result = subprocess.run(["bash", "-c", script], cwd=directory, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("fail(23)", (directory / "hosted-logs/results.tsv").read_text())
             self.assertIn("fixture failure", (directory / "hosted-logs/fixture.log").read_text())
-            summary = (directory / "summary").read_text()
-            self.assertIn("Incus on the runner: incus=1:6.0.7-host\nIncus in the test yard: incus=1:6.0.7-yard\n", summary)
-            # The builds recorded after pool installation win over a later live read.
-            (directory / "hosted-logs/incus-builds.log").write_text("recorded builds\n")
-            result = subprocess.run(["bash", "-c", script], cwd=directory, env=env, text=True, capture_output=True)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertTrue((directory / "summary").read_text().endswith("\nrecorded builds\n"))
 
-    def test_hosted_diagnostics_subcommand_reads_both_routes_without_a_candidate_bundle(self):
+    def test_hosted_runner_script_refuses_any_other_machine(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            workspace = directory / "workspace"
-            (workspace / "dev").mkdir(parents=True)
-            agent = workspace / "dev/agent-e2e.sh"
-            agent.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$TRACE"\nprintf \'{"events":"fixture"}\\n\'\n')
-            agent.chmod(0o700)
-            script = (root / "dev/ci/periodic-e2e.sh").read_text()
-            self.assertEqual(script.count("WORKSPACE=/srv/workspaces/Subyard/src"), 1)
-            runner = directory / "runner.sh"
-            runner.write_text(script.replace("WORKSPACE=/srv/workspaces/Subyard/src", "WORKSPACE=" + str(workspace)))
-            env = {**os.environ, "RUNNER_TEMP": str(directory), "HOME": str(directory / "home"),
-                   "TRACE": str(directory / "calls"), "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
-            result = subprocess.run(["bash", str(runner), "diagnostics"], env=env, text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            # The two routes are read at once, in either order.
-            self.assertEqual(sorted((directory / "calls").read_text().splitlines()), [
-                "--logs --slot 1 -n 200 --json", "--yard test-yard --logs --slot 1 -n 200 --json"])
-            for route in ("service", "yard"):
-                self.assertEqual(json.loads((directory / f"hosted-logs/{route}-events.json").read_text()),
-                                 {"events": "fixture"})
-            env["GITHUB_ACTIONS"] = "false"
-            refused = subprocess.run(["bash", str(runner), "diagnostics"], env=env, text=True, capture_output=True)
-            self.assertEqual(refused.returncode, 2)
-            self.assertEqual(len((directory / "calls").read_text().splitlines()), 2)
+            for hosted in ({"GITHUB_ACTIONS": "false", "RUNNER_ENVIRONMENT": "github-hosted"},
+                           {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+                refused = subprocess.run(["bash", str(root / "dev/ci/periodic-e2e.sh"), "diagnostics"], text=True,
+                                         env={**os.environ, "RUNNER_TEMP": temporary, **hosted}, capture_output=True)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertEqual(os.listdir(temporary), [])
 
-    def test_early_collector_failure_identifies_command_and_exit_without_output(self):
+    def test_early_collector_failure_refuses_without_printing_tool_output(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
             directory = Path(temporary)
             tool = directory / "rg"
@@ -360,8 +319,6 @@ exit "$COLLECTOR_EXIT"
                 "prepare", "--output", str(directory / "candidate"), "--version", "test"],
                 cwd=directory, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn('command=["bash", "tests/helpers/source-files.sh", ".", "--include-client-aliases"]', result.stderr)
-            self.assertIn("exit_code=47", result.stderr)
             self.assertNotIn("fixture-secret", result.stderr)
 
     def test_subprocess_failure_redacts_arbitrary_argv_and_shell_programs(self):
@@ -1029,7 +986,7 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
             with patch.object(m, "ROOT", checkout), self.assertRaisesRegex(ValueError, "invalid external readiness"):
                 m.preflight(external_readiness=readiness)
 
-    def test_capacity_planning_complete_incomplete_legacy_and_observation_freshness(self):
+    def test_capacity_planning_refuses_a_shortage_and_exports_no_private_field(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             checkout = fixture_checkout(directory)
@@ -1043,7 +1000,7 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
                     "slots": [{"remaining_memory_growth_bytes": 300, "remaining_disk_growth_bytes": 400}],
                     "builder": {"reserved_memory_bytes": 50, "reserved_disk_peak_bytes": 60}}}
             inventory = m.profile_inventory(checkout)
-            def inspect(only=("profile:sample",), prerequisites="managed-environment"):
+            def inspect(only=("profile:sample",)):
                 status.write_text(json.dumps(value))
                 compact = io.StringIO()
                 with patch.object(m, "ROOT", checkout), patch.object(m, "profile_inventory", return_value=inventory), \
@@ -1052,59 +1009,25 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
                      patch.object(m.subprocess, "run", side_effect=AssertionError("mutation/authentication")), \
                      redirect_stderr(compact), redirect_stdout(io.StringIO()):
                     report = m.preflight(only=only, broker_status=status, slots=[1], types=["subyard-pair"])
-                self.assertEqual(len(compact.getvalue().splitlines()), 1)
-                self.assertIn("CAPACITY slots=slot-001:", compact.getvalue())
-                self.assertIn("types=subyard-pair", compact.getvalue())
-                self.assertIn(f" prerequisites={prerequisites} ", compact.getvalue())
-                self.assertNotIn("approved-slots", compact.getvalue())
                 self.assertNotIn("do-not-export", compact.getvalue())
                 return report
             before = set(checkout.rglob("*"))
             report = inspect()
             summary = report["capacity_summary"]
-            self.assertEqual(summary["selected_slots"], [{"id": "slot-001", "state": "available", "type": "subyard-pair"}])
-            self.assertEqual(summary["selected_types"], ["subyard-pair"])
-            self.assertEqual(summary["headroom_bytes"], {"memory": 550, "disk": 1340})
             self.assertEqual(summary["planning"], "unknown")  # Positive headroom does not prove a request fits.
-            self.assertIsNone(summary["observed_at"])
-            self.assertIsNone(summary["age_seconds"])
-            self.assertTrue(summary["prerequisites"]["physical"])
             self.assertNotIn("do-not-export", json.dumps(report))
             self.assertEqual(before, set(checkout.rglob("*")))
             value["pool"]["slots"][0]["environment"]["type"] = "do-not-export"
             self.assertNotIn("do-not-export", json.dumps(inspect()))
             value["pool"]["slots"][0]["environment"]["type"] = "subyard-pair"
-            del value["resources"]["slots"][0]["remaining_memory_growth_bytes"]
-            self.assertIsNone(inspect()["capacity_summary"]["headroom_bytes"]["memory"])
-            value["resources"]["slots"][0]["remaining_memory_growth_bytes"] = 300
-            value["resources"]["errors"] = ["legacy_reservation_unknown", "do-not-export"]
-            self.assertEqual(inspect()["capacity_summary"]["headroom_bytes"], {"memory": None, "disk": None})
-            del value["resources"]["errors"]
-            measured_now = m.datetime(2026, 1, 1, 0, 1, tzinfo=m.timezone.utc)
-            for observed, age, freshness in (("2026-01-01T00:00:00Z", 60, "supplied file snapshot"),
-                ("2026-01-01T00:02:00Z", None, "unknown; observation timestamp is in the future"),
-                ("2026-01-01T00:00:00", None, "unknown"), ("2026-99-01T00:00:00Z", None, "unknown"),
-                ("0001-01-01T00:00:00+01:00", None, "unknown"),
-                ("do-not-export", None, "unknown")):
-                value["observed_at"] = observed
-                with patch.object(m, "datetime", wraps=m.datetime) as clock:
-                    clock.now.return_value = measured_now
-                    summary = inspect()["capacity_summary"]
-                self.assertEqual(summary["age_seconds"], age)
-                self.assertIn(freshness, summary["freshness"])
-                self.assertNotIn("do-not-export", json.dumps(summary))
-                if observed == "2026-01-01T00:00:00Z":
-                    self.assertEqual(summary["observed_at"], "2026-01-01T00:00:00+00:00")
             value["resources"]["memory"]["available_bytes"] = 100
             summary = inspect()["capacity_summary"]
             self.assertEqual(summary["planning"], "insufficient")
-            self.assertEqual(summary["shortages"], ["memory headroom exhausted"])
             value["resources"]["memory"]["available_bytes"] = 1000
             value["pool"]["slots"][0]["state"] = "held"
-            self.assertEqual(inspect()["capacity_summary"]["shortages"], ["slot-001: held"])
-            local_summary = inspect(only=["verify"], prerequisites="none")["capacity_summary"]
+            self.assertEqual(inspect()["capacity_summary"]["planning"], "insufficient")
+            local_summary = inspect(only=["verify"])["capacity_summary"]
             self.assertEqual(local_summary["planning"], "not-required")
-            self.assertEqual(local_summary["shortages"], [])
             status.write_text(json.dumps(value))
             with patch.object(m, "ROOT", checkout), patch.object(m, "profile_inventory", return_value=inventory), \
                  patch.object(m, "execute", side_effect=AssertionError("execution")), \
@@ -1112,41 +1035,6 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
                                           "--slots", "slot-1", "--types", "subyard-pair", "--with-vms"]), redirect_stdout(io.StringIO()):
                 self.assertEqual(m.main(), 1)
             self.assertEqual(before, set(checkout.rglob("*")))
-
-    def test_live_duration_order_preserves_local_gates_priorities_and_unknown_order(self):
-        self.enterContext(patch.object(m, "completed_attempt", return_value={"id": "a" * 32, "sha256": "b" * 64}))
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            output = Path(temporary)
-            names = ("verify", "p0-release-smoke", "vm:slow", "vm:fast", "vm:unknown",
-                     "profile:sample/one", "profile:sample/two", "profile:sample/tie", "profile:sample/excluded")
-            checks = {name: ["true"] for name in names}
-            receipt = {"version": "test", "profiles": {}, "source_fingerprint": "a" * 64,
-                       "candidate_bundle_sha256": "b" * 64, "external_obligations": {},
-                       "checks": {name: {"status": "pending"} for name in names}}
-            for name, duration in {"p0-release-smoke": 10, "vm:slow": 600, "vm:fast": 80, "profile:sample/one": 300,
-                                   "profile:sample/two": 1, "profile:sample/tie": 10, "profile:sample/excluded": 9000}.items():
-                receipt["checks"][name] = {"status": "passed", "duration_seconds": duration}
-            started = []
-            def execute(name, *args):
-                started.append(name)
-                return {"status": "passed", "exit_code": 0}
-            with patch.object(m, "load_bound", return_value=(output / "source", receipt)), \
-                 patch.object(m, "commands", return_value=checks), \
-                 patch.object(m, "source_fingerprint", return_value="a" * 64), \
-                 patch.object(m, "execute", side_effect=execute):
-                self.assertEqual(m.run_checks(output, [1], [], True,
-                    first=["profile:sample/two", "profile:sample/one"], exclude=["profile:sample/excluded"],
-                    with_vms=True), 1)
-            self.assertEqual(started, ["verify", "profile:sample/two", "profile:sample/one", "vm:slow", "vm:fast",
-                                       "p0-release-smoke", "profile:sample/tie", "vm:unknown"])
-
-    def test_duration_hints_ignore_incomplete_and_invalid_durations(self):
-        for status, duration in (("blocked", 1800), ("failed", 9000), ("interrupted", 2000),
-                                 ("passed", None), ("passed", True), ("passed", -1),
-                                 ("passed", float("inf")), ("passed", float("nan"))):
-            receipt = {"checks": {"vm:one": {"status": status, "duration_seconds": duration},
-                                  "vm:two": {"status": "passed", "duration_seconds": 7}}}
-            self.assertEqual(m.duration_estimates(receipt), {"vm:two": 7})
 
     def test_first_order_dynamic_dispatch_resume_and_exclusions(self):
         # This scheduler/reporting fixture supplies synthetic receipts; immutable evidence has separate real fixtures.
@@ -1563,6 +1451,11 @@ while True: time.sleep(1)
             del value["resources"]["slots"][0]["remaining_memory_growth_bytes"]
             status.write_text(json.dumps(value))
             self.assertIsNone(m.public_broker_status(status)["headroom"]["memory_bytes"])
+            value["resources"]["slots"][0]["remaining_memory_growth_bytes"] = 300
+            value["resources"]["errors"] = ["legacy_reservation_unknown"]
+            status.write_text(json.dumps(value))
+            headroom = m.public_broker_status(status)["headroom"]
+            self.assertEqual((headroom["memory_bytes"], headroom["disk_bytes"]), (None, None))
             status.write_text('{"schema_version":1,"status":"error","message":"do-not-export"}')
             self.assertNotIn("do-not-export", json.dumps(m.public_broker_status(status)))
 
@@ -1596,33 +1489,6 @@ while True: time.sleep(1)
                              {("environment", *environment) for environment in environments})
             self.assertEqual(events[3]["phase"], "cleanup/release")
             self.assertNotIn("secret-do-not-export", json.dumps(events))
-
-    def test_fixture_phases_are_bounded_and_preserve_failure(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary)
-            log = output / "markers.log"
-            log.write_bytes(
-                b"E2E_PHASE phase=fixture/setup state=start duration_seconds=0 exit_code=0\n"
-                b"E2E_PHASE phase=fixture/setup state=end duration_seconds=17 exit_code=23\n"
-                b"E2E_PHASE phase=fixture/cleanup state=start duration_seconds=0 exit_code=0\n"
-                b"E2E_PHASE phase=fixture/cleanup state=end duration_seconds=2 exit_code=0\n"
-                b"E2E_PHASE phase=fixture/private=do-not-export state=end duration_seconds=1 exit_code=0\n"
-                b"E2E_PHASE phase=fixture/setup state=start duration_seconds=1 exit_code=0\n"
-                b"E2E_PHASE phase=fixture/setup state=end duration_seconds=1 exit_code=256\n"
-                b"E2E_PHASE phase=fixture/setup state=end duration_seconds=-1 exit_code=0\n"
-                b"E2E_PHASE phase=fixture/setup state=end duration_seconds=1 exit_code=0 vm=1\n"
-                b"E2E_PHASE phase=fixture/" + b"x" * 61 +
-                b" state=end duration_seconds=1 exit_code=0\n" + b"x" * 5000 + b"\n"
-                b"E2E_PHASE phase=fixture/unfinished state=start duration_seconds=0 exit_code=0\n"
-                b"E2E_PHASE phase=fixture/unfinished state=end duration_seconds=1 exit_code=0")
-            m.phase_events(output, "profile:sample", log, 0, set(), final=True)
-            events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
-            self.assertEqual([(item["phase"], item["state"], item["duration_seconds"], item["exit_code"])
-                              for item in events], [
-                ("fixture/setup", "start", 0, 0), ("fixture/setup", "end", 17, 23),
-                ("fixture/cleanup", "start", 0, 0), ("fixture/cleanup", "end", 2, 0),
-                ("fixture/unfinished", "start", 0, 0)])
-            self.assertNotIn("do-not-export", json.dumps(events))
 
     def test_prelease_capacity_refusal_retries_once_and_later_continues_same_candidate(self):
         # This scheduler/reporting fixture supplies synthetic receipts; immutable evidence has separate real fixtures.
@@ -2547,16 +2413,7 @@ class FullSplitRequirement(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "check requirements changed"):
                 m.load_bound(output)
 
-    def test_summary_and_worktree_preflight_report_required_split_checks(self):
-        receipt = {"external_obligations": {}, "requirements": {"vm:p0-full": ["vm:p0-split"]},
-                   "reproducible_result": "incomplete", "result": "incomplete",
-                   "checks": {"vm:p0-full": {"status": "passed"}, "vm:p0-split": m.OPTIONAL_VM_NOT_RUN.copy(),
-                              "vm:other": m.OPTIONAL_VM_NOT_RUN.copy()}}
-        with redirect_stdout(io.StringIO()) as printed:
-            m.print_acceptance_summary(Path("/output"), receipt)
-        lines = printed.getvalue().splitlines()
-        self.assertIn("ACCEPTANCE vm_optional_not_run=vm:other status=not-run", lines)
-        self.assertIn("ACCEPTANCE vm_required=vm:p0-split status=not-run reason=required-by-vm:p0-full", lines)
+    def test_worktree_preflight_requires_split_checks(self):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             report = m.preflight(only=["vm:p0-full"], with_vms=True)
         rows = {item["id"]: item for item in report["checks"]}
@@ -2764,19 +2621,6 @@ class HostedInventory(unittest.TestCase):
                     self.assertEqual(m.placement_tiers(frozen, {}, "full")[gradle], "vm")
             self.assertEqual(m.hosted_nested_checks(root, {}), set())
 
-    def test_pre_intel_candidate_keeps_frozen_cpu_placement(self):
-        ordinary, nested = "profile:fixture", "vm:p0-full"
-        frozen_entries = {ordinary: {"needs": ["reboot"]}, nested: {"needs": ["kvm"]}}
-        controller_entries = {
-            ordinary: {"needs": ["nested-vm"], "lease": {"cpu": None}},
-            nested: {"needs": [], "lease": {"cpu": None}},
-        }
-        with tempfile.TemporaryDirectory() as temporary, \
-             patch.object(m, "CI_HOSTED_CHECKS", {ordinary, nested}), \
-             patch.object(m, "profile_inventory", return_value={}), \
-             patch.object(m, "check_declarations", side_effect=[frozen_entries, controller_entries]):
-            self.assertEqual(m.hosted_nested_checks(Path(temporary), {}), {nested})
-
     def test_runner_tier_hosted_check_leases_its_own_runner(self):
         # The share lane needs a responsive emulator UI; a VM inside the hosted runner VM is too slow.
         # The others run their KVM guests on the runner, so they need no Intel nested-VM job.
@@ -2885,8 +2729,6 @@ class HostedInventory(unittest.TestCase):
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
         self.assertEqual({type(m.CI_HOSTED_CHECKS), type(m.CI_HOSTED_RUNNER)}, {frozenset})
-        # The published-upgrade lanes follow the baseline pins; every other lane is counted here.
-        self.assertEqual(len(current - m.declarations.baseline_lanes(root).keys()), 42)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

@@ -156,7 +156,7 @@ func (scenario yardFailureScenario) invoke(t *testing.T, mode releasetransition.
 	}
 	response, err := executeReleaseTransitionRequest(context.Background(), program.options.RepositoryRoot, request,
 		func(_ releasetransition.PlanToken, grant releasetransition.Authorization) bool { return grant != "" },
-		append(owners, scenario.owners...), nil, nil)
+		append(owners, scenario.owners...), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,6 +453,10 @@ func TestPendingRuntimeConfigurationReadersAndAdmission(t *testing.T) {
 	// Integration plans are outside this owner; they are current.
 	integrations := &integrationRuntimeFixture{plan: reconcileruntime.IntegrationPlan{Fingerprint: strings.Repeat("c", 64), Scope: strings.Repeat("c", 64)}}
 	scenario.fixture.cli.options.IntegrationRuntime = func(config.Loaded) IntegrationRuntime { return integrations }
+	// The admitted init stops at its root authorization.
+	bin := testkit.TempDir(t)
+	testkit.NewExecFake(t, bin, "sudo").On(testkit.Match{Args: []string{"-n", "true"}}, testkit.Reply{Exit: 1})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	yardRefusal := mutationGateRefusalPrefix
 	for _, test := range []struct {
 		arguments []string

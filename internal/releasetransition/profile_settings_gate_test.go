@@ -331,7 +331,7 @@ func TestPublishedProfileYardsUpgrade(t *testing.T) {
 		if err != nil {
 			return loaded, err
 		}
-		plan, err := loaded.Catalog.PlanRenamedSettings(configHome, nil)
+		plan, err := loaded.Catalog.PlanRenamedSettings(configHome)
 		if err == nil {
 			err = plan.Apply(configHome)
 		}

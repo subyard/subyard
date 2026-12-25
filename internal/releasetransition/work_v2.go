@@ -14,18 +14,13 @@ type v2Work struct {
 	recipe    v2WorkRecipe
 }
 type v2WorkRecipe interface{ migrationWorkRecipe() }
-type ingressWorkRecipe struct {
-	operation V2IngressOperation
-	binding   V2IngressBinding
-}
 type ledgerWorkRecipe struct {
 	edge migrationhistory.Edge
 	from authorityLedgerRevision
 	to   []byte
 }
 
-func (*ingressWorkRecipe) migrationWorkRecipe() {}
-func (*ledgerWorkRecipe) migrationWorkRecipe()  {}
+func (*ledgerWorkRecipe) migrationWorkRecipe() {}
 
 // Journal edges bind the validated authoritative ledger view. A pinned legacy
 // reader projection has a separate type and cannot supply CAS work authority.
@@ -34,20 +29,12 @@ type compatibilityProjectionRevision struct{ snapshot ProtectedSnapshot }
 
 func (work v2Work) kind() v2WorkKind {
 	switch recipe := work.recipe.(type) {
-	case *ingressWorkRecipe:
-		if recipe != nil {
-			return v2IngressWork
-		}
 	case *ledgerWorkRecipe:
 		if recipe != nil {
 			return v2LedgerWork
 		}
 	}
 	return ""
-}
-func (work v2Work) ingressRecipe() *ingressWorkRecipe {
-	recipe, _ := work.recipe.(*ingressWorkRecipe)
-	return recipe
 }
 func (work v2Work) ledgerRecipe() *ledgerWorkRecipe {
 	recipe, _ := work.recipe.(*ledgerWorkRecipe)
@@ -56,11 +43,6 @@ func (work v2Work) ledgerRecipe() *ledgerWorkRecipe {
 func cloneWorkMigration(migration MigrationDefinitionV2) MigrationDefinitionV2 {
 	migration.DependsOn = slices.Clone(migration.DependsOn)
 	return migration
-}
-func ingressMigrationWork(intent PlannerStepIntent, operation V2IngressOperation, binding V2IngressBinding) v2Work {
-	binding.Steps = slices.Clone(binding.Steps)
-	binding.Releases.Previous = cloneReleaseID(binding.Releases.Previous)
-	return v2Work{intent: intent, recipe: &ingressWorkRecipe{operation: operation, binding: binding}}
 }
 func ledgerMigrationWork(intent PlannerStepIntent, migration MigrationDefinitionV2, edge migrationhistory.Edge, from authorityLedgerRevision, to []byte) v2Work {
 	from.snapshot.Payload = slices.Clone(from.snapshot.Payload)
@@ -84,15 +66,9 @@ func (transition *V2Transition) validateWorkRecipe(work v2Work, journal JournalR
 	if work.kind() == "" || work.intent != expected {
 		return invalid("migration work recipe is absent, typed nil or differs from its journal intent")
 	}
-	switch recipe := work.recipe.(type) {
+	switch work.recipe.(type) {
 	case *ledgerWorkRecipe:
 		return transition.validateLedgerWork(work, step)
-	case *ingressWorkRecipe:
-		kind, known := ingressOperationKindForIntent(expected)
-		if !known || kind != recipe.operation.Kind || transition.options.Ingress == nil || ingressIntent(recipe.operation) != expected {
-			return invalid("ingress recipe differs from its journal intent")
-		}
-		return nil
 	default:
 		return invalid("unknown migration work recipe")
 	}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -105,6 +106,11 @@ func OwnerMetadataContext(path, role string, cause error) error {
 // OwnerSourceDiagnostic is only for the local operation's stderr boundary.
 // RPC, activation and other remote consumers must use the default diagnostic.
 func OwnerSourceDiagnostic(err error) (string, bool) {
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if _, load := current.(*LoadError); load {
+			return "", false // Its text already renders each source.
+		}
+	}
 	// An owner-local cause must not replace the other refusals or their labels.
 	var refusals *domain.Refusals
 	if errors.As(err, &refusals) {
@@ -125,7 +131,8 @@ func OwnerSourceDiagnostic(err error) (string, bool) {
 		return strings.Replace(err.Error(), refusals.Error(), strings.Join(messages, "; "), 1), local
 	}
 	var source *SourceError
-	if !errors.As(err, &source) || !source.ownerLocal {
+	var load *LoadError
+	if errors.As(err, &load) || !errors.As(err, &source) || !source.ownerLocal {
 		return "", false
 	}
 	message := source.Role + ": " + source.Reason
@@ -451,19 +458,13 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 			}
 			return
 		case *domain.ConfigRefusal:
-			if diagnostic.addRefusal(typed.Error()) {
-				diagnostic.Typed = append(diagnostic.Typed, TypedRefusal{typed.Code(), typed.Error(), typed.Next(), typed.Names()})
-				diagnostic.typedAt = append(diagnostic.typedAt, len(diagnostic.Refusals)-1)
-			}
-			diagnostic.addNext(typed.Next())
+			diagnostic.addTyped(typed, typed.Error())
+			return
+		case *yardTemplateError:
+			diagnostic.addTyped(typed.refusal, typed.refusal.Error()+" in "+yardFileSource(configHome, typed.yardFile))
 			return
 		case *retiredYardTemplateError:
-			// Like source diagnostics, name the yard file relative to the config home.
-			source := "the yard's config.env"
-			if relative, err := filepath.Rel(filepath.Clean(configHome), filepath.Clean(typed.yardFile)); configHome != "" && err == nil && filepath.IsLocal(relative) {
-				source = strconv.QuoteToASCII(filepath.ToSlash(relative))
-			}
-			diagnostic.addRefusal(typed.render(source))
+			diagnostic.addRefusal(typed.render(yardFileSource(configHome, typed.yardFile)))
 			return
 		case interface {
 			PublicConfigLabel() string
@@ -498,6 +499,9 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 			// A boundary's own fixed refusal text, naming only validated settings.
 			diagnostic.addRefusal(typed.PublicConfigDiagnostic())
 			return
+		case *LoadError:
+			diagnostic.add(cmp.Or(configHome, typed.home), typed.cause)
+			return
 		case *domain.Refusals:
 			for _, cause := range typed.Unwrap() {
 				diagnostic.add(configHome, cause)
@@ -517,6 +521,40 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 	}
 	diagnostic.Unclassified = true
 }
+
+// yardFileSource names a yard file relative to the config home, like source diagnostics.
+func yardFileSource(configHome, yardFile string) string {
+	if relative, err := filepath.Rel(filepath.Clean(configHome), filepath.Clean(yardFile)); configHome != "" && err == nil && filepath.IsLocal(relative) {
+		return strconv.QuoteToASCII(filepath.ToSlash(relative))
+	}
+	return "the yard's config.env"
+}
+
+func (diagnostic *ConfigDiagnostic) addTyped(refusal *domain.ConfigRefusal, text string) {
+	if diagnostic.addRefusal(text) {
+		diagnostic.Typed = append(diagnostic.Typed, TypedRefusal{refusal.Code(), text, refusal.Next(), refusal.Names()})
+		diagnostic.typedAt = append(diagnostic.typedAt, len(diagnostic.Refusals)-1)
+	}
+	diagnostic.addNext(refusal.Next())
+}
+
+// LoadError is one refusal of a configuration load; Load collects several in
+// domain.Refusals. Its text is safe at every boundary: Diagnose renders the
+// cause without values or absolute paths.
+type LoadError struct {
+	home, yard string
+	cause      error
+}
+
+func (err *LoadError) Error() string {
+	var known []KnownCause
+	if domain.SafeName(err.yard) {
+		known = append(known, KnownCause{Err: ErrUnknownYard, Text: fmt.Sprintf("%v %q", ErrUnknownYard, err.yard)})
+	}
+	return Diagnose(err.home, err.cause, known...).Message("an input is invalid or unavailable; run config validate for scoped schema diagnostics")
+}
+
+func (err *LoadError) Unwrap() error { return err.cause }
 
 func operationSentinel(err error) (text, next string, ok bool) {
 	switch err {

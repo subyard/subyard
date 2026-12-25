@@ -30,11 +30,14 @@ var rpcFixturePayloadSchemas = map[string]string{
 	"profile-list": "profile-list.schema.json", "settings-list": "settings-list.schema.json",
 	"yard-readiness":    "yard-readiness.schema.json",
 	"settings-validate": "settings-validate.schema.json", "host-list": "host-list.schema.json",
+	"access-list":       "access-list.schema.json",
+	"host-sync-history": "host-sync-history.schema.json",
 	"credential-status": "core-results.schema.json#/$defs/credentialStatus",
 	"host-sync-status":  "host-sync-status.schema.json", "operation-exact": "operation-exact.schema.json",
 	"session-shell": "session-prepare.schema.json", "session-vscode": "session-prepare.schema.json",
 	"operation-execute": "core-results.schema.json#/$defs/execute", "operation-discard": "core-results.schema.json#/$defs/discard",
 	"incus-lifecycle": "incus-lifecycle.schema.json",
+	"host-check":      "host-check.schema.json", "operation-execute-follow-ups": "core-results.schema.json#/$defs/execute",
 }
 
 func rpcSchemaCompiler(t *testing.T) *jsonschema.Compiler {

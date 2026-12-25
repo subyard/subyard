@@ -14,7 +14,7 @@ type V2SourceStableActivationReconciler interface {
 
 func (transition *V2Transition) sourceWorkStable(observation v2Observation) bool {
 	if transition.options.Direction != DirectionActivateTarget ||
-		transition.options.SourceIngress != nil || len(observation.blockers) != 0 {
+		len(observation.blockers) != 0 {
 		return false
 	}
 	if journal := observation.journal; journal != nil &&
@@ -130,10 +130,6 @@ func (transition *V2Transition) observeActivationScope(ctx context.Context, obse
 	}
 	observation.observationScope = scope
 	observation.checkpointConsent = consent
-	if err := transition.prepareSourceActivationScope(ctx, observation, checkpointSource); err != nil {
-		return err
-	}
-	scope = observation.observationScope
 	if !stable || !resume || journal.ObservationScope == scope {
 		return nil
 	}
@@ -164,4 +160,9 @@ func (transition *V2Transition) observeActivationScope(ctx context.Context, obse
 		restore[index]()
 	}
 	return nil
+}
+
+func sourceActivationStaleOutcome(links ReleaseLinks, journal JournalRecord) Outcome {
+	return v2OperatorOutcome(links, journal.Goal.Target, transactionIDPointer(journal.Transaction),
+		CodePlanStale, "native activation desired state differs from the prepared source plan", "run yard update --check")
 }

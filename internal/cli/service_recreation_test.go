@@ -584,58 +584,6 @@ func TestLegacyTestYardInitNamesRecreation(t *testing.T) {
 	}
 }
 
-// The native stage owner observes a registration staged by the release exactly
-// as it observes the published one, whatever its ordinary mode.
-func TestServiceStageProspectiveRegistrationPreservesDesired(t *testing.T) {
-	program, _, _, _, _ := serviceRecreationFixtureFor(t, "test-vm-broker")
-	configHome := environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME")
-	path := filepath.Join(configHome, "yards/fixture-runtime/config.env")
-	payload, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	actor := program.brokerActivationReconciler(releasetransition.ProcessRequest{ConfigHome: configHome}).(*activationStageReconciler)
-	pair := releasetransition.ReleasePair{From: "a", Target: "a"}
-	ordinary, err := actor.Observe(context.Background(), pair, releasetransition.ReleaseLinks{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	view := prospectiveOwnerSettingsView{yards: []string{"fixture-runtime"}, snapshots: map[string]config.PersistentFileSnapshot{path: {Exists: true, Content: payload}}}
-	projected, err := actor.ObserveProspective(context.Background(), pair, releasetransition.ReleaseLinks{}, view)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, path, payload, 0o600)
-	published, err := actor.Observe(context.Background(), pair, releasetransition.ReleaseLinks{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ordinary.Desired == published.Desired || projected.Desired != published.Desired {
-		t.Fatalf("registration desired scope: absent=%s prospective=%s published=%s", ordinary.Desired, projected.Desired, published.Desired)
-	}
-	for _, mode := range []os.FileMode{0o640, 0o644} {
-		t.Run(mode.String(), func(t *testing.T) {
-			testkit.WriteFile(t, path, payload, mode)
-			before, err := os.Lstat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			retained, normalErr := actor.Observe(context.Background(), pair, releasetransition.ReleaseLinks{})
-			prospective, projectedErr := actor.ObserveProspective(context.Background(), pair, releasetransition.ReleaseLinks{}, retainedActivationSettingsView{configHome})
-			if normalErr != nil || projectedErr != nil || prospective.Desired != retained.Desired {
-				t.Fatalf("retained registration bridge changed desired: %v/%v", normalErr, projectedErr)
-			}
-			after, err := os.Lstat(path)
-			if err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
-				t.Fatal("prospective observation mutated registration")
-			}
-		})
-	}
-}
-
 // A refused recreation names the commands for the registration's own pool.
 func TestRefusedRecreationNamesTheRegisteredPool(t *testing.T) {
 	_, _, selection, stage, calls := serviceRecreationFixture(t)

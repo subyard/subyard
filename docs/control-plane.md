@@ -345,7 +345,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `host.sync.status`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `access.list`, `host.check`, `host.sync.status`, `host.sync.history`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 credential values keep their dedicated transport rather than treating human
@@ -438,12 +438,22 @@ stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effe
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
 own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
-pinned SSH keys and the age of their cached inventories without contacting them. `yard.readiness`
+pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
+(`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
+revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
+at most 256 KiB of it, parses it as untrusted input and computes the fingerprints itself. `host.check`
+(`host-check-v1`) returns the host preflight findings and the available root access, also before the
+first `init`. `yard.readiness`
 (`yard-readiness-detail-v1`) returns the recorded findings of the session's yard and requests the
 background refresh when they are not current. A finding or refusal names its repair only through
 `rpcHandler.repair`, which applies the same form admission as `operation.plan`. `host.sync.status`
 (`host-sync-status-v1`) observes sanitized Git registration and redacted credential metadata offline;
-it does not fetch or expose checkout paths, credentials or payloads. `credential.status`
+it names the changed files of the checkout, but does not fetch or expose the checkout's location,
+credentials or payloads. `host.sync.history` (`host-sync-history-v1`) lists the commits of that
+checkout and the settings they change. Its bounded Git reader in `internal/configsync` ignores the
+operator's Git configuration and runs no command that the checkout's own configuration names; only
+an explicit `refresh` contacts the registered remote, with the operator's Git configuration, as
+`config sync status` does, but without a passphrase or password prompt. `credential.status`
 (`credential-trust-v1`) adds public key fingerprints of this host and its peers, the connected host
 behind a peer and a class of its last sync error, never the error text. `session.prepare`
 (`session-prepare-v1`) resolves an explicit host/yard/project into a fixed launch descriptor without
@@ -455,6 +465,18 @@ desktop client and RPC transport. The CLI boundary decodes requests, verifies th
 context, reloads persisted configuration where required, converts query errors and enforces response
 frame limits. Existing domain operations remain in `internal/application`; `internal/rpc` owns the
 framed protocol and session lifecycle.
+
+`root-authorization-v1` adds `privilege` to the plans of init, provision and resource bring-up: whether
+they use root on the host, in which steps, and how the session would get it.
+`reconcileruntime.Runtime.StageRoot` is the only table of init's root stages. It judges each pending
+stage by the present state, and a fact it cannot read counts as root. A stage behind an unfinished one
+counts only if it is not converged now. Init asks once before its first change when a root step is
+known. A stage that only then turns out to need root asks right before it: earlier stages stay done
+and repeating the command continues there. Root work that the table missed never waits for an answer
+nobody can give: without an operator terminal, `require_root` and `host_sudo` fail at once unless
+root needs no prompt, and the stage ends as the same typed refusal. At a terminal they name the work
+and ask there. `application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
+`StageRoot`; a profile's owner hook declares `owner_service_root`.
 
 `yard-bootstrap-v1` allows an exact `init --profile <preset>` plan to specify `targetYard` on an
 existing owner session. The native loader assesses the preset and absent definition without
@@ -506,23 +528,31 @@ Independent load stages merge their causes into one stable collection.
 Configuration diagnostics guarantee that no setting value, secret or absolute path is printed,
 including the retired-template guidance; that every typed code renders its fixed text and next
 step, with next steps printed only for config commands (the alias-repair retry applies to every
-command); and that all refusals within a stage are
-reported in stable order. A refusal can hide a later stage only along these edges, each
-named in the loader code:
+command); and that all refusals are reported in stable order. `config.Load` returns each of them as a
+`LoadError`, whose own text keeps this guarantee for every caller, and several in one
+`domain.Refusals`.
+
+A refused assignment leaves its setting unknown, never at the value of a lower layer, until a
+higher layer assigns it. A shipped default expanded from that setting is unknown too. A check is
+skipped, without a message, only when it needs an unknown setting; every other check runs. The
+loader code names the edges along which a refusal hides another one:
 
 - D1: the bootstrap chain, including command alias conflicts, stops at its first failed step.
-- D2: yard identity (name, registration, template) resolves before sources are selected.
-- D3: source files apply in precedence order. A refused file contributes its independent findings
-  and leaves its values unapplied. Evaluation continues through the remaining source files.
+- D2: yard identity (name, registration, template) resolves before the effective settings. An
+  invalid name stops the load at once; an unknown yard or template stops it after the refusals of
+  the source files and the command.
+- D3: a refused line of a settings file affects only its own setting. A file that cannot be read,
+  or a line that can hide others (no variable name, or a quote that joins lines), leaves every
+  setting that file may assign unknown. A refused addition or removal of profiles leaves the
+  profile selection unknown, because every layer takes part in it.
 - D4: native target discovery covers source and command-override refusals only.
-- D5: unresolved integration roots select nothing for later checks.
-- D6: any earlier refusal (command override, asset source, integration, role or profile
-  constraint) skips profile resolution, which only adds shipped package integrity refusals.
+- D5: an unresolved integration selection skips the integration listener ports and the host links
+  derived from it.
+- D6: a refused profile, or one whose policy settings are unknown, skips only its listener ports.
 - D7: within a check, the SSH port range follows its parse, path checks follow an absolute path,
   the disk minimum follows its size parse and CPU validation follows its resolution.
-- D8: any refusal up to the context skips saved endpoints, derived ports and all collisions.
-- D9: a derived-port source failure skips collisions and the web preview check.
-- D10: an unreadable saved resource endpoint skips only collisions of the unset listener ports it
+- D8: a port derived from an unknown or invalid port is itself unknown.
+- D9: an unreadable saved resource endpoint skips only collisions of the unset listener ports it
   would provide (every unset profile listener when the resource metadata itself is unreadable);
   explicit ports keep their collisions.
 
@@ -791,8 +821,7 @@ tools, host power) are repaired as usual; the test-yard route-consumer owner doe
 deferral. The other yards are still assessed
 and repaired. Any other refusal keeps every refusal, pending ones included, as one observation
 failure; a yard refused before its assessment, or more than 256 pending yards, cannot be
-deferred, and the refusal names `yard migrate --check`. An ordinary update, or a prospective
-source publication, does not defer: it stops before activation with the pending refusals and
+deferred, and the refusal names `yard migrate --check`. An ordinary update does not defer: it stops before activation with the pending refusals and
 their next steps. A gate whose inspection still reports any owner's activation drift is never pending
 configuration. The engine reports deferred findings as one bounded warning while other release work remains; when
 the active, completed release has no other work, each finding is its own
@@ -901,8 +930,7 @@ RPC execution prints the listing and commands without running in-process inits. 
 integration settings, no init steps are added.
 When a running yard's repair would change installed integration state while its integration
 configuration awaits init, materialized-config activation also inspects that desired
-configuration read-only, as `yard integration status` does; a planned source publication is
-inspected through its prospective files. This happens in every observation of the repair,
+configuration read-only, as `yard integration status` does. This happens in every observation of the repair,
 including planning and `--check`, so a refusal precedes any effect. An ownership conflict the guest
 reports there, such as changed owned fields of a deselected integration, refuses the repair:
 restoring the installed state first would let the following init retire the operator's change.
@@ -963,7 +991,10 @@ Remote CLI updates use the same owner-side flow. An RPC execution, including an
 exact pinned plan, authorizes only its stored plan and never extends consent to
 the follow-up. It returns `transition_required` with the active release, pending
 readiness and remaining plan; the controller must request and authorize a fresh
-operation plan. `update --check` is read-only, including with `--version VERSION`
+operation plan. A session whose release is no longer the active one refuses to plan
+or execute with `owner_context_changed`, so the controller first opens a new session.
+The result of a completed operation names this and other remaining needs, such as a
+host reboot, in `output.followUps`. `update --check` is read-only, including with `--version VERSION`
 and `--json`. It does not activate a release or create an update-history attempt.
 RPC refuses to plan it. What an RPC operation prints goes to the owner's stderr, never into the frames.
 
@@ -1592,7 +1623,7 @@ reconciliation require an update to supported tooling.
 The [runtime installer](../scripts/install-runtime-release.sh) verifies, unpacks and publishes an
 immutable candidate. It may create the first `current` link during a clean bootstrap, but it does
 not activate an update, perform rollback, or invoke mutating `_migrate` verbs. Installed update,
-same-version retry, source import and explicit rollback all use the candidate-owned
+same-version retry and explicit rollback all use the candidate-owned
 `_release-transition` process contract. Rollback is a newly inspected `activate-previous` goal and
 requires an intact retained runtime within its compatibility horizon.
 
@@ -1684,8 +1715,8 @@ successor. Links and completed ledger bytes stay unchanged. Replacement chains, 
 excluded. The protocol does not reconstruct original inputs from a hash or reset settings.
 
 Historical migration-bearing owner replacement used `migration-owner-capabilities` and
-`migration-ledger-owner-replacement-v1`. The current engine retains the capability probe and
-reads its immutable receipts under `release-transition/migration-owner/v1/transactions` and
+`migration-ledger-owner-replacement-v1`. The current engine refuses that probe as an invalid
+request and still reads its immutable receipts under `release-transition/migration-owner/v1/transactions` and
 successor completion records. Receipt validation binds the exact official Linux amd64 v0.21.0
 manifest and registry, canonical predecessor and initial successor, frozen projection/checkpoint,
 completed evidence and any retained source/previous-release transactions. These references remain
@@ -1843,7 +1874,9 @@ configuration repair and source-history assessment, ignore `migrations/state.jso
 `migrations/transactions/` without reading or deleting them. There is no V1 mutation gate;
 stray V1 files are repaired manually if needed. Current tooling refuses an unfinished V2
 `legacy-v1-import` journal with `compatibility ingress operation is unavailable` before writes,
-including retained-owner inspection, resume or replacement. Completed V2 legacy provenance,
+including retained-owner inspection, resume or replacement. No current release imports a source
+installation: the engine refuses a source ingress request, and an unfinished journal that records
+source-import steps, before writes. Completed V2 legacy provenance,
 evidence, recovery bindings,
 history checkpoints and projections retain their existing validation and readers. The static
 `config/migrations.json` header remains for old released callers' actionable refusal.
@@ -2156,16 +2189,18 @@ journal copy remains. Full uninstall removes them. Add `--runtime-root` on a hos
 Below the [update boundary](reference/legacy-migration-support.md#approved-support-boundary),
 releases after v0.42.x refuse replacement while the installed source is from v0.11.0 to below
 v0.36.0. For generic newer-release recovery described above, `$VERSION` must name v0.42.0 or a later
-v0.42.x fix release, or v0.28.1 when the installed release is below v0.28.0. This does not include the v0.11.1 and v0.17.3 defects: their older,
-matching-registry recovery releases and commands are listed below. After recovery, run the chain the refusal prints.
+v0.42.x fix release, or v0.28.1 when the installed release is below v0.28.0. This does not include the v0.11.1, v0.17.3 and v0.21.0 defects: the refusal
+prints the installer command of their older, matching-registry recovery releases. After recovery, run the chain the refusal prints.
 
 An older or equal version, `--rollback`, `--force`, and an experimental owner keep the exact-target refusal, as do source
 migrations and the v0.11.1, v0.17.3 and v0.21.0 owners with their own historical contracts.
 An explicit `--version` with an unfinished journal and an installed release from v0.11.0 to
 below v0.36.0 returns `source-anchor-required` before selecting another candidate, together with
 the installed owner's inspection refusal or operator-action blockers when it reports them. Its
-`next:` first finishes the installed owner's journal, then takes the remaining hops. Plain `yard update`
-keeps exact-owner resume and its existing recovery hints. The current engine creates neither
+`next:` first finishes the installed owner's journal, then takes the remaining hops. For v0.11.1, v0.17.3
+and v0.21.0 it also names the historical installer to run if plain `yard update` stays blocked. Plain `yard update`
+keeps exact-owner resume; when the installed owner is blocked, it adds the same refusal to the owner's
+blockers. The current engine creates neither
 v0.11.1 post-activation superseded archives nor migration-owner replacements and does not delegate
 v0.17.3 activation repair. It continues to read their retained evidence. The candidate refuses a journal that
 already superseded another, a live recovery reservation, and links the journal does not allow.
@@ -2227,8 +2262,9 @@ PATCH_VERSION=0.11.2
 The installer is interactive by default; review its replacement plan. Preserve journals,
 ledgers, transaction evidence and runtime links until recovery completes. Then take the
 chain the refusal prints. The current release only reads the retained
-superseded archives; with an explicit `--version` it refuses this unfinished below-anchor
-installation with `source-anchor-required`.
+superseded archives; it refuses this unfinished below-anchor installation with
+`source-anchor-required` and prints this pinned installer command.
+Without `--version` the installer would select the latest release, which refuses again.
 
 Published v0.17.3 can reopen completed settings inspection during a same-release activation repair:
 a zero-step `reconciling` journal reports one `yard.<name>` unsupported-template blocker.
@@ -2245,9 +2281,8 @@ yard migrate --check
 
 Then run `yard update --version 0.28.1`, `yard update --version 0.42.0` and `yard update`. The installed v0.17.3 launcher cannot
 perform the delegated repair. Preserve settings, authorization and transaction evidence.
-The current caller keeps its historical retry hints, but its engine cannot delegate this repair;
-with an explicit `--version` it refuses the unfinished below-anchor installation with
-`source-anchor-required`. These two recoveries require their historical registries, which differ
+The current release cannot delegate this repair; it refuses the unfinished below-anchor
+installation with `source-anchor-required` and prints the pinned v0.18.6 installer command. These two recoveries require their historical registries, which differ
 from v0.28.x and the current release.
 
 Destructive activation owners can implement `V2ActivationPreflighter`. After consent, the transition
@@ -3397,6 +3432,10 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
   Scoped disable and yard rename invoke only that profile's `--remove` with scope `profile`,
   carrying metadata bindings for its declared managed paths so replacement artifacts fail stale
   guards before deletion.
+- `owner_service_root: true` (requires `owner_service`) says that the hook may change the host as
+  root. Core then runs it with `--check-root` before an apply: exit 0 means that applying now needs no
+  root, 1 that it does; any other result counts as root. The check changes nothing and never asks.
+  Without the declaration core expects no root work from the hook.
 - `init_refresh: true` (requires `owner_service`) asks for a best-effort refresh on every
   `yard init` except `--configs`: after the reconcile stages are applied, or without them when
   init is converged, including a no-op init. Core runs `--init-refresh` once per

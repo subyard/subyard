@@ -79,35 +79,16 @@ Planned paths are logical labels. The adapter binds them to absolute paths befor
 journal/recovery work and native compare-and-swap. Diagnostics keep the yard,
 relative source, role, key and line without rendering assignment values.
 
-Fresh and prospective inspection, journal observation and source-import waiting
-share a layout observation boundary. Prospective views never fall through to a
-physical root identity check. Resume and pre-apply checks use fresh native reads,
-including inherited ownership, so an earlier prospective overlay cannot mask late
-drift. The source-import waiting decision itself uses only existence/layout facts.
+Fresh inspection and journal observation share a layout observation boundary.
+Resume and pre-apply checks use fresh native reads, including inherited ownership.
 Native ownership, symlink, no-create, fsync/rename and CAS checks remain adapter
 contracts. Journal, ledger, checkpoint and recovery encodings are unchanged;
 logical snapshot fixtures characterize the existing resource digest bytes.
 
-Release activation can implement `V2SourceActivationPlanner` to assess its Desired
-state from the prepared source, final settings view and exact owner before-state
-before the original consent grant. Owners project their registration and backend
-changes through their own contracts. The view grants no authority and does not
-replace native Actual or Converged observations. After source verification, the
-whole activation Desired vector must match the approved scope; each owner is
-checked again before and after reconciliation. Restart reconstructs the same
-scope from bound inputs. A completed historical checkpoint grants no new work.
-
-`V2PreparedInputPaths` describes finite captured inputs for discovery and presence.
-`V2PreparedInputReader` returns exact bytes only for a matched captured input;
-matched absence and errors remain authoritative. Final settings overlays forward
-this contract. `LoadOptions.ProspectiveFiles` uses the native prospective reader;
-its `ReadPreparedInput` callback resolves captured snapshots only when the loader
-requests them, preserving logical provenance and native layer grammar.
-Unconsumed archive and QA inputs are not read during activation planning.
-Captured imported assets use the ingress reader's existing per-file byte, inode,
-ownership and mode guards. Persistent settings retain their own reader limits;
-uncaptured assets retain `MaterializedAsset.ReadSource`. Planning reads captured snapshots without temporary
-draft copies; native prospective snapshot bounds and identity checks still apply.
+`LoadOptions.ProspectiveFiles` uses the native prospective reader; its
+`ReadPreparedInput` callback resolves captured snapshots only when the loader
+requests them, preserving logical provenance and native layer grammar. Native
+prospective snapshot bounds and identity checks still apply.
 
 For activation and reconciliation operations, the CLI retains the full projected
 native integration plan before consent, including instance identity, ownership,

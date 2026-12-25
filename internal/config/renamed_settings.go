@@ -55,29 +55,21 @@ type RenamedSettingsPlan struct {
 // does not assign the current name. An introduced setting applies to such a
 // registration when no local, Git, host or shared settings file assigns it.
 // Anything else is left to ordinary configuration loading and its diagnostics.
-func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles) (RenamedSettingsPlan, error) {
+func (settings Catalog) PlanRenamedSettings(home string) (RenamedSettingsPlan, error) {
 	plan := RenamedSettingsPlan{}
 	if len(settings.renamed) == 0 && len(settings.introduced) == 0 {
 		return plan, nil
 	}
 	read := func(path string) (PersistentFileSnapshot, error) {
-		snapshot, handled, err := files.snapshot(path)
-		if !handled && err == nil {
-			snapshot, err = ReadPersistentFileSnapshot(home, path)
-		}
+		snapshot, err := ReadPersistentFileSnapshot(home, path)
 		if errors.Is(err, os.ErrNotExist) {
 			return PersistentFileSnapshot{}, nil
 		}
 		return snapshot, err
 	}
-	var yards []string
-	if files != nil && files.Yards != nil {
-		yards = slices.Clone(files.Yards)
-	} else {
-		var err error
-		if yards, err = YardNames(home); err != nil {
-			return plan, err
-		}
+	yards, err := YardNames(home)
+	if err != nil {
+		return plan, err
 	}
 	var refusals []error
 	// One host-wide refusal for every yard; Apply checks each target again under the root lock.
@@ -92,8 +84,7 @@ func (settings Catalog) PlanRenamedSettings(home string, files *ProspectiveFiles
 			refusals = append(refusals, err)
 			continue
 		}
-		// A projected file without a native identity is planned by its own owner.
-		if !expected.Exists || expected.Identity == (PersistentFileIdentity{}) {
+		if !expected.Exists {
 			continue
 		}
 		values, lines, counts := map[string]string{}, map[string]int{}, map[string]int{}

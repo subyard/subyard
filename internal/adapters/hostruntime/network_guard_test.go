@@ -624,3 +624,14 @@ func TestNetworkGuardSendsAManagedBridgeToInit(t *testing.T) {
 		t.Fatalf("bridge-only refusal = %v, want %q", err, want)
 	}
 }
+
+func TestRebootRequiredLeavesOutTheGuardThatNeedsInit(t *testing.T) {
+	for reminder, want := range map[string]string{
+		"": "", NetworkManagerUnboundReminder: "",
+		NetworkManagerRebootReminder: NetworkManagerRebootReminder, NetworkManagerUnreadReminder: NetworkManagerUnreadReminder,
+	} {
+		if got := RebootRequired(reminder); got != want {
+			t.Errorf("%q: %q", reminder, got)
+		}
+	}
+}

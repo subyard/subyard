@@ -20,6 +20,13 @@ const (
 )
 
 func (runtime Runtime) ensureNetworkPolicy(ctx context.Context) error {
+	// Another command may have changed the policy since the network-policy stage;
+	// applying it can restart a VM whose CPU weight only root can set.
+	if runtime.AuthorizeRoot != nil {
+		if err := runtime.authorizeRoot(ctx, runtime.networkPolicyRoot(ctx)); err != nil {
+			return err
+		}
+	}
 	return runtime.ensureNetworkPolicyWith(ctx, runtime.NetworkPolicy.Ensure)
 }
 

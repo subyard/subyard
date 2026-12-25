@@ -215,7 +215,7 @@ func (loaded Loaded) withProfileLevels(levels []ProfileLevel) (Loaded, error) {
 	if err := validateProfileConstraints(configDir, yard, loaded.Environment); err != nil {
 		return Loaded{}, err
 	}
-	selection, err := resolveEnvironmentProfiles(configDir, yard, loaded.Environment, loaded.Catalog, levels)
+	selection, err := resolveEnvironmentProfiles(configDir, yard, loaded.Environment, loaded.Catalog, levels, nil)
 	if err != nil {
 		return Loaded{}, err
 	}

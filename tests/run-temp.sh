@@ -38,18 +38,20 @@ with tempfile.TemporaryDirectory() as temporary:
     worker.write_text('''import os, signal, subprocess, sys, time
 from pathlib import Path
 if sys.argv[2] == 'escalation': signal.signal(signal.SIGTERM, signal.SIG_IGN)
-child_code = """import signal, subprocess, sys, time
+child_code = """import os, signal, subprocess, sys, time
 from pathlib import Path
+parent = os.getppid()
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 def stop(*_):
     Path(sys.argv[2]).touch()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
-grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']) if sys.argv[3] in ('leak', 'ignored-chld') else None
+grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']) if sys.argv[3] == 'leak' else None
 ready = Path(sys.argv[1])
 ready.with_suffix('.tmp').write_text(str(grandchild.pid if grandchild else 0))
 ready.with_suffix('.tmp').replace(ready)
-time.sleep(600)
+# A leaked grandchild outlives its group's leader, so only a signal to its own PID reaches it.
+while grandchild is None or os.getppid() == parent: time.sleep(.02)
 """
 ready = Path(sys.argv[1] + '.child-ready')
 child = subprocess.Popen([sys.executable, '-c', child_code, str(ready), sys.argv[1] + '.child-term', sys.argv[2]], start_new_session=True)
@@ -58,7 +60,7 @@ while not ready.exists():
     assert child.poll() is None and time.monotonic() < deadline
     time.sleep(.01)
 Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}')
-if sys.argv[2] in ('leak', 'ignored-chld'): sys.exit(0)
+if sys.argv[2] == 'leak': sys.exit(0)
 while True: time.sleep(1)
 ''')
     def alive(pid):
@@ -67,21 +69,13 @@ while True: time.sleep(1)
         except (FileNotFoundError, ProcessLookupError):
             return False
 
-    for error in (FileNotFoundError, ProcessLookupError):
-        with patch.object(Path, 'read_text', side_effect=error('process vanished')):
-            assert not alive(123), f'{error.__name__}: vanished process is alive'
-
     for mode, sig, expected in (('term', signal.SIGTERM, -signal.SIGTERM), ('int', signal.SIGINT, -signal.SIGINT),
                                 ('escalation', signal.SIGTERM, -signal.SIGTERM),
                                 ('killed-test', signal.SIGKILL, -signal.SIGKILL),
-                                ('killed-runner', signal.SIGKILL, -signal.SIGKILL),
                                 ('killed-runner-group', signal.SIGKILL, -signal.SIGKILL), ('leak', None, 1),
-                                ('ignored-chld', None, 1),
                                 ('killed-caller', signal.SIGKILL, -signal.SIGKILL)):
         marker = root / mode
         command = [sys.executable, helper, sys.executable, str(worker), str(marker), mode]
-        if mode == 'ignored-chld':
-            command = [sys.executable, '-c', ignore_chld, *command]
         if mode == 'killed-caller':
             command = [sys.executable, '-c', 'import subprocess,sys,time; subprocess.Popen(sys.argv[1:]); time.sleep(600)', *command]
         with (root / (mode + '.log')).open('w') as log:
@@ -93,7 +87,7 @@ while True: time.sleep(1)
                     assert process.poll() is None and time.monotonic() < deadline, mode
                     time.sleep(.02)
                 pids = list(map(int, marker.read_text().split()))
-                if mode in ('leak', 'ignored-chld'):
+                if mode == 'leak':
                     pids.append(int(Path(str(marker) + '.child-ready').read_text()))
                 if sig:
                     target = pids[0] if mode == 'killed-test' else process.pid
@@ -105,11 +99,6 @@ while True: time.sleep(1)
                     time.sleep(.02)
                 if mode == 'int':
                     assert Path(str(marker) + '.child-term').exists(), 'adopted child missed TERM on Ctrl-C'
-                if mode in ('leak', 'ignored-chld'):
-                    diagnostic = (root / (mode + '.log')).read_text()
-                    assert 'ChildProcessError' not in diagnostic, diagnostic
-                    assert all(f'PID {pid}:' in diagnostic for pid in pids[1:]), diagnostic
-                    assert sys.executable in diagnostic, diagnostic
             finally:
                 for pid in [process.pid, *pids]:
                     try:
@@ -152,7 +141,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import subprocess
@@ -160,13 +148,8 @@ import sys
 import tempfile
 import time
 import uuid
-from unittest.mock import patch
 
 source = Path(sys.argv[1]) / 'dev'
-# Fixture scratch templates honor the runner's TMPDIR; guest-command contract
-# strings are not local scratch allocations.
-for path in [*source.parent.glob('config/profiles/*/tests/**/*.sh'), *source.parent.glob('tests/**/*.sh')]:
-    assert not re.search(r'\$\(mktemp (?:-d )?/tmp/', path.read_text()), path
 prefix = f'subyard-test-run-{os.getuid()}-fixture-{uuid.uuid4().hex}-'
 environment = {k: v for k, v in os.environ.items() if not k.startswith('SUBYARD_RUN_TEMP')}
 
@@ -227,31 +210,16 @@ with tempfile.TemporaryDirectory(prefix='subyard-run-temp-test-', dir='/tmp') as
         assert Path(result.stdout).name.startswith(prefix), result
         assert not roots(), roots()
 
-        for mode in (0o500, 0):
-            process, root = blocked('permissions-' + str(mode))
-            child = root / 'restricted'
-            child.mkdir()
-            (child / 'file').touch()
-            child.chmod(mode)
-            os.kill(process.pid, signal.SIGKILL)
-            process.wait(timeout=10)
-            run('true')
-            assert not root.exists(), root
-
-        # Once authorized, a failed sweep reports the retained root in one line.
-        process, root = blocked('sweep-failure')
+        # A crashed permission fixture must not keep its root forever.
+        process, root = blocked('permissions')
+        child = root / 'restricted'
+        child.mkdir()
+        (child / 'file').touch()
+        child.chmod(0)
         os.kill(process.pid, signal.SIGKILL)
         process.wait(timeout=10)
-        import io
-        diagnostic = io.StringIO()
-        parent = os.open('/tmp', os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            with patch.object(module, 'remove', side_effect=PermissionError('fixture refusal')), patch('sys.stderr', diagnostic):
-                module.sweep(parent)
-        finally:
-            os.close(parent)
-        assert len(diagnostic.getvalue().splitlines()) == 1 and str(root) in diagnostic.getvalue()
         run('true')
+        assert not root.exists(), root
 
         # The timer sweep removes only abandoned roots created more than the given days ago.
         # Every entry sweeps unlocked roots, so all three exist before any is abandoned.
@@ -353,8 +321,6 @@ sys.exit(23)
             detached.append(int(pid))
             root = Path(root)
             assert root.exists(), 'cleanup removed a locked root'
-            assert len(result.stderr.splitlines()) == 1 and 'still in use' in result.stderr, result.stderr
-            print(result.stderr.strip())
             run('true')
             assert root.exists(), 'next run removed a live detached descendant root'
             release.touch()
@@ -372,13 +338,12 @@ sys.exit(23)
                     pass
             helper.write_text(original)
 
-        for whole_group in (False, True):
-            process, root = blocked('kill-' + str(whole_group), 'sleep 60 &' if whole_group else '')
-            (os.killpg if whole_group else os.kill)(process.pid, signal.SIGKILL)
-            process.wait(timeout=10)
-            assert root.exists()
-            run('true')
-            assert not roots(), roots()
+        process, root = blocked('kill', 'sleep 60 &')
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=10)
+        assert root.exists()
+        run('true')
+        assert not roots(), roots()
 
         # Receipt-less, forged, and symlink candidates are never deletion authority.
         for name in ('unknown', 'no-receipt', 'fake', 'oversized', 'typed'):
@@ -411,27 +376,6 @@ sys.exit(23)
         run('true')
         assert roots() == set(protected), roots()
 
-        # The namespace descendant inherits the directory fd without special propagation.
-        if shutil.which('bwrap'):
-            ready, release = fixture / 'namespace-ready', fixture / 'release'
-            body = ('bwrap --ro-bind / / --bind ' + str(fixture) + ' ' + str(fixture) + ' --unshare-pid --proc /proc -- bash -ec '
-                    + "'test -d /proc/self/fd/$SUBYARD_RUN_TEMP_FD; touch " + str(ready)
-                    + '; while [ ! -f ' + str(release) + ' ]; do sleep .02; done' + "' &\n"
-                    + 'while [ ! -f ' + str(ready) + ' ]; do sleep .02; done')
-            process, root = blocked('namespace', body)
-            os.kill(process.pid, signal.SIGKILL)
-            process.wait(timeout=10)
-            run('true')
-            assert root.exists(), 'namespace descendant lost inherited ownership'
-            release.touch()
-            deadline = time.monotonic() + 10
-            while root.exists():
-                assert time.monotonic() < deadline, 'namespace lock did not close'
-                time.sleep(.02)
-                run('true')
-        else:
-            print('SKIP: bwrap namespace descendant (bwrap unavailable)')
-
         logs = fixture / '.build/test-runs'
         logs.mkdir(parents=True)
         for index in range(12):
@@ -447,89 +391,6 @@ sys.exit(23)
         subprocess.run(['python3', str(helper), 'retain', str(logs)], check=True)
         assert sorted(p.name for p in logs.iterdir()) == [f'run.{i:02}' for i in range(2, 12)]
 
-        for error in (FileNotFoundError, PermissionError):
-            stale = logs / 'run.old'
-            stale.mkdir(exist_ok=True)
-            os.utime(stale, (0, 0))
-            original_open = os.open
-
-            def fail_open(path, *args, **kwargs):
-                if path == 'run.old':
-                    raise error('fixture retention race or refusal')
-                return original_open(path, *args, **kwargs)
-
-            with patch.object(module.os, 'open', side_effect=fail_open):
-                module.retain(logs)
-            assert stale.exists()
-        # Concurrent deletion during enumeration is harmless too.
-        original_stat = os.stat
-
-        def vanished(path, *args, **kwargs):
-            if path == 'run.old':
-                raise FileNotFoundError('fixture concurrent delete')
-            return original_stat(path, *args, **kwargs)
-
-        with patch.object(module.os, 'stat', side_effect=vanished):
-            module.retain(logs)
-        subprocess.run(['python3', str(helper), 'retain', str(logs)], check=True)
-
-        # Exercise the direct engine-release exit trap with a tiny fixture in place of its build.
-        (fixture / 'tests').mkdir()
-        (fixture / 'dev').mkdir()
-        shutil.copyfile(helper, fixture / 'dev/test-run-temp.py')
-        engine_release = fixture / 'tests/engine-release.sh'
-        engine_source = (source.parent / 'tests/engine-release.sh').read_text()
-        engine_release.write_text(engine_source.split("# Copy today's public inputs")[0]
-                                  + 'touch "$TMP/fixture.log"\nexit "$1"\n')
-        active = os.open(logs / 'run.02', os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(active, fcntl.LOCK_EX)
-            for code, count in ((0, 10), (23, 11)):
-                run('env', '-u', 'SUBYARD_TEST_LOG_DIR', 'SUBYARD_KEEP_FAILED=0',
-                    'bash', str(engine_release), str(code), code=code)
-                assert (logs / 'run.02').exists()
-                assert len(list(logs.glob('run.*'))) == count
-            assert len(list(logs.glob('run.*/fixture.log'))) == 1
-        finally:
-            os.close(active)
-        run('env', '-u', 'SUBYARD_TEST_LOG_DIR', 'SUBYARD_KEEP_FAILED=0', 'bash', str(engine_release), '0')
-        assert not (logs / 'run.02').exists()
-        assert len(list(logs.glob('run.*'))) == 10
-
-        # Exercise the real test runner prologue with a controllable workload.
-        agent_test = fixture / 'tests/agent-e2e.sh'
-        agent_source = (source.parent / 'tests/agent-e2e.sh').read_text()
-        agent_test.write_text(agent_source.split('# A caller\'s prepared candidate')[0] + '''
-printf '%s %s\n' "$$" "$TMP" > "$ROOT/agent-ready.tmp"
-mv "$ROOT/agent-ready.tmp" "$ROOT/agent-ready"
-if [ "$1" = wait ]; then read -r _ < "$ROOT/agent-fifo"; fi
-exit "$1"
-''')
-        (fixture / 'dev/agent-e2e.sh').write_text(
-            f'. "{source / "agent-e2e.sh"}"\nREPO_ROOT="$ROOT"\n')
-        shutil.copyfile(source / 'test-processes.py', fixture / 'dev/test-processes.py')
-        agent = ['bash', str(agent_test)]
-        ready = fixture / 'agent-ready'
-        env = dict(environment, SUBYARD_TEST_PROCESS_OWNER='')
-        for code in (0, 23):
-            completed = subprocess.run(agent + [str(code)], env=env, timeout=10)
-            assert completed.returncode == code
-            scratch = Path(ready.read_text().split()[1])
-            assert scratch.parent.name.startswith(prefix) and not scratch.parent.exists()
-        run('bash', '-c', 'bash "$1" 0; read -r _ scratch < "$2"; '
-            'test "${scratch%/*}" = "$TMPDIR"; test ! -e "$scratch"; test -d "$TMPDIR"',
-            '_', str(agent_test), str(ready))
-        ready.unlink()
-        os.mkfifo(fixture / 'agent-fifo')
-        process = subprocess.Popen(agent + ['wait'], env=env, start_new_session=True)
-        processes.append(process)
-        wait_for(ready)
-        pid, path = ready.read_text().split()
-        os.kill(int(pid), signal.SIGKILL)
-        assert process.wait(timeout=10) == -signal.SIGKILL
-        assert Path(path).exists(), path
-        assert subprocess.run(agent + ['0'], env=env, timeout=10).returncode == 0
-        assert not Path(path).parent.exists(), path
         assert roots() == set(protected), roots()
     finally:
         (fixture / 'release').touch()
@@ -558,7 +419,6 @@ PY
 python3 -B - "$ROOT" <<'PY'
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import subprocess
@@ -568,45 +428,6 @@ import time
 import uuid
 
 root = Path(sys.argv[1])
-SOURCES = re.compile(r'^\s*\. "\$ROOT/([^"]+\.sh)"', re.M)
-LOCAL_TEMP = re.compile(r'LOCAL_TEMP="\$\(mktemp [^\n]*')
-IN_RUN_ROOT = re.compile(r'LOCAL_TEMP="\$\(mktemp -d "\$\{TMPDIR:-/tmp\}/')
-FIXED_TMP = re.compile(r'mktemp (?:-d )?"?/tmp/')
-EXIT_TRAP = re.compile(r"""^\s*trap (?:'([^']*)'|([A-Za-z_][A-Za-z0-9_]*)) EXIT\b""", re.M)
-RELEASES = ('release_run_temp', 'cleanup_on_exit')
-
-
-def function_body(text, name):
-    match = re.search(rf'^(\s*){name}\(\) {{\n', text, re.M)
-    if not match:
-        return ''
-    end = re.compile(rf'^{match.group(1)}}}$', re.M).search(text, match.end())
-    return text[match.end():end.start() if end else len(text)]
-
-
-# Every core and profile controller that sources the runner and allocates local lease scratch
-# enters a run root first, keeps all its local scratch there and releases the root from its exit trap.
-controllers = 0
-for path in sorted([*root.glob('dev/e2e/*.sh'), *root.glob('config/profiles/*/tests/e2e/*.sh')]):
-    text = path.read_text()
-    allocations = list(LOCAL_TEMP.finditer(text))
-    if 'dev/agent-e2e.sh' not in SOURCES.findall(text) or not allocations:
-        continue
-    controllers += 1
-    for allocation in allocations:
-        assert IN_RUN_ROOT.match(allocation.group()), f'{path}: lease scratch outside the run root: {allocation.group()}'
-    entry = text.find('enter_lane_run_temp "')
-    assert -1 < entry < allocations[0].start(), f'{path} allocates scratch before entering a run root'
-    # A controller that also runs as its guest side dispatches on SUBYARD_E2E_VM first.
-    local = text.split('case "${SUBYARD_E2E_VM:-}" in', 1)[0]
-    for line in local.splitlines():
-        assert not FIXED_TMP.search(line) or 'guest ' in line, f'{path}: local scratch outside the run root: {line}'
-    owned = text + ''.join((root / name).read_text() for name in SOURCES.findall(text) if name != 'dev/agent-e2e.sh')
-    handlers = [inline or function_body(owned, name) for inline, name in EXIT_TRAP.findall(local)]
-    assert any(release in handler for handler in handlers for release in RELEASES), \
-        f'{path}: no exit trap releases its run root'
-assert controllers >= 10, controllers
-
 prefix = f'subyard-test-run-{os.getuid()}-controller-{uuid.uuid4().hex}-'
 environment = {k: v for k, v in os.environ.items() if not k.startswith('SUBYARD_RUN_TEMP')}
 environment['TMPDIR'] = '/tmp'

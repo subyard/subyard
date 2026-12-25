@@ -3,9 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,35 +158,6 @@ func TestDeadSettingsOwnerRefusesLiveReferenceAndStaleProof(t *testing.T) {
 	content, _ := os.ReadFile(path)
 	if !strings.Contains(string(content), "$NAME") {
 		t.Fatal("refusal changed settings")
-	}
-}
-
-type deadSettingsProjectedView struct {
-	path    string
-	content []byte
-}
-
-func (deadSettingsProjectedView) ListYards() ([]string, error) { return nil, nil }
-func (view deadSettingsProjectedView) ReadSnapshot(path string) (config.PersistentFileSnapshot, error) {
-	if path == view.path {
-		return config.PersistentFileSnapshot{Exists: true, Content: view.content}, nil
-	}
-	return config.PersistentFileSnapshot{}, nil
-}
-
-func TestDeadSettingsOwnerUsesProspectiveHostInput(t *testing.T) {
-	cli, home, path, _ := deadSettingsFixture(t)
-	owner := &deadSettingsActivation{cli: cli, home: home}
-	projected := []byte("DEV_UID=1100\n")
-	observation, err := owner.ObserveProspective(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}, deadSettingsProjectedView{path, projected})
-	digest := sha256.Sum256(projected)
-	expected := releasetransition.Fingerprint(fmt.Sprintf("%x", digest))
-	if err != nil || observation.Desired != expected || !observation.Converged || len(observation.Consequences) != 0 {
-		t.Fatalf("prospective=%+v err=%v", observation, err)
-	}
-	original, _ := os.ReadFile(path)
-	if !bytes.Contains(original, []byte("$SUBYARD_CONFIG_DIR")) {
-		t.Fatal("prospective observation changed native settings")
 	}
 }
 

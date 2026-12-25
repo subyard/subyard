@@ -13,7 +13,7 @@ subyard_require_engine_context
 . "$SCRIPT_DIR/lib/host.sh"
 
 mode=apply
-case "${1:-}" in --startup-check) mode=startup ;; --check) mode=check ;; --remove) mode=remove ;; --pause) mode=pause ;; --resume) mode=resume ;; --yes|'') ;; *) die 'invalid GitHub broker lifecycle argument' ;; esac
+case "${1:-}" in --startup-check) mode=startup ;; --check) mode=check ;; --check-root) mode=check-root ;; --remove) mode=remove ;; --pause) mode=pause ;; --resume) mode=resume ;; --yes|'') ;; *) die 'invalid GitHub broker lifecycle argument' ;; esac
 yard="${SUBYARD_YARD:-default}"
 case "$yard" in ''|*[!a-zA-Z0-9_-]*) die 'invalid GitHub broker yard' ;; esac
 unit="subyard-github-$yard.service"
@@ -178,6 +178,8 @@ if [ "$mode" = startup ]; then
 fi
 
 if [ "$enabled" != 1 ]; then
+  # A deselected broker is removed without root.
+  [ "$mode" != check-root ] || exit 0
   if [ "$mode" = check ]; then
     [ ! -e "$unit_file" ] && [ ! -L "$unit_file" ] && [ ! -e "$runtime_file" ] && [ ! -e "$broker_engine" ] || exit 1
     if incus exec "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" -- getent passwd "$DEV_USER" >/dev/null 2>&1; then
@@ -237,6 +239,14 @@ fi
 [ ! -L "$unit_dir" ] && [ ! -L "$boot_dir" ] || die 'unsafe GitHub broker registration path'
 if [ -e "$unit_file" ]; then owned_service || die 'refusing to overwrite unmanaged GitHub broker service'; fi
 
+linger_enabled() { [ "$(loginctl show-user "$operator" -p Linger --value 2>/dev/null || true)" = yes ]; }
+# Exit 1 when apply needs root: to keep the user's services after logout or to start their manager.
+if [ "$mode" = check-root ]; then
+  [ "$(id -u)" != 0 ] || exit 0
+  linger_enabled && user_systemctl show-environment >/dev/null 2>&1 || exit 1
+  exit 0
+fi
+
 host_payload_current() {
   [ -f "$runtime_file" ] && cmp -s <(render_runtime) "$runtime_file" || return 1
   owned_service && cmp -s <(render_unit) "$unit_file" || return 1
@@ -253,7 +263,7 @@ if [ "$mode" = check ]; then
   host_payload_current || exit 1
   boot_registration_current || check_drift "$boot_reason"
   user_systemctl is-enabled --quiet "$unit" 2>/dev/null || exit 1
-  [ "$(loginctl show-user "$operator" -p Linger --value 2>/dev/null)" = yes ] || exit 1
+  linger_enabled || exit 1
   [ "${SUBYARD_PROFILE_STOPPED:-0}" != 1 ] || exit 0
   user_systemctl is-active --quiet "$unit" 2>/dev/null || check_drift unit-inactive
   guest_payload_current || exit 1
@@ -298,7 +308,7 @@ if [ "$payload_current" = 0 ]; then
   chmod 0644 "$unit_file.tmp"
   mv -f -- "$unit_file.tmp" "$unit_file"
 fi
-if [ "$(loginctl show-user "$operator" -p Linger --value 2>/dev/null || true)" != yes ]; then
+if ! linger_enabled; then
   host_sudo loginctl enable-linger "$operator"
 fi
 if ! user_systemctl show-environment >/dev/null 2>&1; then

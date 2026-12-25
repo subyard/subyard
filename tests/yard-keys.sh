@@ -141,6 +141,19 @@ SYSTEMCTL_ENABLED="$TMP/systemctl-enabled" \
 PATH="$TMP/bin:$PATH" \
 "$ROOT/scripts/install-keys-auto-sync.sh" --check \
   || fail 'credential timer convergence check did not rediscover the user systemd runtime'
+# Installing needs root only to enable lingering or to start the user manager.
+check_root() {
+  SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=0 SUBYARD_KEYS_RUNTIME_DIR="$1" EXPECTED_RUNTIME_DIR="$TMP/runtime" \
+    SYSTEMCTL_LOG="$TMP/check-root.log" SYSTEMCTL_ENABLED="$TMP/check-root-enabled" PATH="$2:$PATH" \
+    "$ROOT/scripts/install-keys-auto-sync.sh" --check-root
+}
+check_root "$TMP/runtime" "$TMP/bin" || fail 'a disabled credential timer alone asks for root'
+mkdir "$TMP/no-linger"
+ln -s "$TMP/bin/systemctl" "$TMP/no-linger/systemctl"
+printf '#!/bin/sh\necho no\n' > "$TMP/no-linger/loginctl"
+chmod +x "$TMP/no-linger/loginctl"
+if check_root "$TMP/runtime" "$TMP/no-linger"; then fail 'enabling lingering was reported as needing no root'; fi
+if check_root "$TMP/no-runtime" "$TMP/bin"; then fail 'starting the user manager was reported as needing no root'; fi
 
 cat > "$TMP/bin/sudo" <<'SH'
 #!/usr/bin/env bash

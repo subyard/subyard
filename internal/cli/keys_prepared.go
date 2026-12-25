@@ -36,6 +36,7 @@ func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstr
 	prepared.exactState = native.Binding
 	prepared.stepsComplete = len(native.Steps) != 0 && native.Binding != ""
 	prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(native.Steps) }
+	prepared.ownConsequences = true
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return native.Action, domain.ActionDelta{Changed: native.Changed, Consequences: slices.Clone(native.Consequences)}, nil
 	}

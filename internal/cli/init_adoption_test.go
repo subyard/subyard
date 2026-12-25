@@ -230,6 +230,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 	for _, scenario := range []string{"decline", "accept", "stopped", "partial-retry", "repeat", "skip-drift", "stale-native", "legacy-record", "legacy-record-decline", "legacy-leftover", "legacy-leftover-unreadable"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
+			program.effectiveUID = func() int { return 0 } // authorized: this test asks nobody for root
 			arguments := []string{"--adopt"}
 			if strings.HasPrefix(scenario, "legacy-") {
 				arguments = nil
@@ -902,7 +903,7 @@ func registeredIngressOwner(t *testing.T) (*migration.RegisteredYardMigration, *
 	loaded.Environment = maps.Clone(loaded.Environment)
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "sample"
 	fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: fake.Reconcile.Instance}
-	owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, Resources: resources, LoadTargets: func(context.Context, releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
+	owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, Resources: resources, LoadTargets: func(context.Context) ([]migration.RegisteredYardTarget, error) {
 		return []migration.RegisteredYardTarget{{Loaded: loaded, Runtime: runtime}}, nil
 	}}
 	return owner, fake, runtime, contracts
@@ -1046,7 +1047,7 @@ func registeredRefusalOwner(t *testing.T, execution *initExecution, fake *adopti
 	loaded.Environment = maps.Clone(loaded.Environment)
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "sample"
 	loaded.Settings = maps.Clone(loaded.Settings)
-	owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, Resources: resources, LoadTargets: func(context.Context, releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
+	owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, Resources: resources, LoadTargets: func(context.Context) ([]migration.RegisteredYardTarget, error) {
 		return []migration.RegisteredYardTarget{{Loaded: loaded, Runtime: runtime}}, nil
 	}}
 	fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: fake.Reconcile.Instance}
@@ -1353,8 +1354,8 @@ func TestRegisteredAdoptionBindingIsStableAcrossProcessLabels(t *testing.T) {
 		runtime.Yard.Paths.RepositoryRoot = "/proc/" + pid + "/fd/7"
 		runtime.Yard.Paths.ConfigDir = "/proc/" + pid + "/fd/7/config"
 		owner := *reference
-		owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
-			targets, err := load(ctx, view)
+		owner.LoadTargets = func(ctx context.Context) ([]migration.RegisteredYardTarget, error) {
+			targets, err := load(ctx)
 			for index := range targets {
 				targets[index].Runtime = runtime
 			}
@@ -1401,8 +1402,8 @@ func TestRegisteredMigrationOwnerStateDiagnostics(t *testing.T) {
 			owner, _, _ := registeredRefusalOwner(t, execution, native)
 			load := owner.LoadTargets
 			dependency := errors.New("private transport failure")
-			owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
-				targets, err := load(ctx, view)
+			owner.LoadTargets = func(ctx context.Context) ([]migration.RegisteredYardTarget, error) {
+				targets, err := load(ctx)
 				if err != nil {
 					return nil, err
 				}

@@ -72,11 +72,7 @@ func resolveLoadedIntegrations(values environment, tracker *settingTracker) (ref
 	// templates and a command override still refuse an unknown one.
 	assignments := tracker.assignments["CODING_TOOL_INTEGRATIONS"]
 	var unknown []string
-	persisted := false
-	if len(assignments) != 0 {
-		persisted = operatorSettingsLayer(tracker.layers[assignments[len(assignments)-1].Layer])
-	}
-	if persisted {
+	if tracker.integrationsSaved() {
 		filtered := requested[:0]
 		for _, id := range requested {
 			if !tracker.catalog.UnknownIntegration(values, id) {
@@ -115,6 +111,12 @@ func resolveLoadedIntegrations(values environment, tracker *settingTracker) (ref
 	values["CODING_TOOL_INTEGRATIONS"] = strings.Join(selection.Effective, " ")
 	tracker.integrations = selection
 	return refusal, nil
+}
+
+// integrationsSaved reports a selection from an operator settings file or Git source.
+func (tracker *settingTracker) integrationsSaved() bool {
+	assignments := tracker.assignments["CODING_TOOL_INTEGRATIONS"]
+	return len(assignments) != 0 && operatorSettingsLayer(tracker.layers[assignments[len(assignments)-1].Layer])
 }
 
 func codingToolsForbidden(values environment) bool {
@@ -159,9 +161,9 @@ func resolveIntegrationSelection(values map[string]string, requested []string, s
 	return result, err
 }
 
-// A batch can have unavailable metadata. Skip only the branch that needs it
-// and continue checking the remaining edges. A regular load stops on error.
-func walkIntegrationDependencies(values map[string]string, requested []string, result *IntegrationSelection, batch *localBatch) (bool, error) {
+// With known, metadata can be unknown: only the branch that needs it is skipped
+// and the remaining edges are still checked. Without it the walk stops on error.
+func walkIntegrationDependencies(values map[string]string, requested []string, result *IntegrationSelection, known *knownSettings) (bool, error) {
 	available := true
 	var refusals []error
 	visiting := make(map[string]bool)
@@ -175,7 +177,7 @@ func walkIntegrationDependencies(values map[string]string, requested []string, r
 			return fmt.Errorf("agent dependency cycle at %q", agent)
 		}
 		key := "AGENT_" + agent + "_DEPENDS"
-		if batch != nil && !batch.available(key) {
+		if known != nil && !known.available(key) {
 			available = false
 			return nil
 		}
@@ -186,7 +188,7 @@ func walkIntegrationDependencies(values map[string]string, requested []string, r
 			var err error
 			if seenDependencies[dependency] {
 				err = fmt.Errorf("duplicate dependency %q for agent %q", dependency, agent)
-			} else if batch != nil && !batch.integrationMetadataKnown(values, dependency) {
+			} else if known != nil && !known.integrationMetadataKnown(values, dependency) {
 				available = false
 			} else if !knownIntegration(values, dependency) {
 				err = fmt.Errorf("unknown dependency %q for agent %q", dependency, agent)
@@ -198,7 +200,7 @@ func walkIntegrationDependencies(values map[string]string, requested []string, r
 			}
 			seenDependencies[dependency] = true
 			if err != nil {
-				if batch == nil {
+				if known == nil {
 					return err
 				}
 				refusals = append(refusals, err)
@@ -212,11 +214,11 @@ func walkIntegrationDependencies(values map[string]string, requested []string, r
 		return nil
 	}
 	for _, agent := range requested {
-		if batch != nil {
-			if batch.catalog.RetiredIntegration(agent) {
+		if known != nil {
+			if known.catalog.RetiredIntegration(agent) {
 				continue
 			}
-			if !batch.integrationMetadataKnown(values, agent) {
+			if !known.integrationMetadataKnown(values, agent) {
 				available = false
 				continue
 			}

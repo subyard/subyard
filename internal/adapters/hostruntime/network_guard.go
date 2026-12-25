@@ -584,6 +584,15 @@ func LocalNetworkManagerReminder() string {
 	return ""
 }
 
+// RebootRequired returns a reminder that only asks for a reboot; an unbound
+// guard needs init first.
+func RebootRequired(reminder string) string {
+	if reminder == NetworkManagerUnboundReminder {
+		return ""
+	}
+	return reminder
+}
+
 // LocalNetworkManagerGuardRelevant: a guard exists and NetworkManager runs, so its read state
 // matters for reminders.
 func LocalNetworkManagerGuardRelevant() bool {

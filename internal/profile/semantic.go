@@ -77,6 +77,9 @@ func (definition *Definition) validateSemantic() error {
 		}
 
 	}
+	if definition.OwnerServiceRoot && definition.OwnerService == "" {
+		return errors.New("owner service root requires an owner service")
+	}
 	if definition.InitRefresh && definition.OwnerService == "" {
 		return errors.New("init refresh requires an owner service")
 	}
