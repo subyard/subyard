@@ -1067,3 +1067,68 @@ func TestLeaseStoreExpectedRecoveryStartsMatchingTargetAndDoesNotRestartIt(t *te
 		t.Fatalf("in-flight recovery retry = %#v, %v, %v", retrySlot, started, err)
 	}
 }
+
+// An update refuses new leases for a while. The refusal has a code that released
+// clients retry, holds without the store's lock, and ends by itself.
+func TestUpdateFenceRefusesNewLeasesUntilItsEnd(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, test := range []struct {
+		name, fence string
+		refused     bool
+	}{
+		{"no update", "", false},
+		{"running", fmt.Sprintln(now.Unix() + 120), true},
+		{"killed", fmt.Sprintln(now.Unix()), false},
+		{"changed clock", fmt.Sprintln(now.Unix() + 86400), false},
+		{"unreadable", "soon\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output strings.Builder
+			store := LeaseStore{Path: filepath.Join(testkit.TempDir(t), "leases.json"), SlotCount: 1, Now: func() time.Time { return now }}
+			if test.fence != "" {
+				testkit.WriteFile(t, store.Path+".update-until", []byte(test.fence), 0o600)
+			}
+			acquire := func() {
+				facade := Facade{Store: store, Output: &output, OnAcquire: func(_ context.Context, grant LeaseGrant, _ string) (LeaseGrant, error) { return grant, nil }}
+				if err := facade.Run("acquire-v3 subyard-pair client SHA256:key yard Project run tests " + fixturePublicKey(t) + " slot-001"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !test.refused {
+				acquire()
+				if !strings.Contains(output.String(), `"status":"ok"`) {
+					t.Fatalf("lease refused: %s", output.String())
+				}
+				return
+			}
+			if err := store.withLock(true, func(*LeasePool) error { acquire(); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			var response facadeResponse
+			if err := json.Unmarshal([]byte(output.String()), &response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != "capacity" || response.Reason != "disk" || response.Message != "Incus in the test yard is being updated" {
+				t.Fatalf("refusal = %s", output.String())
+			}
+		})
+	}
+}
+
+// The first query of an admission finds a stopped Incus; the refusal names it.
+func TestDiskTelemetryRefusalNamesAnIncusThatDoesNotAnswer(t *testing.T) {
+	for want, handler := range map[string]func() ([]byte, []byte, error){
+		"Incus in the test yard does not answer":                                 func() ([]byte, []byte, error) { return nil, nil, &CommandError{Name: "incus"} },
+		"test environment capacity: disk: builder storage telemetry unavailable": func() ([]byte, []byte, error) { return []byte("{}"), nil, nil },
+	} {
+		cfg := fixtureConfig(t)
+		rt := Runtime{Config: cfg, memoryProbe: func() (MemoryCapacity, error) { return MemoryCapacity{Available: 64 << 30}, nil },
+			Runner: &fakeRunner{handler: func(string, []string, []string, io.Reader) ([]byte, []byte, error) { return handler() }}}
+		store := LeaseStore{Path: filepath.Join(testkit.TempDir(t), "leases.json"), SlotCount: 1}
+		err := rt.admitBuild(context.Background(), store, LeaseGrant{}, 1<<30, 1<<30, &ImageRegistry{})
+		var capacity *CapacityError
+		if !errors.As(err, &capacity) || capacity.Resource != "disk" || err.Error() != want {
+			t.Errorf("refusal = %v, want %q", err, want)
+		}
+	}
+}

@@ -63,18 +63,49 @@ expect_failure() {
     E2E_VM_STATE_DIR="$TMP/pool"; mkdir "$E2E_VM_STATE_DIR"; store="$E2E_VM_STATE_DIR/leases.json"
     printf '{"slots":[{"state": "provisioning"}]}\n' > "$store"
     apt-get() {
-      [ "$1" = -s ] && { printf 'Inst incus\n'; return; }
-      [ "$1" != install ] || flock -n "$store.lock" true || touch "$TMP/pool-held"
+      [ "$1" != -s ] || printf 'Inst incus\n'
     }
+    # timeout runs the installation, so it is a program here.
+    cat > "$TMP/metadata-bin/apt-get" <<EOF
+#!/bin/sh
+until=\$(cat "$store.update-until")
+[ "\$((until - \$(date +%s)))" -gt 100 ] || exit 1
+flock -n "$store.lock" true || touch "$TMP/pool-held"
+[ ! -e "$TMP/slow-install" ] || exec sleep 30
+EOF
+    chmod 0700 "$TMP/metadata-bin/apt-get"
     sleep() { [ "$1" = 2 ] && sed -i s/provisioning/held/ "$store"; }
     E2E_PROVISION_STEP=install PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages
     [ -e "$TMP/pool-held" ] && grep -q '"held"' "$store" \
       || fail 'packages changed under a running acquire'
     release_test_vm_pool
     flock -n "$store.lock" true || fail 'the lease store stayed locked after the package change'
+    [ ! -e "$store.update-until" ] || fail 'new leases stayed refused after the package change'
+    # The installation ends before a client gives up its lease.
+    : > "$TMP/slow-install"
+    started=$SECONDS
+    E2E_POOL_HOLD_SECONDS=121 PATH="$TMP/metadata-bin:$PATH" E2E_PROVISION_STEP=install \
+      expect_failure reconcile_inner_packages
+    [ "$((SECONDS - started))" -lt 15 ] && grep -Fq 'took too long and was stopped' "$TMP/refusal" \
+      || fail "the package installation has no time limit: $(cat "$TMP/refusal")"
+    # The wait before the engine is replaced frees the store and keeps the refusal, but not for ever.
+    wait_test_vm_pool
+    flock -n "$store.lock" true || fail 'the first wait kept the lease store locked'
+    left=$(($(cat "$store.update-until") - $(date +%s)))
+    [ "$left" -gt 200 ] && [ "$left" -le 900 ] || fail "new leases are refused for $left seconds after the wait"
     sed -i s/held/provisioning/ "$store"
     if E2E_POOL_WAIT_SECONDS=0 hold_test_vm_pool 2> "$TMP/pool-refusal"; then fail 'an endless acquire did not end the wait'; fi
     grep -q 'repeat yard update' "$TMP/pool-refusal" && flock -n "$store.lock" true || fail 'pool wait refusal'
+    [ ! -e "$store.update-until" ] || fail 'new leases stayed refused after the wait was given up'
+  )
+  # Only a package or a unit that restarts Incus is reported.
+  (
+    export SUBYARD_INNER_INCUS_APPARMOR_DROPIN="$TMP/report-unit"
+    [ "$(report_inner_incus_restart)" = inner-incus=restarts ] || fail 'a changed unit was not reported'
+    inner_apparmor_unit > "$TMP/report-unit"
+    [ -z "$(report_inner_incus_restart)" ] || fail 'a restart was reported without a change'
+    apt-get() { printf 'Inst incus\n'; }
+    [ "$(report_inner_incus_restart)" = inner-incus=restarts ] || fail 'a package change was not reported'
   )
   # A dead source ends the download step before anything is installed.
   apt-get() { printf '%s\n' "$*" >> "$package_calls"; [ "$2" != --download-only ]; }

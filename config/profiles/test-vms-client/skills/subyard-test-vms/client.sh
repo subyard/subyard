@@ -1071,6 +1071,7 @@ acquire_lease() {
           printf '%s: waiting for %s capacity for %s; waited %s, deadline in %s\n' "$E2E_PROGRAM" \
             "$reason" "$LEASE_REQUESTED_SLOT" "$(format_duration "$elapsed")" \
             "$(format_duration $((capacity_wait - elapsed)))" >&2
+          [ "$reason" != disk ] || printf '%s: reason: %s\n' "$E2E_PROGRAM" "$(jq -r .message <<<"$response")" >&2
           last_report=$SECONDS
         fi
         sleep_seconds=$((capacity_wait - elapsed - 1))
@@ -1084,6 +1085,8 @@ acquire_lease() {
       local admission_snapshot
       if [ "$reason" = memory ] && admission_snapshot="$(capacity_refusal_snapshot "$response")"; then
         printf '%s: memory admission=%s\n' "$E2E_PROGRAM" "$admission_snapshot" >&2
+      elif [ "$reason" = disk ]; then
+        printf '%s: reason: %s\n' "$E2E_PROGRAM" "$(jq -r .message <<<"$response")" >&2
       fi
       return 4
     fi

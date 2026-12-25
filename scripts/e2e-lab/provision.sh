@@ -14,6 +14,8 @@ run_with_progress() {
   shift
   printf '  [ .. ] %s\n' "$label"
   (
+    # A ticker that outlives a killed step must not keep the lease store locked.
+    [ -z "${pool_lock_fd:-}" ] || exec {pool_lock_fd}>&-
     while sleep 10; do
       printf '  [ .. ] %s (still working, %ss elapsed)\n' "$label" "$((SECONDS - started))"
     done
@@ -64,21 +66,39 @@ reconcile_inner_incus_service() {
   return 1
 }
 
-# A restart of the inner Incus breaks an acquire that is creating its VMs. Take the
-# lease store's lock while no slot is provisioning: held leases keep running, and
-# every broker request waits for release_test_vm_pool.
+# New leases are refused until SECONDS from now. The end is in the file, so an
+# interrupted update opens the pool again by itself; the broker ignores an end
+# more than 15 minutes away.
+fence_test_vm_pool() {
+  local fence="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json.update-until"
+  printf '%s\n' "$(($(date +%s) + $1))" > "$fence.new"
+  mv -fT -- "$fence.new" "$fence"
+}
+
+open_test_vm_pool() {
+  rm -f -- "${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json.update-until"
+}
+
+# A restart of the inner Incus breaks an acquire that is creating its VMs. Refuse
+# new leases, then take the lease store's lock while no slot is provisioning: held
+# leases keep running, and every broker request waits for release_test_vm_pool.
 hold_test_vm_pool() {
   local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json"
   local deadline=$((SECONDS + ${E2E_POOL_WAIT_SECONDS:-1800}))
   [ -z "${pool_lock_fd:-}" ] && [ -f "$store" ] || return 0
   exec {pool_lock_fd}>>"$store.lock"
   while :; do
+    fence_test_vm_pool 120
     flock "$pool_lock_fd"
-    grep -Eq '"state": ?"provisioning"' "$store" || return 0
+    if ! grep -Eq '"state": ?"provisioning"' "$store"; then
+      fence_test_vm_pool "$((${E2E_POOL_HOLD_SECONDS:-600} + 60))"
+      return 0
+    fi
     flock -u "$pool_lock_fd"
     [ "$SECONDS" -lt "$deadline" ] || break
     sleep 2
   done
+  open_test_vm_pool
   exec {pool_lock_fd}>&-
   pool_lock_fd=''
   printf 'test VMs are still being created; repeat yard update when the acquire has finished\n' >&2
@@ -87,9 +107,29 @@ hold_test_vm_pool() {
 
 release_test_vm_pool() {
   [ -n "${pool_lock_fd:-}" ] || return 0
+  open_test_vm_pool
   flock -u "$pool_lock_fd"
   exec {pool_lock_fd}>&-
   pool_lock_fd=''
+}
+
+# The wait before the engine is replaced. New leases stay refused for the few
+# steps until the package step takes the pool again.
+wait_test_vm_pool() {
+  hold_test_vm_pool
+  [ -n "${pool_lock_fd:-}" ] || return 0
+  fence_test_vm_pool 300
+  flock -u "$pool_lock_fd"
+  exec {pool_lock_fd}>&-
+  pool_lock_fd=''
+}
+
+inner_apparmor_unit() {
+  printf '%s\n' \
+    '# Managed by Subyard: the outer yard profile remains the L0 security boundary.' \
+    '[Service]' \
+    'Environment=INCUS_SECURITY_APPARMOR=false' \
+    'TimeoutStartSec=45s'
 }
 
 reconcile_inner_apparmor_compat() {
@@ -97,11 +137,7 @@ reconcile_inner_apparmor_compat() {
   dropin="$(inner_apparmor_dropin)"
   install -d -m 0755 "$(dirname "$dropin")"
   temp="$(mktemp)"
-  printf '%s\n' \
-    '# Managed by Subyard: the outer yard profile remains the L0 security boundary.' \
-    '[Service]' \
-    'Environment=INCUS_SECURITY_APPARMOR=false' \
-    'TimeoutStartSec=45s' > "$temp"
+  inner_apparmor_unit > "$temp"
   if ! cmp -s "$temp" "$dropin"; then
     install -m 0644 "$temp" "$dropin"
     changed=1
@@ -673,14 +709,36 @@ download_inner_packages() {
     apt-get install --download-only -y -qq --no-install-recommends "${INNER_PACKAGES[@]}"
 }
 
+inner_packages_change() {
+  [ -n "$(apt-get -s install --no-install-recommends "${INNER_PACKAGES[@]}" | sed -n '/^Inst /p')" ]
+}
+
+# The caller announces the wait and closes the pool only for a restart.
+report_inner_incus_restart() {
+  if inner_packages_change || ! inner_apparmor_unit | cmp -s - "$(inner_apparmor_dropin)"; then
+    printf 'inner-incus=restarts\n'
+  fi
+}
+
+# Broker requests wait while the pool is held. Two of its minutes are left for the
+# start of Incus, so a client does not give up its lease.
+install_inner_packages() {
+  local limit=() rc=0
+  [ -z "${pool_lock_fd:-}" ] || limit=(timeout -k 10 "$((${E2E_POOL_HOLD_SECONDS:-600} - 120))")
+  "${limit[@]}" apt-get install -y -qq --no-install-recommends "${INNER_PACKAGES[@]}" || rc=$?
+  case "$rc" in
+    124|137) printf 'the installation of the inner packages took too long and was stopped; repeat yard update\n' >&2 ;;
+  esac
+  return "$rc"
+}
+
 reconcile_inner_packages() {
   [ "${E2E_PROVISION_STEP:-all}" = install ] || download_inner_packages
   export DEBIAN_FRONTEND=noninteractive
-  if [ -n "$(apt-get -s install --no-install-recommends "${INNER_PACKAGES[@]}" | sed -n '/^Inst /p')" ]; then
+  if inner_packages_change; then
     run_with_progress "waiting for test VMs that are being created" hold_test_vm_pool
   fi
-  run_with_progress "installing inner Incus and QEMU" \
-    apt-get install -y -qq --no-install-recommends "${INNER_PACKAGES[@]}"
+  run_with_progress "installing inner Incus and QEMU" install_inner_packages
   apt-get clean
   command -v mkisofs >/dev/null 2>&1 \
     || { printf 'mkisofs is required for VM cloud-init metadata disks\n' >&2; exit 1; }
@@ -801,10 +859,10 @@ reconcile_test_vm_broker() {
 [ "${BASH_SOURCE[0]:-$0}" = "$0" ] || return 0
 
 [ "$(id -u)" = 0 ] || { printf 'test-vms provision requires root inside the yard\n' >&2; exit 1; }
-if [ "${E2E_PROVISION_STEP:-all}" = download ]; then
-  download_inner_packages
-  exit 0
-fi
+case "${E2E_PROVISION_STEP:-all}" in
+  download) download_inner_packages; report_inner_incus_restart; exit 0 ;;
+  wait) wait_test_vm_pool; exit 0 ;;
+esac
 prepare_test_vm_config
 
 if [ "$NESTED_E2E_VMS" = 0 ]; then

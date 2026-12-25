@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -235,7 +237,14 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 	sameRevision := installed == state.marker
 	// A broker that works keeps working until its new packages are at hand.
 	download := state.enabled == "1" && installed != "" && !sameRevision
-	if err := backend.publishEngine(ctx, state, download); err != nil {
+	restarts := false
+	defer func() {
+		if err != nil && restarts {
+			backend.openAcquires(ctx)
+		}
+	}()
+	restarts, err = backend.publishEngine(ctx, state, download)
+	if err != nil {
 		var failure *ports.StageNotStartedError
 		if errors.As(err, &failure) && (ctx.Err() != nil || !backend.keepsBroker(ctx, state, installed)) {
 			return failure.Cause
@@ -258,8 +267,56 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 	step := "all"
 	if download {
 		step = "install"
+	} else if state.enabled == "1" && installed != "" {
+		if restarts, err = backend.downloadPackages(ctx, state); err != nil {
+			return err
+		}
+		if restarts {
+			if err := backend.awaitAcquires(ctx, state); err != nil {
+				return err
+			}
+		}
+		step = "install"
+	}
+	if restarts {
+		fmt.Fprintf(backend.Output, "  [ .. ] updating Incus in the test yard: its requests wait at most %d min, or up to %d min longer if a test VM is still being created\n",
+			int(poolHold/time.Minute), int(acquireWait/time.Minute))
 	}
 	return backend.provisionBroker(ctx, state, step)
+}
+
+const (
+	// acquireWait bounds the wait for test VMs that are being created.
+	acquireWait = 30 * time.Minute
+	// poolHold bounds the time without an answer to a lease request. A client
+	// gives its lease up after 15 minutes without one.
+	poolHold = 10 * time.Minute
+)
+
+// downloadPackages fetches the inner packages and reports whether their
+// installation restarts the inner Incus.
+func (backend *Backend) downloadPackages(ctx context.Context, state backendState) (bool, error) {
+	output, err := backend.runProvision(ctx, state, "download")
+	return slices.Contains(strings.Split(output, "\n"), "inner-incus=restarts"), err
+}
+
+// awaitAcquires refuses new leases and waits until no VM is being created, which
+// a restart of the inner Incus would break. The refusal ends by itself after
+// minutes; a broker of an earlier release ignores it, so the installation checks
+// again.
+func (backend *Backend) awaitAcquires(ctx context.Context, state backendState) error {
+	fmt.Fprintf(backend.Output, "  [ .. ] waiting for test VMs that are being created, at most %d min; until Incus in the test yard is updated, new leases are refused\n",
+		int(acquireWait/time.Minute))
+	_, err := backend.runProvision(ctx, state, "wait")
+	return err
+}
+
+// openAcquires ends a refusal early, also after the caller was interrupted.
+func (backend *Backend) openAcquires(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, _ = backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
+		"--", "rm", "-f", "--", defaultStateDir+"/leases.json.update-until")
 }
 
 // keepsBroker reports a complete broker of an earlier release. One without a
@@ -277,23 +334,25 @@ func (backend *Backend) keepsBroker(ctx context.Context, state backendState, ins
 // publishEngine does everything that can fail while the installed engine is
 // still in place, then renames the new one over it. Active lease workers keep
 // their old inode while the next invocation sees the new engine. The owner
-// mutation lock, held by every caller, makes the fixed candidate name safe.
-func (backend *Backend) publishEngine(ctx context.Context, state backendState, download bool) error {
+// mutation lock, held by every caller, makes the fixed candidate name safe. It
+// reports, also with an error, whether the packages it downloaded restart the
+// inner Incus.
+func (backend *Backend) publishEngine(ctx context.Context, state backendState, download bool) (restarts bool, err error) {
 	hostMemory := state.enabled == "1" || backend.HostMemory
 	if hostMemory {
 		if err := backend.reconcileHostMemory(ctx, true); err != nil {
-			return &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
+			return false, &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
 		}
 	}
 	if download {
-		if err := backend.runProvision(ctx, state, "download"); err != nil {
-			return &ports.StageNotStartedError{Code: ports.StagePackagesUnavailable, Cause: err}
+		if restarts, err = backend.downloadPackages(ctx, state); err != nil {
+			return false, &ports.StageNotStartedError{Code: ports.StagePackagesUnavailable, Cause: err}
 		}
 	}
 	candidate := DefaultInstalledPath + ".new"
 	if err := streamGuestFile(ctx, backend.Runner, "incus", backend.Project, backend.Instance,
 		backend.incusEnvironment(), backend.Dispatcher, candidate, "0:0", "0755", "yes"); err != nil {
-		return &ports.StageNotStartedError{Code: ports.StageEngineCopyFailed, Cause: err}
+		return false, &ports.StageNotStartedError{Code: ports.StageEngineCopyFailed, Cause: err}
 	}
 	if hostMemory {
 		// Use the candidate checker even when upgrading an older broker. Fresh
@@ -301,13 +360,18 @@ func (backend *Backend) publishEngine(ctx context.Context, state backendState, d
 		// if the live source cannot be established.
 		if _, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
 			"--", candidate, "_test-vms-host-memory-check"); err != nil {
-			return &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
+			return false, &ports.StageNotStartedError{Code: ports.StageHostMemoryUnavailable, Cause: err}
+		}
+	}
+	if restarts {
+		if err := backend.awaitAcquires(ctx, state); err != nil {
+			return true, &ports.StageNotStartedError{Code: ports.StageAcquireRunning, Cause: err}
 		}
 	}
 	// A lost connection can hide a finished rename, so its failure is not kept.
-	_, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
+	_, err = backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
 		"--", "mv", "-fT", "--", candidate, DefaultInstalledPath)
-	return err
+	return restarts, err
 }
 
 func (backend *Backend) provisionBroker(ctx context.Context, state backendState, step string) error {
@@ -315,7 +379,7 @@ func (backend *Backend) provisionBroker(ctx context.Context, state backendState,
 	if err := backend.installRecipes(ctx); err != nil {
 		return err
 	}
-	if err := backend.runProvision(ctx, state, step); err != nil {
+	if _, err := backend.runProvision(ctx, state, step); err != nil {
 		return err
 	}
 	if state.enabled == "1" {
@@ -363,16 +427,17 @@ func (backend *Backend) provisionBroker(ctx context.Context, state backendState,
 }
 
 // runProvision streams the provisioner into the yard. "download" only fetches
-// the packages, "install" is the rest without another fetch, "all" does both.
-func (backend *Backend) runProvision(ctx context.Context, state backendState, step string) error {
+// the packages, "wait" only waits for running acquires, "install" is the rest
+// without another fetch, and "all" is a first installation.
+func (backend *Backend) runProvision(ctx context.Context, state backendState, step string) (string, error) {
 	downloadHelper, err := os.Open(state.downloadHelper)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer downloadHelper.Close()
 	provision, err := os.Open(state.provision)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer provision.Close()
 	payload := io.MultiReader(downloadHelper, provision)
@@ -403,8 +468,10 @@ func (backend *Backend) runProvision(ctx context.Context, state backendState, st
 		arguments = append(arguments, "--env", name+"="+value)
 	}
 	arguments = append(arguments, "--env", "E2E_PROVISION_STEP="+step, "--env", "E2E_AGENT_PUBLIC_KEY=",
+		"--env", fmt.Sprint("E2E_POOL_WAIT_SECONDS=", int(acquireWait/time.Second)),
+		"--env", fmt.Sprint("E2E_POOL_HOLD_SECONDS=", int(poolHold/time.Second)),
 		"--", "bash", "-euo", "pipefail", "-s")
-	_, stderr, runErr := backend.Runner.Run(ctx, "incus", arguments, nil, payload)
+	stdout, stderr, runErr := backend.Runner.Run(ctx, "incus", arguments, nil, payload)
 	if runErr != nil && len(stderr) != 0 {
 		fmt.Fprint(backend.Output, string(stderr))
 	}
@@ -413,9 +480,9 @@ func (backend *Backend) runProvision(ctx context.Context, state backendState, st
 		// The arguments are the whole yard configuration, not a diagnostic.
 		failure := *command
 		failure.Args = nil
-		return &failure
+		return "", &failure
 	}
-	return runErr
+	return string(stdout), runErr
 }
 
 func (backend *Backend) state() (backendState, error) {

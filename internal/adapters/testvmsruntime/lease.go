@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -322,6 +323,25 @@ func (store LeaseStore) AbortProvisioning(grant LeaseGrant) error {
 	})
 }
 
+// updateFenceLimit bounds a fence that a changed clock made too long.
+const updateFenceLimit = 15 * time.Minute
+
+// updateFence refuses new leases while provision.sh changes the inner Incus. The
+// file names the moment until which it holds, so a killed update cannot leave
+// it behind.
+func (store LeaseStore) updateFence() error {
+	payload, err := os.ReadFile(store.Path + ".update-until")
+	if err != nil {
+		return nil
+	}
+	until, err := strconv.ParseInt(strings.TrimSpace(string(payload)), 10, 64)
+	left := time.Unix(until, 0).Sub(store.now())
+	if err != nil || left <= 0 || left > updateFenceLimit {
+		return nil
+	}
+	return &CapacityError{Resource: "disk", Reason: "update", Cause: "Incus in the test yard is being updated"}
+}
+
 func (store LeaseStore) acquireSlot(
 	clientID, fingerprint, label, purpose string, context *LeaseContext,
 	requestedSlot string, environment *EnvironmentSpec,
@@ -342,8 +362,15 @@ func (store LeaseStore) acquireSlot(
 		(purpose != "" && !safeLeaseLabel(purpose, 80)) {
 		return LeaseGrant{}, errors.New("invalid display metadata")
 	}
+	// An update that changes packages holds the lock, so refuse before it too.
+	if err := store.updateFence(); err != nil {
+		return LeaseGrant{}, err
+	}
 	var grant LeaseGrant
 	err := store.withLock(true, func(pool *LeasePool) error {
+		if err := store.updateFence(); err != nil {
+			return err
+		}
 		now := store.now()
 		expireStale(pool, now)
 		if pool.AdmissionClosed {

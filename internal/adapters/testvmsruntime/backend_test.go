@@ -648,6 +648,7 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 	const (
 		swap      = "copy check rename"
 		provision = "download copy check rename recipes install grants marker"
+		waiting   = "download copy check wait rename recipes install grants marker"
 	)
 	for _, test := range []struct {
 		name    string
@@ -655,14 +656,21 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 		// fail breaks one step once; kept is the code of a kept broker.
 		fail, kept string
 		brokenUnit bool
-		want       string
-		repeat     string
+		// restarts is a download that brings another inner Incus.
+		restarts bool
+		want     string
+		repeat   string
 	}{
 		{name: "another executable", want: swap},
 		{name: "recipe script", want: swap + " recipes", prepare: func(t *testing.T, backend *Backend) {
 			testkit.WriteFile(t, filepath.Join(backend.RepositoryRoot, recipeFiles[0]), []byte("changed\n"), 0o644)
 		}},
-		{name: "other drift", brokenUnit: true, want: swap + " recipes all grants marker"},
+		{name: "other drift", brokenUnit: true, want: swap + " download recipes install grants marker"},
+		{name: "other drift, new packages", brokenUnit: true, restarts: true, want: swap + " download wait recipes install grants marker"},
+		{name: "changed sources, new packages", prepare: changedSources, restarts: true, want: waiting},
+		{name: "endless acquire", prepare: changedSources, restarts: true, fail: "wait", kept: ports.StageAcquireRunning, want: "download copy check wait", repeat: waiting},
+		{name: "new packages, failed rename", prepare: changedSources, restarts: true, fail: "rename", want: "download copy check wait rename", repeat: waiting},
+		{name: "new packages, failed provisioning", prepare: changedSources, restarts: true, fail: "install", want: "download copy check wait rename recipes install", repeat: waiting},
 		{name: "changed sources", prepare: changedSources, want: provision},
 		{name: "same sources, failed copy", fail: "copy", kept: ports.StageEngineCopyFailed, want: "copy", repeat: swap},
 		{name: "same sources, unsafe host memory", fail: "check", kept: ports.StageHostMemoryUnavailable, want: "copy check", repeat: swap},
@@ -686,8 +694,16 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 				t.Fatal(err)
 			}
 			marker, runs, staged, fail, provisioned := before.marker, before.engineHash, "", test.fail, false
+			closed := false
+			var output strings.Builder
+			backend.Output = &output
 			var steps []string
 			step := func(name string) error {
+				// The operator reads what is waited for before the wait begins.
+				if name == "wait" && !strings.Contains(output.String(), "being created, at most 30 min") ||
+					name == "install" && test.restarts && !strings.Contains(output.String(), "wait at most 10 min") {
+					t.Errorf("%s began without an announcement: %q", name, output.String())
+				}
 				steps = append(steps, name)
 				if fail == name {
 					return errors.New("injected " + name + " failure")
@@ -742,8 +758,18 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 					_, name, _ := strings.Cut(joined, "--env E2E_PROVISION_STEP=")
 					name, _, _ = strings.Cut(name, " ")
 					err := step(name)
-					provisioned = provisioned || err == nil && name != "download"
+					provisioned = provisioned || err == nil && name == "install"
+					if name == "wait" {
+						closed = true
+					} else if name == "install" && err == nil {
+						closed = false
+					} else if name == "download" && test.restarts {
+						return []byte("  [ .. ] progress\ninner-incus=restarts\n"), nil, err
+					}
 					return nil, nil, err
+				case strings.HasSuffix(joined, " rm -f -- /var/lib/subyard/test-vms/leases.json.update-until"):
+					closed = false
+					return nil, nil, nil
 				case strings.HasSuffix(joined, " ip -4 -o route show default"):
 					return []byte("default via 10.10.0.1 dev eth0\n"), nil, nil
 				case strings.Contains(joined, " ip -4 -o address show "):
@@ -780,6 +806,12 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 				t.Fatalf("apply: %v", err)
 			}
 			check(test.want, test.fail == "")
+			if closed {
+				t.Fatal("the update left new leases refused")
+			}
+			if !test.restarts && strings.Contains(output.String(), " min") {
+				t.Fatalf("a wait was announced without one: %q", output.String())
+			}
 			if test.fail == "" {
 				return
 			}

@@ -276,6 +276,10 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 			if errors.As(err, &unavailable) {
 				return facade.writeUnavailableError(unavailable)
 			}
+			var capacity *CapacityError
+			if errors.As(err, &capacity) {
+				return facade.writeCapacityError(capacity)
+			}
 			if errors.Is(err, ErrInvalidSlot) {
 				return facade.writeAcquireError("invalid_request", "invalid_slot", "invalid slot_id")
 			}
@@ -309,14 +313,7 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 					if errors.Is(err, ErrLegacyRetained) {
 						return facade.writeAcquireError("unavailable", "legacy_retirement_required", "retained guest data requires explicit operator retirement")
 					}
-					// Keep the released five-key refusal envelope. Numeric evidence fits
-					// its existing bounded message; older strict readers need no new keys.
-					message := capacity.Error()
-					if len(message) > 1024 {
-						message = message[:1024]
-					}
-					return facade.write(facadeResponse{SchemaVersion: LeaseProtocolVersion,
-						Status: "error", Code: "capacity", Reason: capacity.Resource, Message: message})
+					return facade.writeCapacityError(capacity)
 				}
 				if session != nil {
 					slot, inspectErr := storeSlot(facade.Store, grant.SlotID)
@@ -517,6 +514,18 @@ func (facade Facade) writeAcquireError(code, reason, message string) error {
 		SchemaVersion: LeaseProtocolVersion, Status: "error", Code: code,
 		Reason: reason, Message: boundedReason(message),
 	})
+}
+
+// writeCapacityError keeps the released five-key refusal envelope. Numeric
+// evidence and the cause fit its existing bounded message; older strict readers
+// need no new keys.
+func (facade Facade) writeCapacityError(capacity *CapacityError) error {
+	message := capacity.Error()
+	if len(message) > 1024 {
+		message = message[:1024]
+	}
+	return facade.write(facadeResponse{SchemaVersion: LeaseProtocolVersion,
+		Status: "error", Code: "capacity", Reason: capacity.Resource, Message: message})
 }
 
 func (facade Facade) writeUnavailableError(unavailable *SlotUnavailableError) error {

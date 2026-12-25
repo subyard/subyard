@@ -285,6 +285,7 @@ const (
 	StagePackagesUnavailable   = "packages_unavailable"
 	StageHostMemoryUnavailable = "host_memory_unavailable"
 	StageEngineCopyFailed      = "engine_copy_failed"
+	StageAcquireRunning        = "acquire_running"
 )
 
 // StageNotStartedReason names a code's failure without guest output.
@@ -296,6 +297,8 @@ func StageNotStartedReason(code string) string {
 		return "the physical host memory source is unavailable or unsafe"
 	case StageEngineCopyFailed:
 		return "the new engine could not be copied into the yard"
+	case StageAcquireRunning:
+		return "test VMs were still being created when the wait for them ended"
 	default:
 		return "its update could not start"
 	}

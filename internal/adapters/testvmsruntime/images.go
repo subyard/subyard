@@ -906,7 +906,7 @@ func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending Lea
 		memoryScope := memory.scope
 		storageBefore, err := rt.storageCapacity(ctx)
 		if err != nil {
-			return &CapacityError{Resource: "disk", Reason: "builder storage telemetry unavailable"}
+			return diskTelemetryError("builder storage telemetry unavailable", err)
 		}
 		memoryBefore := memory
 		overhead := budgetBytes(rt.Config.VMOverhead, config.DefaultTestVMOverhead)
@@ -953,7 +953,7 @@ func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending Lea
 		}
 		storage, err := rt.storageCapacity(ctx)
 		if err != nil {
-			return &CapacityError{Resource: "disk", Reason: "builder storage telemetry unavailable"}
+			return diskTelemetryError("builder storage telemetry unavailable", err)
 		}
 		if memoryBefore.Available < memory.Available {
 			memory = memoryBefore

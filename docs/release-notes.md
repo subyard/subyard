@@ -21,7 +21,11 @@
 - The update downloads the broker's packages first. If a package source does not answer, the broker
   keeps working as it was, the update finishes with a warning that names the failure, and
   `yard update` repeats the step.
-- An Incus upgrade inside the test-VM yard no longer ends held leases, and waits for a running acquire.
+- An Incus upgrade inside the test-VM yard no longer ends held leases. The update tells you when it
+  waits for test VMs that are being created, at most 30 minutes, and refuses new leases meanwhile. If
+  they take longer, the test yard keeps working as it was and `yard update` repeats the step.
+- A test-VM request that is refused with `resource=disk` now also prints the reason, for example that
+  Incus in the test yard does not answer or is being updated.
   New leases use the new release at once; an old base image is deleted after its last lease ends.
 - `yard service install test-vms` after `yard service remove test-vms` no longer fails with "host
   namespace ownership could not be verified" for a test yard created before 0.26.0. If yours already
