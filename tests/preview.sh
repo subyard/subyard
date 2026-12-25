@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tests/helpers/test-lib.sh
 . "$ROOT/tests/helpers/test-lib.sh"
+# The Incus fixture reads its input to the end, and an inherited socket never ends.
+exec </dev/null
 python3 "$ROOT/tests/preview.py"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-preview.XXXXXX")"

@@ -118,6 +118,8 @@ type initExecution struct {
 	// networkDefault says the stage enables isolation on this new host;
 	// networkMayDefault that it may, on a host init cannot read before it.
 	networkDefault, networkMayDefault bool
+	// hostPackages are the packages that the pending Incus stage installs.
+	hostPackages []string
 	// bridgeConversion records whether the Incus stage turns off the owned
 	// bridge's IPv4 filter on a host inside a user namespace.
 	bridgeConversion reconcileruntime.BridgeConversion
@@ -634,7 +636,7 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 		if err := domain.CollectRefusals(networkRefusal, execution.recordNetworkStage(runtime)); err != nil {
 			return err
 		}
-		if err := execution.assessBridgeConversion(ctx, runtime); err != nil {
+		if err := domain.CollectRefusals(execution.assessHostPackages(runtime), execution.assessBridgeConversion(ctx, runtime)); err != nil {
 			return domain.CollectRefusals(networkRefusal, err)
 		}
 		runtime.RuntimePlan = execution.runtimePlan
@@ -888,6 +890,9 @@ func (execution *initExecution) appendStageConsequences(
 ) []string {
 	result = append(result, step.Stage.Label)
 	if step.Stage.ID == ports.ReconcileStageIncus {
+		if disclosure := execution.hostPackagesConsequence(); disclosure != "" {
+			result = append(result, disclosure)
+		}
 		if disclosure := execution.bridgeConversionConsequence(); disclosure != "" {
 			result = append(result, disclosure)
 		}
@@ -1280,6 +1285,14 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		return err
 	}
 	if execution.mode == initReset {
+		if reconcileruntime.MissingJQ(cli.hostToolPath(), "") != nil {
+			// The teardown scripts need jq, which this stage installs.
+			incusStage := application.InitStages(execution.loaded.Context)[0]
+			if err := (application.Reconciler{Stages: []application.ReconcileStage{incusStage},
+				Runner: execution.platform, Reporter: initReporter{output: output}}).Apply(ctx, execution.approvedStages(incusStage)); err != nil {
+				return err
+			}
+		}
 		if execution.resetBaseline != nil {
 			if err := execution.resetBaseline.check(ctx, cli); err != nil {
 				return err

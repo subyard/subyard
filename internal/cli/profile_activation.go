@@ -236,6 +236,12 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 		return releasetransition.V2ActivationObservation{}, err
 	}
 	if !complete {
+		// The yards cannot be read yet. One owner reports the host that may have some.
+		if incus, _ := reconciler.cli.statusPorts(); reconciler.id == "core-guest-runtime" && !ports.LocalInstallationAbsent(incus) {
+			if err := reconcileruntime.MissingJQ(reconciler.cli.hostToolPath(), ""); err != nil {
+				return releasetransition.V2ActivationObservation{}, reconciler.hostFailure(err)
+			}
+		}
 		actual, err := activationStageFingerprint(struct {
 			ID    string `json:"id"`
 			State string `json:"state"`
@@ -275,6 +281,13 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	}
 	var yards []releasetransition.V2YardAttribution
 	for _, target := range targets {
+		// Without jq a yard waits for its init, whatever its handlers need. One owner reports it.
+		if err := reconcileruntime.MissingJQ(operation.hostToolPath(), target.Name); err != nil && reconciler.id != "key-tools-runtime" {
+			if reconciler.id == "core-guest-runtime" {
+				failures = append(failures, reconciler.failure(target.Name, "inspect", err))
+			}
+			continue
+		}
 		if _, ok := deferred[target.Name]; ok {
 			continue
 		}
