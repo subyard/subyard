@@ -126,7 +126,7 @@ for directory in metadata["agent_directories"]:
 for pid,birth in metadata["pids"].items():
  try:
   fields=pathlib.Path("/proc",pid,"stat").read_text().rsplit(")",1)[1].split()
-  if fields[0]!="Z" and fields[19]==birth:raise SystemExit("approved producer process remains")
+  if fields[0] not in ("Z","X") and fields[19]==birth:raise SystemExit("approved producer process remains")
  except (FileNotFoundError,ProcessLookupError):pass
 for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
  try:arguments=path.read_bytes().split(b"\0")
@@ -202,7 +202,7 @@ while time.monotonic()<deadline:
  for pid in owned-{caller}:
   try:
    fields=pathlib.Path("/proc",str(pid),"stat").read_text().rsplit(")",1)[1].split()
-   if fields[0]!="Z" and fields[19]==processes[pid][1]:live.append(pid)
+   if fields[0] not in ("Z","X") and fields[19]==processes[pid][1]:live.append(pid)
   except (FileNotFoundError,ProcessLookupError):pass
  if not live:break
  time.sleep(0.1)

@@ -11,6 +11,19 @@
   of a publication that waits for its address cannot be scheduled, the start now finishes with a
   warning instead of an error.
 
+### Agents no longer leave processes running
+
+- When Claude Code or Codex exits, crashes or is killed, the commands it left running now end with it.
+  `/clear` ends them too, except Claude's own background tasks. Other sessions and shared daemons such
+  as Gradle, Kotlin and `adb` keep running. This also ends `nohup` jobs: start a job that must outlive
+  the agent from your own terminal.
+- It applies to sessions started after the update and `yard init`. Plain interactive `codex` runs its
+  commands on a shared server and is not covered; `codex --no-daemon`, `codex exec` and Orca are.
+- If this cannot be set up when an agent starts, the agent works as before and what it leaves keeps
+  running. A report lists such agents and the processes that agents left; see
+  [Processes agents leave running](configuration.md#processes-agents-leave-running).
+- Selecting Claude or Codex now turns on systemd lingering for the yard's developer.
+
 ### Yards registered through a symbolic link
 
 - A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
