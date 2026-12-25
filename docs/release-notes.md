@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-### Let other computers into a yard
-
-- `yard access add --key KEY --label NAME` lets another computer into a yard by its public SSH key,
-  `yard access list` shows which computers have access, and `yard access revoke FINGERPRINT` takes it
-  back. See [Let another computer into a yard](workflows.md#let-another-computer-into-a-yard). A
-  remote yard's owner needs this release too.
-- Yard RPC contract revision 7 also adds `access.list`; add and revoke are exact plans.
-- `yard init` and `yard remote add` no longer glue a new key to the last line of the yard's
-  `authorized_keys` when that line has no newline. Neither key worked then.
-
 ### `yard start` without a password
 
 - On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
@@ -36,6 +26,16 @@
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.
+
+### Let other computers into a yard
+
+- `yard access add --key KEY --label NAME` lets another computer into a yard by its public SSH key,
+  `yard access list` shows which computers have access, and `yard access revoke FINGERPRINT` takes it
+  back. See [Let another computer into a yard](workflows.md#let-another-computer-into-a-yard). A
+  remote yard's owner needs this release too.
+- Yard RPC contract revision 7 also adds `access.list`; add and revoke are exact plans.
+- `yard init` and `yard remote add` no longer glue a new key to the last line of the yard's
+  `authorized_keys` when that line has no newline. Neither key worked then.
 
 ### `yard init --continue-legacy` removed
 
