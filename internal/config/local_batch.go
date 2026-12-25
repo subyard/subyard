@@ -51,7 +51,8 @@ func (settings Catalog) CheckLocalBatchConstraints(options LoadOptions, scope Se
 	}
 	for index, assignment := range assignments {
 		if assignment.Writable && assignment.Name == "YARD_TEMPLATE" && assignment.Value != "" && domain.SafeName(assignment.Value) {
-			_, batch.assignmentRefusals[index] = yardTemplateFile(configDir, options.YardName, assignment.Value, path)
+			_, err := yardTemplateFile(configDir, options.YardName, assignment.Value, path)
+			batch.assignmentRefusals[index] = assignedTemplateRefusal(err)
 		}
 	}
 	tracker := newSettingTracker(settings)
@@ -214,6 +215,15 @@ func (batch *localBatch) applyTarget(reader io.Reader, values environment, obser
 	return nil
 }
 
+// assignedTemplateRefusal leaves out the yard file: the refused template comes
+// from an assignment that is not written there yet.
+func assignedTemplateRefusal(err error) error {
+	if refused := (*yardTemplateError)(nil); errors.As(err, &refused) {
+		return refused.refusal
+	}
+	return err
+}
+
 func (batch *localBatch) checkConstraints(options LoadOptions, root, configDir, yard string, values environment, tracker *settingTracker, defaults, normalization settingLayerID, prior []error) error {
 	refusals := append(slices.Clone(prior), normalizeAgentAssetPaths(values, tracker))
 	templateRefusal := batch.templateRefusal
@@ -223,7 +233,7 @@ func (batch *localBatch) checkConstraints(options LoadOptions, root, configDir, 
 		}
 		switch assignment.Name {
 		case "YARD_TEMPLATE":
-			batch.assignmentRefusals[index] = domain.CollectRefusals(batch.assignmentRefusals[index], templateRefusal)
+			batch.assignmentRefusals[index] = domain.CollectRefusals(batch.assignmentRefusals[index], assignedTemplateRefusal(templateRefusal))
 			templateRefusal = nil
 		case "CODING_TOOL_INTEGRATIONS":
 			requested := strings.Fields(assignment.Value)

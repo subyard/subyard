@@ -458,19 +458,13 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 			}
 			return
 		case *domain.ConfigRefusal:
-			if diagnostic.addRefusal(typed.Error()) {
-				diagnostic.Typed = append(diagnostic.Typed, TypedRefusal{typed.Code(), typed.Error(), typed.Next(), typed.Names()})
-				diagnostic.typedAt = append(diagnostic.typedAt, len(diagnostic.Refusals)-1)
-			}
-			diagnostic.addNext(typed.Next())
+			diagnostic.addTyped(typed, typed.Error())
+			return
+		case *yardTemplateError:
+			diagnostic.addTyped(typed.refusal, typed.refusal.Error()+" in "+yardFileSource(configHome, typed.yardFile))
 			return
 		case *retiredYardTemplateError:
-			// Like source diagnostics, name the yard file relative to the config home.
-			source := "the yard's config.env"
-			if relative, err := filepath.Rel(filepath.Clean(configHome), filepath.Clean(typed.yardFile)); configHome != "" && err == nil && filepath.IsLocal(relative) {
-				source = strconv.QuoteToASCII(filepath.ToSlash(relative))
-			}
-			diagnostic.addRefusal(typed.render(source))
+			diagnostic.addRefusal(typed.render(yardFileSource(configHome, typed.yardFile)))
 			return
 		case interface {
 			PublicConfigLabel() string
@@ -528,8 +522,25 @@ func (diagnostic *ConfigDiagnostic) add(configHome string, err error) {
 	diagnostic.Unclassified = true
 }
 
-// LoadError is a refused configuration load. Its text is safe at every boundary:
-// Diagnose renders each cause without values or absolute paths.
+// yardFileSource names a yard file relative to the config home, like source diagnostics.
+func yardFileSource(configHome, yardFile string) string {
+	if relative, err := filepath.Rel(filepath.Clean(configHome), filepath.Clean(yardFile)); configHome != "" && err == nil && filepath.IsLocal(relative) {
+		return strconv.QuoteToASCII(filepath.ToSlash(relative))
+	}
+	return "the yard's config.env"
+}
+
+func (diagnostic *ConfigDiagnostic) addTyped(refusal *domain.ConfigRefusal, text string) {
+	if diagnostic.addRefusal(text) {
+		diagnostic.Typed = append(diagnostic.Typed, TypedRefusal{refusal.Code(), text, refusal.Next(), refusal.Names()})
+		diagnostic.typedAt = append(diagnostic.typedAt, len(diagnostic.Refusals)-1)
+	}
+	diagnostic.addNext(refusal.Next())
+}
+
+// LoadError is one refusal of a configuration load; Load collects several in
+// domain.Refusals. Its text is safe at every boundary: Diagnose renders the
+// cause without values or absolute paths.
 type LoadError struct {
 	home, yard string
 	cause      error

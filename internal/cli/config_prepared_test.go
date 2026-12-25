@@ -1290,6 +1290,9 @@ func TestConfigSetLocalBatchRefusals(t *testing.T) {
 			if strings.Contains(output, "missing-template") || strings.Contains(output, "missing-one") || strings.Contains(output, "claude,codex") {
 				t.Errorf("refusal disclosed an input value: %s", output)
 			}
+			if strings.Contains(output, `YARD_TEMPLATE in "`) {
+				t.Errorf("a refused assignment was reported as file content: %s", output)
+			}
 			remaining := output
 			for _, refusal := range test.refusals {
 				_, rest, found := strings.Cut(remaining, refusal)

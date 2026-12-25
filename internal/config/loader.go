@@ -106,6 +106,18 @@ to retire that yard after the config migration:
   yard -Y %s teardown`, source, err.yardName, err.yardName, err.yardName, err.yardName)
 }
 
+// yardTemplateError names the yard file of a refused YARD_TEMPLATE. Its public
+// text leaves out the value.
+type yardTemplateError struct {
+	refusal            *domain.ConfigRefusal
+	template, yardFile string
+}
+
+func (err *yardTemplateError) Error() string {
+	return fmt.Sprintf("%v %q in %s", err.refusal, err.template, err.yardFile)
+}
+func (err *yardTemplateError) Unwrap() error { return err.refusal }
+
 func IsRetiredYardTemplate(err error) bool {
 	var retired *retiredYardTemplateError
 	return errors.As(err, &retired)
@@ -979,7 +991,7 @@ func resetInheritedContext(values environment) {
 
 func yardTemplateFile(configDir, yardName, template, yardFile string) (string, error) {
 	if !domain.SafeName(template) {
-		return "", fmt.Errorf("%w %q in %s", domain.NewConfigRefusal(domain.ConfigYardTemplateInvalid), template, yardFile)
+		return "", &yardTemplateError{domain.NewConfigRefusal(domain.ConfigYardTemplateInvalid), template, yardFile}
 	}
 	if template == "e2e-vms" {
 		return "", retiredE2EVMTemplateError(yardName, yardFile)
@@ -988,12 +1000,12 @@ func yardTemplateFile(configDir, yardName, template, yardFile string) (string, e
 	info, err := os.Stat(templateFile)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%w %q in %s", domain.NewConfigRefusal(domain.ConfigUnknownYardTemplate), template, yardFile)
+			return "", &yardTemplateError{domain.NewConfigRefusal(domain.ConfigUnknownYardTemplate), template, yardFile}
 		}
 		return "", err
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("%w %q in %s", domain.NewConfigRefusal(domain.ConfigUnknownYardTemplate), template, yardFile)
+		return "", &yardTemplateError{domain.NewConfigRefusal(domain.ConfigUnknownYardTemplate), template, yardFile}
 	}
 	return templateFile, nil
 }

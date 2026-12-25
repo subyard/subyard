@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -75,12 +76,19 @@ func applySavedResourceEndpoints(
 		if !needsHost && !needsPort {
 			continue
 		}
+		source := "resource-endpoints/state.json in SUBYARD_HOME"
 		host, port, exists, err := resourceendpoint.ReadSaved(
 			filepath.Join(ctx.Paths.DataHome, "resource-endpoints"),
-			ctx.YardName, func() (string, error) { return savedEndpointYardID(ctx) }, identity,
+			ctx.YardName, func() (string, error) {
+				id, err := savedEndpointYardID(ctx)
+				if err != nil {
+					source = "yards/" + cmp.Or(ctx.YardName, "default") + "/identity.json"
+				}
+				return id, err
+			}, identity,
 		)
 		if err != nil {
-			refusals = append(refusals, savedEndpointError{identity, err})
+			refusals = append(refusals, savedEndpointError{identity, source, err})
 			// Only a port the saved endpoint would provide stays unchecked.
 			unread[portSetting] = needsPort
 			continue
@@ -158,8 +166,8 @@ func savedEndpointYardID(yard domain.Context) (string, error) {
 // savedEndpointError names the shipped resource whose saved endpoint is
 // unusable; its cause can hold paths of the data home.
 type savedEndpointError struct {
-	identity string
-	cause    error
+	identity, source string // source is relative to its root
+	cause            error
 }
 
 func (err savedEndpointError) Error() string {
@@ -169,7 +177,7 @@ func (err savedEndpointError) Unwrap() error { return err.cause }
 func (err savedEndpointError) PublicConfigDiagnostic() string {
 	text := "cannot read saved endpoint for " + err.identity
 	if source := (*SourceError)(nil); errors.As(err.cause, &source) && source.ownerLocal {
-		text += ": " + source.Error()
+		return text + ": " + source.Error()
 	}
-	return text
+	return text + " from " + err.source
 }
