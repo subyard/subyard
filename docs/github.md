@@ -17,8 +17,9 @@ yard -Y default profile status github --json
 yard -Y default profile disable github
 ```
 
-Enable preserves the other entries in the yard's effective `ENVIRONMENT_PROFILES` and writes the
-selection locally, including when Git supplies the previous list. It invokes only the GitHub
+Enable and disable preserve the other selected profiles and write the change locally, including when
+Git supplies the previous selection; `--scope` and `--git` choose another
+[level](configuration.md#adding-and-removing-profiles-by-level). It invokes only the GitHub
 profile's owner/guest hook; it does not run general yard initialization or reconcile other profiles.
 Enable and disable require an existing running yard and never start it automatically. Repeat the
 same command after an interrupted installation: the desired selection is retained for repair.

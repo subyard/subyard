@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -21,6 +23,7 @@ import (
 
 type provisionExecution struct {
 	explicitProfile     string
+	scope               config.SettingScope
 	endpoint            *provisionEndpoint
 	profiles            []string
 	bindings            map[string]profile.ProvisionBinding
@@ -44,34 +47,49 @@ func (reporter provisionReporter) ProfileCompleted(name string) {
 	fmt.Fprintf(reporter.output, "  [ ok ] provisioned %s\n", name)
 }
 
-func parseProvisionArguments(arguments []string) (string, bool, error) {
-	want := ""
-	list := false
-	for _, argument := range arguments {
+type provisionRequest struct {
+	profile string
+	list    bool
+	scope   config.SettingScope // records a newly enabled profile
+}
+
+func parseProvisionArguments(arguments []string) (provisionRequest, error) {
+	request := provisionRequest{}
+	for index := 0; index < len(arguments); index++ {
+		argument := arguments[index]
 		switch argument {
 		case "-y", "--yes":
 		case "-l", "--list":
-			list = true
+			request.list = true
+		case "--scope":
+			if index++; request.scope != "" || index == len(arguments) || !grammar.ProfileScope(arguments[index]) {
+				return request, errors.New("--scope accepts one of shared, host or yard")
+			}
+			request.scope = config.SettingScope(arguments[index])
+		case "--git":
+			return request, errors.New("provision saves a new profile in local settings; use config set ENVIRONMENT_PROFILES_ADD with --git to save it in Git")
 		case "-h", "--help":
-			return "", false, errors.New("help is not an executable provision operation")
+			return request, errors.New("help is not an executable provision operation")
 		default:
 			if strings.HasPrefix(argument, "-") {
-				return "", false, fmt.Errorf("unknown option %q", argument)
+				return request, fmt.Errorf("unknown option %q", argument)
 			}
-			if want != "" {
-				return "", false, errors.New("provision accepts at most one profile")
+			if request.profile != "" {
+				return request, errors.New("provision accepts at most one profile")
 			}
 			if !domain.SafeName(argument) {
-				return "", false, fmt.Errorf("invalid profile %q", argument)
+				return request, fmt.Errorf("invalid profile %q", argument)
 			}
-			want = argument
+			request.profile = argument
 		}
 	}
-	if list && want != "" {
-		return "", false, errors.New("--list does not accept a profile")
+	if request.list && request.profile != "" {
+		return request, errors.New("--list does not accept a profile")
 	}
-
-	return want, list, nil
+	if request.scope != "" && request.profile == "" {
+		return request, errors.New("--scope requires a profile")
+	}
+	return request, nil
 }
 
 func (cli *CLI) prepareProvisionExecution(
@@ -79,16 +97,17 @@ func (cli *CLI) prepareProvisionExecution(
 	arguments []string,
 	project *projects.Execution,
 ) (*provisionExecution, error) {
-	want, list, err := parseProvisionArguments(arguments)
+	request, err := parseProvisionArguments(arguments)
 	if err != nil {
 		return nil, domain.UsageError{Cause: err}
 	}
+	want := request.profile
 
 	available, err := provisionableProfiles(cli.options.RepositoryRoot)
 	if err != nil {
 		return nil, err
 	}
-	if list {
+	if request.list {
 		return &provisionExecution{profiles: available, list: true}, nil
 	}
 	byName := make(map[string]bool, len(available))
@@ -144,7 +163,7 @@ func (cli *CLI) prepareProvisionExecution(
 		}
 		bindings[name] = binding
 	}
-	return &provisionExecution{profiles: profiles, bindings: bindings, explicitProfile: want}, nil
+	return &provisionExecution{profiles: profiles, bindings: bindings, explicitProfile: want, scope: cmp.Or(request.scope, config.ScopeYard)}, nil
 }
 
 func provisionableProfiles(root string) ([]string, error) {

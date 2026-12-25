@@ -307,8 +307,8 @@ func (cli *CLI) auditQuery(inv *invocation) bool {
 		_, check := currentMigrationDisplay(inv.args)
 		return check
 	case command.FamilyProvision:
-		_, list, err := parseProvisionArguments(inv.args)
-		return err == nil && list
+		request, err := parseProvisionArguments(inv.args)
+		return err == nil && request.list
 	case command.FamilyKeys:
 		return inv.definition.Arg0 == "" && keysQuery(inv.args)
 	case command.FamilyTestVMs:
