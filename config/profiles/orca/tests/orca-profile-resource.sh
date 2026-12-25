@@ -462,6 +462,8 @@ case "${1:-}" in
         install -D -m "$mode" \
           "$guest$source_path" "$guest$target_path"
         ;;
+      # Its text, which guards the package work, has an rm of its own mark.
+      *' subyard-guest-work apt-get update -qq ') ;;
       *' rm '*|*' rm -'*)
         printf 'unexpected destructive guest command: %s\n' "$*" >&2
         exit 1
