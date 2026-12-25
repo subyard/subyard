@@ -17,7 +17,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -29,6 +28,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/operatoraccess"
@@ -2561,26 +2561,23 @@ func (runtime Runtime) runPathEnvironment(
 	if (filepath.Base(path) == "04-provision-subyard.sh" || filepath.Base(path) == "refresh-installed-guest-runtime.sh") && runtime.guestFactsAvailable() {
 		environment = append(append([]string(nil), environment...), "SUBYARD_GUEST_RUNTIME_FACTS="+string(runtime.guestRuntimeFacts()))
 	}
-	command := exec.CommandContext(ctx, path, arguments...)
+	probe := ctx.Value(readOnlyProbeKey{}) != nil
+	command := exec.Command(path, arguments...)
+	if probe {
+		command = exec.CommandContext(ctx, path, arguments...)
+	}
 	command.Dir = childRoot
 	command.Env = environment
 	command.Stdin = runtime.Stdin
 	command.Stdout = output
 	command.Stderr = output
-	if ctx.Value(readOnlyProbeKey{}) != nil {
+	if probe {
 		// The child's own group is a background group of the operator's terminal.
 		// Reading it or changing its modes, as `incus exec` does, stops the child.
 		if input, ok := command.Stdin.(*os.File); ok && term.IsTerminal(int(input.Fd())) {
 			command.Stdin = nil
 		}
-		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		command.Cancel = func() error {
-			if command.Process == nil {
-				return nil
-			}
-			return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		}
-		command.WaitDelay = 2 * time.Second
+		childwork.Probe(command)
 	}
 	// Resolve only the current engine's transport label. The parent remains
 	// alive while its child uses the same executing image through this
@@ -2594,7 +2591,11 @@ func (runtime Runtime) runPathEnvironment(
 			}
 		}
 	}
-	if err := command.Run(); err != nil {
+	run := func() error { return childwork.RunScript(ctx, command) }
+	if probe {
+		run = command.Run
+	}
+	if err := run(); err != nil {
 		return fmt.Errorf("reconcile adapter %s: %w", strings.Join(arguments, " "), err)
 	}
 	return nil

@@ -19,10 +19,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -605,7 +605,10 @@ func (runtime Runtime) runShippedHandler(ctx context.Context, definition profile
 	root := strings.TrimSuffix(cleanPath, string(filepath.Separator)+handler)
 	callContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	command := exec.CommandContext(callContext, cleanPath, append([]string{action}, arguments...)...)
+	command := exec.Command(cleanPath, append([]string{action}, arguments...)...)
+	if action == "observe" {
+		command = exec.CommandContext(callContext, cleanPath, append([]string{action}, arguments...)...)
+	}
 	command.Dir = root
 	command.Env = environment
 	if strings.HasPrefix(runtime.RepositoryRoot, "/proc/self/fd/") {
@@ -617,19 +620,17 @@ func (runtime Runtime) runShippedHandler(ctx context.Context, definition profile
 	if action == "observe" && len(runtime.projectMetadataProjection) != 0 {
 		command.Stdin = bytes.NewReader(runtime.projectMetadataProjection)
 	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = 2 * time.Second
 	stdout := &profileRuntimeBoundedBuffer{limit: profileRuntimeOutputLimit}
 	stderr := &profileRuntimeBoundedBuffer{limit: profileRuntimeOutputLimit}
 	command.Stdout = stdout
 	command.Stderr = stderr
-	err = command.Run()
+	if action == "observe" {
+		childwork.Probe(command)
+		err = command.Run()
+	} else {
+		command.WaitDelay = 2 * time.Second
+		err = childwork.RunScript(callContext, command)
+	}
 	if stdout.exceeded || stderr.exceeded {
 		return nil, stderr.Bytes(), errors.New("profile runtime handler output exceeded limit")
 	}

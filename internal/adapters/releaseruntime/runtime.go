@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -2579,7 +2580,7 @@ func (runtime *Runtime) installWithOutput(
 	stdout io.Writer,
 	arguments ...string,
 ) error {
-	command := exec.CommandContext(ctx, runtime.config.Installer, arguments...)
+	command := exec.Command(runtime.config.Installer, arguments...)
 	command.Env = commandEnvironment(runtime.config.Inputs.environment(runtime.config.Context))
 	// This leaf is used only for the verified private draft prepared above.
 	// Its runtime scope must not claim the canonical bootstrap inventory.
@@ -2601,12 +2602,10 @@ func (runtime *Runtime) installWithOutput(
 		command.ExtraFiles = []*os.File{owner}
 		command.Env = append(command.Env, "SUBYARD_INSTALL_OWNER_FD=3", fmt.Sprintf("SUBYARD_INSTALL_OWNER_EPOCH=%d", epoch))
 	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = 2 * time.Second
 	command.Stdout = stdout
 	command.Stderr = runtime.config.Stderr
-	return command.Run()
+	return childwork.RunScript(ctx, command)
 }
 
 func commandEnvironment(values map[string]string) []string {

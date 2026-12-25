@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
@@ -52,9 +54,9 @@ func (execution *releaseExecution) updatePathContinuation(arguments []string, as
 
 // finishUpdatePathHop continues a ready hop, or reports the remaining path
 // and returns a failure. code is the hop's own exit status.
-func (cli *CLI) finishUpdatePathHop(execution *releaseExecution, arguments []string, assumeYes, ready bool, code int) int {
+func (cli *CLI) finishUpdatePathHop(ctx context.Context, execution *releaseExecution, arguments []string, assumeYes, ready bool, code int) int {
 	if ready && code == 0 {
-		return cli.continueUpdatePath(execution, execution.updatePathContinuation(arguments, assumeYes))
+		return cli.continueUpdatePath(ctx, execution, execution.updatePathContinuation(arguments, assumeYes))
 	}
 	cli.reportUpdatePathStop(execution)
 	if code == 0 {
@@ -78,7 +80,7 @@ func (cli *CLI) reportUpdatePathStop(execution *releaseExecution) {
 // continueUpdatePath runs the next hop with the activated release's launcher:
 // that release selects the rest of the path from the target's table. The
 // walk keeps no state of its own; a rerun recomputes it from the active release.
-func (cli *CLI) continueUpdatePath(execution *releaseExecution, arguments []string) int {
+func (cli *CLI) continueUpdatePath(ctx context.Context, execution *releaseExecution, arguments []string) int {
 	path := execution.prepared.UpdatePath
 	launcher := execution.prepared.ActiveLauncher
 	fmt.Fprintf(cli.options.Stdout, "\nContinuing update path %s with the v%s launcher.\n",
@@ -86,15 +88,13 @@ func (cli *CLI) continueUpdatePath(execution *releaseExecution, arguments []stri
 	environment := cli.freshMigrationEnvironment(cli.baseEnv, filepath.Dir(filepath.Dir(launcher)))
 	delete(environment, "YARD_ENGINE_PATH")
 	delete(environment, "SUBYARD_OPERATION_ID")
-	// Not bound to the parent's context: a terminal interrupt reaches the
-	// child update, which owns its interruption recovery.
 	command := exec.Command(launcher, arguments...)
 	command.Env = environmentList(environment, map[string]string{
 		releaseruntime.UpdatePathInput: strings.Join(path, ","),
 		"SUBYARD_OPERATION_ID":         newOperationID(),
 	})
 	command.Stdin, command.Stdout, command.Stderr = cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
-	err := command.Run()
+	err := childwork.RunEngine(ctx, command)
 	if err == nil {
 		return 0
 	}

@@ -132,7 +132,17 @@ power_nm_prepare_reader() {
 }
 
 # sudo prompts on the controlling terminal; without one, `sudo -v` can only fail.
-power_operator_terminal() { { : </dev/tty; } 2>/dev/null; }
+power_operator_terminal() { { : </dev/tty; } 2>/dev/null && ! power_background_group; }
+
+# The kernel stops a process that reads the terminal from a background process group, and the
+# engine runs its adapters in such a group. They must refuse instead of asking for a password.
+power_background_group() {
+  local line
+  { : </dev/tty; } 2>/dev/null && read -r line < /proc/self/stat || return 1
+  # shellcheck disable=SC2086 # fields after the command name: state ppid pgrp session tty tpgid
+  set -- ${line##*) }
+  [ "$3" != "$6" ]
+}
 
 power_nm_print_config() {
   local binary

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Subyard/Subyard/internal/application/yards"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"maps"
@@ -1208,7 +1209,7 @@ func (applier dispatcherConfigApplier) ApplyConfig(ctx context.Context, yard str
 			defer refusalsFile.Close()
 		}
 	}
-	command := exec.CommandContext(ctx, applier.path, arguments...)
+	command := exec.Command(applier.path, arguments...)
 	if consentFile != nil {
 		command.Args = append(command.Args, "--config-consent-fd", fmt.Sprint(3+len(command.ExtraFiles)))
 		command.ExtraFiles = append(command.ExtraFiles, consentFile)
@@ -1235,7 +1236,7 @@ func (applier dispatcherConfigApplier) ApplyConfig(ctx context.Context, yard str
 	command.Stdin = strings.NewReader("")
 	command.Stdout = applier.stdout
 	command.Stderr = applier.stderr
-	err = command.Run()
+	err = childwork.RunEngine(ctx, command)
 	if refusalsFile == nil || !errors.As(err, new(*exec.ExitError)) {
 		return err
 	}

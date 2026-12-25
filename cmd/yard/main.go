@@ -8,10 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
@@ -21,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/guestreset"
@@ -109,7 +108,8 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "_teardown-guard" {
 		os.Exit(uninstall.RunGuard(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	childwork.Notices = os.Stderr
+	ctx, stop := childwork.NotifyContext(context.Background())
 	defer stop()
 	// The standalone installer asks the verified engine before consent and any write.
 	if len(os.Args) > 1 && os.Args[1] == cli.SingleInstallationVerb {

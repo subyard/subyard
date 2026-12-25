@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -289,7 +290,10 @@ func ownerLock(ctx context.Context, dataHome string, expected *Tree, wait, share
 	previous := ownerFiles.files[path]
 	ownerFiles.files[path] = file
 	ownerFiles.Unlock()
+	// Work started under the lock keeps it until its processes are gone.
+	releaseWork := childwork.Hold(file)
 	return binding, func() {
+		releaseWork()
 		ownerFiles.Lock()
 		if ownerFiles.files[path] == file {
 			if previous != nil {

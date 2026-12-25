@@ -20,7 +20,7 @@ require_root() {
     subyard_elevated_context
     SUBYARD_ELEVATED_ENV+=("SUBYARD_USER=$operator_user")
     warn "this needs root: $why"
-    if [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ]; then
+    if [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || power_background_group; then
       info "re-running under pre-authorized sudo…"
       sudo -n true </dev/null 2>/dev/null \
         || die "sudo authorization expired; re-run the parent yard command in an operator terminal"
@@ -43,7 +43,7 @@ host_sudo() {
   fi
   command -v sudo >/dev/null 2>&1 \
     || { warn "sudo is required to change the owner host"; return 1; }
-  if [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ]; then
+  if [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || power_background_group; then
     sudo -n true </dev/null 2>/dev/null \
       || { warn "sudo authorization expired; re-run the parent yard command in an operator terminal"; return 1; }
     sudo -n -- "$@"

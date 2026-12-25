@@ -93,7 +93,7 @@ func TestUpdatePathContinuationRunsTheHopLauncher(t *testing.T) {
 			"YARD_ENGINE_PATH": "/stale/engine", "SUBYARD_OPERATION_ID": "op-parent"}
 		cli := &CLI{options: Options{Program: "yard", Stdout: &output, Stderr: &output, Stdin: strings.NewReader("")}, env: env, baseEnv: env}
 		arguments := execution.updatePathContinuation(nil, true)
-		code := cli.continueUpdatePath(execution, arguments)
+		code := cli.continueUpdatePath(t.Context(), execution, arguments)
 		recorded, err := os.ReadFile(log)
 		if err != nil {
 			t.Fatal(err)

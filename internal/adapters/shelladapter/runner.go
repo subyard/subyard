@@ -14,9 +14,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -81,7 +81,7 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 		commandArguments = append(commandArguments, request.Action)
 	}
 	commandArguments = append(commandArguments, request.Arguments...)
-	command := exec.CommandContext(callContext, action.Path, commandArguments...)
+	command := exec.Command(action.Path, commandArguments...)
 	command.Dir = runner.RepositoryRoot
 	executablePath := runner.Path
 	if executablePath == "" {
@@ -105,13 +105,6 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 	}
 	command.Stdin = bytes.NewReader(secretBytes)
 	command.ExtraFiles = []*os.File{metadataRead}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
 	command.WaitDelay = 2 * time.Second
 	limit := runner.outputLimit()
 	stdout := &limitedBuffer{limit: limit}
@@ -128,20 +121,21 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 			command.Stderr = io.MultiWriter(stderr, liveDiagnostics)
 		}
 	}
-	if err := command.Start(); err != nil {
+	script, err := childwork.StartScript(callContext, command)
+	if err != nil {
 		return domain.AdapterResult{}, "", fmt.Errorf("start adapter: %w", err)
 	}
 	if _, err := metadataWrite.Write(envelope); err != nil {
-		_ = command.Cancel()
-		_ = command.Wait()
+		script.Stop()
+		_ = script.Wait()
 		return domain.AdapterResult{}, "", fmt.Errorf("send adapter metadata: %w", err)
 	}
 	if err := metadataWrite.Close(); err != nil {
-		_ = command.Cancel()
-		_ = command.Wait()
+		script.Stop()
+		_ = script.Wait()
 		return domain.AdapterResult{}, "", fmt.Errorf("close adapter metadata: %w", err)
 	}
-	waitErr := command.Wait()
+	waitErr := script.Wait()
 	diagnostics := stderr.String()
 	var refusal string
 	if refusals && !stderr.exceeded && command.ProcessState.ExitCode() == refusalExitCode {

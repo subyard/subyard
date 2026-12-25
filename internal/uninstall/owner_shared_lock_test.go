@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -69,6 +71,28 @@ func TestOwnerObservationsShareTheBarrierAndWritersExcludeThem(t *testing.T) {
 			unlock()
 		}
 		t.Fatalf("observation entered while a writer held the barrier: %v", err)
+	}
+}
+
+func TestWorkStartedUnderTheLockKeepsItUntilItEnds(t *testing.T) {
+	home := filepath.Join(testkit.TempDir(t), "data")
+	_, release, err := TryOwnerLock(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := childwork.StartScript(t.Context(), exec.Command("sleep", "60"))
+	// The kernel closes the holder's descriptor in the same way when the holder is killed.
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := probeOwnerLock(t, home, syscall.LOCK_EX); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Errorf("another command could start beside running work: %v", err)
+	}
+	script.Stop()
+	_ = script.Wait()
+	if err := probeOwnerLock(t, home, syscall.LOCK_EX); err != nil {
+		t.Errorf("the lock outlived its work: %v", err)
 	}
 }
 
