@@ -92,8 +92,8 @@ func keep(arguments []string) int {
 				return state.ExitStatus()
 			case state.Signaled():
 				return 128 + int(state.Signal())
-			case state.StopSignal() == syscall.SIGTTIN:
-				fmt.Fprintln(notices, "The running step reads the terminal, which only the yard command itself may do; stopping the step.")
+			case state.StopSignal() == syscall.SIGTTIN || state.StopSignal() == syscall.SIGTTOU:
+				fmt.Fprintln(notices, "The running step uses the terminal, which only the yard command itself may do; stopping the step.")
 				running = false
 			}
 		case <-received:
@@ -104,7 +104,8 @@ func keep(arguments []string) int {
 	asked, named := map[int]bool{}, map[int]bool{}
 	for first := true; ; first = false {
 		own, foreign := descendants()
-		for pid, parent := range own {
+		for _, process := range own {
+			pid, parent := process[0], process[1]
 			if !time.Now().Before(deadline) {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			} else if !asked[pid] && (first || parent == os.Getpid()) {
@@ -151,9 +152,9 @@ func feed[T any](next func() (T, bool)) <-chan T {
 	return values
 }
 
-// descendants lists the descendants this account may stop, with their parents, and the
-// topmost ones of another user. What runs below such a process belongs to its step.
-func descendants() (own map[int]int, foreign []int) {
+// descendants lists the descendants this account may stop, each after its parent, which would
+// else start its next step, and the topmost ones of another user, who own what runs below.
+func descendants() (own [][2]int, foreign []int) {
 	children, ours := map[int][]int{}, map[int]bool{}
 	entries, _ := os.ReadDir("/proc")
 	for _, entry := range entries {
@@ -174,11 +175,10 @@ func descendants() (own map[int]int, foreign []int) {
 			}
 		}
 	}
-	own = map[int]int{}
 	for pending := []int{os.Getpid()}; len(pending) > 0; pending = pending[1:] {
 		for _, pid := range children[pending[0]] {
 			if ours[pid] {
-				own[pid] = pending[0]
+				own = append(own, [2]int{pid, pending[0]})
 				pending = append(pending, pid)
 			} else {
 				foreign = append(foreign, pid)

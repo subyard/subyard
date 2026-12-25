@@ -204,6 +204,27 @@ echo > "$1/ready"; while :; do sleep 0.05; done' parent "$1"`, polite, 600 * tim
 	}
 }
 
+// The next step would start if the running one got the signal well before the script.
+func TestCancelledScriptStartsNoNextStep(t *testing.T) {
+	directory := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	child, err := StartScript(ctx, script(directory, `for ((i = 0; i < 200; i++)); do sleep 40 & done
+echo $$ > "$1/child"; sleep 41; echo next > "$1/next"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the work to start", func() bool { return pid(directory, "child") != 0 })
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	if err := child.Wait(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled script = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "next")); err == nil {
+		t.Fatal("the next step started")
+	}
+}
+
 func TestStoppedScriptMayCleanUp(t *testing.T) {
 	directory := t.TempDir()
 	child, err := StartScript(t.Context(), script(directory,
@@ -460,13 +481,24 @@ echo started > /dev/tty; echo $$ > "$1/child"; while :; do sleep 0.05; done`)
 }
 
 // Such a script would wait for ever: the kernel stops it.
-func TestScriptThatReadsTheTerminalEndsWithANotice(t *testing.T) {
-	shown, directory, err := runOnTerminal(t, `trap "exit 3" TERM; read -r answer < /dev/tty; echo "$answer" > "$1/next"`)
-	if err == nil || !strings.Contains(shown, "reads the terminal") {
-		t.Fatalf("result = %v, output %q", err, shown)
-	}
-	if _, err := os.Stat(filepath.Join(directory, "next")); err == nil {
-		t.Fatal("the script went on")
+func TestScriptStoppedByTheTerminalEndsWithANotice(t *testing.T) {
+	for name, body := range map[string]string{
+		"reads": `trap "exit 3" TERM; read -r answer < /dev/tty; echo "$answer" > "$1/next"`,
+		"writes with the default signal action": `exec python3 -c '
+import signal, sys
+signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+open("/dev/tty", "w").write("text")
+open(sys.argv[1] + "/next", "w")' "$1"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			shown, directory, err := runOnTerminal(t, body)
+			if err == nil || !strings.Contains(shown, "uses the terminal") {
+				t.Fatalf("result = %v, output %q", err, shown)
+			}
+			if _, err := os.Stat(filepath.Join(directory, "next")); err == nil {
+				t.Fatal("the script went on")
+			}
+		})
 	}
 }
 

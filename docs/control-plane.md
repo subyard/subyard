@@ -333,10 +333,11 @@ something:
   holds a copy of the owner lock, so after a killed engine no other command starts beside the
   leftovers.
 - A script runs in the background of the terminal. It may write there, also under `stty tostop`; one
-  that reads the terminal is stopped with a message. The engine asks for the sudo password in the
-  foreground before it starts work that may need root. A root call in `scripts/lib` without
-  authorization refuses and names `sudo -v`. That advice cannot help where sudo keeps no
-  authorization (`timestamp_timeout=0`): root work there needs a sudo rule without a password.
+  that the terminal stops, as when it reads there, is ended with a message. The engine asks for the
+  sudo password in the foreground before it starts work that may need root. A root call in
+  `scripts/lib` without authorization refuses and names `sudo -v`. That advice cannot help where sudo
+  keeps no authorization (`timestamp_timeout=0`): root work there needs a sudo rule without a
+  password.
 - A nested engine stays in the terminal's group. The parent sends it TERM and waits for it. The
   parent never kills it, since it may be waiting for a root step; on the second signal the command
   prints the `kill` command for a nested engine that hangs.
