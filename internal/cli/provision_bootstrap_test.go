@@ -73,7 +73,7 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil)
+			bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 			if scenario == "missing" || scenario == "unmarked" {
 				if err == nil || !strings.Contains(err.Error(), "init --adopt") {
 					t.Fatalf("missing native prerequisite skipped ownership assessment: %v", err)
@@ -146,7 +146,7 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			device := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0666"}
 			incus.Reconcile.Instance.LocalDevices["yx-dev-kvm"] = device
 			incus.Reconcile.Instance.Devices["yx-dev-kvm"] = device
-			withDevice, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil)
+			withDevice, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 			if err != nil || withDevice.ready == nil {
 				t.Fatalf("matching device refused: %v", err)
 			}
@@ -185,7 +185,7 @@ func TestSelectedProvisionLeavesRegistrationToInit(t *testing.T) {
 	execution.loaded, execution.platform = loaded, runtime
 	writeLegacyRecord(t, execution, nil)
 	program.options.InitPlatform = runtime
-	if _, err := program.prepareProfileBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil); err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") {
+	if _, err := program.prepareProfileBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil, config.ScopeYard); err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") {
 		t.Fatalf("provision used or replaced the missing registration: %v", err)
 	}
 	if _, err := os.Lstat(legacyRecordPath(loaded.Context)); err != nil {
@@ -202,7 +202,7 @@ func TestProvisionBootstrapPreservesGroupReexecContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil)
+	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,8 +367,8 @@ func TestProvisionActivationAllowsRegisteredSource(t *testing.T) {
 	if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), filepath.Join(root, "checkout"), ""); err != nil {
 		t.Fatal(err)
 	}
-	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil)
-	if err != nil || bootstrap == nil || bootstrap.profiles != "sample" {
+	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+	if err != nil || bootstrap == nil || describeProfileEdit(bootstrap.selectionEdit) != "ENVIRONMENT_PROFILES_ADD=[sample]" {
 		t.Fatalf("registered source blocked local activation: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "state", "yards", "default", "config.env")); !os.IsNotExist(err) {
@@ -395,7 +395,7 @@ func TestProvisionActivationKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil)
+	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestProvisionActivationKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	local, err := os.ReadFile(filepath.Join(configHome, "yards/demo/config.env"))
-	if err != nil || string(local) != "ENVIRONMENT_PROFILES='existing sample'\n" {
+	if err != nil || string(local) != "ENVIRONMENT_PROFILES_ADD='sample'\n" {
 		t.Fatalf("profile activation copied unrelated fallback settings: %q, %v", local, err)
 	}
 	cached, err := os.ReadFile(gitPath)

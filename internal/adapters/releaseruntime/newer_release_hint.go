@@ -52,8 +52,7 @@ func (runtime *Runtime) newerReleaseProbe(parsed options, configHome string) fun
 		}
 		journal, _, ok := replaceableJournal(configHome, requested)
 		if !ok || journal.Goal.Direction != releasetransition.DirectionActivateTarget ||
-			releasetransition.IsRecoveryTransaction(journal.Transaction) ||
-			strings.HasPrefix(string(journal.Transaction), releasetransition.MigrationOwnerTransactionPrefixV1) {
+			releasetransition.IsRecoveryTransaction(journal.Transaction) {
 			return NewerRelease{}
 		}
 		command := "yard update --version " + version
@@ -65,8 +64,8 @@ func (runtime *Runtime) newerReleaseProbe(parsed options, configHome string) fun
 }
 
 // replaceableJournal reads the current journal when it is an unfinished
-// update whose pinned target is older than requested and that no exact owner
-// contract or source migration keeps.
+// update whose pinned target is older than requested. A target below the anchor
+// or a source migration belongs to an older release, which this one cannot replace.
 func replaceableJournal(
 	configHome string,
 	requested semver.Version,
@@ -84,7 +83,7 @@ func replaceableJournal(
 		return releasetransition.JournalRecord{}, releasetransition.ProtectedSnapshot{}, false
 	}
 	pinned, err := releasetransition.ReleaseIDVersion(journal.Goal.Target)
-	if err != nil || !requested.GT(pinned) || negotiatedRecoveryRelease(journal.Goal.Target) ||
+	if err != nil || !requested.GT(pinned) || pinned.LT(semver.MustParse(UpdateAnchorVersion)) ||
 		journal.SourceIngress != nil {
 		return releasetransition.JournalRecord{}, releasetransition.ProtectedSnapshot{}, false
 	}

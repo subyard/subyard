@@ -54,7 +54,7 @@ control=pathlib.Path(os.environ['CONTROL']); state=json.loads(control.read_text(
 with open(os.environ['CALLS'],'a') as log: log.write(json.dumps([name,*args])+'\\n')
 unit=pathlib.Path(os.environ['UNIT']); link=unit.parent/'default.target.wants'/unit.name
 def save(): control.write_text(json.dumps(state))
-if name=='loginctl': print('yes'); sys.exit(0)
+if name=='loginctl': print(state.get('linger','yes')); sys.exit(0)
 if name=='incus':
     sys.stdin.buffer.read()
     if 'sha256sum' in args: print(state.get('guest_digest',os.environ['ENGINE_DIGEST'])+'  client')
@@ -81,7 +81,8 @@ elif action=='enable':
     state['enabled']=True; state['graph']=True; save()
 elif action=='daemon-reload': state['graph']=link.is_symlink(); save()
 elif action in ('start','restart'): state['active']=True; save()
-elif action!='show-environment': raise AssertionError([action,*args])
+elif action=='show-environment': sys.exit(state.get('manager_exit',0))
+else: raise AssertionError([action,*args])
 ''')
         shim.chmod(0o755)
         for name in ('incus', 'systemctl', 'loginctl'):
@@ -208,6 +209,18 @@ elif action!='show-environment': raise AssertionError([action,*args])
                 self.environment['SUBYARD_PROFILE_STOPPED'] = '1'
                 self.run_owner('--check', success=False)
                 self.environment.pop('SUBYARD_PROFILE_STOPPED')
+
+    def test_check_root_follows_lingering_and_the_user_manager(self):
+        self.run_owner('--check-root')
+        # Work without root stays without root.
+        self.drift(active=False)
+        self.run_owner('--check-root')
+        for change in ({'linger': 'no'}, {'linger': 'yes', 'manager_exit': 1}):
+            self.drift(**change)
+            self.run_owner('--check-root', success=False)
+        self.environment['SUBYARD_PROFILE_SELECTED'] = '0'
+        self.run_owner('--check-root')
+        self.assertFalse(any(call[0] == 'systemctl' and call[2] != 'show-environment' for call in self.calls()))
 
     def test_complete_selected_check_probes_installed_and_loaded_guest_once(self):
         self.run_owner('--check')

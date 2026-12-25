@@ -20,7 +20,11 @@ require_root() {
     subyard_elevated_context
     SUBYARD_ELEVATED_ENV+=("SUBYARD_USER=$operator_user")
     warn "this needs root: $why"
-    if [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || power_background_group; then
+    if root_never_prompts; then
+      info "re-running under pre-authorized sudo…"
+      root_ready "$why" || die "$ROOT_REFUSED; re-run the parent yard command in an operator terminal"
+      sudo_args=(-n)
+    elif power_background_group; then
       info "re-running under sudo…"
       power_authorize || die "$POWER_ERROR"
       sudo_args=(-n)
@@ -42,7 +46,11 @@ host_sudo() {
   fi
   command -v sudo >/dev/null 2>&1 \
     || { warn "sudo is required to change the owner host"; return 1; }
-  if [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || power_background_group; then
+  if root_never_prompts; then
+    root_ready "run $*" \
+      || { warn "$ROOT_REFUSED; re-run the parent yard command in an operator terminal"; return 1; }
+    sudo -n -- "$@"
+  elif power_background_group; then
     power_authorize || { warn "$POWER_ERROR"; return 1; }
     sudo -n -- "$@"
   else

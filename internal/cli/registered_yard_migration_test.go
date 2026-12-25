@@ -70,7 +70,7 @@ func TestRegisteredNestedBrokerRecognizesOwnedHostMemory(t *testing.T) {
 			fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: *instance}
 			loaded := execution.loaded
 			loaded.Context = runtime.Yard
-			owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, LoadTargets: func(context.Context, releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
+			owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, LoadTargets: func(context.Context) ([]migration.RegisteredYardTarget, error) {
 				return []migration.RegisteredYardTarget{{Loaded: loaded, Runtime: runtime}}, nil
 			}}
 			before := appoperation.StateDigest(*instance)

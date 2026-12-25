@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -170,10 +169,9 @@ func namedRefusal(code domain.ConfigRefusalCode, validate func(string) (domain.C
 	return domain.UnclassifiedConfigRefusal(code, value)
 }
 
-// validateProfileConstraints returns every role and profile placement refusal;
-// prior lists refusals found earlier in the same load.
-func validateProfileConstraints(configDir, yard string, values environment, prior ...error) error {
-	return domain.CollectRefusals(append(slices.Clone(prior), refusalCauses(checkProfileConstraints(configDir, yard, values, func(...string) bool { return true }, true))...)...)
+// validateProfileConstraints returns every role and profile placement refusal.
+func validateProfileConstraints(configDir, yard string, values environment) error {
+	return checkProfileConstraints(configDir, yard, values, func(...string) bool { return true }, true)
 }
 
 func checkProfileConstraints(configDir, yard string, values environment, available func(...string) bool, profilesAvailable bool) error {
@@ -231,23 +229,4 @@ func checkProfileConstraints(configDir, yard string, values environment, availab
 		refusals = append(refusals, domain.NewConfigRefusal(domain.ConfigBlockStorageRequiresSize))
 	}
 	return domain.CollectRefusals(refusals...)
-}
-
-// WithEnvironmentProfiles validates a planned selection without writing settings.
-func WithEnvironmentProfiles(loaded Loaded, profiles []string) (Loaded, error) {
-	loaded.Environment = cloneEnvironment(loaded.Environment)
-	loaded.Environment["ENVIRONMENT_PROFILES"] = strings.Join(profiles, " ")
-	if err := validateProfileConstraints(loaded.Context.Paths.ConfigDir, loaded.Context.YardName, loaded.Environment); err != nil {
-		return Loaded{}, err
-	}
-	selection, err := resolveEnvironmentProfiles(loaded.Context.Paths.ConfigDir, loaded.Context.YardName, loaded.Environment, loaded.Catalog)
-	if err != nil {
-		return Loaded{}, err
-	}
-	loaded.EnvironmentProfiles = selection
-	loaded.Environment["ENVIRONMENT_PROFILES"] = strings.Join(selection.Effective, " ")
-	if err := validateHostListenerCollisions(loaded.Environment, loaded.Catalog); err != nil {
-		return Loaded{}, err
-	}
-	return loaded, nil
 }

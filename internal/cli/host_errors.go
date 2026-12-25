@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -193,11 +195,9 @@ func (cli *CLI) publishAfterCommand(ctx context.Context, definition command.Defi
 		if loaded.Context.Paths.OperatorHome == "" {
 			loaded.Context.Paths.OperatorHome = firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"])
 		}
-		names, _ := cli.configSyncLocalYards(loaded)
-		for _, name := range names {
-			if target, err := cli.loadInventoryLoaded(name, loaded); err == nil {
-				cli.publishHostErrors(ctx, target.Context)
-			}
+		yards, _ := cli.configSyncLocalYards(loaded)
+		for _, name := range slices.Sorted(maps.Keys(yards)) {
+			cli.publishHostErrors(ctx, yards[name].Context)
 		}
 	}
 }

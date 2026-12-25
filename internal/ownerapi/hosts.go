@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/configsync"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 )
 
@@ -54,4 +55,21 @@ func (service Service) HostList() (HostList, error) {
 		result.Hosts = append(result.Hosts, host)
 	}
 	return result, nil
+}
+
+// NamePeerHosts sets the HostID of every active SSH peer whose destination is
+// a connected host. An unreadable registry leaves the peers unnamed.
+func (service Service) NamePeerHosts(peers []domain.CredentialPeerTrust) {
+	root := filepath.Join(service.Loaded.Context.Paths.DataHome, "owner-inventory")
+	connections, err := ownerinventory.Connections{Root: root}.ListReadOnly()
+	if err != nil {
+		return
+	}
+	for index, peer := range peers {
+		for _, connection := range connections {
+			if peer.Destination != "" && connection.Destination == peer.Destination {
+				peers[index].HostID = connection.HostID
+			}
+		}
+	}
 }

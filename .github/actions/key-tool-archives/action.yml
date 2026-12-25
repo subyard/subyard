@@ -1,0 +1,22 @@
+name: Key tool archives
+description: Keep the pinned age and SOPS archives at hand for a refused GitHub download
+runs:
+  using: composite
+  steps:
+    - name: Restore the archives
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/key-tool-archives
+        key: key-tool-archives-${{ runner.arch }}-${{ hashFiles('config/host.env') }}
+        restore-keys: key-tool-archives-${{ runner.arch }}-
+    - name: Verify the archives and install the curl fallback
+      id: archives
+      shell: bash
+      run: bash dev/ci/key-tool-archives.sh "$RUNNER_TEMP/key-tool-archives"
+    - name: Save the archives
+      if: steps.cache.outputs.cache-hit != 'true' && steps.archives.outputs.complete == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/key-tool-archives
+        key: key-tool-archives-${{ runner.arch }}-${{ hashFiles('config/host.env') }}

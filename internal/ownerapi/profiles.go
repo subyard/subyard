@@ -37,6 +37,15 @@ type Profile struct {
 	Convergence       string   `json:"convergence"`
 	Diagnostic        string   `json:"diagnostic,omitempty"`
 	Resources         []string `json:"resources"`
+	// Provenance lists each settings level's decision; the last one is effective.
+	Provenance []ProfileDecision `json:"provenance,omitempty"`
+}
+
+// ProfileDecision is one level's decision about a profile, without its path.
+type ProfileDecision struct {
+	Action config.ProfileAction `json:"action"`
+	Scope  config.SettingScope  `json:"scope,omitempty"`
+	Role   string               `json:"role,omitempty"`
 }
 
 // ProvisionPending reports a selected profile whose owning provision check
@@ -94,7 +103,17 @@ func (service Service) ProfileList(ctx context.Context) (ProfileList, error) {
 			return result, &Error{Code: codeProfileCatalogInvalid, Message: "shipped profile eligibility is invalid"}
 		}
 		entry.Requested = slices.Contains(loaded.EnvironmentProfiles.Requested, name)
-		entry.Effective, entry.SourceGroup = entry.Selected && entry.Eligible, sourceGroup
+		entry.Effective = entry.Selected && entry.Eligible
+		var last config.ProfileStep
+		for _, step := range loaded.EnvironmentProfiles.Steps[name] {
+			last = step
+			entry.Provenance = append(entry.Provenance, ProfileDecision{Action: step.Action, Scope: step.Scope, Role: step.Role})
+		}
+		explicit, sourceGroup := explicit, sourceGroup
+		if last.Action != "" {
+			explicit, sourceGroup = last.Action != config.ProfileDefault, config.ProfileSourceGroup(last)
+		}
+		entry.SourceGroup = sourceGroup
 		switch {
 		case entry.Eligibility == "policy-disabled":
 			entry.Reason = "policy-disabled"
@@ -110,6 +129,8 @@ func (service Service) ProfileList(ctx context.Context) (ProfileList, error) {
 			entry.Reason = "Git-fallback"
 		case entry.Selected:
 			entry.Reason = "explicit-selection"
+		case last.Action == config.ProfileRemoved:
+			entry.Reason = "excluded-by-removal"
 		case !explicit:
 			entry.Reason = "selection-absent"
 		default:

@@ -164,7 +164,7 @@ func TestProvisionAssessmentChecksRunningProfilesReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = config.WithEnvironmentProfiles(loaded, []string{"sample-a", "sample-o"})
+	loaded, err = plannedProfileList(loaded, []string{"sample-a", "sample-o"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +317,10 @@ func TestProvisionCPUAuthorizationPrecedesTemporaryStart(t *testing.T) {
 	definition, _ := program.manifest.Lookup("provision")
 	if err := program.observeProvisionExecution(context.Background(), loaded, definition, execution); err != nil {
 		t.Fatal(err)
+	}
+	if privilege := program.planPrivilege(context.Background(), program.provisionPlanRootSteps(context.Background(), loaded, execution)); privilege.Root != "required" ||
+		privilege.Reason != "no-helper" || !slices.Equal(privilege.Steps, []string{"provision.power"}) {
+		t.Fatalf("provision plan privilege = %+v", privilege)
 	}
 	runner := &testkit.ScriptedAdapter{}
 	_, err = program.executeProvision(context.Background(), &application.Orchestrator{Runner: runner}, loaded,

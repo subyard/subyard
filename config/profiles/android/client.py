@@ -30,6 +30,8 @@ ADB_PREFLIGHT_TIMEOUT = 30
 # share asks the pool for the lease and its device within one short deadline.
 SHARE_PREFLIGHT_TIMEOUT = 10
 SDK_INSTALL_TIMEOUT = 1800
+# A restart of the pool service takes seconds; a pool that stays away longer is broken.
+RESTART_GRACE = 60
 POOL_CONFIG = '/etc/subyard-android.json'
 SHARE_MAX_SIZE = 1024
 
@@ -507,6 +509,7 @@ def acquire(args, token, requester_alive=lambda: True):
     request = {key: value for key in ('device', 'api', 'variant', 'abi')
                if (value := getattr(args, key, None)) is not None}
     deadline = time.monotonic() + args.wait
+    unreachable = None
     owner = attribution(args)
     telemetry_correlation(owner)
     while True:
@@ -515,11 +518,22 @@ def acquire(args, token, requester_alive=lambda: True):
         try:
             rpc('reserve', token=token, request=request, owner=owner)
             break
-        except Error as exc:
-            if exc.code != 'busy' or args.wait == 0:
-                raise
-            if time.monotonic() >= deadline:
-                raise Error('timeout', 'timed out waiting for an Android emulator slot') from exc
+        except (Error, OSError) as exc:
+            now = time.monotonic()
+            if isinstance(exc, OSError) or exc.code == 'transport':
+                # Provisioning restarts the pool service; a waiting request outlasts that.
+                first = unreachable is None
+                unreachable = now if first else unreachable
+                if now >= min(deadline, unreachable + RESTART_GRACE):
+                    raise
+                if first:
+                    print(f'Android pool does not answer; retrying for at most {RESTART_GRACE} seconds', file=sys.stderr)
+            else:
+                unreachable = None
+                if exc.code != 'busy' or args.wait == 0:
+                    raise
+                if now >= deadline:
+                    raise Error('timeout', f'timed out waiting for an Android emulator slot: {exc}') from exc
             time.sleep(min(1, max(0, deadline - time.monotonic())))
     last_renew = args.last_renew = time.monotonic()
     while True:

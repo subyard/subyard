@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-ssh-agent-lock",
+  "operationId": "operation-ssh-agent-lock",
+  "method": "operation.plan",
+  "params": {
+    "command": "ssh-agent",
+    "arguments": [
+      "lock"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

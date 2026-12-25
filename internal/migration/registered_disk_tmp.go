@@ -73,7 +73,7 @@ func DiskTmpRetry(yard, power string) string {
 // CompleteRegisteredDiskTmp applies the policy and restarts a running yard.
 // Its caller owns the upfront plan/confirmation; a stopped yard is never booted.
 // authorize asks for root before the first change; the host scripts cannot ask.
-func CompleteRegisteredDiskTmp(ctx context.Context, runtime reconcileruntime.Runtime, authorize func(context.Context) error, guards ...func() error) error {
+func CompleteRegisteredDiskTmp(ctx context.Context, runtime reconcileruntime.Runtime, authorize func(ctx context.Context, why string) error, guards ...func() error) error {
 	before, err := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
 	if err != nil {
 		return err
@@ -118,8 +118,15 @@ func CompleteRegisteredDiskTmp(ctx context.Context, runtime reconcileruntime.Run
 	if err != nil {
 		return err
 	}
-	if err := authorize(ctx); err != nil {
-		return err
+	// The start after the stop needs root for the same things as a start of init.
+	why := runtime.StageRoot(ctx, ports.ReconcileStageInstance)
+	if !ready {
+		why = runtime.StageRoot(ctx, ports.ReconcileStageNetwork)
+	}
+	if why != "" {
+		if err := authorize(ctx, why); err != nil {
+			return err
+		}
 	}
 	if !ready {
 		// Its next steps (a reboot for an unread NetworkManager guard) name yard update.

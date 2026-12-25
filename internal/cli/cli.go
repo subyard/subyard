@@ -523,6 +523,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	}
 	baseEnvironment := environmentMap(options.Environment)
 	delete(baseEnvironment, "SUBYARD_SUDO_PREAUTHORIZED")
+	delete(baseEnvironment, "SUBYARD_ROOT_REFUSAL")
 	delete(baseEnvironment, "SUBYARD_PRESERVE_VM_REPORTING")
 	delete(baseEnvironment, releaseruntime.BootstrapDraftInput)
 	configRefusals := inheritedConfigRefusals(baseEnvironment)
@@ -562,6 +563,9 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
+	ctx = uninstall.WithOwnerLockNotice(ctx, sync.OnceFunc(func() {
+		cli.errorf("another yard command is using this installation; waiting for it to finish")
+	}))
 	code := cli.run(ctx)
 	if cli.yardStateDispatch != nil && !cli.releaseTransitionChild {
 		cli.readiness().AfterDispatch(ctx, *cli.yardStateDispatch)
@@ -1972,23 +1976,20 @@ func (cli *CLI) prepareSudoPrivileges(
 		return fmt.Errorf("authorize root steps for %s: %w", operation, err)
 	}
 	stdin, stdout, stderr := cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
-	var terminal *os.File
-	if cli.operatorTerminal == nil || !cli.operatorTerminal() {
-		if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] != "1" ||
-			cli.openTerminal == nil {
-			return fmt.Errorf(
+	terminal, ok := cli.rootTerminal()
+	if !ok {
+		rerun := operation
+		if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1" {
+			rerun = "update"
+		}
+		return &rootAuthorizationError{
+			code: rootAuthorizationUnavailable, next: "run yard " + rerun + " in an operator terminal on this host",
+			err: fmt.Errorf(
 				"sudo authorization is required for root steps in %s; rerun 'yard %s' in an operator terminal",
-				operation, operation,
-			)
-		}
-		var err error
-		terminal, err = cli.openTerminal()
-		if err != nil {
-			return fmt.Errorf(
-				"sudo authorization is required for root steps in %s; rerun 'yard update' in an operator terminal",
-				operation,
-			)
-		}
+				operation, rerun,
+			)}
+	}
+	if terminal != nil {
 		defer terminal.Close()
 		stdin, stdout, stderr = terminal, terminal, terminal
 	}
@@ -1999,41 +2000,38 @@ func (cli *CLI) prepareSudoPrivileges(
 	command.Stdout = stdout
 	command.Stderr = stderr
 	if err := command.Run(); err != nil {
-		return fmt.Errorf("authorize root steps for %s: %w", operation, err)
+		return &rootAuthorizationError{
+			code: rootAuthorizationFailed, next: "repeat the command and authorize its root steps",
+			err: fmt.Errorf("authorize root steps for %s: %w", operation, err),
+		}
 	}
 	if !cli.sudoAvailableWithoutPrompt(ctx) {
-		return fmt.Errorf(
-			"sudo authorization for root steps in %s did not create a non-interactive credential",
-			operation,
-		)
+		return &rootAuthorizationError{
+			code: rootAuthorizationNotSessionWide, next: "let the host's sudo policy keep an authorization for the session, then repeat the command",
+			err: fmt.Errorf(
+				"sudo authorization for root steps in %s did not create a non-interactive credential",
+				operation,
+			)}
 	}
 	cli.setSudoPreauthorized()
 	return nil
 }
 
-// askBeforeHostWork asks for the root password before the scripts of pending host work
-// start: they run in the background of the terminal and cannot ask. Where nobody can
-// answer, a script that needs root refuses.
-func (cli *CLI) askBeforeHostWork(ctx context.Context, diagnostics io.Writer, operation string, pending bool) error {
-	ask := cli.operatorTerminal != nil && cli.operatorTerminal()
-	if pending && !ask && cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1" && cli.openTerminal != nil {
-		terminal, err := cli.openTerminal()
-		ask = err == nil
-		_ = terminal.Close()
-	}
-	if !pending || !ask {
+// askBeforeHostWork asks for the root password before the scripts of host work start, when
+// whys names what they need it for: they run in the background of the terminal and cannot
+// ask. Where nobody can answer, a script that needs root refuses.
+func (cli *CLI) askBeforeHostWork(ctx context.Context, diagnostics io.Writer, operation string, whys ...string) error {
+	if !cli.rootPrompts() {
 		return nil
 	}
-	return cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), operation)
+	return cli.authorizeRootSteps(ctx, diagnostics, operation, rootStepsFor(whys))
 }
 
-// askBeforeHostRestart asks before the /tmp restart; it refuses if the start could not ask.
-// The retry is always "yard update": a second "yard start" does nothing on a running yard.
-func (cli *CLI) askBeforeHostRestart(ctx context.Context) error {
-	if err := cli.askBeforeHostWork(ctx, cli.options.Stderr, "update", true); err != nil {
-		return err
-	}
-	return cli.prepareNetworkManagerPrivileges(ctx, cli.options.Stderr, cli.effectiveUID(), "update")
+// askBeforeHostRestart asks before the /tmp restart; it refuses if nobody can answer, or the
+// yard would stop and not start. The retry is always "yard update": a second "yard start"
+// does nothing on a running yard.
+func (cli *CLI) askBeforeHostRestart(ctx context.Context, why string) error {
+	return cli.authorizeRootSteps(ctx, cli.options.Stderr, "update", rootStepsFor([]string{why}))
 }
 
 func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
@@ -2043,21 +2041,6 @@ func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
 	return command.Run() == nil
-}
-
-func (cli *CLI) prepareNetworkManagerPrivileges(
-	ctx context.Context,
-	diagnostics io.Writer,
-	effectiveUID int,
-	operation string,
-) error {
-	if effectiveUID == 0 {
-		return nil
-	}
-	if active, err := cli.networkManagerActive(ctx); err != nil || !active {
-		return err
-	}
-	return cli.prepareSudoPrivileges(ctx, diagnostics, effectiveUID, operation)
 }
 
 // prepareStartNetworkManagerPrivileges asks for root only when this account cannot read
@@ -2086,23 +2069,7 @@ func (cli *CLI) prepareStartNetworkManagerPrivileges(
 }
 
 func (cli *CLI) networkManagerActive(ctx context.Context) (bool, error) {
-	check := exec.CommandContext(ctx, "systemctl", "is-active", "NetworkManager")
-	check.Env = environmentList(cli.env, nil)
-	output, checkErr := check.Output()
-	state := strings.TrimSpace(string(output))
-	switch state {
-	case "inactive", "failed", "unknown":
-		return false, nil
-	case "active", "activating", "reloading", "deactivating":
-		return true, nil
-	case "":
-		if checkErr != nil {
-			return false, fmt.Errorf("inspect NetworkManager before host network check: %w", checkErr)
-		}
-		return false, errors.New("inspect NetworkManager before host network check: empty service state")
-	default:
-		return false, fmt.Errorf("inspect NetworkManager before host network check: unexpected state %q", state)
-	}
+	return hostruntime.NetworkManagerActive(ctx, environmentList(cli.env, nil))
 }
 
 func terminalStream(stream any) bool {
@@ -2350,12 +2317,12 @@ func (cli *CLI) auditHome() string {
 	return home
 }
 
-func (cli *CLI) audit(commandName string, arguments []string, yard, remote string) {
+func (cli *CLI) audit(ctx context.Context, commandName string, arguments []string, yard, remote string) {
 	if cli.suppressAudit {
 		return
 	}
 	home := cli.auditHome()
-	cli.writeAudit(home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
+	cli.writeAudit(ctx, home, commandName, arguments, yard, remote, cli.auditWriteAdmission(home))
 }
 
 // A refusal uses ordinary writer admission without waiting. Pending recovery
@@ -2393,8 +2360,8 @@ func (cli *CLI) auditFullTeardownRefusal(ctx context.Context, home string, argum
 	})
 }
 
-func (cli *CLI) writeAudit(home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
-	_ = audit.WriteInvocation(audit.Invocation{
+func (cli *CLI) writeAudit(ctx context.Context, home, commandName string, arguments []string, yard, remote string, admit func(context.Context) (func(), bool, error)) {
+	_ = audit.WriteInvocation(ctx, audit.Invocation{
 		Home: home, Command: commandName, Arguments: arguments, WorkingDir: cli.options.WorkingDir,
 		Yard: yard, Remote: remote, Maximum: audit.MaximumFrom(cli.env["SUBYARD_AUDIT_MAX_BYTES"]),
 		OperationID: cli.operationID(), BeforeWrite: admit,
@@ -2839,44 +2806,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 				return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "targetYard requires exact init with a profile and a safe non-default yard name"}
 			}
 		}
-		definition, ok := handler.cli.manifest.Lookup(params.Command)
-		// A profile resource verb is classified like the CLI classifies it: no
-		// core family. Only the arguments, help and check tokens are read here.
-		core := ok
-		if !ok {
-			if resource, found := handler.cli.resources.Lookup(params.Command); found {
-				definition, ok = resourceCommandDefinition(resource), true
-			}
-		}
-		if !ok || definition.Visibility != command.VisibilityPublic {
-			return nil, &rpc.Error{Code: rpc.CodeCommandNotFound, Message: params.Command}
-		}
-		if handler.ownerServicesOnly && !handler.cli.declaredServiceCommand(definition) {
-			return nil, &rpc.Error{Code: rpc.CodeOwnerConfigurationInvalid, Message: "workspace configuration is unavailable; only declared owner service operations are supported"}
-		}
-		if definition.Effect != command.EffectMutate {
-			return nil, &rpc.Error{Code: rpc.CodeCommandNotMutating, Message: params.Command}
-		}
-		if definition.Family == command.FamilyKeys && !grammar.KeysExact(definition, params.Arguments) {
-			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "credentials require dedicated owner-local transport"}
-		}
-		if definition.Family == command.FamilyConfig && !configExactInvocation(handler.loaded, params.Arguments) {
-			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "configuration authoring requires dedicated owner-local transport"}
-		}
-		if definition.Family == command.FamilyResourceVerb {
-			resource, found := handler.cli.resources.Lookup(params.Command)
-			if !found || !handler.cli.resourceExactInvocation(resource, params.Arguments) {
-				return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: "resource requires dedicated transport"}
-			}
-		}
-		if definition.Family == command.FamilyIntegration && !params.Exact {
-			return nil, &rpc.Error{Code: rpc.CodeExactPlanRequired, Message: "integration requires operation-exact-plan-v1"}
-		}
-		if params.Exact && handler.loaded.Context.AccessKind == domain.AccessRemote {
-			return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "request the exact plan on the owner host"}
-		}
-		if behavior := coreBehavior(definition.Family); behavior.prepare == nil || behavior.nonRPCReason != "" {
-			return nil, &rpc.Error{Code: rpc.CodeInteractiveOrPayloadCommand, Message: params.Command}
+		definition, core, fault := handler.admitPlanForm(params.Command, params.Arguments, params.Exact)
+		if fault != nil {
+			return nil, fault
 		}
 		var err error
 		operationCLI := handler.cli.rpcOperation(call.OperationID)
@@ -2928,7 +2860,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			}
 		}
 		if fault := operationCLI.admitRPCOperation(ctx, operationLoaded, definition, request, false); fault != nil {
-			return nil, fault
+			return nil, handler.offerRepairs(fault)
 		}
 		var prepared *preparedCommand
 		if params.Source != nil {
@@ -2938,7 +2870,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else {
 			prepared, err = operationCLI.prepareCommand(ctx, prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
-				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap,
+				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true,
 			})
 		}
 		if err != nil {
@@ -3034,7 +2966,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		planAdmission := planned.gateAdmission()
 		planned.CLI.gateAdmitted = planAdmission
 		if fault := planned.CLI.admitRPCOperation(ctx, planned.Loaded, planned.Definition, classify(planned.Definition, rpcCoreDefinition(planned.CLI, planned.Definition), planned.Arguments, true), true); fault != nil {
-			return nil, fault
+			return nil, handler.offerRepairs(fault)
 		}
 		// The execute-time admission is the one of record; Execute decides the
 		// plan's subject on it. A plan made under a repair keeps that repair's
@@ -3070,6 +3002,12 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			if errors.Is(err, domain.ErrPlanStale) || errors.Is(err, domain.ErrActionPolicyInvalid) ||
 				domain.ActionPolicyErrorClass(err) == domain.ActionPolicyInvalid {
 				return nil, operationRPCError(rpc.CodeOperationFailed, err)
+			}
+			if data, ok := rootRefusalData(err); ok {
+				return nil, rpc.RefusalError(rpc.CodeOperationFailed, err.Error(), data)
+			}
+			if errors.Is(err, domain.ErrYardSSHActive) {
+				return nil, handler.yardSSHActiveError(ctx, planned.Loaded, err)
 			}
 			return nil, err
 		}
@@ -3231,6 +3169,15 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			status = handler.cli.legacyDashboardStatus(status)
 		}
 		return status, err
+	case rpc.MethodYardReadiness:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		query, err := handler.currentOwnerQuery()
+		if err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(query.yardReadiness(ctx))
 	case rpc.MethodCredentialList:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
@@ -3391,7 +3338,11 @@ func (handler *rpcHandler) credentials() ports.CredentialMetadataReader {
 func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.CredentialStatus, error) {
 	reader := handler.credentials()
 	if statusReader, ok := reader.(ports.CredentialStatusReader); ok {
-		return statusReader.ReadCredentialStatus(ctx)
+		status, err := statusReader.ReadCredentialStatus(ctx)
+		if err == nil {
+			handler.ownerQueries().NamePeerHosts(status.Peers)
+		}
+		return status, err
 	}
 	metadata, err := reader.ListMetadata(ctx)
 	if err != nil {
@@ -3401,7 +3352,7 @@ func (handler *rpcHandler) credentialStatus(ctx context.Context) (domain.Credent
 	if err != nil {
 		return domain.CredentialStatus{}, err
 	}
-	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerStatus{}}, nil
+	return domain.CredentialStatus{Credentials: summaries, Peers: []domain.CredentialPeerTrust{}}, nil
 }
 
 func decodeRPCParams(raw json.RawMessage, target any) error {

@@ -280,7 +280,6 @@ func TestRetiredHistoryOwnerTable(t *testing.T) {
 		cause   error
 		journal *JournalRecord
 		links   ReleaseLinks
-		ingress bool
 		step    HistoryOwnerStep
 		retry   string
 	}{
@@ -296,10 +295,9 @@ func TestRetiredHistoryOwnerTable(t *testing.T) {
 		{name: "update activated before the crash", cause: ErrMigrationLedgerBelowFloor, journal: journal(other, installed, JournalAuthorized), links: ReleaseLinks{Active: installed}, retry: "complete the migration with a release"},
 		{name: "retained previous", cause: ErrMigrationLedgerAbsent, links: ReleaseLinks{Active: installed, Previous: &previous}, retry: "restore the missing protected files"},
 		{name: "candidate's own initial journal", cause: ErrMigrationLedgerAbsent, journal: journal(candidate, candidate, JournalAuthorized), links: ReleaseLinks{Active: candidate}, retry: "restore the missing protected files"},
-		{name: "source ingress", cause: ErrMigrationLedgerAbsent, links: ReleaseLinks{Active: installed}, ingress: true, retry: "restore the missing protected files"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			step, blocker := RetiredHistoryOwner(test.cause, test.journal, test.links, candidate, test.ingress)
+			step, blocker := RetiredHistoryOwner(test.cause, test.journal, test.links, candidate)
 			if step != test.step || blocker.Code != CodeRecoveryAmbiguous || !strings.Contains(blocker.Retry, test.retry) {
 				t.Fatalf("step %q, blocker %+v", step, blocker)
 			}

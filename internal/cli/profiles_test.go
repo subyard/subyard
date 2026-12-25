@@ -23,6 +23,7 @@ type profileRuntimeFixture struct {
 	recordFail bool
 	applied    []string
 	recorded   []string
+	root       string // what its services need root for
 }
 type profileRuntimeSelection struct {
 	fixture  *profileRuntimeFixture
@@ -39,6 +40,10 @@ func (runtime profileRuntimeSelection) ApplyProfileService(_ context.Context, na
 	}
 	runtime.fixture.installed = runtime.selected
 	return nil
+}
+
+func (runtime profileRuntimeSelection) ProfileServiceRoot(context.Context, string, bool) string {
+	return runtime.fixture.root
 }
 
 func (runtime profileRuntimeSelection) RecordAppliedProfile(_ context.Context, name string, selected bool) error {
@@ -351,6 +356,7 @@ func TestScopedProfileAsksForRootOnceBeforeItsRuntimeStarts(t *testing.T) {
 		defer prepared.Close()
 		return cli.runPreparedCommand(context.Background(), prepared, true)
 	}
+	runtime.root = "change profile services on the host"
 	for range 2 { // The second one has nothing to do.
 		if code := enable(); code != 0 || strings.Join(runtime.applied, " ") != "fixture" {
 			t.Fatalf("enable=%d applied=%v %s", code, runtime.applied, output)
@@ -369,6 +375,12 @@ func TestScopedProfileAsksForRootOnceBeforeItsRuntimeStarts(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatalf("selection = %q", after)
+	}
+
+	// Services that need no root do not ask.
+	runtime.root = ""
+	if code := enable(); code != 0 || len(runtime.applied) != 1 {
+		t.Fatalf("enable without root work=%d applied=%v %s", code, runtime.applied, output)
 	}
 }
 
@@ -600,11 +612,11 @@ func TestScopedProfileFirstEditPreservesDeclaredDefaultPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(loaded.EnvironmentProfiles.Requested, []string{"peer"}) || loaded.Environment["ENVIRONMENT_PROFILES"] != "peer" {
+	if loaded.EnvironmentProfiles.Present || loaded.Environment["ENVIRONMENT_PROFILES"] != "peer" {
 		t.Fatalf("first edit lost default peer: %#v", loaded.EnvironmentProfiles)
 	}
 	content, err := os.ReadFile(path)
-	if err != nil || !bytes.Contains(content, []byte("ENVIRONMENT_PROFILES='peer'")) {
+	if err != nil || string(content) != "SSH_PORT=2222\nENVIRONMENT_PROFILES_REMOVE='fixture'\n" {
 		t.Fatalf("authored selection=%q %v", content, err)
 	}
 }

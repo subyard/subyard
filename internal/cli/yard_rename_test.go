@@ -215,7 +215,18 @@ func writeTestYardID(t *testing.T, configHome, name string) string {
 	return id
 }
 
-type renameProfileRuntime struct{ calls *[]string }
+type renameProfileRuntime struct {
+	calls *[]string
+	// root is what the removal of the services needs root for.
+	root string
+}
+
+func (runtime renameProfileRuntime) ProfileServiceRoot(_ context.Context, _ string, remove bool) string {
+	if remove {
+		return runtime.root
+	}
+	return ""
+}
 
 func (runtime renameProfileRuntime) ProfileServiceConverged(context.Context, string) (bool, error) {
 	return true, nil
@@ -250,24 +261,26 @@ func TestYardRenameMovesProfileOwnerServices(t *testing.T) {
 
 // The owner scripts run in the background of the terminal and cannot ask themselves.
 func TestYardRenameWithoutTheRootPasswordKeepsProfileOwnerServices(t *testing.T) {
-	fixture, incus, _ := yardRenameFixture(t)
-	fixture.Write(filepath.Join(fixture.DataHome, "github-broker", "vpn.json"), "{}\n")
-	bin := testkit.TempDir(t)
-	writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	var calls []string
-	rename := func(terminal bool) int {
+	for _, test := range []struct {
+		name     string
+		terminal bool
+		root     string
+		renamed  bool
+	}{{"refused password", true, "take a route down", false}, {"no terminal", false, "take a route down", true}, {"no root work", true, "", true}} {
+		fixture, incus, _ := yardRenameFixture(t)
+		fixture.Write(filepath.Join(fixture.DataHome, "github-broker", "vpn.json"), "{}\n")
+		bin := testkit.TempDir(t)
+		writeCLIFile(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		var calls []string
 		program := fixture.New(Options{Incus: incus, Executor: incus, Arguments: []string{"-Y", "vpn", "rename", "work", "--yes"},
-			ProfileRuntime: func(config.Loaded) ProfileServiceRuntime { return renameProfileRuntime{calls: &calls} }})
+			ProfileRuntime: func(config.Loaded) ProfileServiceRuntime { return renameProfileRuntime{&calls, test.root} }})
 		program.effectiveUID = func() int { return 1000 }
-		program.operatorTerminal = func() bool { return terminal }
-		return program.Run(context.Background())
-	}
-	if code := rename(true); code == 0 || len(calls) != 0 {
-		t.Fatalf("rename = %d, calls %v", code, calls)
-	}
-	if code := rename(false); code != 0 || len(calls) != 2 {
-		t.Fatalf("rename without a terminal = %d, calls %v", code, calls)
+		program.operatorTerminal = func() bool { return test.terminal }
+		code := program.Run(context.Background())
+		if test.renamed != (code == 0) || test.renamed != (len(calls) == 2) {
+			t.Fatalf("%s: rename = %d, calls %v", test.name, code, calls)
+		}
 	}
 }
 

@@ -40,7 +40,6 @@ ci-apt-install.sh
 ci-broker-state.sh
 ci-docker-mirror.sh
 ci-cpu-facts.sh
-pr-areas.sh
 litdiff.sh
 yard-extras-convergence.sh
 yard-usage.sh

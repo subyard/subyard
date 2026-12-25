@@ -482,9 +482,10 @@ func (cli *CLI) writeConfigSyncFollowups(
 	loaded config.Loaded,
 	plan configsync.Plan,
 	materialized bool,
+	before map[string]config.Loaded,
 ) {
 	nextCommand := false
-	initAll, applyAll := false, false
+	initAll, applyAll, recorded := false, false, false
 	initYards, applyYards := map[string]struct{}{}, map[string]struct{}{}
 	for _, change := range plan.Changes {
 		yard, scoped := configSyncPathYard(change.Path)
@@ -499,6 +500,8 @@ func (cli *CLI) writeConfigSyncFollowups(
 					applyAll = true
 				}
 			case config.SettingYardInit:
+				// A recorded change is already in the files, so no comparison shows it.
+				recorded = recorded || strings.HasPrefix(change.Action, "record-")
 				if scoped {
 					initYards[yard] = struct{}{}
 				} else {
@@ -542,8 +545,12 @@ func (cli *CLI) writeConfigSyncFollowups(
 	}
 	if needsInit {
 		names := sortedSet(initYards)
+		after, _ := cli.configSyncLocalYards(loaded)
 		if initAll {
-			names, _ = cli.configSyncLocalYards(loaded)
+			names = slices.DeleteFunc(slices.Sorted(maps.Keys(after)), func(name string) bool {
+				_, scoped := initYards[name]
+				return !scoped && !recorded && !initSettingsChanged(before[name], after[name])
+			})
 		}
 		for _, name := range names {
 			if pendingNew[name] {
@@ -556,25 +563,54 @@ func (cli *CLI) writeConfigSyncFollowups(
 					cli.options.Program, name)
 			}
 		}
+		cli.writeProfileChanges(before, after)
 	}
 }
 
-// configSyncLocalYards names the local yards that load; complete is false when
-// others may exist.
-func (cli *CLI) configSyncLocalYards(loaded config.Loaded) (result []string, complete bool) {
+// writeProfileChanges names the profiles that a sync, which installs nothing, selects or drops.
+func (cli *CLI) writeProfileChanges(before, after map[string]config.Loaded) {
+	missing := func(from, in config.Loaded) string {
+		return strings.Join(slices.DeleteFunc(slices.Clone(from.EnvironmentProfiles.Effective), func(name string) bool {
+			return slices.Contains(in.EnvironmentProfiles.Effective, name)
+		}), ", ")
+	}
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		if _, known := before[name]; !known {
+			continue // a new yard, or one whose previous settings did not load
+		}
+		if added := missing(after[name], before[name]); added != "" {
+			fmt.Fprintf(cli.options.Stdout, "  newly selected profiles in yard %s: %s; not installed yet, a toolchain also needs %s -Y %s provision PROFILE\n",
+				name, added, cli.options.Program, name)
+		}
+		if removed := missing(before[name], after[name]); removed != "" {
+			fmt.Fprintf(cli.options.Stdout, "  no longer selected profiles in yard %s: %s\n", name, removed)
+		}
+	}
+}
+
+// initSettingsChanged reports a yard whose effective init settings differ.
+func initSettingsChanged(before, after config.Loaded) bool {
+	for name, trace := range after.Settings {
+		if trace.Application == config.SettingYardInit && trace.EffectiveValue != before.Settings[name].EffectiveValue {
+			return true
+		}
+	}
+	return false
+}
+
+// configSyncLocalYards loads the local yards; complete is false when others may
+// exist.
+func (cli *CLI) configSyncLocalYards(loaded config.Loaded) (result map[string]config.Loaded, complete bool) {
 	names, err := config.YardNames(
 		loaded.Context.Paths.ConfigHome,
 	)
-	if err != nil {
-		return []string{"default"}, false
-	}
-	complete = true
+	complete, result = err == nil, map[string]config.Loaded{}
 	for _, name := range names {
 		target, err := cli.loadInventoryLoaded(name, loaded)
 		if err != nil {
 			complete = false
 		} else if target.Context.AccessKind != domain.AccessRemote {
-			result = append(result, name)
+			result[name] = target
 		}
 	}
 	return result, complete

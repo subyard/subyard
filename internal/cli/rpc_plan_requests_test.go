@@ -132,12 +132,16 @@ func (rpcPlanYardData) Execute(_ context.Context, _ domain.Context, request port
 // are parsed, because it lacks a configuration source or pinned credential tools; every other
 // form plans completely. Keyed by fixture name, for current and released fixtures alike.
 var rpcPlanRequestsInPreparation = map[string]string{
-	"request-plan-config-sync-connect": "configuration source checkout must not overlap",
-	"request-plan-config-sync-pull":    "no source is registered",
-	"request-plan-config-sync-push":    "no source is registered",
-	"request-plan-keys-sync":           "pinned SOPS is missing",
-	"request-plan-host-remove":         `OwnerHost "owner-b" is not registered`,
-	"request-plan-host-repair":         `OwnerHost "owner-b" is not registered`,
+	"request-plan-config-sync-connect":  "configuration source checkout must not overlap",
+	"request-plan-config-sync-pull":     "no source is registered",
+	"request-plan-config-sync-push":     "no source is registered",
+	"request-plan-keys-sync":            "pinned SOPS is missing",
+	"request-plan-keys-trust":           "pinned SOPS is missing",
+	"request-plan-keys-untrust":         "pinned SOPS is missing",
+	"request-plan-keys-auto-sync-pause": "pinned SOPS is missing",
+	"request-plan-keys-resolve-choose":  "pinned SOPS is missing",
+	"request-plan-host-remove":          `OwnerHost "owner-b" is not registered`,
+	"request-plan-host-repair":          `OwnerHost "owner-b" is not registered`,
 }
 
 // rpcPlanRequestFixtures lists operation.plan request fixtures from the current contract and the
@@ -179,6 +183,7 @@ func rpcPlanRequestRefusals(t *testing.T, root string, paths []string) []error {
 			session = rpcPlanRequestSession
 		}
 		handler := session(t)
+		handler.cli.effectiveUID = func() int { return 0 } // a plan states its privilege; do not probe this machine
 		result, err := handler.Handle(context.Background(), rpc.Call{Method: frame.Method, OperationID: frame.OperationID, Params: frame.Params},
 			func(string, any) (uint64, error) { return 1, nil })
 		fault, _ := err.(*rpc.Error)

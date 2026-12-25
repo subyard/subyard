@@ -115,6 +115,20 @@ func OwnerSharedLock(ctx context.Context, dataHome string) (Tree, func(), error)
 	return ownerLock(ctx, dataHome, nil, true, true)
 }
 
+type ownerLockNoticeKey struct{}
+
+// ownerLockNoticeDelay keeps the ordinary short waits between commands silent.
+const ownerLockNoticeDelay = time.Second
+
+// WithOwnerLockNotice makes the first lock call that has to wait for another
+// holder call notice. A nested command keeps the notice of its caller.
+func WithOwnerLockNotice(ctx context.Context, notice func()) context.Context {
+	if ctx.Value(ownerLockNoticeKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, ownerLockNoticeKey{}, notice)
+}
+
 // OwnerLockRootEnvironment relocates owner coordination for test runs only.
 // Every release coordinates under /tmp; a run root removes its own copies.
 const OwnerLockRootEnvironment = "SUBYARD_OWNER_LOCK_ROOT"
@@ -235,6 +249,8 @@ func ownerLock(ctx context.Context, dataHome string, expected *Tree, wait, share
 	if shared {
 		mode = syscall.LOCK_SH
 	}
+	notice, _ := ctx.Value(ownerLockNoticeKey{}).(func())
+	started := time.Now()
 	for {
 		err = syscall.Flock(int(file.Fd()), mode|syscall.LOCK_NB)
 		if err == nil {
@@ -247,6 +263,10 @@ func ownerLock(ctx context.Context, dataHome string, expected *Tree, wait, share
 		if !wait {
 			file.Close()
 			return Tree{}, nil, syscall.EWOULDBLOCK
+		}
+		if notice != nil && time.Since(started) >= ownerLockNoticeDelay {
+			notice()
+			notice = nil
 		}
 		select {
 		case <-ctx.Done():

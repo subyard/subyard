@@ -91,13 +91,11 @@ func TestLocalBatchListenerChecksUseAvailableInputs(t *testing.T) {
 		}, []string{"ENVIRONMENT_PROFILES"}, "WEB_PREVIEW_HOST_PORT collides with SSH_PORT; choose another port"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tracker := newSettingTracker()
-			tracker.catalog = catalog
-			tracker.batch = &localBatch{catalog: catalog, unavailable: map[string]bool{}}
+			tracker := newSettingTracker(catalog)
 			for _, name := range test.unavailable {
-				tracker.batch.setAvailable(name, false)
+				tracker.known.setAvailable(name, false)
 			}
-			err := tracker.batch.checkPorts("", LoadOptions{SyncSource: true}, domain.Context{SSHPort: 2400}, test.initial, tracker)
+			err := tracker.checkPorts("", LoadOptions{SyncSource: true}, domain.Context{SSHPort: 2400}, test.initial)
 			if err == nil || err.Error() != test.want {
 				t.Fatalf("port refusals = %v, want %q", err, test.want)
 			}

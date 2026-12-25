@@ -1045,5 +1045,12 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
-	os.Exit(testkit.RunWithOwnerLockRoot(m))
+	cleanup, err := guardRootCommand()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := testkit.RunWithOwnerLockRoot(m)
+	cleanup()
+	os.Exit(code)
 }

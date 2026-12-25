@@ -425,6 +425,11 @@ func (runtime Runtime) applyProfileRuntimes(ctx context.Context) error {
 		default:
 			return fmt.Errorf("invalid profile runtime state %q for %s", observation.State, definition.Runtime.ActivationID)
 		}
+		if observation.RootCommand != "" {
+			if err := runtime.authorizeRoot(ctx, "run "+observation.RootCommand); err != nil {
+				return err
+			}
+		}
 		if err := runtime.applyProfileRuntime(ctx, definition, operationID, observation.Actual, observation.Desired); err != nil {
 			return fmt.Errorf("apply profile runtime %s: %w", definition.Runtime.ActivationID, err)
 		}
@@ -610,7 +615,7 @@ func (runtime Runtime) runShippedHandler(ctx context.Context, definition profile
 		command = exec.CommandContext(callContext, cleanPath, append([]string{action}, arguments...)...)
 	}
 	command.Dir = root
-	command.Env = environment
+	command.Env = runtime.rootEnvironment(environment)
 	if strings.HasPrefix(runtime.RepositoryRoot, "/proc/self/fd/") {
 		// The hook does not inherit the engine's repository descriptor, and the
 		// engine need not be its parent.

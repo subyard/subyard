@@ -436,9 +436,30 @@ type CredentialPeerStatus struct {
 	Failed              bool   `json:"failed"`
 }
 
+// CredentialKeys are the public key fingerprints of one credential host.
+type CredentialKeys struct {
+	ActorID string `json:"actorId"`
+	// A fingerprint is empty when the stored public key cannot be parsed.
+	SigningFingerprint string `json:"signingFingerprint,omitempty"`
+	AgeFingerprint     string `json:"ageFingerprint"`
+	PQ                 string `json:"pq"`
+}
+
+// CredentialPeerTrust is a peer of this host with its public identity.
+type CredentialPeerTrust struct {
+	CredentialPeerStatus
+	CredentialKeys
+	// HostID is the connected host that a peer's SSH route leads to.
+	HostID     string `json:"hostId,omitempty"`
+	ErrorClass string `json:"errorClass,omitempty"`
+	// Destination is the SSH destination of an active peer, for HostID only.
+	Destination string `json:"-"`
+}
+
 type CredentialStatus struct {
-	Credentials []CredentialSummary    `json:"credentials"`
-	Peers       []CredentialPeerStatus `json:"peers"`
+	Credentials []CredentialSummary   `json:"credentials"`
+	Self        *CredentialKeys       `json:"self,omitempty"`
+	Peers       []CredentialPeerTrust `json:"peers"`
 }
 
 type OperationEvent struct {
@@ -510,6 +531,30 @@ type CommandPolicy struct {
 	Consequences []string
 }
 
+const (
+	PlanRootNone        = "none"
+	PlanRootRequired    = "required"
+	PlanRootConditional = "conditional"
+
+	RootAuthorizationReady       = "ready"
+	RootAuthorizationPrompt      = "prompt"
+	RootAuthorizationUnavailable = "unavailable"
+
+	RootReasonNoHelper = "no-helper"
+	RootReasonNoSudo   = "no-sudo"
+)
+
+// PlanPrivilege says whether a plan uses root on the host, by the state seen
+// when it was made. A plan without it does not state it.
+type PlanPrivilege struct {
+	Root string `json:"root"`
+	// Authorization and Reason are how the session gets root; empty when no step uses it.
+	Authorization string `json:"authorization,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	// Steps are the ids of the plan steps that may use root.
+	Steps []string `json:"steps"`
+}
+
 type OperationPlan struct {
 	OperationID         string               `json:"operationId"`
 	Command             string               `json:"command"`
@@ -518,6 +563,7 @@ type OperationPlan struct {
 	Target              ExecutionTarget      `json:"target"`
 	Consequences        []string             `json:"consequences,omitempty"`
 	Steps               []OperationStep      `json:"steps,omitempty"`
+	Privilege           *PlanPrivilege       `json:"privilege,omitempty"`
 	Assessment          *ActionAssessment    `json:"assessment,omitempty"`
 	ConfirmationRequest *ConfirmationRequest `json:"confirmationRequest,omitempty"`
 	Confirmed           bool                 `json:"confirmed"`
@@ -529,6 +575,11 @@ type OperationPlan struct {
 func (plan OperationPlan) Clone() OperationPlan {
 	plan.Consequences = slices.Clone(plan.Consequences)
 	plan.Steps = CloneOperationSteps(plan.Steps)
+	if plan.Privilege != nil {
+		value := *plan.Privilege
+		value.Steps = slices.Clone(value.Steps)
+		plan.Privilege = &value
+	}
 	if plan.Assessment != nil {
 		value := plan.Assessment.Clone()
 		plan.Assessment = &value

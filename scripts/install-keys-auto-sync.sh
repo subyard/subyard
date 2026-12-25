@@ -129,6 +129,11 @@ wait_for_user_manager() {
   return 1
 }
 
+# Whether the user's services keep running after logout.
+linger_enabled() {
+  [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" = yes ]
+}
+
 ensure_user_systemd_manager() {
   local uid user unit
   wait_for_user_manager && return 0
@@ -157,7 +162,7 @@ timer_enabled() {
   [ "$SKIP_ENABLE" = 1 ] && return 0
   user_systemctl is-enabled --quiet subyard-keys-sync.timer 2>/dev/null || return 1
   command -v loginctl >/dev/null 2>&1 || return 1
-  [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" = yes ] || return 1
+  linger_enabled
 }
 
 units_loaded_current() {
@@ -170,6 +175,12 @@ units_loaded_current() {
 
 case "${1:-}" in
   --check) units_current && timer_enabled; exit ;;
+  # Exit 1 when an installation would need root.
+  --check-root)
+    [ "$SKIP_ENABLE" = 1 ] || [ "$(id -u)" -eq 0 ] && exit 0
+    if units_current && timer_enabled; then exit 0; fi
+    linger_enabled && user_systemctl show-environment >/dev/null 2>&1 || exit 1
+    exit 0 ;;
   --check-owned) units_owned; exit ;;
   --check-refresh) receipt_current && units_owned && units_current && units_loaded_current; exit ;;
   --refresh)
@@ -222,8 +233,7 @@ if [ "$SKIP_ENABLE" = 1 ]; then
 fi
 command -v systemctl >/dev/null 2>&1 || die "systemctl is required for the automatic credential sync timer"
 command -v loginctl >/dev/null 2>&1 || die "loginctl is required to keep automatic credential sync running after logout"
-linger="$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)"
-if [ "$linger" != yes ]; then
+if ! linger_enabled; then
   if [ "$(id -u)" -eq 0 ]; then
     loginctl enable-linger "$(id -un)" || die "could not enable systemd lingering"
   elif command -v sudo >/dev/null 2>&1; then

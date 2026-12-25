@@ -106,18 +106,17 @@ func TestShippedDefaultsStillRefuseUnknownSettings(t *testing.T) {
 }
 
 func TestUnknownSettingBecomesEffectiveWhenTheCatalogDefinesIt(t *testing.T) {
-	path := filepath.Join(testkit.TempDir(t), "config.env")
-	writeFixture(t, path, "FUTURE_SETTING=enabled\n")
+	const path, content = "config.env", "FUTURE_SETTING=enabled\n"
 	var ignored []string
 	values := environment{}
-	if err := (Catalog{}).applyEnvFileValidatedFrom(path, path, values, ScopeHost, false, nil, func(name, _ string, _ int) { ignored = append(ignored, name) }); err != nil || values["FUTURE_SETTING"] != "" || !slices.Equal(ignored, []string{"FUTURE_SETTING"}) {
+	if err := (Catalog{}).applyEnvReaderValidatedIgnoring(strings.NewReader(content), path, values, ScopeHost, false, nil, func(name, _ string, _ int) { ignored = append(ignored, name) }); err != nil || values["FUTURE_SETTING"] != "" || !slices.Equal(ignored, []string{"FUTURE_SETTING"}) {
 		t.Fatalf("older catalog: values=%v ignored=%v err=%v", values, ignored, err)
 	}
 	newer := Catalog{profiles: map[string]SettingDefinition{"FUTURE_SETTING": {
 		Name: "FUTURE_SETTING", Kind: SettingScalar, Type: SettingString, Scopes: []SettingScope{ScopeHost}, Application: SettingNextCommand,
 	}}}
 	values, ignored = environment{}, nil
-	if err := newer.applyEnvFileValidatedFrom(path, path, values, ScopeHost, false, nil, func(name, _ string, _ int) { ignored = append(ignored, name) }); err != nil || values["FUTURE_SETTING"] != "enabled" || len(ignored) != 0 {
+	if err := newer.applyEnvReaderValidatedIgnoring(strings.NewReader(content), path, values, ScopeHost, false, nil, func(name, _ string, _ int) { ignored = append(ignored, name) }); err != nil || values["FUTURE_SETTING"] != "enabled" || len(ignored) != 0 {
 		t.Fatalf("newer catalog: values=%v ignored=%v err=%v", values, ignored, err)
 	}
 }
@@ -203,7 +202,7 @@ func TestUnknownProfilesAreNeverEffectiveAndSelectNoDefault(t *testing.T) {
 		if explanation := loaded.EnvironmentProfileSelectionExplanation(); strings.Contains(explanation, "futureprofile") || !strings.Contains(explanation, "; 1 unknown to this release and ignored") {
 			t.Fatalf("explanation = %q", explanation)
 		}
-		planned, err := WithEnvironmentProfiles(loaded, append(slices.Clone(selection.Requested), "legacy"))
+		planned, err := plannedProfileList(loaded, append(slices.Clone(selection.Requested), "legacy"))
 		if err != nil || slices.Contains(planned.EnvironmentProfiles.Effective, "futureprofile") || slices.Contains(planned.EnvironmentProfiles.Effective, "declared") {
 			t.Fatalf("planned selection = %#v %v", planned.EnvironmentProfiles, err)
 		}
