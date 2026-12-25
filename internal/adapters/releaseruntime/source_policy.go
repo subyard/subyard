@@ -100,6 +100,15 @@ func unfinishedBelowAnchorError(journal releasetransition.JournalRecord, active 
 	return unfinishedBelowAnchorRefusal(journal, active, updateBoundaries())
 }
 
+// belowAnchorRecovery names the release that can finish the journal of a
+// published release with a known activation defect. It needs the migration
+// registry of that release, so no hop can replace such a journal.
+var belowAnchorRecovery = map[string]string{
+	"0.11.1": "0.11.2",
+	"0.17.3": "0.18.6",
+	"0.21.0": "0.25.1",
+}
+
 // unfinishedBelowAnchorRefusal continues the chain from the release a finished
 // journal leaves active, and names the first hop from the active release as
 // the installer that can replace a journal its owner cannot finish. A forward
@@ -107,11 +116,17 @@ func unfinishedBelowAnchorError(journal releasetransition.JournalRecord, active 
 // release and its target, so no printed hop is below the resulting release.
 func unfinishedBelowAnchorRefusal(journal releasetransition.JournalRecord, active semver.Version, boundaries []updateBoundary) error {
 	after := active
-	if target, err := releasetransition.ReleaseIDVersion(journal.Goal.Target); err == nil &&
-		(journal.Goal.Direction == releasetransition.DirectionActivateTarget || target.LT(active)) {
+	target, targetErr := releasetransition.ReleaseIDVersion(journal.Goal.Target)
+	forward := journal.Goal.Direction == releasetransition.DirectionActivateTarget
+	if targetErr == nil && (forward || target.LT(active)) {
 		after = target
 	}
 	next := "yard update && " + updateCommand(updateHops(after, boundaries))
+	if targetErr == nil && forward {
+		if recovery := belowAnchorRecovery[target.String()]; recovery != "" {
+			return fmt.Errorf("source-anchor-required: an unfinished release transition must first be completed by the installed release that started it; next: %s\nThis release cannot replace it. If yard update stays blocked, run the v%s installer, which carries the recovery for v%s, and follow the steps it prints before the rest of the chain. Do not uninstall.", next, recovery, target)
+		}
+	}
 	installer := boundaries[len(boundaries)-1].hop
 	if hops := updateHops(active, boundaries); len(hops) != 0 {
 		installer = hops[0]
