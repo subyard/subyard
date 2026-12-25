@@ -498,7 +498,7 @@ inner_bridges_down() {
 }
 
 reconcile_inner_incus() {
-  local output
+  local output devices
 
   # Build the three bootstrap resources independently so a network failure never strands the
   # daemon halfway through one monolithic `incus admin init`. Nested AppArmor can deny dnsmasq's
@@ -531,10 +531,11 @@ reconcile_inner_incus() {
 
   inner_incus profile show default --project default >/dev/null 2>&1 \
     || inner_incus profile create default --project default
-  if ! inner_incus profile device list default --project default 2>/dev/null | grep -x root >/dev/null; then
+  devices="$(inner_incus query '/1.0/profiles/default?project=default' | jq -r '.devices | keys[]')" || return 1
+  if ! grep -Fxq root <<<"$devices"; then
     inner_incus profile device add default root disk pool=default path=/ --project default
   fi
-  if ! inner_incus profile device list default --project default 2>/dev/null | grep -x eth0 >/dev/null; then
+  if ! grep -Fxq eth0 <<<"$devices"; then
     inner_incus profile device add default eth0 nic network=incusbr0 --project default
   fi
 }

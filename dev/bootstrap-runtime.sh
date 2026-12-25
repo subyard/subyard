@@ -84,10 +84,83 @@ refuse() { # <code> <exit status> <text>
   exit "$2"
 }
 
+# Reads release metadata and private records from standard input as data. It
+# exits with 1 without a word for a malformed, ambiguous or different document.
+IFS= read -r -d '' metadata_program <<'PY' || true
+import json, re, sys
+
+# Common to subyard-install.sh and subyard-install-runtime-release.sh, which
+# are separate downloads. A test compares both copies.
+def unique(pairs):
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("duplicate key")
+    return members
+
+def refuse_constant(name):
+    raise ValueError(name)
+
+def read_document():
+    document = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                          object_pairs_hook=unique, parse_constant=refuse_constant)
+    # An escaped lone surrogate is no text; Python alone would keep it.
+    json.dumps(document, ensure_ascii=False).encode("utf-8")
+    return document
+
+def has(document, **members):
+    # True equals 1 in Python, but not in JSON.
+    return type(document) is dict and all(
+        type(document.get(name)) is type(value) and document[name] == value for name, value in members.items())
+
+def matches_bundle(document, name, version, digest):
+    return (has(document, schemaVersion=1, artifact=name, version=version,
+                # The v0.1 wire identity; canonicalRepository records the current home.
+                sourceRepository="github.com/Dmitry-Borodin/Subyard")
+            and type(document.get("sha256")) is str and document["sha256"].lower() == digest
+            and document.get("canonicalRepository") in (None, "github.com/Subyard/Subyard")
+            and type(document.get("sourceRevision")) is str and document["sourceRevision"] != "")
+
+def has_inventory(document):
+    return has(document, schemaVersion=1, contract="installation-inventory-v1") and len(document) == 2
+
+accepted = True
+query, *arguments = sys.argv[1:]
+# End of the common part.
+
+try:
+    document = read_document()
+    if query == "manifest":
+        version, arch = arguments
+        accepted = has(document, schemaVersion=1, kind="runtime", version=version, os="linux", arch=arch)
+    elif query == "draft":
+        accepted = has(document, bootstrapDraft="private-release-draft-v1")
+    elif query == "provenance":
+        accepted = matches_bundle(document, *arguments)
+    elif query == "inventory":
+        accepted = has_inventory(document)
+    elif query == "recovery":
+        data, config = arguments
+        root = document.get("sourceRoot") if has(document, schemaVersion=2, dataHome=data, configHome=config) else None
+        accepted = type(root) is str and root.startswith("/")
+        if accepted:
+            print(root)
+    elif query == "registry-boundary":
+        boundary = next(entry["throughVersion"] for entry in document["boundaries"] if has(entry, component="registry"))
+        accepted = type(boundary) is str
+        if accepted:
+            print(boundary)
+    else:
+        sys.exit("bootstrap-runtime: unknown metadata query")
+except (ValueError, RecursionError):
+    accepted = False
+sys.exit(0 if accepted else 1)
+PY
+metadata() { python3 -I -X utf8 -c "$metadata_program" "$@"; }
+
 # Apply the updater's rule and refuse unclaimed paths under shared parents.
 # Prints the normalized path, or fails and prints the reason.
 validate_ancestry() {
-  python3 - "$1" "$2" <<'PY'
+  python3 -I -X utf8 - "$1" "$2" <<'PY'
 import os, stat, sys
 
 def refuse(text):
@@ -140,7 +213,7 @@ fi
 [ "$CHANNEL" = stable ] || { printf 'bootstrap-runtime: unsupported channel: %s\n' "$CHANNEL" >&2; exit 2; }
 case "$RUNTIME_ROOT" in /*) ;; *) printf 'bootstrap-runtime: runtime root must be absolute\n' >&2; exit 2 ;; esac
 [ "$RUNTIME_ROOT" != / ] || { printf 'bootstrap-runtime: refusing filesystem root\n' >&2; exit 2; }
-tools=(python3 jq sha256sum tar gzip rmdir flock)
+tools=(python3 sha256sum tar gzip rmdir flock)
 if [ "$OFFLINE" = 0 ]; then
   # Only a chosen version from a local directory needs no download.
   case "${VERSION:+${YARD_RELEASE_BASE_URL:-}}" in
@@ -409,7 +482,7 @@ source_recovery="$DATA_HOME/recovery/pre-go-source"
 source_manifest="$source_recovery/source-install-manifest.json"
 source_transaction="$source_recovery/transaction"
 # Prints the source root of a pending recovery and nothing for a finished one.
-# Fails with 1 when the metadata is unsafe or invalid, with 2 without jq.
+# Fails with 1 when the metadata is unsafe or invalid, with 2 without Python.
 pending_recovery_source() {
   local file state root physical_home physical_source
   [ -d "$source_recovery" ] && [ ! -L "$source_recovery" ] && [ -O "$source_recovery" ] || return 1
@@ -428,18 +501,15 @@ pending_recovery_source() {
     $'schema=1\nphase=applying\nstep=entrypoint-switch') ;;
     *) return 1 ;;
   esac
-  has_tool jq || return 2
-  root="$(jq -er --arg data "$DATA_HOME" --arg config "$CONFIG_HOME" '
-    select(.schemaVersion == 2 and .dataHome == $data and .configHome == $config) |
-    .sourceRoot | select(type == "string" and startswith("/"))
-  ' "$source_manifest" 2>/dev/null)" || return 1
+  has_tool python3 || return 2
+  [ -r "$source_manifest" ] && root="$(metadata recovery "$DATA_HOME" "$CONFIG_HOME" < "$source_manifest")" || return 1
   case "$root" in *$'\n'*|*$'\t'*|'') return 1 ;; esac
   physical_home="$(readlink -f -- "$HOME")" && physical_source="$(readlink -f -- "$root")" &&
     [[ "$physical_source" == "$physical_home"/* ]] || return 1
   printf '%s\n' "$root"
 }
 # What the metadata says about a source: none, pending, or unknown when it is
-# invalid, needs jq, or lies in a data directory that is refused.
+# invalid, needs Python, or lies in a data directory that is refused.
 recovery=none
 if [ -e "$source_recovery" ] || [ -L "$source_recovery" ]; then
   recovery=unknown
@@ -600,10 +670,7 @@ read_release_asset() {
 # Read the capability before writing the cache or invoking the publisher.
 bundle_metadata="$(read_release_asset "$name.manifest.json")" \
   || { printf 'bootstrap-runtime: could not read the release manifest\n' >&2; exit 1; }
-jq -es --arg version "$VERSION" --arg arch "$arch" '
-  length == 1 and (.[0] | .schemaVersion == 1 and .kind == "runtime" and
-    .version == $version and .os == "linux" and .arch == $arch)
-' <<<"$bundle_metadata" >/dev/null \
+metadata manifest "$VERSION" "$arch" <<<"$bundle_metadata" \
   || { printf 'bootstrap-runtime: incompatible release manifest\n' >&2; exit 1; }
 refuse_unsupported_bootstrap() {
   printf 'bootstrap-runtime: Subyard %q does not support this bootstrap\n' "$VERSION" >&2
@@ -635,7 +702,7 @@ refuse_unsupported_bootstrap() {
   { printf '  Run bash subyard-install.sh'; printf ' %q' "${arguments[@]}"; printf '\n'; } >&2
   exit 1
 }
-jq -e '.bootstrapDraft == "private-release-draft-v1"' <<<"$bundle_metadata" >/dev/null || refuse_unsupported_bootstrap
+metadata draft <<<"$bundle_metadata" || refuse_unsupported_bootstrap
 
 bundle="$release_dir/$name"
 checksum="$bundle.sha256"
@@ -682,17 +749,11 @@ read -r expected _ < "$probe_bundle.sha256" || true
 actual="$(sha256sum < "$probe_bundle" | cut -d' ' -f1)"
 [[ "$expected" =~ ^[0-9a-fA-F]{64}$ && "${expected,,}" = "$actual" ]] \
   || { printf 'bootstrap-runtime: release checksum mismatch\n' >&2; exit 1; }
-jq -es --arg name "$name" --arg version "$VERSION" --arg sha "$actual" '
-  length == 1 and (.[0] | .schemaVersion == 1 and .artifact == $name and
-    .version == $version and (.sha256 | ascii_downcase) == $sha and
-    .sourceRepository == "github.com/Dmitry-Borodin/Subyard" and
-    (.canonicalRepository // "github.com/Subyard/Subyard") == "github.com/Subyard/Subyard" and
-    (.sourceRevision | type == "string" and length > 0))
-' "$probe_bundle.provenance.json" >/dev/null \
+metadata provenance "$name" "$VERSION" "$actual" < "$probe_bundle.provenance.json" \
   || { printf 'bootstrap-runtime: provenance does not match the bundle\n' >&2; exit 1; }
 
 probe_engine() { # <plan> <confirmation> [DATA_HOME CONFIG_HOME]
-  python3 - "$probe_bundle" "$@" <<'PY'
+  python3 -I -X utf8 - "$probe_bundle" "$@" <<'PY'
 import errno, fcntl, os, shutil, subprocess, sys, tarfile
 
 
@@ -847,7 +908,7 @@ installer_actual="$(sha256sum "$installer" | cut -d' ' -f1)"
 
 # Keep the exact cache generations verified by the publisher across consent.
 cache_request() {
-  python3 - "$bundle" "$checksum" "$manifest" "$provenance" "$installer" "$installer_checksum" <<'PY'
+  python3 -I -X utf8 - "$bundle" "$checksum" "$manifest" "$provenance" "$installer" "$installer_checksum" <<'PY'
 import json, os, sys
 entries = []
 for path in sys.argv[1:]:
@@ -871,9 +932,16 @@ unset SUBYARD_SOURCE_INGRESS_V1_CLASS SUBYARD_SOURCE_INGRESS_V1_ROOT SUBYARD_SOU
 unset SUBYARD_SOURCE_INGRESS_V1_BIN SUBYARD_SOURCE_INGRESS_V1_RC SUBYARD_SOURCE_INGRESS_V1_LOGIN_RC
 if [ "$PUBLISH_ONLY" = 0 ]; then
   trap cleanup_bootstrap EXIT
-  inventory_shell_files="$(printf '%s\n' "${login_rcs[@]}" "${shell_rcs[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')"
-  SUBYARD_INSTALL_ENTRYPOINTS="$(jq -n --arg bin "$BIN_DIR" --argjson shellFiles "$inventory_shell_files" '{BinDir:$bin,ShellFiles:$shellFiles}')"
-  export SUBYARD_INSTALL_ENTRYPOINTS
+  # The engine refuses a file that is listed twice.
+  startup_files=()
+  for file in "${shell_rcs[@]}" "${login_rcs[@]}"; do
+    for known in ${startup_files[@]+"${startup_files[@]}"}; do
+      [ "$known" != "$file" ] || continue 2
+    done
+    startup_files+=("$file")
+  done
+  entrypoints="{\"BinDir\":$(json_string "$BIN_DIR"),\"ShellFiles\":$(json_list "${startup_files[@]}")}"
+  export SUBYARD_INSTALL_ENTRYPOINTS="$entrypoints"
 fi
 
 printf 'channel=%s available=%s platform=%s/%s\n' "$CHANNEL" "$VERSION" "$os" "$arch"
@@ -892,8 +960,7 @@ if [ "$PUBLISH_ONLY" = 1 ]; then
   active_release="$(readlink -- "$RUNTIME_ROOT/current" 2>/dev/null || true)"
   active_version="${active_release#releases/}"
   active_version="${active_version%-*}"
-  registry_boundary="$(jq -r 'first(.boundaries[]? | select(.component == "registry") | .throughVersion) // empty' \
-    "$candidate/config/release-rollback.json" 2>/dev/null || true)"
+  registry_boundary="$(metadata registry-boundary 2>/dev/null < "$candidate/config/release-rollback.json" || true)"
   if [ -n "$active_version" ] && [ -n "$registry_boundary" ] \
     && [ "$(printf '%s\n%s\n' "$active_version" "$registry_boundary" | sort -V | tail -n 1)" = "$registry_boundary" ]; then
     printf 'bootstrap-runtime: the active release %s cannot select this staged release with yard update; finish the update with subyard-install.sh --version %s\n' \
@@ -1001,11 +1068,9 @@ ensure_directory "$DATA_HOME"
 validate_data_directory \
   || { printf 'bootstrap-runtime: unsafe installation data directory\n' >&2; exit 1; }
 [ -f "$candidate/config/installation-capabilities.json" ] && [ ! -L "$candidate/config/installation-capabilities.json" ] \
-  && jq -e '. == {schemaVersion:1,contract:"installation-inventory-v1"}' "$candidate/config/installation-capabilities.json" >/dev/null \
+  && metadata inventory < "$candidate/config/installation-capabilities.json" \
   || { printf 'bootstrap-runtime: unsupported installation capability\n' >&2; exit 1; }
-jq -n --arg bin "$BIN_DIR" --argjson shellFiles "$inventory_shell_files" \
-  '{BinDir:$bin,ShellFiles:$shellFiles}' \
-  | installation full
+printf '%s\n' "$entrypoints" | installation full
 
 if [ -z "$SOURCE_INGRESS_ROOT" ]; then
   ensure_directory "$BIN_DIR" 0755

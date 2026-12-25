@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tests/helpers/test-lib.sh
 . "$ROOT/tests/helpers/test-lib.sh"
+# The Incus fixture reads its input to the end, and an inherited socket never ends.
+exec </dev/null
 python3 "$ROOT/tests/preview.py"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-preview.XXXXXX")"
@@ -27,9 +29,9 @@ set -euo pipefail
 case "$1" in
   info) ;;
   list) printf '%s,RUNNING\n' "$2" ;;
+  query) printf '{"devices":{"ssh":{}}}\n' ;;
   config)
     case "$3" in
-      list) printf 'ssh\n' ;;
       get)
         case "$6" in
           type) printf 'proxy\n' ;;

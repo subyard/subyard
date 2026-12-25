@@ -664,13 +664,12 @@ incus() {
       printf 'false\n' > "$INNER_FIXTURE/nets/$net/ipv4.firewall" ;;
     'profile show default --project default') [ -f "$INNER_FIXTURE/profile" ] ;;
     'profile create default --project default') : > "$INNER_FIXTURE/profile" ;;
-    'profile device list default --project default')
-      [ -f "$INNER_FIXTURE/root" ] && printf 'root\n'
-      [ -f "$INNER_FIXTURE/eth0" ] && printf 'eth0\n'
-      # Keep writing beyond a pipe buffer to expose an early-closing consumer.
-      printf 'fixture-unrelated-profile-device-%04d\n' {1..4096}
-      return 0
-      ;;
+    'query /1.0/profiles/default?project=default')
+      [ ! -e "$INNER_FIXTURE/profile-unreadable" ] || return 1
+      printf '{"devices":{"fixture-unrelated":{}'
+      [ ! -f "$INNER_FIXTURE/root" ] || printf ',"root":{}'
+      [ ! -f "$INNER_FIXTURE/eth0" ] || printf ',"eth0":{}'
+      printf '}}\n' ;;
     'profile device add default root disk pool=default path=/ --project default')
       : > "$INNER_FIXTURE/root" ;;
     'profile device add default eth0 nic network=incusbr0 --project default')
@@ -696,6 +695,11 @@ reconcile_inner_incus
   || fail "inner storage bootstrap skipped the stale pool cleanup or ran it before the pool exists"
 [ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -eq 0 ] \
   || fail "inner network bootstrap waited for bridges that are up"
+touch "$INNER_FIXTURE/profile-unreadable"
+if reconcile_inner_incus; then fail "an unreadable inner profile was taken for one without devices"; fi
+rm "$INNER_FIXTURE/profile-unreadable"
+[ "$(grep -c '^profile device add ' "$INNER_FIXTURE/calls")" -eq 2 ] \
+  || fail "a failed inner profile read added devices"
 # Bridges from an older provisioner or broker still have Incus' filter rules, whose UDP checksum
 # rewrite a user namespace cannot load on newer kernels, so they failed to start. Repair incusbr0
 # and the broker's marked slot networks once, wait for Incus to start them without restarting it,

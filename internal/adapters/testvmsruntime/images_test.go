@@ -1043,8 +1043,8 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					return []byte(buildKey), nil, nil
 				case "project get " + project + " limits.cpu", "project get " + project + " limits.memory":
 					return nil, nil, nil
-				case "profile device list default --project " + project:
-					return []byte("root\neth0"), nil, nil
+				case "query /1.0/profiles/default?project=" + project:
+					return []byte(`{"devices":{"root":{},"eth0":{}}}`), nil, nil
 				case "info e2e-base-1 --project " + project:
 					if vmExists {
 						return nil, nil, nil

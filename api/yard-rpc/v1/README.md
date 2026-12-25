@@ -277,6 +277,21 @@ deselection preserves installed state. Explicit `provision`/`init` is a separate
 operation. Host sync actions retain the existing configuration and credential
 operation families. The query projections add no mutation methods.
 
+With `--git`, a settings edit is refused while the owner's checkout is behind its
+upstream. With capability `config-set-pull-v1`, add the argument `--pull` to
+`config set` or `config unset` to receive those commits and save the change in one
+operation; an older engine refuses the argument. Send it only when the user agreed to
+receive changes. When the checkout is behind, the plan has a `config.sync.receive.*`
+step for each received commit (one step counts those beyond 20) and a
+`config.sync.received-setting.*` step for each setting that they change on this host,
+from `observed`, its present value here, to `desired`. Its consequence says when the
+setting takes effect, or that your value replaces the received one; then `target` also
+names the received value, and the step is `skip` when yours is already the present one. Values follow the rules of
+`host.sync.history`; a value that is not shown is described in words. A checkout that
+is up to date gives the ordinary plan. If the upstream moves after the plan,
+`operation.execute` returns `plan_stale` and changes nothing: plan again. If only the
+push fails, the change is saved in the owner's checkout; `config sync push` publishes it.
+
 ## Protected input
 
 `keys add`, `keys rotate` and `keys resolve --rotate` need a value. When it is a file
@@ -465,7 +480,8 @@ code is the first that applies: Incus, the yard, the file, the owner's key.
 and also answers before any yard exists and in an `owner-services` session. Each
 finding has a stable `key` and a `level`: `ok`, `pending` (missing now, `init`
 resolves it), `warn` or `fail`. The key is the contract; a client may word the finding
-itself. The yard storage is reported for the session's yard, without its path; the
+itself. `tools.packages` appears only when the host lacks packages that `init`
+installs besides Incus. The yard storage is reported for the session's yard, without its path; the
 yard's SSH port is not checked. `root` says whether this session can run root steps:
 `ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
 password that the session cannot ask for).
@@ -556,8 +572,8 @@ to the yard. `access.list` shows the keys that have it, and `operation.plan` of
 `fixtures/*.json` are human-readable illustrative request, response and event
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
-(lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
+(lifecycle, init with and without a bootstrap profile, provision, `config set`
+with and without `--pull`, `config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
 `revoke`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current

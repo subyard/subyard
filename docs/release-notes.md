@@ -19,6 +19,21 @@
 - During the update from an older release, that release still drives the update: after Ctrl+C the
   prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
 
+### Installation without `jq`
+
+- The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they
+  are missing, and its plan names every package before it asks. Without `apt` it names the packages
+  that you need to install.
+- On a set-up host that lacks one of these packages, the next `yard init` can ask for root once to
+  install it. Before, a missing `jq` stopped every changing command, also `yard init`, with a message
+  about credential timer files. Now `yard init`, `yard stop` and `yard shell` run without `jq`, and
+  the other commands that change a yard name the `yard init` that installs it.
+- An update of a set-up host from which `jq` was removed, and `yard teardown`, are refused before any
+  change, with the command that installs it. The updater of an older release still needs `jq`, and
+  its `yard init` does not install it. On a computer without Incus, this release needs `jq` for neither.
+- The installer no longer loads Python modules from the directory in which you run it.
+- `yard check --host` and `host.check` name the packages that `yard init` will install.
+
 ### Oldest release for a direct update
 
 - `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest
@@ -74,6 +89,28 @@
 
 - When the official installer of Claude or Codex fails, provisioning now runs it again, up to three times in
   all. Before, one broken download failed `yard init` or `yard update`.
+
+### Incus 7.7 and newer
+
+- `yard init` applies changed settings again on Incus 7.7 and newer, whose client prints yard devices in
+  another format. After a changed limit or a removed mount it had stopped with "device already exists",
+  and mounts, devices and routes that the settings no longer named stayed in place.
+- With such an Incus, `yard dashboard down` and `yard orca down` reported success while the port
+  stayed published. If `yard init` or `yard security` now names a leftover route, run the `down`
+  command from that message.
+- A command that closes a published route succeeds only after Incus reports that the yard no longer
+  has it.
+  Otherwise it fails and says that the port is still published. A failed read of the yard's devices
+  stops the command; it no longer counts as "no devices".
+- `yard orca up` refuses before any change when a device of another owner has the name `orca-server`, and
+  names the command that removes it. `yard orca down` and `yard orca remove` leave such a device alone.
+- `yard init` detaches `/dev/fuse` at the first attempt when no profile requests it any more.
+
+### Yard start after an Incus upgrade
+
+- When a yard cannot start because one of its host ports is taken, the error now names the port and what
+  to do. After an upgrade from Incus 6.0 to 7 with a running yard, old Incus processes can keep the
+  port: reboot the host, then start the yard again.
 
 ### Yards registered through a symbolic link
 
@@ -197,6 +234,11 @@
 - `host.sync.history` lists the commits that a push would send, that a pull would bring or that the
   configuration repository already has, with the settings each one changes. `host.sync.status` names
   the changed files that block a sync.
+- `yard config set --git --pull` and `config unset --git --pull` save a setting when other hosts have
+  published changes: one plan shows the commits and settings that you receive and then your change.
+  Without `--pull`, the change is still refused until you run `yard config sync pull`.
+- `yard config set SETTING VALUE --git` now refuses the same values as a local save, such as an
+  unknown or retired integration. `config unset --git` still removes such a value.
 - Commits that Subyard writes to the configuration repository now end with a `Subyard-Host: HOSTID`
   line, which shows which computer made the change.
 - Plans of `yard config sync connect`, `pull` and `push` no longer show a change for a step that

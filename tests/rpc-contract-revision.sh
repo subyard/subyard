@@ -219,6 +219,12 @@ grep -Fxq api/yard-rpc/revisions/revisions.json "$TMP/conflicts" \
   || fail 'the in-flight conflict is not on revisions.json'
 git -C "$repo" merge --abort
 
+# A contract change without its pin is refused.
+printf ' ' >> "$repo/api/yard-rpc/v1/README.md"
+tool verify 2>"$TMP/unpinned.err" && fail 'verify accepted a contract that differs from its pin'
+grep -Fq 'api/yard-rpc/v1 differs from the pin of revision' "$TMP/unpinned.err" || fail 'outdated pin refusal is missing'
+git -C "$repo" checkout -q -- api/yard-rpc
+
 # A rewritten snapshot with a matching pin, a release remapped to another revision, or a
 # reformatted revisions.json is refused.
 printf ' ' >> "$snapshot/README.md"

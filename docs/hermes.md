@@ -106,7 +106,7 @@ to be listening, and records an owner-side fingerprint of the exact device it cr
 ownership record lets the route be safely replaced or removed after its hostname or port setting
 changes without authorizing deletion of a foreign same-name device. The resource does not start,
 stop or reconfigure Hermes. Application authentication remains an upstream/operator responsibility.
-Remove only the owned route with:
+Remove only the owned route, or a leftover without a record that has exactly its shape, with:
 
 ```sh
 yard -Y hermes dashboard down

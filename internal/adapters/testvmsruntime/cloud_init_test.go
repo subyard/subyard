@@ -271,8 +271,8 @@ func TestBuildBaseRejectsDisabledCloudInitBeforeAPT(t *testing.T) {
 					return []byte(managedMarker), nil, nil
 				case args[0] == "info":
 					return nil, nil, errors.New("absent")
-				case strings.HasPrefix(command, "profile device list "):
-					return []byte("root\neth0"), nil, nil
+				case strings.HasPrefix(command, "query /1.0/profiles/default?"):
+					return []byte(`{"devices":{"root":{},"eth0":{}}}`), nil, nil
 				case strings.HasSuffix(command, " -c ns"):
 					return []byte(args[1] + ",STOPPED"), nil, nil
 				case args[0] == "query" && strings.Contains(args[1], "/metadata?"):

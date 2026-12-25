@@ -27,6 +27,7 @@ type configAuthoringRequest struct {
 	scope         config.SettingScope
 	assumeYes     bool
 	git           bool
+	pull          bool // receive the commits of a checkout that is only behind first
 	storage       string
 	sourceBinding string
 	sourceGuard   func() error
@@ -361,6 +362,8 @@ func parseConfigAuthoringRequests(
 			}
 			request.storage = arguments[index]
 			request.git = request.storage == "--git"
+		case "--pull":
+			request.pull = true
 		case "-y", "--yes":
 			request.assumeYes = true
 		default:
@@ -375,6 +378,9 @@ func parseConfigAuthoringRequests(
 		)
 	default:
 		return nil, configPublicRefusal("unsupported scope; use shared, host or yard")
+	}
+	if request.pull && (!request.git || action != "set" && action != "unset") {
+		return nil, configPublicRefusal("--pull needs config set or config unset with --git")
 	}
 	if action == "set" {
 		if len(positional) == 0 || len(positional)%2 != 0 {

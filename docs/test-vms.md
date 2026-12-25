@@ -722,13 +722,17 @@ dev/agent-e2e.sh --slot "$slot" --vm-count 1 --purpose apparmor-probe --vm 1 -- 
 ```
 
 The Incus group regression uses a temporary operator whose Incus socket is unreachable:
-it has no `incus-admin` membership. It installs the packaged candidate through the public
+it has no `incus-admin` membership. It removes `jq` and `git`, which the first `init` must name and
+install again. It installs the packaged candidate through the public
 installer, which must publish the entrypoints and a ready release without touching socket
 access. It then runs the first plain `init` of a new named yard, with no yard file written
 beforehand and host-wide settings, including persisted power paths. It verifies native
 named socket and policy-lock ACL activation in the original prepared process, retained lock
 identity, an explicit `DEV_UID` command override, an SSH port of its own that leaves the
-default yard's unchanged, and an idempotent retry.
+default yard's unchanged, and an idempotent retry. It then removes `jq` again: `stop`
+must work, `start` must refuse without a change and name `init`, the next `init` must install `jq`,
+and the repeated `start` must work. Without `jq` once more, `init` of the running yard must install
+it without a restart, and a second `init` must find nothing to do.
 It removes the marked operator ACLs, account and yard after the check:
 
 ```sh

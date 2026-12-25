@@ -122,7 +122,7 @@ teardown() {
   fi
   if [ "$route" = 0 ]; then
     state=$(route_state)
-    if [ -n "$deselected" ]; then remove_route "$state" "$(route_orphan "$state")"; else remove_route "$state"; fi
+    remove_route "$state" "$(route_orphan "$state")"
   fi
   disable_units
   if yexec test -x "$helper"; then

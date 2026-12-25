@@ -140,6 +140,32 @@ func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
+// Before the question the plan names every package that the Incus stage installs.
+func TestInitPlanNamesThePackagesOfThePendingIncusStage(t *testing.T) {
+	runtime := reconcileruntime.Runtime{Environment: []string{"PATH=" + testkit.TempDir(t)},
+		ACLToolsAvailable: func() (bool, error) { return true, nil }}
+	const want = "install the missing packages incus, jq, git, curl"
+	for _, mode := range []initMode{initReconcile, initReset} {
+		for _, converged := range []bool{false, true} {
+			execution := &initExecution{mode: mode, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Converged: converged, Conditional: mode == initReset},
+			}}}
+			if err := execution.assessHostPackages(runtime); err != nil {
+				t.Fatal(err)
+			}
+			disclosed := [][]string{execution.consequences()}
+			if mode == initReconcile {
+				disclosed = append(disclosed, domain.OperationStepConsequences(execution.operationSteps()))
+			}
+			for _, lines := range disclosed {
+				if strings.Contains(strings.Join(lines, "\n"), want) == converged {
+					t.Errorf("mode %v converged=%t disclosed %q", mode, converged, lines)
+				}
+			}
+		}
+	}
+}
+
 func ownedNestedBridgeRuntime(t *testing.T) reconcileruntime.Runtime {
 	t.Helper()
 	proc := testkit.TempDir(t)

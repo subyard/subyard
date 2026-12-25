@@ -125,6 +125,32 @@ incus_preflight() {
   die "can't reach Incus — you're not in the 'incus-admin' group, or the daemon isn't running. Run 'yard init' first."
 }
 
+# Device names of an instance or profile, one per line. Read from the API, because
+# `incus ... device list` prints a table since Incus 7.7. A failed or malformed
+# read fails; it never means "no devices".
+incus_device_names() { # <instance|profile> <name> <project>
+  local body
+  body="$(incus query "/1.0/${1}s/$2?project=$3")" && jq -nr 'input.devices | keys[]' <<<"$body"
+}
+
+# Whether one device is attached. An unreadable device map ends the script, so
+# call this in the script's own shell, never in a command substitution.
+incus_has_device() { # <instance|profile> <name> <project> <device>
+  local names
+  names="$(incus_device_names "$1" "$2" "$3")" || die "could not read the devices of $1 '$2' (project $3)"
+  grep -Fxq -- "$4" <<<"$names"
+}
+
+# Detach a published route. Succeeds only after a read shows that it is gone.
+incus_detach_route() { # <instance> <project> <device>
+  local names
+  incus config device remove "$1" "$3" --project "$2" >/dev/null || true
+  names="$(incus_device_names instance "$1" "$2")" \
+    || { warn "cannot confirm that route '$3' is detached from yard '$1'; its port may still be published" >&2; return 1; }
+  ! grep -Fxq -- "$3" <<<"$names" \
+    || { warn "route '$3' is still attached to yard '$1'; its port is still published" >&2; return 1; }
+}
+
 # Returns 0 when the agent answers, 1 at the deadline, 2 for an invalid wait
 # setting and 3 when the instance stays STOPPED, so nothing is left to wait for.
 incus_wait_instance_agent() {

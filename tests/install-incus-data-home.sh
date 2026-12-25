@@ -565,7 +565,7 @@ ln -s /bin/true "$version_bin/setfacl"
 ln -s /bin/true "$version_bin/getfacl"
 sed -i "s|/usr/bin/setfacl|$version_bin/setfacl|g; s|/usr/bin/getfacl|$version_bin/getfacl|g" \
   "$TMP/version-scripts/01-install-incus.sh"
-for command_name in bash dirname cut realpath awk find stat cp sed sort grep tr cat python3 cmp chmod rm tail script mktemp mkdir mv sha256sum join sync; do
+for command_name in bash dirname cut realpath awk find stat cp sed sort grep tr cat python3 cmp chmod rm ln tail script jq git mktemp mkdir mv sha256sum join sync; do
   ln -s "$(command -v "$command_name")" "$version_bin/$command_name"
 done
 for command_name in getent id systemctl sudo; do
@@ -583,9 +583,13 @@ cat > "$version_bin/apt-get" <<'SH'
 if [ "${1:-}" = "${TEST_APT_FAIL_COMMAND:-install}" ]; then
   [ "${TEST_APT_RC:-0}" = 0 ] || exit "$TEST_APT_RC"
 fi
-case " $* " in
-  *' install '*) cp "$TEST_INCUS_FIXTURE" "$TEST_FAKE_BIN/incus" ;;
-esac
+[ "${1:-}" = install ] || exit 0
+for package in "$@"; do
+  case "$package" in
+    incus) cp "$TEST_INCUS_FIXTURE" "$TEST_FAKE_BIN/incus" ;;
+    jq|git|curl) [ "${TEST_APT_EMPTY:-0}" = 1 ] || ln -s /bin/true "$TEST_FAKE_BIN/$package" ;;
+  esac
+done
 SH
 cat > "$version_bin/curl" <<'SH'
 #!/usr/bin/env bash
@@ -787,6 +791,54 @@ for installed in 6.0.6 7.0.0 6.0.5 none; do
   done
 done
 printf 'ok: %s Incus source/mode cases preserve guarded package ordering\n' "$source_case"
+
+# A minimal host lacks tools that later steps use. Root installs them together
+# after the network guard and the single-installation check, before Incus.
+minimal_home="$TMP/minimal/.subyard"
+minimal_log="$TMP/minimal.effects"
+mkdir -p "$minimal_home/incus/storage"
+run_minimal() { # <missing tools...>; restores complete tools for the next case
+  local tool status=0
+  rm -f "$version_bin/incus"
+  [ "${TEST_KEEP_INCUS:-0}" != 1 ] || cp "$TMP/incus-initial" "$version_bin/incus"
+  for tool in "$@"; do mv "$version_bin/$tool" "$TMP/kept-$tool"; done
+  : > "$minimal_log"
+  TEST_UID=0 TEST_INCUS_VERSION=6.0.6 TEST_INCUS_FIXTURE="$TMP/incus-initial" TEST_INITIAL_INCUS_VERSION=6.0.6 \
+    TEST_FAKE_BIN="$version_bin" TEST_COMMAND_PATH="$version_bin" TEST_EFFECT_LOG="$minimal_log" \
+    TEST_INSTALLER_PATH="$TMP/version-scripts/01-install-incus.sh" \
+    run_installer "$minimal_home" >"$TMP/minimal.out" 2>&1 || status=$?
+  for tool in "$@"; do mv -f "$TMP/kept-$tool" "$version_bin/$tool"; done
+  return "$status"
+}
+effect_line() { sed -n "/$1/=" "$minimal_log" | sed -n '1p'; }
+run_minimal jq git curl || { cat "$TMP/minimal.out" >&2; fail 'installer did not complete on a minimal host'; }
+guard_line="$(effect_line '^systemctl is-active NetworkManager$')"
+update_line="$(effect_line '^apt-get update')"
+tools_line="$(effect_line '^apt-get install .* jq git curl$')"
+incus_line="$(effect_line '^apt-get install .* incus$')"
+if [ -z "$guard_line" ] || [ -z "$tools_line" ] || [ -z "$incus_line" ] ||
+  [ "$guard_line" -ge "$update_line" ] || [ "$update_line" -ge "$tools_line" ] || [ "$tools_line" -ge "$incus_line" ]; then
+  cat "$minimal_log" >&2
+  fail 'missing tools were not installed between the network guard and Incus'
+fi
+grep -Fq "Install the packages 'jq', 'git', 'curl', 'incus' and 'acl' if missing" "$TMP/minimal.out" \
+  || fail 'plan omitted a package that it installs'
+run_minimal git || fail 'installer did not complete on a host without git'
+grep -Eq '^apt-get install .* --no-install-recommends git$' "$minimal_log" \
+  || fail 'installer did not install exactly the one missing tool'
+if TEST_APT_EMPTY=1 run_minimal jq; then fail 'installer continued without a tool that its package did not deliver'; fi
+grep -Fq 'jq is unavailable after its installation' "$TMP/minimal.out" && [ -z "$(effect_line '^apt-get install .* incus$')" ] \
+  || fail 'undelivered tool did not stop before Incus'
+if TEST_APT_RC=9 run_minimal jq git; then fail 'installer ignored a failed tool installation'; fi
+grep -Fq 'could not install jq git' "$TMP/minimal.out" || fail 'failed tool installation was not named'
+if run_minimal jq git apt-get; then fail 'installer continued without apt and jq'; fi
+grep -Fq 'no apt-get; install these packages and re-run: jq git' "$TMP/minimal.out" \
+  || fail 'refusal without apt did not name the packages'
+if TEST_SINGLE_INSTALLATION_REFUSAL='another Subyard installation uses this host' TEST_KEEP_INCUS=1 run_minimal jq; then
+  fail 'installer ignored another installation on a minimal host'
+fi
+[ -z "$(effect_line '^apt-get ')" ] || fail 'packages changed before the single-installation refusal'
+printf 'ok: a minimal host gets its missing tools after the network guard\n'
 
 # Package and restart failures must stop at the operation boundary in both modes.
 for mode in normal upgrade-only; do
