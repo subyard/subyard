@@ -68,6 +68,23 @@
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
 
+### Herdr, Orca and Android commands for a remote yard
+
+- `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
+  with `exact resource mutations require a v2 native plan`.
+- `yard herdr sync` and `yard orca sync` now show their steps and check the result. They still ask for
+  no confirmation. If something else changes the projects during `orca sync`, it can stop with a stale
+  plan; repeat it.
+
+### Yard RPC: apps of a yard and their clients
+
+- `resource.list` returns every app of the shipped profiles with its state, the verbs that can be
+  planned, the reasons why it cannot run in this yard, and what a client on another computer needs to
+  connect.
+- `session.prepare` with kind `ssh` returns the yard's SSH endpoint and pinned host key without a project.
+- `operation.plan` accepts `sync` of Herdr and Orca.
+- `yard.readiness` reports an app that is not installed as `absent`.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.

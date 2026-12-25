@@ -437,7 +437,8 @@ catalog, selection provenance, role eligibility and observed native convergence 
 stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effective settings and
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
-own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
+own configuration does not load. `resource.list` (`resource-list-v1`) returns every shipped profile
+resource with its state, plannable verbs and client data. `host.list` (`host-list-v1`) returns the connected hosts, their
 pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
 (`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
 revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
@@ -2881,6 +2882,9 @@ BOOTSTRAP=profile                 # optional profile selection and init on bring
 CONTROLLER_SESSION="view"         # optional session verbs run on the controller for remote yards
 CONTEXT_ENV="SAMPLE_RUN_CONTEXT"   # optional inherited nonsecret metadata for resource apply
 READINESS=v1                      # optional silent readiness verb for detailed status
+PLAN_VERBS="up sync down"         # optional verbs with a v2 plan, or none
+YARD_KINDS=container              # optional yard kinds the resource runs in
+CLIENT="ssh-machine 32"           # optional client on another computer, or pairing-link
 ```
 
 `ACTION` is repeatable and is the source of the public verb list. Its assessment and recovery classes
@@ -2938,11 +2942,24 @@ valid. For an owner IPv4 ingress `PROXY`, detailed status likewise shows the pub
 endpoint as `IPV4:PORT/PROTOCOL` (JSON `endpoint`) while `is-up` succeeds and the address and port
 settings are valid.
 
+`PLAN_VERBS` lists the verbs whose handler prepares a v2 plan. Only they run as an exact plan, in the
+terminal, over Yard RPC and for a remote yard; the owner of a remote yard runs every other verb as its
+own command. A listed verb must be declared and may only write, so a `bounded-write` verb becomes
+plannable here; read, session and `external-change` actions are refused. Without the record the verbs
+that only mutate or destroy without external-system impact count as planned; a handler that still
+returns v1 for them must declare `PLAN_VERBS=none`. An owner IPv4 ingress must list its bring-up and
+shutdown. `YARD_KINDS` lists `container`, `vm` or both; without it the resource runs in every kind.
+`CLIENT` says how an application on another computer connects, as data without a command or template:
+`ssh-machine LIMIT` adds the yard as a named SSH machine with at most `LIMIT` (1 to 64) characters, and
+`pairing-link` opens a link that the resource's own pairing prints and requires a private `PROXY`.
+
 `READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
 a working resource. Detailed status and the [yard state](#yard-state-snapshots) refresh run it, with the environment of `is-up`, after `is-up` answers
 in a running yard, whether up or down; every declared probe shares one 30-second budget, and a
 cancelled probe ends with its process group. The handler exits 0 and prints one JSON object of at
-most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent, or
+most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent,
+`{"state":"absent"}` when it is not installed in this yard or does not run in this kind of yard, which adds no row and counts as nothing to
+repair, or
 `{"state":"drift","findings":[{"id":"...","reason":"...","repair":"..."}]}` with 1 to 16
 findings. `id` is a safe name, `reason` uses the startup-readiness diagnostic grammar and `repair`
 is `init`, `migrate` or `<COMMAND> <declared verb>` of the same resource. Each finding becomes one
@@ -3279,7 +3296,8 @@ Capture results outside the public repository and never include credentials or p
   resume coverage. Add shell only for an unavoidable physical operation.
 - Profile resource: keep mechanics below its profile, add a `.res` descriptor and executable
   handler, implement silent `is-up`, and test at least probe plus reverse lifecycle behavior.
-  Declare `READINESS=v1` when status should show conditions the operator must repair.
+  Declare `READINESS=v1` when status should show conditions the operator must repair, and
+  `PLAN_VERBS` when the default does not match the verbs whose handler prepares a v2 plan.
 
 Choose validation for these changes using the skill's risk-based test-selection policy.
 

@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerapi"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/rpc"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 const (
@@ -82,6 +86,48 @@ func (handler *rpcHandler) ownerQueries() ownerapi.Service {
 		},
 		FetchGit: handler.cli.fetchConfigGitHistory,
 	}
+}
+
+func (handler *rpcHandler) resourceList(ctx context.Context) (ownerapi.ResourceList, error) {
+	service := handler.ownerQueries()
+	facts, _ := handler.cli.statusFacts(handler.loaded, "").(interface {
+		ReadResourceUp(ctx context.Context, command string) (up, answered bool)
+	})
+	service.Plannable = func(command, verb string) bool {
+		_, _, fault := handler.admitPlanForm(command, []string{verb}, true)
+		return fault == nil
+	}
+	service.ResourceState = func(ctx context.Context, definition resource.Definition, instance ports.InstanceInfo) string {
+		if facts == nil {
+			return "unknown"
+		}
+		up, answered := facts.ReadResourceUp(ctx, definition.Command)
+		switch {
+		case !answered:
+			return "unknown"
+		case up:
+			return "up"
+		case handler.recordedAbsent(definition, instance):
+			return yardstate.StateAbsent
+		}
+		return "down"
+	}
+	result, err := service.ResourceList(ctx)
+	if errors.Is(err, ownerapi.ErrInstanceUnreadable) {
+		return result, &rpc.Error{Code: rpc.CodeIncusDisconnected, Message: err.Error()}
+	}
+	return result, ownerQueryError(err)
+}
+
+// recordedAbsent reports whether the last check of this same instance found the
+// resource not installed. A record of an earlier instance says nothing here.
+func (handler *rpcHandler) recordedAbsent(definition resource.Definition, instance ports.InstanceInfo) bool {
+	snapshot, _, ok := handler.cli.readiness().Recorded(handler.loaded.Context, instance)
+	id := instance.Config["volatile.uuid"]
+	return ok && snapshot != nil && id != "" && snapshot.Inputs.Instance == id &&
+		slices.ContainsFunc(snapshot.Records, func(record yardstate.Record) bool {
+			return record.Source == yardstate.ResourcePrefix+definition.Profile+"."+definition.Name && record.State == yardstate.StateAbsent
+		})
 }
 
 func ownerQueryError(err error) error {

@@ -35,6 +35,7 @@ var rpcFixturePayloadSchemas = map[string]string{
 	"credential-status": "core-results.schema.json#/$defs/credentialStatus",
 	"host-sync-status":  "host-sync-status.schema.json", "operation-exact": "operation-exact.schema.json",
 	"session-shell": "session-prepare.schema.json", "session-vscode": "session-prepare.schema.json",
+	"resource-list": "resource-list.schema.json", "session-ssh": "session-prepare-ssh.schema.json",
 	"operation-execute": "core-results.schema.json#/$defs/execute", "operation-discard": "core-results.schema.json#/$defs/discard",
 	"incus-lifecycle": "incus-lifecycle.schema.json",
 	"host-check":      "host-check.schema.json", "operation-execute-follow-ups": "core-results.schema.json#/$defs/execute",

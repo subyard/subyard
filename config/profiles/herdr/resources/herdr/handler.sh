@@ -258,17 +258,21 @@ up_ready() {
 }
 
 # Silent readiness for yard status: one JSON object of findings, each with its
-# repair. A Herdr that is not installed or not enabled has nothing to repair.
+# repair. A Herdr that is not installed is absent, and one that is not enabled
+# has nothing to repair.
 # Every check runs, and a guest read that fails counts as its finding; a yard
 # that is stopped, before or after the checks, or an unreadable unit state is
 # no answer. Checks that need a running Core run only while Core answers.
 readiness() {
-  local core clean state
+  local core clean state installed=0
   local -a findings=()
   finding() { findings+=("$(jq -cn --arg id "$1" --arg reason "$2" --arg repair "$3" '{id:$id,reason:$reason,repair:$repair}')"); }
   yard_running || exit 1
-  if [ "$YARD_KIND" != container ] || [ "$NESTED_E2E_VMS" = 1 ] || ! yexec test -x "$helper"; then
-    printf '{"state":"ready"}\n'
+  yexec test -x "$helper" || installed=$?
+  # A guest that could not be asked is no answer.
+  [ "$installed" -le 1 ] || exit 1
+  if [ -n "$(allowed_refusals)" ] || [ "$installed" = 1 ]; then
+    printf '{"state":"absent"}\n'
     return
   fi
   state=$(yexec systemctl show -p UnitFileState --value "$unit") || exit 1
@@ -425,9 +429,22 @@ assessment() {
       return ;;
     pair) pair_assessment; return ;;
     sync)
-      allowed
-      svc_require_yard_running
-      jq -cn '{schema:"yard.resource-action-assessment.v1",action:"sync",changed:true,consequences:[]}'
+      result=$(allowed_refusals)
+      if yard_running; then
+        running || result+="${result:+$'\n'}Herdr Core is stopped; run '${PROG:-yard} herdr up'"
+      else
+        [ -n "$result" ] || svc_require_yard_running
+        result+="${result:+$'\n'}yard is not running — start it: $(yard_cmd_hint) start"
+      fi
+      [ -z "$result" ] || die "$result"
+      # Spaces change at any time, so only the verifier reports them converged.
+      if [ "$mode" = verify ] && as_dev "$helper" registration-ready 2>/dev/null; then ready=true; fi
+      jq -cn --arg target "$target" --argjson ready "$ready" '
+        {schema:"yard.resource-action-assessment.v2",action:"sync",changed:($ready|not),
+         consequences:(if $ready then [] else ["reconcile Herdr project spaces"] end),
+         steps:[{id:"registration",target:$target,observed:(if $ready then "registered" else "requested" end),
+         desired:"registered",decision:(if $ready then "skip" else "apply" end),preconditions:["Herdr Core is running"],
+         verify:"project spaces match the checkouts",consequence:"reconcile Herdr project spaces"}]}'
       return ;;
     up)
       allowed

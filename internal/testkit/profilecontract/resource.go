@@ -122,7 +122,7 @@ func CheckResourceProfileContract(
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(content), "VERBS=") {
+		if strings.Contains("\n"+string(content), "\nVERBS=") {
 			t.Errorf("legacy VERBS remains in %s", descriptor)
 		}
 	}

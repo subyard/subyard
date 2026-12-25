@@ -119,6 +119,21 @@ func TestResourceReadinessAddsDriftRowsWithRepair(t *testing.T) {
 	}
 }
 
+// A resource that is not installed adds no row, and its record says so.
+func TestAbsentResourceHasNoReadinessRow(t *testing.T) {
+	root := testkit.TempDir(t)
+	definitions := readinessResources(t, root, map[string]string{
+		"alpha": "[ \"$1\" = is-up ] && exit 1\nprintf '{\"state\":\"absent\"}\\n'\n",
+	}, "alpha")
+	var records []yardstate.Record
+	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": filepath.Join(root, "calls")}, Resources: definitions,
+		Observe: func(record yardstate.Record) { records = append(records, record) }}
+	if got := runtime.resourceStatus(context.Background(), true); len(got) != 1 || got[0].State != "down" ||
+		!reflect.DeepEqual(records, []yardstate.Record{{Source: "resource/demo.alpha", State: yardstate.StateAbsent}}) {
+		t.Fatalf("rows %+v, records %+v", got, records)
+	}
+}
+
 func TestResourceReadinessFailureIsUnknown(t *testing.T) {
 	for name, test := range map[string]struct{ body, reason, native string }{
 		"missing verb": {"[ \"$1\" = is-up ] || exit 2\n", "native-failure", "2"},
