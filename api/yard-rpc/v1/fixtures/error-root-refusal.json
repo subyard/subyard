@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "execute",
+  "operationId": "op-init",
+  "error": {
+    "code": "operation_failed",
+    "message": "init needs root to install the host boot reconciler: root authorization is unavailable",
+    "data": {
+      "schemaVersion": 1,
+      "refusals": [
+        {
+          "source": "host",
+          "code": "root-authorization-unavailable",
+          "text": "a step needs root on the host, and this session cannot ask for it",
+          "next": "run yard init in an operator terminal on this host"
+        }
+      ]
+    }
+  }
+}

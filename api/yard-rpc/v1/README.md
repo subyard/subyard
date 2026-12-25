@@ -41,6 +41,11 @@ within the same text bounds. Its error `message` stays self-contained for
 clients and relays that do not read `data`: one plain-text line of at most 2048
 bytes with the outcome message and release state, the next step and every cause
 with its resource and retry.
+A refusal with source `host` means that a step needs root on the owner host and did
+not get it: `root-authorization-unavailable` (this session cannot ask),
+`root-authorization-failed` (asked and not granted) or
+`root-authorization-not-session-wide` (granted, but not for the commands that use it).
+Steps completed before it stay done; plan the same command again to continue.
 The refusal `incus-access-new-login` (source `host`) means that this account is a
 member of the Incus group but its login is older than the membership. A client of a
 remote owner opens a new connection; on the owner itself the user logs in again.
@@ -154,8 +159,10 @@ engine compatibility surface, not a client fallback.
 | `settings.list` | `{}` | `settings-list.schema.json`, capability `settings-list-v1` |
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
+| `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
 | `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
+| `host.sync.history` | `range`, optional `offset`, `limit`, `refresh` | `host-sync-history.schema.json`, capability `host-sync-history-v1` |
 | `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1` |
 
 `release.readiness` may include `warnings`: at most 33 strings, each bounded to
@@ -215,6 +222,8 @@ assessment inputs. The plan expires after five minutes; a request deadline does
 not extend its lifetime. Ordered native steps must be nonempty and valid.
 
 Show the owner's assessment, confirmation policy, consequences and exact steps.
+A step's `decision` says whether it changes something: `skip` means that it does not,
+whatever its other fields show.
 Plans with `confirmation:"never"`, including no-ops, carry `confirmed:true`; this
 records the owner's confirmation policy and does not execute the plan.
 Execution requires `confirmed:true` and the returned digest. The owner consumes a
@@ -224,6 +233,21 @@ expired plans fail closed. `confirmed:false` does not consume the plan.
 64-operation session bound. Preconditions and postconditions remain native checks
 at the existing write boundary. Clients never synthesize broader desired state or
 translate a failed exact plan into another mutation pathway.
+
+With capability `root-authorization-v1`, a plan of `init`, `provision` or a resource
+bring-up carries `privilege`: whether it uses root on the owner host, judged by the
+state seen while planning.
+
+- `root` is `none`, `required`, or `conditional` when an earlier step may still make
+  the root work unnecessary.
+- `steps` lists the ids of the plan steps that may use root.
+- `authorization` says how this owner session would get root: `ready` (nothing to
+  ask), `prompt` or `unavailable`, with the `reason` `no-helper` (nobody to ask in this
+  session) or `no-sudo`. It is absent when `root` is `none`.
+
+`none` is not a promise. A step that unexpectedly needs root asks right before it, and
+without an authorization the operation fails there with a `host` refusal. A plan without
+`privilege` says nothing about root.
 
 `yard-bootstrap-v1` additionally permits `operation.plan` to specify `targetYard`
 only for exact `init` with `--profile` and a safe non-default yard name. Send it
@@ -355,6 +379,22 @@ hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its
 usable cache `cachedAt` is absent. The query contacts no host and refreshes no
 cache.
 
+`access.list` returns the computers that `access add` let into the session's yard:
+key `type`, `fingerprint`, `label`, and the `source` address the yard accepts the
+key from. The capability `yard-access-v1` also announces the plannable commands
+`access add --key KEY --label LABEL` and `access revoke FINGERPRINT`. KEY is one
+bare public key without options; LABEL has 1-64 letters, digits, `.`, `_`, `-` or
+`@`. `status` is `active`, `stale` (the owner's bridge address changed, so the key
+does not work until `init` runs) or `changed` (someone edited the line in the yard).
+`otherKeys` counts authorized keys that are not managed here, without the owner's
+own; `omitted` counts managed lines beyond the listed 1024. The guest can edit the
+file, so treat labels as untrusted text. The query fails with
+`incus_disconnected` when Incus cannot be read, `session_yard_unavailable` when the
+yard is missing, stopped or has no bridge address, `session_ssh_unavailable` when
+the owner's own key is missing or damaged, and `operation_failed` when the file in
+the yard cannot be read. The message names every reason. With several reasons, the
+code is the first that applies: Incus, the yard, the file, the owner's key.
+
 `host.check` is the host preflight of `yard check --host` as data. It changes nothing
 and also answers before any yard exists and in an `owner-services` session. Each
 finding has a stable `key` and a `level`: `ok`, `pending` (missing now, `init`
@@ -370,7 +410,45 @@ cached Git relation/dirty counts, sanitized remote, applied commit, generation
 and recovery state. A broken registration or unavailable checkout remains typed
 state. Credential summaries contain only record/conflict counts and safe peer
 trust/success/failure status; private payloads and raw errors never enter results.
-Cached Git state does not establish the current remote HEAD.
+Cached Git state does not establish the current remote HEAD. `git.paths` names at
+most 64 changed files, conflicted ones first, each with its `state`: `conflicted`,
+`staged`, `unstaged` or `untracked`; a file that is staged and changed again is
+`staged`. `pathsOmitted` counts the others, also those whose name has control
+characters, is not UTF-8 or is longer than 1,024 bytes.
+
+`host.sync.history` lists commits of the registered checkout, newest first. `range`
+is `outgoing` (what a push would send), `incoming` (what a pull would bring) or
+`history` (the first-parent log). `offset` is 0 to 10,000, `limit` 1 to 100, by
+default 50. A page can hold fewer commits than `limit`: while `more` is true,
+continue at `offset` plus the number of commits received, and start again when `head`
+or `upstream` changed between pages. `truncated:true` means that a read limit ended
+the page early; if the page has one commit, its lists can be incomplete. Settings files
+are read before other files, so a long list of other files does not hide a setting.
+
+`head` and `upstream` are commit IDs; `upstream` is empty without an upstream, and
+then only `history` has commits. By default the answer is offline, from cached refs.
+`refresh:true` fetches the registered remote into a private temporary copy and leaves
+the checkout unchanged. To read the following pages of that answer, send `refresh:true`
+with each of them: every such page fetches again, and a page without it reads the older
+cached refs. `fetch` is `offline-cached`, `fresh`, `failed` or `unavailable` (no usable
+registered remote). After a failure the answer uses cached refs, and `fetchFailure` is
+`network`, `auth`, `key-locked`, `host-key` or `other`. `network` includes a fetch that
+ran out of time for any reason. The fetch never asks for a passphrase or a password, so
+`auth` can also mean a locked key: OpenSSH reports a key that needs a passphrase and is
+in no agent as a plain refusal. `key-locked` means that the agent refused to use the key.
+
+Each commit is compared with its first parent. `paths` lists at most 64 files of the
+managed layout with their scope, owner host and yard; `selected` says whether this
+host reads the file. `pathsOmitted` counts the others, and files outside that layout
+are never named. `settings` lists at most 64 settings that the commit adds, modifies
+or deletes, by their current names; `settingsOmitted` counts the others and each
+settings file that cannot be read, and is at least 1 if a read limit left some out. `before` and `after` are present only when
+`valueAvailable` is true, cut to 512 bytes with `valueTruncated:true`. File settings,
+settings that this release does not know, and values that are sensitive, a path or
+invalid for the setting have no value. `time` is the commit time. The Git author is
+never returned. `writerHostId` is the HostID that a commit written by Subyard states
+in its `Subyard-Host` trailer. It is a statement of the commit, not proof of who wrote
+it: anyone who can push can write any name. It is absent without one valid trailer.
 
 `session.prepare` is read-only session preparation, with `kind` equal to `shell`,
 `resources` or `vscode`. Scope defaults to `yard`; explicit `host` is required for
@@ -405,8 +483,8 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync`, `keys sync`, `ssh-agent lock` and `host add`, `remove`,
-`repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
+`config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
+`revoke`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current
 fixtures and those from the latest released revision to reach operation

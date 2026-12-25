@@ -611,21 +611,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return actionDelta(fresh, egressPlanned)
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		for _, y := range current.Snapshot.Yards {
-			if !current.Changed || !y.InstanceFound || y.InstanceInfo.Type != domain.YardVM || y.InstanceInfo.Config["user.subyard.vm_cpu_weight"] == "" {
-				continue
-			}
-			running := strings.EqualFold(y.InstanceInfo.Status, "running")
-			willStart := slices.Contains(current.Policy.PendingStart, y.Name) && !running ||
-				current.Physical && running && slices.ContainsFunc(current.Updates, func(u yardnetwork.Update) bool { return u.Yard.Yard == y.Yard })
-			if willStart {
-				if err := prepared.CLI.prepareSudoPrivileges(ctx, diagnostics, prepared.CLI.effectiveUID(), "network"); err != nil {
-					return domain.AdapterResult{}, err
-				}
-				break
-			}
-		}
-		if egressPlanned || lockPlanned {
+		if egressPlanned || lockPlanned || current.StartsWeightedVM() {
 			if err := prepared.CLI.prepareSudoPrivileges(ctx, diagnostics, prepared.CLI.effectiveUID(), "network"); err != nil {
 				return domain.AdapterResult{}, err
 			}

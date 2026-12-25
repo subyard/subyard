@@ -131,6 +131,9 @@ func Classify(definition command.Definition, arguments []string, explicit bool) 
 		HostLogs:   HostLogs(arguments), TestVMLogs: TestVMLogs(arguments),
 	}
 	switch definition.Family {
+	case command.FamilyAccess:
+		parsed, err := ParseAccess(arguments)
+		request.ReadOnlyVerb = err == nil && verbReads(command.FamilyAccess, parsed.Verb)
 	case command.FamilyClientProjects:
 		request.ReadOnlyVerb = true
 	case command.FamilyHost:

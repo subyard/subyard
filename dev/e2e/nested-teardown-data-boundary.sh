@@ -680,6 +680,8 @@ incus network show "$OUTER_BRIDGE" --project default >/dev/null 2>&1 \
 
 # shellcheck source=tests/helpers/release-candidate.sh
 . "$ROOT/tests/helpers/release-candidate.sh"
+# shellcheck source=dev/e2e/lib-yard-access.sh
+. "$ROOT/dev/e2e/lib-yard-access.sh"
 
 prepare_outer_yard() {
   incus storage create "$OUTER_POOL" dir user.subyard.owner=nested-teardown-e2e-v1 \
@@ -797,6 +799,21 @@ ensure_outer_foreign_ipv4
 yard init --yes
 assert_outer_data_home_metadata restart-init
 assert_outer_vm_ssh_address restart-init
+# A VM yard sees every relay client as the owner's address on the yard bridge.
+outer_bridge_address="$(incus network get "$OUTER_BRIDGE" ipv4.address --project default)"
+yard_access_roundtrip "$ssh_port" "$SUBYARD_HOME/ssh/known_hosts" "${outer_bridge_address%/*}" "$STATE" yard \
+  || die 'access to the VM yard cannot be added, used and revoked'
+# Only the developer's own directory and file are managed: another owner is refused.
+for outer_path in /home/dev/.ssh /home/dev/.ssh/authorized_keys; do
+  incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- chown root "$outer_path"
+  access_rc=0
+  yard access list > "$STATE/foreign-owner.log" 2>&1 || access_rc=$?
+  incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- chown dev "$outer_path"
+  [ "$access_rc" -ne 0 ] || die "access accepted another owner of $outer_path"
+  grep -F 'is not a plain directory and file of the developer account' "$STATE/foreign-owner.log" >/dev/null \
+    || { tail -n 20 "$STATE/foreign-owner.log" >&2; die "access did not name the foreign owner of $outer_path"; }
+done
+yard access list > /dev/null || die 'access did not recover after the owner was restored'
 
 sync_candidate
 project_state="$(find "$SUBYARD_CONFIG_HOME/yards/$OUTER_YARD/projects" \
@@ -853,6 +870,9 @@ outer_dev bash -euc '
   [ "$inner_zone" = /usr/share/zoneinfo/America/New_York ] \
     || { echo "inner yard did not inherit the outer timezone: $inner_zone" >&2; exit 1; }
   sudo -n incus project show subyard >/dev/null
+  . "$source/dev/e2e/lib-yard-access.sh"
+  inner_yard() { local command; printf -v command "%q " "$launcher" "$@"; sg incus-admin -c "exec $command"; }
+  yard_access_roundtrip 23222 "$HOME/.subyard/ssh/known_hosts" 127.0.0.1 "$candidate_state" inner_yard
   # The first init on this new inner host isolated its yard: forgetting the
   # yard changes the retained project and profile, never the data.
   [ -n "$(sudo -n incus profile device get default eth0 security.acls --project subyard)" ] \

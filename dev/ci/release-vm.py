@@ -17,19 +17,26 @@ a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
 
 
+class NoPassEvidence(ValueError):
+    """The selected check has no complete PASS; its own step has the reason."""
+
+
 def export(output, destination, check):
     # The native aggregate may remain incomplete because other checks were unrequested.
     # Preserve that receipt; job success follows only the terminal selected invocation.
+    if not (output / "receipt.json").is_file():
+        raise NoPassEvidence("the collector left no receipt")
     root, receipt = a.load_bound(output)
-    result = receipt["checks"][check]
+    result = receipt["checks"].get(check, {"status": "missing"})
+    if result["status"] != "passed":
+        raise NoPassEvidence(f"the check did not finish with a complete PASS (status {result['status']})")
     record, manifest = a.original_attempt(output, receipt, check, result)
     a.validate_attempt(record, manifest, check, a.command_identity(a.commands(root, receipt["version"], receipt["profiles"])[check], root))
     invocations = [json.loads(path.read_text()) for path in output.glob("runs/*.json")]
     if (len(invocations) != 1 or invocations[0].get("state") != "finished"
         or invocations[0].get("capture_status") != "recorded"
-        or invocations[0].get("selected") != [check] or invocations[0].get("selected_status") != "passed"
-        or result["status"] != "passed"):
-        raise ValueError("hosted collector selection did not finish with a complete PASS")
+        or invocations[0].get("selected") != [check] or invocations[0].get("selected_status") != "passed"):
+        raise NoPassEvidence("hosted collector selection did not finish with a complete PASS")
 
     destination.mkdir(parents=True, exist_ok=False)
     execution = {"run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
@@ -308,4 +315,7 @@ if __name__ == "__main__":
     else:
         if args.check not in a.CI_HOSTED_CHECKS:
             parser.error("unknown hosted evidence check")
-        export(args.output.resolve(), args.destination.resolve(), args.check)
+        try:
+            export(args.output.resolve(), args.destination.resolve(), args.check)
+        except NoPassEvidence as error:
+            raise SystemExit(f"No PASS evidence for {args.check}: {error}. The check step has the reason.") from None

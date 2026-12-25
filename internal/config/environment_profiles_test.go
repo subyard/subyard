@@ -136,7 +136,7 @@ func TestEnvironmentProfileSelectionSuppressesIneligibleDefaultWithoutAcceptingE
 	}
 	testkit.WriteFile(t, filepath.Join(directory, "profile.conf"), []byte("PROVISION_SCOPE=dedicated\n"), 0644)
 	catalog := Catalog{declarations: []profile.Definition{{Name: "service", DefaultYards: []string{"default"}}}}
-	selection, err := resolveEnvironmentProfiles(root, "default", map[string]string{}, catalog, nil)
+	selection, err := resolveEnvironmentProfiles(root, "default", map[string]string{}, catalog, nil, nil)
 	if err != nil || len(selection.Effective) != 0 || selection.Present {
 		t.Fatalf("ineligible default=%#v %v", selection, err)
 	}

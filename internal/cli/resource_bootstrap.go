@@ -383,6 +383,11 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 	if err := bootstrap.refresh(ctx, cli); err != nil {
 		return err
 	}
+	if bootstrap.init != nil {
+		if err := bootstrap.init.authorizeRoot(ctx, cli, cli.options.Stderr, bootstrap.command); err != nil {
+			return err
+		}
+	}
 	writeSelection := func() error {
 		if bootstrap.selectionPath == "" || bootstrap.initWritesSelection() {
 			// Full init publishes both requested selections in one protected write.
@@ -412,12 +417,6 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 		return err
 	}
 	if bootstrap.init != nil {
-		if cli.options.InitPlatform == nil && !bootstrap.init.hooksOnly() {
-			if err := cli.prepareSudoPrivileges(ctx, cli.options.Stderr, cli.effectiveUID(), bootstrap.command); err != nil {
-				return err
-			}
-			bootstrap.init.rebuildPlatform(cli)
-		}
 		cli.printInitPlan(bootstrap.init)
 		if err := bootstrap.init.run(ctx, cli, cli.options.Stdout); err != nil {
 			return err

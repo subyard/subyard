@@ -27,8 +27,7 @@ func TestV2InvalidWorkRecipesRefuseBeforeWrites(t *testing.T) {
 	step := JournalStep{ID: intent.ID, Migration: intent.Migration, Resource: intent.Resource, Decision: intent.Decision, Expected: intent.Expected, Desired: intent.Desired, Checkpoint: StepIntent}
 	journal := JournalRecord{Transaction: "tx-refused-work", Releases: transition.options.Releases, Steps: []JournalStep{step}}
 	var nilLedger *ledgerWorkRecipe
-	var nilIngress *ingressWorkRecipe
-	recipes := []v2WorkRecipe{nil, nilLedger, nilIngress, &ledgerWorkRecipe{}, &ingressWorkRecipe{}}
+	recipes := []v2WorkRecipe{nil, nilLedger, &ledgerWorkRecipe{}}
 	payload, _, err := MarshalLedgerV2(BaselineLedgerV2(transition.registry), transition.registry)
 	if err != nil {
 		t.Fatal(err)
@@ -81,14 +80,6 @@ func TestV2WorkConstructorsOwnNestedInputs(t *testing.T) {
 				t.Fatal("ledger work aliases after bytes")
 			}
 		}
-	}
-	previous := ReleaseID("previous")
-	binding := V2IngressBinding{Releases: ReleasePair{Previous: &previous}, Steps: []V2IngressStepBinding{{Kind: V2SourceImport}}}
-	work := ingressMigrationWork(PlannerStepIntent{}, V2IngressOperation{}, binding)
-	previous = "changed"
-	binding.Steps[0].Kind = V2SourceEntrypoints
-	if *work.ingressRecipe().binding.Releases.Previous == "changed" || work.ingressRecipe().binding.Steps[0].Kind != V2SourceImport {
-		t.Fatal("ingress work aliases binding")
 	}
 }
 
@@ -177,12 +168,6 @@ func TestObservedJournalReadyProofBindsCompletedHistory(t *testing.T) {
 func TestV2RejectsTypedNilAdapters(t *testing.T) {
 	transition, _, _ := v2TransitionFixture(t, nil)
 	options := transition.options
-	var ingress *v2IngressFixture
-	options.Ingress = ingress
-	if _, err := NewV2Transition(options); err == nil {
-		t.Fatal("typed nil ingress accepted")
-	}
-	options = transition.options
 	var reconciler *v2FailingReconciler
 	options.Reconcilers = []V2ActivationReconciler{reconciler}
 	if _, err := NewV2Transition(options); err == nil {
@@ -244,7 +229,7 @@ func TestBoundWorkStepRejectsZeroForeignAndChangedEvidencePhase(t *testing.T) {
 	}
 }
 
-func TestV2IngressStepAndTransitionOwnReleasePointers(t *testing.T) {
+func TestV2TransitionOwnsReleasePointers(t *testing.T) {
 	transition, _, _ := v2TransitionFixture(t, nil)
 	previous := ReleaseID("release-old")
 	options := transition.options
@@ -256,21 +241,6 @@ func TestV2IngressStepAndTransitionOwnReleasePointers(t *testing.T) {
 	previous = "changed"
 	if *owned.options.Releases.Previous == "changed" {
 		t.Fatal("transition aliases caller release pointer")
-	}
-	previous = "release-old"
-	plan, err := BindPlan(basePlanFacts())
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding := V2IngressBinding{Transaction: "tx-ingress-owned", Plan: plan, Releases: ReleasePair{From: "release-a", Target: "release-b", Previous: &previous}, Steps: []V2IngressStepBinding{{Kind: V2SourceImport, Checkpoint: StepIntent, Expected: digestA, Desired: digestB}}}
-	step, err := ingressStep(binding, V2IngressOperation{Kind: V2SourceImport, Decision: DecisionCanonicalize, Expected: digestA, Desired: digestB})
-	if err != nil {
-		t.Fatal(err)
-	}
-	*step.Binding.Releases.Previous = "changed"
-	step.Binding.Steps[0].Expected = digestC
-	if previous != "release-old" || binding.Steps[0].Expected != digestA {
-		t.Fatal("ingress step aliases its authoritative binding")
 	}
 }
 

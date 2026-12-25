@@ -19,26 +19,13 @@ import (
 
 func (cli *CLI) registeredYardMigration(request releasetransition.ProcessRequest, guestTmp bool, yard string) releasetransition.V2ActivationReconciler {
 	return &migration.RegisteredYardMigration{Yard: yard, ConfigHome: request.ConfigHome, Resources: cli.resources, GuestTmp: guestTmp,
-		LoadTargets: func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
-			var files *config.ProspectiveFiles
-			if view != nil {
-				names, err := view.ListYards()
-				if err != nil {
-					return nil, err
-				}
-				for _, name := range names {
-					if !domain.SafeName(name) {
-						return nil, errors.New("invalid prospective yard name")
-					}
-				}
-				files = &config.ProspectiveFiles{Root: request.ConfigHome, Yards: names, ReadSnapshot: view.ReadSnapshot}
-			}
+		LoadTargets: func(ctx context.Context) ([]migration.RegisteredYardTarget, error) {
 			if yard == legacyTestYardName {
 				return nil, nil
 			}
 			// An older parent passes its own resolved settings; they are not overrides.
 			operation := cli.releaseActivationOperation()
-			loaded, err := operation.resolveReleaseTransitionContext(ctx, yard, request.ConfigHome, files)
+			loaded, err := operation.resolveReleaseTransitionContext(ctx, yard, request.ConfigHome)
 			if err != nil {
 				return nil, fmt.Errorf("yard %s: %w", yard, err)
 			}
@@ -62,7 +49,7 @@ func (cli *CLI) retiredLeftoversActivation(request releasetransition.ProcessRequ
 	return retiredLeftoversActivation{cli: cli, RetiredLeftovers: &migration.RetiredLeftovers{RepositoryRoot: cli.options.RepositoryRoot, Stderr: cli.options.Stderr,
 		LoadTargets: func(ctx context.Context) ([]migration.RegisteredYardTarget, error) {
 			operation := cli.releaseActivationOperation()
-			_, targets, _, err := operation.tolerantActivationTargets(ctx, "default", request.ConfigHome, true, nil, false)
+			_, targets, _, err := operation.tolerantActivationTargets(ctx, "default", request.ConfigHome, true, false)
 			if err != nil {
 				return nil, err
 			}

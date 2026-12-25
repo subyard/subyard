@@ -7,6 +7,7 @@ type Family uint8
 const (
 	// FamilyNone is no core family: a profile resource command.
 	FamilyNone Family = iota
+	FamilyAccess
 	FamilyAuthorize
 	FamilyCheck
 	FamilyCleanup
@@ -56,7 +57,7 @@ const (
 
 // familyTokens are the registry handler tokens, the whole handler grammar.
 var familyTokens = map[string]Family{
-	"@authorize": FamilyAuthorize, "@check": FamilyCheck, "@cleanup": FamilyCleanup,
+	"@access": FamilyAccess, "@authorize": FamilyAuthorize, "@check": FamilyCheck, "@cleanup": FamilyCleanup,
 	"@client-projects": FamilyClientProjects, "@config": FamilyConfig,
 	"@current-migration": FamilyCurrentMigration, "@help": FamilyHelp, "@host": FamilyHost,
 	"@info": FamilyInfo, "@init": FamilyInit, "@integration": FamilyIntegration, "@keys": FamilyKeys,

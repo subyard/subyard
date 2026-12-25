@@ -27,7 +27,7 @@ import (
 // named-yard preset exists, the sample profile has a configuration and one owner host can be added.
 func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 	t.Helper()
-	fixture := blockedGateAdmissionFixture(t, "keys|", "host|")
+	fixture := blockedGateAdmissionFixture(t, "keys|", "host|", "access|")
 	writeCLIFile(t, fixture.readyMarker, "ready\n", 0o600)
 	root := fixture.cli.options.RepositoryRoot
 	script, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config/projects-changed.sh"))
@@ -140,6 +140,8 @@ var rpcPlanRequestsInPreparation = map[string]string{
 	"request-plan-keys-untrust":         "pinned SOPS is missing",
 	"request-plan-keys-auto-sync-pause": "pinned SOPS is missing",
 	"request-plan-keys-resolve-choose":  "pinned SOPS is missing",
+	"request-plan-access-add":           "this host's own SSH key",
+	"request-plan-access-revoke":        "this host's own SSH key",
 	"request-plan-host-remove":          `OwnerHost "owner-b" is not registered`,
 	"request-plan-host-repair":          `OwnerHost "owner-b" is not registered`,
 }
@@ -183,6 +185,7 @@ func rpcPlanRequestRefusals(t *testing.T, root string, paths []string) []error {
 			session = rpcPlanRequestSession
 		}
 		handler := session(t)
+		handler.cli.effectiveUID = func() int { return 0 } // a plan states its privilege; do not probe this machine
 		result, err := handler.Handle(context.Background(), rpc.Call{Method: frame.Method, OperationID: frame.OperationID, Params: frame.Params},
 			func(string, any) (uint64, error) { return 1, nil })
 		fault, _ := err.(*rpc.Error)

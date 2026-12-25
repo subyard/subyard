@@ -142,7 +142,7 @@ func (reconciler *profileRuntimeActivationReconciler) targets(ctx context.Contex
 func (reconciler *profileRuntimeActivationReconciler) observedTargets(ctx context.Context) (*CLI, []configTarget, error, error) {
 	operation := reconciler.cli.releaseActivationOperation()
 	// Host-wide inventory must not require the caller's yard to exist.
-	_, targets, yardRefusals, err := operation.tolerantActivationTargets(ctx, "default", reconciler.request.ConfigHome, true, nil, true)
+	_, targets, yardRefusals, err := operation.tolerantActivationTargets(ctx, "default", reconciler.request.ConfigHome, true, true)
 	if err != nil {
 		return operation, nil, nil, err
 	}

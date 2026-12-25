@@ -156,6 +156,7 @@ func (prepared *preparedCommand) attachResourceExecution(runner *resourceApplyRu
 	}
 	prepared.stepsComplete = true
 	prepared.steps = execution.steps
+	prepared.rootSteps = runner.rootSteps
 	// Even an initially converged resource must validate its skips under the
 	// owner lock and query the native verifier before reporting success.
 	prepared.executeNoOp = true
@@ -375,7 +376,13 @@ func (runner *resourceApplyRunner) runExactResource(ctx context.Context, request
 		result.Status = "ok"
 		return result, "", nil
 	}
+	authorizeIngress := func() error {
+		return runner.cli.authorizeRootSteps(ctx, runner.cli.options.Stderr, runner.definition.Command, runner.ingress.rootSteps(runner.cli))
+	}
 	if runner.bootstrap != nil {
+		if err := authorizeIngress(); err != nil {
+			return result, "", err
+		}
 		// Bootstrap owns its native initialization lock and captured CAS guards.
 		// Avoid holding that same lock recursively while it converges prerequisites.
 		unlock()
@@ -394,10 +401,9 @@ func (runner *resourceApplyRunner) runExactResource(ctx context.Context, request
 			return result, "", err
 		}
 	}
-	if runner.ingress != nil && runner.ingress.up && runner.cli.options.NetworkPolicy == nil {
-		if err := runner.cli.prepareSudoPrivileges(ctx, runner.cli.options.Stderr, runner.cli.effectiveUID(), runner.definition.Command); err != nil {
-			return result, "", err
-		}
+	// Bootstrap may have taken longer than the authorization lasts.
+	if err := authorizeIngress(); err != nil {
+		return result, "", err
 	}
 	// The native apply path still owns ingress rollback and startup publication.
 	copy := *runner

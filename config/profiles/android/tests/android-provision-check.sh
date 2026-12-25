@@ -12,18 +12,20 @@ mkdir -p "$fake_bin" "$test_root/srv/cache/gradle" \
   "$test_root/etc/systemd/system" "$test_root/usr/local/lib/subyard-android" \
   "$test_root/var/lib/subyard-android"
 
-# Exercise the same lock as apply, using separate file descriptions on a disposable inode.
+# Exercise the same lock as apply, using separate file descriptions on a disposable inode. These
+# status answers have no maintenance field, like a pool installed before provisioning announced itself.
 # shellcheck source=config/profiles/android/provision-helpers.sh
 . "$ROOT/config/profiles/android/provision-helpers.sh"
-exec 7>"$tmp/sdk.lock" 8>"$tmp/sdk.lock"
+install() { mkdir -p -- "${!#}"; } # Ownership needs root.
+exec 7>"$tmp/sdk.lock"
 flock -s 7
 expect_sdk_busy() {
   local output record status=0
-  output="$(android_lock_sdk 0 8 "$1" "$tmp" 2>&1)" || status=$?
+  output="$(android_lock_sdk "$1" "$tmp" 0 "$tmp" 2>&1)" || status=$?
   record="${output##*$'\n'}"
-  if [ "$status" -ne 78 ] || [[ "$record" != 'subyard-adapter-refusal-v1 Android SDK is in use.'* ||
-    "$record" != *'yard [-Y YARD] emu status'*'android-broker release --lease-file'* ||
-    "$record" != *'yard emu revoke --slot ID'*'android-broker sdk install'*'cache prepare'* ]] ||
+  if [ "$status" -ne 78 ] || [[ "$record" != 'subyard-adapter-refusal-v1 Android SDK is in use after '* ||
+    "$record" != *"$2"*'Nothing in the pool was changed'*'android-broker release --lease-file'* ||
+    "$record" != *'emu revoke --slot ID'*'android-broker sdk install'*'cache prepare'* ]] ||
     ! LC_ALL=C grep -Exq '[ -~]{1,512}' <<< "${record#subyard-adapter-refusal-v1 }"; then
     printf 'FAIL: Android SDK lock returned status=%s, stderr=%s\n' "$status" "$output" >&2
     return 1
@@ -31,7 +33,7 @@ expect_sdk_busy() {
   printf '%s\n' "$output"
 }
 
-refusal="$(expect_sdk_busy "$ROOT/config/profiles/android/client.py")"
+refusal="$(expect_sdk_busy "$ROOT/config/profiles/android/client.py" 'no slot is reported')"
 [[ "$refusal" != *$'\n'* ]] || { printf 'FAIL: unavailable pool emitted diagnostics\n' >&2; exit 1; }
 cat > "$tmp/status.py" <<'PYSTATUS'
 import json
@@ -42,16 +44,17 @@ owner = dict(yard="demo", project="app", purpose="UI test", run="unused")
 print(json.dumps(dict(slots=[
     dict(slot_id="001", state="held", owner=owner),
     dict(slot_id="002", state="available"),
-    dict(slot_id="003", state="quarantined", owner=owner),
+    dict(slot_id="003", state="draining", owner=owner),
 ])))
 PYSTATUS
-attributed="$(expect_sdk_busy "$tmp/status.py")"
+attributed="$(expect_sdk_busy "$tmp/status.py" '001(held) app, 003(draining) app')"
 grep -Fxq 'android provision: SDK slot="001" yard="demo" project="app" purpose="UI test" state="held"' <<< "$attributed"
-grep -Fxq 'android provision: SDK slot="003" yard="demo" project="app" purpose="UI test" state="quarantined"' <<< "$attributed"
-[[ "$attributed" == *$'\n'"$refusal" && "$attributed" != *'slot="002"'* && "$attributed" != *unused* ]]
+grep -Fxq 'android provision: SDK slot="003" yard="demo" project="app" purpose="UI test" state="draining"' <<< "$attributed"
+[[ "$attributed" != *'002'* && "$attributed" != *unused* ]]
 flock -u 7
-android_lock_sdk 0 8 "$tmp/status.py" "$tmp"
-exec 7>&- 8>&-
+android_lock_sdk "$tmp/status.py" "$tmp" 0 "$tmp"
+exec 7>&- 8>&- 9>&-
+unset -f install
 
 # One explicit fixture selection drives preparation and the real shell/CLI check.
 fixture_versions="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["android_api"]+"\t"+m["jdk"]["major"]+"\t"+m["build_tools"])' "$ROOT/config/profiles/android/toolchain.json")"

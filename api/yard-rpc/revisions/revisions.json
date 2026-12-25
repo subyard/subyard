@@ -5,6 +5,6 @@
     "4": {"releases": ["0.37.0"], "sha256": "920f11be351297e68b0570fc28319d652ac6f4b7f31a61da76e9c0fdc4f3d080"},
     "5": {"releases": ["0.38.0"], "sha256": "7bb1de8dc53e3af4641e17bff052f8c90ab45b91d507ca766743bc30470af2a4"},
     "6": {"releases": ["0.39.0", "0.39.1", "0.40.0", "0.40.1", "0.41.0", "0.42.0", "0.42.1"], "sha256": "4835559afa0773f7e4dfe8a633b26e37803c0b64d160ae0b91d4b6ae08721f45"},
-    "7": {"sha256": "0a56e5744e598d8c70dfe6d8afad090c7430d2c5b9d5ce92cb7a4f3dea250356"}
+    "7": {"sha256": "dd6031d03a7c7f27e135bff0baa397b23af142b5a8ef4558c3a8e2dacfb32c02"}
   }
 }

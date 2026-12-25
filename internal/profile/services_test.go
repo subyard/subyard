@@ -162,6 +162,30 @@ func TestInitRefreshRunsDeclaredSelectedOwnersBestEffort(t *testing.T) {
 	}
 }
 
+// Only a declaring owner is asked whether its apply needs root, and any answer
+// but success stays an error that names the owner.
+func TestCheckRootAsksOnlyDeclaringOwners(t *testing.T) {
+	if _, err := Decode("sample", []byte(`{"schema_version":1,"owner_service_root":true}`)); err == nil {
+		t.Fatal("accepted owner service root without an owner service")
+	}
+	root := testkit.TempDir(t)
+	fixture(t, root, "a-plain", "#!/bin/bash\nexit 3\n", Definition{})
+	hook := "#!/bin/bash\necho noise >&2\n[ \"$1\" = --check-root ] || exit 4\nexit %d\n"
+	fixture(t, root, "b-root", fmt.Sprintf(hook, 0), Definition{OwnerServiceRoot: true})
+	env := map[string]string{"SUBYARD_ENGINE_CONTEXT": "1", "SUBYARD_ENGINE_CONTEXT_SCHEMA": "1"}
+	var output bytes.Buffer
+	if err := RunServices(context.Background(), root, []string{"--check-root"}, env, &output, &output); err != nil || output.Len() != 0 {
+		t.Fatalf("owners without root work: %v %q", err, output.String())
+	}
+	for _, code := range []int{1, 7} {
+		fixture(t, root, "b-root", fmt.Sprintf(hook, code), Definition{OwnerServiceRoot: true})
+		err := RunServices(context.Background(), root, []string{"--check-root"}, env, &output, &output)
+		if err == nil || ServiceCheckExit(err) != code || !strings.Contains(err.Error(), "b-root") {
+			t.Fatalf("exit %d: %v", code, err)
+		}
+	}
+}
+
 func mustLoad(t *testing.T, root string) []Definition {
 	t.Helper()
 	definitions, err := Load(root)

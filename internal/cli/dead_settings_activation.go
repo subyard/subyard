@@ -24,18 +24,7 @@ type deadSettingsActivation struct {
 func (*deadSettingsActivation) ID() string { return "legacy-settings" }
 
 func (owner *deadSettingsActivation) Observe(_ context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
-	return owner.observe(nil)
-}
-
-func (owner *deadSettingsActivation) ObserveProspective(_ context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks, view releasetransition.V2SettingsSnapshotView) (releasetransition.V2ActivationObservation, error) {
-	if view == nil {
-		return owner.observe(nil)
-	}
-	return owner.observe(&config.ProspectiveFiles{Root: owner.home, ReadSnapshot: view.ReadSnapshot})
-}
-
-func (owner *deadSettingsActivation) observe(files *config.ProspectiveFiles) (releasetransition.V2ActivationObservation, error) {
-	plan, err := owner.cli.catalog.PlanDeadAssignments(owner.home, filepath.Join(owner.cli.options.RepositoryRoot, "config"), files)
+	plan, err := owner.cli.catalog.PlanDeadAssignments(owner.home, filepath.Join(owner.cli.options.RepositoryRoot, "config"), nil)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}

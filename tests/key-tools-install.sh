@@ -55,7 +55,7 @@ done
 printf '%s\n' "$url" >> "$KEY_TOOL_CURL_LOG"
 if [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" -le "${KEY_TOOL_REFUSALS:-0}" ]; then
   printf '%s' "$KEY_TOOL_REFUSAL"
-  exit 22
+  exit "${KEY_TOOL_REFUSAL_EXIT:-22}"
 fi
 printf 200
 case "$url" in
@@ -156,6 +156,57 @@ passing 4 403 0 6 5,15,40,60
 lasting 5 403 1 5 5,15,40,60
 missing 5 404 1 1 none
 REFUSALS
+
+# Hosted checks: archives kept by dev/ci/key-tool-archives.sh outlast a refusal of any length, on the
+# runner and in a leased guest. The direct download still runs first, and only a refusal is replaced.
+mkdir -p "$TMP/ci-bin" "$TMP/cold/bin" "$TMP/runner/bin" "$TMP/guest/bin"
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$TMP/ci-bin/sudo"
+printf '#!/bin/sh\necho amd64\n' > "$TMP/ci-bin/dpkg"
+chmod +x "$TMP/ci-bin/sudo" "$TMP/ci-bin/dpkg"
+export SUBYARD_E2E_REAL_CURL="$TMP/bin/curl"
+keep_archives() { # PREFIX REFUSALS
+  : > "$KEY_TOOL_CURL_LOG"; : > "$TMP/github-output"
+  GITHUB_OUTPUT="$TMP/github-output" GITHUB_ENV="$TMP/github-env" KEY_TOOL_REFUSALS="$2" KEY_TOOL_REFUSAL=403 \
+    PATH="$TMP/ci-bin:$TMP/bin:$PATH" bash "$ROOT/dev/ci/key-tool-archives.sh" "$TMP/archive-cache" "$1" > "$TMP/keep.out" 2>&1 \
+    || fail "keeping the archives failed: $(cat "$TMP/keep.out")"
+  cat "$TMP/github-output"
+}
+hosted_install() { # NAME PREFIX HTTP
+  : > "$KEY_TOOL_CURL_LOG"; : > "$KEY_TOOL_SLEEP_LOG"
+  KEY_TOOL_REFUSALS=999 KEY_TOOL_REFUSAL="$3" SUBYARD_KEYS_TOOLS_DIR="$TMP/$1-tools" \
+    PATH="$2/bin:$TMP/bin:$PATH" bash "$ROOT/scripts/install-key-tools.sh" --yes > "$TMP/$1.out" 2>&1
+}
+[ "$(keep_archives "$TMP/cold" 999)" = complete=false ] || fail 'a refused fill counts as a complete archive set'
+[ "$(ls "$TMP/cold/lib/subyard-key-tool-archives")" = curl ] || fail 'an unverified archive was kept'
+[ "$(keep_archives "$TMP/runner" 0)" = complete=true ] && [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = 2 ] \
+  || fail 'the archives were not downloaded'
+printf 'damaged\n' >> "$TMP/archive-cache/sops-v8.8.2.linux.amd64"
+[ "$(keep_archives "$TMP/runner" 0)" = complete=true ] && [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = 1 ] \
+  || fail 'a damaged cached archive was not replaced, or a verified one was downloaded again'
+eval "$(sed -n '/^stage_key_tool_archives() {/,/^}$/p' "$ROOT/dev/agent-e2e.sh")"
+guest() { shift; PATH="$TMP/ci-bin:$PATH" "$@"; }
+export SUBYARD_E2E_KEY_TOOL_ARCHIVES="$TMP/runner/lib/subyard-key-tool-archives"
+grep -Fqx "SUBYARD_E2E_KEY_TOOL_ARCHIVES=$SUBYARD_E2E_KEY_TOOL_ARCHIVES" "$TMP/github-env" || fail 'lane controllers do not get the archives'
+(guest() { return 1; }; KEY_TOOL_PREFIX="$TMP/guest" stage_key_tool_archives 1) 2> "$TMP/stage.err" || fail 'a failed archive copy failed the lane'
+grep -Fq 'warning: VM1 did not get the key tool archives' "$TMP/stage.err" || fail 'a failed archive copy was silent'
+KEY_TOOL_PREFIX="$TMP/guest" stage_key_tool_archives 1
+while read -r host http; do
+  name="$host-$http"
+  hosted_install "$name" "$TMP/$host" "$http" || fail "$name: a lasting refusal failed the installer: $(cat "$TMP/$name.out")"
+  [ -x "$TMP/$name-tools/bin/sops" ] && [ ! -s "$KEY_TOOL_SLEEP_LOG" ] || fail "$name: the stored archives were not used at once"
+  [ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = 2 ] || fail "$name: the direct download was not tried first"
+done <<'REFUSED'
+runner 403
+guest 403
+runner 429
+runner 503
+REFUSED
+if hosted_install missing-file "$TMP/runner" 404; then fail 'a stored archive hid a missing release file'; fi
+if KEY_TOOL_REFUSAL_EXIT=18 hosted_install truncated "$TMP/runner" 200; then fail 'a stored archive replaced a truncated download'; fi
+[ "$(wc -l < "$KEY_TOOL_CURL_LOG")" = 5 ] || fail 'a truncated download was not retried by the installer'
+printf 'damaged\n' >> "$TMP/guest/lib/subyard-key-tool-archives/sops-v8.8.2.linux.amd64"
+if hosted_install damaged "$TMP/guest" 403; then fail 'a damaged stored archive was installed'; fi
+grep -Fq 'checksum mismatch for SOPS' "$TMP/damaged.out" || fail 'the installer did not verify a stored archive'
 
 export SUBYARD_KEYS_TOOLS_DIR="$TMP/bad-tools"
 SUBYARD_AGE_SHA256_AMD64="$(printf '0%.0s' {1..64})"

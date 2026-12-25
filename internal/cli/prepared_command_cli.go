@@ -139,7 +139,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		case errors.Is(err, application.ErrDeclined):
 			if prepared.Definition.Family == command.FamilyUpdate {
 				if historyErr := cli.recordUpdateTerminal(
-					prepared.Arguments, prepared.Plan.OperationID,
+					ctx, prepared.Arguments, prepared.Plan.OperationID,
 					"confirmation", "declined", "operator_declined", prepared.release,
 				); historyErr != nil {
 					cli.errorf("update history: %v", historyErr)
@@ -148,11 +148,11 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.errorf("operation declined")
 		case prepared.Definition.Family == command.FamilyUpdate &&
 			(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-			cli.recordInterruptedUpdateConfirmation(prepared)
+			cli.recordInterruptedUpdateConfirmation(ctx, prepared)
 			cli.errorf("plan %s: %v", prepared.Definition.Name, err)
 		case prepared.Definition.Family == command.FamilyUpdate && cli.releaseRepairTarget != "" && errors.Is(err, domain.ErrConfirmationRequired):
 			if historyErr := cli.recordUpdateTerminal(
-				prepared.Arguments, prepared.Plan.OperationID,
+				ctx, prepared.Arguments, prepared.Plan.OperationID,
 				"confirmation", "declined", "confirmation_required", prepared.release,
 			); historyErr != nil {
 				cli.errorf("update history: %v", historyErr)
@@ -264,9 +264,9 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 	return 0
 }
 
-func (cli *CLI) recordInterruptedUpdateConfirmation(prepared *preparedCommand) {
+func (cli *CLI) recordInterruptedUpdateConfirmation(ctx context.Context, prepared *preparedCommand) {
 	if historyErr := cli.recordUpdateTerminal(
-		prepared.Arguments, prepared.Plan.OperationID,
+		ctx, prepared.Arguments, prepared.Plan.OperationID,
 		"confirmation", "interrupted", "context_cancelled", prepared.release,
 	); historyErr != nil {
 		cli.errorf("update history: %v", historyErr)

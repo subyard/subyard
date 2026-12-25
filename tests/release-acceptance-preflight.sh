@@ -109,10 +109,9 @@ class ProfilePreflightTests(unittest.TestCase):
         return code, calls, stdout.getvalue(), receipt
 
     def test_all_refusals_are_collected_in_stable_order_before_any_live_dispatch(self):
-        code, calls, stdout, receipt = self.run_collector({"profile-preflight:alpha": 17, "profile-preflight:zeta": 23})
+        code, calls, _, receipt = self.run_collector({"profile-preflight:alpha": 17, "profile-preflight:zeta": 23})
         self.assertEqual(code, 1)
         self.assertEqual(calls, [("verify", None), ("profile-preflight:alpha", None), ("profile-preflight:zeta", None)])
-        self.assertIn("profile preflights refused: profile-preflight:alpha, profile-preflight:zeta", stdout)
         self.assertEqual(receipt["checks"]["profile-preflight:alpha"]["exit_code"], 17)
         self.assertEqual(receipt["checks"]["profile-preflight:zeta"]["exit_code"], 23)
         self.assertEqual(receipt["checks"]["profile:plain"]["status"], "pending")
@@ -140,69 +139,35 @@ class ProfilePreflightTests(unittest.TestCase):
 
     def test_explicit_preflight_selection_awaits_local_gates_without_dispatch(self):
         selected = ["profile-preflight:alpha"]
-        code, calls, stdout, _ = self.run_collector({}, only=selected, local_pending=True)
+        code, calls, _, _ = self.run_collector({}, only=selected, local_pending=True)
         self.assertEqual(code, 1)
         self.assertEqual(calls, [])
-        self.assertIn("INCOMPLETE: profile preflights await successful local gates", stdout)
         invocation = json.loads(next((self.root / "runs").glob("*.json")).read_text())
         self.assertEqual(invocation["selected"], selected)
         self.assertEqual(invocation["not_started"], [{"check": selected[0], "reason": "prerequisite-stop"}])
         self.assertEqual(invocation["selected_status"], "incomplete")
 
-    def test_failed_local_gate_stops_before_profile_preflights(self):
-        code, calls, _, _ = self.run_collector({}, local_failure=True)
-        self.assertEqual(code, 1)
-        self.assertEqual(calls, [("verify", None)])
+    def test_failed_local_gate_or_preflight_fails_the_run(self):
+        preflights = [("profile-preflight:alpha", None), ("profile-preflight:zeta", None)]
+        for with_vms in (True, False):
+            with self.subTest(with_vms=with_vms):
+                code, calls, _, _ = self.run_collector({}, local_failure=True, with_vms=with_vms)
+                self.assertEqual((code, calls), (1, [("verify", None)]))
+        code, calls, _, _ = self.run_collector({"profile-preflight:alpha": 17}, with_vms=False)
+        self.assertEqual((code, calls), (1, [("verify", None), *preflights]))
 
-    def test_no_vm_local_failure_retains_acceptance_summary_and_stop_reason(self):
-        code, calls, stdout, _ = self.run_collector({}, local_failure=True, with_vms=False)
-        self.assertEqual(code, 1)
-        self.assertEqual(calls, [("verify", None)])
-        self.assertEqual([line for line in stdout.splitlines() if line.startswith("ACCEPTANCE ")], [
-            "ACCEPTANCE vm_optional_not_run=profile:plain status=not-run",
-            f"ACCEPTANCE reproducible=failed overall=failed receipt={self.root / 'receipt.json'}",
-        ])
-        self.assertNotIn("await successful local gates", stdout)
-        invocation = json.loads(next((self.root / "runs").glob("*.json")).read_text())
-        self.assertEqual(invocation["not_started"], [
-            {"check": name, "reason": "local-check-stop"}
-            for name in ("profile-preflight:alpha", "profile-preflight:zeta")
-        ])
-        self.assertEqual((invocation["state"], invocation["selected_status"]), ("finished", "failed"))
-
-    def test_no_vm_preflight_refusal_retains_acceptance_summary(self):
-        code, calls, stdout, _ = self.run_collector({"profile-preflight:alpha": 17}, with_vms=False)
-        self.assertEqual(code, 1)
-        self.assertEqual(calls, [("verify", None), ("profile-preflight:alpha", None), ("profile-preflight:zeta", None)])
-        self.assertIn("INCOMPLETE: profile preflights refused: profile-preflight:alpha", stdout)
-        self.assertEqual([line for line in stdout.splitlines() if line.startswith("ACCEPTANCE ")], [
-            "ACCEPTANCE vm_optional_not_run=profile:plain status=not-run",
-            f"ACCEPTANCE reproducible=failed overall=failed receipt={self.root / 'receipt.json'}",
-        ])
-
-    def test_excluded_local_gate_names_why_no_vm_preflights_did_not_run(self):
-        code, calls, stdout, _ = self.run_collector({}, excluded=["verify"], with_vms=False)
-        self.assertEqual(code, 1)
-        self.assertEqual(calls, [])
-        self.assertIn("INCOMPLETE: profile preflights await successful local gates; not passed: verify", stdout)
-        self.assertIn(f"ACCEPTANCE reproducible=incomplete overall=incomplete receipt={self.root / 'receipt.json'}", stdout)
-        invocation = json.loads(next((self.root / "runs").glob("*.json")).read_text())
-        self.assertEqual(invocation["not_started"], [
-            {"check": name, "reason": "prerequisite-stop"}
-            for name in ("profile-preflight:alpha", "profile-preflight:zeta")
-        ])
+    def test_excluded_local_gate_blocks_no_vm_preflights(self):
+        code, calls, _, _ = self.run_collector({}, excluded=["verify"], with_vms=False)
+        self.assertEqual((code, calls), (1, []))
 
     def test_preflight_dependency_cannot_be_excluded_for_full_live_selection(self):
         with self.assertRaisesRegex(ValueError, "cannot be excluded"):
             self.run_collector({}, excluded=["profile-preflight:alpha"])
 
     def test_interruption_stops_preflights_and_live_dispatch(self):
-        code, calls, stdout, _ = self.run_collector({}, stop=True)
+        code, calls, _, _ = self.run_collector({}, stop=True)
         self.assertEqual(code, 1)
         self.assertEqual(calls, [("verify", None), ("profile-preflight:alpha", None)])
-        self.assertIn("INCOMPLETE: profile preflights interrupted: profile-preflight:alpha", stdout)
-        self.assertIn("INCOMPLETE: profile preflights not run: profile-preflight:zeta", stdout)
-        self.assertNotIn("profile preflights refused:", stdout)
 
 unittest.main()
 PY

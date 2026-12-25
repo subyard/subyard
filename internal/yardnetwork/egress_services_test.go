@@ -62,6 +62,9 @@ func TestSavingAServiceAppliesTheHostRulesAsRoot(t *testing.T) {
 	if err != nil || len(stage.Services[0]) != 1 || stage.Services[0][0] != declared || len(stage.Services[1]) != 0 {
 		t.Fatalf("changes = %+v %v", stage.Services, err)
 	}
+	if stage.Root != "apply the host egress rules" {
+		t.Fatalf("saving a service names the root work %q", stage.Root)
+	}
 	rootCalls := 0
 	s.ApplyEgressAsRoot = func(context.Context) error { rootCalls++; return nil }
 	h.Events = nil

@@ -480,7 +480,7 @@ func TestUpdateCancelledAfterApprovalRecordsInterrupted(t *testing.T) {
 	if code := program.Run(ctx); code != 1 || !strings.Contains(stderr.String(), "update: context canceled") {
 		t.Fatalf("cancelled after approval: code=%d stderr=%q", code, stderr.String())
 	}
-	records, err := program.updateHistory().Read(10)
+	records, err := program.updateHistory(t.Context()).Read(10)
 	if err != nil || len(records) != 1 || records[0].Status != "interrupted" ||
 		records[0].ErrorCode != "context_cancelled" || len(records[0].Events) != 3 ||
 		records[0].Events[1].Phase != "confirmation" || records[0].TargetVersion != "1.2.3" {
@@ -621,7 +621,7 @@ func TestHostLogViewersWorkWithoutYardConfigOrIncus(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := audit.WriteInvocation(audit.Invocation{Home: home, Command: "status", WorkingDir: root}); err != nil {
+	if err := audit.WriteInvocation(t.Context(), audit.Invocation{Home: home, Command: "status", WorkingDir: root}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(root, "config", "host.env")); err != nil {

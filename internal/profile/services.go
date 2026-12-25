@@ -103,7 +103,7 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		return errors.New("invalid profile service arguments")
 	}
 	action := arguments[0]
-	if !slices.Contains([]string{"--check", "--yes", "--pause", "--resume", "--remove", "--wait-ready", "--init-refresh"}, action) || len(arguments) == 2 && !slices.Contains([]string{"--check", "--yes", "--remove", "--resume"}, action) {
+	if !slices.Contains([]string{"--check", "--check-root", "--yes", "--pause", "--resume", "--remove", "--wait-ready", "--init-refresh"}, action) || len(arguments) == 2 && !slices.Contains([]string{"--check", "--yes", "--remove", "--resume"}, action) {
 		return errors.New("invalid profile service action")
 	}
 	definitions, err := Load(root)
@@ -146,14 +146,14 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		command.Stdout = output
 		command.Stderr = stderr
 		var diagnostic serviceReadinessBuffer
-		if action == "--check" {
+		if action == "--check" || action == "--check-root" {
 			command.Stdout, command.Stderr = io.Discard, io.Discard
 			if environment["SUBYARD_PROFILE_DIAGNOSTICS"] == "1" {
 				command.Stderr = &diagnostic
 			}
 		}
 		if err := command.Run(); err != nil {
-			if action == "--check" {
+			if action == "--check" || action == "--check-root" {
 				var exit *exec.ExitError
 				if errors.As(err, &exit) && exit.ExitCode() > 0 {
 					return &ServiceCheckError{Owner: definition.Name, NativeExit: exit.ExitCode(), Reason: diagnostic.reason(), cause: err}
@@ -174,7 +174,7 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 	// only the paused owners that are still installed when a later step fails.
 	reportRemoved := action == "--remove" && len(arguments) == 1
 	for _, definition := range definitions {
-		if definition.OwnerService == "" {
+		if definition.OwnerService == "" || action == "--check-root" && !definition.OwnerServiceRoot {
 			continue
 		}
 		if len(arguments) == 2 && !slices.Contains(selectedResume, definition.Name) {

@@ -56,6 +56,8 @@ func coreBehavior(family command.Family) coreCommandBehavior {
 // familyPreparation is the prepare of each family whose Traits are prepared.
 func familyPreparation(family command.Family) func(*preparedCommand, context.Context, *initBootstrap) error {
 	switch family {
+	case command.FamilyAccess:
+		return (*preparedCommand).prepareAccess
 	case command.FamilyClientProjects:
 		return (*preparedCommand).prepareClientProjects
 	case command.FamilyProfile:
@@ -166,6 +168,8 @@ type prepareCommandRequest struct {
 	ReadOnly         bool
 	InteractiveSetup bool
 	Bootstrap        *initBootstrap
+	// StatePrivilege makes the plan say whether it uses root on the host.
+	StatePrivilege bool
 	// OnResolved lets the direct boundary audit canonical inputs before assessment.
 	OnResolved func(config.Loaded, []string)
 }
@@ -195,6 +199,9 @@ type preparedCommand struct {
 	initFacts        string
 	steps            func() []domain.OperationStep
 	stepsComplete    bool
+	statePrivilege   bool
+	rootSteps        func(context.Context) []rootStep // nil: the plan does not state its root steps
+	ownConsequences  bool                             // The plan lists every assessed consequence, not one per step.
 	execute          func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error)
 	closeResource    func() error
 	preview          func()
@@ -378,7 +385,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 	}
 	cli.ensureOperationID()
 	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: request.Definition,
-		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, interactiveSetup: request.InteractiveSetup && !request.ReadOnly}
+		Arguments: slices.Clone(request.Arguments), Loaded: request.Loaded, interactiveSetup: request.InteractiveSetup && !request.ReadOnly, statePrivilege: request.StatePrivilege}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, prepared.Close())
@@ -457,7 +464,7 @@ func (prepared *preparedCommand) preparePlan(ctx context.Context) error {
 		}
 	}
 	if prepared.assess != nil {
-		if prepared.steps != nil && prepared.release == nil {
+		if prepared.steps != nil && prepared.release == nil && !(prepared.ownConsequences && delta.Changed) {
 			delta.Consequences = domain.OperationStepConsequences(steps)
 		}
 		prepared.Plan, err = orchestrator.PrepareAction(prepared.Loaded.Context, prepared.policy.Name, prepared.policy.RemotePolicy, action, delta)
@@ -468,6 +475,9 @@ func (prepared *preparedCommand) preparePlan(ctx context.Context) error {
 		return &appoperation.PreparationError{Phase: "plan", Err: err}
 	}
 	prepared.Plan.Steps = steps
+	if prepared.statePrivilege && prepared.rootSteps != nil {
+		prepared.Plan.Privilege = prepared.CLI.planPrivilege(ctx, prepared.rootSteps(ctx))
+	}
 	if err := prepared.earlyGate(); err != nil {
 		return &appoperation.PreparationError{Phase: "release gate", Err: err}
 	}
@@ -544,7 +554,7 @@ func (prepared *preparedCommand) consume(ctx context.Context) (func(), error) {
 	return prepared.lifecycle.Consume(ctx, prepared.scope, func() {
 		if prepared.release != nil {
 			if _, tracked := updateDirection(prepared.release.prepared.Action); tracked {
-				prepared.CLI.recordInterruptedUpdateConfirmation(prepared)
+				prepared.CLI.recordInterruptedUpdateConfirmation(ctx, prepared)
 			}
 		}
 	})
@@ -758,6 +768,7 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 		Captured string
 	}{execution.integrationBaseline, execution.integrationAdoption, execution.inputBaseline.binding(), execution.stateBinding()})
 	prepared.steps = execution.operationSteps
+	prepared.rootSteps = func(ctx context.Context) []rootStep { return execution.rootSteps(ctx, cli) }
 	prepared.stepsComplete = cli.options.InitPlatform == nil
 	prepared.policy.Consequences = execution.consequences()
 	prepared.initExecution = execution
@@ -826,11 +837,8 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 				runErr = fmt.Errorf("yard registration is complete; initialization did not finish; rerun yard init: %w", runErr)
 			}
 		}()
-		if cli.options.InitPlatform == nil && execution.mode != initConfigs && !execution.hooksOnly() {
-			if err := cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), prepared.Definition.Name); err != nil {
-				return domain.AdapterResult{}, err
-			}
-			execution.rebuildPlatform(cli)
+		if err := execution.authorizeRoot(ctx, cli, diagnostics, prepared.Definition.Name); err != nil {
+			return domain.AdapterResult{}, err
 		}
 		orchestrator.Runner = initAdapter{execution: execution, cli: cli, output: diagnostics}
 		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
@@ -1007,6 +1015,9 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	}
 	prepared.steps = func() []domain.OperationStep {
 		return append(bootstrap.operationSteps(), execution.operationSteps(prepared.Loaded)...)
+	}
+	prepared.rootSteps = func(ctx context.Context) []rootStep {
+		return append(bootstrap.rootSteps(ctx, prepared.CLI), prepared.CLI.provisionPlanRootSteps(ctx, prepared.Loaded, execution)...)
 	}
 	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := inputs.check(ctx, prepared.CLI); err != nil {
@@ -1218,7 +1229,7 @@ func (prepared *preparedCommand) prepareUpdate(ctx context.Context, _ *initBoots
 		return execution.prepared.Action, domain.ActionDelta{Changed: execution.prepared.Changed, Consequences: execution.prepared.Consequences}, nil
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
-		if err := prepared.CLI.beginUpdateHistory(prepared.Plan, execution); err != nil {
+		if err := prepared.CLI.beginUpdateHistory(ctx, prepared.Plan, execution); err != nil {
 			return domain.AdapterResult{}, fmt.Errorf("create update history: %w", err)
 		}
 		result, runErr := prepared.CLI.executeRelease(ctx, orchestrator, prepared.Plan, execution)

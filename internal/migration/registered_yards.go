@@ -30,11 +30,9 @@ type RegisteredYardTarget struct {
 	Runtime reconcileruntime.Runtime
 }
 type RegisteredYardMigration struct {
-	prepared                        map[string]config.PersistentFileSnapshot
 	observedActual, observedDesired releasetransition.Fingerprint
 	Yard                            string
-	LoadTargets                     func(context.Context, releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error)
-	settingsView                    releasetransition.V2SettingsSnapshotView
+	LoadTargets                     func(context.Context) ([]RegisteredYardTarget, error)
 	ConfigHome                      string
 	Resources                       resource.Registry
 	GuestTmp                        bool
@@ -61,8 +59,7 @@ func migrationFingerprint(value any) releasetransition.Fingerprint {
 	return releasetransition.Fingerprint(fmt.Sprintf("%x", sha256.Sum256(payload)))
 }
 func (m *RegisteredYardMigration) plans(ctx context.Context) ([]registeredYardPlan, error) {
-	m.prepared = nil
-	targets, err := m.LoadTargets(ctx, m.settingsView)
+	targets, err := m.LoadTargets(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,15 +141,6 @@ func (m *RegisteredYardMigration) plans(ctx context.Context) ([]registeredYardPl
 				return nil, fmt.Errorf("yard %s: %w", loaded.Context.YardName, err)
 			}
 		}
-		if !m.GuestTmp && (plan.settingsBefore.Exists || len(plan.settingsDesired) != 0) {
-			if m.prepared == nil {
-				m.prepared = map[string]config.PersistentFileSnapshot{}
-			}
-			snapshot := plan.settingsBefore
-			snapshot.Exists = snapshot.Exists || len(plan.settingsDesired) != 0
-			snapshot.Content = slices.Clone(plan.settingsDesired)
-			m.prepared[plan.settingsPath] = snapshot
-		}
 		plans = append(plans, plan)
 	}
 	return plans, nil
@@ -185,9 +173,6 @@ func (m *RegisteredYardMigration) planEndpointSettings(plan *registeredYardPlan,
 			err = nil
 		}
 		return snapshot, err
-	}
-	if m.settingsView != nil {
-		read = m.settingsView.ReadSnapshot
 	}
 	var err error
 	plan.settingsBefore, plan.settingsPath, err = config.ReadLocalYardSettingsSnapshot(m.ConfigHome, loaded.Context.YardName, read)
@@ -262,14 +247,6 @@ func registeredListenEndpoint(contract resource.ProxyContract, device map[string
 }
 
 func (m *RegisteredYardMigration) Observe(ctx context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
-	m.settingsView = nil
-	return m.observe(ctx)
-}
-func (m *RegisteredYardMigration) ObserveProspective(ctx context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks, view releasetransition.V2SettingsSnapshotView) (releasetransition.V2ActivationObservation, error) {
-	m.settingsView = view
-	return m.observe(ctx)
-}
-func (m *RegisteredYardMigration) observe(ctx context.Context) (releasetransition.V2ActivationObservation, error) {
 	plans, err := m.plans(ctx)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, err
@@ -528,21 +505,6 @@ func (m *RegisteredYardMigration) binding(plan registeredYardPlan) (any, error) 
 		gid = security.Identity.GID
 	}
 	return []any{yard, plan.instance.Type, configuration, expanded, plan.instance.Devices, plan.instance.LocalDevices, project, plan.state.ProfileConfig, plan.state.ProfileDevices, inventory, environment, inputs, plan.settingsPath, string(plan.settingsDesired), mode, uid, gid}, nil
-}
-
-func (m *RegisteredYardMigration) ReadPreparedInput(path string) (config.PersistentFileSnapshot, bool, error) {
-	snapshot, present := m.prepared[path]
-	snapshot.Content = slices.Clone(snapshot.Content)
-	return snapshot, present, nil
-}
-
-func (m *RegisteredYardMigration) PreparedInputPaths() ([]string, error) {
-	paths := make([]string, 0, len(m.prepared))
-	for path := range m.prepared {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
-	return paths, nil
 }
 
 // DiskTmpDisclosure tells what completing the disk-backed /tmp does to a yard.

@@ -15,7 +15,6 @@ const (
 	RecoveryProcessCapabilities               RecoveryProcessMode = "capabilities"
 	RecoveryProcessLifecycleCapabilities      RecoveryProcessMode = "lifecycle-capabilities"
 	RecoveryProcessRuntimeCapabilities        RecoveryProcessMode = "runtime-activation-capabilities"
-	RecoveryProcessMigrationOwnerCapabilities RecoveryProcessMode = "migration-owner-capabilities"
 	RecoveryProcessRollbackSourceCapabilities RecoveryProcessMode = "rollback-source-activation-capabilities"
 	RecoveryProcessInspect                    RecoveryProcessMode = "inspect"
 	RecoveryProcessConverge                   RecoveryProcessMode = "converge"
@@ -38,19 +37,16 @@ func ActivationRecoveryLifecycleCapabilities() RecoveryCapabilities {
 	return RecoveryCapabilities{ActivationOnlyRecoveryContractV2, ProcessRecoverySchemaV2, JournalSchemaV2, RecoveryReceiptSchemaV2}
 }
 
-func MigrationOwnerReplacementCapabilities() RecoveryCapabilities {
-	return RecoveryCapabilities{MigrationOwnerReplacementContractV1, ProcessRecoverySchemaV2, JournalSchemaV2, MigrationOwnerReceiptSchemaV1}
-}
-
-// RollbackSourceActivationCapabilities promises prospective post-source activation
-// planning for fresh rollback, including native settings and owner registration.
+// RollbackSourceActivationCapabilities is the frozen contract that lets a caller
+// plan a fresh rollback to this release while settings or owner-registration work
+// is pending. This release has no source-import work to plan.
 // It grants no migration, recovery or execution authority.
 func RollbackSourceActivationCapabilities() RecoveryCapabilities {
 	return RecoveryCapabilities{"rollback-source-activation-v1", ProcessRecoverySchemaV2, JournalSchemaV2, 0}
 }
 
 func (capabilities RecoveryCapabilities) Validate() error {
-	if capabilities != ActivationOnlyRecoveryCapabilities() && capabilities != ActivationRecoveryLifecycleCapabilities() && capabilities != MigrationOwnerReplacementCapabilities() && capabilities != RollbackSourceActivationCapabilities() {
+	if capabilities != ActivationOnlyRecoveryCapabilities() && capabilities != ActivationRecoveryLifecycleCapabilities() && capabilities != RollbackSourceActivationCapabilities() {
 		return invalid("unsupported activation recovery capabilities")
 	}
 	return nil
@@ -59,26 +55,25 @@ func (capabilities RecoveryCapabilities) Validate() error {
 // RecoveryProcessRequest lives beside the frozen ordinary V1 process request.
 // It cannot select rollback, ingress, a replacement reason or arbitrary policy.
 type RecoveryProcessRequest struct {
-	MigrationOwner      *MigrationOwnerReplacementRequest `json:"migrationOwner,omitempty"`
-	SchemaVersion       int                               `json:"schemaVersion"`
-	Mode                RecoveryProcessMode               `json:"mode"`
-	Contract            string                            `json:"contract,omitempty"`
-	RuntimeRoot         string                            `json:"runtimeRoot,omitempty"`
-	ConfigHome          string                            `json:"configHome,omitempty"`
-	Yard                string                            `json:"yard,omitempty"`
-	Target              ReleaseID                         `json:"target,omitempty"`
-	Direction           Direction                         `json:"direction,omitempty"`
-	ArtifactDigest      Fingerprint                       `json:"artifactDigest,omitempty"`
-	RegistryDigest      Fingerprint                       `json:"registryDigest,omitempty"`
-	InheritedSettingIDs []string                          `json:"inheritedSettingIds,omitempty"`
-	Recovery            *ActivationOnlyRecoveryRequest    `json:"recovery,omitempty"`
-	Execution           *Execution                        `json:"execution,omitempty"`
+	SchemaVersion       int                            `json:"schemaVersion"`
+	Mode                RecoveryProcessMode            `json:"mode"`
+	Contract            string                         `json:"contract,omitempty"`
+	RuntimeRoot         string                         `json:"runtimeRoot,omitempty"`
+	ConfigHome          string                         `json:"configHome,omitempty"`
+	Yard                string                         `json:"yard,omitempty"`
+	Target              ReleaseID                      `json:"target,omitempty"`
+	Direction           Direction                      `json:"direction,omitempty"`
+	ArtifactDigest      Fingerprint                    `json:"artifactDigest,omitempty"`
+	RegistryDigest      Fingerprint                    `json:"registryDigest,omitempty"`
+	InheritedSettingIDs []string                       `json:"inheritedSettingIds,omitempty"`
+	Recovery            *ActivationOnlyRecoveryRequest `json:"recovery,omitempty"`
+	Execution           *Execution                     `json:"execution,omitempty"`
 }
 
 func (request RecoveryProcessRequest) TransitionRequest() ProcessRequest {
 	return ProcessRequest{SchemaVersion: ProcessProtocolSchemaV1, Mode: ProcessMode(request.Mode),
-		RecoveryContract: request.Contract, MigrationOwnerReplacement: request.MigrationOwner,
-		RuntimeRoot: request.RuntimeRoot, ConfigHome: request.ConfigHome, Yard: request.Yard,
+		RecoveryContract: request.Contract,
+		RuntimeRoot:      request.RuntimeRoot, ConfigHome: request.ConfigHome, Yard: request.Yard,
 		Target: request.Target, Direction: request.Direction, ArtifactDigest: request.ArtifactDigest,
 		RegistryDigest: request.RegistryDigest, InheritedSettingIDs: slices.Clone(request.InheritedSettingIDs),
 		Execution: request.Execution}
@@ -88,10 +83,10 @@ func (request RecoveryProcessRequest) Validate() error {
 	if request.SchemaVersion != ProcessRecoverySchemaV2 {
 		return invalid("unsupported recovery process schema")
 	}
-	if request.Mode == RecoveryProcessCapabilities || request.Mode == RecoveryProcessLifecycleCapabilities || request.Mode == RecoveryProcessRuntimeCapabilities || request.Mode == RecoveryProcessRollbackSourceCapabilities || request.Mode == RecoveryProcessMigrationOwnerCapabilities {
+	if request.Mode == RecoveryProcessCapabilities || request.Mode == RecoveryProcessLifecycleCapabilities || request.Mode == RecoveryProcessRuntimeCapabilities || request.Mode == RecoveryProcessRollbackSourceCapabilities {
 		if request.RuntimeRoot != "" || request.ConfigHome != "" || request.Yard != "" || request.Target != "" ||
 			request.Direction != "" || request.ArtifactDigest != "" || request.RegistryDigest != "" ||
-			len(request.InheritedSettingIDs) != 0 || request.Recovery != nil || request.Execution != nil || request.Contract != "" || request.MigrationOwner != nil {
+			len(request.InheritedSettingIDs) != 0 || request.Recovery != nil || request.Execution != nil || request.Contract != "" {
 			return invalid("recovery capability probe carries transition inputs")
 		}
 		return nil
@@ -99,10 +94,10 @@ func (request RecoveryProcessRequest) Validate() error {
 	if request.Mode != RecoveryProcessInspect && request.Mode != RecoveryProcessConverge {
 		return invalid("unknown recovery process mode")
 	}
-	if request.Contract != "" && request.Contract != ActivationOnlyRecoveryContractV1 && request.Contract != ActivationOnlyRecoveryContractV2 && request.Contract != MigrationOwnerReplacementContractV1 {
+	if request.Contract != "" && request.Contract != ActivationOnlyRecoveryContractV1 && request.Contract != ActivationOnlyRecoveryContractV2 {
 		return invalid("unsupported recovery process contract")
 	}
-	if request.Direction != DirectionActivateTarget || (request.Contract == MigrationOwnerReplacementContractV1 && (request.MigrationOwner == nil || request.Recovery != nil)) || (request.Contract != MigrationOwnerReplacementContractV1 && (request.Recovery == nil || request.MigrationOwner != nil)) {
+	if request.Direction != DirectionActivateTarget || request.Recovery == nil {
 		return invalid("recovery process requires a selected forward activation-only journal")
 	}
 	for _, root := range []string{request.RuntimeRoot, request.ConfigHome} {
@@ -110,11 +105,7 @@ func (request RecoveryProcessRequest) Validate() error {
 			return invalid("recovery roots must be absolute non-root paths")
 		}
 	}
-	if request.MigrationOwner != nil {
-		if err := request.MigrationOwner.Validate(); err != nil {
-			return err
-		}
-	} else if err := request.Recovery.Validate(); err != nil {
+	if err := request.Recovery.Validate(); err != nil {
 		return err
 	}
 	if err := validateFingerprint(request.RegistryDigest, "recovery registry digest"); err != nil {

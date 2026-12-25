@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -170,10 +169,9 @@ func namedRefusal(code domain.ConfigRefusalCode, validate func(string) (domain.C
 	return domain.UnclassifiedConfigRefusal(code, value)
 }
 
-// validateProfileConstraints returns every role and profile placement refusal;
-// prior lists refusals found earlier in the same load.
-func validateProfileConstraints(configDir, yard string, values environment, prior ...error) error {
-	return domain.CollectRefusals(append(slices.Clone(prior), refusalCauses(checkProfileConstraints(configDir, yard, values, func(...string) bool { return true }, true))...)...)
+// validateProfileConstraints returns every role and profile placement refusal.
+func validateProfileConstraints(configDir, yard string, values environment) error {
+	return checkProfileConstraints(configDir, yard, values, func(...string) bool { return true }, true)
 }
 
 func checkProfileConstraints(configDir, yard string, values environment, available func(...string) bool, profilesAvailable bool) error {

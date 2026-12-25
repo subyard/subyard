@@ -200,6 +200,9 @@ Never delete or change the published assets of these releases:
 
 | Release | Needed by |
 | --- | --- |
+| v0.11.2 | Installer that recovers a stopped v0.11.1 update; its migration registry matches |
+| v0.18.6 | Installer that recovers a blocked v0.17.3 activation repair; its migration registry matches |
+| v0.25.1 | Installer that recovers a v0.21.0 update with a defective owner; its migration registry matches |
 | v0.28.1 | First hop from v0.11.0 to v0.27.x, and the repair of a stopped v0.28.0 update |
 | v0.32.0 | [Interrupted full uninstall](#interrupted-full-uninstall-from-v0300-or-older) started by v0.28.0 to v0.30.0 |
 | v0.42.0 | Hop from v0.28.0 to v0.35.x, and the last hop from older sources |
@@ -212,9 +215,11 @@ deletion) starts from these facts of the current candidate:
 - **Unfinished journals it no longer continues:** every unfinished transition while the installed
   release is from v0.11.0 to below v0.36.0, whoever started it: explicit `--version` selection refuses with
   `source-anchor-required` in the outer caller, before candidate selection. Without `--version`,
-  the installed release still finishes its own exact journal and retains its historical retry hints.
-  The current engine no longer writes the v0.11.1/v0.21.0 historical replacements or delegates
-  v0.17.3 repair; their completed-history readers and frozen capability probe remain.
+  the installed release still finishes its own exact journal; when that owner is blocked, the same
+  refusal follows its blockers. For the v0.11.1, v0.17.3 and v0.21.0 defects the refusal names the
+  v0.11.2, v0.18.6 and v0.25.1 installers, so those published assets must stay available.
+  The current engine no longer writes the v0.11.1/v0.21.0 historical replacements, delegates
+  v0.17.3 repair or executes source imports; their completed-history readers remain.
   Child admission still admits only its own exact transaction (same target, direction and artifact
   digest) below the anchor; at or above the anchor the engine keeps ordinary resume,
   newer-release replacement and the post-activation takeover of an anchor-series journal.

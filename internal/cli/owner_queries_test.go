@@ -364,7 +364,7 @@ func TestOwnerHostSyncStatusProjectsRegisteredGitAndCredentialsReadOnly(t *testi
 
 func TestOwnerQueriesValidateParamsOwnerAndBounds(t *testing.T) {
 	_, handler, _, _ := newOwnerQueryFixture(t)
-	for _, method := range []string{"profile.list", "settings.list", "settings.validate", "host.list", "host.sync.status"} {
+	for _, method := range []string{"profile.list", "settings.list", "settings.validate", "host.list", "host.sync.status", "host.sync.history"} {
 		_, err := handler.Handle(context.Background(), rpc.Call{Method: method, Params: json.RawMessage(`{"unknown":true}`)}, nil)
 		var fault *rpc.Error
 		if !errors.As(err, &fault) || fault.Code != "invalid_params" {
@@ -779,6 +779,8 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 				typed = &ownerapi.SettingsList{}
 			case "host-sync-status.json":
 				typed = &ownerapi.HostSyncStatus{}
+			case "host-sync-history.json":
+				typed = &ownerapi.SyncHistory{}
 			case "context.json":
 				typed = &domain.Context{}
 			case "owner-inventory.json":

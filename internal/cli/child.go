@@ -41,6 +41,9 @@ const (
 	// childServiceReader reads a prepared service operation's context from the
 	// original command inputs, keeping only the operation ID.
 	childServiceReader
+	// childQueryFetch contacts a Git remote for a query, which must never open
+	// a prompt: neither SSH nor Git may ask for a passphrase or a password.
+	childQueryFetch
 )
 
 // child is the only copy of a CLI value.
@@ -70,6 +73,9 @@ func (cli *CLI) child(role childRole) *CLI {
 		if operation := cli.operationID(); operation != "" {
 			child.setOperationID(operation)
 		}
+	case childQueryFetch:
+		child.env = maps.Clone(cli.env)
+		child.env["SSH_ASKPASS_REQUIRE"], child.env["GIT_ASKPASS"] = "never", ""
 	case childDesiredView:
 		child.activation = nil
 	}
