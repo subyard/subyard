@@ -281,6 +281,12 @@ instance identity returns `owner_context_changed` and requires reconnecting.
 descriptors, legacy provision hooks and resource-only profiles. Selection comes
 from the owner's existing effective configuration and descriptor defaults;
 provenance preserves scope/role/status without source paths.
+A profile's optional `provenance` lists the settings levels that decide about it,
+in rising precedence: `default`, `list` (named by the full list), `excluded` (absent
+from it), `add` or `remove`. The last entry decides, the earlier ones are overridden;
+`default` has no scope or role. `reason` is `excluded-by-removal` when a level's
+`ENVIRONMENT_PROFILES_REMOVE` drops the profile. For settings with `merge:union`,
+`settings.list` reports as `value` the names that all effective levels contribute.
 `hasYardPreset` reports a protected regular non-symlink shipped `yard.env`;
 it exposes no preset content or path. The native loader validates the selected
 preset when planning a named yard. Dedicated and

@@ -80,7 +80,7 @@ func parseConfigAliasRepair(arguments []string) (configAliasRepairRequest, error
 	seen := map[string]bool{}
 	for index := 0; index < len(positional); index += 2 {
 		name := positional[index]
-		if !slices.Contains([]string{"YARD_IMAGE", "YARD_IMAGE_FALLBACK", "ENVIRONMENT_PROFILES", "CODING_TOOL_INTEGRATIONS"}, name) || seen[name] {
+		if !slices.Contains([]string{"YARD_IMAGE", "YARD_IMAGE_FALLBACK"}, name) && !selectionSetting(name) || seen[name] {
 			return request, errors.New("repair-alias accepts each supported non-sensitive canonical alias family at most once")
 		}
 		seen[name] = true

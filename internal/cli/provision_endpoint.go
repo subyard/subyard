@@ -218,8 +218,8 @@ func (plan *provisionEndpoint) acceptProfileBootstrap(cli *CLI, bootstrap *profi
 	}
 	expected := plan.before.Content
 	var err error
-	if bootstrap.selectionPath != "" {
-		expected, err = cli.catalog.EditPersistentAssignmentContent(plan.path, expected, "ENVIRONMENT_PROFILES", &bootstrap.profiles)
+	if bootstrap.selectionPath == plan.path {
+		expected, err = cli.catalog.EditPersistentAssignmentsContent(plan.path, expected, bootstrap.selectionEdit.Assignments)
 		if err != nil {
 			return err
 		}
@@ -240,8 +240,12 @@ func (plan *provisionEndpoint) acceptProfileBootstrap(cli *CLI, bootstrap *profi
 	}
 	for name, trace := range plan.initial.Settings {
 		want := trace.EffectiveValue
-		if name == "ENVIRONMENT_PROFILES" && bootstrap.selectionPath != "" {
-			want = bootstrap.profiles
+		if bootstrap.selectionPath != "" && config.IsProfileSelectionSetting(name) {
+			// The effective set is the approved result of the edit.
+			if fresh.Environment[config.ProfileListSetting] != bootstrap.loaded.Environment[config.ProfileListSetting] {
+				return domain.ErrPlanStale
+			}
+			continue
 		}
 		if bootstrap.init != nil && bootstrap.init.integrationSelection != nil && (name == "CODING_TOOL_INTEGRATIONS" || name == "AGENTS") {
 			continue

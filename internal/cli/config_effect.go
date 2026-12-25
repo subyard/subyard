@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -22,9 +24,13 @@ func (cli *CLI) withConfigEffect(consequence string, loaded config.Loaded, reque
 		}
 	}
 	yards := loaded.Context.YardName
-	if requests[0].scope != config.ScopeYard && len(names[config.SettingConfigApply])+len(names[config.SettingYardInit]) != 0 {
+	if requests[0].scope != config.ScopeYard && !slices.ContainsFunc(requests, func(request configAuthoringRequest) bool {
+		return request.name != config.ProfileAddSetting && request.name != config.ProfileRemoveSetting
+	}) {
+		yards = "default" // other yards do not take these from the shared and host levels
+	} else if requests[0].scope != config.ScopeYard && len(names[config.SettingConfigApply])+len(names[config.SettingYardInit]) != 0 {
 		local, complete := cli.configSyncLocalYards(loaded)
-		yards = strings.Join(local, ", ")
+		yards = strings.Join(slices.Sorted(maps.Keys(local)), ", ")
 		if !complete {
 			yards = "each local yard"
 		} else if len(local) > maxEffectYards {

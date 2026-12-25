@@ -316,6 +316,12 @@ var catalog = map[string]SettingDefinition{
 	"ENVIRONMENT_PROFILES": scalar("Environment profiles to install in the yard",
 		"environment-profile", SettingNameList, SettingYardInit, true,
 		scopes(ScopeShipped, ScopeHost, ScopeYard, ScopeCommand), optional()),
+	ProfileAddSetting: scalar("Environment profiles that one level adds to the yard's set",
+		"environment-profile", SettingNameList, SettingYardInit, true,
+		scopes(ScopeShared, ScopeHost, ScopeYard), optional(), union()),
+	ProfileRemoveSetting: scalar("Environment profiles that one level removes from the yard's set",
+		"environment-profile", SettingNameList, SettingYardInit, true,
+		scopes(ScopeShared, ScopeHost, ScopeYard), optional(), union()),
 	"YARD_TEMPLATE": scalar("Preset that supplies the yard's defaults and restrictions",
 		"environment-profile", SettingName, SettingYardInit, true,
 		scopes(ScopeYard, ScopeCommand), optional()),
@@ -369,6 +375,11 @@ func optional() definitionOption {
 	return func(definition *SettingDefinition) {
 		definition.Optional = true
 	}
+}
+
+// union marks a setting whose levels combine instead of replacing each other.
+func union() definitionOption {
+	return func(definition *SettingDefinition) { definition.Merge = "union" }
 }
 
 func numberRange(minimum, maximum int) definitionOption {
