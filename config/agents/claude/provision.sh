@@ -621,12 +621,19 @@ download() { # destination url
 # The official installer verifies the binary against the release manifest's SHA-256 and runs
 # `claude install`, which publishes the layout Claude's own updater maintains.
 install_official() {
-  local status=0
+  local status attempt
   download "$tmp/install.sh" "$INSTALLER_URL" || { reason="installer download from $INSTALLER_URL failed"; return 1; }
   # The developer reads the root-owned copy.
   chmod 0711 "$tmp"
   chmod 0644 "$tmp/install.sh"
-  run_as_dev bash "$tmp/install.sh" </dev/null >&2 || status=$?
+  # The installer's own downloads may have no retry.
+  for attempt in 1 2 3; do
+    status=0
+    run_as_dev bash "$tmp/install.sh" </dev/null >&2 || status=$?
+    [ "$status" != 0 ] && [ "$attempt" -lt 3 ] || break
+    printf 'The official installer failed with status %s; trying again\n' "$status" >&2
+    sleep "$((attempt * 5))"
+  done
   [ "$status" = 0 ] || { reason="the official installer failed with status $status"; return 1; }
   [ -x "$COMMAND" ] || { reason="the official installer left no claude at $COMMAND"; return 1; }
 }

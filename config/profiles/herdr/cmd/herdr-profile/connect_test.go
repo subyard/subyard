@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -352,5 +353,19 @@ func TestConnectAllSkipsLocalYardThatCannotExist(t *testing.T) {
 				t.Fatalf("selected: %v", err)
 			}
 		})
+	}
+}
+
+// Clients read from the descriptor what the handler and connect enforce.
+func TestDescriptorDeclaresHerdrClient(t *testing.T) {
+	registry, err := resource.Load("../../../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	herdr, ok := registry.Lookup("herdr")
+	if !ok || herdr.Client == nil || herdr.Client.Kind != resource.ClientSSHMachine || herdr.Client.NameLimit != machineNameLimit ||
+		!slices.Equal(herdr.Kinds, []domain.YardKind{domain.YardContainer}) ||
+		!slices.Equal(herdr.PlanVerbs, []string{"up", "sync", "update", "restart", "down"}) {
+		t.Fatalf("definition=%+v client=%+v", herdr, herdr.Client)
 	}
 }

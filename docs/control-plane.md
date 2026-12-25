@@ -326,6 +326,66 @@ and the distinction between expiring signatures and already authenticated SSH se
 
 The CLI uses exit status 2 for usage errors and 1 for operation failures.
 
+### Stopping a command
+
+An interrupt, SIGTERM or a closed terminal cancels the command's context, and the command returns
+only when none of its work is left. `internal/childwork` owns this for every child that changes
+something:
+
+- A keeper, which is the engine's own executable, starts every script as its parent, in a process
+  group of their own, and adopts every descendant that loses its parent, also from a group or
+  session of its own. On cancellation, or when the engine dies, the keeper sends the tree TERM, kills
+  what is left after 15 seconds and ends when it has no child. That includes a daemon which the
+  cancelled script had detached. A script that ends by itself may leave a process running. The keeper
+  holds a copy of the owner lock, so after a killed engine no other command starts beside the
+  leftovers.
+- A script runs in the background of the terminal. It may write there, also under `stty tostop`; one
+  that the terminal stops, as when it reads there, is ended with a message. The engine asks for the
+  sudo password in the foreground before it starts work that needs root, as `StageRoot` and
+  `--check-root` of the profile hooks say; a fact they cannot read counts as root. A root call in
+  `scripts/lib` without authorization refuses and names `sudo -v`. That advice cannot help where sudo
+  keeps no authorization (`timestamp_timeout=0`): root work there needs a sudo rule without a
+  password. When a stage of `init` meets such a refusal at a terminal, the engine asks and runs that
+  stage again.
+- A nested engine stays in the terminal's group. The parent sends it TERM and waits for it. The
+  parent never kills it, since it may be waiting for a root step; on the second signal the command
+  prints the `kill` command for a nested engine that hangs.
+- The same signal again skips the 15 seconds. Guest work may then end a few seconds after the
+  command. A step that runs as root is not stopped midway: the command names it, waits for it
+  and all its children, and starts no further step.
+- A command that was cancelled before it got the owner lock, or while it waited for it, changes
+  nothing.
+- `yard rpc --protected-input` finishes a write that has taken its value; until then a signal or the
+  end of the input drops it. Before it asks for the value, its process leaves the client's process
+  group and gives up its terminal, so Ctrl+C there does not reach the tools of that write, and a tool
+  that would ask there, as for the passphrase of a signing key, fails instead of waiting.
+- Read-only probes are killed at once. Interactive resource sessions keep their own
+  [cancellation rules](#profile-resources).
+
+Incus signals one guest process, and kills only that one when its client disconnects. Long guest work
+that installs packages therefore starts through `scripts/lib/guest-work.sh`, which runs it in the
+transient scope `subyard-guest-work.scope` and stops the whole scope on a signal or when it is killed.
+A later start waits up to 30 seconds for the scope of a killed command. While a yard boots, it waits
+up to 15 minutes for the system bus, and it refuses in a yard that is shutting down. A yard whose
+start is over but which has no working bus runs the work without a scope and warns that stopping the
+command may leave it running: the work may be the repair of that yard.
+
+While guest work runs, the mark `/var/lib/subyard/guest-work-running` exists in the yard, also for a
+profile hook of the producer adapter. It goes when the work ends by itself, with any status, and
+stays when the work was stopped or killed or the yard went down. The next guest work that finds it
+repairs once: it finishes what `dpkg` reports as unfinished and reinstalls packages whose unpacking
+was cut off. If apt cannot reinstall one, the script reads the package lists again and `dpkg`
+unpacks the archive: the version that apt would install now, not always the one that was cut off. A
+package on hold is finished in the same way and loses its hold. Without an archive the script
+removes the package if it was never configured, so that its user can install it anew. Apt itself may
+remove nothing. A mark that cannot be written does not stop the work; then nothing is repaired
+later. While another package manager holds the `dpkg` lock, the repair waits for a later command.
+Unfinished packages without a mark, as after a command of v0.42.1 or older or from the operator's
+own work, are not changed; the script names them and the command that finishes them.
+
+On an exact remote operation the controller sends a `cancel` frame and waits up to two minutes for
+the owner's response. A lost connection still lets the owner finish.
+
 ### RPC
 
 `yard rpc --stdio` is the only machine protocol. Each frame is a four-byte big-endian length
@@ -443,7 +503,8 @@ catalog, selection provenance, role eligibility and observed native convergence 
 stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effective settings and
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
-own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
+own configuration does not load. `resource.list` (`resource-list-v1`) returns every shipped profile
+resource with its state, plannable verbs and client data. `host.list` (`host-list-v1`) returns the connected hosts, their
 pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
 (`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
 revoking are exact plans of the `access` command. The guest can edit that file, so the owner keeps
@@ -628,8 +689,8 @@ multiplexing setting disables this sharing; see [Versioned private configuration
 Structured system adapters are selected from the validated command manifest and receive only declared
 non-secret context keys. Metadata uses a dedicated file descriptor and protected input uses stdin.
 Leaf commands report diagnostics normally; the runner converts their exit status into a typed result.
-The runner supplies a fixed `PATH`, enforces output/time limits and terminates the process group on
-cancellation.
+The runner supplies a fixed `PATH`, enforces output/time limits and stops the process group on
+cancellation, as [Stopping a command](#stopping-a-command) describes.
 
 ### Project state and routing
 
@@ -2887,6 +2948,9 @@ BOOTSTRAP=profile                 # optional profile selection and init on bring
 CONTROLLER_SESSION="view"         # optional session verbs run on the controller for remote yards
 CONTEXT_ENV="SAMPLE_RUN_CONTEXT"   # optional inherited nonsecret metadata for resource apply
 READINESS=v1                      # optional silent readiness verb for detailed status
+PLAN_VERBS="up sync down"         # optional verbs with a v2 plan, or none
+YARD_KINDS=container              # optional yard kinds the resource runs in
+CLIENT="ssh-machine 32"           # optional client on another computer, or pairing-link
 ```
 
 `ACTION` is repeatable and is the source of the public verb list. Its assessment and recovery classes
@@ -2944,11 +3008,24 @@ valid. For an owner IPv4 ingress `PROXY`, detailed status likewise shows the pub
 endpoint as `IPV4:PORT/PROTOCOL` (JSON `endpoint`) while `is-up` succeeds and the address and port
 settings are valid.
 
+`PLAN_VERBS` lists the verbs whose handler prepares a v2 plan. Only they run as an exact plan, in the
+terminal, over Yard RPC and for a remote yard; the owner of a remote yard runs every other verb as its
+own command. A listed verb must be declared and may only write, so a `bounded-write` verb becomes
+plannable here; read, session and `external-change` actions are refused. Without the record the verbs
+that only mutate or destroy without external-system impact count as planned; a handler that still
+returns v1 for them must declare `PLAN_VERBS=none`. An owner IPv4 ingress must list its bring-up and
+shutdown. `YARD_KINDS` lists `container`, `vm` or both; without it the resource runs in every kind.
+`CLIENT` says how an application on another computer connects, as data without a command or template:
+`ssh-machine LIMIT` adds the yard as a named SSH machine with at most `LIMIT` (1 to 64) characters, and
+`pairing-link` opens a link that the resource's own pairing prints and requires a private `PROXY`.
+
 `READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
 a working resource. Detailed status and the [yard state](#yard-state-snapshots) refresh run it, with the environment of `is-up`, after `is-up` answers
 in a running yard, whether up or down; every declared probe shares one 30-second budget, and a
 cancelled probe ends with its process group. The handler exits 0 and prints one JSON object of at
-most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent, or
+most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent,
+`{"state":"absent"}` when it is not installed in this yard or does not run in this kind of yard, which adds no row and counts as nothing to
+repair, or
 `{"state":"drift","findings":[{"id":"...","reason":"...","repair":"..."}]}` with 1 to 16
 findings. `id` is a safe name, `reason` uses the startup-readiness diagnostic grammar and `repair`
 is `init`, `migrate` or `<COMMAND> <declared verb>` of the same resource. Each finding becomes one
@@ -3285,7 +3362,8 @@ Capture results outside the public repository and never include credentials or p
   resume coverage. Add shell only for an unavoidable physical operation.
 - Profile resource: keep mechanics below its profile, add a `.res` descriptor and executable
   handler, implement silent `is-up`, and test at least probe plus reverse lifecycle behavior.
-  Declare `READINESS=v1` when status should show conditions the operator must repair.
+  Declare `READINESS=v1` when status should show conditions the operator must repair, and
+  `PLAN_VERBS` when the default does not match the verbs whose handler prepares a v2 plan.
 
 Choose validation for these changes using the skill's risk-based test-selection policy.
 
@@ -3441,6 +3519,7 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
 - `owner_service_root: true` (requires `owner_service`) says that the hook may change the host as
   root. Core then runs it with `--check-root` before an apply: exit 0 means that applying now needs no
   root, 1 that it does; any other result counts as root. The check changes nothing and never asks.
+  Before a scoped `--remove` core asks the same with `SUBYARD_PROFILE_SELECTED=0`.
   Without the declaration core expects no root work from the hook.
 - `init_refresh: true` (requires `owner_service`) asks for a best-effort refresh on every
   `yard init` except `--configs`: after the reconcile stages are applied, or without them when
@@ -3588,8 +3667,7 @@ installed owner and guest files and both loaded identities to match the shipped 
 No GitHub API call or key import is required for runtime activation.
 When the owner needs systemd lingering or a started user manager, a stale observation names
 `loginctl enable-linger USER` or `systemctl start user@UID.service` as its `root_command`.
-With pre-authorized sudo the owner keeps the operator's session, since sudo may bind its
-credential to that terminal; otherwise it runs in a new session without one.
+The owner keeps the operator's session, since sudo may bind its credential to that terminal.
 
 Git-fetch declares `git-fetch-runtime`, reusing its owned guest lifecycle and
 installation lock. Release refresh checks exact worker/unit assets and loaded

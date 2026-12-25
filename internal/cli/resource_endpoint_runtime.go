@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/resourceendpoint"
@@ -132,7 +133,7 @@ func (cli *CLI) readEndpointCommand(ctx context.Context, name string, arguments 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, program, arguments...)
-	configureResourceProcess(command)
+	childwork.Probe(command)
 	command.Env = []string{"PATH=" + path, "LANG=C.UTF-8", "LC_ALL=C.UTF-8"}
 	output := &boundedResourceBuffer{limit: 4 << 20}
 	command.Stdout = output

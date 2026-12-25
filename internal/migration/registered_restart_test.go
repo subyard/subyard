@@ -79,7 +79,8 @@ func TestGuestTmpPreparesHostBeforeStopping(t *testing.T) {
 		name    string
 		repair  int
 		stopped bool
-	}{{"repaired", 0, true}, {"refused", 3, false}} {
+		network int // the exit of its check
+	}{{"repaired", 0, true, 1}, {"refused", 3, false, 1}, {"unauthorized", 0, false, 1}, {"no root work", 0, true, 0}} {
 		t.Run(test.name, func(t *testing.T) {
 			root := testkit.TempDir(t)
 			if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
@@ -90,9 +91,9 @@ func TestGuestTmpPreparesHostBeforeStopping(t *testing.T) {
 			testkit.WriteFile(t, filepath.Join(root, "memory"), []byte("tmpfs"), 0600)
 			testkit.WriteFile(t, filepath.Join(root, "scripts/06-network.sh"), fmt.Appendf(nil, `#!/bin/sh
 printf 'network %%s\n' "$1" >> %[1]q/calls
-[ "$1" != --check ] || exit 1
+[ "$1" != --check ] || exit %[3]d
 exit %[2]d
-`, root, test.repair), 0700)
+`, root, test.repair, test.network), 0700)
 			testkit.WriteFile(t, filepath.Join(root, "scripts/lifecycle-guard.sh"), fmt.Appendf(nil, `#!/bin/sh
 printf 'lifecycle %%s\n' "$*" >> %[1]q/calls
 case "$1" in
@@ -104,13 +105,27 @@ esac
 			native := &restartNative{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": {Project: "fixture", Name: "yard", Config: configuration, LocalConfig: configuration}}}, root: root}
 			var warnings bytes.Buffer
 			runtime := reconcileruntime.Runtime{Stderr: &warnings, RepositoryRoot: root, Incus: native, Executor: native, NetworkPolicy: restartNetwork{}, Yard: domain.Context{YardName: "default", IncusProject: "fixture", YardInstanceName: "yard"}}
-			err := CompleteRegisteredDiskTmp(context.Background(), runtime)
+			err := CompleteRegisteredDiskTmp(context.Background(), runtime, func(context.Context, string) error {
+				calls, err := os.OpenFile(filepath.Join(root, "calls"), os.O_APPEND|os.O_WRONLY, 0)
+				if err == nil {
+					_, err = calls.WriteString("ask\n")
+					err = errors.Join(err, calls.Close())
+				}
+				if test.name == "unauthorized" {
+					err = errors.Join(err, errors.New("nobody can answer"))
+				}
+				return err
+			})
 			calls, _ := os.ReadFile(filepath.Join(root, "calls"))
 			if !test.stopped {
 				if err == nil {
 					t.Fatal("host refusal succeeded")
 				}
-				if status, _ := os.ReadFile(filepath.Join(root, "status")); string(status) != "running" || string(calls) != "network --check\nnetwork --yes\n" {
+				want := "network --check\nask\nnetwork --yes\n"
+				if test.name == "unauthorized" {
+					want = "network --check\nask\n"
+				}
+				if status, _ := os.ReadFile(filepath.Join(root, "status")); string(status) != "running" || string(calls) != want {
 					t.Fatalf("refused host repair touched the yard: %s %s", status, calls)
 				}
 				return
@@ -122,7 +137,11 @@ esac
 			if disclosure < 0 || stop <= disclosure {
 				t.Fatal("caller lost disclosure before stop", warnings.String())
 			}
-			if string(calls) != "network --check\nnetwork --yes\nlifecycle stop --interrupt-sessions\nlifecycle start --reconcile\n" {
+			want := "network --check\nask\nnetwork --yes\n"
+			if test.network == 0 {
+				want = "network --check\n"
+			}
+			if string(calls) != want+"lifecycle stop --interrupt-sessions\nlifecycle start --reconcile\n" {
 				t.Fatalf("calls:\n%s", calls)
 			}
 		})
@@ -133,7 +152,7 @@ func TestGuestTmpStoppedYardIsUntouched(t *testing.T) {
 	config := map[string]string{"volatile.uuid": "original", "user.subyard.desired_power": "stopped"}
 	native := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"fixture/yard": {Project: "fixture", Name: "yard", Status: "Stopped", Config: config, LocalConfig: config}}}
 	runtime := reconcileruntime.Runtime{Incus: native, Yard: domain.Context{IncusProject: "fixture", YardInstanceName: "yard"}}
-	if err := CompleteRegisteredDiskTmp(context.Background(), runtime); err != nil {
+	if err := CompleteRegisteredDiskTmp(context.Background(), runtime, func(context.Context, string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if native.Instances["fixture/yard"].Config["user.subyard.disk_tmp"] != "" {

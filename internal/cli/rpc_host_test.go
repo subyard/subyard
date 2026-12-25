@@ -177,6 +177,17 @@ func TestOperationNamesItsFollowUps(t *testing.T) {
 	}
 }
 
+// A cancelled operation has not finished, whatever it already changed.
+func TestCancelledOperationNamesNoFollowUp(t *testing.T) {
+	setIncusLoginPending(t, true)
+	handler, activate := releaseSession(t, "reboot this host", 1)
+	step := &handler.cli.options.AdapterRunner.(*testkit.ScriptedAdapter).Steps[0]
+	step.Apply, step.Err = func(domain.AdapterRequest) { activate("release-b") }, context.Canceled
+	if result, err := handler.testStart(0, nil); !errors.Is(err, context.Canceled) || result != nil {
+		t.Fatalf("result=%v err=%v", result, err)
+	}
+}
+
 func TestSessionOfAReplacedReleaseOnlyAnswersQueries(t *testing.T) {
 	setIncusLoginPending(t, false)
 	handler, activate := releaseSession(t, "", 1)

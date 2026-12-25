@@ -31,6 +31,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -1763,6 +1764,27 @@ fi
 	if string(payload) !=
 		"-n true\n-v\ninput=migration-terminal-input\n-n true\n" {
 		t.Fatalf("migration sudo did not use the controlling terminal: %q", payload)
+	}
+
+	// The /tmp restart asks the same way before it stops the yard, and refuses where nobody
+	// can answer.
+	if err := errors.Join(os.Remove(logPath), os.Remove(logPath+".auth")); err != nil {
+		t.Fatal(err)
+	}
+	program.effectiveUID = func() int { return 1000 }
+	owner := program.registeredYardMigration(releasetransition.ProcessRequest{}, true, "default").(*migration.RegisteredYardMigration)
+	if err := owner.Authorize(context.Background(), "start the yard"); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(logPath); string(again) != string(payload) {
+		t.Fatalf("the restart did not ask through the controlling terminal: %q", again)
+	}
+	if err := errors.Join(os.Remove(logPath), os.Remove(logPath+".auth")); err != nil {
+		t.Fatal(err)
+	}
+	program.openTerminal = func() (*os.File, error) { return nil, errors.New("no terminal") }
+	if err := owner.Authorize(context.Background(), "start the yard"); err == nil || !strings.Contains(err.Error(), "rerun 'yard update'") {
+		t.Fatalf("a restart that needs an answer = %v", err)
 	}
 }
 

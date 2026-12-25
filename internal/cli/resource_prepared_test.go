@@ -14,6 +14,7 @@ import (
 	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -220,7 +221,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				command = exec.CommandContext(ctx, "sh", "-c", "printf 'ready\\n'; exec sleep 60")
-				configureResourceProcess(command)
+				childwork.Probe(command)
 				output, err = command.StdoutPipe()
 				if err != nil {
 					t.Fatal(err)

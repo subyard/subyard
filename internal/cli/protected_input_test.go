@@ -13,12 +13,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -148,8 +150,17 @@ func (owner *inputOwner) serve(t *testing.T) *inputClient {
 // for the repository it names, in a process of its own.
 const inputProcessRoot = "SUBYARD_TEST_PROTECTED_INPUT_ROOT"
 
-// process is serve in a process of its own, whose memory limits are its own.
-func (owner *inputOwner) process(t *testing.T) (*inputClient, *exec.Cmd) {
+// process is serve in a process of its own, whose memory limits are its own,
+// started in the process group, or in a new one for 0.
+func (owner *inputOwner) process(t *testing.T, group int) (*inputClient, *exec.Cmd) {
+	t.Helper()
+	return owner.start(t, func(process *exec.Cmd) {
+		process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	})
+}
+
+// start is process with its attributes and standard error set by prepare.
+func (owner *inputOwner) start(t *testing.T, prepare func(*exec.Cmd)) (*inputClient, *exec.Cmd) {
 	t.Helper()
 	client := &inputClient{t: t, code: make(chan int, 1)}
 	process := exec.Command(os.Args[0], "-test.run=^TestProtectedInputSurvivesALostClient$")
@@ -164,6 +175,7 @@ func (owner *inputOwner) process(t *testing.T) (*inputClient, *exec.Cmd) {
 	}
 	client.input, client.output, client.codec = input, output, rpc.NewCodec(output, input)
 	process.Stdin, process.Stdout, process.Stderr = stdin, stdout, &client.stderr
+	prepare(process)
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -583,11 +595,12 @@ func TestProtectedInputIsTakenOrRefused(t *testing.T) {
 // write and ends by itself, without dying of SIGHUP or SIGPIPE.
 func TestProtectedInputSurvivesALostClient(t *testing.T) {
 	if root := os.Getenv(inputProcessRoot); root != "" {
+		ctx, _ := childwork.NotifyContext(context.Background())
 		os.Exit(mustNew(t, Options{RepositoryRoot: root, WorkingDir: root, Environment: os.Environ(), Arguments: []string{"rpc", "--protected-input"},
-			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}).Run(context.Background()))
+			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}).Run(ctx))
 	}
 	owner := newInputOwner(t)
-	client, process := owner.process(t)
+	client, process := owner.process(t, 0)
 	client.ready(client.plan("add", "survives"), 5)
 	testkit.WriteFile(t, owner.hold, nil, 0o600)
 	client.bytes("value")
@@ -606,13 +619,91 @@ func TestProtectedInputSurvivesALostClient(t *testing.T) {
 	requireValues(t, owner, "value")
 }
 
+// Ctrl+C in the terminal of the client reaches its whole process group, also twice.
+// The tools of a started write are not in it, so the write is finished.
+func TestProtectedInputFinishesAStartedWriteAfterCtrlC(t *testing.T) {
+	owner := newInputOwner(t)
+	terminal := exec.Command("sleep", "60")
+	terminal.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := terminal.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = terminal.Process.Kill(), terminal.Wait() }()
+	client, _ := owner.process(t, terminal.Process.Pid)
+	client.ready(client.plan("add", "finished"), 5)
+	testkit.WriteFile(t, owner.hold, nil, 0o600)
+	client.bytes("value")
+	waitForFile(t, t.Context(), owner.held)
+	for range 2 {
+		if err := syscall.Kill(-terminal.Process.Pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := os.Remove(owner.hold); err != nil {
+		t.Fatal(err)
+	}
+	if code := client.finish(); code != "" {
+		t.Fatalf("a started write ended with %q; stderr %s", code, client.stderr.String())
+	}
+	requireValues(t, owner, "value")
+}
+
+// On the client's terminal, whose background groups may not write, a write is
+// stored, and a signing key that wants a passphrase fails it instead of waiting.
+func TestProtectedInputDoesNotUseTheClientsTerminal(t *testing.T) {
+	owner := newInputOwner(t)
+	add := func(label string) (rpc.ErrorCode, string) {
+		master, terminal := testkit.OpenTerminal(t)
+		modes, err := unix.IoctlGetTermios(int(terminal.Fd()), unix.TCGETS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes.Lflag |= unix.TOSTOP
+		if err := unix.IoctlSetTermios(int(terminal.Fd()), unix.TCSETS, modes); err != nil {
+			t.Fatal(err)
+		}
+		shown := make(chan string, 1)
+		go func() {
+			body, _ := io.ReadAll(master)
+			shown <- string(body)
+		}()
+		// The shell leads the session, as a client does that starts the owner.
+		client, process := owner.start(t, func(process *exec.Cmd) {
+			process.Args = append([]string{"sh", "-c", `"$@"; exit $?`, "sh", process.Path}, process.Args[1:]...)
+			process.Path, process.Stderr = "/bin/sh", terminal
+			process.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 2}
+		})
+		_ = terminal.Close()
+		limit := time.AfterFunc(20*time.Second, func() {
+			_ = exec.Command("pkill", "-KILL", "-s", strconv.Itoa(process.Process.Pid)).Run()
+		})
+		defer limit.Stop()
+		client.ready(client.plan("add", label), 5)
+		client.bytes("value")
+		code := client.finish()
+		return code, <-shown
+	}
+	if code, shown := add("stored"); code != "" || !strings.Contains(shown, "added credential") {
+		t.Fatalf("code %q, terminal %q", code, shown)
+	}
+	key := filepath.Join(owner.keys, "identity", "signing_ed25519")
+	if output, err := exec.Command("ssh-keygen", "-q", "-p", "-P", "", "-N", "secret", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	if code, shown := add("locked"); code == "" || strings.Contains(shown, "assphrase") {
+		t.Fatalf("code %q, terminal %q", code, shown)
+	}
+	requireValues(t, owner, "value")
+}
+
 // The engine of an installed release reads its root through a descriptor of this
 // process, so every inspection comes before the protection, and the protection
 // before the owner asks for the value.
 func TestProtectedInputInspectsTheReleaseBeforeItsProtection(t *testing.T) {
 	owner := newInputOwner(t)
 	calls, _, _ := owner.installedRelease(t)
-	client, process := owner.process(t)
+	client, process := owner.process(t, 0)
 	plan := client.plan("add", "installed")
 	planned := strings.Count(string(mustReadCLIFile(t, calls)), fmt.Sprintf("/proc/%d/fd/", process.Process.Pid))
 	client.ready(plan, 5)
@@ -706,7 +797,7 @@ func TestProtectedInputRefusesAnUpdateWhileTheClientSends(t *testing.T) {
 			if state == "completed" {
 				changed = bytes.ReplaceAll(mustReadCLIFile(t, journal), []byte("tx-0123456789abcdef"), []byte("tx-fedcba9876543210"))
 			}
-			client, _ := owner.process(t)
+			client, _ := owner.process(t, 0)
 			client.ready(client.plan("add", "late"), 5)
 			client.bytes("valu")
 			release := func() {}

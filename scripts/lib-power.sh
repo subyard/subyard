@@ -91,17 +91,19 @@ power_nm_binary() {
 }
 
 # Root steps never prompt after the parent command asked for root, nor where it set
-# SUBYARD_ROOT_REFUSAL because nobody can answer a prompt.
+# SUBYARD_ROOT_REFUSAL to ask, or refuse, itself.
 root_never_prompts() { [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" = 1 ] || [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; }
 
 # Whether root is available without a prompt. Otherwise ROOT_REFUSED says why, and the parent
 # command reads from the file SUBYARD_ROOT_REFUSAL what the step it did not foresee does as root.
 root_ready() { # <what the step does>
   sudo -n true </dev/null 2>/dev/null && return 0
-  ROOT_REFUSED="sudo authorization expired"
+  ROOT_REFUSED="sudo authorization expired; re-run the yard command in an operator terminal"
   if [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; then
     ROOT_REFUSED="sudo authorization is required to $1"
     printf '%s\n' "$1" > "$SUBYARD_ROOT_REFUSAL"
+  elif [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
+    ROOT_REFUSED="sudo authorization expired or was never given; run 'sudo -v' in an operator terminal and re-run the yard command"
   fi
   return 1
 }
@@ -135,7 +137,7 @@ power_nm_prepare_reader() {
   if root_ready "read NetworkManager's settings"; then
     :
   elif root_never_prompts; then
-    power_fail "$ROOT_REFUSED; re-run the yard command in an operator terminal"
+    power_fail "$ROOT_REFUSED"
     return 1
   elif ! power_operator_terminal; then
     power_fail "${closed}sudo authorization is required to verify NetworkManager configuration; re-run the yard command in an operator terminal"
@@ -148,7 +150,17 @@ power_nm_prepare_reader() {
 }
 
 # sudo prompts on the controlling terminal; without one, `sudo -v` can only fail.
-power_operator_terminal() { { : </dev/tty; } 2>/dev/null; }
+power_operator_terminal() { { : </dev/tty; } 2>/dev/null && ! power_background_group; }
+
+# The kernel stops a process that reads the terminal from a background process group, and the
+# engine runs its scripts in such a group.
+power_background_group() {
+  local line
+  { : </dev/tty; } 2>/dev/null && read -r line < /proc/self/stat || return 1
+  # shellcheck disable=SC2086 # fields after the command name: state ppid pgrp session tty tpgid
+  set -- ${line##*) }
+  [ "$3" != "$6" ]
+}
 
 power_nm_print_config() {
   local binary

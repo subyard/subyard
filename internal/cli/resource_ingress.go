@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -379,7 +380,7 @@ func (ingress *resourceIngress) probeReady(ctx context.Context, runner *resource
 	for {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		probe := exec.CommandContext(probeCtx, runner.definition.HandlerPath(), "is-up")
-		configureResourceProcess(probe)
+		childwork.Probe(probe)
 		probe.Dir = runner.cli.options.WorkingDir
 		probe.Env = runner.cli.resourceEnvironment(runner.loaded, runner.definition, "", "", "")
 		release := func() {}
@@ -455,8 +456,7 @@ func (ingress *resourceIngress) rollbackResidue(runner *resourceApplyRunner) str
 func (ingress *resourceIngress) rollbackRoute(runner *resourceApplyRunner, operationID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, runner.definition.HandlerPath(), "rollback-ingress")
-	configureResourceProcess(command)
+	command := exec.Command(runner.definition.HandlerPath(), "rollback-ingress")
 	command.Dir = runner.cli.options.WorkingDir
 	command.Env = runner.cli.resourceApplyEnvironment(runner.loaded, runner.definition, runner.localAction,
 		operationID, runner.effect)
@@ -469,7 +469,7 @@ func (ingress *resourceIngress) rollbackRoute(runner *resourceApplyRunner, opera
 	}
 	command.Stdout = runner.cli.options.Stdout
 	command.Stderr = runner.cli.options.Stderr
-	if err := command.Run(); err != nil {
+	if err := childwork.RunScript(ctx, command); err != nil {
 		return fmt.Errorf("run owned ingress rollback: %w", err)
 	}
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), resourceIngressCleanupBudget)

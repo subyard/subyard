@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Ctrl+C stops all work
+
+- Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and
+  inside the yard. The prompt returns when nothing of it is left, and the message names the command
+  that continues. Before, a package installation inside the yard went on and could not be stopped.
+- A second Ctrl+C skips the cleanup time of the running step; work inside the yard may then need a
+  few seconds more to end, and the next command waits for it. A step that already runs as root on the
+  host is not stopped midway: the command says what it waits for and starts nothing after it.
+- `yard profile enable` and `disable`, profile setup, `yard rename` and the restart that moves a yard's
+  `/tmp` to disk ask for the root password only when a step needs it, and before they start work on the
+  host, not in the middle of it.
+- A repeated command first finishes packages that its interrupted predecessor left half done inside
+  the yard. Other unfinished packages stay as they are, also those that a command of an older release
+  left: the command names them and what to run in the yard.
+- During the update from an older release, that release still drives the update: after Ctrl+C the
+  prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
+
 ### Installation without `jq`
 
 - The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they
@@ -49,6 +66,11 @@
   [Processes agents leave running](configuration.md#processes-agents-leave-running).
 - Selecting Claude or Codex now turns on systemd lingering for the yard's developer.
 
+### Claude and Codex downloads that break off
+
+- When the official installer of Claude or Codex fails, provisioning now runs it again, up to three times in
+  all. Before, one broken download failed `yard init` or `yard update`.
+
 ### Yards registered through a symbolic link
 
 - A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
@@ -76,6 +98,23 @@
   ends: `yard status`, `yard list`, `yard shell`, `yard provision --list`, new Yard RPC sessions and every
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
+
+### Herdr, Orca and Android commands for a remote yard
+
+- `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
+  with `exact resource mutations require a v2 native plan`.
+- `yard herdr sync` and `yard orca sync` now show their steps and check the result. They still ask for
+  no confirmation. If something else changes the projects during `orca sync`, it can stop with a stale
+  plan; repeat it.
+
+### Yard RPC: apps of a yard and their clients
+
+- `resource.list` returns every app of the shipped profiles with its state, the verbs that can be
+  planned, the reasons why it cannot run in this yard, and what a client on another computer needs to
+  connect.
+- `session.prepare` with kind `ssh` returns the yard's SSH endpoint and pinned host key without a project.
+- `operation.plan` accepts `sync` of Herdr and Orca.
+- `yard.readiness` reports an app that is not installed as `absent`.
 
 ### Faster commands
 

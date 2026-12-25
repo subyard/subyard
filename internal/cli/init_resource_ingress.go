@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -251,8 +252,7 @@ func (plan *orphanIngressPlan) apply(ctx context.Context, cli *CLI, loaded confi
 	for _, entry := range plan.entries {
 		if entry.shutdown != nil && entry.shutdown.Changed {
 			local, _ := localResourceAction(entry.definition, entry.shutdown.Action)
-			command := exec.CommandContext(ctx, entry.definition.HandlerPath(), entry.definition.Shutdown)
-			configureResourceProcess(command)
+			command := exec.Command(entry.definition.HandlerPath(), entry.definition.Shutdown)
 			command.Dir = cli.options.WorkingDir
 			command.Env = cli.resourceApplyEnvironment(loaded, entry.definition, local, operationID, entry.shutdown.Effect)
 			release := func() {}
@@ -265,7 +265,7 @@ func (plan *orphanIngressPlan) apply(ctx context.Context, cli *CLI, loaded confi
 			}
 			command.Stdout = cli.options.Stdout
 			command.Stderr = cli.options.Stderr
-			err := command.Run()
+			err := childwork.RunScript(ctx, command)
 			release()
 			if err != nil {
 				return fmt.Errorf("run deselected resource %s shutdown: %w", entry.definition.Command, err)

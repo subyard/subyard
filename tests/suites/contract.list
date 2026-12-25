@@ -11,6 +11,7 @@ create-subyard-limits.sh
 incus-agent-wait.sh
 incus-exact-instance.sh
 incus-guest-file.sh
+guest-work.sh
 incus-seed-remote.sh
 init-extras-convergence.sh
 init-network-convergence.sh

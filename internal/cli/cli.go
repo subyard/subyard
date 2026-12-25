@@ -2018,6 +2018,23 @@ func (cli *CLI) prepareSudoPrivileges(
 	return nil
 }
 
+// askBeforeHostWork asks for the root password before the scripts of host work start, when
+// whys names what they need it for: they run in the background of the terminal and cannot
+// ask. Where nobody can answer, a script that needs root refuses.
+func (cli *CLI) askBeforeHostWork(ctx context.Context, diagnostics io.Writer, operation string, whys ...string) error {
+	if !cli.rootPrompts() {
+		return nil
+	}
+	return cli.authorizeRootSteps(ctx, diagnostics, operation, rootStepsFor(whys))
+}
+
+// askBeforeHostRestart asks before the /tmp restart; it refuses if nobody can answer, or the
+// yard would stop and not start. The retry is always "yard update": a second "yard start"
+// does nothing on a running yard.
+func (cli *CLI) askBeforeHostRestart(ctx context.Context, why string) error {
+	return cli.authorizeRootSteps(ctx, cli.options.Stderr, "update", rootStepsFor([]string{why}))
+}
+
 func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
 	command := exec.CommandContext(ctx, "sudo", "-n", "true")
 	command.Env = environmentList(cli.env, nil)
@@ -3149,6 +3166,15 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		query.cli = query.cli.rpcOperation(call.OperationID)
 		return boundedOwnerQuery(query.profileList(ctx))
+	case rpc.MethodResourceList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		query, err := handler.currentOwnerQuery()
+		if err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(query.resourceList(ctx))
 	case rpc.MethodSessionPrepare:
 		var params ownerapi.SessionParams
 		if err := decodeRPCParams(call.Params, &params); err != nil {

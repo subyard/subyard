@@ -7,6 +7,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
@@ -199,7 +200,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		code := cli.runActivationRepair(ctx, prepared.release, assumeYes)
 		if prepared.release.updatePathHop() != nil {
 			// A repair that exits successfully verified the hop's readiness.
-			return cli.finishUpdatePathHop(prepared.release, prepared.Arguments, assumeYes, code == 0, code)
+			return cli.finishUpdatePathHop(ctx, prepared.release, prepared.Arguments, assumeYes, code == 0, code)
 		}
 		return code
 	}
@@ -221,6 +222,11 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.errorf("%s: %v; %s", prepared.Definition.Name, err, message)
 		} else {
 			cli.errorf("%s: %v", prepared.Definition.Name, err)
+		}
+		if ctx.Err() != nil && prepared.release.updatePathHop() == nil {
+			cli.errorf("%s was interrupted and its work has stopped; to continue, run: %s", prepared.Definition.Name,
+				strings.Join(append([]string{cli.options.Program}, yardArguments(prepared.Loaded.Context.YardName,
+					append([]string{prepared.Definition.Name}, prepared.Arguments...)...)...), " "))
 		}
 		cli.reportUpdatePathStop(prepared.release)
 		return 1
@@ -249,7 +255,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.reportUpdatePathStop(prepared.release)
 			return 1
 		}
-		return cli.finishUpdatePathHop(prepared.release, prepared.Arguments, assumeYes, prepared.release.hopReady(), 0)
+		return cli.finishUpdatePathHop(ctx, prepared.release, prepared.Arguments, assumeYes, prepared.release.hopReady(), 0)
 	}
 	if followup := prepared.profileFollowup; followup != nil &&
 		(followup.prepared.Action == "update.activate" || followup.prepared.Action == "migrate.apply") {

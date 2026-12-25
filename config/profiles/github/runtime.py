@@ -24,13 +24,10 @@ CHECK_REASONS = {'boot-link-missing', 'boot-link-target-mismatch', 'unit-fragmen
 def apply_owner(environment):
     """Keep the ordinary owner and its foreground children inside one lifetime.
 
-    Pre-authorized sudo may be bound to the operator's terminal, so its own
-    process group keeps that session; otherwise a new session has no terminal
-    a sudo prompt could wait on."""
-    session = ({'process_group': 0} if environment.get('SUBYARD_SUDO_PREAUTHORIZED') == '1'
-               else {'start_new_session': True})
+    Its own process group stays in the operator's session: sudo authorization
+    may be bound to that terminal, or still has to be asked for there."""
     child = subprocess.Popen([str(SOURCE/'owner.sh'), '--yes'], env=environment,
-                             stdout=sys.stderr, **session,
+                             stdout=sys.stderr, process_group=0,
                              pass_fds=runpy.run_path(str(OWNER_BARRIER))['inherited_owner_descriptors']())
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
     def cancel(signum, frame):

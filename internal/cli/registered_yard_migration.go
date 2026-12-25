@@ -18,7 +18,7 @@ import (
 )
 
 func (cli *CLI) registeredYardMigration(request releasetransition.ProcessRequest, guestTmp bool, yard string) releasetransition.V2ActivationReconciler {
-	return &migration.RegisteredYardMigration{Yard: yard, ConfigHome: request.ConfigHome, Resources: cli.resources, GuestTmp: guestTmp,
+	return &migration.RegisteredYardMigration{Yard: yard, ConfigHome: request.ConfigHome, Resources: cli.resources, GuestTmp: guestTmp, Authorize: cli.askBeforeHostRestart,
 		LoadTargets: func(ctx context.Context) ([]migration.RegisteredYardTarget, error) {
 			if yard == legacyTestYardName {
 				return nil, nil

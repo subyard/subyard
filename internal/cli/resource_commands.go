@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
@@ -290,7 +290,7 @@ func (cli *CLI) prepareResourceModeTimeout(
 	prepareContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	command := exec.CommandContext(prepareContext, definition.HandlerPath(), arguments...)
-	configureResourceProcess(command)
+	childwork.Probe(command)
 	command.Dir = cli.options.WorkingDir
 	command.Env = cli.resourceEnvironment(loaded, definition, mode, "", "")
 	if len(nativeContext) != 0 {
@@ -359,7 +359,7 @@ func (cli *CLI) runResourceHelp(
 		return 2
 	}
 	command := exec.CommandContext(ctx, definition.HandlerPath(), "--help")
-	configureResourceProcess(command)
+	childwork.Probe(command)
 	command.Dir = cli.options.WorkingDir
 	command.Env = cli.resourceEnvironment(loaded, definition, "", "", "")
 	command.Stdout = cli.options.Stdout
@@ -523,8 +523,11 @@ func (runner *resourceApplyRunner) Run(
 		}
 	}
 	if !runner.skipHandler {
-		command := exec.CommandContext(ctx, runner.definition.HandlerPath(), runner.arguments...)
-		configureResourceProcess(command)
+		command := exec.Command(runner.definition.HandlerPath(), runner.arguments...)
+		if runner.effect == domain.ActionSession {
+			command = exec.CommandContext(ctx, runner.definition.HandlerPath(), runner.arguments...)
+			childwork.Probe(command)
+		}
 		command.Dir = runner.cli.options.WorkingDir
 		command.Env = runner.cli.resourceApplyEnvironment(
 			runner.loaded, runner.definition, runner.localAction, request.OperationID, runner.effect,
@@ -570,7 +573,7 @@ func (runner *resourceApplyRunner) Run(
 		if runner.effect == domain.ActionSession {
 			runErr = runResourceSession(command, time.Minute)
 		} else {
-			runErr = command.Run()
+			runErr = childwork.RunScript(ctx, command)
 		}
 		if restoreForeground != nil {
 			if err := restoreForeground(); err != nil {
@@ -620,17 +623,6 @@ func validateResourceHandler(path string) error {
 		return fmt.Errorf("resource handler is unavailable: %s", path)
 	}
 	return nil
-}
-
-func configureResourceProcess(command *exec.Cmd) {
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = 2 * time.Second
 }
 
 // Bounded native handlers may invoke audited core readers while this CLI owns

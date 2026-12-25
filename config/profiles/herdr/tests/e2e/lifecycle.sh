@@ -250,6 +250,12 @@ for project_name in live pristine; do
 done
 # Each project hook adds the project's group.
 await_groups '["live", "pristine"]'
+# Both forms plan, apply and verify the project spaces with Core running.
+yard herdr sync --yes > "$state/sync-spaces.log" 2>&1
+yard herdr sync --restore --yes > "$state/sync-restore.log" 2>&1
+grep -Fq '[apply] native.registration: ' "$state/sync-spaces.log" && grep -Fq '[apply] native.registration: ' "$state/sync-restore.log" ||
+  fail 'herdr sync did not run its exact plan'
+await_groups '["live", "pristine"]'
 verify_ready() {
   local status attempt
   for ((attempt=0; attempt<30; attempt++)); do
@@ -346,6 +352,34 @@ client reconnect
 fingerprint="$(ssh-keygen -E sha256 -lf "$state/b.pub" | awk '{print $2}')"
 yard herdr pair --revoke "$fingerprint" --yes > "$state/revoke.log" 2>&1
 reject_key b
+
+stage 'verify the app list and an SSH session prepared over Yard RPC reach Core with a key from access add'
+python3 - > "$state/rpc-request" <<'PY'
+import json, sys
+for method, params in (("rpc.negotiate", None), ("resource.list", {}), ("session.prepare", {"kind": "ssh"})):
+    call = {"version": 1, "type": "request", "id": method, "method": method} | ({} if params is None else {"params": params})
+    payload = json.dumps(call).encode()
+    sys.stdout.buffer.write(len(payload).to_bytes(4, "big") + payload)
+PY
+yard rpc --stdio < "$state/rpc-request" > "$state/rpc-response"
+rpc_result() {
+  python3 -c 'import json, sys
+data = sys.stdin.buffer.read()
+while data:
+    size = 4 + int.from_bytes(data[:4], "big")
+    print(json.dumps(json.loads(data[4:size])))
+    data = data[size:]' < "$state/rpc-response" | jq -e "select(.id == \"$1\") | .result | $2"
+}
+rpc_result resource.list '.resources[] | select(.name == "herdr") | .state == "up" and .client.kind == "ssh-machine" and (.plannable | index("sync") != null)' >/dev/null
+rpc_result session.prepare .ssh > "$state/ssh-session.json"
+jq -r '"[\(.address)]:\(.port) \(.hostKey)"' "$state/ssh-session.json" > "$state/session-known-hosts"
+ssh-keygen -q -t ed25519 -N '' -f "$state/session"
+yard access add --key "$(cat "$state/session.pub")" --label herdr-e2e --yes > "$state/access-add.log" 2>&1
+SSH_AUTH_SOCK='' ssh -F /dev/null -T -i "$state/session" -p "$(jq -r .port "$state/ssh-session.json")" -o BatchMode=yes -o IdentitiesOnly=yes \
+  -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$state/session-known-hosts" -o GlobalKnownHostsFile=/dev/null \
+  "$(jq -r '"\(.devUser)@\(.address)"' "$state/ssh-session.json")" /usr/local/libexec/subyard/herdr-profile observe </dev/null |
+  jq -e --arg id "$connected" '.Core.ID == $id' >/dev/null || fail 'the prepared SSH session does not reach the yard Core'
+yard access revoke "$(ssh-keygen -lf "$state/session.pub" | awk '{print $2}')" --yes > "$state/access-revoke.log" 2>&1
 
 stage 'verify pairing from the host account authorized_keys'
 # The VM account stands in for the owner host account; on_exit restores its file.

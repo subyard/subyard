@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/uninstall"
@@ -581,7 +582,7 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 	engineChildFD := 3 + len(extra)
 	extra = append(extra, candidate.engine)
 	enginePath := fmt.Sprintf("/proc/self/fd/%d", engineChildFD)
-	command := exec.CommandContext(ctx, enginePath, arguments...)
+	command := exec.Command(enginePath, arguments...)
 	command.Args[0] = "yard-engine"
 	command.ExtraFiles = extra
 	repositoryRoot := fmt.Sprintf("/proc/self/fd/%d", rootChildFD)
@@ -625,11 +626,7 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 			return err
 		}
 	}
-	err := command.Run()
-	if err != nil && ctx.Err() != nil {
-		return errors.Join(err, ctx.Err())
-	}
-	return err
+	return childwork.RunEngine(ctx, command)
 }
 
 func (runtime *Runtime) invokeVerifiedCandidateTransition(

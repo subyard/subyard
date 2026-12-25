@@ -28,3 +28,4 @@
 14 run-temp.sh
 14 test-runner.sh
 11 docker-forwarding-convergence.sh
+9 guest-work.sh
