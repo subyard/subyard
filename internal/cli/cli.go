@@ -2644,6 +2644,9 @@ type rpcHandler struct {
 	loaded              config.Loaded
 	plansMu             sync.Mutex
 	historyMu           sync.Mutex
+	appliedOnce         sync.Once
+	appliedSlot         chan struct{}
+	appliedReads        sync.Map // yards whose comparison has not returned
 	plans               map[string]*preparedCommand
 	exactPlans          map[string]appoperation.ExactPlan
 	activeProjectCopies map[string]activeProjectCopy
@@ -3182,10 +3185,13 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		return boundedOwnerQuery(handler.prepareSession(ctx, params))
 	case rpc.MethodSettingsList:
-		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+		var params struct {
+			Yard *string `json:"yard"`
+		}
+		if err := decodeRPCParams(call.Params, &params); err != nil {
 			return nil, err
 		}
-		query, err := handler.currentOwnerQuery()
+		query, err := handler.localYardQuery(params.Yard)
 		if err != nil {
 			return nil, err
 		}
@@ -3195,6 +3201,11 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.settingsValidate())
+	case rpc.MethodSettingsApplied:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.settingsApplied(ctx))
 	case rpc.MethodAccessList:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

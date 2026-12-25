@@ -48,6 +48,10 @@ func (runtime Runtime) InstalledReleaseSettings(ctx context.Context) (map[string
 			settings[name] = value
 		}
 	}
+	// The one setting without another record: name it also when it is unchanged.
+	if projected.installedPreviewPort != "" {
+		settings["WEB_PREVIEW_HOST_PORT"] = projected.installedPreviewPort
+	}
 	return settings, nil
 }
 
@@ -94,6 +98,7 @@ func (runtime Runtime) installedReleaseProjection(ctx context.Context, id string
 	if user, ok := settings["DEV_USER"]; ok {
 		runtime.Yard.DevUser = user
 	}
+	runtime.installedPreviewPort = settings["WEB_PREVIEW_HOST_PORT"]
 	runtime.Environment = nil
 	for name, value := range environment {
 		runtime.Environment = append(runtime.Environment, name+"="+value)

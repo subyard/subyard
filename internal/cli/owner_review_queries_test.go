@@ -56,19 +56,28 @@ func rpcSessionResults(t *testing.T, fixture *cliFixture, methods map[string]str
 			capabilities = negotiated.Capabilities
 			continue
 		}
-		schema, err := rpcSchemaCompiler(t).Compile(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1", methods[response.ID]))
-		if err != nil {
-			t.Fatal(err)
-		}
-		document, err := jsonschema.UnmarshalJSON(bytes.NewReader(payload))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := schema.Validate(document); err != nil {
-			t.Fatalf("%s: %v\n%s", response.ID, err, payload)
-		}
+		requireRPCSchema(t, methods[response.ID], json.RawMessage(payload))
 	}
 	return capabilities, results
+}
+
+func requireRPCSchema(t *testing.T, name string, result any) {
+	t.Helper()
+	schema, err := rpcSchemaCompiler(t).Compile(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(document); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, payload)
+	}
 }
 
 func TestSettingsValidateReportsBrokenYardsBesideHealthyOnes(t *testing.T) {
