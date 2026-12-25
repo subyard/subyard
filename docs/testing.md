@@ -53,8 +53,8 @@ profile permission checks before its build and runs the full profile suites incl
 installer prerequisite. Local verification uses the full `make verify` entrypoint; Release
 preparation runs the same checks once across its parallel host-free parts.
 
-The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
-and `release/**` and over the base-to-head commit range on pull requests.
+The Security workflow runs Gitleaks over the full history of the checked-out commit: on pull
+requests that is the merge result, on pushes to `master` and `release/**` the branch.
 `bash dev/check-secrets.sh` needs `jq` and scans the history reachable from the current commit in
 a full local checkout. Pass a revision range to scope the scan. The script prints fingerprints
 with secret values redacted.
@@ -62,6 +62,7 @@ with secret values redacted.
 Add exceptions to `.gitleaksignore` only for confirmed false positives, with a reason. Drop the
 commit SHA from the reported fingerprint to use `path:rule:line`. This form survives squash
 merges and also suppresses a different finding at the same path, rule and line in a later commit.
+When lines move, add the new entry and keep the old one: older commits still have the old line.
 
 ## Dependency audits
 
