@@ -179,6 +179,7 @@ func rpcPlanRequestRefusals(t *testing.T, root string, paths []string) []error {
 			session = rpcPlanRequestSession
 		}
 		handler := session(t)
+		handler.cli.effectiveUID = func() int { return 0 } // a plan states its privilege; do not probe this machine
 		result, err := handler.Handle(context.Background(), rpc.Call{Method: frame.Method, OperationID: frame.OperationID, Params: frame.Params},
 			func(string, any) (uint64, error) { return 1, nil })
 		fault, _ := err.(*rpc.Error)

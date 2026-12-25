@@ -230,6 +230,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 	for _, scenario := range []string{"decline", "accept", "stopped", "partial-retry", "repeat", "skip-drift", "stale-native", "legacy-record", "legacy-record-decline", "legacy-leftover", "legacy-leftover-unreadable"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
+			program.effectiveUID = func() int { return 0 } // authorized: this test asks nobody for root
 			arguments := []string{"--adopt"}
 			if strings.HasPrefix(scenario, "legacy-") {
 				arguments = nil
