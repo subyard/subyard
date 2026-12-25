@@ -157,23 +157,17 @@ func (prepared *preparedCommand) prepareConfigScalarRequest(ctx context.Context,
 	if err != nil || definition.Kind != config.SettingScalar || (definition.Sensitive && (len(protected) == 0 || !protected[0])) {
 		return configUsageText("only non-sensitive scalar settings support exact authoring")
 	}
-	if request.git {
-		if action == "set" {
-			if err := loaded.Catalog.ValidateSetting(request.scope, request.name, request.value, true); err != nil {
-				return configUsage(err)
-			}
+	if !request.git {
+		if err := config.CheckLocalSettingsWritable(loaded.Context.Paths.ConfigHome); err != nil {
+			return configAuthoringFailure{loaded.Context.Paths.ConfigHome, err}
 		}
-		if !definition.Syncable {
-			return configUsageText(request.name + " cannot be saved in Git")
-		}
-		return prepared.prepareConfigPush(ctx, configSyncPushOptions{message: configGitAuthoringMessage([]configAuthoringRequest{request}), authoring: []configAuthoringRequest{request}})
-	}
-	if err := config.CheckLocalSettingsWritable(loaded.Context.Paths.ConfigHome); err != nil {
-		return configAuthoringFailure{loaded.Context.Paths.ConfigHome, err}
 	}
 	// The same collector as the plain authoring path reports every refusal.
 	if err := configScalarAuthoringRefusal(loaded, definition, request); err != nil {
 		return configUsage(err)
+	}
+	if request.git {
+		return prepared.prepareConfigPush(ctx, configSyncPushOptions{message: configGitAuthoringMessage([]configAuthoringRequest{request}), authoring: []configAuthoringRequest{request}})
 	}
 	path, err := configScalarAuthoringPath(loaded, request.scope)
 	if err != nil {

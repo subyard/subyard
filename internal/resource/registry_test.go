@@ -341,7 +341,7 @@ SHUTDOWN=down
 		Profile: "sample", Resource: "dashboard", Device: "sample-dashboard",
 		AdvertiseHostSetting: "SAMPLE_ADVERTISE_HOST", HostPortSetting: "SAMPLE_HOST_PORT",
 		Connect: "tcp:127.0.0.1:9119", AddressPolicy: ProxyAddressTailscaleOnly,
-		OwnershipMetadata: true,
+		OwnershipMetadata: true, Withdraw: "dashboard down",
 	}}
 	if got := registry.ProxyContracts([]string{"sample"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("proxy contracts = %#v, want %#v", got, want)

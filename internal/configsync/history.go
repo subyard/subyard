@@ -160,6 +160,20 @@ func ReadHistory(ctx context.Context, checkout string, state HistoryState, span 
 	page := HistoryPage{Commits: parseHistoryLog(output, cut), Truncated: cut}
 	page.More = cut && len(page.Commits) != 0
 	page.keep(limit)
+	return page.withFiles(ctx, checkout, assets)
+}
+
+// ReadIncomingChange compares the upstream directly with the head: the
+// combined effect of all incoming commits, in the form of one commit.
+func ReadIncomingChange(ctx context.Context, checkout string, state HistoryState, assets []string) (HistoryCommit, error) {
+	page, err := HistoryPage{Commits: []HistoryCommit{{ID: state.Upstream, parent: state.Head}}}.withFiles(ctx, checkout, assets)
+	if err != nil {
+		return HistoryCommit{}, err
+	}
+	return page.Commits[0], nil
+}
+
+func (page HistoryPage) withFiles(ctx context.Context, checkout string, assets []string) (HistoryPage, error) {
 	var settings []string
 	// Without its wildcard "share[d]" would also match below a directory of that name.
 	for _, scope := range []string{":(glob)share[d]/", ":(glob)hosts/*/", ":(glob)hosts/*/yards/*/"} {

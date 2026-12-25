@@ -321,18 +321,20 @@ func BuildPlan(options Options) (Plan, error) {
 	return plan, nil
 }
 
+// ErrCacheDiffers refuses a scalar edit that would also publish other content.
+var ErrCacheDiffers = errors.New("the Git cache has differences outside this scalar edit. Run yard config sync pull before retrying")
+
 // CheckScalarPublication proves that the full sync plan has exactly the file
 // changes the scalar editor would make to the live cache.
 func (plan Plan) CheckScalarPublication(target string, edit func(string, []byte) ([]byte, error)) error {
-	refusal := errors.New("the Git cache has differences outside this scalar edit. Run yard config sync pull before retrying")
 	target = gitSettingsPath(target)
 	for _, change := range plan.Changes {
 		if change.Path != target {
-			return refusal
+			return ErrCacheDiffers
 		}
 		candidate, exists := plan.desired[target]
 		if !exists {
-			return refusal
+			return ErrCacheDiffers
 		}
 		path := filepath.Join(plan.options.ConfigHome, filepath.FromSlash(target))
 		before, err := config.ReadPersistentFileSnapshot(plan.options.ConfigHome, path)
@@ -344,14 +346,14 @@ func (plan Plan) CheckScalarPublication(target string, edit func(string, []byte)
 			return ErrPlanStale
 		}
 		if before.Exists && before.Identity.Mode&0o777 != candidate.Mode {
-			return refusal
+			return ErrCacheDiffers
 		}
 		expected, err := edit(path, before.Content)
 		if err != nil {
 			return err
 		}
 		if !bytes.Equal(expected, candidate.Content) {
-			return refusal
+			return ErrCacheDiffers
 		}
 	}
 	return nil

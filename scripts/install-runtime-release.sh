@@ -20,19 +20,92 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Reads release metadata from standard input as data. It exits with 1 without a
+# word for a malformed, ambiguous or different document.
+IFS= read -r -d '' metadata_program <<'PY' || true
+import json, re, sys
+
+# Common to subyard-install.sh and subyard-install-runtime-release.sh, which
+# are separate downloads. A test compares both copies.
+def unique(pairs):
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("duplicate key")
+    return members
+
+def refuse_constant(name):
+    raise ValueError(name)
+
+def read_document():
+    document = json.loads(sys.stdin.buffer.read().decode("utf-8"),
+                          object_pairs_hook=unique, parse_constant=refuse_constant)
+    # An escaped lone surrogate is no text; Python alone would keep it.
+    json.dumps(document, ensure_ascii=False).encode("utf-8")
+    return document
+
+def has(document, **members):
+    # True equals 1 in Python, but not in JSON.
+    return type(document) is dict and all(
+        type(document.get(name)) is type(value) and document[name] == value for name, value in members.items())
+
+def matches_bundle(document, name, version, digest):
+    return (has(document, schemaVersion=1, artifact=name, version=version,
+                # The v0.1 wire identity; canonicalRepository records the current home.
+                sourceRepository="github.com/Dmitry-Borodin/Subyard")
+            and type(document.get("sha256")) is str and document["sha256"].lower() == digest
+            and document.get("canonicalRepository") in (None, "github.com/Subyard/Subyard")
+            and type(document.get("sourceRevision")) is str and document["sourceRevision"] != "")
+
+def has_inventory(document):
+    return has(document, schemaVersion=1, contract="installation-inventory-v1") and len(document) == 2
+
+accepted = True
+query, *arguments = sys.argv[1:]
+# End of the common part.
+
+try:
+    if query == "cache-inputs":
+        print(json.dumps({"CacheInputs": arguments}))
+    else:
+        document = read_document()
+        if query == "manifest":
+            accepted = has(document, schemaVersion=1, kind="runtime", os="linux", arch=arguments[0],
+                           projectStateSchema=1, credentialSchema=1)
+            if accepted:
+                rpc, migration, layout, version = map(document.get, ("rpc", "migrationSchema", "configLayout", "version"))
+                accepted = (type(rpc) is dict and type(rpc.get("min")) is int and type(rpc.get("max")) is int
+                            and rpc["min"] <= 1 <= rpc["max"]
+                            and (migration is None or has(document, migrationSchema=1))
+                            and (layout is None or type(layout) is int and layout >= 1)
+                            # The version names the release directory.
+                            and type(version) is str and re.fullmatch(r"[0-9A-Za-z.+-]+", version) is not None)
+            if accepted:
+                print(version)
+        elif query == "provenance":
+            accepted = matches_bundle(document, *arguments)
+        elif query == "inventory":
+            accepted = has_inventory(document)
+        else:
+            sys.exit("install-runtime-release: unknown metadata query")
+except (ValueError, RecursionError):
+    accepted = False
+sys.exit(0 if accepted else 1)
+PY
+metadata() { python3 -I -X utf8 -c "$metadata_program" "$@"; }
+
 case "$RUNTIME_ROOT" in /*) ;; *) printf 'install-runtime-release: runtime root must be absolute\n' >&2; exit 2 ;; esac
 [ "$RUNTIME_ROOT" != / ] || { printf 'install-runtime-release: refusing filesystem root\n' >&2; exit 2; }
 export YARD_RUNTIME_ROOT="$RUNTIME_ROOT"
+command -v python3 >/dev/null 2>&1 \
+  || { printf 'install-runtime-release: Python 3 is required\n' >&2; exit 2; }
 if [ "$CHECK_ONLY" = 0 ]; then
-  command -v python3 >/dev/null 2>&1 \
-    || { printf 'install-runtime-release: Python 3 is required for exact installation ownership\n' >&2; exit 2; }
   # Share the exact account/data-home barrier with CLI/source entrypoints. A
   # Delegated installers receive the exact held descriptor; independent calls
   # wait and recheck their original epoch and target generation.
-  owner_barrier=(python3)
+  owner_barrier=(python3 -I -X utf8)
   # An independent invocation transfers the whole shell to the barrier. An
   # inherited invocation only validates the descriptor held by its own shell.
-  [ -n "${SUBYARD_INSTALL_OWNER_FD:-}" ] || owner_barrier=(exec python3)
+  [ -n "${SUBYARD_INSTALL_OWNER_FD:-}" ] || owner_barrier=(exec python3 -I -X utf8)
   "${owner_barrier[@]}" - "${SUBYARD_HOME:-$HOME/.subyard}" "$RUNTIME_ROOT" "$0" "${original_arguments[@]}" <<'PY_BARRIER'
 import fcntl,hashlib,os,pathlib,stat,sys,time
 home,runtime,script=sys.argv[1:4];uid=os.getuid()
@@ -120,8 +193,6 @@ if [ "$CHECK_ONLY" = 0 ]; then
   chmod 0600 "$RUNTIME_ROOT/update.lock"
   flock 9
 fi
-command -v jq >/dev/null 2>&1 \
-  || { printf 'install-runtime-release: jq is required\n' >&2; exit 2; }
 
 safe_link_target() { # <link>
   local value
@@ -163,20 +234,9 @@ actual="$(sha256sum "$BUNDLE" | cut -d' ' -f1)"
 [ "${actual,,}" = "${expected,,}" ] \
   || { printf 'install-runtime-release: checksum mismatch\n' >&2; exit 1; }
 case "$(uname -m)" in x86_64) host_arch=amd64 ;; aarch64|arm64) host_arch=arm64 ;; *) host_arch=unsupported ;; esac
-read -r version < <(jq -er --arg arch "$host_arch" '
-  select(.schemaVersion == 1 and .kind == "runtime" and .os == "linux" and .arch == $arch and
-    .rpc.min <= 1 and .rpc.max >= 1 and .projectStateSchema == 1 and .credentialSchema == 1 and
-    (.migrationSchema // 1) == 1 and
-    ((.configLayout // 1) | type == "number" and . >= 1 and floor == .)) |
-  .version | select(type == "string" and length > 0)
-  ' "$MANIFEST") \
+version="$(metadata manifest "$host_arch" < "$MANIFEST")" \
   || { printf 'install-runtime-release: incompatible release manifest\n' >&2; exit 1; }
-# The first condition is the v0.1 wire identity; canonicalRepository records the current home.
-jq -e --arg artifact "$(basename "$BUNDLE")" --arg sha "${actual,,}" --arg version "$version" '
-  .schemaVersion == 1 and .artifact == $artifact and (.sha256 | ascii_downcase) == $sha and
-  .version == $version and .sourceRepository == "github.com/Dmitry-Borodin/Subyard" and
-  (.canonicalRepository // "github.com/Subyard/Subyard") == "github.com/Subyard/Subyard" and
-  (.sourceRevision | type == "string" and length > 0)' "$PROVENANCE" >/dev/null \
+metadata provenance "$(basename "$BUNDLE")" "$version" "${actual,,}" < "$PROVENANCE" \
   || { printf 'install-runtime-release: provenance does not match the bundle\n' >&2; exit 1; }
 
 unsafe_path="$(tar -tzf "$BUNDLE" | awk '/^\/|(^|\/)\.\.(\/|$)/ { unsafe=1 } END { if (unsafe) print "yes" }')" \
@@ -239,8 +299,7 @@ candidate_version="$(SUBYARD_REPOSITORY_ROOT="$candidate" "$candidate/bin/yard-e
 # not rescan runtime assets or publish inventory on the read-only path.
 inventory_capable=0
 if [ -e "$candidate/config/installation-capabilities.json" ]; then
-  jq -e '. == {schemaVersion:1,contract:"installation-inventory-v1"}' \
-    "$candidate/config/installation-capabilities.json" >/dev/null \
+  metadata inventory 2>/dev/null < "$candidate/config/installation-capabilities.json" \
     || { printf 'install-runtime-release: unsupported installation capability\n' >&2; exit 1; }
   inventory_capable=1
   entrypoints="${SUBYARD_INSTALL_ENTRYPOINTS:-}"
@@ -286,7 +345,7 @@ case "$0" in
   "${YARD_RELEASE_CACHE:-${SUBYARD_HOME:-$HOME/.subyard}/releases}"/*)
     cache_inputs+=("$0" "$0.sha256") ;;
 esac
-jq -n --args '{CacheInputs:$ARGS.positional}' "${cache_inputs[@]}" \
+metadata cache-inputs "${cache_inputs[@]}" \
   | env SUBYARD_OWNER_LOCK_FD="${SUBYARD_INSTALL_OWNER_FD:-}" \
     SUBYARD_REPOSITORY_ROOT="$destination" \
     "$destination/bin/yard-engine" _installation runtime

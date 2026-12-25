@@ -100,6 +100,8 @@ type ProxyContract struct {
 	Connect               string
 	AddressPolicy         ProxyAddressPolicy
 	OwnershipMetadata     bool
+	// Withdraw is the command and verb that remove the route.
+	Withdraw string
 }
 
 type ProxyAddressPolicy string
@@ -294,6 +296,7 @@ func BuildRegistry(specs []ResourceSpec) (Registry, error) {
 				return Registry{}, fmt.Errorf("duplicate resource proxy device %q", definition.Proxy.Device)
 			}
 			proxyDevices[definition.Proxy.Device] = struct{}{}
+			definition.Proxy.Withdraw = definition.Command + " " + definition.Shutdown
 		}
 		index := len(registry.definitions)
 		registry.byCommand[definition.Command] = index

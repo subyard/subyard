@@ -21,6 +21,8 @@ export MOCK_RAW_LOCAL=''
 export MOCK_PROFILE_RAW=''
 export MOCK_GUEST_RULE_INPUT="$TMP/page-reporting-rule"
 export MOCK_QEMU_LOG="$TMP/qemu.log"
+export MOCK_PROFILE_DEVICES="$TMP/profile-devices"
+: > "$MOCK_PROFILE_DEVICES"
 mkdir -p "$HOME" "$TMP/bin"
 
 cat > "$TMP/bin/incus" <<'MOCK'
@@ -71,8 +73,13 @@ case "${1:-} ${2:-}" in
       *) exit 90 ;;
     esac
     ;;
+  'query /1.0/profiles/default?project=subyard')
+    [ "${MOCK_PROFILE_UNREADABLE:-0}" = 0 ] || exit 1
+    jq -Rn '{devices: ([inputs | {key: ., value: {}}] | from_entries)}' < "$MOCK_PROFILE_DEVICES"
+    ;;
   'profile device')
-    [ "${3:-}" = list ] || [ "${3:-}" = add ]
+    [ "${3:-}" = add ] && ! grep -Fxq -- "$5" "$MOCK_PROFILE_DEVICES" || { printf 'Error: The device already exists\n' >&2; exit 1; }
+    printf '%s\n' "$5" >> "$MOCK_PROFILE_DEVICES"
     ;;
   *) printf 'unexpected incus call: %s\n' "$*" >&2; exit 90 ;;
 esac
@@ -84,6 +91,12 @@ chmod +x "$TMP/bin/incus"
 
 [ "$(grep -Fc 'default|project create subyard' "$MOCK_INCUS_LOG")" = 1 ] \
   || fail 'project creation did not use the default Incus context exactly once'
+[ "$(cat "$MOCK_PROFILE_DEVICES")" = $'root\neth0' ] || fail 'default profile devices did not converge on a repeat'
+: > "$MOCK_INCUS_LOG"
+if MOCK_PROFILE_UNREADABLE=1 "$ROOT/scripts/02-create-project.sh" --yes >"$TMP/unreadable.out" 2>&1; then
+  fail 'an unreadable profile was taken for one without devices'
+fi
+! grep -Fq 'profile device add' "$MOCK_INCUS_LOG" || fail 'a failed profile read added devices'
 printf 'ok: project creation closes stdin and is independent of its absent context\n'
 
 cp "$MOCK_PROJECT_OWNER" "$TMP/owned-project"

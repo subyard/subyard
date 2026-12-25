@@ -30,6 +30,7 @@ var rpcFixturePayloadSchemas = map[string]string{
 	"profile-list": "profile-list.schema.json", "settings-list": "settings-list.schema.json",
 	"yard-readiness":    "yard-readiness.schema.json",
 	"settings-validate": "settings-validate.schema.json", "host-list": "host-list.schema.json",
+	"settings-applied":  "settings-applied.schema.json",
 	"access-list":       "access-list.schema.json",
 	"host-sync-history": "host-sync-history.schema.json",
 	"credential-status": "core-results.schema.json#/$defs/credentialStatus",

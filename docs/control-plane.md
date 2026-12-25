@@ -223,7 +223,15 @@ host policy lock. Native setup captures the kernel UID and passes its resolved a
 both elevated adapters, even when ambient sudo or user names describe another caller. It rejects
 any supplied operator name that differs from that caller. Non-root Incus readiness also checks
 both fixed native ACL tools: missing tools are installed by the approved Incus stage even when
-the server is already running; unsafe existing tools fail closed.
+the server is already running; unsafe existing tools fail closed. The same stage installs a missing
+`jq`, `git` or `curl` after the network guard and the single-installation check, and the plan names
+every missing package. Before that stage `init` needs only
+Python, and the installer also `curl`, `sha256sum`, `tar`, `gzip` and `flock`. On a host without
+`jq` every configured local yard needs repair: only its `init`, which installs `jq`, `stop` and
+`shell` run, and other changing commands of that yard name that `init`. Over RPC the refusal names
+the package command. A teardown and a release update are refused before any change with the package
+command. A computer without a local installation needs no `jq` for its commands: it can be updated,
+configured for remote yards and fully uninstalled.
 This inode-bound ACL preserves ownership, mode, the mask and unrelated access;
 removing membership requires revoking this entry too. Recreating the lock or rebooting removes
 the grant. Active UFW rule files keep their existing
@@ -405,7 +413,7 @@ revisions remain typed event data and cannot make the RPC revision move backward
 
 The switched surface exposes `command.list`, `context.get`, `operation.route`, `operation.plan`,
 `operation.execute`, `integration.status`, `project.list`, `owner.inventory`, `yard.status`,
-`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `yard.readiness`, `host.list`, `access.list`, `host.check`, `host.sync.status`, `host.sync.history`, `session.prepare`, `credential.list`, `credential.status`,
+`yard.status.profile-dashboards`, `profile.list`, `settings.list`, `settings.validate`, `settings.applied`, `yard.readiness`, `host.list`, `access.list`, `host.check`, `host.sync.status`, `host.sync.history`, `session.prepare`, `credential.list`, `credential.status`,
 `incus.events`, `system.snapshot`, `system.resync` and `system.ping`. `operation.plan` accepts every
 public mutating core command whose handler family supports preparation. Interactive terminal and
 credential values keep their dedicated transport rather than treating human
@@ -497,7 +505,10 @@ catalog, selection provenance, role eligibility and observed native convergence 
 stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effective settings and
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
-own configuration does not load. `resource.list` (`resource-list-v1`) returns every shipped profile
+own configuration does not load. `settings.applied` (`settings-applied-v1`) returns the comparison
+of desired and installed settings that `config status` prints, for every local yard and with each
+uncompared setting named; it reads the running yards, so a hanging guest costs its own row only.
+`settings.list` with `yard` (`settings-list-yard-v1`) answers for another local yard. `resource.list` (`resource-list-v1`) returns every shipped profile
 resource with its state, plannable verbs and client data. `host.list` (`host-list-v1`) returns the connected hosts, their
 pinned SSH keys and the age of their cached inventories without contacting them. `access.list`
 (`yard-access-v1`) returns the computers that `yard access add` let into the running yard; adding and
@@ -3951,7 +3962,7 @@ An older installed broker can be registered and observed without restart; fencin
 before using old command names, preventing fallback to a historical owner's selected-yard routing.
 Owner-service SSH transport uses trusted installation paths independently of the controller's workspace
 configuration. If the RPC session yard is invalid, the existing stdio endpoint advertises a reduced
-capability set. It answers `settings.validate` and `host.list` and accepts only declared
+capability set. It answers `settings.validate`, `settings.applied` and `host.list` and accepts only declared
 owner-service plan, execute and discard calls. Other reads
 and mutations requiring an unadvertised capability return `capability_missing` before native effects;
 undeclared methods return `method_not_found`. Planning a non-service command in this reduced context

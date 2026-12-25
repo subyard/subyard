@@ -364,7 +364,7 @@ func TestOwnerHostSyncStatusProjectsRegisteredGitAndCredentialsReadOnly(t *testi
 
 func TestOwnerQueriesValidateParamsOwnerAndBounds(t *testing.T) {
 	_, handler, _, _ := newOwnerQueryFixture(t)
-	for _, method := range []string{"profile.list", "settings.list", "settings.validate", "host.list", "host.sync.status", "host.sync.history"} {
+	for _, method := range []string{"profile.list", "settings.list", "settings.validate", "settings.applied", "host.list", "host.sync.status", "host.sync.history"} {
 		_, err := handler.Handle(context.Background(), rpc.Call{Method: method, Params: json.RawMessage(`{"unknown":true}`)}, nil)
 		var fault *rpc.Error
 		if !errors.As(err, &fault) || fault.Code != "invalid_params" {
@@ -372,7 +372,7 @@ func TestOwnerQueriesValidateParamsOwnerAndBounds(t *testing.T) {
 		}
 	}
 	handler.loaded.Context.AccessKind = domain.AccessRemote
-	for _, method := range []string{"profile.list", "settings.list", "settings.validate", "host.sync.status"} {
+	for _, method := range []string{"profile.list", "settings.list", "settings.validate", "settings.applied", "host.sync.status"} {
 		_, err := handler.Handle(context.Background(), rpc.Call{Method: method, Params: json.RawMessage(`{}`)}, nil)
 		fault, ok := err.(*rpc.Error)
 		if !ok || fault.Code != "remote_owner_required" {
@@ -759,7 +759,7 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			}
 			if strings.HasPrefix(name, "request-") {
 				request, err := rpc.NewCodec(bytes.NewReader(golden), nil).ReadRequest()
-				if err != nil || request.Version != 1 || request.Method != rpc.MethodOperationPlan {
+				if err != nil || request.Version != 1 || strings.HasPrefix(name, "request-plan-") && request.Method != rpc.MethodOperationPlan {
 					t.Fatalf("request=%#v err=%v", request, err)
 				}
 				return
@@ -790,6 +790,8 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 				typed = &ownerapi.ProfileList{}
 			case "settings-list.json":
 				typed = &ownerapi.SettingsList{}
+			case "settings-applied.json":
+				typed = &ownerapi.SettingsApplied{}
 			case "host-sync-status.json":
 				typed = &ownerapi.HostSyncStatus{}
 			case "host-sync-history.json":

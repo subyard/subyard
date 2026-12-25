@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -682,7 +683,27 @@ func normalizeOperationError(description string, operation api.Operation, err er
 	if prefix && suffix && pool != "" && !strings.ContainsAny(pool, "\"\\\r\n") {
 		return fmt.Errorf("%s: %w: %w", description, ports.ErrIncusUnavailable, err)
 	}
+	if hint := ProxyPortHint(operation.Err); hint != "" {
+		err = fmt.Errorf("%w; %s", err, hint)
+	}
 	return normalizeError(description, err)
+}
+
+var proxyPortTaken = regexp.MustCompile(`Failed to listen on (\S+:\d+): .*address already in use`)
+
+// ProxyPortHint explains the Incus error about a proxy device whose host port is taken, and
+// returns "" for any other text. Incus 7 does not find the proxy processes that Incus 6.0
+// started for devices with a hyphen in the name, so they keep their ports until a reboot.
+// Only root can see who holds the port, so the hint names the cause as probable.
+func ProxyPortHint(message string) string {
+	match := proxyPortTaken.FindStringSubmatch(message)
+	if match == nil {
+		return ""
+	}
+	return "the yard needs host port " + match[1] + ", which is already in use. " +
+		"If Incus was upgraded since the last boot of this host, processes of the old version " +
+		"probably still hold it: reboot the host, then repeat the command. " +
+		"Otherwise another program uses the port; ss -tulnp as root names it"
 }
 
 func cloneMap(source map[string]string) map[string]string {

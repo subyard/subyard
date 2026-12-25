@@ -244,6 +244,12 @@ func main() {
 		}
 		return
 	}
+	// The shell start pipes the error of `incus start` here and prints the hint it gets.
+	if len(os.Args) == 2 && os.Args[1] == "_proxy-port-hint" {
+		message, _ := io.ReadAll(os.Stdin)
+		fmt.Fprint(os.Stdout, incusclient.ProxyPortHint(string(message)))
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "_nm-guard-violations" {
 		config, err := io.ReadAll(os.Stdin)
 		if err != nil {

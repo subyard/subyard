@@ -156,8 +156,9 @@ engine compatibility surface, not a client fallback.
 | `system.snapshot`, `system.resync` | `{}` | `core-results.schema.json#/$defs/snapshot` |
 | `system.ping` | `{}` | `core-results.schema.json#/$defs/ping` |
 | `profile.list` | `{}` | `profile-list.schema.json`, capability `profile-list-v1` |
-| `settings.list` | `{}` | `settings-list.schema.json`, capability `settings-list-v1` |
+| `settings.list` | optional `yard` (capability `settings-list-yard-v1`) | `settings-list.schema.json`, capability `settings-list-v1` |
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
+| `settings.applied` | `{}` | `settings-applied.schema.json`, capability `settings-applied-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
 | `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
@@ -278,6 +279,21 @@ deselection preserves installed state. Explicit `provision`/`init` is a separate
 operation. Host sync actions retain the existing configuration and credential
 operation families. The query projections add no mutation methods.
 
+With `--git`, a settings edit is refused while the owner's checkout is behind its
+upstream. With capability `config-set-pull-v1`, add the argument `--pull` to
+`config set` or `config unset` to receive those commits and save the change in one
+operation; an older engine refuses the argument. Send it only when the user agreed to
+receive changes. When the checkout is behind, the plan has a `config.sync.receive.*`
+step for each received commit (one step counts those beyond 20) and a
+`config.sync.received-setting.*` step for each setting that they change on this host,
+from `observed`, its present value here, to `desired`. Its consequence says when the
+setting takes effect, or that your value replaces the received one; then `target` also
+names the received value, and the step is `skip` when yours is already the present one. Values follow the rules of
+`host.sync.history`; a value that is not shown is described in words. A checkout that
+is up to date gives the ordinary plan. If the upstream moves after the plan,
+`operation.execute` returns `plan_stale` and changes nothing: plan again. If only the
+push fails, the change is saved in the owner's checkout; `config sync push` publishes it.
+
 ## Protected input
 
 `keys add`, `keys rotate` and `keys resolve --rotate` need a value. When it is a file
@@ -385,6 +401,12 @@ the exact plan still validates scope, role, current state and action guards.
 Values, defaults and provenance values preserve native typed scalar syntax:
 multiline values may contain LF, and list values may use whitespace separators.
 Clients must retain those representations; native authoring validates their types.
+With capability `settings-list-yard-v1`, `yard` names another local yard of the same
+host; without it the answer is for the session's yard, and `yardName` says which one
+it is. One call answers for one yard. A yard that this host does not know is
+`invalid_params`, a yard whose configuration does not load
+`owner_configuration_invalid`, and a remote yard `remote_owner_required`. Take the
+names from `owner.inventory` or `settings.validate`.
 
 `settings.validate` reads the configuration sources of every local yard and checks
 them as `yard config validate --all-local` does. It also answers in an
@@ -396,6 +418,41 @@ list assignments that load but are `dead`, `deprecated` or `ignored`, with their
 setting, scope and source; `notesOmitted` counts the others. `inventoryValid:false`
 means that the local yards could not all be listed. Results carry no assigned
 values and no paths.
+
+`settings.applied` compares, for every local yard, the settings as they are
+configured now with those installed in the yard, as `yard config status --all-local`
+does. It also answers in an `owner-services` session. `tracked` names every setting
+that the comparison can cover on this host: integration, developer identity and
+profile settings, and the configuration files of the agents. For a tracked setting
+and a yard, read the row in this order:
+
+1. `differences` has the setting: the yard still has the old state.
+2. `unknown` has it: it was not compared in this yard.
+3. Neither: the yard has the configured state.
+
+About a setting outside `tracked` the answer says nothing; its `application` in
+`settings.list` says when a change takes effect. `INTEGRATION_HOST_LINKS` in `tracked`
+is no setting to edit: it is the result of `HOST_LINKS` and the selected integrations.
+The answer does not cover drift of profile runtimes.
+
+`state` is `compared`, `stopped`, `missing` (no instance) or `unreadable`. Every yard
+that was not compared has all of `tracked` in `unknown`. `reason` says why settings
+are unknown: `configuration-invalid` (see `settings.validate`), `foreign-instance` (the
+instance belongs to another yard), `incus-unavailable`, `read-failed`, `timed-out`, or
+`no-baseline`: the yard has no complete record of its installed settings, which the
+next `yard init` writes. A `compared` yard may carry `read-failed` or `no-baseline`
+for a part of its settings. It can also have unknown settings without a reason, such
+as a setting of an integration that the yard does not select.
+
+A difference has `installed` and `desired` under the rules of `settings.list`; an absent
+side is not set. With `valueAvailable:false` the setting differs, but its values are
+sensitive, a path, file content or longer than 8,192 bytes, and are not returned.
+
+The query is expensive: it runs several commands inside each running yard, usually
+taking seconds. It starts and changes nothing. It reads up to eight yards at a time,
+each for at most 20 seconds, and one query at a time per session. A yard whose earlier
+read still hangs is `timed-out` at once and is not read again until that read ends.
+Ask after a change or when the user opens the view; do not poll.
 
 `yard.readiness` returns the recorded readiness of the session's yard without
 probing it: whether the yard is `running`, and one record for the `security` check
@@ -466,7 +523,8 @@ code is the first that applies: Incus, the yard, the file, the owner's key.
 and also answers before any yard exists and in an `owner-services` session. Each
 finding has a stable `key` and a `level`: `ok`, `pending` (missing now, `init`
 resolves it), `warn` or `fail`. The key is the contract; a client may word the finding
-itself. The yard storage is reported for the session's yard, without its path; the
+itself. `tools.packages` appears only when the host lacks packages that `init`
+installs besides Incus. The yard storage is reported for the session's yard, without its path; the
 yard's SSH port is not checked. `root` says whether this session can run root steps:
 `ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
 password that the session cannot ask for).
@@ -577,8 +635,8 @@ to the yard. `access.list` shows the keys that have it, and `operation.plan` of
 `fixtures/*.json` are human-readable illustrative request, response and event
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
-(lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
+(lifecycle, init with and without a bootstrap profile, provision, `config set`
+with and without `--pull`, `config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
 `revoke`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current

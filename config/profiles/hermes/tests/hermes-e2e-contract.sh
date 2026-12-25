@@ -80,8 +80,9 @@ for scenario in free busy occupied-address container-seeded container-first-init
     incus() {
       case "$*" in
         'project show fixture'|'config show fixture --project fixture'|\
-        'list fixture --project fixture --format csv -c s'|'config device list fixture --project fixture'|\
+        'list fixture --project fixture --format csv -c s'|\
         'config get fixture user.subyard.resource.hermes-dashboard --project fixture') : ;;
+        'query /1.0/instances/fixture?project=fixture') printf '{"devices":{}}\n' ;;
         *) fail "unexpected Incus operation: $*" ;;
       esac
     }

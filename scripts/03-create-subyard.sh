@@ -24,7 +24,7 @@ subyard_require_engine_context
 . "$SCRIPT_DIR/lib/instance-create.sh"
 subyard_instance_defaults
 
-device_exists() { incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null | grep -Fx -- "$1" >/dev/null; }
+device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
 device_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
 instance_get() { incus config get "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" 2>/dev/null || true; }
 # Collects every independent raw QEMU refusal of a VM yard, then fails once.
@@ -125,7 +125,7 @@ undeclared_service_routes() {
     case "$root" in '' | /* | *..* | *[!a-z0-9/_-]*) die "unsafe service route root '$root'" ;; esac
     wanted+=("$(service_route_device "$root")")
   done
-  names="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" || die 'could not list yard devices'
+  names="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || die 'could not list yard devices'
   while IFS= read -r name; do
     case "$name" in subyard-*-routes) ;; *) continue ;; esac
     [[ " ${wanted[*]} " == *" $name "* ]] && continue
@@ -446,15 +446,9 @@ if [ "$YARD_KIND" = container ] && [ "${NESTED_E2E_VMS:-0}" != 1 ] && device_exi
   # keeps a node of its own in the running yard. It is detached before kvm: an interruption
   # before kvm goes repeats this stage, and one after it leaves a missing profile device that the
   # extras stage re-attaches.
-  kvm_listed="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" \
-    || die "could not list the yard's devices"
   kvm_devices_json="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -c .devices)" \
     || die "could not read the yard's /dev/kvm devices"
-  kvm_others=()
-  while IFS= read -r name; do
-    [ "$name" != kvm ] && [ "$(device_get "$name" type)" = unix-char ] \
-      && [ "$(device_get "$name" source)" = /dev/kvm ] && kvm_others+=("$name")
-  done <<<"$kvm_listed"
+  mapfile -t kvm_others < <(jq -r 'to_entries[] | select(.key != "kvm" and .value.type == "unix-char" and .value.source == "/dev/kvm") | .key' <<<"$kvm_devices_json")
   for name in ${kvm_others[@]+"${kvm_others[@]}"}; do
     incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
   done

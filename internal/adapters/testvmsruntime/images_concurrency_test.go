@@ -130,8 +130,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return nil, nil, errors.New("instance absent")
 			}
 			return nil, nil, nil
-		case "profile device list default --project " + project:
-			return []byte("root\neth0"), nil, nil
+		case "query /1.0/profiles/default?project=" + project:
+			return []byte(`{"devices":{"root":{},"eth0":{}}}`), nil, nil
 		case "list e2e-base-1 --project " + project + " -f csv -c ns":
 			if validationFault == "toolchain-reset" && guestLogAttempts == 1 && rebootPolls == 1 {
 				return []byte("e2e-base-1,STOPPED"), nil, nil
