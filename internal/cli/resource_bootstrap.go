@@ -122,9 +122,9 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 			return nil, err
 		}
 		bootstrap.request.ReservedPorts = reserved
-		bootstrap.manager = cli.resourceEndpointManager()
+		bootstrap.manager = cli.native().HostProcesses().Endpoints(cli.baseEnv["PATH"])
 		endpoint, err := bootstrap.previewEndpoint(ctx)
-		if err != nil && !(definition.Endpoint.Optional && errors.Is(err, errNoEndpointProvider)) {
+		if err != nil && !(definition.Endpoint.Optional && errors.Is(err, resourceendpoint.ErrNoProvider)) {
 			return nil, err
 		}
 		if err == nil {

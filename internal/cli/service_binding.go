@@ -8,16 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/resource"
 )
 
 type serviceOperationBinding struct {
@@ -32,46 +30,33 @@ func (cli *CLI) runServiceBinding(ctx context.Context, selection *serviceSelecti
 	if handler == "" {
 		return "", nil
 	}
-	file, err := os.OpenFile(filepath.Join(selection.definition.Root, handler), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
+	digest := ""
+	err := cli.native().HostProcesses().ServiceBinding(ctx, filepath.Join(selection.definition.Root, handler),
+		append([]string{"--project", selection.record.Project, "--instance", selection.record.Instance}, arguments...),
+		environmentList(cli.baseEnv, nil), output, func(source []byte) error {
+			digest = appoperation.StateDigest(source)
+			if expectedSource != "" && digest != expectedSource {
+				return domain.ErrPlanStale
+			}
+			return nil
+		})
+	var exit *resource.HandlerExit
+	switch {
+	case err == nil:
+		return digest, nil
+	case !errors.As(err, &exit):
 		return "", err
-	}
-	defer file.Close()
-	source, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
-	if err != nil {
-		return "", err
-	}
-	if len(source) > 1<<20 {
-		return "", errors.New("service binding source exceeds limit")
-	}
-	if _, err := file.Seek(0, 0); err != nil {
-		return "", err
-	}
-	digest := appoperation.StateDigest(source)
-	if expectedSource != "" && digest != expectedSource {
+	case len(arguments) == 0:
+		return "", errors.New("service operation binding unavailable")
+	case exit.Code == 75:
 		return "", domain.ErrPlanStale
 	}
-	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	command := exec.CommandContext(deadline, "/proc/self/fd/3", append([]string{"--project", selection.record.Project, "--instance", selection.record.Instance}, arguments...)...)
-	command.ExtraFiles, command.Env = []*os.File{file}, environmentList(cli.baseEnv, nil)
-	command.Stdout, command.Stderr = output, io.Discard
-	if err := command.Run(); err != nil {
-		if len(arguments) == 0 {
-			return "", errors.New("service operation binding unavailable")
-		}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 75 {
-			return "", domain.ErrPlanStale
-		}
-		return "", fmt.Errorf("service operation fencing unavailable; run yard service update %s before retrying", selection.record.Service)
-	}
-	return digest, nil
+	return "", fmt.Errorf("service operation fencing unavailable; run yard service update %s before retrying", selection.record.Service)
 }
 
 func (cli *CLI) observeServiceBinding(ctx context.Context, selection *serviceSelection) (serviceOperationBinding, string, error) {
 	var binding serviceOperationBinding
-	output := &boundedResourceBuffer{limit: 16384}
+	output := &childwork.BoundedOutput{Limit: 16384}
 	source, err := cli.runServiceBinding(ctx, selection, "", output)
 	if err != nil || source == "" {
 		return binding, "", err

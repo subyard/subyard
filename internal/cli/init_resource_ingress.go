@@ -8,13 +8,11 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -252,20 +250,17 @@ func (plan *orphanIngressPlan) apply(ctx context.Context, cli *CLI, loaded confi
 	for _, entry := range plan.entries {
 		if entry.shutdown != nil && entry.shutdown.Changed {
 			local, _ := localResourceAction(entry.definition, entry.shutdown.Action)
-			command := exec.Command(entry.definition.HandlerPath(), entry.definition.Shutdown)
-			command.Dir = cli.options.WorkingDir
-			command.Env = cli.resourceApplyEnvironment(loaded, entry.definition, local, operationID, entry.shutdown.Effect)
+			call := cli.resourceCall(entry.definition, []string{entry.definition.Shutdown},
+				cli.resourceApplyEnvironment(loaded, entry.definition, local, operationID, entry.shutdown.Effect))
 			release := func() {}
 			if entry.shutdown.Effect != domain.ActionSession {
 				var err error
-				release, err = cli.resourceOwnerBarrier(ctx, loaded, command)
+				call.OwnerLock, release, err = cli.resourceOwnerBarrier(ctx, loaded)
 				if err != nil {
 					return err
 				}
 			}
-			command.Stdout = cli.options.Stdout
-			command.Stderr = cli.options.Stderr
-			err := childwork.RunScript(ctx, command)
+			err := cli.native().HostProcesses().Script(ctx, call)
 			release()
 			if err != nil {
 				return fmt.Errorf("run deselected resource %s shutdown: %w", entry.definition.Command, err)

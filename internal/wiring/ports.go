@@ -29,6 +29,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
@@ -186,6 +187,9 @@ func (Native) SecurityChecker(contract security.Contract) ports.SecurityChecker 
 func (Native) YardStateWorker(environment []string) readiness.Worker {
 	return statusruntime.YardStateWorker{Environment: environment}
 }
+
+// HostProcesses runs resource and service handlers and the host tools they need.
+func (Native) HostProcesses() resources.Processes { return hostruntime.Processes{} }
 
 // LocalAddresses are the addresses of the host's active interfaces.
 func (Native) LocalAddresses() ([]netip.Addr, error) {

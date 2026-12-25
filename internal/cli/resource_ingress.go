@@ -5,16 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
-	"os/exec"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
-	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -56,7 +52,7 @@ func (cli *CLI) prepareResourceIngress(ctx context.Context, loaded config.Loaded
 		return nil, errors.New("owner network policy adapter is unavailable")
 	}
 	if cli.options.NetworkPolicy == nil {
-		service.ClearStaleUDP = clearResourceStaleUDP
+		service.ClearStaleUDP = cli.native().HostProcesses().ClearStaleUDP
 	}
 	// Use the prepared selection for the target yard while resolving other
 	// yards from their own persisted configuration.
@@ -205,20 +201,6 @@ func (ingress *resourceIngress) apply(ctx context.Context, runner *resourceApply
 		return fmt.Errorf("coordinate resource ingress isolation: %w; rollback ingress failed: %v", err, rollbackErr)
 	}
 	return fmt.Errorf("coordinate resource ingress isolation: %w; owned public ingress rolled back", err)
-}
-
-func clearResourceStaleUDP(ctx context.Context, endpoint netip.AddrPort) error {
-	path, found := hostruntime.FindConntrack("", "/usr/sbin", "/sbin", "/usr/bin")
-	if !found {
-		return errors.New("conntrack is required for public UDP resource recovery; rerun yard init")
-	}
-	cleaner := hostruntime.ConntrackCleaner{Lookup: func(string) (string, error) { return path, nil }}
-	if os.Geteuid() != 0 {
-		cleaner.Run = func(ctx context.Context, _ string, arguments ...string) ([]byte, error) {
-			return exec.CommandContext(ctx, "sudo", append([]string{"-n", "--", path}, arguments...)...).Output()
-		}
-	}
-	return cleaner.Clear(ctx, endpoint)
 }
 
 func (ingress *resourceIngress) clearStaleUDP(ctx context.Context) error {
@@ -379,20 +361,18 @@ func (ingress *resourceIngress) probeReady(ctx context.Context, runner *resource
 	deadline := time.Now().Add(5 * time.Minute)
 	for {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		probe := exec.CommandContext(probeCtx, runner.definition.HandlerPath(), "is-up")
-		childwork.Probe(probe)
-		probe.Dir = runner.cli.options.WorkingDir
-		probe.Env = runner.cli.resourceEnvironment(runner.loaded, runner.definition, "", "", "")
+		probe := runner.cli.resourceCall(runner.definition, []string{"is-up"}, runner.cli.resourceEnvironment(runner.loaded, runner.definition, "", "", ""))
+		probe.Stdout, probe.Stderr = nil, nil
 		release := func() {}
 		if runner.effect != domain.ActionSession {
 			var err error
-			release, err = runner.cli.resourceOwnerBarrier(probeCtx, runner.loaded, probe)
+			probe.OwnerLock, release, err = runner.cli.resourceOwnerBarrier(probeCtx, runner.loaded)
 			if err != nil {
 				cancel()
 				return err
 			}
 		}
-		probeErr := probe.Run()
+		probeErr := runner.cli.native().HostProcesses().Probe(probeCtx, probe)
 		release()
 		cancel()
 		if probeErr == nil {
@@ -456,20 +436,17 @@ func (ingress *resourceIngress) rollbackResidue(runner *resourceApplyRunner) str
 func (ingress *resourceIngress) rollbackRoute(runner *resourceApplyRunner, operationID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	command := exec.Command(runner.definition.HandlerPath(), "rollback-ingress")
-	command.Dir = runner.cli.options.WorkingDir
-	command.Env = runner.cli.resourceApplyEnvironment(runner.loaded, runner.definition, runner.localAction,
-		operationID, runner.effect)
+	call := runner.cli.resourceCall(runner.definition, []string{"rollback-ingress"}, runner.cli.resourceApplyEnvironment(
+		runner.loaded, runner.definition, runner.localAction, operationID, runner.effect))
 	if runner.effect != domain.ActionSession {
-		release, err := runner.cli.resourceOwnerBarrier(ctx, runner.loaded, command)
+		owner, release, err := runner.cli.resourceOwnerBarrier(ctx, runner.loaded)
 		if err != nil {
 			return err
 		}
 		defer release()
+		call.OwnerLock = owner
 	}
-	command.Stdout = runner.cli.options.Stdout
-	command.Stderr = runner.cli.options.Stderr
-	if err := childwork.RunScript(ctx, command); err != nil {
+	if err := runner.cli.native().HostProcesses().Script(ctx, call); err != nil {
 		return fmt.Errorf("run owned ingress rollback: %w", err)
 	}
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), resourceIngressCleanupBudget)

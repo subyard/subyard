@@ -227,10 +227,9 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			command.Env = program.resourceEnvironment(loaded, definition, "prepare", "", "")
-			release, err := program.resourceOwnerBarrier(context.Background(), loaded, command)
+			owner, release, err := program.resourceOwnerBarrier(context.Background(), loaded)
 			if scenario == "foreign-home" || scenario == "retired" {
-				if err == nil || len(command.ExtraFiles) != 0 {
+				if err == nil || owner != nil {
 					if release != nil {
 						release()
 					}
@@ -243,7 +242,7 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 			}
 			defer release()
 			if scenario != "held" && scenario != "cancelled" {
-				if len(command.ExtraFiles) != 0 || environmentValue(command.Env, "SUBYARD_OWNER_LOCK_FD") != "" {
+				if owner != nil || environmentValue(program.resourceEnvironment(loaded, definition, "prepare", "", ""), "SUBYARD_OWNER_LOCK_FD") != "" {
 					t.Fatal("resource acquired or forwarded unrelated descriptor authority")
 				}
 				if scenario == "absent" {
@@ -253,10 +252,11 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				}
 				return
 			}
-			if len(command.ExtraFiles) != 1 || environmentValue(command.Env, "SUBYARD_OWNER_LOCK_FD") != "3" {
-				t.Fatal("current barrier not delegated at the actual descriptor index")
+			if owner == nil {
+				t.Fatal("current barrier not delegated")
 			}
-			actual, err := command.ExtraFiles[0].Stat()
+			command.ExtraFiles = []*os.File{owner}
+			actual, err := owner.Stat()
 			if err != nil {
 				t.Fatal(err)
 			}

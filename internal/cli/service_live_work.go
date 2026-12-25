@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/audit"
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"golang.org/x/term"
@@ -69,17 +70,17 @@ func (cli *CLI) runServiceLiveWork(ctx context.Context, path, project, instance 
 	defer file.Close()
 	deadline, cancel := context.WithTimeout(ctx, serviceLiveWorkTimeout)
 	defer cancel()
-	output := &boundedResourceBuffer{limit: serviceLiveWorkOutput}
+	output := &childwork.BoundedOutput{Limit: serviceLiveWorkOutput}
 	command := exec.CommandContext(deadline, "/proc/self/fd/3", "--project", project, "--instance", instance)
 	command.ExtraFiles, command.Env = []*os.File{file}, environmentList(cli.baseEnv, nil)
 	command.Stdout, command.Stderr = output, io.Discard
 	if err := command.Run(); err != nil {
 		return nil, fmt.Errorf("service live work handler: %w", err)
 	}
-	if output.overflow {
+	if output.Overflow {
 		return nil, errors.New("service live work output exceeds its bound")
 	}
-	return parseServiceLiveWork(output.buffer.Bytes())
+	return parseServiceLiveWork(output.Bytes())
 }
 
 func parseServiceLiveWork(payload []byte) ([]audit.ServiceLiveWork, error) {

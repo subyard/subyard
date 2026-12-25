@@ -67,7 +67,7 @@ while :; do wait; done
 						t.Fatal(err)
 					}
 					command.Stdin = tty
-					restore, err = configureResourceSessionForeground(command, tty)
+					restore, err = childwork.SessionForeground(command, tty)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -81,7 +81,7 @@ while :; do wait; done
 					}()
 				}
 				done := make(chan error, 1)
-				go func() { done <- runResourceSession(command, 500*time.Millisecond) }()
+				go func() { done <- childwork.RunSession(command, 500*time.Millisecond) }()
 				deadline := time.Now().Add(3 * time.Second)
 				for time.Now().Before(deadline) {
 					if _, err := os.Stat(filepath.Join(root, "ready")); err == nil {
@@ -632,7 +632,7 @@ func TestResourceSessionUnwaitableChildDoesNotSignalGroup(t *testing.T) {
 	command := exec.CommandContext(context.Background(), "sh", "-c",
 		`sleep 300 >/dev/null 2>&1 & printf '%s\n' "$!" >"$1"`, "sh", pidPath)
 	childwork.Probe(command)
-	err := runResourceSession(command, time.Minute)
+	err := childwork.RunSession(command, time.Minute)
 	child := resourceTestChildProcess(t, pidPath)
 	if !errors.Is(err, unix.ECHILD) {
 		t.Fatalf("unwaitable session error=%v, want ECHILD", err)

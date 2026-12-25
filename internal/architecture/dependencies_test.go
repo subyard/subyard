@@ -140,7 +140,6 @@ var cliAdapterImports = map[string][]string{
 	"release_pending_init.go":           {"reconcileruntime"},
 	"release_transition.go":             {"hostruntime", "reconcileruntime", "releaseruntime"},
 	"resource_bootstrap.go":             {"reconcileruntime"},
-	"resource_ingress.go":               {"hostruntime"},
 	"service_recreation.go":             {"reconcileruntime"},
 	"ssh_trust.go":                      {"remotecontrol", "transport"},
 	"teardown_full_apply.go":            {"sshagentruntime"},

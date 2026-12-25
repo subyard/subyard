@@ -1,16 +1,13 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -256,6 +253,28 @@ func (cli *CLI) runResourceCommand(
 	return 0
 }
 
+func (cli *CLI) printResourceEndpoint(loaded config.Loaded, definition resource.Definition) {
+	host := loaded.Environment[definition.Proxy.AdvertiseHostSetting]
+	port := loaded.Environment[definition.Proxy.HostPortSetting]
+	if !definition.EndpointAssigned(loaded.Environment) {
+		if definition.Endpoint.Optional {
+			fmt.Fprintf(cli.options.Stdout, "Endpoint: none (optional); %s %s selects one when the owner has Tailscale\n", definition.Command, definition.BringUp)
+			return
+		}
+		fmt.Fprintf(cli.options.Stdout, "Endpoint: not allocated; %s up discovers the owner Tailscale address and selects a port starting at %d\n", definition.Command, definition.Endpoint.PreferredPort)
+		return
+	}
+	hostOverride, portOverride := config.ResourceEndpointOverrides(loaded, definition)
+	hostSource, portSource := "saved", "saved"
+	if hostOverride != "" {
+		hostSource = "override"
+	}
+	if portOverride != "" {
+		portSource = "override"
+	}
+	fmt.Fprintf(cli.options.Stdout, "Endpoint: %s:%s (host: %s; port: %s)\n", host, port, hostSource, portSource)
+}
+
 func (cli *CLI) prepareResource(
 	ctx context.Context,
 	loaded config.Loaded,
@@ -284,17 +303,14 @@ func (cli *CLI) prepareResourceModeTimeout(
 	timeout time.Duration,
 	nativeContext ...map[string]string,
 ) ([]byte, error) {
-	if err := validateResourceHandler(definition.HandlerPath()); err != nil {
+	if err := resource.CheckHandler(definition.HandlerPath()); err != nil {
 		return nil, err
 	}
 	prepareContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	command := exec.CommandContext(prepareContext, definition.HandlerPath(), arguments...)
-	childwork.Probe(command)
-	command.Dir = cli.options.WorkingDir
-	command.Env = cli.resourceEnvironment(loaded, definition, mode, "", "")
+	call := cli.resourceCall(definition, arguments, cli.resourceEnvironment(loaded, definition, mode, "", ""))
 	if len(nativeContext) != 0 {
-		command.Env = environmentList(environmentMap(command.Env), nativeContext[0])
+		call.Environment = environmentList(environmentMap(call.Environment), nativeContext[0])
 	}
 	// Session preparation belongs to the session transport, including verbs
 	// which have more than one declared local action.
@@ -311,40 +327,20 @@ func (cli *CLI) prepareResourceModeTimeout(
 		}
 	}
 	if !session {
-		release, err := cli.resourceOwnerBarrier(prepareContext, loaded, command)
+		owner, release, err := cli.resourceOwnerBarrier(prepareContext, loaded)
 		if err != nil {
 			return nil, err
 		}
 		defer release()
+		call.OwnerLock = owner
 	}
-	command.Stdin = nil
-	stdout := &boundedResourceBuffer{limit: resource.MaxPrepareOutputBytes}
-	stderr := &boundedResourceBuffer{limit: resource.MaxPrepareOutputBytes}
-	command.Stdout = stdout
-	command.Stderr = stderr
-	err := command.Run()
-	if prepareContext.Err() != nil {
-		return nil, fmt.Errorf("%w: prepare timed out or was cancelled: %v",
-			resource.ErrResourcePlanInvalid, prepareContext.Err())
-	}
-	if stdout.overflow || stderr.overflow {
-		return nil, fmt.Errorf("%w: prepare output exceeded %d bytes",
-			resource.ErrResourcePlanInvalid, resource.MaxPrepareOutputBytes)
-	}
-	if err != nil {
-		failureClass := resource.ErrResourcePlanInvalid
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) && exitError.ExitCode() == 2 {
-			failureClass = resource.ErrResourceUsageInvalid
-		}
-		detail := strings.TrimSpace(stderr.String())
-		if detail != "" {
-			return nil, fmt.Errorf("%w: prepare failed: %v: %s",
-				failureClass, err, detail)
-		}
-		return nil, fmt.Errorf("%w: prepare failed: %v", failureClass, err)
-	}
-	return slices.Clone(stdout.Bytes()), nil
+	return cli.native().HostProcesses().Prepare(prepareContext, call)
+}
+
+// resourceCall is a handler run with this invocation's directory and streams.
+func (cli *CLI) resourceCall(definition resource.Definition, arguments, environment []string) resource.HandlerCall {
+	return resource.HandlerCall{Path: definition.HandlerPath(), Arguments: arguments, Directory: cli.options.WorkingDir,
+		Environment: environment, Stdin: cli.options.Stdin, Stdout: cli.options.Stdout, Stderr: cli.options.Stderr}
 }
 
 func (cli *CLI) runResourceHelp(
@@ -352,20 +348,15 @@ func (cli *CLI) runResourceHelp(
 	loaded config.Loaded,
 	definition resource.Definition,
 ) int {
-	if err := validateResourceHandler(definition.HandlerPath()); err != nil {
+	if err := resource.CheckHandler(definition.HandlerPath()); err != nil {
 		cli.errorf("%s: %v", definition.Command, err)
 		return 2
 	}
-	command := exec.CommandContext(ctx, definition.HandlerPath(), "--help")
-	childwork.Probe(command)
-	command.Dir = cli.options.WorkingDir
-	command.Env = cli.resourceEnvironment(loaded, definition, "", "", "")
-	command.Stdout = cli.options.Stdout
-	command.Stderr = cli.options.Stderr
-	if err := command.Run(); err != nil {
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) {
-			return exitError.ExitCode()
+	call := cli.resourceCall(definition, []string{"--help"}, cli.resourceEnvironment(loaded, definition, "", "", ""))
+	if err := cli.native().HostProcesses().Probe(ctx, call); err != nil {
+		var exit *resource.HandlerExit
+		if errors.As(err, &exit) {
+			return exit.Code
 		}
 		cli.errorf("%s: help: %v", definition.Command, err)
 		return 1
@@ -492,7 +483,7 @@ func (runner *resourceApplyRunner) Run(
 		!slices.Equal(request.Arguments, runner.arguments[1:]) {
 		return result, "", errors.New("resource apply request does not match prepared action")
 	}
-	if err := validateResourceHandler(runner.definition.HandlerPath()); err != nil {
+	if err := resource.CheckHandler(runner.definition.HandlerPath()); err != nil {
 		return result, "", err
 	}
 	if runner.exact != nil {
@@ -521,62 +512,39 @@ func (runner *resourceApplyRunner) Run(
 		}
 	}
 	if !runner.skipHandler {
-		command := exec.Command(runner.definition.HandlerPath(), runner.arguments...)
-		if runner.effect == domain.ActionSession {
-			command = exec.CommandContext(ctx, runner.definition.HandlerPath(), runner.arguments...)
-			childwork.Probe(command)
-		}
-		command.Dir = runner.cli.options.WorkingDir
-		command.Env = runner.cli.resourceApplyEnvironment(
+		call := runner.cli.resourceCall(runner.definition, runner.arguments, runner.cli.resourceApplyEnvironment(
 			runner.loaded, runner.definition, runner.localAction, request.OperationID, runner.effect,
-		)
+		))
 		// A controller session acts for the operator on this computer, whichever
 		// yard is selected. The wire side runs on the owner and gets no agent.
 		if agent, ok := runner.cli.baseEnv["SSH_AUTH_SOCK"]; ok && runner.effect == domain.ActionSession &&
 			slices.Contains(runner.definition.ControllerSessions, runner.verb) {
-			command.Env = environmentList(environmentMap(command.Env), map[string]string{"SSH_AUTH_SOCK": agent})
+			call.Environment = environmentList(environmentMap(call.Environment), map[string]string{"SSH_AUTH_SOCK": agent})
 		}
 		if runner.verify != nil {
 			steps, err := json.Marshal(runner.verify.current.Steps)
 			if err != nil {
 				return result, "", err
 			}
-			command.Env = environmentList(environmentMap(command.Env), map[string]string{
+			call.Environment = environmentList(environmentMap(call.Environment), map[string]string{
 				"SUBYARD_RESOURCE_BINDING": runner.verify.current.Binding,
 				"SUBYARD_RESOURCE_STEPS":   string(steps),
 			})
 		}
-		if runner.effect != domain.ActionSession {
-			release, err := runner.cli.resourceOwnerBarrier(ctx, runner.loaded, command)
+		var runErr error
+		if runner.effect == domain.ActionSession {
+			var err error
+			if runErr, err = runner.cli.native().HostProcesses().Session(ctx, call); err != nil {
+				return result, "", err
+			}
+		} else {
+			owner, release, err := runner.cli.resourceOwnerBarrier(ctx, runner.loaded)
 			if err != nil {
 				return result, "", err
 			}
 			defer release()
-		}
-		var restoreForeground func() error
-		// The engine owns confirmation. Non-session handlers must not inherit the
-		// operator terminal: their separate process group can otherwise be stopped
-		// when a child such as incus exec probes or reads it.
-		if runner.effect == domain.ActionSession {
-			command.Stdin = runner.cli.options.Stdin
-			var err error
-			restoreForeground, err = configureResourceSessionForeground(command, command.Stdin)
-			if err != nil {
-				return result, "", err
-			}
-		}
-		command.Stdout = runner.cli.options.Stdout
-		command.Stderr = runner.cli.options.Stderr
-		var runErr error
-		if runner.effect == domain.ActionSession {
-			runErr = runResourceSession(command, time.Minute)
-		} else {
-			runErr = childwork.RunScript(ctx, command)
-		}
-		if restoreForeground != nil {
-			if err := restoreForeground(); err != nil {
-				return result, "", err
-			}
+			call.OwnerLock = owner
+			runErr = runner.cli.native().HostProcesses().Script(ctx, call)
 		}
 		if runErr != nil {
 			if rollbackErr := runner.ingress.rollback(runner, request.OperationID); rollbackErr != nil {
@@ -585,12 +553,12 @@ func (runner *resourceApplyRunner) Run(
 			if ctx.Err() != nil {
 				return result, "", fmt.Errorf("run resource handler: %w", ctx.Err())
 			}
-			var exitError *exec.ExitError
-			if errors.As(runErr, &exitError) {
-				if runner.effect == domain.ActionSession && exitError.ExitCode() >= 0 {
-					return result, "", &resourceSessionExitError{code: exitError.ExitCode()}
+			var exit *resource.HandlerExit
+			if errors.As(runErr, &exit) {
+				if runner.effect == domain.ActionSession && exit.Code >= 0 {
+					return result, "", &resourceSessionExitError{code: exit.Code}
 				}
-				return result, "", fmt.Errorf("resource handler exited with status %d", exitError.ExitCode())
+				return result, "", fmt.Errorf("resource handler exited with status %d", exit.Code)
 			}
 			return result, "", fmt.Errorf("run resource handler: %w", runErr)
 		}
@@ -615,24 +583,16 @@ func (runner *resourceApplyRunner) Run(
 	return result, "", nil
 }
 
-func validateResourceHandler(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("resource handler is unavailable: %s", path)
-	}
-	return nil
-}
-
 // Bounded native handlers may invoke audited core readers while this CLI owns
 // the installation barrier. Delegate only that admitted OFD, never a caller FD.
 // Session/wire transports have independent lifetimes and receive no barrier.
-func (cli *CLI) resourceOwnerBarrier(ctx context.Context, loaded config.Loaded, command *exec.Cmd) (func(), error) {
+func (cli *CLI) resourceOwnerBarrier(ctx context.Context, loaded config.Loaded) (*os.File, func(), error) {
 	if cli.ownerMutationLock == nil || cli.resourceWire != "" || cli.resourceSessionTransport != "" {
-		return func() {}, nil
+		return nil, func() {}, nil
 	}
 	admission, err := cli.originalOwnerWrite(loaded)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// As with an audit inside the admitted transaction, its own root publication
 	// may have refined the original generation. The held inode and epoch remain
@@ -640,41 +600,15 @@ func (cli *CLI) resourceOwnerBarrier(ctx context.Context, loaded config.Loaded, 
 	admission.generation = nil
 	release, err := cli.acquireOwnerMutation(ctx, admission, false, true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer release()
 	owner, err := uninstall.BorrowOwnerLock(admission.home)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if owner == nil {
-		return nil, errors.New("resource owner barrier is no longer held")
+		return nil, nil, errors.New("resource owner barrier is no longer held")
 	}
-	command.Env = append(command.Env, fmt.Sprintf("SUBYARD_OWNER_LOCK_FD=%d", 3+len(command.ExtraFiles)))
-	command.ExtraFiles = append(command.ExtraFiles, owner)
-	return func() { _ = owner.Close() }, nil
+	return owner, func() { _ = owner.Close() }, nil
 }
-
-type boundedResourceBuffer struct {
-	buffer   bytes.Buffer
-	limit    int
-	overflow bool
-}
-
-func (buffer *boundedResourceBuffer) Write(value []byte) (int, error) {
-	written := len(value)
-	remaining := buffer.limit - buffer.buffer.Len()
-	if remaining <= 0 {
-		buffer.overflow = true
-		return written, nil
-	}
-	if len(value) > remaining {
-		buffer.overflow = true
-		value = value[:remaining]
-	}
-	_, _ = buffer.buffer.Write(value)
-	return written, nil
-}
-
-func (buffer *boundedResourceBuffer) Bytes() []byte  { return buffer.buffer.Bytes() }
-func (buffer *boundedResourceBuffer) String() string { return buffer.buffer.String() }

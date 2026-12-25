@@ -11,6 +11,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
@@ -65,6 +66,8 @@ type NativePorts interface {
 	HostRebootRequired() string
 	// HostCheck checks this host for yard and its neighbours; a preflight writes to output.
 	HostCheck(yard domain.Context, yards []domain.Context, environment map[string]string, incus ports.Incus, output io.Writer) installation.HostCheck
+	// HostProcesses runs resource and service handlers and the host tools they need.
+	HostProcesses() resources.Processes
 	SecurityChecker(security.Contract) ports.SecurityChecker
 	// YardStateWorker runs the detached yard state refresh with environment.
 	YardStateWorker(environment []string) readiness.Worker
