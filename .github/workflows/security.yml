@@ -21,9 +21,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Scan Git history for secrets
-        env:
-          SCAN_RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || 'HEAD' }}
-        run: bash dev/check-secrets.sh "$SCAN_RANGE"
+        run: bash dev/check-secrets.sh
 
   dependency-review:
     name: Dependency review
