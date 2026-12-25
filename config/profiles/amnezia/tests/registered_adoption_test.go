@@ -153,7 +153,7 @@ func amneziaAdoptionFixture(t *testing.T, registrationSettings func(preset strin
 		environment = append(environment, name+"="+value)
 	}
 	runtime := reconcileruntime.Runtime{Incus: native, Executor: native, Yard: yard, RepositoryRoot: root, Environment: environment, NetworkPolicy: adoptionNetwork{}, SRVPool: pool, SRVVolume: volume}
-	load := func(context.Context, releasetransition.V2SettingsSnapshotView) ([]migration.RegisteredYardTarget, error) {
+	load := func(context.Context) ([]migration.RegisteredYardTarget, error) {
 		current, err := config.Load(options)
 		return []migration.RegisteredYardTarget{{Loaded: current, Runtime: runtime}}, err
 	}
@@ -215,10 +215,6 @@ func TestAmneziaYardAdoptsAsFoundThroughRelease(t *testing.T) {
 			if initial.Converged {
 				t.Fatal("unregistered project reported as converged")
 			}
-			prepared, _, err := owner.ReadPreparedInput(registration)
-			if err != nil || len(prepared.Content) != 0 && string(prepared.Content) != string(settings) {
-				t.Fatalf("operator endpoint settings were rewritten: %q %v", prepared.Content, err)
-			}
 			observeAdoption(t, guestTmp)
 			if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
 				t.Fatal(err)
@@ -269,9 +265,11 @@ func TestAmneziaAdoptionLeavesEndpointSettingsUnwritten(t *testing.T) {
 				t.Fatal(err)
 			}
 			observeAdoption(t, owner)
-			prepared, present, err := owner.ReadPreparedInput(path)
-			if err != nil || !present || string(prepared.Content) != string(before) {
-				t.Fatalf("endpoint settings were rewritten: present=%t %v\n%s", present, err, prepared.Content)
+			if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+				t.Fatalf("endpoint settings were rewritten: %v\n%s", err, after)
 			}
 		})
 	}

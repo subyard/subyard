@@ -139,18 +139,7 @@ func TestNewReleaseServiceRegistrationUsesNativeProofAfterReconcile(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			owner.prospective = func(releasetransition.V2SettingsSnapshotView) (*activationStageReconciler, error) {
-				return registrationStageFixture(operation, "fixture-owner"), nil
-			}
 			operation.bindServiceRegistrationActivation(request, []releasetransition.V2ActivationReconciler{owner})
-			prospective, err := owner.ObserveProspective(context.Background(), releases, links, preparedActivationSnapshotFixture{home: home})
-			if err != nil || len(prospective.Planned) != 1 {
-				t.Fatalf("prospective plan: %+v %v", prospective, err)
-			}
-			prospective.Planned = nil
-			if !reflect.DeepEqual(before, prospective) {
-				t.Fatalf("changed prospective observation: %+v", prospective)
-			}
 			observed, err := owner.Observe(context.Background(), releases, links)
 			want := "register service fixture-service (pool default) when exactly one owned runtime is proven; runtime and leases retained"
 			if err != nil || len(observed.Planned) != 1 || observed.Planned[0] != want {

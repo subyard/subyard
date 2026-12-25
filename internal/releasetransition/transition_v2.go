@@ -91,7 +91,6 @@ type V2Options struct {
 	// Descriptor removal/renaming in a future release also requires the verified
 	// predecessor vocabulary for retained records. Nil refuses endpoint recovery.
 	RegisteredEndpointSettings []string
-	Ingress                    V2Ingress
 	RegistryPayload            []byte
 	ArtifactDigest             Fingerprint
 	// CandidateVersion is the trusted compiled runtime semver; ReleaseIDs remain opaque identities.
@@ -103,7 +102,6 @@ type V2Options struct {
 	RollbackTargetRegistry *RegistryV2
 	RollbackPredecessor    Fingerprint
 	InheritedSettingIDs    []string
-	SourceIngress          *SourceIngressRequest
 	Replacement            *JournalReplacement
 	RecoveryContract       string
 	NewTransactionID       func() TransactionID
@@ -151,8 +149,8 @@ func (transition *V2Transition) preflightActivation(ctx context.Context, observa
 }
 
 // V2ConcurrentActivationObserver opts independent, read-only Observe calls into
-// bounded overlap with adjacent opted-in observers. Prospective observations and
-// reconciliation remain serial; every overlapping call finishes before reduction.
+// bounded overlap with adjacent opted-in observers. Reconciliation
+// remains serial; every overlapping call finishes before reduction.
 type V2ConcurrentActivationObserver interface {
 	ConcurrentActivationObservation() bool
 }
@@ -236,8 +234,7 @@ type V2Transition struct {
 type v2WorkKind string
 
 const (
-	v2LedgerWork  v2WorkKind = "ledger"
-	v2IngressWork v2WorkKind = "ingress"
+	v2LedgerWork v2WorkKind = "ledger"
 )
 
 type v2Observation struct {
@@ -266,16 +263,12 @@ type v2Observation struct {
 	// inspection reports them after planning, never as plan facts.
 	yardAttribution []RedactedDecision
 	// unattributed is set when any yard-scoped finding could not be attributed.
-	unattributed                     bool
-	activationPending                []v2PendingActivation
-	activationObservationFailure     error
-	observationScope                 Fingerprint
-	activationFixed                  bool
-	prospectiveSettings              V2SettingsSnapshotView
-	sourceActivationView             *V2SourceActivationView
-	sourceActivationPrepared         bool
-	sourceActivationCheckpointSource Fingerprint
-	replacement                      *JournalReplacement
+	unattributed                 bool
+	activationPending            []v2PendingActivation
+	activationObservationFailure error
+	observationScope             Fingerprint
+	activationFixed              bool
+	replacement                  *JournalReplacement
 }
 
 type v2ActivationScope struct {
@@ -295,9 +288,6 @@ type settingsRecoveryV1 struct {
 }
 
 func NewV2Transition(options V2Options) (*V2Transition, error) {
-	if options.Ingress != nil && nilV2Adapter(options.Ingress) {
-		return nil, invalid("typed nil migration adapter")
-	}
 	for _, reconciler := range options.Reconcilers {
 		if nilV2Adapter(reconciler) {
 			return nil, invalid("nil or typed nil activation reconciler")
@@ -327,14 +317,6 @@ func NewV2Transition(options V2Options) (*V2Transition, error) {
 	}
 	if err := options.Releases.Validate(); err != nil {
 		return nil, err
-	}
-	if options.SourceIngress != nil {
-		if err := options.SourceIngress.Validate(); err != nil {
-			return nil, err
-		}
-		if options.Ingress == nil {
-			return nil, errors.New("source ingress descriptor has no compatibility adapter")
-		}
 	}
 	if options.Replacement != nil {
 		if err := options.Replacement.Validate(); err != nil {
@@ -402,7 +384,6 @@ func NewV2Transition(options V2Options) (*V2Transition, error) {
 	}
 	options.RegistryPayload = slices.Clone(options.RegistryPayload)
 	options.Releases.Previous = cloneReleaseID(options.Releases.Previous)
-	options.SourceIngress = cloneSourceIngressRequest(options.SourceIngress)
 	options.RollbackTarget = cloneRollbackTarget(options.RollbackTarget)
 	options.InheritedSettingIDs = slices.Clone(options.InheritedSettingIDs)
 	options.Reconcilers = slices.Clone(options.Reconcilers)
@@ -591,7 +572,7 @@ func (transition *V2Transition) preflightConverge(
 		current.Goal.Direction == DirectionActivateTarget && transition.options.Direction == DirectionActivateTarget &&
 		current.ArtifactDigest == transition.options.ArtifactDigest &&
 		current.RegistryDigest == transition.registryDigest && current.CatalogDigest == transition.catalog.Digest() &&
-		current.SourceIngress == nil && transition.options.SourceIngress == nil &&
+		current.SourceIngress == nil &&
 		transition.options.Replacement == nil {
 		state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 		if err != nil {
@@ -1051,12 +1032,6 @@ func (transition *V2Transition) Converge(
 			return outcome, convergeErr
 		}
 	}
-	if observation.sourceActivationPrepared {
-		if outcome, err := transition.verifyPreparedSourceActivation(ctx, observation, *journal); err != nil || outcome.Code != "" {
-			return outcome, err
-		}
-	}
-
 	if transition.options.Releases.From == transition.options.Releases.Target {
 		if journal.Checkpoint == JournalAuthorized || journal.Checkpoint == JournalMigrating {
 			journal.Checkpoint = JournalTargetActive
@@ -1121,12 +1096,8 @@ func (transition *V2Transition) Converge(
 		}
 	}
 	if journal.Checkpoint == JournalReconciling {
-		var expectedActivation []v2ActivationScope
-		if observation.sourceActivationPrepared || !pendingSourceActivationWork(observation) {
-			expectedActivation = observation.activationScope
-		}
 		outcome, pending, reconcileErr := transition.reconcileActivation(
-			ctx, *journal, expectedActivation,
+			ctx, *journal, observation.activationScope,
 		)
 		if reconcileErr != nil || outcome.Code != "" {
 			return outcome, reconcileErr
@@ -1546,8 +1517,7 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 	// later finding needs the history that one of them refuses.
 	var historyBlocker *Blocker
 	if historyCause != nil && !(ledgerAbsent && transition.initialLedgerAdmitted(observation)) {
-		_, blocker := RetiredHistoryOwner(historyCause, journal, links, transition.options.Releases.Target,
-			transition.options.SourceIngress != nil)
+		_, blocker := RetiredHistoryOwner(historyCause, journal, links, transition.options.Releases.Target)
 		historyBlocker = &blocker
 	}
 	if rollbackBlocker != nil || historyBlocker != nil {
@@ -1843,7 +1813,7 @@ func (transition *V2Transition) newerReleaseReplacementBlockers(observation v2Ob
 	if err := transition.store.validateCurrentSupersession(*journal); err != nil {
 		refuse(CodeRecoveryAmbiguous, "protected recovery evidence is invalid or inconsistent")
 	}
-	if transition.options.SourceIngress != nil || journal.SourceIngress != nil {
+	if journal.SourceIngress != nil {
 		refuse(CodeRecoveryAmbiguous, "a newer release cannot replace an unfinished source migration")
 	}
 	if transition.options.Direction != DirectionActivateTarget || journal.Goal.Direction != DirectionActivateTarget {
@@ -1918,7 +1888,11 @@ func (transition *V2Transition) canReplacePreActivationJournal(
 			return false
 		}
 	}
-	return true
+	// A fresh plan has no import work, so it would drop a half-done source import.
+	return !slices.ContainsFunc(journal.Steps, func(step JournalStep) bool {
+		_, ingress := ingressOperationKindForIntent(PlannerStepIntent{ID: step.ID, Migration: step.Migration, Resource: step.Resource})
+		return ingress
+	})
 }
 
 func (transition *V2Transition) checkpointSourceCompatibilityBlocker(observation v2Observation) (*Blocker, error) {
@@ -1958,30 +1932,6 @@ func (transition *V2Transition) observeFresh(
 	if blocker != nil {
 		observation.blockers = append(observation.blockers, *blocker)
 		return nil
-	}
-	var ingressAfterSettings *V2IngressOperation
-	var settingsView V2SettingsSnapshotView
-	if transition.options.Ingress != nil {
-		ingress, inspectErr := transition.options.Ingress.Inspect(ctx, nil)
-		if inspectErr != nil {
-			return inspectErr
-		}
-		ingress, inspectErr = normalizeV2IngressInspection(ingress)
-		if inspectErr != nil {
-			return inspectErr
-		}
-		observation.decisions = append(observation.decisions, ingress.Decisions...)
-		observation.blockers = append(observation.blockers, ingress.Blockers...)
-		settingsView = ingress.Prospective
-		for index := range ingress.Operations {
-			operation := ingress.Operations[index]
-			if operation.Kind == V2SourceEntrypoints {
-				copy := operation
-				ingressAfterSettings = &copy
-			} else {
-				transition.appendFreshIngressWork(observation, operation)
-			}
-		}
 	}
 	pending, err := transition.registry.PendingPath(observation.ledger)
 	if err != nil {
@@ -2035,25 +1985,7 @@ func (transition *V2Transition) observeFresh(
 		ledger = advanced
 		ledgerSnapshot = protectedSnapshotFromPayload(payload)
 	}
-	if ingressAfterSettings != nil {
-		transition.appendFreshIngressWork(observation, *ingressAfterSettings)
-	}
-	observation.prospectiveSettings = settingsView
-	transition.retainSourceActivationView(observation, settingsView)
 	return nil
-}
-
-func (transition *V2Transition) appendFreshIngressWork(
-	observation *v2Observation,
-	operation V2IngressOperation,
-) {
-	intent := ingressIntent(operation)
-	_, _, _, _, class := ingressOperationIDs(operation.Kind)
-	observation.intents = append(observation.intents, intent)
-	observation.observations = append(observation.observations, ResourceObservation{
-		Resource: intent.Resource, Class: class, Fingerprint: operation.Expected,
-	})
-	observation.work = append(observation.work, ingressMigrationWork(intent, operation, V2IngressBinding{}))
 }
 
 func (transition *V2Transition) observeResume(
@@ -2070,76 +2002,23 @@ func (transition *V2Transition) observeResume(
 			Retry:   "run yard update --check",
 		})
 	}
-	ingressBinding := V2IngressBinding{
-		Transaction: journal.Transaction, Plan: journal.AuthorizationPlan,
-		Releases: journal.Releases, Steps: ingressStepBindings(journal.Steps),
-	}
-	var ingressPlan V2IngressInspection
-	var err error
-	if transition.options.Ingress != nil {
-		ingressPlan, err = transition.options.Ingress.Inspect(ctx, &ingressBinding)
-		if err != nil {
-			return err
-		}
-		ingressPlan, err = normalizeV2IngressInspection(ingressPlan)
-		if err != nil {
-			return err
-		}
-		observation.blockers = append(observation.blockers, ingressPlan.Blockers...)
-	}
-	observation.prospectiveSettings = ingressPlan.Prospective
 	ledgerEdges, reconstructErr := ledgerTrace(transition.registry, observation.ledger, journal.Steps)
 	if reconstructErr != nil {
 		return reconstructErr
 	}
-	plannedIngress := make(map[V2IngressOperationKind]V2IngressOperation, len(ingressPlan.Operations))
-	for _, operation := range ingressPlan.Operations {
-		plannedIngress[operation.Kind] = operation
-	}
-	journalIngress := make(map[V2IngressOperationKind]struct{})
 	for _, step := range journal.Steps {
 		intent := PlannerStepIntent{
 			ID: step.ID, Migration: step.Migration, Resource: step.Resource,
 			Decision: step.Decision, Expected: step.Expected, Desired: step.Desired,
 		}
 		observation.intents = append(observation.intents, intent)
-		if kind, valid := ingressOperationKindForIntent(intent); valid {
-			operation, planned := plannedIngress[kind]
-			if !planned || operation.Decision != step.Decision ||
-				operation.Expected != step.Expected || operation.Desired != step.Desired ||
-				(step.Checkpoint != StepIntent &&
-					(step.Evidence == nil || operation.Static != step.Evidence.Recovery)) ||
-				transition.options.Ingress == nil {
-				observation.blockers = append(observation.blockers, Blocker{
-					Code: CodePlanStale, Resource: step.Resource,
-					Message: "the journaled ingress operation cannot be reconstructed exactly",
-					Retry:   "run yard update --check",
-				})
-				continue
-			}
-			bound, bindErr := ingressStep(ingressBinding, operation)
-			if bindErr != nil {
-				return bindErr
-			}
-			actual, observeErr := transition.options.Ingress.Observe(ctx, bound)
-			if observeErr != nil || (actual != step.Expected && actual != step.Desired) {
-				observation.blockers = append(observation.blockers, Blocker{
-					Code: CodeMigrationStale, Resource: step.Resource,
-					Message: "the journaled ingress operation changed outside the authorized transition",
-					Retry:   "run yard update --check",
-				})
-				continue
-			}
-			journalIngress[kind] = struct{}{}
-			_, _, _, scope, class := ingressOperationIDs(kind)
-			observation.decisions = append(observation.decisions, RedactedDecision{
-				Resource: step.Resource, Scope: scope,
-				Decision: step.Decision, Result: "journaled",
+		if _, ingress := ingressOperationKindForIntent(intent); ingress {
+			// No supported release writes these steps, and this engine has no work for them.
+			observation.blockers = append(observation.blockers, Blocker{
+				Code: CodePlanStale, Resource: step.Resource,
+				Message: "the journaled ingress operation cannot be reconstructed exactly",
+				Retry:   "run yard update --check",
 			})
-			observation.observations = append(observation.observations, ResourceObservation{
-				Resource: step.Resource, Class: class, Fingerprint: actual,
-			})
-			observation.work = append(observation.work, ingressMigrationWork(intent, operation, ingressBinding))
 			continue
 		}
 		migration, exists := transition.migration(step.Migration)
@@ -2161,18 +2040,6 @@ func (transition *V2Transition) observeResume(
 		}
 		return invalid("journal step %q has no compiled work", step.ID)
 	}
-	for kind := range plannedIngress {
-		if _, authorized := journalIngress[kind]; !authorized {
-			_, _, resource, _, _ := ingressOperationIDs(kind)
-			observation.blockers = append(observation.blockers, Blocker{
-				Code: CodePlanStale, Resource: resource,
-				Message: "a new ingress impact appeared after authorization",
-				Retry:   "run yard update --check",
-			})
-		}
-	}
-	observation.prospectiveSettings = ingressPlan.Prospective
-	transition.retainSourceActivationView(observation, ingressPlan.Prospective)
 	return nil
 }
 
@@ -2191,28 +2058,8 @@ func (transition *V2Transition) convergeStep(
 	}
 	index, work := bound.index, bound.work
 	step := &journal.Steps[index]
-	if work.kind() == v2IngressWork {
-		binding := V2IngressBinding{
-			Transaction: journal.Transaction, Plan: journal.AuthorizationPlan,
-			Releases: journal.Releases, Steps: ingressStepBindings(journal.Steps),
-		}
-		binding.Releases.Previous = cloneReleaseID(binding.Releases.Previous)
-		work.ingressRecipe().binding = binding
-	}
-	var recovery Fingerprint
-	if work.kind() == v2IngressWork && work.ingressRecipe() != nil &&
-		work.ingressRecipe().operation.Kind == V2LegacyV1Import {
-		recovery = work.ingressRecipe().operation.Static
-		if err := validateFingerprint(recovery, "legacy ingress static fingerprint"); err != nil {
-			return Outcome{}, err
-		}
-		if step.Checkpoint != StepIntent &&
-			(step.Evidence == nil || step.Evidence.Recovery != recovery) {
-			return Outcome{}, invalid("journaled migration recovery binding is missing or stale")
-		}
-	}
 	if step.Checkpoint == StepIntent {
-		evidence := evidenceFor(*journal, *step, EvidenceCaptured, step.Expected, recovery)
+		evidence := evidenceFor(*journal, *step, EvidenceCaptured, step.Expected, "")
 		if err := transition.persistEvidence(evidence); err != nil {
 			return Outcome{}, err
 		}
@@ -2234,17 +2081,6 @@ func (transition *V2Transition) convergeStep(
 		}
 		if actual == step.Expected {
 			switch work.kind() {
-			case v2IngressWork:
-				stepRequest, requestErr := transition.ingressStepForWork(work)
-				if requestErr != nil {
-					return Outcome{}, requestErr
-				}
-				if err := transition.options.Ingress.Apply(ctx, stepRequest); err != nil {
-					return Outcome{}, err
-				}
-				if err := transition.inject("after-source-" + string(stepRequest.Kind) + "-apply"); err != nil {
-					return Outcome{}, err
-				}
 			case v2LedgerWork:
 				if err := work.ledgerRecipe().edge.Validate(); err != nil {
 					return Outcome{}, invalid("%v", err)
@@ -2302,7 +2138,7 @@ func (transition *V2Transition) convergeStep(
 				"a migration resource differs from both expected and desired state",
 				"run yard update --check"), nil
 		}
-		evidence := evidenceFor(*journal, *step, EvidenceApplied, step.Desired, recovery)
+		evidence := evidenceFor(*journal, *step, EvidenceApplied, step.Desired, "")
 		if err := transition.persistEvidence(evidence); err != nil {
 			return Outcome{}, err
 		}
@@ -2322,47 +2158,9 @@ func (transition *V2Transition) convergeStep(
 				"a migration resource failed typed verification",
 				"run yard update --check"), nil
 		}
-		if work.kind() == v2IngressWork {
-			stepRequest, requestErr := transition.ingressStepForWork(work)
-			if requestErr != nil {
-				return Outcome{}, requestErr
-			}
-			if err := transition.options.Ingress.Verify(ctx, stepRequest); err != nil {
-				return Outcome{}, err
-			}
-			actual, err = transition.workFingerprint(ctx, work, *journal)
-			if err != nil {
-				return Outcome{}, err
-			}
-			if actual != step.Desired {
-				return v2OperatorOutcome(links, journal.Goal.Target,
-					transactionIDPointer(journal.Transaction), CodeVerificationFailed,
-					"a source operation failed typed verification",
-					"run yard update --check"), nil
-			}
-		}
-		evidence := evidenceFor(*journal, *step, EvidenceVerified, step.Desired, recovery)
+		evidence := evidenceFor(*journal, *step, EvidenceVerified, step.Desired, "")
 		if err := transition.persistEvidence(evidence); err != nil {
 			return Outcome{}, err
-		}
-		if work.kind() == v2IngressWork && work.ingressRecipe() != nil &&
-			work.ingressRecipe().operation.Kind == V2LegacyV1Import {
-			if journal.Releases.Previous == nil {
-				return Outcome{}, invalid("legacy import compatibility evidence has no previous release")
-			}
-			payload, marshalErr := MarshalCompatibilityEvidence(CompatibilityEvidence{
-				SchemaVersion: CompatibilityEvidenceSchemaV1,
-				Kind:          V2LegacyV1Import,
-				Identity:      recovery,
-				From:          journal.Releases.From,
-				Previous:      *journal.Releases.Previous,
-			})
-			if marshalErr != nil {
-				return Outcome{}, marshalErr
-			}
-			if err := transition.store.CreateCompatibilityEvidence(recovery, payload); err != nil {
-				return Outcome{}, err
-			}
 		}
 		step.Checkpoint, step.Evidence = StepVerified, &evidence
 		if err := transition.persistJournal(journal, journalSnapshot); err != nil {
@@ -2417,7 +2215,6 @@ func (transition *V2Transition) newJournal(
 		RegistryDigest: transition.registryDigest, CatalogDigest: transition.catalog.Digest(),
 		ObservationScope:    observation.observationScope,
 		AuthorizationDigest: fingerprintPayload([]byte(authorization)),
-		SourceIngress:       cloneSourceIngressRequest(transition.options.SourceIngress),
 		Checkpoint:          JournalAuthorized, Steps: steps,
 	}
 	record.IntentDigest = bindJournalIntent(
@@ -2527,19 +2324,6 @@ func (transition *V2Transition) workFingerprint(
 	journal JournalRecord,
 ) (Fingerprint, error) {
 	switch work.kind() {
-	case v2IngressWork:
-		step, err := transition.ingressStepForWork(work)
-		if err != nil {
-			return "", err
-		}
-		actual, err := transition.options.Ingress.Observe(ctx, step)
-		if err != nil {
-			return "", err
-		}
-		if err := validateFingerprint(actual, "ingress actual fingerprint"); err != nil {
-			return "", err
-		}
-		return actual, nil
 	case v2LedgerWork:
 		snapshot, _, err := transition.readLedgerSemanticSnapshot()
 		if err != nil {
@@ -2549,13 +2333,6 @@ func (transition *V2Transition) workFingerprint(
 	default:
 		return "", invalid("unknown v2 migration work kind")
 	}
-}
-
-func (transition *V2Transition) ingressStepForWork(work v2Work) (V2IngressStep, error) {
-	if transition.options.Ingress == nil || work.ingressRecipe() == nil || work.ingressRecipe() == nil {
-		return V2IngressStep{}, invalid("ingress work is unavailable")
-	}
-	return ingressStep(work.ingressRecipe().binding, work.ingressRecipe().operation)
 }
 
 func (transition *V2Transition) migration(id string) (MigrationDefinitionV2, bool) {
@@ -2634,7 +2411,7 @@ func (transition *V2Transition) observeActivation(
 		id := ids[index]
 		if index == observed {
 			observed = index + 1
-			if observation.prospectiveSettings == nil && concurrent(reconciler) {
+			if concurrent(reconciler) {
 				for observed < len(results) && concurrent(transition.options.Reconcilers[observed]) {
 					observed++
 				}
@@ -2650,8 +2427,6 @@ func (transition *V2Transition) observeActivation(
 					})
 				}
 				workers.Wait()
-			} else if prospective, ok := reconciler.(V2ProspectiveActivationObserver); ok && observation.prospectiveSettings != nil {
-				results[index].actual, results[index].err = prospective.ObserveProspective(ctx, transition.options.Releases, observation.links, observation.prospectiveSettings)
 			} else {
 				results[index].actual, results[index].err = reconciler.Observe(ctx, transition.options.Releases, observation.links)
 			}

@@ -33,8 +33,8 @@ func pairedRegisteredOwners(t *testing.T) (*RegisteredYardMigration, *Registered
 		testkit.WriteFile(t, filepath.Join(physicalRoot, "scripts", name), body, 0700)
 	}
 	original := owner.LoadTargets
-	owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-		targets, err := original(ctx, view)
+	owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+		targets, err := original(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -44,9 +44,6 @@ func pairedRegisteredOwners(t *testing.T) (*RegisteredYardMigration, *Registered
 			defaults["SAMPLE_HOST"] = "localhost"
 
 			snapshot, err := config.ReadPersistentFileSnapshot(owner.ConfigHome, path)
-			if view != nil {
-				snapshot, err = view.ReadSnapshot(path)
-			}
 			if err != nil {
 				return nil, err
 			}
@@ -178,8 +175,8 @@ func TestRegisteredDesiredIgnoresVMRestartOutputs(t *testing.T) {
 				owner = tmp
 			}
 			original := owner.LoadTargets
-			owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-				targets, err := original(ctx, view)
+			owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+				targets, err := original(ctx)
 				for index := range targets {
 					targets[index].Loaded.Context.YardKind = domain.YardVM
 					targets[index].Runtime.Yard.YardKind = domain.YardVM
@@ -231,8 +228,8 @@ func TestRegisteredMigrationBindsNonClockVMDrift(t *testing.T) {
 					owner = tmp
 				}
 				original := owner.LoadTargets
-				owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-					targets, err := original(ctx, view)
+				owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+					targets, err := original(ctx)
 					if !container {
 						for index := range targets {
 							targets[index].Loaded.Context.YardKind = domain.YardVM

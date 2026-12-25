@@ -142,7 +142,7 @@ func TestIntegrationApplyStepRendersAtActivationBoundary(t *testing.T) {
 		t.Fatal("inventory apply was expected to fail")
 	}
 	boundary := materializedConfigActivationError{
-		cause: &integrationActivationFailure{cause: cause, stage: "apply", projected: true},
+		cause: &integrationActivationFailure{cause: cause, stage: "apply"},
 		yard:  "sample", phase: "integrations", action: "reconcile", command: "integration status",
 	}
 	message, retry := boundary.ActivationDiagnostic()

@@ -75,7 +75,7 @@ func (activationIntegrationExecutor) Exec(_ context.Context, _, _ string, reques
 }
 
 func TestIntegrationActivationRetainsApprovalAcrossSiblingDashboardPublication(t *testing.T) {
-	for _, scenario := range []string{"authorized route", "projected route", "unexpected route", "foreign baseline", "foreign device", "partial tuple", "mount drift", "identity drift", "unrelated config", "desired scope", "changed desired port", "inventory drift", "sibling not ready"} {
+	for _, scenario := range []string{"authorized route", "unexpected route", "foreign baseline", "foreign device", "partial tuple", "mount drift", "identity drift", "unrelated config", "desired scope", "changed desired port", "inventory drift", "sibling not ready"} {
 		t.Run(scenario, func(t *testing.T) {
 			cliFixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 			root, environment := cliFixture.Root, cliFixture.Environment
@@ -135,9 +135,9 @@ func TestIntegrationActivationRetainsApprovalAcrossSiblingDashboardPublication(t
 				t.Fatalf("ordinary integration guard admitted sibling or unrelated drift: %v", freshErr)
 			}
 			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, InitPlatform: runtime})
-			reconciler := &materializedConfigActivationReconciler{projectedIntegrationPlans: scenario == "projected route", integrationPlans: map[string]reconcileruntime.IntegrationPlan{"default": approved}}
+			reconciler := &materializedConfigActivationReconciler{integrationPlans: map[string]reconcileruntime.IntegrationPlan{"default": approved}}
 			err = reconciler.reconcileIntegrationTarget(context.Background(), program, configTarget{Name: "default", Loaded: loaded})
-			if scenario == "authorized route" || scenario == "projected route" {
+			if scenario == "authorized route" {
 				if err != nil {
 					t.Fatalf("authorized sibling publication invalidated integrations: %v", err)
 				}
@@ -248,7 +248,7 @@ func (changedActivationInventory) Exec(ctx context.Context, project, instance st
 }
 
 func TestIntegrationActivationFailureBoundaries(t *testing.T) {
-	for _, stage := range []string{"lock", "legacy-adoption", "observe-fresh", "compare-projected", "compare-exact", "apply"} {
+	for _, stage := range []string{"lock", "legacy-adoption", "observe-fresh", "compare-exact", "apply"} {
 		t.Run(stage, func(t *testing.T) {
 			cliFixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 			root, configHome, environment := cliFixture.Root, cliFixture.ConfigHome, cliFixture.Environment
@@ -262,7 +262,6 @@ func TestIntegrationActivationFailureBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			projected := stage != "compare-exact" && stage != "legacy-adoption"
 			switch stage {
 			case "lock":
 				lock := filepath.Join(configHome, "generated/integration-locks/default.lock")
@@ -276,15 +275,14 @@ func TestIntegrationActivationFailureBoundaries(t *testing.T) {
 				runtime.Executor = &testkit.Incus{Err: errors.New("private-sentinel")}
 			case "observe-fresh":
 				incus.Err = errors.New("private-sentinel")
-			case "compare-projected", "compare-exact":
+			case "compare-exact":
 				approved.Fingerprint = "private-sentinel"
 			case "apply":
 				// Fail the apply observation after a successful fresh comparison.
 				runtime.Executor = &activationApplyFailureExecutor{activationIntegrationExecutor: activationIntegrationExecutor{}}
 			}
 			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, InitPlatform: runtime})
-			reconciler := &materializedConfigActivationReconciler{projectedIntegrationPlans: projected,
-				integrationPlans: map[string]reconcileruntime.IntegrationPlan{"default": approved}}
+			reconciler := &materializedConfigActivationReconciler{integrationPlans: map[string]reconcileruntime.IntegrationPlan{"default": approved}}
 			err = reconciler.reconcileIntegrationTarget(context.Background(), program, configTarget{Name: "default", Loaded: loaded})
 			if err == nil {
 				t.Fatal("injected failure was accepted")

@@ -109,19 +109,16 @@ func TestLedgerWorkRejectsReorderedForeignRegistry(t *testing.T) {
 	}
 }
 
-// Source ingress and the ledger migration share one journal: a fresh process
-// resumes from every durable cut between them, under legacy and checkpointed
-// history, without reopening completed work.
-func TestV2SourceAndLedgerFrontierResumesAtDurableCuts(t *testing.T) {
+// A fresh process resumes from every durable cut of the ledger migration, under
+// legacy and checkpointed history, without reopening completed work.
+func TestV2LedgerFrontierResumesAtDurableCuts(t *testing.T) {
 	for _, checkpointed := range []bool{false, true} {
 		for _, cut := range []struct {
 			name, point string
 			occurrence  int
 		}{
-			{"captured-import", "after-step-evidence", 1},
-			{"captured-ledger", "after-step-evidence", 2},
+			{"captured-ledger", "after-step-evidence", 1},
 			{"applied-ledger", "after-ledger-cas", 1},
-			{"captured-entrypoints", "after-step-evidence", 3},
 			{"reconciling", "after-reconciling", 1},
 		} {
 			name := "legacy/"
@@ -129,7 +126,7 @@ func TestV2SourceAndLedgerFrontierResumesAtDurableCuts(t *testing.T) {
 				name = "checkpoint/"
 			}
 			t.Run(name+cut.name, func(t *testing.T) {
-				transition, configHome, _ := v2TransitionFixture(t, nil)
+				transition, _, _ := v2TransitionFixture(t, nil)
 				oldPayload := v2RegistryPayloadBeforeVehicle()
 				oldRegistry, oldDigest, err := ParseRegistryV2(oldPayload, BuiltinCapabilityCatalog())
 				if err != nil {
@@ -160,18 +157,7 @@ func TestV2SourceAndLedgerFrontierResumesAtDurableCuts(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				source := &v2IngressFixture{
-					inspection: V2IngressInspection{
-						Operations: []V2IngressOperation{
-							{Kind: V2SourceImport, Decision: DecisionCanonicalize, Expected: digestB, Desired: digestC},
-							{Kind: V2SourceEntrypoints, Decision: DecisionCanonicalize, Expected: digestC, Desired: digestA},
-						},
-						Prospective: v2DiskSettingsView{configHome: configHome, yards: []string{"hermes"}},
-					},
-					actual: map[V2IngressOperationKind]Fingerprint{V2SourceImport: digestB, V2SourceEntrypoints: digestC},
-				}
 				options := transition.options
-				options.Ingress = source
 				options.MigrationCheckpoint = checkpointed
 				options.SourceMigrationCheckpoint = true
 				seen := 0
@@ -221,9 +207,6 @@ func TestV2SourceAndLedgerFrontierResumesAtDurableCuts(t *testing.T) {
 				state, err := fresh.store.ReadMigrationLedger(registry, digest)
 				if err != nil || state.Ledger.Domains["power-metadata"].Epoch != 4 || state.Ledger.Domains["settings"].Epoch != 3 {
 					t.Fatalf("resumed ledger: %+v %v", state.Ledger, err)
-				}
-				if source.actual[V2SourceImport] != digestC || source.actual[V2SourceEntrypoints] != digestA {
-					t.Fatalf("source work did not finish: %v", source.actual)
 				}
 			})
 		}
