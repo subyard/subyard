@@ -19,6 +19,21 @@
 - During the update from an older release, that release still drives the update: after Ctrl+C the
   prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
 
+### Installation without `jq`
+
+- The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they
+  are missing, and its plan names every package before it asks. Without `apt` it names the packages
+  that you need to install.
+- On a set-up host that lacks one of these packages, the next `yard init` can ask for root once to
+  install it. Before, a missing `jq` stopped every changing command, also `yard init`, with a message
+  about credential timer files. Now `yard init`, `yard stop` and `yard shell` run without `jq`, and
+  the other commands that change a yard name the `yard init` that installs it.
+- An update of a set-up host from which `jq` was removed, and `yard teardown`, are refused before any
+  change, with the command that installs it. The updater of an older release still needs `jq`, and
+  its `yard init` does not install it. On a computer without Incus, this release needs `jq` for neither.
+- The installer no longer loads Python modules from the directory in which you run it.
+- `yard check --host` and `host.check` name the packages that `yard init` will install.
+
 ### Oldest release for a direct update
 
 - `yard update` and the installer now accept a direct update only from 0.36.0 or newer, the oldest

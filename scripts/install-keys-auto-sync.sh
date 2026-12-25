@@ -68,7 +68,9 @@ UNIT
 }
 
 render_receipt() {
-  jq -n --arg yard "$YARD_BIN" '{schema:1,yard:$yard}'
+  # Without jq: the release gate checks this receipt before init can install jq.
+  python3 -I -X utf8 -c 'import json, sys
+print(json.dumps({"schema": 1, "yard": sys.argv[1]}, indent=2, ensure_ascii=False))' "$YARD_BIN"
 }
 
 publish_receipt() {

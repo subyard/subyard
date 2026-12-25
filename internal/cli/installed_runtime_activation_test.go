@@ -550,3 +550,13 @@ func TestProfileRuntimeReconcileLeavesUnfinishedFactsToCoreRefresh(t *testing.T)
 		t.Fatalf("unfinished facts stopped the release retry: %v", err)
 	}
 }
+
+type refusingReconciler struct{}
+
+func (refusingReconciler) ID() string { return "other-runtime" }
+func (refusingReconciler) Observe(context.Context, releasetransition.ReleasePair, releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
+	return releasetransition.V2ActivationObservation{}, errors.New("another refusal")
+}
+func (refusingReconciler) Reconcile(context.Context, releasetransition.ReleaseLinks) error {
+	return errors.New("applied a refused plan")
+}

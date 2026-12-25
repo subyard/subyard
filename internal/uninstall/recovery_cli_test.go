@@ -20,6 +20,7 @@ import (
 // observation after the cut, so Fail mode leaves what a crash at that point would.
 func TestStoreRemovalResumesAtEveryInterruption(t *testing.T) {
 	t.Setenv("PATH", testkit.TempDir(t))
+	t.Setenv("INCUS_DIR", filepath.Join(testkit.TempDir(t), "none")) // no local installation
 	type state struct {
 		store uninstall.RecoveryStore
 		plan  uninstall.RecoveryPlan
@@ -114,6 +115,7 @@ func TestStoreRemovalResumesAtEveryInterruption(t *testing.T) {
 // moving the plan to the new owner lock leaves a plan the next boot resumes.
 func TestRebootResumesAtEveryInterruption(t *testing.T) {
 	t.Setenv("PATH", testkit.TempDir(t))
+	t.Setenv("INCUS_DIR", filepath.Join(testkit.TempDir(t), "none")) // no local installation
 	type state struct {
 		store uninstall.RecoveryStore
 		home  string
