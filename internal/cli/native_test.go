@@ -5631,10 +5631,10 @@ func TestRollbackPreparationIsPresentedAsItsOwnResult(t *testing.T) {
 		!strings.Contains(output, "Status: migration-required") || !strings.Contains(output, "Next: run yard update --rollback") {
 		t.Fatalf("preparation output = %q", output)
 	}
-	if err := program.beginUpdateHistory(domain.OperationPlan{OperationID: "op-1"}, execution); err != nil || execution.history != nil {
+	if err := program.beginUpdateHistory(t.Context(), domain.OperationPlan{OperationID: "op-1"}, execution); err != nil || execution.history != nil {
 		t.Fatalf("preparation began update history: %v", err)
 	}
-	if err := program.recordUpdateTerminal([]string{"--rollback"}, "op-1", "confirmation", "declined", "operator_declined", execution); err != nil {
+	if err := program.recordUpdateTerminal(t.Context(), []string{"--rollback"}, "op-1", "confirmation", "declined", "operator_declined", execution); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {

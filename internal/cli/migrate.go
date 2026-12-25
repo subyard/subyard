@@ -54,7 +54,7 @@ func (cli *CLI) runCurrentMigration(ctx context.Context, definition command.Defi
 		return 1
 	}
 	if !cli.noAudit() {
-		cli.audit(definition.Name, arguments, "", "")
+		cli.audit(ctx, definition.Name, arguments, "", "")
 	}
 	prepared, err := cli.prepareCommand(ctx, prepareCommandRequest{
 		Loaded: loaded, Definition: definition, Arguments: arguments,

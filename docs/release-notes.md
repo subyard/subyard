@@ -51,6 +51,12 @@
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.
 
+### Waiting behind another command
+
+- A `yard` command that waits for another one on the same host says so after a second, instead of
+  staying silent.
+- Ctrl+C ends that wait. `yard update` and `yard rpc --stdio` used to ignore it.
+
 ### `yard init --continue-legacy` removed
 
 - `--continue-legacy` is gone. A yard that was initialized with it needs nothing special: after the

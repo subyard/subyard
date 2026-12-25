@@ -541,7 +541,7 @@ func (prepared *preparedCommand) consume(ctx context.Context) (func(), error) {
 	return prepared.lifecycle.Consume(ctx, prepared.scope, func() {
 		if prepared.release != nil {
 			if _, tracked := updateDirection(prepared.release.prepared.Action); tracked {
-				prepared.CLI.recordInterruptedUpdateConfirmation(prepared)
+				prepared.CLI.recordInterruptedUpdateConfirmation(ctx, prepared)
 			}
 		}
 	})
@@ -1210,7 +1210,7 @@ func (prepared *preparedCommand) prepareUpdate(ctx context.Context, _ *initBoots
 		return execution.prepared.Action, domain.ActionDelta{Changed: execution.prepared.Changed, Consequences: execution.prepared.Consequences}, nil
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, _ io.Writer) (domain.AdapterResult, error) {
-		if err := prepared.CLI.beginUpdateHistory(prepared.Plan, execution); err != nil {
+		if err := prepared.CLI.beginUpdateHistory(ctx, prepared.Plan, execution); err != nil {
 			return domain.AdapterResult{}, fmt.Errorf("create update history: %w", err)
 		}
 		result, runErr := prepared.CLI.executeRelease(ctx, orchestrator, prepared.Plan, execution)
