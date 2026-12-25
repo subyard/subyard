@@ -1385,6 +1385,43 @@ peer_credentials() {
     || die 'revoked cross-owner credential remains materialized'
   "$PEER_YARD_ENTRY" remote remove peer --yes >/dev/null
   printf 'ok: real cross-owner credential trust, sync and revoke\n'
+  peer_protected_input
+}
+
+# A program on the controller stores a value on the owner over its pinned SSH
+# connection. A connection cut before the last byte stores nothing; one cut
+# after it may have stored the value, once, and leaves the ledger writable.
+peer_protected_input() {
+  local value="$PEER_ROOT/protected-input" zone=p0-protected-input stored credential
+  printf 'synthetic\0protected\ninput\n' > "$value"; chmod 0600 "$value"
+  protected_input() { # mode label zone consumer
+    python3 "$ROOT/dev/e2e/protected-input-client.py" "$1" "$value" "$2" "$3" "$4" -- \
+      ssh -i "$PEER_SSH_DIR/id_ed25519" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+      -o UserKnownHostsFile="$PEER_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+      "dev@$PEER_IP" -- "$PEER_YARD_ENTRY" -Y default rpc --protected-input
+  }
+  peer_keys() { peer_ssh "dev@$PEER_IP" -- "$PEER_YARD_ENTRY" -Y default keys "$@"; }
+  protected_input cut-before p0-cut-before p0-cut-before none || die 'the owner refused the value before the cut'
+  protected_input cut-after p0-cut-after p0-cut-after none || die 'the owner refused the value before the cut'
+  # Both writes end by themselves; one that is still running would make the next plan stale.
+  for _ in $(seq 60); do
+    peer_ssh "dev@$PEER_IP" -- pgrep -f '[-]-protected-input' >/dev/null || break
+    sleep 1
+  done
+  protected_input store "$zone" "$zone" synthetic-consumer || die 'the owner did not store the protected input'
+  stored="$(peer_keys list)"
+  ! grep -Fq p0-cut-before <<<"$stored" || die 'a value with a missing byte was stored'
+  [ "$(grep -Fc p0-cut-after <<<"$stored")" -le 1 ] || die 'a value was stored twice after a lost connection'
+  credential="$(awk -F '\t' -v zone="$zone" '$8==zone {print $1}' <<<"$stored")"
+  [ -n "$credential" ] || die 'the protected input is not listed on the owner'
+  peer_keys materialize "$zone" --yes >/dev/null
+  [ "$(sha256sum < "$value")" = "$(peer_ssh "dev@$PEER_IP" -- cat \
+    "/home/dev/.cache/subyard-p0-$TOKEN/peer/consumer/fixture/$zone.env" | sha256sum)" ] \
+    || die 'the stored value differs from the protected input'
+  peer_keys revoke "$credential" --yes >/dev/null
+  peer_keys materialize "$zone" --yes >/dev/null
+  find "$value" -delete
+  printf 'ok: protected input over a pinned SSH connection, cut before and after its bytes\n'
 }
 
 peer_projects() {
