@@ -53,7 +53,7 @@ Errors distinguish confirmed contention (`busy`) from obsolete authority
 (`stale`), failed initialization/cleanup (`failed`, with adapter diagnostic codes)
 and unusable service/capacity (`unavailable`). Invalid state, failed transport or
 unknown outcomes must not be treated as busy. A client may retry only confirmed
-busy admission, with a finite caller-selected deadline and cancellation. Timeout
+busy admission, unless its [projection](#adapter-projections) below says otherwise, with a finite caller-selected deadline and cancellation. Timeout
 and cancellation do not start a worker, release another holder, or continue
 retrying in the background. Wait is bounded polling, without fairness or FIFO
 guarantees. Resource-specific capacity and validation errors remain immediate.
@@ -89,8 +89,10 @@ the broker checks it and captures the generation before stopping or reaping.
 A retained generation floor preserves removed idle slots' fences through pool
 shrink, growth and restart.
 All-quarantined capacity reports `unavailable`; occupied recoverable capacity
-reports `busy`. The existing client `--wait` retries only `busy`, and requester
-loss cancels admission.
+reports `busy`. The existing client `--wait` retries `busy` and, for at most 60
+seconds without an answer, a lost connection, because provisioning restarts the pool service. A retry
+cannot take a second slot: the pool refuses a credential that already has one. Requester loss cancels
+admission.
 
 OpenClaw's staging payload `status` and both staging CLI status views use
 `resource_type=staging-bot`, the configured bot lease key as `resource_id`,
