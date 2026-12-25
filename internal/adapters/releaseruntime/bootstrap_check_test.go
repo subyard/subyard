@@ -278,8 +278,8 @@ func writeLauncherTree(t *testing.T, root, launcher string) {
 	}
 }
 
-// A refusal that only follows from an earlier one is not a finding.
-func TestInstallerCheckLeavesOutFollowingRefusals(t *testing.T) {
+// A check whose facts are unknown reports nothing.
+func TestInstallerCheckConcludesOnlyFromKnownFacts(t *testing.T) {
 	setup := func(t *testing.T, tree, launcher string) (host installerHost, root string) {
 		host = newInstallerHost(t)
 		root = filepath.Join(host.home, tree)
@@ -301,19 +301,78 @@ func TestInstallerCheckLeavesOutFollowingRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Run("another runtime owns its source state", func(t *testing.T) {
+	t.Run("recovery metadata does not depend on the runtime", func(t *testing.T) {
 		host, root := setup(t, "other/releases/0.9.0-a", releaseLauncher)
 		testkit.WriteFile(t, filepath.Join(root, "bin", "yard-engine"), nil, 0o700)
 		if err := os.Symlink("releases/0.9.0-a", filepath.Join(host.home, "other", "current")); err != nil {
 			t.Fatal(err)
 		}
 		invalidRecovery(t, host)
+		// The metadata lies in the data directory, whichever runtime is selected.
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "other-runtime", "source-recovery-invalid")
+		// A pending recovery needs the active release of the runtime that is still to be selected.
+		recovery := filepath.Join(host.home, ".subyard", "recovery", "pre-go-source")
+		source := filepath.Join(host.home, "source")
+		if err := os.Mkdir(source, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(recovery, "source-install-manifest.json"), []byte(`{"schemaVersion":2,"dataHome":"`+
+			filepath.Join(host.home, ".subyard")+`","configHome":"`+filepath.Join(host.home, ".config", "subyard")+`","sourceRoot":"`+source+`"}`), 0o600)
+		testkit.WriteFile(t, filepath.Join(recovery, "transaction"), []byte("schema=1\nphase=prepared\nstep=none\n"), 0o600)
 		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "other-runtime")
+		expectRefusals(t, host.check([]string{"YARD_BIN_DIR=" + filepath.Join(host.home, "empty")}, "--version", "1.2.3"), "unsupported-source")
+		host.fake("jq", "")
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "other-runtime")
+	})
+	t.Run("a newer release counts only in the runtime to install", func(t *testing.T) {
+		host, root := setup(t, "other/releases/0.9.0-a", releaseLauncher)
+		testkit.WriteFile(t, filepath.Join(root, "bin", "yard-engine"), nil, 0o700)
+		host.fake("curl", `while [ "$1" != --dump-header ]; do shift; done
+case "${*: -1}" in
+  */releases/latest) printf 'HTTP/2 302\r\nLocation: https://github.com/Subyard/Subyard/releases/tag/v1.2.3\r\n\r\n' > "$2"; printf 302 ;;
+  *) printf 'HTTP/2 200\r\n\r\n' > "$2"; printf 200 ;;
+esac`)
+		runtimeRoot := filepath.Join(host.home, ".subyard", "runtime")
+		if err := os.MkdirAll(runtimeRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for link, target := range map[string]string{
+			filepath.Join(host.home, "other", "current"): "releases/0.9.0-a",
+			filepath.Join(runtimeRoot, "current"):        "releases/1.3.0-b",
+			filepath.Join(host.home, "linked"):           runtimeRoot,
+		} {
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expectRefusals(t, host.check(nil), "other-runtime")
+		noEntrypoints := []string{"YARD_BIN_DIR=" + filepath.Join(host.home, "empty")}
+		expectRefusals(t, host.check(noEntrypoints), "newer-release-installed")
+		expectRefusals(t, host.check(noEntrypoints, "--runtime-root", filepath.Join(host.home, "linked")), "unsafe-runtime-root")
 	})
 	t.Run("invalid recovery proves no source", func(t *testing.T) {
 		host, _ := setup(t, "checkout", releaseLauncher)
 		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "checkout-entrypoints")
 		invalidRecovery(t, host)
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "source-recovery-invalid")
+		if err := os.Chmod(filepath.Join(host.home, ".subyard"), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "unsafe-data-directory")
+	})
+	t.Run("an unreadable transaction is invalid metadata", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads every file")
+		}
+		host := newInstallerHost(t)
+		invalidRecovery(t, host)
+		recovery := filepath.Join(host.home, ".subyard", "recovery", "pre-go-source")
+		testkit.WriteFile(t, filepath.Join(recovery, "source-install-manifest.json"), []byte("{}"), 0o600)
+		testkit.WriteFile(t, filepath.Join(recovery, "transaction"), []byte("schema=1\nphase=complete\nstep=complete\n"), 0o600)
+		expectRefusals(t, host.check(nil, "--version", "1.2.3"))
+		if err := os.Chmod(filepath.Join(recovery, "transaction"), 0); err != nil {
+			t.Fatal(err)
+		}
 		expectRefusals(t, host.check(nil, "--version", "1.2.3"), "source-recovery-invalid")
 	})
 	t.Run("an unreadable runtime root shows no active release", func(t *testing.T) {

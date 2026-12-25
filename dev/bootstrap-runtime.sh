@@ -68,7 +68,10 @@ done
   || { printf 'bootstrap-runtime: --check inspects a full installation, not --publish-only\n' >&2; exit 2; }
 
 # An installation stops at its first refusal. --check collects every refusal it
-# can determine, so code after refuse must also be safe when it returns.
+# can determine, so code after refuse must also be safe when it returns. A check
+# reads facts, never other refusals: where a refusal leaves a fact unknown, the
+# fact's own variable says so and the checks that read it are skipped.
+# Bash before 4.4 needs the guarded form for an array that can be empty.
 refusal_codes=()
 refusal_texts=()
 refuse() { # <code> <exit status> <text>
@@ -80,7 +83,6 @@ refuse() { # <code> <exit status> <text>
   printf 'bootstrap-runtime: %s\n' "$3" >&2
   exit "$2"
 }
-refused() { [[ " ${refusal_codes[*]} " == *" $1 "* ]]; }
 
 # Apply the updater's rule and refuse unclaimed paths under shared parents.
 # Prints the normalized path, or fails and prints the reason.
@@ -154,11 +156,14 @@ if [ "$CHECK" = 0 ] && [ "${#missing_tools[@]}" != 0 ]; then
   printf 'bootstrap-runtime: %s is required\n' "${missing_tools[@]}" >&2
   exit 2
 fi
-has_tool() { [[ " ${missing_tools[*]} " != *" $1 "* ]]; }
+has_tool() { [[ " ${missing_tools[*]-} " != *" $1 "* ]]; }
+# Nothing is concluded from below a runtime root that is refused.
+active_release_known=1
 if has_tool python3; then
   if runtime_path="$(validate_ancestry "$RUNTIME_ROOT" 'runtime root')"; then
     RUNTIME_ROOT="$runtime_path"
   else
+    active_release_known=0
     refuse unsafe-runtime-root 1 "${runtime_path:-could not inspect the runtime root}"
   fi
 fi
@@ -389,6 +394,7 @@ if [ -L "$yard_link" ] && [ -L "$sy_link" ]; then
           SOURCE_INGRESS_CLASS=runtime
           printf -v other_runtime 'entrypoints belong to runtime %s; re-run with --runtime-root %q' \
             "$source_runtime" "$source_runtime"
+          active_release_known=0
           refuse other-runtime 1 "$other_runtime"
         fi
         ;;
@@ -402,67 +408,53 @@ fi
 source_recovery="$DATA_HOME/recovery/pre-go-source"
 source_manifest="$source_recovery/source-install-manifest.json"
 source_transaction="$source_recovery/transaction"
-source_known=1
-read_source_recovery() {
-  local source_recovery_state recovered_source physical_home physical_source
-  if [ ! -d "$source_recovery" ] || [ -L "$source_recovery" ] || [ ! -O "$source_recovery" ] ||
-     [ ! -f "$source_manifest" ] || [ -L "$source_manifest" ] || [ ! -O "$source_manifest" ] ||
-     [ ! -f "$source_transaction" ] || [ -L "$source_transaction" ] ||
-     [ ! -O "$source_transaction" ]; then
-    refuse source-recovery-invalid 1 'source recovery metadata is unsafe or invalid'
-    return 0
-  fi
-  { source_recovery_state="$(<"$source_transaction")"; } 2>/dev/null || source_recovery_state=''
-  case "$source_recovery_state" in
-    $'schema=1\nphase=complete\nstep=complete') ;;
+# Prints the source root of a pending recovery and nothing for a finished one.
+# Fails with 1 when the metadata is unsafe or invalid, with 2 without jq.
+pending_recovery_source() {
+  local file state root physical_home physical_source
+  [ -d "$source_recovery" ] && [ ! -L "$source_recovery" ] && [ -O "$source_recovery" ] || return 1
+  for file in "$source_manifest" "$source_transaction"; do
+    [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] && [ -r "$file" ] || return 1
+  done
+  state="$(<"$source_transaction")" || return 1
+  case "$state" in
+    $'schema=1\nphase=complete\nstep=complete') return 0 ;;
     $'schema=1\nphase=prepared\nstep=none'|\
     $'schema=1\nphase=applying\nstep=config-import'|\
     $'schema=1\nphase=applying\nstep=legacy-archive'|\
     $'schema=1\nphase=applying\nstep=state-migration'|\
     $'schema=1\nphase=applying\nstep=source-import-ready'|\
     $'schema=1\nphase=applying\nstep=shell-integration'|\
-    $'schema=1\nphase=applying\nstep=entrypoint-switch')
-      has_tool jq || { source_known=0; return 0; }
-      recovered_source="$(jq -er --arg data "$DATA_HOME" --arg config "$CONFIG_HOME" '
-        select(.schemaVersion == 2 and .dataHome == $data and .configHome == $config) |
-        .sourceRoot | select(type == "string" and startswith("/"))
-      ' "$source_manifest" 2>/dev/null)" || recovered_source=''
-      case "$recovered_source" in
-        *$'\n'*|*$'\t'*|'')
-          refuse source-recovery-invalid 1 'source recovery metadata is unsafe or invalid'
-          return 0
-          ;;
-      esac
-      physical_home="$(readlink -f -- "$HOME")" || physical_home=''
-      physical_source="$(readlink -f -- "$recovered_source")" || physical_source=''
-      if [ -n "$physical_home" ] && [ -n "$physical_source" ] &&
-         [[ "$physical_source" == "$physical_home"/* ]]; then
-        SOURCE_INGRESS_ROOT="$recovered_source"
-        SOURCE_INGRESS_CLASS=legacy
-      else
-        refuse source-recovery-invalid 1 'source recovery metadata is unsafe or invalid'
-        return 0
-      fi
-      ;;
-    *)
-      refuse source-recovery-invalid 1 'source recovery metadata is unsafe or invalid'
-      return 0
-      ;;
+    $'schema=1\nphase=applying\nstep=entrypoint-switch') ;;
+    *) return 1 ;;
   esac
+  has_tool jq || return 2
+  root="$(jq -er --arg data "$DATA_HOME" --arg config "$CONFIG_HOME" '
+    select(.schemaVersion == 2 and .dataHome == $data and .configHome == $config) |
+    .sourceRoot | select(type == "string" and startswith("/"))
+  ' "$source_manifest" 2>/dev/null)" || return 1
+  case "$root" in *$'\n'*|*$'\t'*|'') return 1 ;; esac
+  physical_home="$(readlink -f -- "$HOME")" && physical_source="$(readlink -f -- "$root")" &&
+    [[ "$physical_source" == "$physical_home"/* ]] || return 1
+  printf '%s\n' "$root"
 }
-# Each refusal below needs what an earlier one left unknown: the source state
-# belongs to the selected runtime, and unsafe metadata describes no source.
-if refused other-runtime; then
-  source_known=0
-elif [ -e "$source_recovery" ] || [ -L "$source_recovery" ]; then
-  if refused unsafe-data-directory; then source_known=0
-  else read_source_recovery
+# What the metadata says about a source: none, pending, or unknown when it is
+# invalid, needs jq, or lies in a data directory that is refused.
+recovery=none
+if [ -e "$source_recovery" ] || [ -L "$source_recovery" ]; then
+  recovery=unknown
+  if validate_data_directory; then
+    SOURCE_INGRESS_ROOT="$(pending_recovery_source)" && recovery_status=0 || recovery_status=$?
+    case "$recovery_status" in
+      0) recovery=none; [ -z "$SOURCE_INGRESS_ROOT" ] || { recovery=pending; SOURCE_INGRESS_CLASS=legacy; } ;;
+      2) ;;
+      *) refuse source-recovery-invalid 1 'source recovery metadata is unsafe or invalid' ;;
+    esac
   fi
 fi
-if refused source-recovery-invalid; then source_known=0; fi
 # A pending recovery keeps its exact source descriptor and owner. Without it,
 # only the dispatcher proves a legacy source; a native marker stays ambiguous.
-if [ "$source_known" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ] && [ -n "$candidate_source" ]; then
+if [ "$recovery" = none ] && [ "$SOURCE_INGRESS_CLASS" = none ] && [ -n "$candidate_source" ]; then
   case "$yard_target" in
     "$physical_runtime_root"/*) ;;
     *)
@@ -482,14 +474,14 @@ fi
 # Source-only installations cannot enter the supported update boundary. Refuse
 # before publishing a runtime or changing their entrypoints. Existing protected
 # journals still route through their exact sealed release owner.
-if [ -n "$SOURCE_INGRESS_ROOT" ] && [ "$existing_runtime" = 0 ] && ! refused unsafe-runtime-root; then
+if [ -n "$SOURCE_INGRESS_ROOT" ] && [ "$active_release_known" = 1 ] && [ "$existing_runtime" = 0 ]; then
   refuse unsupported-source 1 "Sources before v0.11.0 are unsupported. Stage verified current tooling with subyard-install.sh --version <version> --publish-only, then run the printed candidate's bin/yard uninstall --full. Full uninstall deletes this installation's owned data; review and confirm its removal plan. After verified cleanup, install a new version separately."
 fi
 
 # A channel selection, like a plain yard update, never installs a release older
 # than the active one. It refuses before any prompt, cache directory or download;
 # explicit selections stay with the candidate's own update.
-if [ "$channel_selected" = 1 ] && ! refused other-runtime && installed_version="$(installed_core_newer "$VERSION")"; then
+if [ "$channel_selected" = 1 ] && [ "$active_release_known" = 1 ] && installed_version="$(installed_core_newer "$VERSION")"; then
   root_argument=''
   [ "$RUNTIME_ROOT" = "$DATA_HOME/runtime" ] || root_argument=" --runtime-root $(printf '%q' "$RUNTIME_ROOT")"
   refuse newer-release-installed 1 "$(
@@ -570,8 +562,8 @@ report_check() {
     "$(json_string "$RUNTIME_ROOT")" "$(json_string "$DATA_HOME")" "$(json_string "$CONFIG_HOME")" \
     "$(json_string "$CACHE_ROOT")" "$(json_string "$BIN_DIR")" "$(json_list "${login_rcs[@]}" "${shell_rcs[@]}")"
   printf ',"changes":%s,"existingRuntime":%s,"missingTools":%s,"root":"%s","refusals":[' \
-    "$(json_list "${changes[@]}")" "$existing" "$(json_list "${missing_tools[@]}")" "$(root_access)"
-  for index in "${!refusal_codes[@]}"; do
+    "$(json_list ${changes[@]+"${changes[@]}"})" "$existing" "$(json_list ${missing_tools[@]+"${missing_tools[@]}"})" "$(root_access)"
+  for ((index = 0; index < ${#refusal_codes[@]}; index++)); do
     printf '%s{"code":"%s","text":%s}' "$separator" "${refusal_codes[index]}" "$(json_string "${refusal_texts[index]}")"
     separator=,
   done
