@@ -133,6 +133,11 @@ RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
 CONFIG
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env"
+interrupt init-created int-created "$NAME" 0 -Y "$NAME" init --yes
+last_power="$(incus config get "yard-$NAME" volatile.last_state.power --project "subyard-$NAME")" \
+  || die 'the interrupted init left no instance'
+[ -z "$last_power" ] || die 'the instance had already started'
+# This init first finishes the instance that the interrupted one left behind.
 interrupt init term "$NAME" 0 -Y "$NAME" init --yes
 grep -Fq 'to continue, run:' "$STATE/init.log" || die 'the stopped command does not name its continuation'
 [ -n "$(incus exec "yard-$NAME" --project "subyard-$NAME" -- dpkg --audit)" ] || die 'the stopped init left no package to finish'

@@ -23,8 +23,7 @@
 
 - `yard init` now continues when an earlier one was interrupted while it created the instance, before the
   yard's first start. Before, it failed with `operation plan is stale`, or, if the yard had been removed
-  with `yard teardown` before, with `applied identity hint belongs to another native yard`, and only
-  another teardown helped.
+  with `yard teardown` before, with `applied identity hint belongs to another native yard`.
 
 ### Oldest release for a direct update
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Interrupt a yard command while it installs packages in a guest, then prove that nothing is left.
 
-usage: interrupt-command.py int|int-twice|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
+usage: interrupt-command.py int|int-created|int-twice|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
 The signal waits until dpkg has unpacked packages that it has not configured yet.
+int-created presses Ctrl+C as soon as the instance exists, before its first start.
 int-twice makes the guest work ignore TERM and presses Ctrl+C again when the command offers it, so
 that `incus exec` is killed instead of asked.
 LEFTOVER_SECONDS is 0 when the command itself must wait for all of its work.
@@ -41,6 +42,12 @@ def in_guest(project, instance, text):
         ["sudo", "-n", "/usr/bin/incus", "exec", instance, "--project", project, "--", "sh", "-c", text],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     return result.stdout.strip()
+
+
+def created(project, instance):
+    return subprocess.run(
+        ["sudo", "-n", "/usr/bin/incus", "config", "get", instance, "volatile.uuid", "--project", project],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
 
 
 def host_work(session, instance):
@@ -83,7 +90,10 @@ def main():
     output = open(log, "wb")
     deadline = time.monotonic() + 1800
     while True:
-        if in_guest(project, instance, HOLD_PACKAGES) == "held":
+        if kind == "int-created":
+            if created(project, instance):
+                break
+        elif in_guest(project, instance, HOLD_PACKAGES) == "held":
             break
         drain(terminal, output)
         done, status = os.waitpid(child, os.WNOHANG)
