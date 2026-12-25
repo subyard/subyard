@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"golang.org/x/sys/unix"
 )
 
 // inputOwner is an owner host with a real Git ledger and synthetic crypto.
@@ -254,6 +256,14 @@ func TestProtectedInputStoresExactBytes(t *testing.T) {
 	}
 	requireValues(t, owner, values...)
 
+	var core unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_CORE, &core); err != nil || core.Max != 0 {
+		t.Fatalf("core files stay possible: %+v, %v", core, err)
+	}
+	if dumpable, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0); err != nil || dumpable != 0 {
+		t.Fatalf("the process stays dumpable: %d, %v", dumpable, err)
+	}
+
 	client := owner.serve(t)
 	plan := client.plan("add", "shown", "--local-only")
 	if plan.Input.MaxBytes != protectedInputLimit || plan.StepSchema != 1 || !slices.ContainsFunc(plan.Plan.Consequences, func(line string) bool {
@@ -454,6 +464,72 @@ func TestProtectedInputFinishesAStartedWrite(t *testing.T) {
 	if code := owner.store(t, "next", "add", "next"); code != "" {
 		t.Fatal(code)
 	}
+}
+
+// The value is taken once: a refusal wins before that and has no effect after.
+func TestProtectedInputIsTakenOrRefused(t *testing.T) {
+	refused := newProtectedInput(t.Context())
+	refused.value = bytes.NewReader([]byte("value"))
+	refused.refuse(rpc.CodeCancelled, "gone")
+	if count, err := refused.Read(make([]byte, 8)); count != 0 || rpc.FaultOf(t.Context(), err).Code != rpc.CodeCancelled {
+		t.Fatalf("a refused value was read: %d, %v", count, err)
+	}
+	taken := newProtectedInput(t.Context())
+	taken.value = bytes.NewReader([]byte("value"))
+	if value, err := io.ReadAll(taken); err != nil || string(value) != "value" {
+		t.Fatalf("read %d bytes: %v", len(value), err)
+	}
+	taken.refuse(rpc.CodeCancelled, "gone")
+	if err := taken.ctx.Err(); err != nil {
+		t.Fatalf("a started write was cancelled: %v", err)
+	}
+}
+
+// A real process whose client vanished with all its streams finishes a started
+// write and ends by itself, without dying of SIGHUP or SIGPIPE.
+func TestProtectedInputSurvivesALostClient(t *testing.T) {
+	const child = "SUBYARD_TEST_PROTECTED_INPUT_ROOT"
+	if root := os.Getenv(child); root != "" {
+		os.Exit(mustNew(t, Options{RepositoryRoot: root, WorkingDir: root, Environment: os.Environ(), Arguments: []string{"rpc", "--protected-input"},
+			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}).Run(context.Background()))
+	}
+	owner := newInputOwner(t)
+	process := exec.Command(os.Args[0], "-test.run=^TestProtectedInputSurvivesALostClient$")
+	process.Env = append(slices.Clone(owner.fixture.Environment), child+"="+owner.fixture.Root)
+	stdin, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := process.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := process.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	client := &inputClient{t: t, codec: rpc.NewCodec(stdout, stdin)}
+	client.ready(client.plan("add", "survives"), 5)
+	testkit.WriteFile(t, owner.hold, nil, 0o600)
+	if _, err := io.WriteString(stdin, "value"); err != nil {
+		t.Fatal(err)
+	}
+	waitForFile(t, t.Context(), owner.held)
+	_, _, _ = stdin.Close(), stdout.Close(), stderr.Close()
+	if err := process.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := os.Remove(owner.hold); err != nil {
+		t.Fatal(err)
+	}
+	if _ = process.Wait(); process.ProcessState.ExitCode() != 1 {
+		t.Fatalf("the owner ended with %v", process.ProcessState)
+	}
+	requireValues(t, owner, "value")
 }
 
 func TestProtectedInputAdmitsOnlyFormsThatReadIt(t *testing.T) {

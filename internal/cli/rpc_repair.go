@@ -44,8 +44,11 @@ func (handler *rpcHandler) admitPlanForm(name string, arguments []string, exact 
 	}
 	switch definition.Family {
 	case command.FamilyKeys:
+		if handler.input == nil && grammar.KeysInput(definition, arguments) {
+			return refuse(rpc.CodeInteractiveOrPayloadCommand, "this form reads a value: "+protectedInputForms)
+		}
 		if handler.input == nil && !grammar.KeysExact(definition, arguments) && !grammar.KeysOwnerFile(definition, arguments) {
-			return refuse(rpc.CodeInteractiveOrPayloadCommand, "this credential form needs protected input or only reads; "+protectedInputForms)
+			return refuse(rpc.CodeInteractiveOrPayloadCommand, "credentials require dedicated owner-local transport")
 		}
 	case command.FamilyConfig:
 		if !configExactInvocation(handler.loaded, arguments) {
