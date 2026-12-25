@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 // The check --host preflight keeps its rendered bytes; inspection shares its facts.
@@ -278,5 +280,35 @@ func TestHostCheckRemindsOfThePendingNetworkManagerReboot(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), NetworkManagerRebootReminder) {
 		t.Fatalf("check omitted the reboot reminder:\n%s", output.String())
+	}
+}
+
+func TestHostCheckNamesThePackagesThatInitInstalls(t *testing.T) {
+	check := HostCheck{Yard: testYard("alpha", 2323)}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	testkit.WriteFile(t, filepath.Join(bin, "curl"), []byte("#!/bin/sh\nexit 0\n"), 0o700)
+	facts, err := collectHostFacts(context.Background(), check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := func(missing []string) string {
+		var output bytes.Buffer
+		check.Output = &output
+		check.Probe = func(context.Context, HostCheck) (HostFacts, error) {
+			ready := readyFacts()
+			ready.MissingPackages = missing
+			return ready, nil
+		}
+		if err := check.Run(context.Background(), CheckOptions{Strict: true}); err != nil {
+			t.Fatalf("missing packages refuse init: %v", err)
+		}
+		return output.String()
+	}
+	if got := reported(facts.MissingPackages); !strings.Contains(got, "jq, git not installed — yard init will install them") {
+		t.Fatalf("check omitted the packages:\n%s", got)
+	}
+	if got := reported(nil); strings.Contains(got, "will install them") {
+		t.Fatalf("complete host reports packages:\n%s", got)
 	}
 }
