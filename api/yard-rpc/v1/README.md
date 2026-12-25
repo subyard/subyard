@@ -399,7 +399,7 @@ values and no paths.
 `yard.readiness` returns the recorded readiness of the session's yard without
 probing it: whether the yard is `running`, and one record for the `security` check
 and for each checked `resource` with its state `ready`, `drift`, `unknown` or, when the resource
-is not installed in the yard, `absent`. Drift
+is not installed in the yard or does not run in this kind of yard, `absent`. Drift
 has up to 16 `findings` with an `id`, a `reason` and an optional `repair`; an unknown
 state has a `diagnostic`. `freshness` says how far to trust the records: `current`,
 `stale` (old), `outdated` (the yard, its host or the engine changed since) or
@@ -429,12 +429,15 @@ you do not know. `ssh-machine` is an SSH machine: `name` is the machine name Sub
 suggests, `<hostId>-<yardName>` in lowercase, absent when the application would not
 accept it. Prepare its connection with `session.prepare` kind `ssh`, and add the machine
 only while `state` is `up`. A client must not assume that a machine is missing because its
-name is absent: the user can have added it under another name. `pairing-link` is a link the
-resource's own pairing prints; `endpoint` is the assigned `host`, a name or an IPv4
+name is absent: the user can have added it under another name. `pairing-link` means that the
+application connects with a link from the resource's own pairing. `resource.list` returns
+only the endpoint; the link itself is not available over RPC yet. `endpoint` is the assigned `host`, a name or an IPv4
 address, and `port`. `route` says who reaches it: `loopback` only the owner host,
 `tailscale` the owner's tailnet. The owner reads both from its settings and does not
 resolve a name; the resource's bring-up refuses a `tailscale` host that is not the
-owner's active Tailscale address, so a setting changed since then is unchecked.
+owner's active Tailscale address, so a setting changed since then is unchecked. The
+pairing link carries the endpoint that the application uses: `endpoint` only tells whether
+the server can be reached and never replaces the link.
 
 `host.list` returns `hostId`, the host whose registry this is, and its connected
 hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its

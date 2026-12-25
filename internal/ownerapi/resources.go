@@ -137,7 +137,7 @@ func resourceEndpoint(environment map[string]string, proxy resource.ProxyContrac
 	switch {
 	case proxy.IsOwnerIPv4Ingress():
 		return nil
-	case host == "127.0.0.1" || host == "localhost":
+	case host == "127.0.0.1" || strings.EqualFold(host, "localhost"):
 		if proxy.AddressPolicy != resource.ProxyAddressLoopbackOrTailscale {
 			return nil
 		}

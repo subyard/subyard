@@ -666,7 +666,7 @@ func (runtime Runtime) proxyContract(name string) *resource.ProxyContract {
 }
 
 func resolveOwnerAddress(ctx context.Context, host string) (string, error) {
-	if host == "127.0.0.1" || host == "localhost" {
+	if host == "127.0.0.1" || strings.EqualFold(host, "localhost") {
 		return "127.0.0.1", nil
 	}
 	if !ownerroute.SafeHost(host) {

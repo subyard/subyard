@@ -2958,7 +2958,7 @@ a working resource. Detailed status and the [yard state](#yard-state-snapshots) 
 in a running yard, whether up or down; every declared probe shares one 30-second budget, and a
 cancelled probe ends with its process group. The handler exits 0 and prints one JSON object of at
 most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent,
-`{"state":"absent"}` when it is not installed in this yard, which adds no row and counts as nothing to
+`{"state":"absent"}` when it is not installed in this yard or does not run in this kind of yard, which adds no row and counts as nothing to
 repair, or
 `{"state":"drift","findings":[{"id":"...","reason":"...","repair":"..."}]}` with 1 to 16
 findings. `id` is a safe name, `reason` uses the startup-readiness diagnostic grammar and `repair`

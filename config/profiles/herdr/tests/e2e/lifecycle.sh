@@ -253,6 +253,8 @@ await_groups '["live", "pristine"]'
 # Both forms plan, apply and verify the project spaces with Core running.
 yard herdr sync --yes > "$state/sync-spaces.log" 2>&1
 yard herdr sync --restore --yes > "$state/sync-restore.log" 2>&1
+grep -Fq '[apply] registration: ' "$state/sync-spaces.log" && grep -Fq '[apply] registration: ' "$state/sync-restore.log" ||
+  fail 'herdr sync did not run its exact plan'
 await_groups '["live", "pristine"]'
 verify_ready() {
   local status attempt

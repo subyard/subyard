@@ -130,16 +130,16 @@ func EnvironmentProfileRestrictions(configDir, yard string, values map[string]st
 		if definition.Name != name {
 			continue
 		}
-		disabled := definition.Disabled
-		for key, value := range definition.DisabledWhen {
-			actual, ok := values[key]
-			disabled = disabled || ok && actual == value
-		}
-		if disabled {
+		if definition.Disabled {
 			restrictions = append(restrictions, profilePolicyDisabled)
 		}
 		if definition.LifecycleOnly {
 			restrictions = append(restrictions, profileLifecycleOnly)
+		}
+		for key, disabled := range definition.DisabledWhen {
+			if actual, ok := values[key]; ok && actual == disabled && !slices.Contains(restrictions, profilePolicyDisabled) {
+				restrictions = append(restrictions, profilePolicyDisabled)
+			}
 		}
 	}
 	return restrictions, nil

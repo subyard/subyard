@@ -192,7 +192,7 @@ func TestResourceListClientData(t *testing.T) {
 	// The policy of server allows loopback, that of boot only the tailnet.
 	for _, test := range []struct{ host, port, server, boot string }{
 		{"100.64.0.10", "6768", "tailscale", "tailscale"}, {"owner.tail1234.ts.net", "6768", "tailscale", "tailscale"},
-		{"127.0.0.1", "6768", "loopback", ""}, {"localhost", "6768", "loopback", ""},
+		{"127.0.0.1", "6768", "loopback", ""}, {"localhost", "6768", "loopback", ""}, {"LOCALHOST", "6768", "loopback", ""},
 		{"", "", "", ""}, {"100.64.0.10", "", "", ""}, {"100.64.0.10", "0", "", ""}, {"0.0.0.0", "6768", "", ""}, {"::1", "6768", "", ""},
 		{"https://owner.example", "6768", "", ""}, {"owner example", "6768", "", ""},
 	} {
