@@ -108,6 +108,15 @@ func TestProfileSetupOverProtectedInput(t *testing.T) {
 	if fault := owner.refusal(t, connectFixture...); !strings.Contains(fault.Message, "keys rotate cred-") {
 		t.Fatalf("a second setup: %v", fault)
 	}
+	// A complete connection with the same fields is accepted like the key alone.
+	complete := string(mustReadCLIFile(t, connection))
+	other, otherConnection, _ := newConnectionOwner(t)
+	client = other.serve(t)
+	client.ready(client.planCommand("profile", connectFixture...), len(complete))
+	client.bytes(complete)
+	if code := client.finish(); code != "" || string(mustReadCLIFile(t, otherConnection)) != complete {
+		t.Fatalf("a complete connection ended with %q; stderr %s", code, client.stderr.String())
+	}
 	if err := os.Remove(connection); err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +127,8 @@ func TestProfileSetupOverProtectedInput(t *testing.T) {
 
 func TestProfileSetupOverProtectedInputRefuses(t *testing.T) {
 	owner, connection, key := newConnectionOwner(t)
-	fault := owner.refusal(t, "setup", "fixture", "--field", "installation_id=private-canary", "--field", "other=private-canary")
-	for _, want := range []string{"account_id=VALUE", "--field installation_id: enter", "does not declare"} {
+	fault := owner.refusal(t, "setup", "fixture", "--field", "installation_id=private-canary", "--field", "installation_id=private-canary", "--field", "other=private-canary")
+	for _, want := range []string{"sets one field twice", "account_id=VALUE", "--field installation_id: enter", "does not declare"} {
 		if fault.Code != rpc.CodeInvalidParams || !strings.Contains(fault.Message, want) || strings.Contains(fault.Message, "private-canary") {
 			t.Fatalf("wrong fields: want %q in %v", want, fault)
 		}
@@ -152,8 +161,11 @@ func TestProfileSetupOverProtectedInputRefuses(t *testing.T) {
 	if err := os.RemoveAll(owner.keys); err != nil {
 		t.Fatal(err)
 	}
-	if fault := owner.refusal(t, connectFixture...); !strings.Contains(fault.Message, "yard -Y default init") {
-		t.Fatalf("an uninitialized ledger: %v", fault)
+	for _, arguments := range [][]string{connectFixture, connectFixture[:4]} {
+		fault := owner.refusal(t, arguments...)
+		if !strings.Contains(fault.Message, "yard -Y default init") || strings.Contains(fault.Message, "installation_id=VALUE") != (len(arguments) == 4) {
+			t.Fatalf("an uninitialized ledger with %v: %v", arguments, fault)
+		}
 	}
 }
 

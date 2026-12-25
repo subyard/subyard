@@ -188,9 +188,8 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 					return fmt.Errorf("%w: %w", domain.ErrValueRejected, err)
 				}
 				if options.Settings != nil {
-					key := payload
-					payload, _, err = runtime.withSetupSettings(options.Consumer, options.Settings, key)
-					clear(key)
+					defer clear(payload) // A complete connection comes back as the same slice.
+					payload, _, err = runtime.withSetupSettings(options.Consumer, options.Settings, payload)
 					if err != nil {
 						return fmt.Errorf("%w: %w", domain.ErrValueRejected, err)
 					}

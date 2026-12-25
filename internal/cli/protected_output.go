@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -80,11 +81,12 @@ func (output *protectedOutput) link() ([]byte, error) {
 		return nil, errors.New("the app returned no link")
 	}
 	_ = output.write.Close()
-	// Every process of the handler has ended; a kept descriptor must not hang.
+	// A process that the handler left may keep the descriptor open.
 	_ = output.read.SetReadDeadline(time.Now().Add(time.Second))
-	value, err := io.ReadAll(io.LimitReader(output.read, protectedOutputLimit+2))
+	reader := bufio.NewReaderSize(output.read, protectedOutputLimit+1)
+	value, err := reader.ReadSlice('\n') // A longer line does not fit.
 	link := bytes.TrimSuffix(value, []byte("\n"))
-	if err != nil || len(link) == 0 || len(link) > protectedOutputLimit ||
+	if err != nil || len(link) == 0 || reader.Buffered() != 0 ||
 		slices.ContainsFunc(link, func(char byte) bool { return char <= ' ' || char > '~' }) {
 		clear(value)
 		return nil, errors.New("the app did not return one valid link")

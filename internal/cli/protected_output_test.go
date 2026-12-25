@@ -38,7 +38,7 @@ PLAN_VERBS="up link down"
 CLIENT="pairing-link link"
 `, 0o600)
 	fixture.Write("config/profiles/fixture/resources/demo/handler.sh", `#!/usr/bin/env python3
-import json, os, pathlib, sys, time
+import json, os, pathlib, subprocess, sys, time
 root = pathlib.Path(os.environ['SUBYARD_REPOSITORY_ROOT'])
 restarts, link = root / 'restarts', '`+syntheticLink+`'
 behavior = (root / 'behavior').read_text() if (root / 'behavior').exists() else ''
@@ -52,6 +52,8 @@ if mode == 'apply':
     print('fixture diagnostics', file=sys.stderr)
     if behavior == 'hold':
         time.sleep(60)
+    if behavior == 'background':
+        subprocess.Popen(['sleep', '5'], pass_fds=[output], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if behavior == 'ignore':
         output = 1
     text = {'none': '', 'two lines': link + '\n' + link + '\n', 'long': link + 'x' * 9000 + '\n', 'space': link + ' x\n'}
@@ -106,6 +108,7 @@ func TestProtectedOutputNeverLeaksTheLink(t *testing.T) {
 		message  string // of the final response; empty for a delivered link
 	}{
 		{behavior: ""},
+		{behavior: "background"},
 		{"fail", "exited with status 1"},
 		{"unverified", "did not report the approved converged postcondition"},
 		{"none", "one valid link"},
@@ -121,7 +124,7 @@ func TestProtectedOutputNeverLeaksTheLink(t *testing.T) {
 			t.Fatalf("plan %+v", plan)
 		}
 		client.confirmLink(plan)
-		if test.behavior == "" {
+		if test.message == "" {
 			if link := client.link(); link != syntheticLink {
 				t.Fatalf("the client received %d other bytes", len(link))
 			}
