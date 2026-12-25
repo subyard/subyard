@@ -350,6 +350,7 @@ grep -Fxq -- '-v' "$MOCK_SUDO_LOG" && fail "no-terminal sudo attempted a passwor
 # Nobody sees a prompt on the private terminal of an RPC session, where it would hang.
 reset_case
 if SUBYARD_ROOT_TERMINAL=/dev/pts/0 power_nm_prepare_reader; then fail "an RPC session without authorization was accepted"; fi
+case "$POWER_ERROR" in *"in your client"*) ;; *) fail "the RPC session refusal names no way for its client: $POWER_ERROR" ;; esac
 grep -Fxq -- '-v' "$MOCK_SUDO_LOG" && fail "an RPC session attempted a password prompt"
 
 # On a real terminal only the foreground process group may ask for a password.

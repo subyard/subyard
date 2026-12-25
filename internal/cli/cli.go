@@ -532,6 +532,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	var session *rootSession
 	if baseEnvironment[envRootTerminal] != "" {
 		session = newRootSession(baseEnvironment)
+		delete(baseEnvironment, envAskpass) // Only the session and a migration child ask.
 	}
 	activeEnvironment := make(map[string]string, len(baseEnvironment))
 	for name, value := range baseEnvironment {
@@ -2480,6 +2481,7 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 		return 2
 	}
 	if !protected { // Protected input runs keys operations, which need no root.
+		cli.dropForeignRootSession()
 		if cli.askpassWanted() {
 			return cli.serveInRootSession(ctx, yard)
 		}
@@ -3070,7 +3072,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
 		planned.sessionRelease = handler.requireActiveRelease
-		defer handler.cli.rootSession.execute()()
+		defer handler.cli.rootSession.execute(ctx, handler.cli, planned.release != nil)()
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
 		// Execute recorded the change under the barrier; refresh in the background.
 		handler.cli.readiness().RefreshRecorded()

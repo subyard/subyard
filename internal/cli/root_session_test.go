@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,6 +75,7 @@ stat=$(</proc/$$/stat); stat=(${stat##*) }); session=${stat[3]} terminal=${stat[
 echo "$*|parent=${stat[1]}|group=$((stat[2] == $$))|session=$session|terminal=$terminal" >> "$TEST_STATE/calls"
 ticket=$TEST_STATE/ticket.$session.$terminal
 [ "$terminal" != 0 ] || ticket=$TEST_STATE/ticket.parent.$PPID
+[ -z "$TEST_GLOBAL" ] || ticket=$TEST_STATE/ticket.global
 case "$*" in
   '-A -v') for try in 1 2 3; do
       password=$("$SUDO_ASKPASS") && [ -n "$password" ] || exit 1
@@ -117,7 +119,7 @@ func startRootClient(t *testing.T, askpass string, environment ...string) *rootC
 	}
 	client.command = exec.Command(executable, "rpc", "--stdio")
 	client.command.Env = append(os.Environ(), fixture.Environment...)
-	client.command.Env = append(client.command.Env, "PATH="+fixture.Bin+":"+os.Getenv("PATH"), testRootServer+"="+fixture.Root,
+	client.command.Env = append(client.command.Env, "SSH_CONNECTION=", "PATH="+fixture.Bin+":"+os.Getenv("PATH"), testRootServer+"="+fixture.Root,
 		"TEST_STATE="+client.state, `TEST_STEP=sh -c 'sudo -n -- touch "$TEST_STATE/applied"'`)
 	if askpass != "" {
 		program := filepath.Join(fixture.Bin, "askpass")
@@ -125,7 +127,8 @@ func startRootClient(t *testing.T, askpass string, environment ...string) *rootC
 		client.command.Env = append(client.command.Env, "SUDO_ASKPASS="+program)
 	}
 	client.command.Env = append(client.command.Env, environment...)
-	client.command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	foreign := slices.ContainsFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, envRootTerminal+"=") })
+	client.command.SysProcAttr = &syscall.SysProcAttr{Setsid: !foreign}
 	client.command.Stderr = os.Stderr
 	if client.input, err = client.command.StdinPipe(); err != nil {
 		t.Fatal(err)
@@ -219,14 +222,14 @@ func (client *rootClient) ended() {
 		client.t.Errorf("the authorization stayed: %v", tickets)
 	}
 	calls := client.lines("calls")
+	if withdrawn := strings.HasPrefix(calls[len(calls)-1], "-k|"); withdrawn != (client.lines("asked") != nil) {
+		client.t.Errorf("not exactly what the session asked for ends with the operation: %v", calls)
+	}
 	_, session, _ := strings.Cut(calls[0], "|session=")
 	for _, call := range calls {
 		if !strings.HasSuffix(call, "|session="+session) || strings.HasSuffix(call, "|terminal=0") {
 			client.t.Errorf("a root call left the session of the private terminal: %v", calls)
 		}
-	}
-	if !strings.HasPrefix(calls[len(calls)-1], "-k|") {
-		client.t.Errorf("the last root call does not end the authorization: %v", calls)
 	}
 }
 
@@ -273,6 +276,108 @@ func TestAskpassAnswersOncePerOperation(t *testing.T) {
 	index := slices.IndexFunc(calls, func(call string) bool { return strings.HasPrefix(call, "-A -v|") })
 	if !strings.Contains(calls[index], "|group=1|") || !strings.HasPrefix(calls[index+1], "-n true|") {
 		t.Fatalf("the request has no group of its own or no check after it: %v", calls)
+	}
+}
+
+// The operator's own authorization is neither extended nor withdrawn.
+func TestAskpassLeavesAnotherAuthorizationAlone(t *testing.T) {
+	client := startRootClient(t, "echo secret", "TEST_GLOBAL=1", "TEST_REFRESH=20ms", `TEST_STEP=sleep 0.2; sudo -n -- touch "$TEST_STATE/applied"`)
+	testkit.WriteFile(t, filepath.Join(client.state, "ticket.global"), nil, 0o600)
+	if privilege := client.plan("borrowed"); privilege.Authorization != "ready" {
+		t.Errorf("privilege = %+v", privilege)
+	}
+	if code := client.refusal("borrowed"); code != "" {
+		t.Fatal(code)
+	}
+	for _, call := range client.lines("calls") {
+		if !strings.HasPrefix(call, "-n true|") && !strings.HasPrefix(call, "-n -- ") {
+			t.Errorf("the session changed the operator's authorization: %s", call)
+		}
+	}
+}
+
+// The login profile of a host exports the variable for its own desktop.
+func TestSSHSessionNeverOpensADialog(t *testing.T) {
+	client := startRootClient(t, "echo secret", "SSH_CONNECTION=192.0.2.1 40000 192.0.2.2 22")
+	if privilege := client.plan("remote"); privilege.Authorization != "unavailable" || privilege.Reason != "no-helper" {
+		t.Errorf("privilege = %+v", privilege)
+	}
+	if code := client.refusal("remote"); code != rootAuthorizationUnavailable || client.lines("asked") != nil {
+		t.Errorf("refusal = %q, asked %v", code, client.lines("asked"))
+	}
+}
+
+// A variable from elsewhere must not make the server take over that terminal.
+func TestForeignRootTerminalIsIgnored(t *testing.T) {
+	_, terminal := testkit.OpenTerminal(t)
+	client := startRootClient(t, "echo secret", "SUBYARD_ROOT_TERMINAL="+terminal.Name())
+	client.plan("own")
+	if code := client.refusal("own"); code != "" {
+		t.Fatal(code)
+	}
+	client.ended()
+}
+
+// Answers that nobody reads must not fill the terminal.
+func TestPrivateTerminalNeverBlocksItsWriters(t *testing.T) {
+	master, terminal := testkit.OpenTerminal(t)
+	go refusePrompts(master, terminal)
+	written := make(chan error, 1)
+	go func() {
+		var err error
+		prompt := bytes.Repeat([]byte{'x'}, 4096)
+		for count := 0; count < 40000 && err == nil; count++ {
+			_, err = terminal.Write(prompt)
+		}
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("a writer is blocked")
+	}
+}
+
+// A migration child asks in its own process, so the server ends what it did not see.
+func TestReleaseOperationEndsWhatItsChildObtained(t *testing.T) {
+	for _, test := range []struct{ available, release, ended bool }{{false, true, true}, {true, true, false}, {false, false, false}} {
+		fixture := newFixture(t, withCommands("sudo"))
+		ended := filepath.Join(fixture.Root, "ended")
+		status := map[bool]string{true: "exit 0", false: "exit 1"}[test.available]
+		fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{Script: status})
+		fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-k"}}, testkit.Reply{Script: `: > "` + ended + `"`})
+		program := fixture.New(Options{Environment: append(fixture.Environment, "SUBYARD_ROOT_TERMINAL=/dev/pts/0")})
+		program.rootSession.execute(context.Background(), program, test.release)()
+		if _, err := os.Stat(ended); (err == nil) != test.ended {
+			t.Errorf("%+v: %v", test, err)
+		}
+	}
+}
+
+// One refused dialog is enough for an operation that needs root for several yards.
+func TestRefusedOperationAsksOnce(t *testing.T) {
+	fixture := newFixture(t, withCommands("sudo"))
+	asked := filepath.Join(fixture.Root, "asked")
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{Script: "exit 1"})
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-A", "-v"}}, testkit.Reply{Script: `echo >> "` + asked + `"; exit 1`})
+	askpass := filepath.Join(fixture.Root, "askpass")
+	testkit.WriteFile(t, askpass, nil, 0o700)
+	program := asRootless(fixture.New(Options{Environment: append(fixture.Environment, "SUDO_ASKPASS="+askpass,
+		"SUBYARD_ROOT_TERMINAL=/dev/pts/0", "SUBYARD_INTERNAL_MIGRATION_CHILD=1")}), true)
+	for operation, id := range []string{"first", "second"} {
+		program.setOperationID(id)
+		for range 3 {
+			data, ok := rootRefusalData(program.askBeforeHostRestart(context.Background(), "restart a yard"))
+			if !ok || data.Refusals[0].Code != rootAuthorizationFailed {
+				t.Fatalf("refusal = %+v", data)
+			}
+		}
+		if body, err := os.ReadFile(asked); err != nil || len(body) != operation+1 {
+			t.Errorf("%d operations asked %d times (%v)", operation+1, len(body), err)
+		}
 	}
 }
 

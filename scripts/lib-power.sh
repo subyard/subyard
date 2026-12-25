@@ -105,6 +105,8 @@ root_ready() { # <what the step does>
   if [ -n "${SUBYARD_ROOT_REFUSAL:-}" ]; then
     ROOT_REFUSED="sudo authorization is required to $1"
     printf '%s\n' "$1" > "$SUBYARD_ROOT_REFUSAL"
+  elif [ -n "${SUBYARD_ROOT_TERMINAL:-}" ]; then
+    ROOT_REFUSED="sudo authorization is required to $1; repeat the operation in your client and answer its password dialog"
   elif [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
     ROOT_REFUSED="sudo authorization expired or was never given; run 'sudo -v' in an operator terminal and re-run the yard command"
   fi

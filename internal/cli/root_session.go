@@ -44,18 +44,36 @@ type rootSession struct {
 	mu          sync.Mutex
 	executing   int
 	asked       bool
+	childMayAsk bool             // a migration child may have asked, in its own process
+	refused     map[string]error // by operation: one refused dialog is enough
 	stopRefresh func()
 }
 
 func newRootSession(environment map[string]string) *rootSession {
 	return &rootSession{askpass: environment[envAskpass], environment: environmentList(environment, nil),
-		dialog: make(chan struct{}, 1), stopRefresh: func() {}}
+		dialog: make(chan struct{}, 1), refused: map[string]error{}, stopRefresh: func() {}}
 }
 
 // askpassWanted reports whether this RPC server has to start its private session.
-// A client opts in by the variable that sudo itself reads.
+// A client opts in by the variable that sudo itself reads. Over SSH it is only the
+// login profile of this host, whose dialog the client's user would not see.
 func (cli *CLI) askpassWanted() bool {
-	return cli.rootSession == nil && cli.baseEnv[envAskpass] != "" && cli.effectiveUID() != 0
+	return cli.rootSession == nil && cli.baseEnv[envAskpass] != "" && cli.baseEnv["SSH_CONNECTION"] == "" && cli.effectiveUID() != 0
+}
+
+// dropForeignRootSession forgets a session that this RPC server does not lead: its
+// variable came from elsewhere.
+func (cli *CLI) dropForeignRootSession() {
+	if leader, err := unix.Getsid(0); cli.rootSession == nil || err == nil && leader == os.Getpid() {
+		return
+	}
+	for _, environment := range []map[string]string{cli.env, cli.baseEnv} {
+		delete(environment, envRootTerminal)
+		if cli.rootSession.askpass != "" {
+			environment[envAskpass] = cli.rootSession.askpass
+		}
+	}
+	cli.rootSession = nil
 }
 
 // serveInRootSession runs this RPC server again as the leader of a session on a
@@ -69,17 +87,7 @@ func (cli *CLI) serveInRootSession(ctx context.Context, yard string) int {
 	}
 	defer terminal.Close()
 	defer master.Close()
-	go func() {
-		// What writes here is a prompt that nobody sees: answer it with the end of input.
-		for buffer := make([]byte, 4096); ; {
-			if _, err := master.Read(buffer); err != nil {
-				return
-			}
-			if _, err := master.Write([]byte{4}); err != nil {
-				return
-			}
-		}
-	}()
+	go refusePrompts(master, terminal)
 	session := map[string]string{envRootTerminal: terminal.Name()}
 	if cli.baseEnv["SSH_ASKPASS_REQUIRE"] == "" {
 		session["SSH_ASKPASS_REQUIRE"] = "prefer" // As without a terminal.
@@ -106,12 +114,26 @@ func (cli *CLI) serveInRootSession(ctx context.Context, yard string) int {
 	return 1
 }
 
-// enter makes the private terminal the controlling one of the session that this
-// process leads. A yard command inside the session has it already.
-func (session *rootSession) enter(path string) (leave func(), err error) {
-	if leader, err := unix.Getsid(0); err != nil || leader != os.Getpid() {
-		return func() {}, err
+// refusePrompts answers what is written to the terminal, a prompt that nobody sees,
+// with the end of input. An answer that nobody read is dropped before the next one:
+// a full terminal would block this and then every writer.
+func refusePrompts(master, terminal *os.File) {
+	for buffer := make([]byte, 4096); ; {
+		if _, err := master.Read(buffer); err != nil {
+			return
+		}
+		if err := unix.IoctlSetInt(int(terminal.Fd()), unix.TCFLSH, unix.TCIFLUSH); err != nil {
+			return
+		}
+		if _, err := master.Write([]byte{4}); err != nil {
+			return
+		}
 	}
+}
+
+// enter makes the private terminal the controlling one of the session that this
+// process leads.
+func (session *rootSession) enter(path string) (leave func(), err error) {
 	terminal, err := os.OpenFile(path, os.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
 		return nil, err
@@ -147,27 +169,35 @@ func (session *rootSession) program() (string, error) {
 }
 
 // execute opens the time in which a prompt is allowed: the execution of a
-// confirmed operation. The authorization ends with the last such operation.
-func (session *rootSession) execute() (finish func()) {
+// confirmed operation. An authorization that the session obtained ends with the last
+// such operation; one that was there before is the operator's. A release operation may
+// get it in a migration child, so for that one it matters whether root was there.
+func (session *rootSession) execute(ctx context.Context, cli *CLI, release bool) (finish func()) {
 	if session == nil {
 		return func() {}
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.executing++
+	if release && !session.asked && !session.childMayAsk {
+		session.childMayAsk = !cli.sudoAvailableWithoutPrompt(ctx)
+	}
 	return func() {
 		session.mu.Lock()
 		defer session.mu.Unlock()
 		if session.executing--; session.executing == 0 {
-			session.revoke()
+			if session.asked || session.childMayAsk {
+				session.revoke()
+			}
+			clear(session.refused)
 		}
 	}
 }
 
-// revoke ends the authorization, also one that a nested engine asked for.
+// revoke ends the authorization.
 func (session *rootSession) revoke() {
 	session.stopRefresh()
-	session.asked = false
+	session.asked, session.childMayAsk = false, false
 	if err := session.run("-k"); err != nil && !errors.Is(err, exec.ErrNotFound) {
 		fmt.Fprintf(os.Stderr, "yard: the root authorization could not be withdrawn (%v); it ends with this RPC session\n", err)
 	}
@@ -221,9 +251,23 @@ func (session *rootSession) hasAsked() bool {
 	return session.asked
 }
 
+func (session *rootSession) refusal(operationID string) error {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.refused[operationID]
+}
+
+func (session *rootSession) refuse(operationID string, err error) error {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.refused[operationID] = err
+	return err
+}
+
 // ask gets root for the session through the client's program. sudo's exit status is
 // the same for a wrong password, a cancelled dialog and an account without the
-// right, and its text is for people, so they share one refusal.
+// right, and its text is for people, so they share one refusal. A refused operation
+// does not ask again, for example for its next yard.
 func (session *rootSession) ask(ctx context.Context, cli *CLI, diagnostics io.Writer, operation string) error {
 	stopped := func() error { return fmt.Errorf("authorize root steps for %s: %w", operation, ctx.Err()) }
 	select {
@@ -234,6 +278,9 @@ func (session *rootSession) ask(ctx context.Context, cli *CLI, diagnostics io.Wr
 	}
 	if cli.sudoAvailableWithoutPrompt(ctx) { // Another operation of this session asked meanwhile.
 		return nil
+	}
+	if refused := session.refusal(cli.operationID()); refused != nil {
+		return refused
 	}
 	program, err := session.program()
 	if err == nil && !session.mayAsk(cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] == "1") {
@@ -256,21 +303,21 @@ func (session *rootSession) ask(ctx context.Context, cli *CLI, diagnostics io.Wr
 	case ctx.Err() != nil:
 		return stopped()
 	case err != nil && asking.Err() != nil:
-		return &rootAuthorizationError{
+		return session.refuse(cli.operationID(), &rootAuthorizationError{
 			code: rootAuthorizationTimedOut, next: "repeat the command and answer the password dialog",
 			err: fmt.Errorf("authorize root steps for %s: the password dialog was not answered within %s", operation, rootAskTimeout),
-		}
+		})
 	case err != nil:
-		return &rootAuthorizationError{
+		return session.refuse(cli.operationID(), &rootAuthorizationError{
 			code: rootAuthorizationFailed, next: "repeat the command and authorize its root steps",
 			err: fmt.Errorf("authorize root steps for %s: the password was wrong, the dialog was cancelled, or this account may not use sudo: %w", operation, err),
-		}
+		})
 	}
 	if !cli.sudoAvailableWithoutPrompt(ctx) {
 		if ctx.Err() != nil {
 			return stopped()
 		}
-		return rootNotSessionWide(operation)
+		return session.refuse(cli.operationID(), rootNotSessionWide(operation))
 	}
 	session.refresh()
 	return nil

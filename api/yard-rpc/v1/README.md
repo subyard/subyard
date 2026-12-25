@@ -256,23 +256,32 @@ without an authorization the operation fails there with a `host` refusal. A plan
 
 ### Root password dialog
 
-A client on the owner's own computer can let the user type the `sudo` password into its
-dialog. It starts `yard rpc --stdio` with the variable of `sudo` itself:
-`SUDO_ASKPASS=/absolute/path`, a program that shows the dialog and prints the password.
+A client that runs on the owner's own computer can let the user type the `sudo` password
+into its dialog. An SSH session (`SSH_CONNECTION` is set) never opens one. The client
+starts `yard rpc --stdio` with the variable of `sudo` itself: `SUDO_ASKPASS=/absolute/path`,
+a program that shows the dialog and prints the password.
 The program must be an executable regular file, or a link to one, that belongs to this
-account or root and that group and others cannot write. Without the variable the session never asks.
+account or root and that group and others cannot write. Choose one below directories that
+no other account can change: Subyard does not check them. Without the variable the session
+never asks.
 
 - The password goes from the program to `sudo`. Subyard does not read it: it is in no frame,
   argument, variable or log. The program gets the session's environment with `LC_ALL=C`.
 - The program runs only during `operation.execute` of a confirmed plan, normally once per
-  operation; `sudo` runs it up to three times for a wrong password. Use a native dialog.
+  operation; `sudo` runs it up to three times for a wrong password. After a refusal the
+  operation does not ask again. Use a native dialog.
 - An unanswered dialog is closed after two minutes, at the request's deadline or when the
   operation is cancelled: the program and its children get SIGKILL.
 - The authorization is valid only inside this session and is withdrawn when the operation
-  ends, also after a failure. Operations that overlap in one session share it until the last
-  of them ends; every session asks for itself.
+  ends, also after a failure. If root needs no prompt already, the session neither extends
+  nor withdraws that. With a host policy that keeps one authorization for the whole account
+  (`timestamp_type=global`), every process of the account can use it while the operation runs.
+  Operations that overlap in one session share it until the last of them ends; every
+  session asks for itself.
 - Closing the streams is still a half-close: an accepted operation goes on, and so does its
-  dialog. Cancel the operation or send the process SIGTERM to stop it.
+  dialog. Cancel the operation or send the process SIGTERM to stop it. If only the inner
+  engine process is killed, a dialog stays open until it is answered; its authorization is
+  then unusable.
 
 `yard-bootstrap-v1` additionally permits `operation.plan` to specify `targetYard`
 only for exact `init` with `--profile` and a safe non-default yard name. Send it
