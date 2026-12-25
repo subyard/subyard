@@ -89,7 +89,7 @@
   `yard remote add` is no longer needed for it; peers trusted that way keep working.
 - The plan of `yard keys untrust` says how many shared credentials it re-encrypts and where untrust
   may still have to run. The plan of `yard keys resolve` names the revisions it supersedes.
-- After a rollback to 0.42.0 or earlier, a peer trusted by HostID is reached through the ordinary SSH
+- After a rollback to 0.42.1 or earlier, a peer trusted by HostID is reached through the ordinary SSH
   configuration and `known_hosts`, without the pin.
 
 ### Teardown that keeps data

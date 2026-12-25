@@ -34,7 +34,7 @@ refuses until the host is added again. The peer name is the HostID in lowercase,
 than `a-z`, `0-9`, `_` and `-` replaced by `-`; use it in the other `keys` commands. The peer's default
 yard receives the assignments of `keys move`.
 
-The pin is recorded under `routes/` in the keys root. Releases up to 0.42.0 ignore that record: after a
+The pin is recorded under `routes/` in the keys root. Releases up to 0.42.1 ignore that record: after a
 rollback the same peer is reached through the ordinary SSH configuration and `known_hosts`. A peer on
 such a release can be trusted by HostID like any other.
 
