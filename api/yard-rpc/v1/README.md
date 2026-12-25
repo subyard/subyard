@@ -265,11 +265,13 @@ sends no deadline. Closing the input cancels the operation.
 `plan_binding_invalid`, `invalid_params`, `invalid_request`, `confirmation_required`,
 `cancelled` and `deadline_exceeded` mean that nothing was stored. After the bytes were
 sent, `plan_stale`, any other error or a lost connection means unknown: show the current
-credentials and ask again; never report success and never resend by itself. A repeat of
-an operation that did store its value is `plan_stale`, not a second revision.
+credentials and ask again; never report success and never resend by itself. A new
+stream is a new operation: `keys add` with the same label stores a second credential, so
+the client reads the current state first.
 
 The stream admits no other form, and a session refuses these with
-`interactive_or_payload_command`. The owner never repeats input in an error.
+`interactive_or_payload_command`. An error never repeats the value
+or a request that the owner could not decode; it may quote the command and its arguments.
 
 ## Repairs
 

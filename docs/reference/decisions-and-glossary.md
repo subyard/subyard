@@ -443,9 +443,9 @@ digest as the confirmation, only then asks for the announced number of raw bytes
 It admits only the operations that read such a value, through the admission of the RPC session, and
 the owner issues every deadline. Until the operation reads the value under its lock, a lost client, a
 signal or a deadline stores nothing; from then on nothing cuts the write. A client that lost the
-result must treat it as unknown and read the current state, so a success must change what the plan
-binds: a repeat is stale instead of a second write. A remote client uses the owner's pinned SSH
-connection, and the value is stored on that owner. SSH key passphrases keep their own workflow.
+result must treat it as unknown and read the current state first: a new stream is a new operation and
+can store the value again. A remote client uses the owner's pinned SSH connection, and the value is
+stored on that owner. SSH key passphrases keep their own workflow.
 
 A v1 operation step fact has a 512-byte limit. Init keeps readable paths when they fit and
 uses a bounded description with a fingerprint for longer path lists. The authorization still
