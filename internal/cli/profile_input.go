@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 )
@@ -60,16 +59,7 @@ func (prepared *preparedCommand) prepareProfileInput(ctx context.Context, defini
 	case existing != "":
 		return nil, fmt.Errorf("the credential of profile %s is stored but not in use on this host; run %s keys materialize %s", definition.Name, yard, schema.Zone)
 	}
-	options := credentialruntime.SetupCredentialOptions{Consumer: schema.Consumer, Zone: schema.Zone, Label: schema.Label, Input: true}
-	if schema.SyncFields {
-		options.Settings = values
-	}
-	key, err := runtime.PrepareSetupCredential(ctx, options)
-	if err != nil {
-		return nil, err
-	}
-	setup.key = &key
-	return setup, nil
+	return setup, setup.prepareInputKey(ctx)
 }
 
 // profileFieldValues parses NAME=VALUE assignments of every declared field.

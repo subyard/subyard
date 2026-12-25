@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
@@ -542,7 +541,7 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			initialize = func(context.Context) error { return nil } // The plan required the ledger.
 		}
 		if err := setups.applyWith(ctx, output, initialize); err != nil {
-			if errors.Is(err, credentialruntime.ErrValueRejected) {
+			if errors.Is(err, domain.ErrValueRejected) {
 				err = &rpc.Error{Code: rpc.CodeInvalidParams, Message: err.Error()}
 			}
 			return result, err

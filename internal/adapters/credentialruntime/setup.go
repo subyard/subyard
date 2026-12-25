@@ -63,10 +63,6 @@ type SetupCredentialOptions struct {
 	Input bool
 }
 
-// ErrValueRejected means that a credential read from standard input is not one
-// its consumer accepts. Nothing was stored.
-var ErrValueRejected = errors.New("the credential was refused and nothing was stored")
-
 func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options SetupCredentialOptions) (Prepared, error) {
 	if options.Settings != nil {
 		owner := runtime.consumerOwners[options.Consumer]
@@ -189,14 +185,14 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 					return err
 				}
 				if err := errors.Join(runtime.validateConsumerPayload(options.Consumer, payload), runtime.rejectProductionPayload(payload)); err != nil {
-					return fmt.Errorf("%w: %w", ErrValueRejected, err)
+					return fmt.Errorf("%w: %w", domain.ErrValueRejected, err)
 				}
 				if options.Settings != nil {
 					key := payload
 					payload, _, err = runtime.withSetupSettings(options.Consumer, options.Settings, key)
 					clear(key)
 					if err != nil {
-						return fmt.Errorf("%w: %w", ErrValueRejected, err)
+						return fmt.Errorf("%w: %w", domain.ErrValueRejected, err)
 					}
 				}
 				if current, err = runtime.add(ctx, add, payload); err != nil {
