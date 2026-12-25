@@ -127,5 +127,7 @@ grep -Fq 'to continue, run:' "$STATE/init.log" || die 'the stopped command does 
 [ -n "$(incus exec "yard-$NAME" --project "subyard-$NAME" -- dpkg --audit)" ] || die 'the stopped init left no package to finish'
 yard -Y "$NAME" init --yes 2>&1 | tee "$STATE/init-again.log"
 grep -Fq 'finishing an interrupted package installation' "$STATE/init-again.log" || die 'the unfinished packages were not repaired first'
+# init leaves a new named yard stopped.
+yard -Y "$NAME" start --yes
 packages_finished "$NAME"
 printf 'evidence: interrupt_stop=PASS seconds=%s\n' "$SECONDS"
