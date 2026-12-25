@@ -32,6 +32,7 @@ func (fixture rootPlatformFixture) StageRoot(_ context.Context, stage ports.Reco
 // Every converged stage would need it.
 func convergedRootPlatform() rootPlatformFixture {
 	platform := rootPlatformFixture{newInitPlatformFixture(), map[ports.ReconcileStageID]string{}}
+	platform.converged[ports.ReconcileStageFinalize] = true
 	for stage, converged := range platform.converged {
 		if converged {
 			platform.root[stage] = "change " + string(stage)
@@ -132,8 +133,6 @@ func TestPlanStatesItsPrivilege(t *testing.T) {
 		{name: "finalize behind a pending instance", set: func(p rootPlatformFixture) {
 			p.converged[ports.ReconcileStageInstance] = false
 			delete(p.root, ports.ReconcileStageInstance)
-			p.converged[ports.ReconcileStageFinalize] = true
-			p.root[ports.ReconcileStageFinalize] = "schedule the publication retry"
 		}, probe: 1, want: domain.PlanPrivilege{Root: "conditional", Authorization: "unavailable", Reason: "no-helper", Steps: []string{"init.finalize"}}},
 		{name: "required without a helper", set: pendingRoot, probe: 1,
 			want: domain.PlanPrivilege{Root: "required", Authorization: "unavailable", Reason: "no-helper", Steps: []string{"init.stage.project"}}},
