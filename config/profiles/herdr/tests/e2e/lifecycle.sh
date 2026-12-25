@@ -250,6 +250,10 @@ for project_name in live pristine; do
 done
 # Each project hook adds the project's group.
 await_groups '["live", "pristine"]'
+# Both forms plan, apply and verify the project spaces with Core running.
+yard herdr sync --yes > "$state/sync-spaces.log" 2>&1
+yard herdr sync --restore --yes > "$state/sync-restore.log" 2>&1
+await_groups '["live", "pristine"]'
 verify_ready() {
   local status attempt
   for ((attempt=0; attempt<30; attempt++)); do

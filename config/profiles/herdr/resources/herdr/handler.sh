@@ -429,9 +429,14 @@ assessment() {
       return ;;
     pair) pair_assessment; return ;;
     sync)
-      allowed
-      svc_require_yard_running
-      running || die "Herdr Core is stopped; run '${PROG:-yard} herdr up'"
+      result=$(allowed_refusals)
+      if yard_running; then
+        running || result+="${result:+$'\n'}Herdr Core is stopped; run '${PROG:-yard} herdr up'"
+      else
+        [ -n "$result" ] || svc_require_yard_running
+        result+="${result:+$'\n'}yard is not running — start it: $(yard_cmd_hint) start"
+      fi
+      [ -z "$result" ] || die "$result"
       # Spaces change at any time, so only the verifier reports them converged.
       if [ "$mode" = verify ] && as_dev "$helper" registration-ready 2>/dev/null; then ready=true; fi
       jq -cn --arg target "$target" --argjson ready "$ready" '

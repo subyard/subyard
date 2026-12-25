@@ -375,8 +375,11 @@ suggests, `<hostId>-<yardName>` in lowercase, absent when the application would 
 accept it. Prepare its connection with `session.prepare` kind `ssh`, and add the machine
 only while `state` is `up`. A client must not assume that a machine is missing because its
 name is absent: the user can have added it under another name. `pairing-link` is a link the
-resource's own pairing prints; `endpoint` is the assigned `host` and `port`, and `route`
-says who reaches it: `tailscale` the owner's tailnet, `loopback` only the owner host.
+resource's own pairing prints; `endpoint` is the assigned `host`, a name or an IPv4
+address, and `port`. `route` says who reaches it: `loopback` only the owner host,
+`tailscale` the owner's tailnet. The owner reads both from its settings and does not
+resolve a name; the resource's bring-up refuses a `tailscale` host that is not the
+owner's active Tailscale address, so a setting changed since then is unchecked.
 
 `host.list` returns `hostId`, the host whose registry this is, and its connected
 hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its

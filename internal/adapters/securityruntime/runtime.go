@@ -669,7 +669,7 @@ func resolveOwnerAddress(ctx context.Context, host string) (string, error) {
 	if host == "127.0.0.1" || host == "localhost" {
 		return "127.0.0.1", nil
 	}
-	if !safeOwnerHost(host) {
+	if !ownerroute.SafeHost(host) {
 		return "", errors.New("advertise host must be a hostname or IPv4 address without scheme, path, or port")
 	}
 	command := exec.CommandContext(ctx, "tailscale", "ip", "-4")
@@ -755,20 +755,6 @@ func activeIPv4Addresses() (map[string]struct{}, error) {
 		}
 	}
 	return result, nil
-}
-
-func safeOwnerHost(value string) bool {
-	if value == "" || len(value) > 253 {
-		return false
-	}
-	for _, character := range value {
-		if (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') || character == '.' || character == '-' {
-			continue
-		}
-		return false
-	}
-	return value[0] != '-' && value[len(value)-1] != '-'
 }
 
 func mountFindings(kind, entry string) []finding {

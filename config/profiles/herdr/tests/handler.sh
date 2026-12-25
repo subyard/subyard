@@ -313,6 +313,13 @@ for registration in ready missing; do
 done
 if result=$(HERDR_TEST_CORE=stopped "$handler" sync 2>&1); then exit 1; fi
 [[ "$result" == *'Herdr Core is stopped'* ]]
+# Every independent refusal is reported together.
+if result=$(HERDR_TEST_CORE=stopped YARD_KIND=vm NESTED_E2E_VMS=1 "$handler" sync 2>&1); then exit 1; fi
+[[ "$result" == *'container yards only'*'unavailable in nested E2E mode'*'Herdr Core is stopped'* ]]
+if result=$(HERDR_TEST_RUNNING=no YARD_KIND=vm "$handler" sync 2>&1); then exit 1; fi
+[[ "$result" == *'container yards only'*'yard is not running'* ]]
+if result=$(HERDR_TEST_RUNNING=no "$handler" sync 2>&1); then exit 1; fi
+[[ "$result" != *'Herdr Core is stopped'* ]]
 printf '42\n' > "$HERDR_TEST_PID_PATH"
 steps=$("$handler" restart | jq -ce 'select(.changed) | .steps | select(.[0].desired == "running-after:42" and .[0].decision == "apply")')
 SUBYARD_RESOURCE_MODE=verify SUBYARD_RESOURCE_STEPS="$steps" "$handler" restart |

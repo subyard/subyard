@@ -3,6 +3,7 @@ package ownerapi
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,14 +60,6 @@ type ResourceEndpoint struct {
 // ErrInstanceUnreadable means that Incus did not answer about the yard.
 var ErrInstanceUnreadable = errors.New("the yard instance could not be read")
 
-var resourceRefusalTexts = map[string]string{
-	"yard-kind":               "This app does not run in a yard of this kind.",
-	"exclusive-role":          "This yard is reserved for another profile.",
-	"dedicated-role-required": "This profile needs a yard of its own role.",
-	"lifecycle-only":          "This profile is managed only with the yard itself.",
-	"policy-disabled":         "This yard's settings turn this profile off.",
-}
-
 // ResourceList describes every shipped resource from the descriptors, the
 // configuration and its is-up probe; it returns no text a guest wrote.
 func (service Service) ResourceList(ctx context.Context) (ResourceList, error) {
@@ -83,18 +76,15 @@ func (service Service) ResourceList(ctx context.Context) (ResourceList, error) {
 		entry := Resource{Profile: definition.Profile, Name: definition.Name, Command: definition.Command, Title: definition.Title,
 			Selected: slices.Contains(selected, definition.Profile), BringUp: definition.BringUp, Shutdown: definition.Shutdown,
 			Plannable: []string{}, Client: service.resourceClient(definition)}
-		refuse := func(code string) {
-			entry.Unsupported = append(entry.Unsupported, ResourceRefusal{Code: code, Text: resourceRefusalTexts[code]})
-		}
 		if len(definition.Kinds) != 0 && !slices.Contains(definition.Kinds, yard.YardKind) {
-			refuse("yard-kind")
+			entry.Unsupported = append(entry.Unsupported, ResourceRefusal{Code: "yard-kind", Text: "This app does not run in a yard of this kind."})
 		}
-		eligible, reason, err := config.EnvironmentProfileEligibility(yard.Paths.ConfigDir, yard.YardName, loaded.Environment, loaded.Catalog, definition.Profile)
+		restrictions, err := config.EnvironmentProfileRestrictions(yard.Paths.ConfigDir, yard.YardName, loaded.Environment, loaded.Catalog, definition.Profile)
 		if err != nil {
 			return result, &Error{Code: codeProfileCatalogInvalid, Message: "shipped profile eligibility is invalid"}
 		}
-		if !eligible {
-			refuse(reason)
+		for _, restriction := range restrictions {
+			entry.Unsupported = append(entry.Unsupported, ResourceRefusal(restriction))
 		}
 		if len(entry.Unsupported) == 0 {
 			for _, verb := range definition.PlanVerbs {
@@ -135,18 +125,25 @@ func (service Service) resourceClient(definition resource.Definition) *ResourceC
 }
 
 // resourceEndpoint is the assigned private endpoint of a resource proxy, or nil
-// when its settings are not assigned or its address policy refuses them.
+// when its settings are not assigned or its address policy refuses them. A name
+// is not resolved: bring-up refuses one that is not the owner's tailnet address.
 func resourceEndpoint(environment map[string]string, proxy resource.ProxyContract) *ResourceEndpoint {
 	host, text := environment[proxy.AdvertiseHostSetting], environment[proxy.HostPortSetting]
 	port, err := strconv.Atoi(text)
 	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != text {
 		return nil
 	}
+	_, notAddress := netip.ParseAddr(host)
 	switch {
-	case ownerroute.TailscaleAddress(host):
-		return &ResourceEndpoint{Host: host, Port: port, Route: "tailscale"}
-	case host == "127.0.0.1" && proxy.AddressPolicy == resource.ProxyAddressLoopbackOrTailscale:
+	case proxy.IsOwnerIPv4Ingress():
+		return nil
+	case host == "127.0.0.1" || host == "localhost":
+		if proxy.AddressPolicy != resource.ProxyAddressLoopbackOrTailscale {
+			return nil
+		}
 		return &ResourceEndpoint{Host: host, Port: port, Route: "loopback"}
+	case ownerroute.TailscaleAddress(host) || notAddress != nil && ownerroute.SafeHost(host):
+		return &ResourceEndpoint{Host: host, Port: port, Route: "tailscale"}
 	}
 	return nil
 }

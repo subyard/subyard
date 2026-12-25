@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -358,12 +358,14 @@ func TestConnectAllSkipsLocalYardThatCannotExist(t *testing.T) {
 
 // Clients read from the descriptor what the handler and connect enforce.
 func TestDescriptorDeclaresHerdrClient(t *testing.T) {
-	path := "../../resources/herdr.res"
-	content, err := os.ReadFile(path)
+	registry, err := resource.Load("../../../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("\nYARD_KINDS=container\nPLAN_VERBS=\"up sync update restart down\"\nCLIENT=\"ssh-machine %d\"\n", machineNameLimit); !strings.Contains(string(content), want) {
-		t.Fatalf("%s lacks %q", path, want)
+	herdr, ok := registry.Lookup("herdr")
+	if !ok || herdr.Client == nil || herdr.Client.Kind != resource.ClientSSHMachine || herdr.Client.NameLimit != machineNameLimit ||
+		!slices.Equal(herdr.Kinds, []domain.YardKind{domain.YardContainer}) ||
+		!slices.Equal(herdr.PlanVerbs, []string{"up", "sync", "update", "restart", "down"}) {
+		t.Fatalf("definition=%+v client=%+v", herdr, herdr.Client)
 	}
 }

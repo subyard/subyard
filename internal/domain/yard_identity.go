@@ -30,7 +30,7 @@ func (ref YardRef) String() string {
 // is not a-z, 0-9, '.', '_' or '-' after a letter or digit.
 func ClientMachineName(ref YardRef, limit int) (string, bool) {
 	name := strings.ToLower(ref.HostID + "-" + ref.YardName)
-	return name, name[0] != '-' && len(name) <= limit && SafeName(strings.ReplaceAll(name, ".", "-"))
+	return name, len(name) <= limit && SafeName(strings.ReplaceAll(name, ".", "-"))
 }
 
 type YardSelector struct {
