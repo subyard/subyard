@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -160,6 +161,10 @@ type Runtime struct {
 	// ProcRoot replaces /proc for the host's user namespace map when supplied.
 	ProcRoot      string
 	NetworkPolicy YardNetworkPolicy
+	// AuthorizeRoot asks for root right before a stage step that needs it and
+	// names the step. Set it through WithRootAuthorization.
+	AuthorizeRoot func(ctx context.Context, why string) error
+	rootGranted   *atomic.Bool
 	// ACLToolsAvailable overrides the native read-only prerequisite probe when supplied.
 	ACLToolsAvailable func() (bool, error)
 }
@@ -286,6 +291,13 @@ func (runtime Runtime) ObserveStage(ctx context.Context, stage ports.ReconcileSt
 }
 
 func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStageID) error {
+	// The parts of provision and profile-runtimes ask themselves, once their
+	// need is known.
+	if runtime.AuthorizeRoot != nil && stage != ports.ReconcileStageProvision && stage != ports.ReconcileStageProfileRuntimes {
+		if err := runtime.authorizeRoot(ctx, runtime.StageRoot(ctx, stage)); err != nil {
+			return err
+		}
+	}
 	switch stage {
 	case ports.ReconcileStageProject:
 		return runtime.runScript(ctx, runtime.Stderr, "02-create-project.sh", "--yes")
@@ -2512,7 +2524,7 @@ func (runtime Runtime) runScriptEnvironment(
 	arguments ...string,
 ) error {
 	path := filepath.Join(runtime.RepositoryRoot, "scripts", name)
-	environment := append([]string(nil), runtime.Environment...)
+	environment := append([]string(nil), runtime.rootEnvironment(runtime.Environment)...)
 	for name, value := range overrides {
 		prefix := name + "="
 		replaced := false
@@ -2535,7 +2547,7 @@ func (runtime Runtime) runPath(
 	path string,
 	arguments ...string,
 ) error {
-	return runtime.runPathEnvironment(ctx, output, runtime.Environment, path, arguments...)
+	return runtime.runPathEnvironment(ctx, output, runtime.rootEnvironment(runtime.Environment), path, arguments...)
 }
 
 func (runtime Runtime) runPathEnvironment(

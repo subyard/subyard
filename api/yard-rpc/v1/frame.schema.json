@@ -292,7 +292,8 @@
           "maxLength": 8192,
           "examples": [
             "config",
-            "release-gate"
+            "release-gate",
+            "host"
           ]
         },
         "code": {

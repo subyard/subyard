@@ -15,6 +15,7 @@ const (
 	errorDataSchema     = 1
 	RefusalSourceConfig = "config"
 	RefusalSourceGate   = "release-gate"
+	RefusalSourceHost   = "host"
 )
 
 // ErrorData is the typed diagnostic attached to an RPC error. It carries only
@@ -99,7 +100,7 @@ func (data ErrorData) Bounded() ErrorData {
 	}
 	refusals := []Refusal{}
 	for _, refusal := range data.Refusals {
-		if (refusal.Source != RefusalSourceConfig && refusal.Source != RefusalSourceGate) ||
+		if (refusal.Source != RefusalSourceConfig && refusal.Source != RefusalSourceGate && refusal.Source != RefusalSourceHost) ||
 			!ValidRefusalName(refusal.Code) || refusal.Text == "" {
 			data.Incomplete = true
 			continue

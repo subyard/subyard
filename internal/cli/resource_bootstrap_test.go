@@ -21,9 +21,9 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func newBootstrapCommandFixture(t *testing.T) (*cliFixture, string) {
+func newBootstrapCommandFixture(t *testing.T, options ...fixtureOption) (*cliFixture, string) {
 	t.Helper()
-	fixture, applyLog := newResourceCommandFixture(t, withWorkingDir(""))
+	fixture, applyLog := newResourceCommandFixture(t, append(options, withWorkingDir(""))...)
 	root := fixture.Root
 	// The shipped selection names a shipped package.
 	if err := os.MkdirAll(filepath.Join(root, "config", "profiles", "existing"), 0o700); err != nil {

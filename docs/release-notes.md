@@ -81,6 +81,15 @@
   stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
   refusal names `release.readiness`.
 
+### Root only when a step uses it
+
+- `yard init` and turning on an app no longer ask for root when none of their steps uses it, for
+  example in a yard that is already set up and running. Otherwise they ask once before the first
+  change and name the steps. A step that only later turns out to need root asks right before it.
+- `yard init` of a VM yard leaves its SSH relay alone when it is already current.
+- Over Yard RPC, the plans of `init`, `provision` and an app say whether they need root, and a refused
+  authorization is a typed refusal with its next step.
+
 ### Teardown that keeps data
 
 - `yard teardown --keep-data` of an isolated yard no longer ends with `teardown did not preserve an

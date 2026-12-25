@@ -25,7 +25,7 @@ error codes and event names. Errors in its `release-gate` group require owner re
 An error may carry `data` (`frame.schema.json#/$defs/errorData`): every
 independent typed refusal the owner determined, in the owner's stable order. No
 capability announces it; a client detects support by the presence of `data`.
-Each refusal has a `source` (`config` or `release-gate`), a `code` of lowercase
+Each refusal has a `source` (`config`, `release-gate` or `host`), a `code` of lowercase
 letters, digits, `-` and `_`, a non-empty value-free `text`, and optionally the
 refused `resource`, a `next` step and a typed `action` (a `verb` in the same
 charset and the rendered `command`, which starts with `yard `). Configuration
@@ -41,6 +41,11 @@ within the same text bounds. Its error `message` stays self-contained for
 clients and relays that do not read `data`: one plain-text line of at most 2048
 bytes with the outcome message and release state, the next step and every cause
 with its resource and retry.
+A refusal with source `host` means that a step needs root on the owner host and did
+not get it: `root-authorization-unavailable` (this session cannot ask),
+`root-authorization-failed` (asked and not granted) or
+`root-authorization-not-session-wide` (granted, but not for the commands that use it).
+Steps completed before it stay done; plan the same command again to continue.
 Other errors carry no `data`. A client skips a refusal whose `source` it does
 not know and treats the data as `incomplete`. `data` is optional: older clients
 ignore it, and older owners omit it, in which case clients keep their fixed text
@@ -206,6 +211,21 @@ expired plans fail closed. `confirmed:false` does not consume the plan.
 64-operation session bound. Preconditions and postconditions remain native checks
 at the existing write boundary. Clients never synthesize broader desired state or
 translate a failed exact plan into another mutation pathway.
+
+With capability `root-authorization-v1`, a plan of `init`, `provision` or a resource
+bring-up carries `privilege`: whether it uses root on the owner host, judged by the
+state seen while planning.
+
+- `root` is `none`, `required`, or `conditional` when an earlier step may still make
+  the root work unnecessary.
+- `steps` lists the ids of the plan steps that may use root.
+- `authorization` says how this owner session would get root: `ready` (nothing to
+  ask), `prompt` or `unavailable`, with the `reason` `no-helper` (nobody to ask in this
+  session) or `no-sudo`. It is absent when `root` is `none`.
+
+`none` is not a promise. A step that unexpectedly needs root asks right before it, and
+without an authorization the operation fails there with a `host` refusal. A plan without
+`privilege` says nothing about root.
 
 `yard-bootstrap-v1` additionally permits `operation.plan` to specify `targetYard`
 only for exact `init` with `--profile` and a safe non-default yard name. Send it

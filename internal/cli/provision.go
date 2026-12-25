@@ -348,20 +348,15 @@ func (cli *CLI) executeProvision(
 	if weight := instance.Config["user.subyard.vm_cpu_weight"]; weight != "" {
 		contextValues["VM_CPU_WEIGHT"] = weight
 	}
-	if strings.EqualFold(instance.Status, "stopped") && cli.options.AdapterRunner == nil {
-		if err := cli.prepareNetworkManagerPrivileges(
-			ctx, diagnostics, cli.effectiveUID(), "provision",
-		); err != nil {
-			return domain.AdapterResult{}, err
-		}
-		if contextValues["VM_CPU_WEIGHT"] != "" {
-			if err := cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), "provision"); err != nil {
-				return domain.AdapterResult{}, err
-			}
-		}
-		if cli.sudoPreauthorized() {
-			contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
-		}
+	rootSteps, err := cli.provisionRootSteps(ctx, loaded, instance)
+	if err != nil {
+		return domain.AdapterResult{}, err
+	}
+	if err := cli.authorizeRootSteps(ctx, diagnostics, "provision", rootSteps); err != nil {
+		return domain.AdapterResult{}, err
+	}
+	if strings.EqualFold(instance.Status, "stopped") && cli.options.AdapterRunner == nil && cli.sudoPreauthorized() {
+		contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 	}
 	power, err := cli.lifecyclePowerService()
 	if err != nil {

@@ -1976,18 +1976,22 @@ func (cli *CLI) prepareSudoPrivileges(
 	if cli.operatorTerminal == nil || !cli.operatorTerminal() {
 		if cli.env["SUBYARD_INTERNAL_MIGRATION_CHILD"] != "1" ||
 			cli.openTerminal == nil {
-			return fmt.Errorf(
-				"sudo authorization is required for root steps in %s; rerun 'yard %s' in an operator terminal",
-				operation, operation,
-			)
+			return &rootAuthorizationError{
+				code: rootAuthorizationUnavailable, next: "run yard " + operation + " in an operator terminal on this host",
+				err: fmt.Errorf(
+					"sudo authorization is required for root steps in %s; rerun 'yard %s' in an operator terminal",
+					operation, operation,
+				)}
 		}
 		var err error
 		terminal, err = cli.openTerminal()
 		if err != nil {
-			return fmt.Errorf(
-				"sudo authorization is required for root steps in %s; rerun 'yard update' in an operator terminal",
-				operation,
-			)
+			return &rootAuthorizationError{
+				code: rootAuthorizationUnavailable, next: "run yard update in an operator terminal on this host",
+				err: fmt.Errorf(
+					"sudo authorization is required for root steps in %s; rerun 'yard update' in an operator terminal",
+					operation,
+				)}
 		}
 		defer terminal.Close()
 		stdin, stdout, stderr = terminal, terminal, terminal
@@ -1999,13 +2003,18 @@ func (cli *CLI) prepareSudoPrivileges(
 	command.Stdout = stdout
 	command.Stderr = stderr
 	if err := command.Run(); err != nil {
-		return fmt.Errorf("authorize root steps for %s: %w", operation, err)
+		return &rootAuthorizationError{
+			code: rootAuthorizationFailed, next: "repeat the command and authorize its root steps",
+			err: fmt.Errorf("authorize root steps for %s: %w", operation, err),
+		}
 	}
 	if !cli.sudoAvailableWithoutPrompt(ctx) {
-		return fmt.Errorf(
-			"sudo authorization for root steps in %s did not create a non-interactive credential",
-			operation,
-		)
+		return &rootAuthorizationError{
+			code: rootAuthorizationNotSessionWide, next: "let the host's sudo policy keep an authorization for the session, then repeat the command",
+			err: fmt.Errorf(
+				"sudo authorization for root steps in %s did not create a non-interactive credential",
+				operation,
+			)}
 	}
 	cli.setSudoPreauthorized()
 	return nil
@@ -2061,23 +2070,7 @@ func (cli *CLI) prepareStartNetworkManagerPrivileges(
 }
 
 func (cli *CLI) networkManagerActive(ctx context.Context) (bool, error) {
-	check := exec.CommandContext(ctx, "systemctl", "is-active", "NetworkManager")
-	check.Env = environmentList(cli.env, nil)
-	output, checkErr := check.Output()
-	state := strings.TrimSpace(string(output))
-	switch state {
-	case "inactive", "failed", "unknown":
-		return false, nil
-	case "active", "activating", "reloading", "deactivating":
-		return true, nil
-	case "":
-		if checkErr != nil {
-			return false, fmt.Errorf("inspect NetworkManager before host network check: %w", checkErr)
-		}
-		return false, errors.New("inspect NetworkManager before host network check: empty service state")
-	default:
-		return false, fmt.Errorf("inspect NetworkManager before host network check: unexpected state %q", state)
-	}
+	return hostruntime.NetworkManagerActive(ctx, environmentList(cli.env, nil))
 }
 
 func terminalStream(stream any) bool {
@@ -2913,7 +2906,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else {
 			prepared, err = operationCLI.prepareCommand(ctx, prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
-				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap,
+				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true,
 			})
 		}
 		if err != nil {
@@ -3045,6 +3038,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			if errors.Is(err, domain.ErrPlanStale) || errors.Is(err, domain.ErrActionPolicyInvalid) ||
 				domain.ActionPolicyErrorClass(err) == domain.ActionPolicyInvalid {
 				return nil, operationRPCError(rpc.CodeOperationFailed, err)
+			}
+			if data, ok := rootRefusalData(err); ok {
+				return nil, rpc.RefusalError(rpc.CodeOperationFailed, err.Error(), data)
 			}
 			return nil, err
 		}

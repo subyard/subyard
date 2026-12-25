@@ -318,6 +318,10 @@ func TestProvisionCPUAuthorizationPrecedesTemporaryStart(t *testing.T) {
 	if err := program.observeProvisionExecution(context.Background(), loaded, definition, execution); err != nil {
 		t.Fatal(err)
 	}
+	if privilege := program.planPrivilege(context.Background(), program.provisionPlanRootSteps(context.Background(), loaded, execution)); privilege.Root != "required" ||
+		privilege.Reason != "no-helper" || !slices.Equal(privilege.Steps, []string{"provision.power"}) {
+		t.Fatalf("provision plan privilege = %+v", privilege)
+	}
 	runner := &testkit.ScriptedAdapter{}
 	_, err = program.executeProvision(context.Background(), &application.Orchestrator{Runner: runner}, loaded,
 		domain.OperationPlan{OperationID: "provision-auth"}, execution, &strings.Builder{})
