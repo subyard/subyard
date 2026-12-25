@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -15,7 +16,7 @@ import (
 type knownSettings struct {
 	catalog             Catalog
 	unavailable         map[string]bool
-	templateUnavailable bool
+	unreadScopes        []SettingScope // sources whose assignments could not be read
 	unavailableProfiles map[string]bool
 	profileLevelLost    bool // every level takes part in PROFILES_ADD and PROFILES_REMOVE; a higher one replaces nothing
 }
@@ -26,7 +27,7 @@ func newKnownSettings(settings Catalog) *knownSettings {
 
 func (known *knownSettings) fork() *knownSettings {
 	probe := *known
-	probe.unavailable = maps.Clone(known.unavailable)
+	probe.unavailable, probe.unreadScopes = maps.Clone(known.unavailable), slices.Clone(known.unreadScopes)
 	return &probe
 }
 
@@ -37,13 +38,29 @@ func (known *knownSettings) available(names ...string) bool {
 			if unavailable {
 				return false
 			}
-		} else if known.templateUnavailable {
-			if definition, found := known.catalog.LookupSetting(name); found && definition.allows(ScopeShipped) {
-				return false
-			}
+		} else if known.unread(name) {
+			return false
 		}
 	}
 	return true
+}
+
+func (known *knownSettings) unread(name string) bool {
+	if len(known.unreadScopes) == 0 {
+		return false
+	}
+	definition, found := known.catalog.LookupSetting(name)
+	return found && slices.ContainsFunc(known.unreadScopes, definition.allows)
+}
+
+// setUnread makes every setting that a source of scope may assign unknown.
+func (known *knownSettings) setUnread(scope SettingScope) {
+	maps.DeleteFunc(known.unavailable, func(name string, _ bool) bool {
+		definition, found := known.catalog.LookupSetting(name)
+		return found && definition.allows(scope)
+	})
+	known.unreadScopes = append(known.unreadScopes, scope)
+	known.profileLevelLost = known.profileLevelLost || known.unread(ProfileAddSetting)
 }
 
 func (known *knownSettings) setAvailable(name string, available bool) {
@@ -66,7 +83,11 @@ func (known *knownSettings) integrationMetadataKnown(values map[string]string, i
 	if knownIntegration(values, id) || !domain.SafeName(id) {
 		return true
 	}
-	// An invalid declaration can make a custom name undecidable.
+	// An invalid declaration can make a custom name undecidable. A yard template
+	// declares no integration.
+	if slices.ContainsFunc(known.unreadScopes, func(scope SettingScope) bool { return scope != ScopeShipped }) {
+		return false
+	}
 	for _, suffix := range integrationMetadataSuffixes {
 		if known.unavailable["AGENT_"+id+"_"+suffix] {
 			return false

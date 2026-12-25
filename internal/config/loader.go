@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -353,6 +352,7 @@ func load(
 		exists, err := tracker.fileExists(path)
 		if err != nil {
 			yardProbeFailed = true
+			tracker.known.setUnread(ScopeYard)
 			sourceRefusals = append(sourceRefusals, refusalCauses(err)...)
 			continue
 		}
@@ -366,23 +366,24 @@ func load(
 			}
 		}
 	}
+	unresolved := yardErr != nil
 	if yardName != "default" && !yardPresent && !yardProbeFailed && !(options.AllowResetYard && resetFallback) {
+		unresolved = true
 		sourceRefusals = append(sourceRefusals, fmt.Errorf("%w %q", ErrUnknownYard, yardName))
 	}
-	templateAvailable := !yardProbeFailed && tracker.known.available("YARD_TEMPLATE")
+	templateAvailable := yardErr == nil && tracker.known.available("YARD_TEMPLATE")
 	tracker.known = known
 	err = nil
 	if templateAvailable {
 		err = applyYardTemplateTracked(configDir, yardName, probe["YARD_TEMPLATE"], templateSource, values, tracker)
 	}
+	if !templateAvailable || err != nil {
+		known.setUnread(ScopeShipped)
+	}
 	if batch != nil {
-		known.templateUnavailable = !templateAvailable || err != nil
-		if err != nil {
-			// The failed source did not apply any values or declarations.
-			clear(known.unavailable)
-			batch.templateRefusal = err
-		}
+		batch.templateRefusal = err
 	} else {
+		unresolved = unresolved || !templateAvailable || err != nil
 		sourceRefusals = append(sourceRefusals, refusalCauses(err)...)
 	}
 	logicalAssets := agentAssetMappings(values, configDir)
@@ -432,6 +433,9 @@ func load(
 		var readErr error
 		if layer.path != "" && !(options.LayerPaths != nil && layer.role == "scalar settings" && options.LayerPaths.ExcludedLocalPaths[layer.path]) {
 			exists, readErr = tracker.fileExists(layer.path)
+			if readErr != nil {
+				known.setUnread(SettingScope(layer.scope))
+			}
 			sourceRefusals = append(sourceRefusals, refusalCauses(readErr)...)
 		}
 		id := tracker.addLayer(layer.scope, layer.role, layer.path, exists, settingScalar)
@@ -482,8 +486,9 @@ func load(
 		known.setAvailable(name, true)
 		tracker.record(commandLayer, name, value, "environment", 0, "")
 	}
-	if len(sourceRefusals) != 0 {
-		return domain.Context{}, nil, domain.CollectRefusals(append(sourceRefusals, commandRefusals...)...)
+	refusals := append(sourceRefusals, commandRefusals...)
+	if unresolved {
+		return domain.Context{}, nil, domain.CollectRefusals(refusals...)
 	}
 	values["SUBYARD_CONFIG_DIR"] = configDir
 	// Config-directory env files are compatibility defaults, not authority for
@@ -504,7 +509,7 @@ func load(
 		"derived", "derived", "resolver normalization", true, settingScalar, "E2E_VM_CPU",
 	)
 	if options.SourceChecksOnly {
-		return domain.Context{}, nil, domain.CollectRefusals(commandRefusals...)
+		return domain.Context{}, nil, domain.CollectRefusals(refusals...)
 	}
 	if options.NativeTargetOnly {
 		// Edge D4: native target discovery reports source and command-override
@@ -514,16 +519,16 @@ func load(
 		for _, entry := range []struct{ key, value string }{{"ACCESS_KIND", "local"}, {"INCUS_PROJECT", "subyard"}, {"YARD_INSTANCE_NAME", "yard"}, {"SSH_HOST", "yard"}} {
 			setDefault(values, entry.key, entry.value, tracker, defaultLayer)
 		}
-		if err := domain.CollectRefusals(commandRefusals...); err != nil {
+		if err := domain.CollectRefusals(refusals...); err != nil {
 			return domain.Context{}, nil, err
 		}
 		return domain.Context{YardName: yardName, AccessKind: domain.AccessKind(values["ACCESS_KIND"]), IncusProject: values["INCUS_PROJECT"], YardInstanceName: values["YARD_INSTANCE_NAME"], SSHHost: values["SSH_HOST"], Paths: domain.RuntimePaths{RepositoryRoot: root, ConfigDir: configDir, ConfigHome: configHome, OperatorHome: values["SUBYARD_OPERATOR_HOME"], DataHome: values["SUBYARD_HOME"], HostBase: values["HOST_BASE"]}}, values, nil
 	}
 	if batch != nil {
-		return domain.Context{}, values, batch.checkConstraints(options, root, configDir, yardName, values, tracker, defaultLayer, normalizationLayer, commandRefusals)
+		return domain.Context{}, values, batch.checkConstraints(options, root, configDir, yardName, values, tracker, defaultLayer, normalizationLayer, refusals)
 	}
 	// One collection point: a context is returned only without any refusal.
-	refusals := append(commandRefusals, refusalCauses(normalizeAgentAssetPaths(values, tracker))...)
+	refusals = append(refusals, refusalCauses(normalizeAgentAssetPaths(values, tracker))...)
 	ctx, effective := tracker.checkEffective(options, root, configDir, yardName, values, defaultLayer, normalizationLayer)
 	if err := domain.CollectRefusals(append(refusals, effective...)...); err != nil {
 		return domain.Context{}, nil, err
@@ -842,7 +847,7 @@ func applyAgentAssetLayer(
 	if agentsRoot == "" {
 		return nil
 	}
-	// The first unreadable source is reported, so the order is fixed.
+	var refusals []error
 	for _, name := range slices.Sorted(maps.Keys(mappings)) {
 		candidate := filepath.Join(agentsRoot, mappings[name])
 		if excluded[candidate] {
@@ -850,14 +855,16 @@ func applyAgentAssetLayer(
 		}
 		exists, err := tracker.fileExists(candidate)
 		if err != nil {
-			return sourceContext(candidate, 0, recognizedSettingKey(tracker.catalog, name), "file settings", err)
+			refusals = append(refusals, sourceContext(candidate, 0, recognizedSettingKey(tracker.catalog, name), "file settings", err))
+			tracker.known.setAvailable(name, false)
 		}
 		if exists {
 			values[name] = candidate
+			tracker.known.setAvailable(name, true)
 			tracker.record(layer, name, candidate, candidate, 0, "effective file source")
 		}
 	}
-	return nil
+	return domain.CollectRefusals(refusals...)
 }
 
 func safeAgentAssetRelative(relative string) bool {
@@ -1032,23 +1039,12 @@ func (settings Catalog) applyEnvFileValidated(
 	requireSyncable bool,
 	observer assignmentObserver,
 ) error {
-	return settings.applyEnvFileValidatedFrom(path, path, values, scope, requireSyncable, observer, nil)
-}
-
-func (settings Catalog) applyEnvFileValidatedFrom(path, source string, values environment, scope SettingScope, requireSyncable bool, observer assignmentObserver, ignored ignoredObserver, readers ...func(string) ([]byte, error)) error {
-	if len(readers) != 0 && readers[0] != nil {
-		payload, err := readers[0](source)
-		if err != nil {
-			return sourceAccessError(path, "scalar settings", err)
-		}
-		return settings.applyEnvReaderValidatedIgnoring(bytes.NewReader(payload), path, values, scope, requireSyncable, observer, ignored)
-	}
-	file, err := os.Open(source)
+	file, err := os.Open(path)
 	if err != nil {
 		return sourceAccessError(path, "scalar settings", err)
 	}
 	defer file.Close()
-	return settings.applyEnvReaderValidatedIgnoring(file, path, values, scope, requireSyncable, observer, ignored)
+	return settings.applyEnvReaderValidated(file, path, values, scope, requireSyncable, observer)
 }
 
 func (settings Catalog) applyEnvReaderValidated(reader io.Reader, path string, values environment, scope SettingScope, requireSyncable bool, observer assignmentObserver) error {
@@ -1077,6 +1073,15 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 	if scope != ScopeShipped {
 		policy.ignored = func(name string) bool { return IsProfileOnlySetting(name) || settings.UnknownSetting(name) }
 	}
+	// A refused operator line leaves only its own setting unknown; the other
+	// lines still apply. Without known the source applies as a whole or not at all.
+	unread, located, refused := false, false, map[string]bool{}
+	policy.refused = func(name string) {
+		unread, located = unread || name == "", true
+		if !policy.discards(name) {
+			refused[CanonicalSettingName(name)] = true
+		}
+	}
 	observe := func(name, value string, line int) {
 		unknown := known != nil && !known.available(name)
 		assignments = append(assignments, observedAssignment{name: name, value: value, line: line, unavailable: unknown})
@@ -1094,6 +1099,7 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 	} else {
 		err = applyLiteralEnv(reader, path, probe, observe, policy, discard)
 	}
+	unread = unread || err != nil && !located
 	refusals := refusalCauses(err)
 	normalized := make([]observedAssignment, 0, len(assignments))
 	type layerValue struct {
@@ -1112,6 +1118,7 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 		if previous, exists := seen[canonical]; exists && previous.input != assignment.name &&
 			previous.value != assignment.value {
 			refusals = append(refusals, sourceError(path, assignment.line, recognizedSettingKey(settings, canonical), "scalar settings", "conflicting legacy and canonical settings", nil))
+			refused[canonical] = true
 		}
 		seen[canonical] = layerValue{input: assignment.name, value: assignment.value, line: assignment.line}
 		// A deprecated value alias reads as its canonical value. Observers still
@@ -1141,6 +1148,8 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 		}
 		if err != nil {
 			refusals = append(refusals, sourceContext(path, assignment.line, recognizedSettingKey(settings, assignment.name), "scalar settings", err))
+			refused[assignment.name] = true
+			unread = unread || strings.Contains(assignment.value, "\n") // see scanLiteralEnvRefusing
 		}
 	}
 	for _, assignment := range discarded {
@@ -1155,8 +1164,19 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 			refusals = append(refusals, sourceError(path, assignment.line, assignment.name, "scalar settings", "appears to contain secret material; use the secret or credential store", nil))
 		}
 	}
-	if err := domain.CollectRefusals(refusals...); err != nil {
-		return err
+	err = domain.CollectRefusals(refusals...)
+	if err != nil {
+		if known == nil || scope == ScopeShipped {
+			return err
+		}
+		if unread {
+			known.setUnread(scope)
+			return err
+		}
+		for name := range refused {
+			delete(probe, name)
+			known.setAvailable(name, false)
+		}
 	}
 	for name := range values {
 		delete(values, name)
@@ -1166,7 +1186,7 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 	}
 	if observer != nil {
 		for _, assignment := range assignments {
-			if !assignment.unavailable {
+			if !assignment.unavailable && !refused[assignment.name] {
 				observer(assignment.name, assignment.value, assignment.line)
 			}
 		}
@@ -1176,7 +1196,7 @@ func (settings Catalog) evaluateScalarSource(reader io.Reader, path string, valu
 			ignored(assignment.name, assignment.value, assignment.line)
 		}
 	}
-	return nil
+	return err
 }
 
 // maxUnknownSettingName bounds an ignored setting name that diagnostics render.

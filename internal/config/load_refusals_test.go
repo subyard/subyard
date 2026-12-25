@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,11 @@ func refusalFixtureRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, core, append(content, "SAMPLE_BASE_PORT=5000\n"...), 0o600)
+	testkit.WriteFile(t, filepath.Join(root, "config", "agents.env"), []byte("HOST_LINKS=\"${HOST_LINKS:-}\"\nAGENT_sample_PERSIST=\"link:target\"\n"+
+		"AGENT_sample_CONFIG=\"$SUBYARD_CONFIG_DIR/agents/sample/config\"\nAGENT_sample_RULES=\"$SUBYARD_CONFIG_DIR/agents/sample/rules\"\n"), 0o600)
+	for _, name := range []string{"config", "rules"} {
+		testkit.WriteFile(t, filepath.Join(root, "config", "agents", "sample", name), nil, 0o600)
+	}
 	templates := filepath.Join(root, "config", "yards", "profiles")
 	if err := os.MkdirAll(templates, 0o700); err != nil {
 		t.Fatal(err)
@@ -57,7 +63,9 @@ func checkRefusals(t *testing.T, cases []refusalCase) {
 				}
 				testkit.WriteFile(t, path, []byte(content), 0o600)
 			}
-			loaded, err := Load(LoadOptions{RepositoryRoot: root, OperatorHome: home, YardName: test.yard, Environment: test.environment})
+			environment := map[string]string{} // nil would read the process environment
+			maps.Copy(environment, test.environment)
+			loaded, err := Load(LoadOptions{RepositoryRoot: root, OperatorHome: home, YardName: test.yard, Environment: environment})
 			if err == nil {
 				t.Fatal("invalid configuration loaded")
 			}
@@ -96,5 +104,57 @@ func TestLoadReportsStagesPastARefusal(t *testing.T) {
 		{name: "underivable port keeps the other collisions", files: collision,
 			environment: map[string]string{"SAMPLE_BASE_PORT": ""},
 			want:        []string{portCollision, "derived port SAMPLE_PORT has invalid source"}},
+	})
+}
+
+func TestLoadReportsTheRestOfARefusedSource(t *testing.T) {
+	const (
+		ports     = "SSH_PORT=2300\nWEB_PREVIEW_HOST_PORT=2300\n"
+		mismatch  = "HOST_BASE must equal RESTRICTED_DISK_PATHS"
+		expansion = " (local scalar settings): settings files accept only literal values. Replace the parameter expansion or setting reference with its value"
+		garbage   = " (local scalar settings): only variable assignments are allowed"
+		badShift  = ": SHIFT_MODE (local scalar settings): invalid value; must be one of shift, acl"
+		badPort   = ": SSH_PORT (local scalar settings): invalid port value; must be in range 1..65535"
+		yard      = "yards/default/config.env"
+		shared    = "overrides/shared/config.env"
+	)
+	checkRefusals(t, []refusalCase{
+		{name: "the other lines of the file still apply", files: map[string]string{"config.env": "SHIFT_MODE=bogus\n" + ports},
+			want: []string{"config.env:1" + badShift, portCollision}},
+		{name: "a refused line does not fall back to the lower layer", files: map[string]string{"config.env": ports, yard: "SSH_PORT=bogus\n"},
+			want: []string{yard + ":1" + badPort}},
+		{name: "a higher layer replaces a refused line", files: map[string]string{"config.env": "SSH_PORT=bogus\nWEB_PREVIEW_HOST_PORT=2300\n", yard: "SSH_PORT=2300\n"},
+			want: []string{"config.env:1" + badPort, portCollision}},
+		{name: "a line that does not parse names its setting", files: map[string]string{"config.env": "SSH_PORT=2300\nWEB_PREVIEW_HOST_PORT=${SSH_PORT}\nHOST_BASE=/srv/a\nRESTRICTED_DISK_PATHS=/srv/b\n"},
+			want: []string{"config.env:2: WEB_PREVIEW_HOST_PORT" + expansion, mismatch}},
+		{name: "two spellings that disagree leave the setting unknown", files: map[string]string{"config.env": ports + "YARD_KIND=vm\nINSTANCE_TYPE=container\n", yard: "VM_CPU_WEIGHT=1000\n"},
+			want: []string{"config.env:4: YARD_KIND (local scalar settings): conflicting legacy and canonical settings", portCollision}},
+		{name: "a refused line of an ignored name changes nothing", files: map[string]string{"config.env": "SUBYARD_HOME=${HOME}/data\n" + ports},
+			want: []string{"config.env:1" + expansion, portCollision}},
+		{name: "a line without a name can hide any setting of the file", files: map[string]string{"config.env": ports, yard: "garbage\n"},
+			want: []string{yard + ":1" + garbage}},
+		{name: "a layer above an unread file is known", files: map[string]string{yard: "garbage\n"},
+			environment: map[string]string{"SSH_PORT": "2300", "WEB_PREVIEW_HOST_PORT": "2300"},
+			want:        []string{yard + ":1" + garbage}},
+		{name: "an unterminated quote can hide the following lines", files: map[string]string{"config.env": ports, yard: "SHIFT_MODE='acl\nSSH_PORT=2301\n"},
+			want: []string{yard + ":1: SHIFT_MODE (local scalar settings): unterminated quoted assignment"}},
+		{name: "a misplaced quote can hide the lines it joins", files: map[string]string{"config.env": ports, yard: "SHIFT_MODE='acl\nSSH_PORT='2301\n"},
+			want: []string{yard + ":1: SHIFT_MODE (local scalar settings): invalid value; must be one of shift, acl"}},
+		{name: "an unreadable file can set any setting of its scope", files: map[string]string{shared + "/directory": "", "config.env": ports},
+			want: []string{shared + " (local configuration source): must be a regular non-symlink file", portCollision}},
+		{name: "every unusable file override is reported", files: map[string]string{"overrides/host/agents/sample/config/directory": "", "overrides/host/agents/sample/rules/directory": ""},
+			want: []string{"overrides/host/agents/sample/config: AGENT_sample_CONFIG (local file settings): must be a regular non-symlink file",
+				"overrides/host/agents/sample/rules: AGENT_sample_RULES (local file settings): must be a regular non-symlink file"}},
+		{name: "a refused removal could have dropped any profile", files: map[string]string{shared: "ENVIRONMENT_PROFILES_ADD=broken\n", "config.env": "ENVIRONMENT_PROFILES_REMOVE=${LIST}\n" + ports, yard: "ENVIRONMENT_PROFILES_REMOVE=healthy\n"},
+			want: []string{"config.env:1: ENVIRONMENT_PROFILES_REMOVE" + expansion, portCollision}},
+		{name: "an unread selection leaves the derived links unknown", yard: "work",
+			files: map[string]string{".sync/settings/overrides/shared/config.env": "CODING_TOOL_INTEGRATIONS=sample\n", shared: "garbage\n", "yards/work/config.env": "YARD_TEMPLATE=closed\nHOST_MOUNTS=cache:/mnt/cache:rw:0755\n"},
+			want:  []string{shared + ":1" + garbage, "selected yard role forbids non-empty HOST_MOUNTS"}},
+		{name: "a refused yard line keeps the template", yard: "work",
+			files: map[string]string{"yards/work/config.env": "YARD_TEMPLATE=closed\nSHIFT_MODE=bogus\nHOST_MOUNTS=cache:/mnt/cache:rw:0755\n"},
+			want:  []string{"yards/work/config.env:2" + badShift, "selected yard role forbids non-empty HOST_MOUNTS"}},
+		{name: "an unknown template stops the load after the sources", yard: "work",
+			files: map[string]string{"config.env": "SHIFT_MODE=bogus\n" + ports, "yards/work/config.env": "YARD_TEMPLATE=${NAME}\n"},
+			want:  []string{"config.env:1" + badShift, "yards/work/config.env:1: YARD_TEMPLATE" + expansion}},
 	})
 }

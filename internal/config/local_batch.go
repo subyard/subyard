@@ -113,6 +113,16 @@ func (batch *localBatch) checkDependencies(options LoadOptions, tracker *setting
 }
 
 func (tracker *settingTracker) applyScalarSource(path, source string, values environment, scope SettingScope, syncable bool, observe assignmentObserver, ignore ignoredObserver) error {
+	reader, err := tracker.openScalarSource(path, source, values, scope)
+	if err != nil {
+		tracker.known.setUnread(scope)
+		return err
+	}
+	defer reader.Close()
+	return tracker.catalog.evaluateScalarSource(reader, path, values, scope, syncable, observe, ignore, tracker.batch, tracker.known)
+}
+
+func (tracker *settingTracker) openScalarSource(path, source string, values environment, scope SettingScope) (io.ReadCloser, error) {
 	batch := tracker.batch
 	if batch == nil && scope == ScopeHost && path == filepath.Join(values["SUBYARD_CONFIG_HOME"], "config.env") && source == path && len(tracker.fileOverrides) == 0 {
 		plan, err := tracker.catalog.PlanDeadAssignments(values["SUBYARD_CONFIG_HOME"], values["SUBYARD_CONFIG_DIR"], tracker.prospectiveFiles)
@@ -120,53 +130,53 @@ func (tracker *settingTracker) applyScalarSource(path, source string, values env
 		// proof fails, retain the ordinary loader and its existing refusals.
 		if err == nil && len(plan.Removed) != 0 {
 			tracker.dead = append(tracker.dead, plan.Removed...)
-			return tracker.catalog.evaluateScalarSource(bytes.NewReader(plan.Preview()), path, values, scope, syncable, observe, ignore, nil, tracker.known)
+			return io.NopCloser(bytes.NewReader(plan.Preview())), nil
 		}
 	}
-	if batch == nil {
-		return tracker.catalog.applyEnvFileValidatedFrom(path, source, values, scope, syncable, observe, ignore, tracker.prospectiveReader())
+	if read := tracker.prospectiveReader(); batch == nil && read != nil {
+		payload, err := read(source)
+		if err != nil {
+			return nil, sourceAccessError(path, "scalar settings", err)
+		}
+		return io.NopCloser(bytes.NewReader(payload)), nil
 	}
-	var reader io.Reader
-	if path == batch.path && batch.baseline != nil {
-		reader = bytes.NewReader(batch.baseline.Content)
-	} else if path == batch.path {
-		// A protected snapshot can fail for a readable target, such as a
-		// hard-linked file. Open it without following links or waiting on a FIFO.
-		root := values["SUBYARD_CONFIG_HOME"]
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		file, exists, err := openPersistentFileAt(root, relative)
-		if err != nil {
-			return sourceAccessError(path, "scalar settings", err)
-		}
-		if exists {
-			defer file.Close()
-			info, err := file.Stat()
-			if err != nil {
-				return sourceAccessError(path, "scalar settings", err)
-			}
-			if !info.Mode().IsRegular() {
-				return sourceError(path, 0, "", "scalar settings", "target must be a regular file", nil)
-			}
-			reader = file
-		} else {
-			reader = bytes.NewReader(nil)
-		}
-	} else {
+	if batch == nil || path != batch.path {
 		file, err := os.Open(source)
 		if err != nil {
-			return sourceAccessError(path, "scalar settings", err)
+			return nil, sourceAccessError(path, "scalar settings", err)
 		}
-		defer file.Close()
-		reader = file
+		return file, nil
 	}
-	return tracker.catalog.evaluateScalarSource(reader, path, values, scope, syncable, observe, ignore, batch, tracker.known)
+	if batch.baseline != nil {
+		return io.NopCloser(bytes.NewReader(batch.baseline.Content)), nil
+	}
+	// A protected snapshot can fail for a readable target, such as a
+	// hard-linked file. Open it without following links or waiting on a FIFO.
+	root := values["SUBYARD_CONFIG_HOME"]
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, err
+	}
+	file, exists, err := openPersistentFileAt(root, relative)
+	if err != nil {
+		return nil, sourceAccessError(path, "scalar settings", err)
+	}
+	if !exists {
+		return io.NopCloser(bytes.NewReader(nil)), nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		err = sourceAccessError(path, "scalar settings", err)
+	} else if !info.Mode().IsRegular() {
+		err = sourceError(path, 0, "", "scalar settings", "target must be a regular file", nil)
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
-// applyTarget replays the editor's record order with typed replacements. An
-// unavailable replacement occupies its slot without supplying a scalar value.
 func (batch *localBatch) applyTarget(reader io.Reader, values environment, observe, discard assignmentObserver, policy discardPolicy) error {
 	content, err := io.ReadAll(io.LimitReader(reader, (8<<20)+1))
 	if err != nil {
