@@ -48,7 +48,8 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 ' "$@"
 MOCK
-printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/incus"
+# The instance has no devices yet.
+printf '#!/bin/sh\n[ "$1" != query ] || echo %s\n' "'{\"devices\":{}}'" > "$TMP/bin/incus"
 chmod +x "$TMP/bin/"*
 
 # The first argument is the UID; the others are the mounted directories.
