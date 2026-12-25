@@ -76,7 +76,7 @@ open_test_vm_pool() {
 # itself after 14 minutes, so a killed update opens the pool again; the broker
 # ignores an end more than 15 minutes away.
 await_test_vm_acquires() {
-  local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json" rc waiting=''
+  local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json" rc
   local deadline=$((SECONDS + ${E2E_POOL_WAIT_SECONDS:-1800}))
   [ -f "$store" ] || return 0
   while :; do
@@ -90,11 +90,9 @@ await_test_vm_acquires() {
       *) printf 'the lease store of the test VMs cannot be checked\n' >&2; break ;;
     esac
     if [ "$SECONDS" -ge "$deadline" ]; then
-      printf 'test VMs are still being created; repeat yard update when the acquire has finished\n' >&2
+      printf 'test VMs are still being created, or their lease store is busy; repeat yard update later\n' >&2
       break
     fi
-    [ -n "$waiting" ] || printf '  [ .. ] waiting for test VMs that are being created\n'
-    waiting=1
     sleep 2
   done
   open_test_vm_pool

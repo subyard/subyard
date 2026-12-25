@@ -1092,24 +1092,24 @@ upgrade_broker_state() {
 # revision installs the pending packages. The same one replaces the executable
 # and leaves the packages and Incus alone.
 assert_update_scope() {
-  local before after version provisioned=false
-  mapfile -t before <<<"$1"
+  local previous after version provisioned=false
+  mapfile -t previous <<<"$1"
   mapfile -t after < <(upgrade_broker_state)
-  [ "${#before[@]}" = 4 ] && [ "${#after[@]}" = 4 ] && [ -n "${after[0]}" ] && [ -n "${after[1]}" ] \
+  [ "${#previous[@]}" = 4 ] && [ "${#after[@]}" = 4 ] && [ -n "${after[0]}" ] && [ -n "${after[1]}" ] \
     || die 'the state of the broker around the update is incomplete'
   version="$(outer_exec dpkg-query -W -f='${Version}' incus-base)"
   UPGRADE_BASE_CHANGED=0
-  [ "${before[1]}" = "${after[1]}" ] || UPGRADE_BASE_CHANGED=1
-  if [ "${before[0]}" != "${after[0]}" ]; then
+  [ "${previous[1]}" = "${after[1]}" ] || UPGRADE_BASE_CHANGED=1
+  if [ "${previous[0]}" != "${after[0]}" ]; then
     provisioned=true
-    [ "$version" != 1:6.0.0-subyard-staging ] && [ "${before[3]}" != "${after[3]}" ] \
+    [ "$version" != 1:6.0.0-subyard-staging ] && [ "${previous[3]}" != "${after[3]}" ] \
       || die 'the update did not install the pending Incus upgrade'
   else
-    [ "$version" = 1:6.0.0-subyard-staging ] && [ "${before[3]}" = "${after[3]}" ] \
+    [ "$version" = 1:6.0.0-subyard-staging ] && [ "${previous[3]}" = "${after[3]}" ] \
       || die 'an update without a new revision changed the Incus packages'
     outer_exec sed -i "s|1:6.0.0-subyard-staging|$UPGRADE_INCUS_VERSION|g" /var/lib/dpkg/status
   fi
-  [ "${before[2]}" != "${after[2]}" ] || die 'the update did not replace the broker executable'
+  [ "${previous[2]}" != "${after[2]}" ] || die 'the update did not replace the broker executable'
   printf 'STAGING_UPDATE_SCOPE={"provisioned":%s,"base_changed":%s}\n' "$provisioned" \
     "$([ "$UPGRADE_BASE_CHANGED" = 1 ] && echo true || echo false)"
 }

@@ -74,9 +74,7 @@ expect_failure() {
       : > "$TMP/pool-installed"
     }
     sleep() { [ "$1" = 2 ] && sed -i s/provisioning/held/ "$store"; }
-    E2E_PROVISION_STEP=install PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages > "$TMP/pool-output"
-    [ "$(grep -c 'waiting for test VMs' "$TMP/pool-output")" = 1 ] || fail 'the wait was not reported once'
-    [ -z "$(await_test_vm_acquires)" ] || fail 'a wait was reported without a running acquire'
+    E2E_PROVISION_STEP=install PATH="$TMP/metadata-bin:$PATH" reconcile_inner_packages
     [ -e "$TMP/pool-installed" ] || fail 'the packages were not installed'
     open_test_vm_pool
     [ ! -e "$store.update-until" ] || fail 'new leases stayed refused after the package change'

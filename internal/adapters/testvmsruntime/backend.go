@@ -237,9 +237,10 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 	sameRevision := installed == state.marker
 	// A broker that works keeps working until its new packages are at hand.
 	download := state.enabled == "1" && installed != "" && !sameRevision
-	restarts := false
+	// The install step refuses new leases itself when it finds a newer package.
+	restarts, provisions := false, false
 	defer func() {
-		if err != nil && restarts {
+		if err != nil && (restarts || provisions) {
 			backend.openAcquires(ctx)
 		}
 	}()
@@ -282,6 +283,7 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 		fmt.Fprintf(backend.Output, "  [ .. ] updating Incus in the test yard; if a test VM is still being created, this waits for it, at most %d min\n",
 			int(acquireWait/time.Minute))
 	}
+	provisions = true
 	return backend.provisionBroker(ctx, state, step)
 }
 

@@ -775,8 +775,8 @@ func TestBackendApplyUpdatesARunningBroker(t *testing.T) {
 					provisioned = provisioned || err == nil && name == "install"
 					if name == "wait" {
 						closed = true
-					} else if name == "install" && err == nil {
-						closed = false
+					} else if name == "install" {
+						closed = err != nil
 					} else if name == "download" && test.restarts {
 						return []byte("  [ .. ] progress\ninner-incus=restarts\n"), nil, err
 					}
