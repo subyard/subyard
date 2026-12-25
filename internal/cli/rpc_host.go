@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/operatoraccess"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -87,8 +86,7 @@ type followUp struct {
 
 func (cli *CLI) withFollowUps(result domain.AdapterResult) domain.AdapterResult {
 	var needed []followUp
-	switch reminder := cli.native().HostRebootReminder(); reminder {
-	case hostruntime.NetworkManagerRebootReminder, hostruntime.NetworkManagerUnreadReminder:
+	if reminder := cli.native().HostRebootRequired(); reminder != "" {
 		needed = append(needed, followUp{"host-reboot-required", reminder})
 	}
 	if incusLoginPending() {

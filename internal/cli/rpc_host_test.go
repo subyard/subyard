@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -80,7 +79,7 @@ type rebootPorts struct {
 	reminder string
 }
 
-func (ports rebootPorts) HostRebootReminder() string { return ports.reminder }
+func (ports rebootPorts) HostRebootRequired() string { return ports.reminder }
 
 // releaseSession is a session of an engine that runs from an installed release.
 func releaseSession(t *testing.T, reminder string, steps int) (*rpcHandler, func(release string)) {
@@ -157,8 +156,7 @@ func followUpCodes(t *testing.T, result any) []string {
 
 func TestOperationNamesItsFollowUps(t *testing.T) {
 	setIncusLoginPending(t, false)
-	// The unbound notice asks for no reboot.
-	handler, _ := releaseSession(t, hostruntime.NetworkManagerUnboundReminder, 1)
+	handler, _ := releaseSession(t, "", 1)
 	result, err := handler.testStart(0, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +165,7 @@ func TestOperationNamesItsFollowUps(t *testing.T) {
 		t.Fatalf("follow-ups=%v", codes)
 	}
 	setIncusLoginPending(t, true)
-	handler, activate := releaseSession(t, hostruntime.NetworkManagerRebootReminder, 1)
+	handler, activate := releaseSession(t, "reboot this host", 1)
 	result, err = handler.testStart(0, func() { activate("release-b") })
 	if err != nil {
 		t.Fatal(err)
