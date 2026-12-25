@@ -38,6 +38,7 @@ type preparedConfigSyncPush struct {
 	options           configsync.Options
 	repository        *configGitCandidate
 	createdCommit     bool
+	received          int // commits of the upstream that the checkout gets first
 	pushRequired      bool
 	repairPermissions bool
 	sshCleanupPaths   []string
@@ -167,7 +168,8 @@ func (cli *CLI) prepareConfigSyncPush(
 	if err != nil {
 		return nil, err
 	}
-	if repository.behind != 0 {
+	receive := repository.behind != 0 && repository.ahead == 0 && len(request.authoring) != 0 && request.authoring[0].pull
+	if repository.behind != 0 && !receive {
 		repository.cleanup()
 		if repository.ahead != 0 {
 			return nil, errors.New("upstream is diverged; reconcile the branch with git before pushing")
@@ -189,7 +191,7 @@ func (cli *CLI) prepareConfigSyncPush(
 		OperatorHome:   loaded.Context.Paths.OperatorHome,
 		Environment:    cli.baseEnv,
 		FileSettings:   config.SyncableFileMappings(loaded),
-		Adopt:          true,
+		Adopt:          !receive, // as sync pull, which adopts nothing
 		YardInUse:      cli.configSyncYardInUse(loaded),
 	}
 	prepared := &preparedConfigSyncPush{
@@ -200,6 +202,9 @@ func (cli *CLI) prepareConfigSyncPush(
 		options: options, repository: repository,
 		pushRequired: repository.ahead != 0,
 	}
+	if receive {
+		prepared.received = repository.behind
+	}
 	if err := hardenConfigCandidate(repository.checkout); err != nil {
 		prepared.cleanup(cli, ctx)
 		return nil, fmt.Errorf("protect export candidate: %w", err)
@@ -208,9 +213,16 @@ func (cli *CLI) prepareConfigSyncPush(
 	candidateOptions.SourceRoot = repository.checkout
 	candidateOptions.SourceIdentityRoot = record.Checkout
 	// Validate every source boundary before a writer touches the isolated candidate.
-	if _, err := configsync.BuildPlan(candidateOptions); err != nil {
+	current, err := configsync.BuildPlan(candidateOptions)
+	if err != nil {
 		prepared.cleanup(cli, ctx)
 		return nil, fmt.Errorf("validate configuration before source change: %w", err)
+	}
+	if receive {
+		if err := cli.receiveConfigCandidate(ctx, prepared, current, candidateOptions); err != nil {
+			prepared.cleanup(cli, ctx)
+			return nil, err
+		}
 	}
 	var paths []string
 	if !scalarEdit {
@@ -272,14 +284,13 @@ func (cli *CLI) prepareConfigSyncPush(
 		prepared.cleanup(cli, ctx)
 		return nil, fmt.Errorf("validate exported candidate: %w", err)
 	}
-	if scalarEdit && slices.ContainsFunc(prepared.preview.Changes, func(change configsync.Change) bool {
-		return !strings.HasPrefix(change.Path, config.GitSettingsRelativePath+"/") &&
-			(change.Action == "delete" || change.Action == "localize-ssh-port")
-	}) {
+	if scalarEdit && configSyncMigratesLegacy(prepared.preview) {
 		prepared.cleanup(cli, ctx)
 		return nil, config.ErrLegacyGitSettingsMigration
 	}
-	if scalarEdit {
+	// A receiving edit starts from a cache without differences; the rest of its
+	// changes are the received ones.
+	if scalarEdit && !receive {
 		target := "config.env"
 		switch request.authoring[0].scope {
 		case config.ScopeShared:
@@ -300,6 +311,35 @@ func (cli *CLI) prepareConfigSyncPush(
 		return nil, fmt.Errorf("inspect checkout permissions: %w", err)
 	}
 	return prepared, nil
+}
+
+// receiveConfigCandidate moves the candidate of an edit to the fetched
+// upstream. current is the plan at the checkout's own commit: a cache that
+// differs from it would mix other changes into the received ones.
+func (cli *CLI) receiveConfigCandidate(ctx context.Context, prepared *preparedConfigSyncPush, current configsync.Plan, options configsync.Options) error {
+	if configSyncMigratesLegacy(current) {
+		return config.ErrLegacyGitSettingsMigration
+	}
+	if len(current.Changes) != 0 {
+		return configsync.ErrCacheDiffers
+	}
+	if err := cli.checkoutConfigUpstream(ctx, prepared.repository); err != nil {
+		return err
+	}
+	if err := hardenConfigCandidate(prepared.repository.checkout); err != nil {
+		return fmt.Errorf("protect upstream candidate: %w", err)
+	}
+	if _, err := configsync.BuildPlan(options); err != nil {
+		return fmt.Errorf("validate upstream candidate: %w", err)
+	}
+	return nil
+}
+
+func configSyncMigratesLegacy(plan configsync.Plan) bool {
+	return slices.ContainsFunc(plan.Changes, func(change configsync.Change) bool {
+		return !strings.HasPrefix(change.Path, config.GitSettingsRelativePath+"/") &&
+			(change.Action == "delete" || change.Action == "localize-ssh-port")
+	})
 }
 
 func (cli *CLI) checkConfigGitPushTarget(ctx context.Context, checkout, remote, expectedURL string) error {
@@ -409,7 +449,7 @@ func (adapter *configSyncPushAdapter) Run(
 	); err != nil {
 		return domain.AdapterResult{}, "", err
 	}
-	if prepared.createdCommit {
+	if prepared.candidate != prepared.expectedHead {
 		if err := adapter.cli.configGitRun(
 			ctx, prepared.checkout, "fetch", "--quiet", "--no-tags", "--",
 			prepared.repository.checkout, prepared.candidate,
