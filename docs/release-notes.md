@@ -2,14 +2,14 @@
 
 ## Unreleased
 
-### Desktop clients see what a yard needs
+### `yard start` without a password
 
-- Yard RPC has a new query, `yard.readiness`: the recorded security and resource checks of a yard and
-  its temporary SSH key access. Findings and release refusals name the command that repairs them in
-  a form a client can plan, so it can offer a button instead of a text.
-- `yard stop` with an open SSH connection is a typed refusal over RPC, and `yard ssh-agent lock` can be
-  planned there. In the terminal, the last line of that refusal now says that an SSH connection is
-  still active instead of `exit status 1`.
+- On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
+  for root only to read NetworkManager's settings. If part of them is closed to your account, the
+  start still asks for root and names the closed path.
+- A start that has other root steps asks before it changes anything and names them. If only the retry
+  of a publication that waits for its address cannot be scheduled, the start now finishes with a
+  warning instead of an error.
 
 ### Yards registered through a symbolic link
 
@@ -64,6 +64,15 @@
   because the older release does not read its profile descriptions. Return with
   `yard update --version VERSION`.
 
+### Desktop clients see what a yard needs
+
+- Yard RPC has a new query, `yard.readiness`: the recorded security and resource checks of a yard and
+  its temporary SSH key access. Findings and release refusals name the command that repairs them in
+  a form a client can plan, so it can offer a button instead of a text.
+- `yard stop` with an open SSH connection is a typed refusal over RPC, and `yard ssh-agent lock` can be
+  planned there. In the terminal, the last line of that refusal now says that an SSH connection is
+  still active instead of `exit status 1`.
+
 ### Integration status of a remote yard
 
 - `yard integration status ID` for a remote yard no longer ends with `owner returned an invalid
@@ -77,6 +86,9 @@
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
   the `endpoint` of a shared resource, which engines already send since 0.39.0.
+- `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
+  stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
+  refusal names `release.readiness`.
 
 ### Teardown that keeps data
 

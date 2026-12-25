@@ -47,7 +47,8 @@ state() { power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME"; }
 BRIDGE="${INCUS_BRIDGE:-${INCUS_NETWORK:-incusbr0}}"
 if [ "$publication_retry" = 1 ]; then
   [ "$action" = start ] && [ "$force" = 0 ] && [ "$reconcile" = 0 ] || die 'publication retry needs ordinary start'
-  sudo systemctl start --no-block subyard-power-reconcile.service
+  # The operation asked for root before the start; never stop a started yard at a password prompt.
+  sudo -n systemctl start --no-block subyard-power-reconcile.service
   exit
 fi
 
@@ -93,6 +94,8 @@ trap restore_ssh_listener_on_exit EXIT
 
 case "$action" in
   start)
+    # shellcheck disable=SC2034 # read by lib-power.sh
+    [ "$reconcile" = 1 ] || POWER_NM_USER_READ=1
     power_nm_prepare_reader || die "$POWER_ERROR"
     info "starting $YARD_INSTANCE_NAME"
     power_start_guarded "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" "$BRIDGE" || die "$POWER_ERROR"
