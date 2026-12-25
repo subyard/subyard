@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -130,7 +131,14 @@ func (backend *Backend) installRecipeBundle(ctx context.Context, archive, manife
 	digest := sha256.Sum256(manifest)
 	generation := fmt.Sprintf("/usr/local/libexec/subyard/e2e-recipes-%x", digest)
 	script := `set -eu
-root="$1"
+root="$1" state="$2"
+# The reaper prunes under this lock and is done within seconds. A build holds it
+# for longer and prunes nothing, so the wait ends without the lock then.
+if [ -d "$state" ]; then
+  (umask 077; : >> "$state/images.json.lock")
+  exec 9>> "$state/images.json.lock"
+  flock -w 35 9 || :
+fi
 install -d -m 0755 /usr/local/libexec/subyard
 if [ ! -d "$root" ]; then
   candidate=$(mktemp -d /usr/local/libexec/subyard/.e2e-recipes.XXXXXXXX)
@@ -148,7 +156,7 @@ link=$(mktemp -u /usr/local/libexec/subyard/.e2e-recipes-link.XXXXXXXX)
 ln -s -- "$root" "$link"
 mv -Tf -- "$link" /usr/local/libexec/subyard/e2e-recipes
 `
-	_, _, err := backend.Runner.Run(ctx, "incus", []string{"exec", backend.Instance, "--project", backend.Project, "--", "sh", "-c", script, "install-recipes", generation}, nil, bytes.NewReader(archive))
+	_, _, err := backend.Runner.Run(ctx, "incus", []string{"exec", backend.Instance, "--project", backend.Project, "--", "sh", "-c", script, "install-recipes", generation, defaultStateDir}, nil, bytes.NewReader(archive))
 	return err
 }
 
@@ -159,7 +167,10 @@ const recipeLinkGrace = 10 * time.Minute
 // it does so under the image build lock, which the caller holds; a base and its
 // leases record nothing but a digest.
 func (rt *Runtime) pruneRecipes() error {
-	current, err := filepath.EvalSymlinks(rt.Config.RecipeRoot)
+	if !filepath.IsAbs(rt.Config.RecipeRoot) {
+		return errors.New("recipe root must be an absolute path")
+	}
+	current, err := os.Stat(rt.Config.RecipeRoot)
 	if os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
@@ -174,7 +185,7 @@ func (rt *Runtime) pruneRecipes() error {
 		if err != nil {
 			return err
 		}
-		if generation == current || !info.IsDir() || rt.Now().Sub(info.ModTime()) < recipeLinkGrace {
+		if os.SameFile(info, current) || !info.IsDir() || rt.Now().Sub(info.ModTime()) < recipeLinkGrace {
 			continue
 		}
 		if err := os.RemoveAll(generation); err != nil {

@@ -592,6 +592,8 @@ func TestReaperRemovesReplacedRecipesUnlessABuildRuns(t *testing.T) {
 	}
 	replaced, current, linking := generation("replaced", time.Hour), generation("current", time.Hour), generation("linking", time.Second)
 	brokerMust(t, os.Symlink(current, cfg.RecipeRoot))
+	alias := filepath.Join(testkit.TempDir(t), "alias")
+	brokerMust(t, os.Symlink(filepath.Dir(cfg.RecipeRoot), alias))
 	runtime := Runtime{Config: cfg, Now: func() time.Time { return now }}
 	brokerMust(t, os.MkdirAll(cfg.StateDir, 0o700))
 	registry, err := runtime.imageRegistry()
@@ -604,9 +606,50 @@ func TestReaperRemovesReplacedRecipesUnlessABuildRuns(t *testing.T) {
 	if _, err := os.Stat(replaced); err != nil {
 		t.Fatalf("a running build lost its recipes: %v", err)
 	}
+	runtime.Config.RecipeRoot = ""
+	if err := runtime.pruneRecipes(); err == nil {
+		t.Fatal("recipes were pruned without a root")
+	}
+	// The same directory under another name is still the current one.
+	runtime.Config.RecipeRoot = filepath.Join(alias, filepath.Base(cfg.RecipeRoot))
 	brokerMust(t, runtime.ReapImages(context.Background(), store))
 	if left, _ := filepath.Glob(cfg.RecipeRoot + "-*"); !slices.Equal(left, []string{current, linking}) {
 		t.Fatalf("recipe generations after the build = %v", left)
+	}
+}
+
+// A reused generation is old, so only the lock keeps the reaper off it until
+// the link names it.
+func TestRecipeInstallationWaitsForTheReaper(t *testing.T) {
+	root := testkit.TempDir(t)
+	link, state := filepath.Join(root, "lib", "e2e-recipes"), filepath.Join(root, "state")
+	brokerMust(t, os.MkdirAll(state, 0o700))
+	backend := fixtureBackend(t)
+	started := make(chan struct{})
+	backend.Runner = &fakeRunner{handler: func(_ string, arguments, _ []string, stdin io.Reader) ([]byte, []byte, error) {
+		arguments = arguments[slices.Index(arguments, "--")+1:]
+		for index := range arguments {
+			arguments[index] = strings.ReplaceAll(strings.ReplaceAll(arguments[index], "/usr/local/libexec/subyard", filepath.Dir(link)), defaultStateDir, state)
+		}
+		command := exec.Command(arguments[0], arguments[1:]...)
+		command.Stdin = stdin
+		brokerMust(t, command.Start())
+		close(started)
+		return nil, nil, command.Wait()
+	}}
+	done := make(chan error, 1)
+	brokerMust(t, imageBuildLock(context.Background(), filepath.Join(state, "images.json.lock"), func() error {
+		go func() { done <- backend.installRecipes(context.Background()) }()
+		<-started
+		time.Sleep(300 * time.Millisecond)
+		if _, err := os.Lstat(link); !os.IsNotExist(err) {
+			t.Errorf("recipes were installed during a reap: %v", err)
+		}
+		return nil
+	}))
+	brokerMust(t, <-done)
+	if _, err := os.Stat(filepath.Join(link, "manifest.sha256")); err != nil {
+		t.Fatal(err)
 	}
 }
 

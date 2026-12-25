@@ -28,6 +28,9 @@ var (
 	sizeValue = regexp.MustCompile(`^([1-9][0-9]*)(MiB|GiB)$`)
 )
 
+// defaultStateDir holds the lease store and the image registry inside the yard.
+const defaultStateDir = "/var/lib/subyard/test-vms"
+
 type Config struct {
 	Environment         *EnvironmentSpec
 	DiskBudget          string
@@ -115,7 +118,7 @@ func ConfigFromValues(values map[string]string) (Config, error) {
 		MaxCPU: maxCPU, MaxMemory: value("E2E_VM_MAX_MEMORY", config.DefaultTestVMMaxMemory),
 		MaxDisk:   value("E2E_VM_MAX_DISK", config.DefaultTestVMMaxDisk),
 		SlotCount: slots, BootTimeout: boot, DevUser: value("DEV_USER", "dev"),
-		StateDir:       value("E2E_VM_STATE_DIR", "/var/lib/subyard/test-vms"),
+		StateDir:       value("E2E_VM_STATE_DIR", defaultStateDir),
 		BrokerSource:   value("E2E_BROKER_SOURCE", "test-yard"),
 		AgentUser:      value("E2E_AGENT_USER", "subyard-e2e-agent"),
 		AgentPublicKey: values["E2E_AGENT_PUBLIC_KEY"],
