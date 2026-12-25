@@ -68,3 +68,27 @@ func TestCancelledOwnerCallDoesNotWaitForever(t *testing.T) {
 		t.Fatal("unanswered operation succeeded")
 	}
 }
+
+// A connection that takes no more bytes must not hold up the cancellation.
+func TestCancelledOwnerCallLeavesAStalledConnection(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	session := NewOwnerSession(rpc.NewCodec(client, client), client.Close)
+	session.stopLimit = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		_, err := session.Execute(ctx, operation.ExactPlan{Plan: domain.OperationPlan{OperationID: "op-1"}})
+		result <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("unsent operation succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stalled connection held up the cancellation")
+	}
+}

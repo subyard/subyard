@@ -61,6 +61,9 @@ func (prepared Prepared) Execute(ctx context.Context) error {
 	if prepared.run == nil {
 		return errors.New("credential operation is not executable")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return prepared.run(ctx)
 }
 

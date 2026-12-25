@@ -7,7 +7,8 @@
 - Ctrl+C, SIGTERM and a closed terminal now stop everything a `yard` command started, on the host and
   inside the yard. The prompt returns when nothing of it is left, and the message names the command
   that continues. Before, a package installation inside the yard went on and could not be stopped.
-- A second Ctrl+C skips the cleanup time of the running step. A step that already runs as root on the
+- A second Ctrl+C skips the cleanup time of the running step; work inside the yard may then need a
+  few seconds more to end, and the next command waits for it. A step that already runs as root on the
   host is not stopped midway: the command says what it waits for and starts nothing after it.
 - A repeated command first finishes packages that an interrupted installation left half done inside
   the yard.

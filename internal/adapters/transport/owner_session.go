@@ -109,15 +109,15 @@ func (session *OwnerSession) Call(ctx context.Context, method, operationID strin
 	var writing sync.Mutex
 	stop := context.AfterFunc(ctx, func() {
 		if method == rpc.MethodOperationExecute || method == rpc.MethodProjectCopyFinalize {
+			// The connection may be stalled, so the limit also covers the write.
+			limit := time.AfterFunc(session.stopLimit, func() { _ = session.close() })
+			defer limit.Stop()
 			writing.Lock()
 			err := session.codec.Write(rpc.Request{Version: rpc.ProtocolVersion, Type: "cancel", ID: cancelRequestID, OperationID: operationID})
 			writing.Unlock()
 			if err == nil {
-				select {
-				case <-finished:
-					return
-				case <-time.After(session.stopLimit):
-				}
+				<-finished
+				return
 			}
 		}
 		_ = session.close()

@@ -3,6 +3,7 @@
 package childwork
 
 import (
+	"bufio"
 	"context"
 	_ "embed"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +25,10 @@ var keeperScript string
 
 // Grace is how long a stopped script may clean up before it is killed.
 var Grace = 15 * time.Second
+
+// TerminalGroup names the variable that lends a script the engine's terminal: the
+// foreground process group that gets it back after a password prompt.
+const TerminalGroup = "SUBYARD_TERMINAL_GROUP"
 
 // signalProcess is replaced by tests: they have no root process to meet.
 var signalProcess = syscall.Kill
@@ -85,18 +91,20 @@ type Script struct {
 	command  *exec.Cmd
 	keeper   *exec.Cmd
 	lifetime *os.File
+	living   io.Reader
 	ctx      context.Context
 	detach   func() bool
 	unhurry  func()
 
 	mu       sync.Mutex
 	stopped  bool
+	hurried  bool
 	finished chan struct{}
-	named    map[int]bool
+	named    map[string]bool
 }
 
 // RunScript runs a command from exec.Command and returns when it has ended. After
-// cancellation it returns only when no process of its group is left.
+// cancellation it returns only when no process of its tree is left.
 func RunScript(ctx context.Context, command *exec.Cmd) error {
 	script, err := StartScript(ctx, command)
 	if err != nil {
@@ -125,6 +133,11 @@ func StartScript(ctx context.Context, command *exec.Cmd) (*Script, error) {
 	keeper := exec.Command("/bin/bash", "-c", keeperScript, "yard-keeper", strconv.Itoa(int(Grace.Seconds())))
 	keeper.Dir, keeper.Env, keeper.Stdin = "/", []string{"PATH=/usr/bin:/bin"}, orders
 	keeper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	living, err := keeper.StdoutPipe()
+	if err != nil {
+		lifetime.Close()
+		return nil, err
+	}
 	work.Lock()
 	keeper.ExtraFiles = slices.Clone(work.held)
 	err = keeper.Start()
@@ -134,20 +147,21 @@ func StartScript(ctx context.Context, command *exec.Cmd) (*Script, error) {
 		return nil, fmt.Errorf("start process keeper: %w", err)
 	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: keeper.Process.Pid}
+	command.Env = append(command.Environ(), TerminalGroup+"="+strconv.Itoa(syscall.Getpgrp()))
 	if err := command.Start(); err != nil {
 		_ = keeper.Process.Kill()
 		_ = keeper.Wait()
 		lifetime.Close()
 		return nil, err
 	}
-	script := &Script{command: command, keeper: keeper, lifetime: lifetime, ctx: ctx,
-		finished: make(chan struct{}), named: map[int]bool{}}
+	script := &Script{command: command, keeper: keeper, lifetime: lifetime, living: living, ctx: ctx,
+		finished: make(chan struct{}), named: map[string]bool{}}
 	script.unhurry = onHurry(script, script.hurry)
 	script.detach = context.AfterFunc(ctx, script.Stop)
 	return script, nil
 }
 
-// Stop asks the whole group to end; Wait returns when it has.
+// Stop asks the whole tree to end; Wait returns when it has.
 func (script *Script) Stop() {
 	script.mu.Lock()
 	defer script.mu.Unlock()
@@ -170,29 +184,30 @@ func (script *Script) hurry() {
 	if script.stopped {
 		_, _ = script.lifetime.WriteString("\n")
 		clear(script.named)
+		if !script.hurried {
+			script.hurried = true
+			fmt.Fprintln(Notices, "Cleanup skipped. A step that ran inside a yard may need a few seconds more to end there; the next command waits for it.")
+		}
 	}
 }
 
 // explainWait tells what a stopping command waits for: only root can end a
 // root process, and killing one midway can leave the computer half changed.
 func (script *Script) explainWait() {
-	for round := 0; ; round++ {
-		if round == 5 && errors.Is(script.ctx.Err(), context.Canceled) {
+	started, advised := time.Now(), false
+	for rounds := bufio.NewScanner(script.living); rounds.Scan(); {
+		if !advised && time.Since(started) > time.Second && errors.Is(script.ctx.Err(), context.Canceled) {
+			advised = true
 			fmt.Fprintln(Notices, "Still stopping the running step; press Ctrl+C again to skip its cleanup.")
 		}
 		script.mu.Lock()
-		for pid, title := range unsignalable(script.keeper.Process.Pid) {
+		for pid, title := range unsignalable(strings.Fields(rounds.Text())) {
 			if !script.named[pid] {
 				script.named[pid] = true
-				fmt.Fprintf(Notices, "Waiting for a step that runs as root to finish; stopping it midway could damage this computer: %s (PID %d)\n", title, pid)
+				fmt.Fprintf(Notices, "Waiting for a step that runs as root to finish; stopping it midway could damage this computer: %s (PID %s)\n", title, pid)
 			}
 		}
 		script.mu.Unlock()
-		select {
-		case <-script.finished:
-			return
-		case <-time.After(200 * time.Millisecond):
-		}
 	}
 }
 
@@ -219,40 +234,45 @@ func (script *Script) Wait() error {
 	return err
 }
 
-// unsignalable names the topmost processes of a group that run as another user.
-func unsignalable(group int) map[int]string {
-	type process struct {
-		parent int
-		title  string
-	}
-	found := map[int]process{}
-	entries, _ := os.ReadDir("/proc")
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid == group {
-			continue
+// unsignalable names the topmost of the processes that run as another user.
+func unsignalable(processes []string) map[string]string {
+	parents := map[string]string{}
+	for _, process := range processes {
+		pid, _ := strconv.Atoi(process)
+		if errors.Is(signalProcess(pid, 0), syscall.EPERM) {
+			stat, _ := os.ReadFile("/proc/" + process + "/stat")
+			fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+			if len(fields) > 1 {
+				parents[process] = fields[1]
+			}
 		}
-		stat, _ := os.ReadFile("/proc/" + entry.Name() + "/stat")
-		fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-		if len(fields) < 3 || fields[2] != strconv.Itoa(group) || strings.Contains("ZX", fields[0]) ||
-			!errors.Is(signalProcess(pid, 0), syscall.EPERM) {
-			continue
-		}
-		parent, _ := strconv.Atoi(fields[1])
-		title, _ := os.ReadFile("/proc/" + entry.Name() + "/comm")
-		found[pid] = process{parent, strings.TrimSpace(string(title))}
 	}
-	top := map[int]string{}
-	for pid, process := range found {
-		if _, nested := found[process.parent]; !nested {
-			top[pid] = process.title
+	top := map[string]string{}
+	for process, parent := range parents {
+		if _, nested := parents[parent]; !nested {
+			body, _ := os.ReadFile("/proc/" + process + "/cmdline")
+			top[process] = title(strings.Split(string(body), "\x00"))
 		}
 	}
 	return top
 }
 
+// title is the program that sudo or env starts and its first word, without
+// options and variables, whose values are not for the terminal.
+func title(arguments []string) string {
+	var words []string
+	for _, argument := range arguments {
+		word := filepath.Base(argument)
+		if argument != "" && argument[0] != '-' && !strings.Contains(argument, "=") && word != "sudo" && word != "env" {
+			words = append(words, word)
+		}
+	}
+	return strings.Join(words[:min(len(words), 2)], " ")
+}
+
 // RunEngine runs another engine, which stops its own work. It stays in the
-// terminal's foreground group. Cancellation asks it to end and waits for it.
+// terminal's foreground group. Cancellation asks it to end and waits for it, however
+// long: it may be waiting for a root step, and only it knows.
 func RunEngine(ctx context.Context, command *exec.Cmd) error {
 	if command.Cancel != nil {
 		return errors.New("an engine must not carry its own cancellation")
@@ -267,6 +287,7 @@ func RunEngine(ctx context.Context, command *exec.Cmd) error {
 	defer onHurry(command, func() {
 		if ctx.Err() != nil {
 			terminate()
+			fmt.Fprintf(Notices, "Waiting for another yard process to stop its work. If it hangs, end it from another terminal: kill -KILL %d\n", command.Process.Pid)
 		}
 	})()
 	detach := context.AfterFunc(ctx, terminate)

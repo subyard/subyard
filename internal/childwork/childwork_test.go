@@ -118,6 +118,30 @@ func TestCancelledScriptLeavesNoProcess(t *testing.T) {
 	requireGone(t, directory)
 }
 
+// timeout, setsid and a shell with job control move a child out of the script's group.
+func TestCancelledScriptEndsChildrenInOtherGroups(t *testing.T) {
+	setGrace(t, 2*time.Second)
+	directory := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	child, err := StartScript(ctx, script(directory, `
+timeout 40 bash -c 'echo $$ > "$1/child"; sleep 41; echo survived > "$1/next"' limited "$1" &
+setsid bash -c "timeout 40 bash -c 'echo \$\$ > \"\$1/grandchild\"; trap \"\" TERM; while :; do sleep 0.1; done' nested \"\$1\"; :" session "$1" &
+wait; echo next > "$1/next"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the work to start", func() bool { return pid(directory, "child") != 0 && pid(directory, "grandchild") != 0 })
+	cancel()
+	if err := child.Wait(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled script = %v", err)
+	}
+	requireGone(t, directory)
+	if _, err := os.Stat(filepath.Join(directory, "next")); err == nil {
+		t.Fatal("the script went on after the cancellation")
+	}
+}
+
 func TestStoppedScriptMayCleanUp(t *testing.T) {
 	directory := t.TempDir()
 	child, err := StartScript(t.Context(), script(directory,
@@ -252,6 +276,9 @@ func TestRootStepIsNamedAndAwaited(t *testing.T) {
 	until(t, "the first notice", func() bool { return notices.count(named) == 1 })
 	Hurry()
 	until(t, "the repeated notice", func() bool { return notices.count(named) == 2 })
+	if notices.count("Cleanup skipped") != 1 {
+		t.Fatal("the skipped cleanup was not explained")
+	}
 	select {
 	case err := <-result:
 		t.Fatalf("the command returned while the root step ran: %v", err)
@@ -280,6 +307,48 @@ func TestCancelledEngineStopsItsOwnWork(t *testing.T) {
 		t.Fatalf("cancelled engine = %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(directory, "cleaned")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRootStepTitleNamesTheProgramWithoutValues(t *testing.T) {
+	for command, want := range map[string]string{
+		"sudo -n -- systemctl restart demo.socket":                    "systemctl restart",
+		"sudo -n -- env HOME=/root TOKEN=value /opt/x/setup.sh --yes": "setup.sh",
+		"/usr/bin/env A=b /bin/bash /opt/x/setup.sh":                  "bash setup.sh",
+	} {
+		if got := title(append(strings.Fields(command), "")); got != want {
+			t.Errorf("title of %q = %q, want %q", command, got, want)
+		}
+	}
+}
+
+func TestHungEngineIsNamedOnTheSecondSignal(t *testing.T) {
+	directory := t.TempDir()
+	notices, previous := &lockedBuffer{}, Notices
+	Notices = notices
+	t.Cleanup(func() { Notices = previous })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		result <- RunEngine(ctx, script(directory, `trap '' TERM; echo $$ > "$1/child"; while :; do sleep 0.05; done`))
+	}()
+	until(t, "the engine to start", func() bool { return pid(directory, "child") != 0 })
+	Hurry()
+	cancel()
+	command := "kill -KILL " + strconv.Itoa(pid(directory, "child"))
+	if notices.count(command) != 0 {
+		t.Fatal("an engine that nobody stops was reported")
+	}
+	Hurry()
+	if notices.count(command) != 1 {
+		t.Fatal("the way out was not named")
+	}
+	if err := syscall.Kill(pid(directory, "child"), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
