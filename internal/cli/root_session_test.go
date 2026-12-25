@@ -213,16 +213,16 @@ func (client *rootClient) lines(name string) []string {
 	return strings.Split(strings.TrimSpace(string(body)), "\n")
 }
 
-// ended fails if an authorization is left, a call could prompt, or one ran outside
-// the session of the private terminal.
+// ended fails if an authorization is left, its withdrawal is not the last call, a call
+// could prompt, or one ran outside the session of the private terminal.
 func (client *rootClient) ended() {
 	client.t.Helper()
 	if tickets, _ := filepath.Glob(filepath.Join(client.state, "ticket.*")); len(tickets) != 0 {
 		client.t.Errorf("the authorization stayed: %v", tickets)
 	}
 	calls := client.lines("calls")
-	if withdrawn := strings.HasPrefix(calls[len(calls)-1], "-k|"); withdrawn != (client.lines("asked") != nil) {
-		client.t.Errorf("not exactly what the session asked for ends with the operation: %v", calls)
+	if !strings.HasPrefix(calls[len(calls)-1], "-k|") {
+		client.t.Errorf("the withdrawal is not the last call: %v", calls)
 	}
 	_, session, _ := strings.Cut(calls[0], "|session=")
 	for _, call := range calls {
@@ -339,19 +339,94 @@ func TestPrivateTerminalNeverBlocksItsWriters(t *testing.T) {
 	}
 }
 
-// A migration child asks in its own process, so the server ends what it did not see.
-func TestReleaseOperationEndsWhatItsChildObtained(t *testing.T) {
-	for _, test := range []struct{ available, release, ended bool }{{false, true, true}, {true, true, false}, {false, false, false}} {
-		fixture := newFixture(t, withCommands("sudo"))
-		ended := filepath.Join(fixture.Root, "ended")
-		status := map[bool]string{true: "exit 0", false: "exit 1"}[test.available]
-		fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{Script: status})
-		fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-k"}}, testkit.Reply{Script: `: > "` + ended + `"`})
-		program := fixture.New(Options{Environment: append(fixture.Environment, "SUBYARD_ROOT_TERMINAL=/dev/pts/0")})
-		program.rootSession.execute(context.Background(), program, test.release)()
-		if _, err := os.Stat(ended); (err == nil) != test.ended {
-			t.Errorf("%+v: %v", test, err)
-		}
+// rootOperations returns a session's CLI, whose authorization is the returned file, and
+// a function for one more operation of it. The dialog of the operation "refused" fails.
+func rootOperations(t *testing.T) (*CLI, string, func(string) *CLI) {
+	fixture := newFixture(t, withCommands("sudo"))
+	ticket, askpass := filepath.Join(fixture.Root, "ticket"), filepath.Join(fixture.Root, "askpass")
+	testkit.WriteFile(t, askpass, nil, 0o700)
+	for arguments, script := range map[string]string{
+		"-n true": `[ -e "` + ticket + `" ]`,
+		"-A -v":   `[ "$SUBYARD_OPERATION_ID" != refused ] && : > "` + ticket + `"`,
+		"-k":      `rm -f "` + ticket + `"`,
+	} {
+		fixture.Exec().On(testkit.Match{Tool: "sudo", Args: strings.Fields(arguments)}, testkit.Reply{Script: script})
+	}
+	program := asRootless(fixture.New(Options{Environment: append(fixture.Environment, "SUDO_ASKPASS="+askpass,
+		"SUBYARD_ROOT_TERMINAL=/dev/pts/0")}), false)
+	return program, ticket, program.rpcOperation
+}
+
+// What the start of an operation finds is the operator's. All else ends with it: a
+// migration child asks in its own process, unseen by the server.
+func TestOperationEndsWhatWasObtainedInIt(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		before          bool
+		during          func(t *testing.T, operation *CLI, ticket string)
+		stays, borrowed bool
+	}{
+		{name: "available before", before: true, stays: true},
+		{name: "obtained by a child", borrowed: true, during: func(t *testing.T, _ *CLI, ticket string) {
+			testkit.WriteFile(t, ticket, nil, 0o600)
+		}},
+		{name: "lapsed before the dialog", before: true, borrowed: true, during: func(t *testing.T, operation *CLI, ticket string) {
+			if err := errors.Join(os.Remove(ticket), operation.askBeforeHostRestart(context.Background(), "restart a yard")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session, ticket, start := rootOperations(t)
+			if test.before {
+				testkit.WriteFile(t, ticket, nil, 0o600)
+			}
+			operation := start("one")
+			finish := session.rootSession.execute(context.Background(), operation)
+			if test.during != nil {
+				test.during(t, operation, ticket)
+			}
+			state, _ := session.rootAuthorization(context.Background())
+			if want := map[bool]string{true: domain.RootAuthorizationPrompt, false: domain.RootAuthorizationReady}[test.borrowed]; state != want {
+				t.Errorf("a plan during the operation says %s", state)
+			}
+			finish()
+			if _, err := os.Stat(ticket); (err == nil) != test.stays {
+				t.Errorf("after the operation: %v", err)
+			}
+		})
+	}
+}
+
+func TestOverlappingOperationsShareTheAuthorization(t *testing.T) {
+	ctx := context.Background()
+	session, ticket, start := rootOperations(t)
+	refused, other := start("refused"), start("other")
+	finishRefused, finishOther := session.rootSession.execute(ctx, refused), session.rootSession.execute(ctx, other)
+	if data, ok := rootRefusalData(refused.askBeforeHostRestart(ctx, "restart a yard")); !ok || data.Refusals[0].Code != rootAuthorizationFailed {
+		t.Fatalf("refusal = %+v", data)
+	}
+	if session.rootSession.refusal("refused") == nil {
+		t.Error("the refusal is forgotten while its operation executes")
+	}
+	finishRefused()
+	if err := session.rootSession.refusal("refused"); err != nil {
+		t.Errorf("the refusal outlived its operation: %v", err)
+	}
+	if err := other.askBeforeHostRestart(ctx, "restart a yard"); err != nil {
+		t.Fatal(err)
+	}
+	finishThird := session.rootSession.execute(ctx, start("third"))
+	finishOther()
+	if _, err := os.Stat(ticket); err != nil {
+		t.Errorf("the authorization ended before the last operation: %v", err)
+	}
+	if state, _ := session.rootAuthorization(ctx); state != domain.RootAuthorizationPrompt {
+		t.Errorf("a plan during the last operation says %s", state)
+	}
+	finishThird()
+	if _, err := os.Stat(ticket); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the authorization stayed: %v", err)
 	}
 }
 
@@ -411,8 +486,13 @@ func TestAskpassRefusalsChangeNothing(t *testing.T) {
 			if code := client.refusal("refused"); code != test.code {
 				t.Errorf("refusal = %q", code)
 			}
-			if asked := len(client.lines("asked")); asked != test.asked {
-				t.Errorf("asked %d times", asked)
+			// A new operation asks again, also under the same id.
+			client.plan("refused")
+			if code := client.refusal("refused"); code != test.code {
+				t.Errorf("second refusal = %q", code)
+			}
+			if asked := len(client.lines("asked")); asked != 2*test.asked {
+				t.Errorf("asked %d times in two operations", asked)
 			}
 			if client.lines("dialog") != nil && !client.dialog()() {
 				t.Error("the dialog stayed open")

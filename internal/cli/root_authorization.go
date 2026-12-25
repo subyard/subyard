@@ -69,8 +69,8 @@ func rootRefusalData(err error) (rpc.ErrorData, bool) {
 // rootAuthorization reports, without a prompt, how this session would get root:
 // ready, prompt, or unavailable with its reason.
 func (cli *CLI) rootAuthorization(ctx context.Context) (state, reason string) {
-	// What a running operation of the session asked for ends with it.
-	borrowed := cli.rootSession != nil && cli.rootSession.hasAsked()
+	// What a running operation of the session obtained ends with it.
+	borrowed := cli.rootSession != nil && cli.rootSession.withdraws()
 	if cli.effectiveUID() == 0 || !borrowed && cli.sudoAvailableWithoutPrompt(ctx) {
 		return domain.RootAuthorizationReady, ""
 	}

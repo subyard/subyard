@@ -41,10 +41,11 @@ type rootSession struct {
 	environment []string
 	dialog      chan struct{} // held while a dialog is open
 
-	mu          sync.Mutex
-	executing   int
-	asked       bool
-	childMayAsk bool             // a migration child may have asked, in its own process
+	mu        sync.Mutex
+	executing int
+	// withdraw: root needed a prompt while an operation executed. What is there when the
+	// last one ends was obtained in between, here or in a child process, and ends with it.
+	withdraw    bool
 	refused     map[string]error // by operation: one refused dialog is enough
 	stopRefresh func()
 }
@@ -160,28 +161,22 @@ func (session *rootSession) program() (string, error) {
 	return path, nil
 }
 
-// execute opens the time in which a prompt is allowed: the execution of a
-// confirmed operation. An authorization that the session obtained ends with the last
-// such operation; one that was there before is the operator's. A release operation may
-// get it in a migration child, so for that one it matters whether root was there.
-func (session *rootSession) execute(ctx context.Context, cli *CLI, release bool) (finish func()) {
+// execute opens the time in which a prompt is allowed: the execution of a confirmed
+// operation. Root that needs no prompt at its start is the operator's and stays.
+func (session *rootSession) execute(ctx context.Context, cli *CLI) (finish func()) {
 	if session == nil {
 		return func() {}
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.executing++
-	if release && !session.asked && !session.childMayAsk {
-		session.childMayAsk = !cli.sudoAvailableWithoutPrompt(ctx)
-	}
+	session.withdraw = session.withdraw || !cli.sudoAvailableWithoutPrompt(ctx)
 	return func() {
 		session.mu.Lock()
 		defer session.mu.Unlock()
-		if session.executing--; session.executing == 0 {
-			if session.asked || session.childMayAsk {
-				session.revoke()
-			}
-			clear(session.refused)
+		delete(session.refused, cli.operationID())
+		if session.executing--; session.executing == 0 && session.withdraw {
+			session.revoke()
 		}
 	}
 }
@@ -189,7 +184,7 @@ func (session *rootSession) execute(ctx context.Context, cli *CLI, release bool)
 // revoke ends the authorization.
 func (session *rootSession) revoke() {
 	session.stopRefresh()
-	session.asked, session.childMayAsk = false, false
+	session.withdraw = false
 	if err := session.run("-k"); err != nil && !errors.Is(err, exec.ErrNotFound) {
 		fmt.Fprintf(os.Stderr, "yard: the root authorization could not be withdrawn (%v); it ends with this RPC session\n", err)
 	}
@@ -233,14 +228,14 @@ func (session *rootSession) refresh() {
 func (session *rootSession) mayAsk(migrationChild bool) bool {
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	session.asked = session.asked || migrationChild || session.executing > 0
-	return session.asked
+	session.withdraw = session.withdraw || migrationChild || session.executing > 0
+	return session.withdraw
 }
 
-func (session *rootSession) hasAsked() bool {
+func (session *rootSession) withdraws() bool {
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	return session.asked
+	return session.withdraw
 }
 
 func (session *rootSession) refusal(operationID string) error {

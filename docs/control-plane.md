@@ -552,9 +552,8 @@ owns this:
   `sudo -A -v`, and `root_never_prompts` keeps scripts at `sudo -n`. Anything else that writes a prompt
   there gets the end of input.
 - After the answer, a check through a shell proves that scripts have the authorization. It is refreshed
-  every two minutes and withdrawn when no confirmed operation is executing any more, but only if this
-  session or its migration child may have obtained it. No root step may
-  run after a further `setsid`: it would leave the authorized session.
+  every two minutes. If root needed a prompt while an operation executed, it is withdrawn when the last
+  operation ends, whoever obtained it. No root step may run after a further `setsid`: it would leave the authorized session.
 
 `application.StartRoot` is the only rule for what a yard start does as root. A new root step in a stage script needs its entry in
 `StageRoot`; a profile's owner hook declares `owner_service_root`.

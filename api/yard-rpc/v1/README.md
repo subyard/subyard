@@ -273,9 +273,12 @@ never asks.
 - An unanswered dialog is closed after two minutes, at the request's deadline or when the
   operation is cancelled: the program and its children get SIGKILL.
 - The authorization is valid only inside this session and is withdrawn when the operation
-  ends, also after a failure. If root needs no prompt already, the session neither extends
-  nor withdraws that. With a host policy that keeps one authorization for the whole account
-  (`timestamp_type=global`), every process of the account can use it while the operation runs.
+  ends, also after a failure. Root that needs no prompt when the operation starts is neither
+  extended nor withdrawn. With a host policy that keeps one authorization for the whole
+  account (`timestamp_type=global`), every process of the account can use it while the
+  operation runs; one that the user gets elsewhere meanwhile can end with the operation, and
+  one that lapses during the operation and is renewed by its migration process can stay until
+  the policy's timeout.
   Operations that overlap in one session share it until the last of them ends; every
   session asks for itself.
 - Closing the streams is still a half-close: an accepted operation goes on, and so does its
