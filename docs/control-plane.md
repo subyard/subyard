@@ -326,13 +326,21 @@ only when none of its work is left. `internal/childwork` owns this for every chi
 something:
 
 - A script runs in its own process group with a small keeper as the group's leader. On cancellation,
-  or when the engine dies, the keeper sends TERM to the group, kills what is left after 15 seconds
-  and ends when the group is empty. The keeper holds a copy of the owner lock, so after a killed
-  engine no other command starts beside the leftovers. A script never gets the terminal as input,
-  and `scripts/lib` root calls refuse instead of asking for a password from that background group.
-- A nested engine stays in the terminal's group. The parent sends it TERM and waits for it.
-- The same signal again skips the 15 seconds. A process that runs as root cannot be signalled by the
-  operator: the command names it, waits for it and starts no further step.
+  or when the engine dies, the keeper freezes the group and all its descendants, also those in a
+  group or session of their own, sends them TERM, kills what is left after 15 seconds and ends when
+  none remains. The keeper holds a copy of the owner lock, so after a killed engine no other command
+  starts beside the leftovers.
+- A script never gets the terminal as input. A root call in `scripts/lib` that has no cached sudo
+  authorization borrows the terminal for `sudo -v` only, if the engine is in the foreground, and
+  then runs `sudo -n`. Without a foreground terminal, or when sudo keeps no authorization
+  (`timestamp_timeout=0`), it refuses.
+- A nested engine stays in the terminal's group. The parent sends it TERM and waits for it. The
+  parent never kills it, since it may be waiting for a root step; on the second signal the command
+  prints the `kill` command for a nested engine that hangs.
+- The same signal again skips the 15 seconds. Guest work may then end a few seconds after the
+  command. A process that runs as root cannot be signalled by the operator: the command names it,
+  waits for it and starts no further step. On a host with `hidepid` for `/proc` the keeper cannot
+  see such a process, so the command returns before it ends.
 - A command that was cancelled before it got the owner lock, or while it waited for it, changes
   nothing.
 - Read-only probes are killed at once. Interactive resource sessions keep their own
@@ -3550,8 +3558,7 @@ installed owner and guest files and both loaded identities to match the shipped 
 No GitHub API call or key import is required for runtime activation.
 When the owner needs systemd lingering or a started user manager, a stale observation names
 `loginctl enable-linger USER` or `systemctl start user@UID.service` as its `root_command`.
-With pre-authorized sudo the owner keeps the operator's session, since sudo may bind its
-credential to that terminal; otherwise it runs in a new session without one.
+The owner keeps the operator's session, since sudo may bind its credential to that terminal.
 
 Git-fetch declares `git-fetch-runtime`, reusing its owned guest lifecycle and
 installation lock. Release refresh checks exact worker/unit assets and loaded
