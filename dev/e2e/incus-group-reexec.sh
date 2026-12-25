@@ -397,6 +397,15 @@ ACCESS_SOCKET=/var/lib/incus/unix.socket
 SOCKET_ID="$(stat -c '%d:%i:%u:%g:%a' "$ACCESS_SOCKET")"
 SOCKET_ACL="$(/usr/bin/getfacl -cpnE -- "$ACCESS_SOCKET" | sed '/^mask:/d')"
 
+# A minimal system has neither jq nor git. The driver keeps its own jq, which
+# the fixture operator does not find.
+install -m 0755 "$(command -v jq)" "$STATE/driver-jq"
+jq() { "$STATE/driver-jq" "$@"; }
+DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq jq git >/dev/null || die 'could not remove jq and git'
+for tool in jq git; do
+  if operator_env bash -c 'command -v "$1"' _ "$tool" >/dev/null; then die "$tool is still available"; fi
+done
+
 info 'checking the host with the public installer'
 install_check="$STATE/install-check.json"
 operator_env YARD_RELEASE_BASE_URL="file://$RELEASE" \
@@ -498,6 +507,9 @@ named_port="$(setting "$YARD_NAME" SSH_PORT)"
 case "$named_port" in ''|2222|*[!0-9]*) die "named yard did not receive its own SSH port: $named_port" ;; esac
 grep -Fq "added $OPERATOR to incus-admin" "$first_output" \
   || die 'product installer did not add the fixture operator to incus-admin'
+grep -Fq 'install the missing packages jq, git' "$first_output" \
+  && operator_env jq --version >/dev/null && operator_env git --version >/dev/null \
+  || die 'first init did not name and install the missing packages'
 grep -Fq "SSH_PORT $named_port is unique across configured yards" "$first_output" \
   || die 'retained init did not validate the named SSH port in isolated contexts'
 grep -Fq 'Subyard initialized' "$first_output" \

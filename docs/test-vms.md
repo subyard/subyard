@@ -692,7 +692,8 @@ dev/agent-e2e.sh --slot "$slot" --vm-count 1 --purpose apparmor-probe --vm 1 -- 
 ```
 
 The Incus group regression uses a temporary operator whose Incus socket is unreachable:
-it has no `incus-admin` membership. It installs the packaged candidate through the public
+it has no `incus-admin` membership. It removes `jq` and `git`, which the first `init` must name and
+install again. It installs the packaged candidate through the public
 installer, which must publish the entrypoints and a ready release without touching socket
 access. It then runs the first plain `init` of a new named yard, with no yard file written
 beforehand and host-wide settings, including persisted power paths. It verifies native
