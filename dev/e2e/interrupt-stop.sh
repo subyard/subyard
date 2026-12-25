@@ -86,18 +86,28 @@ native_owner bash "$STATE/subyard-install.sh" --version "$BASELINE" --yes
 launcher="$YARD_BIN_DIR/yard"
 yard service install test-vms --yes
 
-# The update recreates the service yard. The published controller kills the candidate engine at
-# once, so the candidate's work ends shortly after the prompt returns. The candidate waits for it.
+# The update activates the candidate and recreates the service yard. The published controller kills
+# the candidate engine at once, so its work ends shortly after the prompt returns.
 candidate="$(jq -er .version "$ROOT/.subyard-acceptance/candidate.json")"
-export YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release"
-interrupt update-published int test-yard 30 update --version "$candidate" --offline --yes
-interrupt update int test-yard 0 update --version "$candidate" --offline --yes
-yard update --version "$candidate" --offline --yes
+export YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" YARD_RELEASE_VERSION="$candidate"
+interrupt update-published int test-yard 30 update --yes
+[[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == "releases/$candidate-"* ]] || die 'the candidate was not active yet'
+# The repeated update leaves the unfinished service yard to its own installation, as it says.
+yard update --yes 2>&1 | tee "$STATE/update-again.log"
 [ "$(yard version)" = "yard $candidate" ] || die 'the update did not finish'
+grep -Fq 'has not finished installing; run yard service install test-vms' "$STATE/update-again.log" \
+  || die 'the update does not name the continuation of the service yard'
+
+# From here on the candidate drives every command.
+interrupt service-install int test-yard 0 service install test-vms --yes
+yard service install test-vms --yes
 packages_finished test-yard
 
 yard service remove test-vms --yes
-interrupt service-install hangup test-yard 0 service install test-vms --yes
+# The second Ctrl+C kills incus exec; the guest then ends the work on its own.
+interrupt service-install-twice int-twice test-yard 15 service install test-vms --yes
+grep -Fq 'Cleanup skipped.' "$STATE/service-install-twice.log" || die 'the second Ctrl+C did not skip the cleanup'
+interrupt service-install-closed hangup test-yard 0 service install test-vms --yes
 yard service install test-vms --yes
 packages_finished test-yard
 
@@ -114,6 +124,8 @@ CONFIG
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env"
 interrupt init term "$NAME" 0 -Y "$NAME" init --yes
 grep -Fq 'to continue, run:' "$STATE/init.log" || die 'the stopped command does not name its continuation'
-yard -Y "$NAME" init --yes
+[ -n "$(incus exec "yard-$NAME" --project "subyard-$NAME" -- dpkg --audit)" ] || die 'the stopped init left no package to finish'
+yard -Y "$NAME" init --yes 2>&1 | tee "$STATE/init-again.log"
+grep -Fq 'finishing an interrupted package installation' "$STATE/init-again.log" || die 'the unfinished packages were not repaired first'
 packages_finished "$NAME"
 printf 'evidence: interrupt_stop=PASS seconds=%s\n' "$SECONDS"

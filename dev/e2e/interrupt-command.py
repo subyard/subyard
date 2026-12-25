@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Interrupt a yard command while it installs packages in a guest, then prove that nothing is left.
 
-usage: interrupt-command.py int|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
+usage: interrupt-command.py int|int-twice|term|hangup PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
+The signal waits until dpkg has unpacked packages that it has not configured yet.
+int-twice presses Ctrl+C again at once, so that `incus exec` is killed instead of asked.
 LEFTOVER_SECONDS is 0 when the command itself must wait for all of its work.
 """
 import os
@@ -18,12 +20,13 @@ GUEST_WORK = """for pid in $(pgrep -x 'apt-get|dpkg|apt'); do
 done
 systemctl is-active --quiet subyard-guest-work.scope && echo 'the work scope is active'
 true"""
+UNFINISHED = "\n[ -z \"$(dpkg --audit 2>/dev/null)\" ] || echo 'packages are unfinished'"
 
 
-def guest_work(project, instance):
+def guest_work(project, instance, more=""):
     result = subprocess.run(
         ["sudo", "-n", "/usr/bin/incus", "exec", instance, "--project", project, "--",
-         "sh", "-c", GUEST_WORK],
+         "sh", "-c", GUEST_WORK + more],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     return result.stdout.strip()
 
@@ -67,18 +70,24 @@ def main():
     os.set_blocking(terminal, False)
     output = open(log, "wb")
     deadline = time.monotonic() + 1800
-    while "apt" not in guest_work(project, instance):
+    while True:
+        work = guest_work(project, instance, UNFINISHED)
+        if "apt" in work and "packages are unfinished" in work:
+            break
         drain(terminal, output)
         done, status = os.waitpid(child, os.WNOHANG)
         if done:
-            sys.exit(f"the command ended before it installed guest packages: status {status}")
+            sys.exit(f"the command ended before it installed guest packages: status {os.waitstatus_to_exitcode(status)}")
         if time.monotonic() > deadline:
             os.kill(child, signal.SIGTERM)
             sys.exit("the command installed no guest packages in time")
         time.sleep(0.2)
     started = time.monotonic()
-    if kind == "int":
+    if kind.startswith("int"):
         os.write(terminal, b"\x03")
+        if kind == "int-twice":
+            time.sleep(0.2)
+            os.write(terminal, b"\x03")
     elif kind == "term":
         os.kill(child, signal.SIGTERM)
     else:
@@ -108,7 +117,7 @@ def main():
             sys.exit(f"work survived the command: {left}")
         time.sleep(0.5)
     print(f"evidence: signal={kind} stopped_in={stopped - started:.1f}s "
-          f"nothing_left_after={time.monotonic() - stopped:.1f}s status={status}")
+          f"nothing_left_after={time.monotonic() - stopped:.1f}s status={os.waitstatus_to_exitcode(status)}")
 
 
 main()
