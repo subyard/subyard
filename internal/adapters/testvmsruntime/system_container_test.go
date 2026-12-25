@@ -24,6 +24,15 @@ func TestSystemContainerPool(t *testing.T) {
 	child := f.rt.slotRuntime(1, "")
 	child.useLeaseSlot(f.slot(1))
 	brokerMust(t, child.ensureProject(f.ctx))
+	project.devices["foreign"] = map[string]string{"type": "disk"}
+	if err := child.ensureProject(f.ctx); err == nil || !strings.Contains(err.Error(), `unexpected profile device "foreign"`) {
+		t.Fatalf("foreign profile device was accepted: %v", err)
+	}
+	project.devices = nil
+	if err := child.ensureProject(f.ctx); err == nil || !strings.Contains(err.Error(), "are unreadable") {
+		t.Fatalf("an unreadable profile was taken for one without devices: %v", err)
+	}
+	project.devices = map[string]map[string]string{"root": {}, "eth0": {}}
 	if project.config["limits.virtual-machines"] != "0" || project.config["restricted"] != "true" ||
 		project.config["restricted.containers.privilege"] != "isolated" || project.config["limits.memory"] != "" {
 		t.Fatal("container project policy missing")

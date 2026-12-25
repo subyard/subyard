@@ -20,7 +20,7 @@ ok() { printf '  [ ok ] %s\n' "$*"; }
 
 [ "${SUBYARD_E2E_VM:-}" = 1 ] \
   || die 'run on VM1 through dev/agent-e2e.sh'
-for command in awk go sg sha256sum ss sudo systemctl timeout; do
+for command in awk go jq sg sha256sum ss sudo systemctl timeout; do
   command -v "$command" >/dev/null 2>&1 || die "$command is required"
 done
 sudo -n true || die 'passwordless sudo is required on the disposable VM'
@@ -265,8 +265,8 @@ wait_guest_ready() {
 }
 
 device_present() {
-  incus config device list "$INSTANCE" --project "$PROJECT" \
-    | grep -Fx subyard-docker-apparmor >/dev/null
+  incus query "/1.0/instances/$INSTANCE?project=$PROJECT" \
+    | jq -e '.devices | has("subyard-docker-apparmor")' >/dev/null
 }
 
 assert_mask_absent() {

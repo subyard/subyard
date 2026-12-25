@@ -32,7 +32,8 @@ cat > "$TMP/bin/incus" <<'MOCK'
 set -euo pipefail
 case "${1:-} ${2:-} ${3:-}" in
   'info  ' | 'info yard --project') exit 0 ;;
-  'config device list') tr ' ' '\n' <<<"$MOCK_DEVICES" ;;
+  'query /1.0/instances/yard?project=subyard ')
+    jq -n --arg names "$MOCK_DEVICES" '{devices: ($names | split(" ") | map({key: ., value: {}}) | from_entries)}' ;;
   'config device get')
     case "${6:-}" in
       type) printf 'disk\n' ;;

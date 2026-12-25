@@ -317,7 +317,7 @@ bash "$SCRIPT_DIR/refresh-installed-guest-runtime.sh" --yes
 
 # --- 4. fix /dev/kvm device GID to the in-yard 'kvm' group --------------------
 echo "KVM gid:"
-if incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null | grep -x >/dev/null kvm; then
+if incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" kvm; then
   KVM_GID="$(incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- getent group kvm | cut -d: -f3)"
   if [ -n "${KVM_GID:-}" ]; then
     # Nested hosts reject the gid property on unix-char devices — degrade with a warn

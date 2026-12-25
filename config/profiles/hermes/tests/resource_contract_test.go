@@ -27,6 +27,7 @@ func TestShippedResourceContract(t *testing.T) {
 		Profile: "hermes", Resource: "dashboard", Device: "hermes-dashboard",
 		AdvertiseHostSetting: "HERMES_DASHBOARD_ADVERTISE_HOST", HostPortSetting: "HERMES_DASHBOARD_HOST_PORT",
 		Connect: "tcp:127.0.0.1:9119", AddressPolicy: resource.ProxyAddressTailscaleOnly, OwnershipMetadata: true,
+		Withdraw: "dashboard down",
 	}
 	if !ok || dashboard.Proxy == nil || *dashboard.Proxy != wantProxy {
 		t.Fatalf("Hermes dashboard proxy = %+v, want %+v", dashboard.Proxy, wantProxy)
