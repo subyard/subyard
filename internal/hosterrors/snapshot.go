@@ -78,29 +78,21 @@ type SetupEntry struct {
 	Incomplete      bool      `json:"incomplete"`
 }
 
-// ServiceEntry is one owner action on a profile service runtime: an in-place
-// release update that failed at Code before it changed anything or, up to 0.42, a
-// recreation that succeeded, failed at Code, or was declined for live work.
+// ServiceEntry is an in-place release update of a profile service runtime that
+// failed at Code before it changed anything.
 type ServiceEntry struct {
-	At          string      `json:"at"`
-	Service     string      `json:"service"`
-	ServiceYard string      `json:"service_yard"`
-	Action      string      `json:"action"`
-	Reason      string      `json:"reason"`
-	Status      string      `json:"status"`
-	Code        string      `json:"code"`
-	Target      string      `json:"target"`
-	LiveWork    []LiveEntry `json:"live_work"`
-	// OtherLiveWork counts the items of other yards or of no yard.
-	OtherLiveWork int `json:"other_live_work"`
-}
-
-// LiveEntry is one of this yard's live work items that the action interrupted
-// or kept.
-type LiveEntry struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	State string `json:"state"`
+	At          string `json:"at"`
+	Service     string `json:"service"`
+	ServiceYard string `json:"service_yard"`
+	Action      string `json:"action"`
+	Reason      string `json:"reason"`
+	Status      string `json:"status"`
+	Code        string `json:"code"`
+	Target      string `json:"target"`
+	// Always empty. The guest readers of 0.36 to 0.42 refuse the whole snapshot
+	// when an entry lacks these keys.
+	LiveWork      []struct{} `json:"live_work"`
+	OtherLiveWork int        `json:"other_live_work"`
 }
 
 type Refusal struct {
@@ -138,10 +130,9 @@ func optionalToken(value string) string {
 func stamp(at time.Time) string { return at.UTC().Format(timeLayout) }
 
 // Build reads the owner's histories under home and returns the snapshot for
-// yard, whose stable ID is yardID when it has one: its own RPC and setup
-// records, RPC records without a yard, and every update attempt. A source that
-// cannot be read is named in Unavailable.
-func Build(home, yard, yardID string, now time.Time) Snapshot {
+// yard: its own RPC and setup records, RPC records without a yard, and every
+// update attempt. A source that cannot be read is named in Unavailable.
+func Build(home, yard string, now time.Time) Snapshot {
 	snapshot := Snapshot{
 		Schema: Schema, Yard: yard, GeneratedAt: now.UTC().Format(GeneratedLayout),
 		RPC: []RPCEntry{}, Updates: []UpdateEntry{}, Setup: []SetupEntry{}, Services: []ServiceEntry{}, Unavailable: []string{},
@@ -174,7 +165,7 @@ func Build(home, yard, yardID string, now time.Time) Snapshot {
 		snapshot.Unavailable = append(snapshot.Unavailable, "services")
 	} else {
 		for _, event := range events {
-			snapshot.Services = append(snapshot.Services, serviceEntry(event, yard, yardID))
+			snapshot.Services = append(snapshot.Services, serviceEntry(event))
 		}
 		snapshot.Services, snapshot.Omitted.Services = newest(snapshot.Services)
 	}
@@ -251,26 +242,12 @@ func setupEntry(record audit.SetupRecord) SetupEntry {
 	return entry
 }
 
-func serviceEntry(event audit.ServiceEvent, yard, yardID string) ServiceEntry {
-	entry := ServiceEntry{
+func serviceEntry(event audit.ServiceEvent) ServiceEntry {
+	return ServiceEntry{
 		At: stamp(event.At), Service: safeToken(event.Service), ServiceYard: safeToken(event.Yard),
-		Action: safeToken(event.Action), Reason: safeToken(event.Reason), Status: safeToken(event.Status),
-		Code: optionalToken(event.ErrorCode), Target: optionalToken(event.TargetRelease),
-		LiveWork: []LiveEntry{}, OtherLiveWork: event.OmittedLiveWork,
+		Action: "update", Reason: "release-update", Status: "failure",
+		Code: safeToken(event.ErrorCode), Target: safeToken(event.TargetRelease), LiveWork: []struct{}{},
 	}
-	for _, item := range event.LiveWork {
-		// An item recorded before IDs, or for a yard without one, matches by name.
-		mine := item.Yard == yard
-		if item.YardID != "" && yardID != "" {
-			mine = item.YardID == yardID
-		}
-		if !mine {
-			entry.OtherLiveWork++
-			continue
-		}
-		entry.LiveWork = append(entry.LiveWork, LiveEntry{Kind: safeToken(item.Kind), ID: safeToken(item.ID), State: safeToken(item.State)})
-	}
-	return entry
 }
 
 func newest[T any](entries []T) ([]T, int) {

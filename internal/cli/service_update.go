@@ -339,8 +339,7 @@ func (update *serviceUpdate) record(yard, code string) error {
 	}
 	event := audit.ServiceEvent{
 		OperationID: operation, Service: update.definition.InfrastructureService.ID, Yard: yard,
-		Action: "update", Reason: "release-update", Status: "failure", ErrorCode: code,
-		TargetRelease: string(update.target),
+		ErrorCode: code, TargetRelease: string(update.target),
 	}
 	// The yard is recorded with its ID, so a yard renamed later still finds it.
 	if configHome, _, _, _ := update.cli.yardRenameRoots(); filepath.IsAbs(configHome) && domain.SafeName(yard) {

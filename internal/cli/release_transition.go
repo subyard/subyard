@@ -706,7 +706,7 @@ func (applier releaseTransitionConfigApplier) ApplyConfig(
 	// The in-process init --configs child writes with this consent.
 	child := applier.cli.child(childConfigRefresh)
 	child.configConsent = consent
-	return child.runReleaseTransitionYardCommandIO(
+	return child.runReleaseTransitionYardCommand(
 		ctx,
 		yard,
 		applier.cli.options.Stdout,

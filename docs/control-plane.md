@@ -1788,8 +1788,7 @@ after `init`, `start`, `update` and `migrate` (update and migrate refresh every 
 and from an RPC session after failures and executed operations, at most once a minute and
 once at the session's end. A yard's snapshot holds its own RPC and setup records, RPC records
 without a yard (owner-services sessions, and records logged before yards were recorded), every
-update attempt and every service history event, whose live work shows only this yard's items and
-counts the others: method and error code from the RPC vocabulary
+update attempt and every service history event: method and error code from the RPC vocabulary
 (otherwise `unknown`), phases, statuses, codes, release versions, refusal codes and names,
 with consecutive identical RPC failures collapsed into a count. It never holds error text,
 request or operation IDs, values or paths. Each section keeps the newest 10 entries and
@@ -3758,11 +3757,10 @@ runtime to change a format.
 Held leases, their VMs and open SSH sessions continue through an update, so nothing is asked about
 them.
 
-A runtime that an update kept appends an event to the private `$SUBYARD_HOME/logs/services` history
-(newest 30): service, yard, action `update`, reason `release-update`, target release, and status
-`failure` with the code of the failed step. Events with the action `recreate` or the status `declined`
-come from releases up to 0.42, which deleted and rebuilt the runtime and asked about its live work.
-They stay readable.
+A runtime that an update kept appends an event to the private `$SUBYARD_HOME/logs/service-updates`
+history (newest 30): service, yard, target release and the code of the failed step. Releases up to
+0.42 keep a history of another form in `logs/services`. No release reads the other's, and a full
+uninstall removes both.
 
 Without a registration the native owner updates the runtime in place, and registration attaches
 metadata after that owner reconciles. Its conditional plan line names the service

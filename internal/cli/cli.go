@@ -239,17 +239,6 @@ func (cli *CLI) rpcOperation(operationID string) *CLI {
 func (cli *CLI) runReleaseTransitionYardCommand(
 	ctx context.Context,
 	yard string,
-	output io.Writer,
-	arguments ...string,
-) error {
-	return cli.runReleaseTransitionYardCommandIO(
-		ctx, yard, output, output, arguments...,
-	)
-}
-
-func (cli *CLI) runReleaseTransitionYardCommandIO(
-	ctx context.Context,
-	yard string,
 	stdout io.Writer,
 	stderr io.Writer,
 	arguments ...string,

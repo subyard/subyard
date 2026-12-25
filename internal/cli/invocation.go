@@ -198,8 +198,7 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 			return 2, true
 		}
 	}
-	// A migration child addresses its exact yard; registration may not exist yet.
-	if inv.core && !cli.releaseTransitionChild && (family == command.FamilyService || family == command.FamilyTestVMs && !grammar.TestVMLogs(inv.args)) && !grammar.HelpRequested(inv.args) {
+	if inv.core && (family == command.FamilyService || family == command.FamilyTestVMs && !grammar.TestVMLogs(inv.args)) && !grammar.HelpRequested(inv.args) {
 		selected, arguments, selectionErr := cli.selectServiceInvocation(inv.ctx, inv.definition, inv.args)
 		if selectionErr != nil {
 			return cli.reportServiceError(grammar.JSONToken(inv.args), selectionErr), true
