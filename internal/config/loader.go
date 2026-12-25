@@ -359,12 +359,14 @@ func load(
 	// Select the profile from both yard layers before applying it once. Local
 	// assignments, including an explicit empty template, override the Git cache.
 	probe := cloneEnvironment(values)
-	delete(probe, "YARD_TEMPLATE")
 	yardPresent := false
 	yardProbeFailed := yardErr != nil
 	templateSource := gitYard
 	batch, known := tracker.batch, tracker.known
 	tracker.known = known.fork()
+	// An override never selects the template, not even a refused one.
+	delete(probe, "YARD_TEMPLATE")
+	tracker.known.setAvailable("YARD_TEMPLATE", true)
 	for _, path := range []string{gitYard, localYard} {
 		if options.LayerPaths != nil && path == localYard && options.LayerPaths.ExcludedLocalPaths[path] {
 			continue

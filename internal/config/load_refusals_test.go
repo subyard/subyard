@@ -88,7 +88,11 @@ func checkRefusals(t *testing.T, cases []refusalCase) {
 
 func TestLoadReportsStagesPastARefusal(t *testing.T) {
 	const refusedDisk = "configuration: RESTRICTED_DISK_PATHS (command override): invalid path value"
+	const refusedTemplate = "configuration: YARD_TEMPLATE (command override): invalid name value"
 	collision := map[string]string{"config.env": "SSH_PORT=2300\nWEB_PREVIEW_HOST_PORT=2300\n"}
+	yardFile := func(content string) map[string]string {
+		return map[string]string{"config.env": collision["config.env"], "yards/work/config.env": content}
+	}
 	checkRefusals(t, []refusalCase{
 		{name: "context refusal keeps the port checks", files: collision,
 			environment: map[string]string{"HOST_BASE": "/srv/a", "RESTRICTED_DISK_PATHS": "/srv/b"},
@@ -121,6 +125,15 @@ func TestLoadReportsStagesPastARefusal(t *testing.T) {
 		{name: "a file replaces a default expanded from a refused override", files: map[string]string{"config.env": "HOST_BASE=/home\n"},
 			environment: map[string]string{"RESTRICTED_DISK_PATHS": `bo gus;\!`},
 			want:        []string{refusedDisk, "host base is too broad"}},
+		{name: "a refused template override selects no template", files: collision,
+			environment: map[string]string{"YARD_TEMPLATE": "bo gus!", "RESTRICTED_DISK_PATHS": `bo gus;\!`},
+			want:        []string{portCollision, refusedDisk, refusedTemplate}},
+		{name: "nor for a yard whose file selects none", yard: "work", files: yardFile("SHIFT_MODE=acl\n"),
+			environment: map[string]string{"YARD_TEMPLATE": "bo gus!"},
+			want:        []string{portCollision, refusedTemplate}},
+		{name: "a template refused in the yard file still stops the load", yard: "work", files: yardFile("YARD_TEMPLATE=missing\n"),
+			environment: map[string]string{"YARD_TEMPLATE": "bo gus!"},
+			want:        []string{refusedTemplate, `unknown YARD_TEMPLATE in "yards/work/config.env"`}},
 		{name: "underivable port keeps the other collisions", files: collision,
 			environment: map[string]string{"SAMPLE_BASE_PORT": ""},
 			want:        []string{portCollision, "derived port SAMPLE_PORT has invalid source"}},
