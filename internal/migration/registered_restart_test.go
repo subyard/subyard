@@ -165,8 +165,8 @@ func TestGuestTmpFailureKeepsPendingMarkerWithoutStoppingLaterRows(t *testing.T)
 	for index := 0; index < 3; index++ {
 		_, owner, native, _ := pairedRegisteredOwners(t)
 		original := owner.LoadTargets
-		owner.LoadTargets = func(ctx context.Context, view releasetransition.V2SettingsSnapshotView) ([]RegisteredYardTarget, error) {
-			targets, err := original(ctx, view)
+		owner.LoadTargets = func(ctx context.Context) ([]RegisteredYardTarget, error) {
+			targets, err := original(ctx)
 			for i := range targets {
 				targets[i].Runtime.Stderr = &warnings
 			}

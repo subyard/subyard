@@ -40,3 +40,29 @@ func TestTestVMRecoverPlanNamesALiftedHold(t *testing.T) {
 		})
 	}
 }
+
+// Slot actions delete guest disks: the confirmation names everything they do.
+func TestTestVMSlotStepsStateEveryConsequence(t *testing.T) {
+	hold := testvmsruntime.LeaseSlot{State: testvmsruntime.SlotQuarantined, HoldLevel: 2, HoldUntil: time.Now().Add(time.Hour)}
+	for _, execution := range []*testVMExecution{
+		{action: "retire-legacy", slot: 1},
+		{action: "revoke", slot: 1},
+		{action: "revoke", slot: 1, legacyRetained: true},
+		{action: "recover", slot: 1, snapshot: &hold},
+	} {
+		_, delta, err := execution.actionPlan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps := execution.steps()
+		if err := domain.ValidateOperationSteps(steps); err != nil {
+			t.Fatalf("%s: %v", execution.action, err)
+		}
+		shown := strings.Join(domain.OperationStepConsequences(steps), "; ")
+		for _, line := range delta.Consequences {
+			if !strings.Contains(shown, line) {
+				t.Errorf("%s does not say %q: %q", execution.action, line, shown)
+			}
+		}
+	}
+}

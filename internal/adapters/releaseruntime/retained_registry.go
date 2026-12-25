@@ -264,7 +264,7 @@ func solePublishedRelease(root string, target releasetransition.ReleaseID) (bool
 func (runtime *Runtime) stagedSourceRefusal(ctx context.Context, selection *releaseSelection, active *verifiedPublishedCandidate) error {
 	request := selection.request
 	if request.Direction != releasetransition.DirectionActivateTarget || request.Replacement != nil ||
-		request.MigrationOwnerReplacement != nil || request.Target == active.candidate.release ||
+		request.Target == active.candidate.release ||
 		selection.links.previous.target == "releases/"+string(request.Target) {
 		return nil
 	}
@@ -432,7 +432,7 @@ func (runtime *Runtime) installedTransitionEngine(engine *verifiedPublishedCandi
 }
 
 func (runtime *Runtime) exactJournalTransitionOwner(engine *verifiedPublishedCandidate, request releasetransition.ProcessRequest, expected releasetransition.Fingerprint) bool {
-	if request.Replacement != nil || request.MigrationOwnerReplacement != nil || request.ConfigHome == "" {
+	if request.Replacement != nil || request.ConfigHome == "" {
 		return false
 	}
 	store, err := releasetransition.NewPOSIXV2Store(request.ConfigHome)

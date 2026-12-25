@@ -206,13 +206,12 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 			if err := execution.adoption.check(ctx, cli, execution); err != nil {
 				return err
 			}
-			if err := cli.prepareNetworkManagerPrivileges(ctx, diagnostics, cli.effectiveUID(), "start"); err != nil {
+			rootSteps, err := cli.provisionRootSteps(ctx, prepared.Loaded, instance)
+			if err != nil {
 				return err
 			}
-			if instance.Config["user.subyard.vm_cpu_weight"] != "" {
-				if err := cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), "start"); err != nil {
-					return err
-				}
+			if err := cli.authorizeRootSteps(ctx, diagnostics, "start", rootSteps); err != nil {
+				return err
 			}
 			power, err := cli.lifecyclePowerService()
 			if err != nil {

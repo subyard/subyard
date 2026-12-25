@@ -66,11 +66,7 @@ func (assignment IgnoredAssignment) Repair() string {
 	case assignment.Command():
 		return ""
 	case assignment.authored && !assignment.Retired:
-		storage := "--local"
-		if assignment.Git {
-			storage = "--git"
-		}
-		return fmt.Sprintf("yard -Y %s config unset %s --scope %s %s", assignment.Yard, assignment.Name, assignment.Scope, storage)
+		return configUnsetCommand(assignment.Yard, assignment.Name, assignment.Scope, assignment.Git)
 	default:
 		return fmt.Sprintf("remove line %d from %s", assignment.Line, assignment.Path)
 	}
@@ -141,9 +137,16 @@ func (tracker *settingTracker) observeUnknownSelection(name string, kind Unknown
 		return
 	}
 	effective := assignments[len(assignments)-1]
-	assignment := tracker.ignoredInput(effective.Layer, name, effective.Path, effective.Line)
+	tracker.observeUnknownEntry(effective.Layer, name, effective.Path, effective.Line, kind)
+}
+
+// observeUnknownEntry records an assignment once, however many of its entries are unknown.
+func (tracker *settingTracker) observeUnknownEntry(layer settingLayerID, name, path string, line int, kind UnknownInput) {
+	assignment := tracker.ignoredInput(layer, name, path, line)
 	assignment.Unknown = kind
-	tracker.ignored = append(tracker.ignored, assignment)
+	if !slices.Contains(tracker.ignored, assignment) {
+		tracker.ignored = append(tracker.ignored, assignment)
+	}
 }
 
 // observeUnknownFiles records each regular file below a Git source's agents

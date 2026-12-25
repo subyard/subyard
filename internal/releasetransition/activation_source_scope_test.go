@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -176,44 +177,35 @@ func TestSourceStableActivationScopeIncludedBeforeGrant(t *testing.T) {
 }
 
 func TestSourceStableActivationScopeExcludesActualSourceMutations(t *testing.T) {
-	for _, kind := range []v2WorkKind{v2IngressWork} {
-		for _, durable := range []bool{false, true} {
-			name := string(kind) + "/prepared"
+	for _, durable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("durable=%t", durable), func(t *testing.T) {
+			owner := &sourceScopeReconciler{}
+			transition := sourceScopeTransitionFixture(t, owner)
+			observation := v2Observation{work: []v2Work{{recipe: &ledgerWorkRecipe{}}, {}}}
 			if durable {
-				name = string(kind) + "/durable"
+				observation.work = nil
+				observation.journal = &JournalRecord{
+					Checkpoint: JournalReconciling, ObservationScope: digestD,
+					Steps: []JournalStep{{Resource: "source-install.config", Checkpoint: StepVerified}},
+				}
 			}
-			t.Run(name, func(t *testing.T) {
-				owner := &sourceScopeReconciler{}
-				transition := sourceScopeTransitionFixture(t, owner)
-				observation := v2Observation{work: []v2Work{{recipe: &ledgerWorkRecipe{}}, {recipe: testWorkRecipe(kind)}}}
-				if durable {
-					observation.work = nil
-					observation.journal = &JournalRecord{
-						Checkpoint: JournalReconciling, ObservationScope: digestD,
-						Steps: []JournalStep{{Resource: "source." + string(kind), Checkpoint: StepVerified}},
-					}
-				}
-				if err := transition.observeActivationScope(context.Background(), &observation); err != nil {
-					t.Fatal(err)
-				}
-				if owner.hooks != 0 || owner.wide || observation.activationScope[0].Desired != digestA {
-					t.Fatalf("source mutation expanded authorization: hooks=%d wide=%t scope=%v", owner.hooks, owner.wide, observation.activationScope)
-				}
-			})
-		}
+			if err := transition.observeActivationScope(context.Background(), &observation); err != nil {
+				t.Fatal(err)
+			}
+			if owner.hooks != 0 || owner.wide || observation.activationScope[0].Desired != digestA {
+				t.Fatalf("source mutation expanded authorization: hooks=%d wide=%t scope=%v", owner.hooks, owner.wide, observation.activationScope)
+			}
+		})
 	}
 }
 
 func TestSourceWorkStabilityAdmitsOnlyLedgerWork(t *testing.T) {
-	for _, scenario := range []string{"ledger", "mixed-ingress", "source-ingress"} {
+	for _, scenario := range []string{"ledger", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			transition := sourceScopeTransitionFixture(t, &sourceScopeReconciler{})
 			observation := v2Observation{work: []v2Work{{recipe: &ledgerWorkRecipe{}}}}
-			switch scenario {
-			case "mixed-ingress":
-				observation.work = append(observation.work, v2Work{recipe: &ingressWorkRecipe{}})
-			case "source-ingress":
-				transition.options.SourceIngress = &SourceIngressRequest{}
+			if scenario == "unknown" {
+				observation.work = append(observation.work, v2Work{})
 			}
 			if stable := transition.sourceWorkStable(observation); stable != (scenario == "ledger") {
 				t.Fatalf("scope stability accepted unsupported work: scenario=%s stable=%t", scenario, stable)
@@ -285,15 +277,6 @@ func TestSourceStableActivationScopeRejectsChangedWideDesired(t *testing.T) {
 	links, err := fresh.options.ObserveLinks(context.Background())
 	if err != nil || links.Active != "release-b" || links.Previous == nil || *links.Previous != "release-a" {
 		t.Fatalf("changed desired scope mutated links: links=%#v err=%v", links, err)
-	}
-}
-
-func testWorkRecipe(kind v2WorkKind) v2WorkRecipe {
-	switch kind {
-	case v2IngressWork:
-		return &ingressWorkRecipe{}
-	default:
-		return &ledgerWorkRecipe{}
 	}
 }
 

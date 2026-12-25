@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 )
@@ -26,16 +27,22 @@ func (cli *CLI) runFamily(inv *invocation, loaded config.Loaded, projectRun *pro
 		return cli.runSSHAgent(ctx, loaded, definition, commandArguments), true
 	case command.FamilyUpdate:
 		return cli.runUpdate(ctx, loaded, definition, commandArguments), true
+	case command.FamilyAccess:
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s access %s\n", cli.options.Program, grammar.AccessUsage)
+		return 0, true
 	case command.FamilyIntegration:
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s integration enable|disable <id> | status [id] [--json]\n", cli.options.Program)
 		return 0, true
 	case command.FamilyProfile:
-		fmt.Fprintf(cli.options.Stdout, "Usage: %s profile list [--json] | enable|disable|setup|status <id> [--yes] [--json]\n", cli.options.Program)
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s profile list [--json] | enable|disable <id> [--scope shared|host|yard] [--local|--git] [--yes] | setup|status <id> [--yes] [--json]\n", cli.options.Program)
 		fmt.Fprintln(cli.options.Stdout, "Manage a profile that declares an owner service, without general yard initialization.")
 		fmt.Fprintln(cli.options.Stdout, "Enable and disable require an existing running yard; only that profile's owner/guest hook runs.")
+		fmt.Fprintln(cli.options.Stdout, "They record the change in ENVIRONMENT_PROFILES_ADD or ENVIRONMENT_PROFILES_REMOVE of this yard, or edit its own ENVIRONMENT_PROFILES list when it has one.")
+		fmt.Fprintln(cli.options.Stdout, "--scope host or shared records it at that level instead; both reach only the yard default. --git saves it in the registered settings repository, so that shared additions and removals reach your other machines. The profile's service changes only in this yard.")
+		fmt.Fprintln(cli.options.Stdout, "List shows which settings level selects or removes each profile, and what it overrides.")
 		fmt.Fprintln(cli.options.Stdout, "Enable offers missing setup interactively. Setup prepares the owner connection separately, even while the yard is stopped.")
 		fmt.Fprintln(cli.options.Stdout, "Run setup on the owner host. --yes and non-interactive commands require an existing protected connection.")
-		fmt.Fprintln(cli.options.Stdout, "Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to status.")
+		fmt.Fprintln(cli.options.Stdout, "Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to list and status.")
 		return 0, true
 	case command.FamilyConfig:
 		return cli.runConfig(ctx, loaded, commandArguments), true
@@ -82,10 +89,10 @@ func (cli *CLI) runFamily(inv *invocation, loaded config.Loaded, projectRun *pro
 		fmt.Fprintf(cli.options.Stdout, "Usage: %s %s\n", cli.options.Program, definition.Display)
 		return 0, true
 	case command.FamilyProvision:
-		fmt.Fprintf(cli.options.Stdout, "Usage: %s provision [profile | --list]\n", cli.options.Program)
+		fmt.Fprintf(cli.options.Stdout, "Usage: %s provision [profile [--scope shared|host|yard] | --list]\n", cli.options.Program)
 		fmt.Fprintln(cli.options.Stdout, "With a profile, reconcile prerequisites and install its toolchain under one confirmation.")
-		fmt.Fprintln(cli.options.Stdout, "A new profile is added to this yard's local selection, including with a registered Git source.")
-		fmt.Fprintln(cli.options.Stdout, "Use config set ENVIRONMENT_PROFILES with --scope yard --git to save the selection in Git explicitly.")
+		fmt.Fprintln(cli.options.Stdout, "A new profile is recorded in this yard's local ENVIRONMENT_PROFILES_ADD, or in its own ENVIRONMENT_PROFILES list when it has one. --scope records it for this host or for the shared settings instead; both reach only the yard default.")
+		fmt.Fprintln(cli.options.Stdout, "Use config set ENVIRONMENT_PROFILES_ADD with --scope shared --git to add a profile on every machine that syncs the settings repository.")
 		fmt.Fprintln(cli.options.Stdout, "Existing profiles are preserved. Profiles without an install hook only reconcile the yard; dedicated-role restrictions still apply.")
 		fmt.Fprintln(cli.options.Stdout, "Without a profile, install the selected toolchains without changing profile selection. --list lists available install hooks.")
 		return 0, true

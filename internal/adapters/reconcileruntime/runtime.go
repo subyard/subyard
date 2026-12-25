@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -101,10 +102,11 @@ type Runtime struct {
 	// LogicalRepositoryRoot labels durable recipes while RepositoryRoot may be
 	// the helper's own retained descriptor used only for physical source reads.
 	LogicalRepositoryRoot string
-	// SourceReader is read-only prospective desired input; nil uses normal asset policy.
+	// SourceReader replaces the read of a desired asset, for example with bytes an
+	// operation already captured; nil uses normal asset policy.
 	SourceReader func(config.MaterializedAsset) ([]byte, error)
-	// PreparedSources retains only owning prospective file provenance. Its
-	// pinned root proves an approved virtual asset's actual publication.
+	// PreparedSources marks sources that a planned publication would write. No
+	// product operation sets it; nil means every source is a native file.
 	PreparedSources *config.ProspectiveFiles
 	// TeardownResources is the approved pre-consent reset inventory; nil is unprepared.
 	TeardownResources []ports.TeardownResource
@@ -160,6 +162,14 @@ type Runtime struct {
 	// ProcRoot replaces /proc for the host's user namespace map when supplied.
 	ProcRoot      string
 	NetworkPolicy YardNetworkPolicy
+	// AuthorizeRoot asks for root right before a stage step that needs it and
+	// names the step. Set it through WithRootAuthorization.
+	AuthorizeRoot func(ctx context.Context, why string) error
+	rootGranted   *atomic.Bool
+	// rootRefusal is the file in which a script records root work it was refused;
+	// "" lets the scripts prompt.
+	rootRefusal   string
+	noRootPrompts bool
 	// ACLToolsAvailable overrides the native read-only prerequisite probe when supplied.
 	ACLToolsAvailable func() (bool, error)
 }
@@ -206,7 +216,7 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 	case ports.ReconcileStageProfileServices:
 		return runtime.profileServicesConverged(ctx)
 	case ports.ReconcileStageSSH:
-		return runtime.sshConverged(ctx)
+		return runtime.sshConverged(ctx, false)
 	case ports.ReconcileStageProvision:
 		return runtime.provisionConverged(ctx)
 	case ports.ReconcileStageIncus:
@@ -286,6 +296,17 @@ func (runtime Runtime) ObserveStage(ctx context.Context, stage ports.ReconcileSt
 }
 
 func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStageID) error {
+	// The parts of provision and profile-runtimes ask themselves, once their
+	// need is known.
+	if runtime.AuthorizeRoot != nil && stage != ports.ReconcileStageProvision && stage != ports.ReconcileStageProfileRuntimes {
+		if err := runtime.authorizeRoot(ctx, runtime.StageRoot(ctx, stage)); err != nil {
+			return err
+		}
+	}
+	return runtime.refuseUnforeseenRoot(ctx, func(runtime Runtime) error { return runtime.applyStage(ctx, stage) })
+}
+
+func (runtime Runtime) applyStage(ctx context.Context, stage ports.ReconcileStageID) error {
 	switch stage {
 	case ports.ReconcileStageProject:
 		return runtime.runScript(ctx, runtime.Stderr, "02-create-project.sh", "--yes")
@@ -346,7 +367,10 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 	case ports.ReconcileStageProfileServices:
 		return runtime.runScript(ctx, runtime.Stderr, "profile-services.sh", "--yes")
 	case ports.ReconcileStageSSH:
-		return runtime.runScript(ctx, runtime.Stderr, "07-ssh-access.sh", "--yes")
+		if err := runtime.runScript(ctx, runtime.Stderr, "07-ssh-access.sh", "--yes"); err != nil {
+			return err
+		}
+		return runtime.renewAccess(ctx)
 	case ports.ReconcileStageProvision:
 		if err := runtime.ProvisionBase(ctx); err != nil {
 			return err
@@ -410,7 +434,7 @@ func (runtime Runtime) VerifyStage(ctx context.Context, stage ports.ReconcileSta
 	case ports.ReconcileStageKeys:
 		return runtime.keysConverged(ctx)
 	case ports.ReconcileStageSSH:
-		return runtime.sshConverged(ctx)
+		return runtime.sshConverged(ctx, false)
 	case ports.ReconcileStageProvision:
 		return runtime.provisionConverged(ctx)
 	case ports.ReconcileStagePower:
@@ -432,6 +456,9 @@ func (runtime Runtime) VerifyStageWithDiagnostic(ctx context.Context, stage port
 	}
 	if stage == ports.ReconcileStageProvision {
 		return runtime.provisionReadiness(ctx, true)
+	}
+	if stage == ports.ReconcileStageSSH {
+		return runtime.sshConverged(ctx, true)
 	}
 	return runtime.VerifyStage(ctx, stage)
 }
@@ -2031,7 +2058,9 @@ func (runtime Runtime) gitIdentityConverged(ctx context.Context) (bool, error) {
 	return converged, domain.CollectRefusals(findings...)
 }
 
-func (runtime Runtime) sshConverged(ctx context.Context) (bool, error) {
+// sshConverged ignores keys that still need renewal once the stage was applied:
+// renewAccess has already warned about them, and the next run sees them as drift.
+func (runtime Runtime) sshConverged(ctx context.Context, applied bool) (bool, error) {
 	ready, err := runtime.incusReady(ctx)
 	if err != nil || !ready {
 		return false, err
@@ -2137,6 +2166,11 @@ func (runtime Runtime) sshConverged(ctx context.Context) (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	if !applied {
+		if _, change, err := runtime.accessRenewal(ctx); err == nil && change.Changed {
+			return false, nil
+		}
 	}
 	script, err := os.ReadFile(filepath.Join(runtime.RepositoryRoot, "scripts", "ssh-agent-environment.sh"))
 	if err != nil {
@@ -2512,7 +2546,7 @@ func (runtime Runtime) runScriptEnvironment(
 	arguments ...string,
 ) error {
 	path := filepath.Join(runtime.RepositoryRoot, "scripts", name)
-	environment := append([]string(nil), runtime.Environment...)
+	environment := append([]string(nil), runtime.rootEnvironment(runtime.Environment)...)
 	for name, value := range overrides {
 		prefix := name + "="
 		replaced := false
@@ -2535,7 +2569,7 @@ func (runtime Runtime) runPath(
 	path string,
 	arguments ...string,
 ) error {
-	return runtime.runPathEnvironment(ctx, output, runtime.Environment, path, arguments...)
+	return runtime.runPathEnvironment(ctx, output, runtime.rootEnvironment(runtime.Environment), path, arguments...)
 }
 
 func (runtime Runtime) runPathEnvironment(

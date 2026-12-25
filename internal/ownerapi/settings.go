@@ -74,6 +74,11 @@ func (service Service) SettingsList() (SettingsList, error) {
 			Owner: definition.Owner, Enum: append([]string{}, definition.Enum...), Minimum: definition.Minimum,
 			Maximum: definition.Maximum, Optional: definition.Optional}
 		value, present := loaded.Environment[definition.Name]
+		if definition.Merge == "union" {
+			// The levels combine here; the environment carries only their result.
+			value = trace.EffectiveValue
+			present = value != ""
+		}
 		entry.ValueAvailable = present && publicSettingValue(definition, value)
 		if entry.ValueAvailable {
 			entry.Value = &value

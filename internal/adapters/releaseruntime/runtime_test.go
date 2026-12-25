@@ -1380,108 +1380,6 @@ func TestPrepareTransitionCheckOfProtectedRecoveryIsReadOnly(t *testing.T) {
 	}
 }
 
-func TestV0111ScopeBlockerReportsTruthfulStandaloneRetry(t *testing.T) {
-	tests := []struct {
-		name           string
-		repositoryRoot func(v0111CandidateRoutingFixture) string
-		prepare        func(*testing.T, v0111CandidateRoutingFixture)
-		wantRetry      string
-	}{
-		{
-			name: "verified candidate available",
-			repositoryRoot: func(fixture v0111CandidateRoutingFixture) string {
-				return fixture.candidate.root
-			},
-			wantRetry: "run the verified standalone release with --offline and its exact --version",
-		},
-		{
-			name: "candidate absent",
-			repositoryRoot: func(fixture v0111CandidateRoutingFixture) string {
-				return fixture.source.root
-			},
-			wantRetry: "install a verified standalone release newer than v0.11.1, then run it with --offline and its exact --version",
-		},
-		{
-			name: "candidate registry missing",
-			repositoryRoot: func(fixture v0111CandidateRoutingFixture) string {
-				return fixture.candidate.root
-			},
-			prepare: func(t *testing.T, fixture v0111CandidateRoutingFixture) {
-				unbindCandidateRegistry(t, fixture.candidate, true)
-			},
-			wantRetry: "install a verified standalone release newer than v0.11.1, then run it with --offline and its exact --version",
-		},
-		{
-			name: "candidate registry not manifest bound",
-			repositoryRoot: func(fixture v0111CandidateRoutingFixture) string {
-				return fixture.candidate.root
-			},
-			prepare: func(t *testing.T, fixture v0111CandidateRoutingFixture) {
-				unbindCandidateRegistry(t, fixture.candidate, false)
-			},
-			wantRetry: "install a verified standalone release newer than v0.11.1, then run it with --offline and its exact --version",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			fixture := newV0111CandidateRoutingFixture(t)
-			if test.prepare != nil {
-				test.prepare(t, fixture)
-			}
-			var stdout bytes.Buffer
-			runtime := New(Config{
-				RepositoryRoot: test.repositoryRoot(fixture),
-				Inputs:         fixtureCommandInputs(fixture.environment()), Installer: fixture.installer,
-				Stdout: &stdout, Stderr: &bytes.Buffer{},
-			})
-			defer runtime.Close()
-			prepared, err := runtime.PrepareTransition(
-				context.Background(), []string{
-					"--check", "--runtime-root", fixture.runtimeRoot,
-				}, fixture.configHome, "default",
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := prepared.Execute(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			var inspection releasetransition.Inspection
-			if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &inspection); err != nil ||
-				inspection.Outcome == nil || inspection.Outcome.Retry != test.wantRetry ||
-				len(inspection.Blockers) != 1 || inspection.Blockers[0].Retry != test.wantRetry {
-				t.Fatalf("scope retry inspection=%#v output=%q err=%v", inspection, stdout.String(), err)
-			}
-			for _, private := range []string{
-				fixture.runtimeRoot, fixture.configHome, fixture.candidate.root,
-				"pid", " fd ", "environment",
-			} {
-				if strings.Contains(strings.ToLower(stdout.String()), strings.ToLower(private)) {
-					t.Fatalf("scope retry exposes %q: %q", private, stdout.String())
-				}
-			}
-			if strings.Contains(inspection.Outcome.Retry, "yard update --check") {
-				t.Fatalf("scope retry makes a false check promise: %q", inspection.Outcome.Retry)
-			}
-			_, err = runtime.PrepareTransition(
-				context.Background(), []string{
-					"--version", fixture.candidateVersion,
-					"--runtime-root", fixture.runtimeRoot,
-				}, fixture.configHome, "default",
-			)
-			// Explicit release selection now uses the same anchor refusal as
-			// the child, with the owner's own blocker. The ordinary inspection
-			// assertions above remain exact.
-			if err == nil || !strings.HasPrefix(err.Error(), "release transition blocker: code=plan-stale resource=transition.observation-scope; ") ||
-				!strings.Contains(err.Error(), "; source-anchor-required: ") ||
-				!strings.Contains(err.Error(), "next: yard update && yard update --version 0.28.1 && yard update --version 0.42.0 && yard update\n") ||
-				!strings.HasSuffix(err.Error(), "Do not uninstall.") {
-				t.Fatalf("explicit-version refusal = %v", err)
-			}
-		})
-	}
-}
-
 func TestPrepareTransitionReportsProtectedInspectionFailuresAsPublicOutcomes(t *testing.T) {
 	for _, test := range []struct {
 		name                string
@@ -2954,13 +2852,17 @@ func TestNewerReleaseReplacementSelectsOnlyExplicitNewerVersion(t *testing.T) {
 			t.Fatalf("%s selected %#v", name, selected)
 		}
 	}
-	for _, source := range []string{"0.11.1-aaaaaaaaaaaa", "0.17.3-aaaaaaaaaaaa", "0.21.0-aaaaaaaaaaaa"} {
-		if !negotiatedRecoveryRelease(releasetransition.ReleaseID(source)) {
-			t.Fatalf("%s keeps its own recovery contract", source)
+	for target, replaceable := range map[string]bool{"0.21.0-aaaaaaaaaaaa": false, "0.35.0-aaaaaaaaaaaa": false, "0.36.0-aaaaaaaaaaaa": true} {
+		journal.Goal.Target = releasetransition.ReleaseID(target)
+		journal.Releases.Target = journal.Goal.Target
+		payload, err := releasetransition.MarshalJournal(journal)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if negotiatedRecoveryRelease(journal.Goal.Target) {
-		t.Fatalf("%s has no recovery contract of its own", journal.Goal.Target)
+		testkit.WriteFile(t, fixture.journalPath, payload, 0600)
+		if selected := newerReleaseReplacement(explicit, fixture.configHome); (selected != nil) != replaceable {
+			t.Fatalf("journal of %s selected %#v", target, selected)
+		}
 	}
 	if selected := newerReleaseReplacement(explicit, testkit.TempDir(t)); selected != nil {
 		t.Fatalf("absent journal selected %#v", selected)

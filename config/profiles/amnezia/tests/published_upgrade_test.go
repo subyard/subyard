@@ -20,7 +20,7 @@ const publishedRegistration = "testdata/v0.38.0-yard.env"
 
 func upgradeRegisteredSettings(t *testing.T, configHome string, loaded config.Loaded) {
 	t.Helper()
-	plan, err := loaded.Catalog.PlanRenamedSettings(configHome, nil)
+	plan, err := loaded.Catalog.PlanRenamedSettings(configHome)
 	if err != nil {
 		t.Fatal(err)
 	}

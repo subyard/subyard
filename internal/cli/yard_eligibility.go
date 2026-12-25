@@ -266,8 +266,8 @@ func (err observedYardsError) ActivationYardFindings() []releasetransition.V2Yar
 // observing also tolerates a named yard whose installed context cannot be
 // read, as a lost guest agent leaves it: yard-scoped owners report that yard
 // and still observe the others. Host owners never serve a set reduced so.
-func (cli *CLI) tolerantActivationTargets(ctx context.Context, yard, home string, allLocal bool, files *config.ProspectiveFiles, observing bool) (config.Loaded, []configTarget, error, error) {
-	loaded, targets, err := cli.releaseActivationTargets(ctx, yard, home, allLocal, files)
+func (cli *CLI) tolerantActivationTargets(ctx context.Context, yard, home string, allLocal, observing bool) (config.Loaded, []configTarget, error, error) {
+	loaded, targets, err := cli.releaseActivationTargets(ctx, yard, home, allLocal)
 	if err == nil {
 		return loaded, targets, nil, nil
 	}

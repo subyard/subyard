@@ -117,7 +117,7 @@ func TestAuditFirstQueriesRetainOriginalInstallation(t *testing.T) {
 			}
 			nativeInstallationFixture(t, environment)
 			gate := program.auditWriteAdmission(loaded.Context.Paths.DataHome)
-			if err = audit.WriteInvocation(audit.Invocation{Home: loaded.Context.Paths.DataHome, Command: "status", BeforeWrite: gate}); err != nil {
+			if err = audit.WriteInvocation(t.Context(), audit.Invocation{Home: loaded.Context.Paths.DataHome, Command: "status", BeforeWrite: gate}); err != nil {
 				t.Fatal(err)
 			}
 			retireWriterInstallation(t, loaded, true)

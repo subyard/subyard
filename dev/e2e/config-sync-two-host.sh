@@ -248,6 +248,20 @@ acceptance_status() {
   printf 'ok: %s commit=%s generation=%s clean/up-to-date/live-converged\n' "$name" "$head" "$generation"
 }
 
+# host-a leaves one default profile out for every machine; both hosts must drop it.
+acceptance_shared_removal() {
+  local dropped
+  dropped="$(sed -n "s/^ENVIRONMENT_PROFILES_REMOVE=['\"]\\([a-z0-9-]*\\)['\"]$/\\1/p" \
+    "$SUBYARD_CONFIG_HOME/.sync/settings/overrides/shared/config.env")"
+  [ -n "$dropped" ] || fail "$name did not receive the shared profile removal"
+  "$yard" config show ENVIRONMENT_PROFILES >"$root/profiles.out"
+  awk '$1 == "effective:"' "$root/profiles.out" >"$root/profiles.effective"
+  [ -s "$root/profiles.effective" ] || fail "$name reports no effective profiles"
+  if grep -Fqw -- "$dropped" "$root/profiles.effective"; then
+    fail "$name still selects the profile removed at shared scope"
+  fi
+}
+
 # One installed session names the peer's commit after a refresh over SSH, and
 # leaves the registered checkout behind.
 acceptance_history() {
@@ -400,9 +414,17 @@ EOF
       acceptance_host
       value="${3:?acceptance-change requires a typed value}"
       previous="$(jq -r '.generation' "$SUBYARD_CONFIG_HOME/.sync/manifest.json")"
-      "$yard" config set YARD_IMAGE "$value" --scope shared --git --yes >/dev/null
+      settings=(YARD_IMAGE "$value")
+      if [ "$name" = host-a ]; then
+        "$yard" config show ENVIRONMENT_PROFILES >"$root/profiles.out"
+        dropped="$(awk '$1 == "effective:" {print $2}' "$root/profiles.out")"
+        [ -n "$dropped" ] || fail "$name has no default profile to remove"
+        settings+=(ENVIRONMENT_PROFILES_REMOVE "$dropped")
+      fi
+      "$yard" config set "${settings[@]}" --scope shared --git --yes >/dev/null
       "$yard" config sync push --apply --yes >/dev/null
       acceptance_status "$value"
+      acceptance_shared_removal
       [ "$(cat "$root/generation")" -gt "$previous" ] || fail "$name generation did not advance"
       ;;
     acceptance-pull)
@@ -414,6 +436,7 @@ EOF
       acceptance_history "$value"
       "$yard" config sync pull --apply --yes >/dev/null
       acceptance_status "$value"
+      acceptance_shared_removal
       [ "$(cat "$root/generation")" -gt "$previous" ] || fail "$name pull generation did not advance"
       ;;
     acceptance-verify) acceptance_host; acceptance_status "${3:?expected typed value required}" ;;

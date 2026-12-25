@@ -215,11 +215,11 @@ func (cli *CLI) pendingEffectiveSettings(desired, installed config.Loaded, setti
 	if !slices.ContainsFunc(settings, func(setting pendingInitSetting) bool { return integrationOnly(setting.Name) }) {
 		return settings, nil
 	}
-	desiredScope, _, err := cli.materializedIntegrationScope(desired, nil)
+	desiredScope, _, err := cli.materializedIntegrationScope(desired)
 	if err != nil {
 		return settings, pendingInitUnavailableError{}
 	}
-	installedScope, _, err := cli.materializedIntegrationScope(installed, nil)
+	installedScope, _, err := cli.materializedIntegrationScope(installed)
 	if err != nil {
 		return settings, err
 	}
@@ -445,16 +445,11 @@ func (cli *CLI) runNestedCommand(ctx context.Context, arguments []string, diagno
 
 // pendingInitIntegrationRefusal inspects, read-only like integration status,
 // the desired integration configuration that pending yard init applies after an
-// installed-view repair. A prospective view supplies the desired files a planned
-// source publication would leave. Desired inputs that cannot be read remain
-// uninspected, as in the pending-init listing.
-func (cli *CLI) pendingInitIntegrationRefusal(ctx context.Context, installed configTarget, configHome string, files *config.ProspectiveFiles) error {
+// installed-view repair. Desired inputs that cannot be read remain uninspected,
+// as in the pending-init listing.
+func (cli *CLI) pendingInitIntegrationRefusal(ctx context.Context, installed configTarget, configHome string) error {
 	desiredView := cli.child(childDesiredView)
-	var prospective []*config.ProspectiveFiles
-	if files != nil {
-		prospective = append(prospective, files)
-	}
-	loaded, err := desiredView.loadReleaseTransitionContext(installed.Name, configHome, nil, prospective...)
+	loaded, err := desiredView.loadReleaseTransitionContext(installed.Name, configHome, nil)
 	if err != nil {
 		return nil
 	}
@@ -470,9 +465,6 @@ func (cli *CLI) pendingInitIntegrationRefusal(ctx context.Context, installed con
 	runtime, ok := platform.(reconcileruntime.Runtime)
 	if !ok {
 		return nil
-	}
-	if files != nil {
-		runtime.SourceReader = files.ReadAsset
 	}
 	refusal := func(err error) error {
 		return pendingInitConflictError{yard: installed.Name, conflict: reconcileruntime.IntegrationOwnershipConflict(err), cause: err}

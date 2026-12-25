@@ -823,7 +823,7 @@ func TestSingleQuotedValueIsLiteral(t *testing.T) {
 }
 
 func TestNormalizeAgentPersistLinksUsesExactSelection(t *testing.T) {
-	tracker := newSettingTracker()
+	tracker := newSettingTracker(Catalog{})
 	defaults := tracker.addLayer("default", "shipped defaults", "agents.env", true, settingAny)
 	tracker.record(defaults, "HOST_LINKS", "all-agent-links", "agents.env", 1, "")
 	values := environment{

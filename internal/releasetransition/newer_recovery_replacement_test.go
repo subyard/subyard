@@ -236,7 +236,6 @@ func TestNewerReleaseRecoveryReplacementBlockers(t *testing.T) {
 			c.options.Direction = DirectionActivatePrevious
 			o.journal.Goal.Direction = DirectionActivatePrevious
 		}, []string{"a newer release can replace only an unfinished forward update", recoveryInvalid}},
-		{"source ingress", func(c *V2Transition, _ *v2Observation) { c.options.SourceIngress = &SourceIngressRequest{} }, []string{"a newer release cannot replace an unfinished source migration"}},
 		{"journal ingress", func(_ *V2Transition, o *v2Observation) { o.journal.SourceIngress = &SourceIngressRequest{} }, []string{"a newer release cannot replace an unfinished source migration", recoveryInvalid}},
 		{"missing provenance", func(c *V2Transition, o *v2Observation) {
 			value, _ := c.store.ReadRecoveryReceipt(o.journal.Transaction)
@@ -262,7 +261,7 @@ func TestNewerReleaseRecoveryReplacementBlockers(t *testing.T) {
 		{"all independent", func(c *V2Transition, o *v2Observation) {
 			c.options.Replacement.Fingerprint = digestD
 			c.options.CandidateVersion = "0.11.5"
-			c.options.SourceIngress = &SourceIngressRequest{}
+			o.journal.SourceIngress = &SourceIngressRequest{}
 			c.options.Direction = DirectionActivatePrevious
 			o.journal.Checkpoint = JournalTargetActive
 			o.journal.Steps = []JournalStep{{ID: "foreign"}}

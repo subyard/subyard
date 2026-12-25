@@ -168,7 +168,7 @@ func (fixture pendingDriftFixture) execute(t *testing.T, execution *releasetrans
 	}
 	response, err := executeReleaseTransitionRequest(context.Background(), fixture.cli.options.RepositoryRoot, request,
 		func(_ releasetransition.PlanToken, grant releasetransition.Authorization) bool { return grant != "" },
-		owners, nil, nil)
+		owners, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,23 +207,6 @@ func TestPendingYardBesideDriftReachesReadiness(t *testing.T) {
 	fixture.refresh(t, nil)
 	if outcome, err := fixture.pendingInitFixture.cli.inspectMutationGate(context.Background(), "default"); err != nil || outcome != nil {
 		t.Fatalf("release is not ready after the pending yard's init: %#v %v", outcome, err)
-	}
-}
-
-// A prospective source publication does not defer a pending yard: its
-// observation keeps the typed refusal, so the engine reports the blocker and its
-// next step before it prepares any source activation.
-func TestSourceActivationKeepsPendingYardRefusal(t *testing.T) {
-	fixture := newPendingDriftFixture(t, []string{"default"}, []string{"named"})
-	owner := fixture.owner()
-	releases := releasetransition.ReleasePair{From: fixture.request.Target, Target: fixture.request.Target}
-	_, err := owner.ObserveProspective(context.Background(), releases, releasetransition.ReleaseLinks{}, preparedActivationSnapshotFixture{home: fixture.request.ConfigHome})
-	var release pendingInitOwnershipRelease
-	if !errors.As(err, &release) || release.yard != "default" || owner.pendingDeferral().deferred("default") {
-		t.Fatalf("prospective observation deferred the pending yard: %v", err)
-	}
-	if _, err := owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{}); err != nil || !owner.pendingDeferral().deferred("default") {
-		t.Fatalf("release repair did not defer the pending yard: %v", err)
 	}
 }
 

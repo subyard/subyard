@@ -16,10 +16,10 @@ subyard_require_engine_context
 action="${1:-}"
 port="${2:-}"
 target="${3:-}"
-case "$action" in --ensure | --remove) ;; *) die "usage: install-ssh-relay.sh --ensure PORT IPV4 | --remove PORT" ;; esac
+case "$action" in --ensure | --check | --remove) ;; *) die "usage: install-ssh-relay.sh --ensure|--check PORT IPV4 | --remove PORT" ;; esac
 case "$port" in '' | *[!0-9]*) die "SSH relay port must be numeric" ;; esac
 [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "SSH relay port is out of range"
-if [ "$action" = --ensure ]; then
+if [ "$action" != --remove ]; then
   [[ "$target" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "SSH relay target must be an IPv4 address"
   IFS=. read -r a b c d <<<"$target"
   for octet in "$a" "$b" "$c" "$d"; do
@@ -29,33 +29,22 @@ else
   [ -z "$target" ] || die "--remove does not accept a target"
 fi
 
-require_root "installing the VM SSH loopback relay needs a root-owned systemd socket"
-
-OPERATOR_USER="${SUBYARD_USER:-${SUDO_USER:-${USER:-root}}}"
 unit="subyard-ssh-relay-$port"
 socket_path="/etc/systemd/system/$unit.socket"
 service_path="/etc/systemd/system/$unit.service"
-if [ "$action" = --remove ]; then
-  # shellcheck source=scripts/lib/teardown-services.sh
-  . "$SCRIPT_DIR/lib/teardown-services.sh"
-  teardown_capture_producer relay "$port"
-  teardown_stop_services
-  ok "removed VM SSH relay on 127.0.0.1:$port (if present)"
-  exit 0
+if [ "$action" != --remove ]; then
+  # The account that require_root passes on names the owner in the unit.
+  if [ "$(id -u)" = 0 ]; then caller="${USER:-root}"; else caller="$(id -un)"; fi
+  OPERATOR_USER="${SUBYARD_USER:-${SUDO_USER:-$caller}}"
+  proxyd=""
+  for candidate in /usr/lib/systemd/systemd-socket-proxyd /lib/systemd/systemd-socket-proxyd; do
+    [ -x "$candidate" ] && { proxyd="$candidate"; break; }
+  done
+  [ -n "$proxyd" ] || die "systemd-socket-proxyd is required for VM SSH access"
 fi
 
-proxyd=""
-for candidate in /usr/lib/systemd/systemd-socket-proxyd /lib/systemd/systemd-socket-proxyd; do
-  [ -x "$candidate" ] && { proxyd="$candidate"; break; }
-done
-[ -n "$proxyd" ] || die "systemd-socket-proxyd is required for VM SSH access"
-
-socket_temp="$(mktemp "/etc/systemd/system/.$unit.socket.XXXXXX")"
-service_temp="$(mktemp "/etc/systemd/system/.$unit.service.XXXXXX")"
-socket_backup=""
-service_backup=""
-trap 'rm -f -- "$socket_temp" "$service_temp" ${socket_backup:+"$socket_backup"} ${service_backup:+"$service_backup"}' EXIT
-cat >"$socket_temp" <<EOF
+render_socket() {
+  cat <<EOF
 [Unit]
 Description=Subyard VM SSH loopback relay on port $port
 
@@ -66,7 +55,9 @@ Accept=no
 [Install]
 WantedBy=sockets.target
 EOF
-cat >"$service_temp" <<EOF
+}
+render_service() {
+  cat <<EOF
 [Unit]
 Description=Subyard VM SSH relay to $target:22
 After=network-online.target
@@ -82,6 +73,42 @@ ProtectSystem=strict
 PrivateDevices=yes
 RestrictAddressFamilies=AF_INET AF_INET6
 EOF
+}
+
+# Whether the published relay is exactly the rendered one, enabled and listening.
+relay_current() {
+  local path
+  for path in "$socket_path" "$service_path"; do
+    [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -c '%u:%a' "$path")" = 0:644 ] || return 1
+  done
+  cmp -s <(render_socket) "$socket_path" && cmp -s <(render_service) "$service_path" \
+    && systemctl is-enabled --quiet "$unit.socket" 2>/dev/null \
+    && systemctl is-active --quiet "$unit.socket" 2>/dev/null
+}
+if [ "$action" = --check ]; then relay_current || exit 1; exit 0; fi
+if [ "$action" = --ensure ] && relay_current; then
+  ok "VM SSH relay already active on 127.0.0.1:$port -> $target:22"
+  exit 0
+fi
+
+require_root "installing the VM SSH loopback relay needs a root-owned systemd socket"
+
+if [ "$action" = --remove ]; then
+  # shellcheck source=scripts/lib/teardown-services.sh
+  . "$SCRIPT_DIR/lib/teardown-services.sh"
+  teardown_capture_producer relay "$port"
+  teardown_stop_services
+  ok "removed VM SSH relay on 127.0.0.1:$port (if present)"
+  exit 0
+fi
+
+socket_temp="$(mktemp "/etc/systemd/system/.$unit.socket.XXXXXX")"
+service_temp="$(mktemp "/etc/systemd/system/.$unit.service.XXXXXX")"
+socket_backup=""
+service_backup=""
+trap 'rm -f -- "$socket_temp" "$service_temp" ${socket_backup:+"$socket_backup"} ${service_backup:+"$service_backup"}' EXIT
+render_socket >"$socket_temp"
+render_service >"$service_temp"
 chmod 0644 "$socket_temp" "$service_temp"
 
 for current in "$socket_path" "$service_path"; do

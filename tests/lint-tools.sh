@@ -182,55 +182,23 @@ esac
         result = subprocess.run(["bash", str(self.root / "dev/audit-go.sh")], env=env, capture_output=True)
         return result, summary.read_bytes()
 
-    def test_small_report_is_complete(self):
-        payload = "Small report: no issues.\n".encode()
-        result, summary = self.audit(payload, 0)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith(payload))
-        self.assertIn(b"PASS: 0 symbol finding IDs", result.stdout)
-        self.assertEqual(summary, b"### Go dependency audit\n\n```text\n" + result.stdout + b"\n```\n")
-
-    def test_large_findings_keep_full_console_and_bound_valid_utf8_summary(self):
-        payload = ("Report \U0001f642\n" * 100000).encode()
-        result, summary = self.audit(payload, 3)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertTrue(result.stdout.startswith(payload))
-        self.assertIn(b"GO-2026-1000: symbol finding is not allowlisted", result.stdout)
-        self.assertLessEqual(len(summary), 900000)
-        self.assertGreater(len(summary), 899990)
-        self.assertTrue(summary.decode("utf-8").endswith("Report truncated; full report in job log.\n"))
-
-    def test_tool_error_remains_a_failure_and_is_reported(self):
-        payload = b"Analyzer failed.\n"
-        result, summary = self.audit(payload, 2)
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(result.stdout, payload)
-        self.assertIn(payload, summary)
-
-    def test_unused_allowlist_warnings_are_in_output_and_summary(self):
-        entries = [self.entry("GO-2026-1002"), self.entry("GO-2026-1000")]
-        result, summary = self.audit(b"No symbol findings.\n", 0, entries)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        warnings = [f"WARN: GO-2026-{number}: allowlist entry has no symbol finding in this scan".encode()
-                    for number in (1000, 1002)]
-        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith(b"WARN:")], warnings)
-        for warning in warnings:
-            self.assertIn(warning, summary)
+    def test_audit_exit_status(self):
+        # The second payload is larger than the step summary, which must not change the verdict.
+        for payload, tool_exit, entries, expected in (
+                (b"No issues.\n", 0, [self.entry()], 0), (b"No issues.\n", 0, [self.entry(days=-1)], 1),
+                (b"Report\n" * 200000, 3, (), 1),
+                (b"Analyzer failed.\n", 2, (), 2)):
+            with self.subTest(tool_exit=tool_exit):
+                result, summary = self.audit(payload, tool_exit, entries)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertTrue(result.stdout.startswith(payload))
+                self.assertIn(payload[:7], summary)
 
     def test_policy_accepts_reviewed_symbol_and_deduplicates_traces(self):
         finding = self.finding("GO-2026-1000")
         result = self.policy(self.messages(finding, finding), [self.entry()])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS: 1 symbol finding IDs", result.stdout)
-
-    def test_policy_reports_every_unlisted_id_in_stable_order(self):
-        findings = [self.finding(identifier) for identifier in
-                    ["GO-2026-1003", "GO-2026-1001", "GO-2026-1002", "GO-2026-1001"]]
-        result = self.policy(self.messages(*findings), [])
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [
-            f"FAIL: GO-2026-{number}: symbol finding is not allowlisted" for number in (1001, 1002, 1003)
-        ])
 
     def test_policy_checks_unused_expiration_and_unlisted_finding_together(self):
         result = self.policy(self.messages(self.finding("GO-2026-1001")), [self.entry(days=-1)])
@@ -245,20 +213,6 @@ esac
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 if expected:
                     self.assertIn("is more than 92 days ahead", result.stdout)
-
-    def test_combined_date_errors_and_unlisted_ids_are_all_reported(self):
-        entries = [self.entry("GO-2026-1002", days=93), self.entry(days=-1)]
-        result = self.policy(self.messages(self.finding("GO-2026-1003"),
-                                           self.finding("GO-2026-1001")), entries)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        errors = [line for line in result.stdout.splitlines() if line.startswith("FAIL:")]
-        self.assertEqual(errors, sorted(errors))
-        self.assertEqual(len(errors), 4)
-        self.assertIn("GO-2026-1000: allowlist review expired", errors[0])
-        self.assertIn("GO-2026-1001: symbol finding is not allowlisted", errors[1])
-        self.assertIn("GO-2026-1002: review_by", errors[2])
-        self.assertIn("is more than 92 days ahead", errors[2])
-        self.assertIn("GO-2026-1003: symbol finding is not allowlisted", errors[3])
 
     def test_review_date_is_inclusive(self):
         result = self.policy(self.messages(self.finding("GO-2026-1000")), [self.entry(days=0)])

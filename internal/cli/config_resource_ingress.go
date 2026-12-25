@@ -12,8 +12,13 @@ import (
 // Changing the authority or endpoint of a public resource must not strand its
 // old route. Its existing SHUTDOWN contract proves closure without mutation.
 func (cli *CLI) checkResourceConfigChange(ctx context.Context, loaded config.Loaded, request configAuthoringRequest) error {
-	if request.scope != config.ScopeYard {
+	level := request.name == config.ProfileAddSetting || request.name == config.ProfileRemoveSetting
+	if request.scope != config.ScopeYard && !level {
 		return nil
+	}
+	var value *string
+	if request.action != "unset" {
+		value = &request.value
 	}
 	selected := strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])
 	for _, definition := range cli.resources.Definitions() {
@@ -24,8 +29,8 @@ func (cli *CLI) checkResourceConfigChange(ctx context.Context, loaded config.Loa
 		}
 		affected := false
 		switch request.name {
-		case "ENVIRONMENT_PROFILES":
-			affected = request.action == "unset" || !slices.Contains(strings.Fields(request.value), definition.Profile)
+		case config.ProfileListSetting, config.ProfileAddSetting, config.ProfileRemoveSetting:
+			affected = !loaded.ProfileSelectedWith(request.scope, request.git, request.name, value, definition.Profile)
 		case "YARD_TEMPLATE":
 			affected = request.action == "unset" || request.value != loaded.Environment[request.name]
 		default:

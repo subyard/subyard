@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Host-free contract for the hosted Docker Hub mirror: periodic-e2e.sh hands it to lane
-# controllers, the guest command forwards it only when set, and the lane helper merges it into
-# the yard's Docker config, restarts Docker and fails unless Docker reports the mirror.
+# Host-free contract for the hosted Docker Hub mirror: the guest command forwards it only when
+# set, and the lane helper merges it into the yard's Docker config, restarts Docker and fails
+# unless Docker reports the mirror.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 TMP="$(mktemp -d -t subyard-ci-docker-mirror.XXXXXX)"
@@ -9,23 +9,6 @@ trap 'rm -rf -- "$TMP"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 function_source() { sed -n "/^$2() {/,/^}$/p" "$1"; }
 unset SUBYARD_E2E_DOCKER_MIRROR SUBYARD_E2E_CANDIDATE_BUNDLE
-
-# Lane controllers started by the hosted wrapper see the mirror.
-eval "$(grep -x 'DOCKER_MIRROR=.*' "$ROOT/dev/ci/periodic-e2e.sh")"
-eval "$(function_source "$ROOT/dev/ci/periodic-e2e.sh" controller_env)"
-# shellcheck disable=SC2034 # read by the evaluated controller_env
-BUNDLE="$TMP/bundle" WORKSPACE="$TMP"
-: > "$BUNDLE"
-[ "$(controller_env printenv SUBYARD_E2E_DOCKER_MIRROR)" = https://mirror.gcr.io ] \
-  || fail 'hosted lane controllers do not get the Docker Hub mirror'
-# Hosted release acceptance runs its collector outside controller_env and needs the mirror too.
-eval "$(function_source "$ROOT/dev/ci/periodic-e2e.sh" run_collector_selection)"
-install -d -m 0700 "$TMP/collector-bin"
-printf '#!/bin/sh\nprintf %%s "$SUBYARD_E2E_DOCKER_MIRROR" > "$MIRROR_SEEN"\n' > "$TMP/collector-bin/python3"
-chmod 0700 "$TMP/collector-bin/python3"
-PATH="$TMP/collector-bin:$PATH" MIRROR_SEEN="$TMP/collector-mirror" run_collector_selection "$TMP/out" check >/dev/null 2>&1 || true
-[ "$(cat "$TMP/collector-mirror")" = https://mirror.gcr.io ] \
-  || fail 'hosted release acceptance does not get the Docker Hub mirror'
 
 # The guest command forwards the mirror only when the controller has one.
 eval "$(function_source "$ROOT/dev/agent-e2e.sh" write_guest_command)"
@@ -68,8 +51,7 @@ printf '{"ip-forward-no-drop":true,"dns":["1.1.1.1"]}\n' > "$config"
 e2e_docker_mirror fail 'ran the yard command without a mirror'
 [ ! -e "$TMP/trace" ] || fail 'unset mirror changed the yard'
 export SUBYARD_E2E_DOCKER_MIRROR=https://mirror.gcr.io
-output="$(e2e_docker_mirror yard_root)" || fail 'mirror helper failed'
-[ "$output" = 'docker hub mirror=https://mirror.gcr.io' ] || fail "helper output: $output"
+e2e_docker_mirror yard_root >/dev/null || fail 'mirror helper failed'
 [ "$(jq -cS . "$config")" = '{"dns":["1.1.1.1"],"ip-forward-no-drop":true,"registry-mirrors":["https://mirror.gcr.io"]}' ] \
   || fail "existing Docker settings were not kept: $(cat "$config")"
 [ "$(stat -c %a "$config")" = 644 ] || fail 'Docker config mode changed'

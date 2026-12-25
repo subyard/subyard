@@ -59,7 +59,7 @@ func TestOwnerProfileQueriesPreserveCatalogSelectionAndStoppedState(t *testing.T
 	_, handler, runner, _ := newOwnerQueryFixture(t)
 	initial := handler.loaded
 	var err error
-	handler.loaded, err = config.WithEnvironmentProfiles(handler.loaded, []string{"selected", "resource-only"})
+	handler.loaded, err = plannedProfileList(handler.loaded, []string{"selected", "resource-only"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestOwnerProfileQueriesPreserveCatalogSelectionAndStoppedState(t *testing.T
 			t.Fatalf("implicit selection=%#v", entry)
 		}
 	}
-	handler.loaded, err = config.WithEnvironmentProfiles(handler.loaded, nil)
+	handler.loaded, err = plannedProfileList(handler.loaded, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestOwnerProfileQueriesPreserveCatalogSelectionAndStoppedState(t *testing.T
 func TestOwnerProfileQueryChecksOnlyRunningSelectedEligibleHooks(t *testing.T) {
 	_, handler, runner, incus := newOwnerQueryFixture(t)
 	var err error
-	handler.loaded, err = config.WithEnvironmentProfiles(handler.loaded, []string{"selected", "legacy", "resource-only"})
+	handler.loaded, err = plannedProfileList(handler.loaded, []string{"selected", "legacy", "resource-only"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestOwnerProfileQueryKeepsUnsafePresetMetadataWithoutProbing(t *testing.T) 
 		t.Run(status, func(t *testing.T) {
 			_, handler, runner, incus := newOwnerQueryFixture(t)
 			var err error
-			handler.loaded, err = config.WithEnvironmentProfiles(handler.loaded, []string{"legacy"})
+			handler.loaded, err = plannedProfileList(handler.loaded, []string{"legacy"})
 			if err != nil {
 				t.Fatal(err)
 			}
