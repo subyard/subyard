@@ -351,7 +351,8 @@ something:
   nothing.
 - `yard rpc --protected-input` finishes a write that has taken its value; until then a signal or the
   end of the input drops it. Before it asks for the value, its process leaves the client's process
-  group, so Ctrl+C in the client's terminal does not reach the tools of that write.
+  group and gives up its terminal, so Ctrl+C there does not reach the tools of that write, and a tool
+  that would ask there, as for the passphrase of a signing key, fails instead of waiting.
 - Read-only probes are killed at once. Interactive resource sessions keep their own
   [cancellation rules](#profile-resources).
 

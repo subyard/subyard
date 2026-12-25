@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -153,9 +154,16 @@ const inputProcessRoot = "SUBYARD_TEST_PROTECTED_INPUT_ROOT"
 // started in the process group, or in a new one for 0.
 func (owner *inputOwner) process(t *testing.T, group int) (*inputClient, *exec.Cmd) {
 	t.Helper()
+	return owner.start(t, func(process *exec.Cmd) {
+		process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	})
+}
+
+// start is process with its attributes and standard error set by prepare.
+func (owner *inputOwner) start(t *testing.T, prepare func(*exec.Cmd)) (*inputClient, *exec.Cmd) {
+	t.Helper()
 	client := &inputClient{t: t, code: make(chan int, 1)}
 	process := exec.Command(os.Args[0], "-test.run=^TestProtectedInputSurvivesALostClient$")
-	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
 	process.Env = append(slices.Clone(owner.fixture.Environment), inputProcessRoot+"="+owner.fixture.Root)
 	stdin, input, err := os.Pipe()
 	if err != nil {
@@ -167,6 +175,7 @@ func (owner *inputOwner) process(t *testing.T, group int) (*inputClient, *exec.C
 	}
 	client.input, client.output, client.codec = input, output, rpc.NewCodec(output, input)
 	process.Stdin, process.Stdout, process.Stderr = stdin, stdout, &client.stderr
+	prepare(process)
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -636,6 +645,54 @@ func TestProtectedInputFinishesAStartedWriteAfterCtrlC(t *testing.T) {
 	}
 	if code := client.finish(); code != "" {
 		t.Fatalf("a started write ended with %q; stderr %s", code, client.stderr.String())
+	}
+	requireValues(t, owner, "value")
+}
+
+// On the client's terminal, whose background groups may not write, a write is
+// stored, and a signing key that wants a passphrase fails it instead of waiting.
+func TestProtectedInputDoesNotUseTheClientsTerminal(t *testing.T) {
+	owner := newInputOwner(t)
+	add := func(label string) (rpc.ErrorCode, string) {
+		master, terminal := testkit.OpenTerminal(t)
+		modes, err := unix.IoctlGetTermios(int(terminal.Fd()), unix.TCGETS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes.Lflag |= unix.TOSTOP
+		if err := unix.IoctlSetTermios(int(terminal.Fd()), unix.TCSETS, modes); err != nil {
+			t.Fatal(err)
+		}
+		shown := make(chan string, 1)
+		go func() {
+			body, _ := io.ReadAll(master)
+			shown <- string(body)
+		}()
+		// The shell leads the session, as a client does that starts the owner.
+		client, process := owner.start(t, func(process *exec.Cmd) {
+			process.Args = append([]string{"sh", "-c", `"$@"; exit $?`, "sh", process.Path}, process.Args[1:]...)
+			process.Path, process.Stderr = "/bin/sh", terminal
+			process.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 2}
+		})
+		_ = terminal.Close()
+		limit := time.AfterFunc(20*time.Second, func() {
+			_ = exec.Command("pkill", "-KILL", "-s", strconv.Itoa(process.Process.Pid)).Run()
+		})
+		defer limit.Stop()
+		client.ready(client.plan("add", label), 5)
+		client.bytes("value")
+		code := client.finish()
+		return code, <-shown
+	}
+	if code, shown := add("stored"); code != "" || !strings.Contains(shown, "added credential") {
+		t.Fatalf("code %q, terminal %q", code, shown)
+	}
+	key := filepath.Join(owner.keys, "identity", "signing_ed25519")
+	if output, err := exec.Command("ssh-keygen", "-q", "-p", "-P", "", "-N", "secret", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	if code, shown := add("locked"); code == "" || strings.Contains(shown, "assphrase") {
+		t.Fatalf("code %q, terminal %q", code, shown)
 	}
 	requireValues(t, owner, "value")
 }
