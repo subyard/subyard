@@ -593,7 +593,6 @@ func (runtime Runtime) probeEnvironment(definition resource.Definition) []string
 func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domain.SharedResourceStatus {
 	result := make([]domain.SharedResourceStatus, 0, len(runtime.Resources))
 	program := runtime.program()
-	timeout := runtime.probeTimeout()
 	// Every declared readiness probe shares one phase budget.
 	phaseCtx, cancel := context.WithTimeout(ctx, profile.ReadinessTimeout)
 	defer cancel()
@@ -602,17 +601,12 @@ func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domai
 			Profile: definition.Profile, Name: definition.Name, State: "?",
 		}
 		if running {
-			probeCtx, cancel := context.WithTimeout(ctx, timeout)
-			probe := exec.CommandContext(probeCtx, definition.HandlerPath(), "is-up")
-			probe.Env = runtime.probeEnvironment(definition)
-			err := probe.Run()
-			timedOut := probeCtx.Err() != nil
-			cancel()
-			if timedOut {
+			up, answered := runtime.resourceUp(ctx, definition)
+			if !answered {
 				result = append(result, status)
 				continue
 			}
-			if err == nil {
+			if up {
 				status.State = "up"
 				status.Hint = program + " " + definition.Command + " " + definition.Shutdown
 				if hint := runtime.managementHint(definition); hint != "" {
@@ -631,6 +625,27 @@ func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domai
 		result = append(result, status)
 	}
 	return result
+}
+
+// resourceUp runs the silent is-up probe of a resource; answered is false when
+// it ran out of time.
+func (runtime Runtime) resourceUp(ctx context.Context, definition resource.Definition) (up, answered bool) {
+	probeCtx, cancel := context.WithTimeout(ctx, runtime.probeTimeout())
+	defer cancel()
+	probe := exec.CommandContext(probeCtx, definition.HandlerPath(), "is-up")
+	probe.Env = runtime.probeEnvironment(definition)
+	err := probe.Run()
+	return err == nil, probeCtx.Err() == nil
+}
+
+// ReadResourceUp runs only the is-up probe of one selected resource.
+func (runtime Runtime) ReadResourceUp(ctx context.Context, command string) (up, answered bool) {
+	for _, definition := range runtime.Resources {
+		if definition.Command == command {
+			return runtime.resourceUp(ctx, definition)
+		}
+	}
+	return false, false
 }
 
 // resourceReadiness shows each finding of a resource that declares readiness

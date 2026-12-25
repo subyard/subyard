@@ -742,6 +742,25 @@
       "type": "object",
       "properties": {
         "method": {
+          "const": "resource.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
           "const": "session.prepare"
         },
         "params": {
@@ -751,7 +770,8 @@
               "enum": [
                 "shell",
                 "resources",
-                "vscode"
+                "vscode",
+                "ssh"
               ]
             },
             "scope": {

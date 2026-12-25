@@ -157,7 +157,8 @@ engine compatibility surface, not a client fallback.
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
-| `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1` |
+| `resource.list` | `{}` | `resource-list.schema.json`, capability `resource-list-v1` |
+| `session.prepare` | `kind`, optional `scope`, optional `projectId` | `session-prepare.schema.json`, capability `session-prepare-v1`; kind `ssh`: `session-prepare-ssh.schema.json`, capability `session-prepare-ssh-v1` |
 
 `release.readiness` may include `warnings`: at most 33 strings, each bounded to
 512 characters. Larger combined lists retain 32 diagnostics plus an overflow
@@ -342,7 +343,8 @@ values and no paths.
 
 `yard.readiness` returns the recorded readiness of the session's yard without
 probing it: whether the yard is `running`, and one record for the `security` check
-and for each checked `resource` with its state `ready`, `drift` or `unknown`. Drift
+and for each checked `resource` with its state `ready`, `drift`, `unknown` or, when the resource
+is not installed in the yard, `absent`. Drift
 has up to 16 `findings` with an `id`, a `reason` and an optional `repair`; an unknown
 state has a `diagnostic`. `freshness` says how far to trust the records: `current`,
 `stale` (old), `outdated` (the yard, its host or the engine changed since) or
@@ -354,6 +356,27 @@ there. Reasons and diagnostics are printable ASCII of at most 240 bytes. They co
 that also read the yard, so treat them as unverified text. `sshAgent` is the
 temporary SSH key grant as `ssh-agent status --json` prints it, absent when it cannot
 be read.
+
+`resource.list` returns every resource of the shipped profiles, also those that are not
+`selected` in this yard. `unsupported` lists all reasons why one cannot run here, as a `code`
+(`yard-kind`, `exclusive-role`, `dedicated-role-required`, `lifecycle-only` or
+`policy-disabled`) and a `text`. `state` is `up`, `down`, `absent` (not installed) or
+`unknown`, and only a selected resource that can run here has one. The query runs its
+silent `is-up` probe in a running yard and starts nothing; a stopped yard answers
+`unknown`. `absent` comes from the last readiness check of this same instance.
+`bringUp` and `shutdown` name two of its verbs. `plannable` lists the verbs whose form
+`operation.plan` accepts in this session, as `command` with the verb as its only argument;
+the plan can still be refused. An unselected resource offers at most the bring-up that selects
+its profile itself, and an unsupported one nothing.
+
+`client` is data for an application on another computer, without commands. Skip a `kind`
+you do not know. `ssh-machine` is an SSH machine: `name` is the machine name Subyard
+suggests, `<hostId>-<yardName>` in lowercase, absent when the application would not
+accept it. Prepare its connection with `session.prepare` kind `ssh`, and add the machine
+only while `state` is `up`. A client must not assume that a machine is missing because its
+name is absent: the user can have added it under another name. `pairing-link` is a link the
+resource's own pairing prints; `endpoint` is the assigned `host` and `port`, and `route`
+says who reaches it: `tailscale` the owner's tailnet, `loopback` only the owner host.
 
 `host.list` returns `hostId`, the host whose registry this is, and its connected
 hosts: the SSH `endpoint`, whether the SSH host `key` is `pinned` with its
@@ -395,6 +418,13 @@ the guest. The `remoteAuthentication` field states that requirement explicitly;
 preparation does not authorize a key, transfer owner-private credentials or launch
 VS Code on the remote host. Guest authorization remains a separate explicit
 owner action. Native `folderPath` and launch details stay out of frontend IPC.
+
+With capability `session-prepare-ssh-v1`, kind `ssh` returns the yard's SSH endpoint
+without a project: `ssh` has the ordinary yard alias, developer, loopback relay
+address and port on the owner host, and the pinned guest host key with its fingerprint. It
+refuses host scope and a `projectId`, and has the readiness checks and errors of
+kind `vscode`. It authorizes no key: the client's own key must already have access
+to the yard.
 
 ## Golden fixtures
 

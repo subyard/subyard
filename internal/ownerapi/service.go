@@ -41,6 +41,10 @@ type Service struct {
 	// ConfigRefusals renders the typed refusals of a configuration error within
 	// the bounds of RPC error data and reports whether a cause is left out.
 	ConfigRefusals func(error) (refusals []SettingsRefusal, incomplete bool)
+	// Plannable reports whether operation.plan accepts this form in the session.
+	Plannable func(command, verb string) bool
+	// ResourceState is up, down, absent or unknown for a resource in a running yard.
+	ResourceState func(ctx context.Context, definition resource.Definition, instance ports.InstanceInfo) string
 }
 
 // GitState contains inspected registration facts before the public remote redaction.

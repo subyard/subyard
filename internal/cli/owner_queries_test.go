@@ -515,8 +515,10 @@ func TestOwnerSessionPreparationUsesOwnerContextAndNativeProjectFacts(t *testing
 	if err != nil || !slices.Equal(host.OwnerArguments, []string{"htop"}) {
 		t.Fatalf("resources=%#v err=%v", host, err)
 	}
-	if _, err := handler.prepareSession(context.Background(), ownerapi.SessionParams{Kind: "shell"}); err == nil {
-		t.Fatal("stopped yard session was prepared")
+	for _, kind := range []string{"shell", "ssh"} {
+		if _, err := handler.prepareSession(context.Background(), ownerapi.SessionParams{Kind: kind}); err == nil {
+			t.Fatalf("stopped yard %s session was prepared", kind)
+		}
 	}
 	instance := incus.Instances["subyard/yard"]
 	instance.Status = "Running"
@@ -538,8 +540,11 @@ func TestOwnerSessionPreparationUsesOwnerContextAndNativeProjectFacts(t *testing
 	if err != nil || !slices.Equal(project.OwnerArguments, []string{"yard", "-Y", "default", "shell", "Demo"}) {
 		t.Fatalf("project=%#v err=%v", project, err)
 	}
-	if _, err := handler.prepareSession(context.Background(), ownerapi.SessionParams{Kind: "vscode", ProjectID: "Demo"}); err == nil {
-		t.Fatal("VS Code launch lacked protected guest pin")
+	for _, params := range []ownerapi.SessionParams{{Kind: "vscode", ProjectID: "Demo"}, {Kind: "ssh"}} {
+		var fault *rpc.Error
+		if _, err := handler.prepareSession(context.Background(), params); !errors.As(err, &fault) || fault.Code != rpc.CodeSessionHostKeyUnavailable {
+			t.Fatalf("%s lacked the protected guest pin: %v", params.Kind, err)
+		}
 	}
 	key, err := ssh.NewPublicKey(ed25519.PublicKey(bytes.Repeat([]byte{1}, ed25519.PublicKeySize)))
 	if err != nil {
@@ -555,7 +560,13 @@ func TestOwnerSessionPreparationUsesOwnerContextAndNativeProjectFacts(t *testing
 	if err != nil || code.VSCode == nil || code.VSCode.FolderPath != record.YardPath || code.VSCode.HostKeyFingerprint != ssh.FingerprintSHA256(key) || code.VSCode.HostKey != strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) || code.VSCode.Address != "127.0.0.1" || code.VSCode.Port != 2222 || code.VSCode.RemoteAuthentication != "already-authorized-desktop-agent-key" || len(code.OwnerArguments) != 0 || !slices.Equal(code.LocalArguments, []string{"yard", "-Y", "default", "code", "Demo"}) {
 		t.Fatalf("code=%#v err=%v", code, err)
 	}
-	payload, _ := json.Marshal(code)
+	endpoint, err := handler.prepareSession(context.Background(), ownerapi.SessionParams{Kind: "ssh"})
+	if err != nil || endpoint.SSH == nil || *endpoint.SSH != (ownerapi.SessionSSH{SSHAlias: code.VSCode.SSHAlias, DevUser: code.VSCode.DevUser, Address: "127.0.0.1", Port: 2222,
+		HostKey: code.VSCode.HostKey, HostKeyFingerprint: code.VSCode.HostKeyFingerprint}) || endpoint.Scope != "yard" || endpoint.ProjectID != "" ||
+		len(endpoint.OwnerArguments)+len(endpoint.LocalArguments) != 0 || endpoint.VSCode != nil {
+		t.Fatalf("ssh=%#v err=%v", endpoint, err)
+	}
+	payload, _ := json.Marshal([]ownerapi.SessionPreparation{code, endpoint})
 	for _, forbidden := range []string{record.HostPath, keyRoot, "id_ed25519", handler.cli.options.RepositoryRoot} {
 		if bytes.Contains(payload, []byte(forbidden)) {
 			t.Fatalf("session leaked protected path: %s", forbidden)
@@ -576,7 +587,7 @@ func TestOwnerSessionPreparationUsesOwnerContextAndNativeProjectFacts(t *testing
 
 func TestOwnerSessionPreparationRejectsInvalidSelectorsAndKeepsAbsentRootsAbsent(t *testing.T) {
 	_, handler, _, _ := newOwnerQueryFixture(t)
-	for _, params := range []ownerapi.SessionParams{{Kind: "command"}, {Kind: "shell", Scope: "other"}, {Kind: "shell", ProjectID: "../outside"}, {Kind: "shell", Scope: "host", ProjectID: "Demo"}, {Kind: "vscode", Scope: "host", ProjectID: "Demo"}, {Kind: "vscode"}, {Kind: "resources", ProjectID: "Demo"}} {
+	for _, params := range []ownerapi.SessionParams{{Kind: "command"}, {Kind: "shell", Scope: "other"}, {Kind: "shell", ProjectID: "../outside"}, {Kind: "shell", Scope: "host", ProjectID: "Demo"}, {Kind: "vscode", Scope: "host", ProjectID: "Demo"}, {Kind: "vscode"}, {Kind: "resources", ProjectID: "Demo"}, {Kind: "ssh", Scope: "host"}, {Kind: "ssh", ProjectID: "Demo"}} {
 		_, err := handler.prepareSession(context.Background(), params)
 		fault, ok := err.(*rpc.Error)
 		if !ok || fault.Code != "invalid_params" {
@@ -785,7 +796,9 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 				typed = &domain.YardStatus{}
 			case "operation-exact.json":
 				typed = &appoperation.ExactPlan{}
-			case "session-shell.json", "session-vscode.json":
+			case "resource-list.json":
+				typed = &ownerapi.ResourceList{}
+			case "session-shell.json", "session-vscode.json", "session-ssh.json":
 				typed = &ownerapi.SessionPreparation{}
 			}
 			if typed != nil {

@@ -435,7 +435,8 @@ catalog, selection provenance, role eligibility and observed native convergence 
 stopped yard. `settings.list` (`settings-list-v1`) returns typed non-secret effective settings and
 provenance, preserving multiline and list representations. `settings.validate`
 (`settings-review-v1`) checks the configuration sources of every local yard, also when the session's
-own configuration does not load. `host.list` (`host-list-v1`) returns the connected hosts, their
+own configuration does not load. `resource.list` (`resource-list-v1`) returns every shipped profile
+resource with its state, plannable verbs and client data. `host.list` (`host-list-v1`) returns the connected hosts, their
 pinned SSH keys and the age of their cached inventories without contacting them. `yard.readiness`
 (`yard-readiness-detail-v1`) returns the recorded findings of the session's yard and requests the
 background refresh when they are not current. A finding or refusal names its repair only through

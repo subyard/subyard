@@ -71,6 +71,15 @@
   no confirmation. If something else changes the projects during `orca sync`, it can stop with a stale
   plan; repeat it.
 
+### Yard RPC: apps of a yard and their clients
+
+- `resource.list` returns every app of the shipped profiles with its state, the verbs that can be
+  planned, the reasons why it cannot run in this yard, and what a client on another computer needs to
+  connect.
+- `session.prepare` with kind `ssh` returns the yard's SSH endpoint and pinned host key without a project.
+- `operation.plan` accepts `sync` of Herdr and Orca.
+- `yard.readiness` reports an app that is not installed as `absent`.
+
 ### Faster commands
 
 - Every `yard` command reads the shipped profile packages once at start instead of three times.

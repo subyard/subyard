@@ -3099,6 +3099,15 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		query.cli = query.cli.rpcOperation(call.OperationID)
 		return boundedOwnerQuery(query.profileList(ctx))
+	case rpc.MethodResourceList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		query, err := handler.currentOwnerQuery()
+		if err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(query.resourceList(ctx))
 	case rpc.MethodSessionPrepare:
 		var params ownerapi.SessionParams
 		if err := decodeRPCParams(call.Params, &params); err != nil {
