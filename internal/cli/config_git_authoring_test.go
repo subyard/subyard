@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -290,6 +293,60 @@ func TestConfigGitAuthoringRetriesRejectedPushThroughSyncPush(t *testing.T) {
 	if actual := strings.TrimSpace(configSourceGitOutput(t, f.remote, "rev-parse", "HEAD")); actual != ahead {
 		t.Fatalf("retry created a duplicate commit: remote=%s existing=%s", actual, ahead)
 	}
+}
+
+// A Git save of one setting refuses what a local save refuses; unset repairs
+// a value that is already in Git.
+func TestConfigGitScalarRefusesARetiredIntegration(t *testing.T) {
+	const refusal = "integration aiobserver is retired and can no longer be selected"
+	fixture, handler, checkout, publisher := receiveSource(t)
+	f := configGitAuthoringFixture{t: t, fixture: fixture, root: fixture.Root, environment: append(fixture.Environment,
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@invalid", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@invalid")}
+	head := receiveHead(t, checkout)
+	for index, form := range [][]string{{"--local"}, {"GIT_USER_NAME", "Jane", "--git"}, {"--git"}, {"--git", "--pull"}} {
+		arguments := append([]string{"set", "CODING_TOOL_INTEGRATIONS", "aiobserver", "--scope", "host"}, form...)
+		var fault *rpc.Error
+		if _, err := receivePlan(t, handler, fmt.Sprintf("plan-%d", index), arguments...); !errors.As(err, &fault) || fault.Code != rpc.CodeInvalidParams || !strings.Contains(fault.Message, refusal) {
+			t.Errorf("RPC %v: %v", form, err)
+		}
+		f.run(2, append([]string{"config", "--yes"}, arguments...)...)
+		if !strings.Contains(f.stderr.String(), refusal) {
+			t.Errorf("CLI %v: %s", form, f.stderr.String())
+		}
+	}
+	if receiveHead(t, checkout) != head {
+		t.Error("a refused save created a commit")
+	}
+
+	receivePublish(t, publisher, "old value", map[string]string{"hosts/owner-a/config.env": "DEV_UID=2295\nCODING_TOOL_INTEGRATIONS=aiobserver\n"})
+	f.run(0, "config", "sync", "pull", "--yes")
+	f.run(0, "config", "unset", "CODING_TOOL_INTEGRATIONS", "--scope", "host", "--git", "--yes")
+	if got := configSourceGitOutput(t, checkout, "show", "@{upstream}:hosts/owner-a/config.env"); got != "DEV_UID=2295\n" {
+		t.Errorf("published settings after unset: %q", got)
+	}
+}
+
+// The value is checked against the settings that this host has now, also with
+// --pull; an unknown integration in Git can still be removed.
+func TestConfigGitScalarValidOnlyWithReceivedSettings(t *testing.T) {
+	fixture, _, _, publisher := receiveSource(t)
+	f := configGitAuthoringFixture{t: t, fixture: fixture, root: fixture.Root, environment: append(fixture.Environment,
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@invalid", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@invalid")}
+	writeConfigCommandFile(t, filepath.Join(fixture.Root, "config/yards/profiles/no-tools.env"), "ALLOWS_CODING_TOOLS=false\n")
+	const yard = "hosts/owner-a/yards/default/config.env"
+	receivePublish(t, publisher, "role without tools", map[string]string{yard: "YARD_TEMPLATE=no-tools\n", "hosts/owner-a/config.env": "CODING_TOOL_INTEGRATIONS=nosuchtool\n"})
+	f.run(0, "config", "sync", "pull", "--yes")
+	f.run(0, "config", "unset", "CODING_TOOL_INTEGRATIONS", "--scope", "host", "--git", "--yes")
+	runConfigSyncGit(t, publisher, "pull", "-q", "--ff-only")
+	receivePublish(t, publisher, "role with tools", map[string]string{yard: "DEV_SUDO=no\n"})
+	arguments := []string{"config", "set", "CODING_TOOL_INTEGRATIONS", "codex", "--scope", "yard", "--git", "--pull", "--yes"}
+	f.run(2, arguments...)
+	if !strings.Contains(f.stderr.String(), "yard role forbids non-empty CODING_TOOL_INTEGRATIONS") {
+		t.Fatalf("refusal: %s", f.stderr.String())
+	}
+	f.run(0, "config", "sync", "pull", "--yes")
+	f.run(0, arguments...)
+	f.assertSetting("CODING_TOOL_INTEGRATIONS", "codex")
 }
 
 func TestConfigAuthoringStorageChoiceAndNoSource(t *testing.T) {

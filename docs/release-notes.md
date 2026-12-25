@@ -182,6 +182,8 @@
 - `yard config set --git --pull` and `config unset --git --pull` save a setting when other hosts have
   published changes: one plan shows the commits and settings that you receive and then your change.
   Without `--pull`, the change is still refused until you run `yard config sync pull`.
+- `yard config set SETTING VALUE --git` now refuses the same values as a local save, such as an
+  unknown or retired integration. `config unset --git` still removes such a value.
 - Commits that Subyard writes to the configuration repository now end with a `Subyard-Host: HOSTID`
   line, which shows which computer made the change.
 - Plans of `yard config sync connect`, `pull` and `push` no longer show a change for a step that

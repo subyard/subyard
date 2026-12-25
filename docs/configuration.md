@@ -1756,9 +1756,10 @@ When other hosts published changes and this checkout is only behind, an edit is 
 `--yes`. With `--pull`, `config set --git` and `config unset --git` receive those commits and save
 your change on top of them under one confirmation. The plan lists the received commits, the settings
 they change on this host with the time each takes effect, and a received value that yours replaces.
-Received changes pass the checks of `config sync pull`. A checkout that is dirty, diverged or has
-unpublished commits is still refused, and so is a cache that differs from the checkout. If the push
-fails, your commit stays in the checkout; publish it with `yard config sync push`.
+Received changes pass the checks of `config sync pull`. Your value must also be valid with the settings
+this host has now; if it needs a received one, run `yard config sync pull` first. A checkout that is
+dirty, diverged or has unpublished commits is still refused, and so is a cache that differs from the
+checkout. If the push fails, your commit stays in the checkout; publish it with `yard config sync push`.
 
 `sync pull`, `sync push` and typed writers with `--git` fetch the upstream once to plan. A change
 fetches it once more after confirmation, before its first write, and fails if the upstream moved;
