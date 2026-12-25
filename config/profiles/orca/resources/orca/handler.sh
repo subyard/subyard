@@ -325,8 +325,19 @@ orca_route_is_ours() { # <receipt>
   [ "$1" = "v1:$(printf 'v1\n%s' "$fields" | sha256sum | awk '{print $1}')" ] || return 1
 }
 
-warn_foreign_route() {
-  warn "left the device '$ORCA_DEVICE' of another owner attached to yard '$YARD_INSTANCE_NAME'; its port may still be published. Remove it from the yard instance if it is not needed" >&2
+# One text for up, down and remove.
+foreign_route_text() {
+  printf '%s' "device '$ORCA_DEVICE' of another owner stays attached to yard '$YARD_INSTANCE_NAME'; its port may still be published. If it is not needed, remove it: incus config device remove $YARD_INSTANCE_NAME $ORCA_DEVICE --project $INCUS_PROJECT"
+}
+
+warn_foreign_route() { warn "$(foreign_route_text)" >&2; }
+
+# Up stops before its first change when another owner's device holds the name.
+refuse_foreign_route() {
+  local route
+  incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 || return 0
+  route="$(orca_route_state)" || die 'Orca route metadata is invalid or could not be read'
+  case "$route" in foreign:*) die "$(foreign_route_text)" ;; esac
 }
 
 route_matches() {
@@ -730,7 +741,7 @@ ensure_route() {
   fi
   if device_exists; then
     marker="$(incus config get "$YARD_INSTANCE_NAME" user.subyard.resource.orca-server "${PROJ[@]}")" || return 1
-    orca_route_is_ours "$marker" || case "$?" in 1) die "refusing to replace foreign device '$ORCA_DEVICE'" ;; *) return 1 ;; esac
+    orca_route_is_ours "$marker" || case "$?" in 1) die "$(foreign_route_text)" ;; *) return 1 ;; esac
   fi
   remove_route || return 1
   incus config device add "$YARD_INSTANCE_NAME" "$ORCA_DEVICE" proxy "${PROJ[@]}" \
@@ -1116,6 +1127,7 @@ cmd_up() {
   require_runtime_settings
   resolve_owner_address
   select_release
+  refuse_foreign_route
   refuse_port_collision
   project_dispatcher_ready || die "automatic project dispatcher missing or stale; run '$(yard_cmd_hint) init'"
   if up_converged; then
@@ -1373,7 +1385,7 @@ orca_findings() {
 
 # Silent readiness for yard status: JSON findings, nothing else. A service
 # without its unit is not installed, and a disabled one has nothing to repair. A yard that is stopped, before or after the
-# checks, or an unreadable unit state is no answer.
+# checks, or an unreadable unit state or route is no answer.
 cmd_readiness() {
   local state findings
   [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] || exit 1
@@ -1384,6 +1396,7 @@ cmd_readiness() {
     *) printf '{"state":"ready"}\n'; return 0 ;;
   esac
   orca_observe
+  [ "$ORCA_OBS_ROUTE" != unknown ] || exit 1
   findings="$(orca_findings)"
   [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] || exit 1
   printf '%s' "$findings" | jq -cRn '[inputs | split("\t") | {id: .[0], reason: .[1], repair: .[2]}] |
@@ -1599,6 +1612,7 @@ emit_up_assessment() {
   local available=false id predicate target desired observed decision report dependencies consequence
   require_runtime_settings
   resolve_owner_address
+  refuse_foreign_route
   refuse_port_collision
   ORCA_STEPS='[]'
   if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1 &&
