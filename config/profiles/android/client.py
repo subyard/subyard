@@ -522,9 +522,12 @@ def acquire(args, token, requester_alive=lambda: True):
             now = time.monotonic()
             if isinstance(exc, OSError) or exc.code == 'transport':
                 # Provisioning restarts the pool service; a waiting request outlasts that.
-                unreachable = unreachable or now
+                first = unreachable is None
+                unreachable = now if first else unreachable
                 if now >= min(deadline, unreachable + RESTART_GRACE):
                     raise
+                if first:
+                    print(f'Android pool does not answer; retrying for at most {RESTART_GRACE} seconds', file=sys.stderr)
             else:
                 unreachable = None
                 if exc.code != 'busy' or args.wait == 0:

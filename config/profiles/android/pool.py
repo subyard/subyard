@@ -97,9 +97,9 @@ def in_maintenance(sdk_lock):
     return False
 
 
-def require_no_maintenance(sdk_lock):
+def require_no_maintenance(sdk_lock, alternative=''):
     require(not in_maintenance(sdk_lock), 'busy',
-            'Android pool maintenance is in progress; retry after yard provision ends, or request a slot with --wait SECONDS')
+            'Android pool maintenance is in progress; retry after yard provision ends' + alternative)
 
 
 def lock_sdk(path, operation, busy):
@@ -1687,7 +1687,7 @@ class Pool:
         require(all(isinstance(v, str) and re.fullmatch(r'[\w .:/-]{1,100}', v, re.ASCII)
                     for v in owner.values()), 'owner', 'invalid owner attribution')
         # First, so that a waiting client is told to retry also while the service stops for its restart.
-        require_no_maintenance(self.sdk_lock)
+        require_no_maintenance(self.sdk_lock, ', or request a slot with --wait SECONDS')
         with self.lock:
             require(not self.closed, 'unavailable', 'Android pool is stopping')
             require(any(s['state'] != 'quarantined' for s in self.slots),

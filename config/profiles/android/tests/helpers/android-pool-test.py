@@ -2559,23 +2559,24 @@ print('exiting', flush=True)
         token, _ = self.acquire()
         self.assertFalse(self.pool.status()['maintenance'])
         process = self.provisioning()
-        self.assertIn('waiting up to 1 minutes', process.stdout.readline())
+        self.assertRegex(process.stdout.readline(), 'waiting up to 1 minutes; other yard commands .* wait meanwhile')
         self.assertIn('waiting for 001(held) project\n', process.stdout.readline())
         self.assertTrue(self.pool.status()['maintenance'])
         # Slot 002 is free, but no new work may prolong the wait.
-        for request in (lambda: self.pool.reserve({}, secrets.token_hex(32), self.owner),
-                        lambda: self.pool.sdk_install(['platforms;android-35'])):
+        for request, waits in ((lambda: self.pool.reserve({}, secrets.token_hex(32), self.owner), True),
+                               (lambda: self.pool.sdk_install(['platforms;android-35']), False)):
             with self.assertRaisesRegex(poolmod.PoolError, 'yard provision') as refused:
                 request()
             self.assertEqual(refused.exception.code, 'busy')
+            self.assertEqual('--wait' in str(refused.exception), waits)  # Only a slot request can wait.
         self.now += 1190
         self.assertEqual(self.pool.allocation(token, renew=True)['state'], 'held')
         self.pool.release(token)
         self.assertEqual(process.stdout.readline(), 'LOCKED\n')
-        for request in (lambda: self.pool.reserve({}, secrets.token_hex(32), self.owner),
-                        lambda: self.pool.prepare({})):
-            with self.assertRaisesRegex(poolmod.PoolError, 'yard provision'):
-                request()
+        with self.assertRaisesRegex(poolmod.PoolError, 'yard provision'):
+            self.pool.reserve({}, secrets.token_hex(32), self.owner)
+        with self.assertRaisesRegex(poolmod.PoolError, 'yard provision ends$'):
+            self.pool.prepare({})
         # Also while the service stops for its restart, a waiting client is told to retry.
         self.pool.closed = True
         with self.assertRaisesRegex(poolmod.PoolError, 'yard provision'):
@@ -2603,7 +2604,8 @@ print('exiting', flush=True)
         self.assertRegex(errors, r'\nsubyard-adapter-refusal-v1 [ -~]*001\(held\) project[ -~]{1,400}\n\Z')
         self.assertEqual(self.pool.allocation(token)['state'], 'held')
         other, _ = self.acquire()
-        # A quarantined slot keeps the SDK lock until the operator acts, so waiting is pointless.
+        # Within one run of the service a quarantined slot keeps the SDK lock until the operator acts. After a
+        # restart it does not, but it still blocks a change of the pool, so provisioning refuses it either way.
         self.runtime.fail_stop = True
         with self.assertRaises(poolmod.PoolError):
             self.pool.release(token)
@@ -2654,6 +2656,30 @@ print('exiting', flush=True)
             thread.join(20)
             stop(server)
         self.assertEqual(results[0]['slot_id'], '003')
+
+    def test_waiting_client_allows_each_lost_connection_its_own_time_and_times_out_on_busy(self):
+        def acquire(wait, answer):
+            """Runs the client on a clock that only its own pauses advance."""
+            clock = [0]
+            def rpc(*_, **__):
+                raise answer(clock[0])
+            fake = SimpleNamespace(monotonic=lambda: clock[0],
+                                   sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+            with patch.object(client, 'time', fake), patch.object(client, 'rpc', rpc), \
+                    patch.object(client, 'telemetry_correlation'), \
+                    patch.object(client, 'attribution', return_value=self.owner), \
+                    contextlib.redirect_stderr(io.StringIO()) as log, self.assertRaises(Exception) as failed:
+                client.acquire(SimpleNamespace(wait=wait), secrets.token_hex(32))
+            return failed.exception, clock[0], log.getvalue()
+        busy, lost = client.Error('busy', 'occupied'), ConnectionRefusedError()
+        # One answer after 40 seconds starts the 60 seconds again.
+        error, ended, log = acquire(600, lambda now: busy if now == 40 else lost)
+        self.assertEqual((error, ended), (lost, 41 + client.RESTART_GRACE))
+        self.assertEqual(log.count('does not answer'), 2)
+        error, ended, log = acquire(5, lambda now: busy)
+        self.assertEqual((error.code, ended, log), ('timeout', 5, ''))
+        self.assertIn('occupied', str(error))
+        self.assertEqual(acquire(0, lambda now: lost), (lost, 0, ''))
 
     def test_image_policy_selects_latest_stable_revision_independent_of_order(self):
         images = poolmod.Images(self.root / 'policy-images', self.root / 'sdk')

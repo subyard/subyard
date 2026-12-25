@@ -40,7 +40,8 @@ android_lock_sdk() {
         'Wait for any android-broker sdk install or cache prepare, then retry provisioning.' >&2
       return 78
     fi
-    [ "$pause" -ne 0 ] || printf 'android provision: Android SDK is in use, waiting up to %s minutes; Ctrl-C stops the wait\n' "$((limit / 60))"
+    [ "$pause" -ne 0 ] || printf 'android provision: Android SDK is in use, waiting up to %s minutes; %s\n' "$((limit / 60))" \
+      'other yard commands of this installation wait meanwhile; Ctrl-C stops the wait'
     if [ "$pause" -eq 0 ] || [ "$slots" != "$shown" ]; then
       printf 'android provision: waiting for %s\n' "${slots:-an SDK installation or image preparation}"
       shown="$slots"

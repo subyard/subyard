@@ -13,8 +13,10 @@
   refused without a wait. The pool status shows `maintenance`. See [Pool size](android.md#pool-size).
 - The first provisioning after this update runs beside the earlier pool service, which still gives out
   slots during the wait.
-- As during any provisioning, `yard status` and `yard` commands that change the installation, such as
-  `yard emu revoke`, wait until it ends. Ctrl-C stops the wait.
+- As during any provisioning, other `yard` commands for all yards of the installation wait until it
+  ends: `yard status`, `yard list`, `yard shell`, `yard provision --list`, new Yard RPC sessions and every
+  command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
+  are not affected. Ctrl-C stops the wait.
 
 ### Yards registered through a symbolic link
 
