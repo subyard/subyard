@@ -11,11 +11,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
 func setIncusLoginPending(t *testing.T, pending bool) {
@@ -197,6 +199,38 @@ func TestSessionOfAReplacedReleaseOnlyAnswersQueries(t *testing.T) {
 	activate("release-a")
 	if _, err := handler.Handle(context.Background(), execute, func(string, any) (uint64, error) { return 1, nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An update can switch the release while an operation waits for the owner barrier.
+func TestOperationRefusesAReleaseSwitchedBeforeItsBarrier(t *testing.T) {
+	setIncusLoginPending(t, false)
+	handler, activate := releaseSession(t, "", 1)
+	call := rpc.Call{Method: rpc.MethodOperationPlan, OperationID: "operation-0", Params: json.RawMessage(`{"command":"start","arguments":[]}`)}
+	if _, err := handler.Handle(context.Background(), call, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, unlock, err := uninstall.OwnerLock(context.Background(), handler.loaded.Context.Paths.DataHome, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	call.Method, call.Params = rpc.MethodOperationExecute, json.RawMessage(`{"confirmed":true}`)
+	go func() {
+		_, err := handler.Handle(context.Background(), call, func(string, any) (uint64, error) { return 1, nil })
+		done <- err
+	}()
+	// Execute takes the plan after its first look at the active release.
+	for taken := false; !taken; time.Sleep(time.Millisecond) {
+		handler.plansMu.Lock()
+		taken = len(handler.plans) == 0
+		handler.plansMu.Unlock()
+	}
+	activate("release-b")
+	unlock()
+	var fault *rpc.Error
+	if err := <-done; !errors.As(err, &fault) || fault.Code != rpc.CodeOwnerContextChanged {
+		t.Fatalf("err=%v", err)
 	}
 }
 

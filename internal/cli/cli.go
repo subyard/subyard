@@ -3036,6 +3036,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
+		planned.sessionRelease = handler.requireActiveRelease
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
 		// Execute recorded the change under the barrier; refresh in the background.
 		handler.cli.readiness().RefreshRecorded()
