@@ -709,8 +709,12 @@ download_inner_packages() {
     apt-get install --download-only -y -qq --no-install-recommends "${INNER_PACKAGES[@]}"
 }
 
+# An interrupted installation leaves only packages to configure. An unknown plan
+# counts as a change.
 inner_packages_change() {
-  [ -n "$(apt-get -s install --no-install-recommends "${INNER_PACKAGES[@]}" | sed -n '/^Inst /p')" ]
+  local plan
+  plan="$(apt-get -s install --no-install-recommends "${INNER_PACKAGES[@]}")" || return 0
+  grep -Eq '^(Inst|Conf|Remv) ' <<<"$plan"
 }
 
 # The caller announces the wait and closes the pool only for a restart.

@@ -104,8 +104,10 @@ EOF
     [ "$(report_inner_incus_restart)" = inner-incus=restarts ] || fail 'a changed unit was not reported'
     inner_apparmor_unit > "$TMP/report-unit"
     [ -z "$(report_inner_incus_restart)" ] || fail 'a restart was reported without a change'
-    apt-get() { printf 'Inst incus\n'; }
-    [ "$(report_inner_incus_restart)" = inner-incus=restarts ] || fail 'a package change was not reported'
+    for plan in "printf 'Inst incus\\n'" "printf 'Conf incus\\n'" false; do
+      apt-get() { eval "$plan"; }
+      [ "$(report_inner_incus_restart)" = inner-incus=restarts ] || fail "a package change was not reported: $plan"
+    done
   )
   # A dead source ends the download step before anything is installed.
   apt-get() { printf '%s\n' "$*" >> "$package_calls"; [ "$2" != --download-only ]; }
