@@ -59,9 +59,9 @@
 
 ### Incus 7.7 and newer
 
-- `yard init` works again on Incus 7.7 and newer, whose client prints yard devices in another format.
-  It had stopped with "device already exists", and left mounts, devices and routes in place that the
-  settings no longer named.
+- `yard init` applies changed settings again on Incus 7.7 and newer, whose client prints yard devices in
+  another format. After a changed limit or a removed mount it had stopped with "device already exists",
+  and mounts, devices and routes that the settings no longer named stayed in place.
 - With such an Incus, `yard dashboard down` and `yard orca down` reported success while the port
   stayed published. If `yard init` or `yard security` now names a leftover route, run the `down`
   command from that message.
@@ -69,6 +69,8 @@
   has it.
   Otherwise it fails and says that the port is still published. A failed read of the yard's devices
   stops the command; it no longer counts as "no devices".
+- `yard orca up` refuses before any change when a device of another owner has the name `orca-server`, and
+  names the command that removes it. `yard orca down` and `yard orca remove` leave such a device alone.
 - `yard init` detaches `/dev/fuse` at the first attempt when no profile requests it any more.
 
 ### Yards registered through a symbolic link
