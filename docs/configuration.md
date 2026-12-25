@@ -797,7 +797,8 @@ removes the developer's command; its check requires that the command answers `--
 and for Codex also `app-server --help`. `yard status` only reads it.
 
 The installer download uses curl's own retries for transient failures, at most five within two minutes.
-When the download or the installer fails, provisioning fails and the next `yard init` tries again. The Codex
+An installer that fails runs again, three times in all, because its own downloads may have no retry.
+When the download or the last run fails, provisioning fails and the next `yard init` tries again. The Codex
 installer resolves releases through `releases.openai.com` or GitHub's anonymous REST API.
 
 Each upstream updater bounds its own disk use. Claude's keeps the two newest versions besides the running

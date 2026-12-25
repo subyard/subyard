@@ -35,6 +35,11 @@
   [Processes agents leave running](configuration.md#processes-agents-leave-running).
 - Selecting Claude or Codex now turns on systemd lingering for the yard's developer.
 
+### Claude and Codex downloads that break off
+
+- When the official installer of Claude or Codex fails, provisioning now runs it again, up to three times in
+  all. Before, one broken download failed `yard init` or `yard update`.
+
 ### Yards registered through a symbolic link
 
 - A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
