@@ -83,7 +83,7 @@ func TestLegacySSHSourceCleanupUsesPreparedConsentAndRejectsNewGitAuthoring(t *t
 	}
 	f.assertSetting("SSH_PORT", "2299")
 	f.run(2, "config", "set", "SSH_PORT", "2301", "--scope", "host", "--git", "--yes")
-	if !strings.Contains(f.stderr.String(), "local-only") {
+	if !strings.Contains(f.stderr.String(), "SSH_PORT cannot be saved in Git") {
 		t.Fatalf("new Git SSH authoring lacks policy diagnostic: %s", f.stderr.String())
 	}
 }

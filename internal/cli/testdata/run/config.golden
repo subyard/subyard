@@ -360,8 +360,7 @@ TIME pid=PID cwd=$ROOT/project where=host op=op-ID -- config set --scope yard --
 exit: 2
 --- stdout
 --- stderr
-yard: prepare config: configuration: SSH_PORT (scalar settings): setting is local-only and cannot be imported from versioned configuration
-yard: Next: use a supported value for the named setting
+yard: prepare config: SSH_PORT cannot be saved in Git
 --- effects
 file $DATA created dir
 file $DATA/logs created dir
