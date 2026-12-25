@@ -31,11 +31,13 @@ dev/release.sh publish --candidate rRUN_ID-aATTEMPT [--level full --level-reason
 
 ### Preparation
 
-`prepare` pins a full lowercase 40-character commit SHA and stable version. Release preparation
-runs native ARM64 and host-free verification in parallel after input validation.
-Host-free verification runs core and profile checks, CLI freshness, the profile inventory and every
-declared profile preflight (`release-acceptance.py run-preflights`). Final preparation waits for these
-same-attempt jobs before running local adapters and the complete released-caller compatibility matrix.
+`prepare` pins a full lowercase 40-character commit SHA and stable version. Release preparation runs
+native ARM64 and the host-free parts (Go, three shell parts, profiles) in parallel after input
+validation. The parts together run every `make verify` check once, and `host-free-verify` succeeds
+only when every part succeeded. Host-free verification runs core and profile checks, CLI freshness,
+the profile inventory and every declared profile preflight (`release-acceptance.py run-preflights`).
+Final preparation waits for these same-attempt jobs before running local adapters and the complete
+released-caller compatibility matrix.
 It builds final-version assets once and uploads their source archive, exact inventory and SHA-256
 identity manifest for 90 days. While waiting under `subyard-github run`, the CLI refreshes an expired
 broker token after HTTP 401 and retries the failed API call or download once.
@@ -65,8 +67,9 @@ The request needs a branch whose head is the candidate commit and a candidate `r
 nothing. Repeating preparation discovers the durable request in `ci-hosted.json` instead of
 dispatching another, and refuses a retained request whose check inventory changed. The workflow
 downloads the exact preparation run/attempt artifact, uses the shared hosted pool setup, and runs one
-fresh collector selection per job (up to 12 jobs at once, each bounded to 350 minutes; one failed job
-never cancels the others).
+fresh collector selection per job (up to 16 jobs at once, each bounded to 350 minutes; one failed job
+never cancels the others). With up to 4 nested jobs a release can use the whole account-wide pool of 20,
+and ordinary CI waits.
 
 Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`: the Android `share`,
 `gradle` and `memory-lease` lanes, the telemetry `local` and `resources` lanes,

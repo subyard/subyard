@@ -433,15 +433,18 @@ CI_COUNTED_POLICIES = frozenset({
     "0ef67f88483eef59ffd15a1801e2be133aecb26f",
     # host-free-verify also runs every profile preflight (see CI_PREFLIGHT_POLICIES) within 90 minutes.
     "79380f0e9a349c5581363a98565fa65271cdbf19",
-    # host-free-verify builds its test engine above the 0.36.0 update anchor; commands otherwise unchanged.
-    "4e31965eb7dd76882fbb6221f2c3601e8daec452",
+    # host-free-verify succeeds only after the parallel parts that run its commands, and they build the
+    # test engine above the 0.36.0 update anchor.
+    "8e8776a7af6b893f36b92467c33b8cebfe087ac7",
 })
 
 
 # release.yml Git blobs whose host-free-verify job also runs every declared profile preflight.
 CI_PREFLIGHT_POLICIES = frozenset({
     "79380f0e9a349c5581363a98565fa65271cdbf19",
-    "4e31965eb7dd76882fbb6221f2c3601e8daec452",
+    # host-free-verify succeeds only after the parallel parts that run its commands, and they build the
+    # test engine above the 0.36.0 update anchor.
+    "8e8776a7af6b893f36b92467c33b8cebfe087ac7",
 })
 
 
@@ -496,11 +499,15 @@ CI_HOSTED_POLICIES = frozenset({
     "f7f01b7da3478cabd211ea7459ae206d609267b2",
     # Nested checks skip Intel runners under Hyper-V instead of CPU models.
     "f570c03d9b38e11f37d62231f488890b708c2b6f",
+    # Up to 16 check jobs at once; jobs and commands unchanged.
+    "a75581f42876a5febd6188f4fbbc4fc9f40590ec",
 })
 # release-vm.yml blobs that accept the nested and attempt inputs.
 CI_HOSTED_NESTED_POLICIES = frozenset({
     "f7f01b7da3478cabd211ea7459ae206d609267b2",
     "f570c03d9b38e11f37d62231f488890b708c2b6f",
+    # Up to 16 check jobs at once; jobs and commands unchanged.
+    "a75581f42876a5febd6188f4fbbc4fc9f40590ec",
 })
 
 
