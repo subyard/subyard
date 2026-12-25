@@ -80,7 +80,8 @@ func applyShippedEnvFile(path string, values environment, observer assignmentObs
 // discardPolicy keeps retired settings and operator-only discards out of the resolved environment.
 type discardPolicy struct {
 	retired, ignored func(string) bool
-	batch            *localBatch
+	known            *knownSettings
+	refused          func(name string) // receives "" for a line whose effect is unknown
 	unavailable      *bool
 	literal          bool
 }
@@ -121,6 +122,15 @@ type envRecord struct {
 var errSettingExpansion = errors.New("settings files accept only literal values. Replace the parameter expansion or setting reference with its value")
 
 func scanLiteralEnv(reader io.Reader, path, role string, visit func(record envRecord, name, value string)) error {
+	return scanLiteralEnvRefusing(reader, path, role, visit, nil)
+}
+
+// scanLiteralEnvRefusing also reports the variable of each refused line to
+// refused, or "" when the line can hide an assignment of any other one.
+func scanLiteralEnvRefusing(reader io.Reader, path, role string, visit func(record envRecord, name, value string), refused func(name string)) error {
+	if refused == nil {
+		refused = func(string) {}
+	}
 	var refusals []error
 	err := scanEnvRecords(reader, path, role, true, func(record envRecord) error {
 		if record.text == "" {
@@ -148,11 +158,18 @@ func scanLiteralEnv(reader io.Reader, path, role string, visit func(record envRe
 		}
 		if err != nil {
 			refusals = append(refusals, sourceContext(path, record.line, recordSettingKey(record.text), role, err))
+			if !ValidVariable(name) || strings.Contains(record.text, "\n") {
+				name = "" // A misplaced quote joins the following lines to this one.
+			}
+			refused(name)
 		} else {
 			visit(record, name, value)
 		}
 		return nil
 	})
+	if err != nil {
+		refused("")
+	}
 	return domain.CollectRefusals(append(refusals, err)...)
 }
 
@@ -169,11 +186,11 @@ func envRecordAssignment(record string) (name, raw string) {
 
 func applyLiteralEnv(reader io.Reader, path string, values environment, observe assignmentObserver, policy discardPolicy, discard assignmentObserver) error {
 	discardRetiredSettings(values)
-	return scanLiteralEnv(reader, path, "scalar settings", func(record envRecord, name, value string) {
+	return scanLiteralEnvRefusing(reader, path, "scalar settings", func(record envRecord, name, value string) {
 		if name != "" {
 			applyLiteralAssignment(name, value, record.line, values, observe, policy, discard)
 		}
-	})
+	}, policy.refused)
 }
 
 func applyLiteralAssignment(name, value string, line int, values environment, observe assignmentObserver, policy discardPolicy, discard assignmentObserver) {
@@ -184,8 +201,8 @@ func applyLiteralAssignment(name, value string, line int, values environment, ob
 		return
 	}
 	values[name] = value
-	if policy.batch != nil {
-		policy.batch.setAvailable(name, true)
+	if policy.known != nil {
+		policy.known.setAvailable(name, true)
 	}
 	if observe != nil {
 		observe(name, value, line)
@@ -303,7 +320,7 @@ func applyRecordRetired(record string, values environment, observer func(name, v
 		// defaults to affect current settings, provenance, or sync exports.
 		values = cloneEnvironment(values)
 		observer = nil
-		policy.batch = nil
+		policy.known = nil
 	}
 	raw := strings.TrimSpace(record[separator+1:])
 	value, expand := decodeValue(raw)
@@ -318,8 +335,8 @@ func applyRecordRetired(record string, values environment, observer func(name, v
 		return nil
 	}
 	values[name] = value
-	if policy.batch != nil {
-		policy.batch.setAvailable(name, !unavailable)
+	if policy.known != nil {
+		policy.known.setAvailable(name, !unavailable)
 	}
 	if observer != nil {
 		observer(name, value)
@@ -392,7 +409,7 @@ func expandValue(
 			continue
 		}
 		name := value[index+1 : end]
-		if policy.batch != nil && !policy.batch.available(name) {
+		if policy.known != nil && !policy.known.available(name) {
 			*policy.unavailable = true
 		}
 		result.WriteString(values[name])
@@ -434,10 +451,10 @@ func expandParameter(
 		// A default of a discarded name stays inside this expansion.
 		values = cloneEnvironment(values)
 		observer = nil
-		policy.batch = nil
+		policy.known = nil
 	}
 	current := values[name]
-	if policy.batch != nil && !policy.batch.available(name) {
+	if policy.known != nil && !policy.known.available(name) {
 		*policy.unavailable = true
 		return current, nil
 	}
@@ -467,8 +484,8 @@ func expandParameter(
 		}
 		if operator == ":=" {
 			values[name] = expanded
-			if policy.batch != nil {
-				policy.batch.setAvailable(name, !unavailable)
+			if policy.known != nil {
+				policy.known.setAvailable(name, !unavailable)
 			}
 			if observer != nil {
 				observer(name, expanded)

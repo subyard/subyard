@@ -224,8 +224,7 @@ func TestIntegrationListenerCollisionsCompareParsedPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracker := newSettingTracker()
-	tracker.catalog = catalog
+	tracker := newSettingTracker(catalog)
 	collisions := newPortCollisions()
 	addDerivedPortCollisions(environment{"CODING_TOOL_INTEGRATIONS": "synthetic", "SYNTHETIC_PORT": "02222", "FIXTURE_PORT": "2222", "SSH_PORT": "2300"}, tracker, collisions)
 	if len(collisions.refusals) == 0 {

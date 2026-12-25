@@ -714,6 +714,10 @@ func pendingIntegrationConfiguration(err error) bool {
 // Keep independent public adapter findings independent at the release boundary.
 // Wrapping their aggregate in one diagnostic would expose only its first cause.
 func (err materializedConfigActivationError) collected() error {
+	if inner, ok := err.cause.(materializedConfigActivationError); ok {
+		// Splitting drops the inner boundary, so keep the yard it names.
+		err.yard, err.command = inner.yard, inner.command
+	}
 	var refusals *domain.Refusals
 	if !errors.As(err.cause, &refusals) {
 		return err
@@ -756,11 +760,16 @@ func (err materializedConfigActivationError) ActivationDiagnostic() (string, str
 			return message, retry
 		}
 	}
-	if source, ok := config.SourceDiagnostic(err.configHome, err.cause); ok {
+	_, configuration := config.SourceDiagnostic(err.configHome, err.cause)
+	var load *config.LoadError
+	var typed *domain.ConfigRefusal
+	configuration = configuration || errors.As(err.cause, &load) || errors.As(err.cause, &typed)
+	if found := config.Diagnose(err.configHome, err.cause); configuration && len(found.Refusals) != 0 {
 		if choice := config.SourceAliasRepairRetry(err.configHome, err.yard, err.cause); choice != "" {
 			retry = choice
 		}
-		return fmt.Sprintf("yard %s, %s %s: %s", err.yard, err.phase, err.action, source), retry
+		return fmt.Sprintf("yard %s, %s %s: %s", err.yard, err.phase, err.action,
+			found.Message("another input is invalid or unavailable")), retry
 	}
 	// Only validated yard names and fixed phase/command text cross this boundary.
 	message := fmt.Sprintf("yard %s: cannot %s %s for release activation", err.yard, err.action, err.phase)
