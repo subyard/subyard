@@ -448,23 +448,6 @@ func migrationOwnerProtectedTransactions(receipts map[TransactionID]MigrationOwn
 	return slices.Compact(ids)
 }
 
-// ValidateMigrationOwnerSuccessor binds process results to their typed immutable
-// predecessor receipt rather than accepting a reserved transaction name alone.
-func (store *POSIXV2Store) ValidateMigrationOwnerSuccessor(current JournalRecord, request MigrationOwnerReplacementRequest) error {
-	if err := store.validateMigrationOwnerCurrent(current); err != nil {
-		return err
-	}
-	receipts, err := store.migrationOwnerReceipts()
-	if err != nil {
-		return err
-	}
-	receipt, found := receipts[current.Transaction]
-	if !found || receipt.Replacement != request {
-		return invalid("migration owner successor does not bind selected predecessor")
-	}
-	return nil
-}
-
 var migrationOwnerCompletedParts = []string{"release-transition", "migration-owner", "v1", "completed"}
 
 func migrationOwnerSuccessorMatches(initial, current JournalRecord) bool {

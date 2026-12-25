@@ -11,7 +11,7 @@ import "errors"
 func (transition *V2Transition) initialLedgerAdmitted(observation v2Observation) bool {
 	options := transition.options
 	if options.Direction != DirectionActivateTarget || observation.goal.Direction != DirectionActivateTarget ||
-		options.SourceIngress != nil || options.Replacement != nil || options.MigrationOwnerReplacement != nil ||
+		options.SourceIngress != nil || options.Replacement != nil ||
 		observation.replacement != nil || !initialReleasePair(options.Releases) ||
 		observation.links.Active != observation.goal.Target || observation.links.Previous != nil {
 		return false

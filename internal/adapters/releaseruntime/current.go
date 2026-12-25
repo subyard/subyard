@@ -272,8 +272,7 @@ func (runtime *Runtime) PrepareCurrentTransition(ctx context.Context, arguments 
 		protected.journal.Checkpoint == releasetransition.JournalComplete &&
 		inspection.Outcome.Status == releasetransition.StatusReady &&
 		!inspection.Assessment.Changed && inspection.Resume == nil &&
-		request.SourceIngress == nil && request.Replacement == nil &&
-		request.MigrationOwnerReplacement == nil && recoveryRequest == nil
+		request.SourceIngress == nil && request.Replacement == nil && recoveryRequest == nil
 	execute := prepared.run
 	prepared.run = func(ctx context.Context) error {
 		actual, err := runtime.readCurrentSnapshot(parsed.root, configHome)

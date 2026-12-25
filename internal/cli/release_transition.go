@@ -80,13 +80,10 @@ func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) in
 			}
 			return 0
 		}
-		if parsed.Mode == releasetransition.RecoveryProcessRollbackSourceCapabilities || parsed.Mode == releasetransition.RecoveryProcessCapabilities || parsed.Mode == releasetransition.RecoveryProcessLifecycleCapabilities || parsed.Mode == releasetransition.RecoveryProcessMigrationOwnerCapabilities {
+		if parsed.Mode == releasetransition.RecoveryProcessRollbackSourceCapabilities || parsed.Mode == releasetransition.RecoveryProcessCapabilities || parsed.Mode == releasetransition.RecoveryProcessLifecycleCapabilities {
 			capabilities := releasetransition.ActivationOnlyRecoveryCapabilities()
 			if parsed.Mode == releasetransition.RecoveryProcessLifecycleCapabilities {
 				capabilities = releasetransition.ActivationRecoveryLifecycleCapabilities()
-			}
-			if parsed.Mode == releasetransition.RecoveryProcessMigrationOwnerCapabilities {
-				capabilities = releasetransition.MigrationOwnerReplacementCapabilities()
 			}
 			if parsed.Mode == releasetransition.RecoveryProcessRollbackSourceCapabilities {
 				capabilities = releasetransition.RollbackSourceActivationCapabilities()
@@ -138,7 +135,7 @@ func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) in
 		return 1
 	}
 	var publicResponse any = response
-	if recovery != nil || request.MigrationOwnerReplacement != nil {
+	if recovery != nil {
 		publicResponse = releasetransition.RecoveryProcessResponse{
 			SchemaVersion:                 releasetransition.ProcessRecoverySchemaV2,
 			ActivationReconciliationOwned: response.ActivationReconciliationOwned,

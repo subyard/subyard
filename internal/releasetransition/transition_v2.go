@@ -100,15 +100,14 @@ type V2Options struct {
 	// RollbackTargetRegistry is the rollback target's sealed registry when it
 	// may differ from this engine's; RollbackPredecessor is the canonical
 	// registry digest this release declares for rollback.
-	RollbackTargetRegistry    *RegistryV2
-	RollbackPredecessor       Fingerprint
-	InheritedSettingIDs       []string
-	SourceIngress             *SourceIngressRequest
-	Replacement               *JournalReplacement
-	MigrationOwnerReplacement *MigrationOwnerReplacementRequest
-	RecoveryContract          string
-	NewTransactionID          func() TransactionID
-	VerifyAuthorization       func(PlanToken, Authorization) bool
+	RollbackTargetRegistry *RegistryV2
+	RollbackPredecessor    Fingerprint
+	InheritedSettingIDs    []string
+	SourceIngress          *SourceIngressRequest
+	Replacement            *JournalReplacement
+	RecoveryContract       string
+	NewTransactionID       func() TransactionID
+	VerifyAuthorization    func(PlanToken, Authorization) bool
 	// CompletedMetadata observes supported predecessor metadata without historical
 	// operational resources. An empty result leaves ordinary compatibility intact.
 	CompletedMetadata func(context.Context) (Fingerprint, error)
@@ -304,7 +303,7 @@ func NewV2Transition(options V2Options) (*V2Transition, error) {
 			return nil, invalid("nil or typed nil activation reconciler")
 		}
 	}
-	if options.RecoveryContract != "" && options.RecoveryContract != ActivationOnlyRecoveryContractV1 && options.RecoveryContract != ActivationOnlyRecoveryContractV2 && options.RecoveryContract != MigrationOwnerReplacementContractV1 {
+	if options.RecoveryContract != "" && options.RecoveryContract != ActivationOnlyRecoveryContractV1 && options.RecoveryContract != ActivationOnlyRecoveryContractV2 {
 		return nil, invalid("unsupported activation recovery contract")
 	}
 	if !filepath.IsAbs(options.ConfigHome) || options.ObserveLinks == nil ||
@@ -365,7 +364,7 @@ func NewV2Transition(options V2Options) (*V2Transition, error) {
 			!mayBypassRecoveryValidation(options.Replacement, journal.Checkpoint) {
 			return nil, err
 		}
-		if options.Replacement == nil && options.MigrationOwnerReplacement == nil && journal.Checkpoint != JournalComplete {
+		if options.Replacement == nil && journal.Checkpoint != JournalComplete {
 			if journal.RegistryDigest == fingerprintPayload(options.RegistryPayload) && journal.ArtifactDigest == options.ArtifactDigest {
 				if original, supported := SupportedBuiltinCatalog(journal.CatalogDigest); supported {
 					catalog = original
@@ -408,10 +407,6 @@ func NewV2Transition(options V2Options) (*V2Transition, error) {
 	options.InheritedSettingIDs = slices.Clone(options.InheritedSettingIDs)
 	options.Reconcilers = slices.Clone(options.Reconcilers)
 	options.Replacement = cloneJournalReplacement(options.Replacement)
-	if options.MigrationOwnerReplacement != nil {
-		request := *options.MigrationOwnerReplacement
-		options.MigrationOwnerReplacement = &request
-	}
 	return &V2Transition{
 		options: options, store: store, catalog: catalog, registry: registry,
 		registryDigest: registryDigest, policy: policy, cache: make(map[PlanToken]Goal),
@@ -597,7 +592,7 @@ func (transition *V2Transition) preflightConverge(
 		current.ArtifactDigest == transition.options.ArtifactDigest &&
 		current.RegistryDigest == transition.registryDigest && current.CatalogDigest == transition.catalog.Digest() &&
 		current.SourceIngress == nil && transition.options.SourceIngress == nil &&
-		transition.options.Replacement == nil && transition.options.MigrationOwnerReplacement == nil {
+		transition.options.Replacement == nil {
 		state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 		if err != nil {
 			return "", nil, err
@@ -739,7 +734,7 @@ func (transition *V2Transition) resolveConvergeGoal(
 		}
 	}
 	if found || (current != nil && current.Checkpoint != JournalComplete &&
-		transition.options.Replacement == nil && transition.options.MigrationOwnerReplacement == nil) {
+		transition.options.Replacement == nil) {
 		return goal, found, nil, nil, nil
 	}
 	candidate := Goal{
@@ -829,13 +824,6 @@ func (transition *V2Transition) Converge(
 	if err != nil {
 		return Outcome{}, err
 	}
-	if authorizedPlan != "" && transition.options.MigrationOwnerReplacement != nil && currentSnapshot.Fingerprint != transition.options.MigrationOwnerReplacement.Fingerprint {
-		links, err := transition.options.ObserveLinks(ctx)
-		if err != nil {
-			return Outcome{}, err
-		}
-		return v2OperatorOutcome(links, transition.options.Releases.Target, nil, CodePlanStale, "the migration owner predecessor changed after confirmation", "run yard update --check"), nil
-	}
 	if authorizedPlan != "" && transition.options.Replacement != nil &&
 		currentSnapshot.Fingerprint != transition.options.Replacement.Fingerprint {
 		links, linksErr := transition.options.ObserveLinks(ctx)
@@ -853,7 +841,7 @@ func (transition *V2Transition) Converge(
 			return Outcome{}, parseErr
 		}
 		current = &parsed
-		if current.Checkpoint != JournalComplete && transition.options.MigrationOwnerReplacement == nil {
+		if current.Checkpoint != JournalComplete {
 			recoverableJournal = current
 		}
 	}
