@@ -77,6 +77,9 @@ record_check() {
       printf 'LOG %s/%s (last 40 lines)\n' "$RUN_DIR" "$CHECK_LOG" >&2
       tail -n 40 "$RUN_DIR/$CHECK_LOG" >&2
     fi
+  else
+    # The log of a passed check stays hidden; what it did not run must not.
+    grep '^SKIP: ' "$RUN_DIR/$CHECK_LOG" || true
   fi
   CHECK_NAME=''
 }
