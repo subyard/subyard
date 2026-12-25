@@ -626,4 +626,22 @@ operator_yard -Y "$YARD_NAME" start --yes > "$start_output" 2>&1 \
 [ "$(incus list "$INSTANCE" --project "$PROJECT" -f csv -c s)" = RUNNING ] || die 'the repeated start left the yard stopped'
 ok 'a set-up host without jq stops its yard, refuses its start and gets jq from the next init'
 
+info 'removing jq again while the yard runs'
+before="$(instance_snapshot)"
+remove_packages jq
+if ! operator_env DEV_UID=1357 "$LAUNCHER" -Y "$YARD_NAME" init --yes > "$repair_output" 2>&1; then
+  tail -n 160 "$repair_output" >&2 || true
+  die 'init failed on a running yard without jq'
+fi
+grep -Fq 'install the missing packages jq' "$repair_output" && operator_env jq --version >/dev/null \
+  || die 'init of the running yard did not name and install the missing jq'
+after="$(instance_snapshot)"
+[ "${after%%:*}" = RUNNING ] && [ "${after##*:}" = "${before##*:}" ] || die 'installing jq restarted the yard'
+if ! operator_env DEV_UID=1357 "$LAUNCHER" -Y "$YARD_NAME" init --yes > "$repair_output" 2>&1; then
+  tail -n 160 "$repair_output" >&2 || true
+  die 'init failed after it installed jq in place'
+fi
+grep -Fq 'Everything is already set up' "$repair_output" || die 'init did not converge after it installed jq'
+ok 'init of a running yard installs jq without a restart and then converges'
+
 printf 'ok: the public installer and first named init work before incus-admin membership is active, retaining exact approval through native operator access\n'
