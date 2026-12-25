@@ -244,10 +244,6 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 		return nil
 	}
 	defer func() { release() }()
-	params, err := json.Marshal(map[string]any{"confirmed": true, "digest": confirmation.Digest})
-	if err != nil {
-		return request, nil, err
-	}
-	result, err = call(params)
+	result, err = call(request.Params)
 	return request, result, err
 }

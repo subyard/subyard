@@ -818,6 +818,10 @@ func TestProtectedInputAdmitsOnlyFormsThatReadIt(t *testing.T) {
 			t.Errorf("RPC session %v: %v", arguments, fault)
 		}
 	}
+	announced := rpc.Call{Method: rpc.MethodOperationExecute, OperationID: "x", Params: json.RawMessage(`{"confirmed":true,"inputBytes":1}`)}
+	if _, err := session.Handle(t.Context(), announced, nil); rpc.FaultOf(t.Context(), err).Code != rpc.CodeInvalidParams {
+		t.Errorf("an RPC session accepted announced bytes: %v", err)
+	}
 	requireValues(t, owner)
 }
 

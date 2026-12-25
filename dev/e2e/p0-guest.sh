@@ -1392,6 +1392,7 @@ peer_credentials() {
 # A program on the controller stores a value on the owner over its pinned SSH
 # connection. A connection cut before the last byte stores nothing; one cut
 # after it may have stored the value, once, and leaves the ledger writable.
+# These commands run the installed release, so the consumer is one it declares.
 peer_protected_input() {
   local value="$PEER_ROOT/protected-input" zone=p0-protected-input stored credential
   printf 'synthetic\0protected\ninput\n' > "$value"; chmod 0600 "$value"
@@ -1409,7 +1410,7 @@ peer_protected_input() {
     peer_ssh "dev@$PEER_IP" -- pgrep -f '[-]-protected-input' >/dev/null || break
     sleep 1
   done
-  protected_input store "$zone" "$zone" synthetic-consumer || die 'the owner did not store the protected input'
+  protected_input store "$zone" "$zone" staging-env || die 'the owner did not store the protected input'
   stored="$(peer_keys list)"
   ! grep -Fq p0-cut-before <<<"$stored" || die 'a value with a missing byte was stored'
   [ "$(grep -Fc p0-cut-after <<<"$stored")" -le 1 ] || die 'a value was stored twice after a lost connection'
@@ -1417,7 +1418,7 @@ peer_protected_input() {
   [ -n "$credential" ] || die 'the protected input is not listed on the owner'
   peer_keys materialize "$zone" --yes >/dev/null
   [ "$(sha256sum < "$value")" = "$(peer_ssh "dev@$PEER_IP" -- cat \
-    "/home/dev/.cache/subyard-p0-$TOKEN/peer/consumer/fixture/$zone.env" | sha256sum)" ] \
+    "/home/dev/.cache/subyard-p0-$TOKEN/peer/consumer/staging/$zone.env" | sha256sum)" ] \
     || die 'the stored value differs from the protected input'
   peer_keys revoke "$credential" --yes >/dev/null
   peer_keys materialize "$zone" --yes >/dev/null

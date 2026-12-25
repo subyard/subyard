@@ -2943,11 +2943,15 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 
 	case rpc.MethodOperationExecute:
 		var params struct {
-			Confirmed bool   `json:"confirmed"`
-			Digest    string `json:"digest,omitempty"`
+			Confirmed  bool            `json:"confirmed"`
+			Digest     string          `json:"digest,omitempty"`
+			InputBytes json.RawMessage `json:"inputBytes,omitempty"`
 		}
 		if err := decodeRPCParams(call.Params, &params); err != nil {
 			return nil, err
+		}
+		if params.InputBytes != nil && handler.input == nil {
+			return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "inputBytes belongs to yard rpc --protected-input"}
 		}
 		if !params.Confirmed {
 			return nil, &rpc.Error{Code: rpc.CodeConfirmationRequired, Message: "execute requires confirmed=true"}
