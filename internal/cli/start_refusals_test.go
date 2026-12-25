@@ -112,7 +112,7 @@ func TestStartAsksForPrivilegesAfterTheLockedRecheck(t *testing.T) {
 		program.options.NetworkPolicy = nil
 		program.effectiveUID = func() int { return 1000 }
 		program.operatorTerminal = func() bool { return false }
-	}, "", "sudo authorization is required for root steps in start; rerun 'yard start' in an operator terminal")
+	}, "", "start needs root to activate its startup resource: sudo authorization is required for root steps in start; rerun 'yard start' in an operator terminal")
 	// Execution prepares the plan again, then rechecks it under the lock.
 	if calls, err := os.ReadFile(relay.calls); err != nil || string(calls) != "planned\nprepare-start up\nprepare-start up\nlocked\n" {
 		t.Fatalf("effects after the plan = %q, %v", calls, err)

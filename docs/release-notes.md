@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### `yard start` without a password
+
+- On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
+  for root only to read NetworkManager's settings. If part of them is closed to your account, the
+  start still asks for root and names the closed path.
+- A start that has other root steps asks before it changes anything and names them. If only the retry
+  of a publication that waits for its address cannot be scheduled, the start now finishes with a
+  warning instead of an error.
+
+### Yards registered through a symbolic link
+
+- A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
+  or whose settings file is not a regular file, is no longer treated as unregistered. Before, a
+  network change could close its approved public ingress, and another yard could be given its port.
+- Links are still not followed. `yard network status` and `yard security` name the yard with the reason
+  and check the others. Commands that need every yard, such as `yard update`, `yard migrate`, network
+  changes, `yard init` of another yard and `yard teardown --full`, refuse before any change, and
+  `yard yards` and `yard list` cannot refresh this host's inventory. Replace the link with the file or
+  directory itself.
+- This also applies when Git settings define the yard: the linked local file was silently ignored.
+
 ### Android provisioning beside running emulators
 
 - `yard provision android`, also with a changed `EMULATOR_POOL_SIZE`, now waits up to 25 minutes for
@@ -17,18 +38,6 @@
   ends: `yard status`, `yard list`, `yard shell`, `yard provision --list`, new Yard RPC sessions and every
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
-
-### Yards registered through a symbolic link
-
-- A yard whose `yards/NAME/config.env`, `yards/NAME.env` or `yards/NAME` directory is a symbolic link,
-  or whose settings file is not a regular file, is no longer treated as unregistered. Before, a
-  network change could close its approved public ingress, and another yard could be given its port.
-- Links are still not followed. `yard network status` and `yard security` name the yard with the reason
-  and check the others. Commands that need every yard, such as `yard update`, `yard migrate`, network
-  changes, `yard init` of another yard and `yard teardown --full`, refuse before any change, and
-  `yard yards` and `yard list` cannot refresh this host's inventory. Replace the link with the file or
-  directory itself.
-- This also applies when Git settings define the yard: the linked local file was silently ignored.
 
 ### Faster commands
 
@@ -84,6 +93,9 @@
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares
   the `endpoint` of a shared resource, which engines already send since 0.39.0.
+- `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
+  stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
+  refusal names `release.readiness`.
 
 ### Teardown that keeps data
 

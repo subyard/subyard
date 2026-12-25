@@ -90,15 +90,31 @@ power_nm_binary() {
   return 1
 }
 
+# An ordinary start sets this: without root authorization it may read as the user. Every other
+# caller brings root, whose read also covers NetworkManager's internal file.
+POWER_NM_USER_READ=0
+
+# Prints the configuration only when every source NetworkManager reads and this account can see
+# is open (hostruntime.NetworkManagerUserReader); otherwise it fails and names what is closed.
+power_nm_user_config() {
+  local binary engine="${SUBYARD_DISPATCHER_PATH:-}"
+  binary="$(power_nm_binary)" && [ -n "$engine" ] && [ -x "$engine" ] || return 1
+  "$engine" _nm-user-config "$binary"
+}
+
 power_nm_prepare_reader() {
-  local rc
+  local rc closed=''
   if power_nm_active; then :; else
     rc=$?; [ "$rc" -eq 1 ] && return 0
     return "$rc"
   fi
   [ "$(id -u)" -ne 0 ] || return 0
+  if [ "$POWER_NM_USER_READ" = 1 ] && [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
+    closed="$(power_nm_user_config 2>&1 >/dev/null)" && return 0
+    closed="${closed:+$closed; }"
+  fi
   command -v sudo >/dev/null 2>&1 \
-    || { power_fail "sudo is required to verify NetworkManager configuration"; return 1; }
+    || { power_fail "${closed}sudo is required to verify NetworkManager configuration"; return 1; }
   # `sudo -v` demands a password when any matching sudoers rule does, even with NOPASSWD:ALL.
   if sudo -n true </dev/null 2>/dev/null; then
     :
@@ -106,7 +122,7 @@ power_nm_prepare_reader() {
     power_fail "sudo authorization expired; re-run the yard command in an operator terminal"
     return 1
   elif ! power_operator_terminal; then
-    power_fail "sudo authorization is required to verify NetworkManager configuration; re-run the yard command in an operator terminal"
+    power_fail "${closed}sudo authorization is required to verify NetworkManager configuration; re-run the yard command in an operator terminal"
     return 1
   else
     sudo -v \
@@ -121,8 +137,10 @@ power_operator_terminal() { { : </dev/tty; } 2>/dev/null; }
 power_nm_print_config() {
   local binary
   binary="$(power_nm_binary)" || return 1
-  if [ "$(id -u)" -eq 0 ] || [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
+  if [ "$(id -u)" -eq 0 ]; then
     "$binary" --print-config
+  elif [ "${SUBYARD_SUDO_PREAUTHORIZED:-0}" != 1 ]; then
+    if [ "$POWER_NM_USER_READ" = 1 ]; then power_nm_user_config; else "$binary" --print-config; fi
   else
     command -v sudo >/dev/null 2>&1 || return 1
     sudo -n -- "$binary" --print-config

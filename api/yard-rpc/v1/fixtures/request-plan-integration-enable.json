@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-integration-enable",
+  "operationId": "operation-integration-enable",
+  "method": "operation.plan",
+  "params": {
+    "command": "integration",
+    "arguments": [
+      "enable",
+      "codex"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
