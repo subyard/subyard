@@ -96,8 +96,9 @@ client requires Go 1.26.9 or newer; it does not change the daemon release line.
 The daemon minimum is 6.0.6: it remains supported, is never refused for its version and
 is not upgraded automatically. The recommended and tested version is 6.0.7, used by
 disposable test fixtures. Distributions below the minimum install from Zabbly LTS-6.0,
-which serves the latest 6.0.x. Incus v6 audit exemptions were removed with the client
-migration; see the
+which serves the latest 6.0.x. After an upgrade from Incus 6.0 to 7 with running yards, reboot
+the host: proxy processes of the old version can keep the yards' host ports.
+Incus v6 audit exemptions were removed with the client migration; see the
 [dependency audit policy](testing.md#static-checks-and-dependency-audits).
 
 Profiles whose services start after the guest agent should declare the optional

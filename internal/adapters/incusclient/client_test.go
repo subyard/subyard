@@ -152,6 +152,48 @@ func TestOfficialClientClassifiesAsyncPowerErrors(t *testing.T) {
 	}
 }
 
+func TestStartErrorExplainsTakenProxyPort(t *testing.T) {
+	const taken = "Error occurred when starting proxy device: Error: Failed to listen on 192.0.2.7:32222: " +
+		"listen tcp 192.0.2.7:32222: bind: address already in use"
+	for _, scenario := range []struct {
+		message string
+		hint    bool
+	}{
+		{taken, true},
+		{"Error occurred when starting proxy device: Error: Failed to listen on 192.0.2.7:32222: " +
+			"listen tcp 192.0.2.7:32222: bind: cannot assign requested address", false},
+	} {
+		server, err := testkit.NewIncusServer(testkit.SocketDir(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = server.Close() })
+		server.SetInstance("subyard", "yard", map[string]any{
+			"name": "yard", "project": "subyard", "type": "container", "status": "Stopped",
+		})
+		server.QueuePowerErrors(scenario.message, scenario.message)
+		client := New(server.SocketPath)
+		for want, err := range map[string]error{
+			"wait for start instance: ": client.SetInstancePower(context.Background(), "subyard", "yard", "start", false),
+			"wait for start network-managed instance: ": client.NetworkPower(context.Background(), yardnetwork.Yard{
+				Project: "subyard", Instance: "yard",
+			}, "start"),
+		} {
+			want += scenario.message
+			if err == nil || !scenario.hint && err.Error() != want {
+				t.Fatalf("start error = %v, want %q", err, want)
+			}
+			if scenario.hint {
+				for _, part := range []string{want, "host port 192.0.2.7:32222", "reboot the host, then repeat the command", "another program"} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("start error lacks %q: %v", part, err)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestRequiredExtensionFailsClosed(t *testing.T) {
 	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
