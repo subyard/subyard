@@ -15,8 +15,8 @@ import (
 
 // The core receipt supplies an identity even when no coding integration has an
 // inventory. Missing evidence is distinct from corrupt or foreign evidence.
-// Facts left incomplete after a successful refresh of this yard, such as by a
-// guest file collision, still admit it, so a recovering repair can prepare.
+// Facts left incomplete by a refresh of this yard, such as an interrupted first
+// init or a guest file collision, still admit it, so the repeat can prepare.
 func (runtime Runtime) appliedGuestIdentity(ctx context.Context) (map[string]string, error) {
 	if !runtime.guestFactsAvailable() || runtime.Executor == nil {
 		return nil, nil
@@ -63,9 +63,9 @@ if not FACTS.exists() and not FACTS.is_symlink():
     sys.exit(10)
 value = read()
 expected = snapshot(json.load(sys.stdin))
-# The identity comes from the core receipt and passwd, so an unfinished refresh
-# after a successful one on this machine and yard still names the applied user.
-if value['last_success'] is None or not same_yard(value['last_success']['yard'], expected['yard']):
+# The identity comes from the core receipt and passwd, so an unfinished refresh on
+# this machine and yard, also the first one, still names the applied user, if any.
+if not same_yard(value['target']['yard'], expected['yard']):
     sys.exit(20)
 if not core.exists() and not core.is_symlink():
     sys.exit(10)
