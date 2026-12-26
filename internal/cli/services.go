@@ -24,8 +24,6 @@ import (
 	"github.com/Subyard/Subyard/internal/profile"
 )
 
-type serviceSelection = profiles.ServiceSelection
-
 type serviceArguments struct{ action, id, owner, pool, yard, expectedOwner string }
 
 func serviceOptions(arguments []string) (serviceArguments, []string, error) {
@@ -151,8 +149,6 @@ func (cli *CLI) serviceRuntimeRole(yard domain.Context, uuid string) (string, st
 	return "", "", "", nil
 }
 
-type serviceRuntimeUnproven = profiles.ServiceRuntimeUnproven
-
 // Yard teardown retires the same captured service metadata after native cleanup.
 // This also covers ordinary teardown and prevents orphan routes during fixtures
 // or when the operator deliberately removes the runtime through its yard name.
@@ -167,7 +163,7 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 		return err
 	}
 	registry := ownerservice.Registry{Root: filepath.Join(home, "services")}
-	var selected []*serviceSelection
+	var selected []*profiles.ServiceSelection
 	for _, definition := range definitions {
 		if definition.InfrastructureService == nil {
 			continue
@@ -178,7 +174,7 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 		}
 		for _, record := range records {
 			if record.Owner == owner && record.Yard == prepared.Loaded.Context.YardName && record.Project == prepared.Loaded.Context.IncusProject && record.Instance == prepared.Loaded.Context.YardInstanceName {
-				selection := &serviceSelection{Definition: definition, Record: record, Registry: registry, Publication: filepath.Join(home, definition.InfrastructureService.RouteRoot, "services")}
+				selection := &profiles.ServiceSelection{Definition: definition, Record: record, Registry: registry, Publication: filepath.Join(home, definition.InfrastructureService.RouteRoot, "services")}
 				if err := cli.profileService().CheckServiceSelection(ctx, prepared.Loaded, selection); err != nil {
 					gone, goneErr := cli.profileService().ServiceInstanceGone(ctx, prepared.Loaded, selection)
 					if goneErr != nil {
@@ -215,7 +211,7 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 		}
 		action, delta, err := refresh(ctx)
 		// A teardown that already removed the instance still owes this removal.
-		delta.Changed = delta.Changed || slices.ContainsFunc(selected, func(selection *serviceSelection) bool { return selection.Gone })
+		delta.Changed = delta.Changed || slices.ContainsFunc(selected, func(selection *profiles.ServiceSelection) bool { return selection.Gone })
 		return action, delta, err
 	}
 	prepared.assess = prepared.refresh
@@ -254,10 +250,10 @@ func (prepared *preparedCommand) bindServiceTeardown(ctx context.Context) error 
 	return nil
 }
 
-func (cli *CLI) resolveServiceCommand(id string, arguments []string) (*serviceSelection, error) {
+func (cli *CLI) resolveServiceCommand(id string, arguments []string) (*profiles.ServiceSelection, error) {
 	return cli.resolveServiceBinding(id, arguments, true)
 }
-func (cli *CLI) resolveServiceBinding(id string, arguments []string, requirePublication bool) (*serviceSelection, error) {
+func (cli *CLI) resolveServiceBinding(id string, arguments []string, requirePublication bool) (*profiles.ServiceSelection, error) {
 	options, _, err := serviceOptions(arguments)
 	if err != nil {
 		return nil, err
@@ -286,7 +282,7 @@ func (cli *CLI) resolveServiceBinding(id string, arguments []string, requirePubl
 	if err := registry.Published(record, publication); requirePublication && err != nil {
 		return nil, &ownerservice.ResolutionError{Code: "service_unavailable", Owner: owner, Service: id, Pool: record.Pool, Candidates: []ownerservice.Public{record.Public}}
 	}
-	return &serviceSelection{Definition: definition, Record: record, Registry: registry, Publication: publication}, nil
+	return &profiles.ServiceSelection{Definition: definition, Record: record, Registry: registry, Publication: publication}, nil
 }
 
 // Resolve the installation owner before inspecting any selected workspace.
@@ -467,11 +463,7 @@ func (cli *CLI) reportServiceError(jsonOutput bool, err error) int {
 	return 1
 }
 
-func (cli *CLI) serviceRuntime(ctx context.Context, loaded config.Loaded, definition profile.Definition) (string, string, error) {
-	return cli.profileService().ServiceRuntime(ctx, loaded, definition)
-}
-
-func (prepared *preparedCommand) prepareServiceUnregister(selection *serviceSelection) error {
+func (prepared *preparedCommand) prepareServiceUnregister(selection *profiles.ServiceSelection) error {
 	prepared.stepsComplete = true
 	prepared.executeNoOp = true
 	prepared.exactState = appoperation.StateDigest(selection.Record)
@@ -507,7 +499,7 @@ func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *
 	if err != nil {
 		return err
 	}
-	selected := serviceSelection{Definition: definition, Registry: ownerservice.Registry{Root: filepath.Join(home, "services")},
+	selected := profiles.ServiceSelection{Definition: definition, Registry: ownerservice.Registry{Root: filepath.Join(home, "services")},
 		Publication: filepath.Join(home, definition.InfrastructureService.RouteRoot, "services")}
 	var change *profiles.ServiceChange
 	if request.action == "register" || request.action == "install" {

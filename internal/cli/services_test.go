@@ -18,6 +18,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/transport"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -54,11 +55,11 @@ func exactOwnerSessionFixture(t *testing.T, handler *rpcHandler) owners.Session 
 	return session
 }
 
-func infrastructureFixture(t *testing.T, cli *CLI, incus *testkit.Incus, id string) *serviceSelection {
+func infrastructureFixture(t *testing.T, cli *CLI, incus *testkit.Incus, id string) *profiles.ServiceSelection {
 	return infrastructureYardFixture(t, cli, incus, id, "default")
 }
 
-func infrastructureYardFixture(t *testing.T, cli *CLI, incus *testkit.Incus, id, yard string) *serviceSelection {
+func infrastructureYardFixture(t *testing.T, cli *CLI, incus *testkit.Incus, id, yard string) *profiles.ServiceSelection {
 	t.Helper()
 	descriptor := `{"schema_version":1,"infrastructure_service":{"id":"` + id + `","default_yard":"fixture-runtime","required_settings":{"YARD_KIND":"container"},"route_root":"fixture-routes"}}`
 	root := filepath.Join(cli.options.RepositoryRoot, "config/profiles/synthetic-service")
@@ -95,7 +96,7 @@ func infrastructureYardFixture(t *testing.T, cli *CLI, incus *testkit.Incus, id,
 	if err != nil {
 		t.Fatal(err)
 	}
-	uuid, ownership, err := cli.serviceRuntime(context.Background(), loaded, definition)
+	uuid, ownership, err := cli.profileService().ServiceRuntime(context.Background(), loaded, definition)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func infrastructureYardFixture(t *testing.T, cli *CLI, incus *testkit.Incus, id,
 	if err != nil {
 		t.Fatal(err)
 	}
-	selection := &serviceSelection{Definition: definition, Registry: ownerservice.Registry{Root: filepath.Join(home, "services")}, Publication: filepath.Join(home, "fixture-routes/services"), Record: ownerservice.Registration{Public: ownerservice.Public{SchemaVersion: 1, Owner: owner, Service: id, Pool: "default", Yard: loaded.Context.YardName, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName, UUID: uuid, Generation: generation}, Ownership: ownership}}
+	selection := &profiles.ServiceSelection{Definition: definition, Registry: ownerservice.Registry{Root: filepath.Join(home, "services")}, Publication: filepath.Join(home, "fixture-routes/services"), Record: ownerservice.Registration{Public: ownerservice.Public{SchemaVersion: 1, Owner: owner, Service: id, Pool: "default", Yard: loaded.Context.YardName, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName, UUID: uuid, Generation: generation}, Ownership: ownership}}
 	if err := selection.Registry.Save(selection.Record); err != nil {
 		t.Fatal(err)
 	}

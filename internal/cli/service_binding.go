@@ -13,7 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-func (prepared *preparedCommand) bindServiceOperation(ctx context.Context, selection *serviceSelection) error {
+func (prepared *preparedCommand) bindServiceOperation(ctx context.Context, selection *profiles.ServiceSelection) error {
 	incus, _ := prepared.CLI.statusPorts()
 	instance, err := incus.Instance(ctx, selection.Record.Project, selection.Record.Instance)
 	if err != nil {

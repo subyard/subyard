@@ -11,13 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-func declaredServiceActivationFixture(t *testing.T) (*CLI, *testkit.Incus, *serviceSelection, *cliFixture) {
+func declaredServiceActivationFixture(t *testing.T) (*CLI, *testkit.Incus, *profiles.ServiceSelection, *cliFixture) {
 	t.Helper()
 	fixture := newFixture(t, withWorkingDir(""))
 	root := fixture.Root

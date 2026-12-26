@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -77,7 +78,7 @@ type leftoverFixture struct {
 	program   *CLI
 	incus     *leftoverIncus
 	runner    *testkit.ScriptedAdapter
-	selection *serviceSelection
+	selection *profiles.ServiceSelection
 	record    string
 	route     string
 }

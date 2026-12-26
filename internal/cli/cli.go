@@ -32,6 +32,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
@@ -174,7 +175,7 @@ type callState struct {
 	releaseRepairTarget  releasetransition.ReleaseID
 	serviceExpectedOwner string
 	serviceRemote        *config.Loaded
-	serviceSelection     *serviceSelection
+	serviceSelection     *profiles.ServiceSelection
 
 	yardStateDispatch *readiness.Dispatch
 

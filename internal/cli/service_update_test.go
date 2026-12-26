@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -62,12 +63,12 @@ func (platform serviceUpdatePlatform) ApplyStage(ctx context.Context, stage port
 
 // serviceUpdateFixture binds a synthetic service to the native owner
 // "fixture-owner" in its default yard, with a drifted stage.
-func serviceUpdateFixture(t *testing.T) (*CLI, *testkit.Incus, *serviceSelection, *activationStageReconciler, *serviceUpdateCalls) {
+func serviceUpdateFixture(t *testing.T) (*CLI, *testkit.Incus, *profiles.ServiceSelection, *activationStageReconciler, *serviceUpdateCalls) {
 	t.Helper()
 	return serviceUpdateFixtureFor(t, "fixture-owner")
 }
 
-func serviceUpdateFixtureFor(t *testing.T, activation string) (*CLI, *testkit.Incus, *serviceSelection, *activationStageReconciler, *serviceUpdateCalls) {
+func serviceUpdateFixtureFor(t *testing.T, activation string) (*CLI, *testkit.Incus, *profiles.ServiceSelection, *activationStageReconciler, *serviceUpdateCalls) {
 	t.Helper()
 	cliFixture := newFixture(t, withWorkingDir(""))
 	root, environment := cliFixture.Root, cliFixture.Environment
@@ -128,7 +129,7 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			_, incus, selection, stage, calls := serviceUpdateFixture(t)
-			replace := func(change func(*serviceSelection)) {
+			replace := func(change func(*profiles.ServiceSelection)) {
 				if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
@@ -137,7 +138,7 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			foreign := func(selection *serviceSelection) { selection.Record.Owner = strings.Repeat("f", 32) }
+			foreign := func(selection *profiles.ServiceSelection) { selection.Record.Owner = strings.Repeat("f", 32) }
 			power := func(desired string) {
 				instance := incus.Instances[calls.key]
 				instance.Status, instance.Config["user.subyard.desired_power"] = "Stopped", desired
@@ -158,7 +159,7 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "other-yard":
-				replace(func(selection *serviceSelection) { selection.Record.Yard = "other-runtime" })
+				replace(func(selection *profiles.ServiceSelection) { selection.Record.Yard = "other-runtime" })
 			case "foreign", "same-engine-foreign":
 				replace(foreign)
 				warnings = []string{"belongs to installation", "yard service remove fixture-service, then yard service install fixture-service --yard fixture-runtime"}
@@ -185,7 +186,7 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 			case "recheck":
 				// The registration changes after assessment, before any effect.
 				stage.authorize = func(context.Context) error {
-					replace(func(selection *serviceSelection) {
+					replace(func(selection *profiles.ServiceSelection) {
 						selection.Record.Generation = strings.Repeat("e", len(selection.Record.Generation))
 					})
 					return nil
