@@ -155,6 +155,7 @@ await_repo() {
 }
 
 # An explicit sync refuses its plan when a periodic run changes the catalog first.
+# Up, restart and init start the timer again.
 pause_discovery() {
   guest_root systemctl stop subyard-orca-discovery.timer subyard-orca-discovery.service
 }
@@ -713,6 +714,7 @@ fi
 yard orca up --yes >"$STATE/protected-up.out" 2>"$STATE/protected-up.err" \
   || { show_output "$STATE/protected-up.out" "$STATE/protected-up.err"
        die 'orca up did not settle with only a protected removed record'; }
+pause_discovery
 if yard orca sync --yes >"$STATE/protected-sync.out" 2>"$STATE/protected-sync.err"; then
   die 'explicit sync accepted a retained removed-project record'
 fi
@@ -1095,6 +1097,7 @@ for mode in sync periodic; do
 done
 sleep 3
 yard orca restart --yes >/dev/null
+pause_discovery
 for mode in sync periodic; do
   assert_absent_repo "$clone_root/cleanup-pending-$mode"
 done
