@@ -37,6 +37,7 @@ type rootStep struct {
 const (
 	rootAuthorizationUnavailable    = "root-authorization-unavailable"
 	rootAuthorizationFailed         = "root-authorization-failed"
+	rootAuthorizationTimedOut       = "root-authorization-timed-out"
 	rootAuthorizationNotSessionWide = "root-authorization-not-session-wide"
 )
 
@@ -59,6 +60,7 @@ func rootRefusalData(err error) (rpc.ErrorData, bool) {
 	text := map[string]string{
 		rootAuthorizationUnavailable:    "a step needs root on the host, and this session cannot ask for it",
 		rootAuthorizationFailed:         "a step needs root on the host, and the authorization failed",
+		rootAuthorizationTimedOut:       "a step needs root on the host, and nobody answered the password dialog in time",
 		rootAuthorizationNotSessionWide: "a step needs root on the host, and the authorization does not cover the commands that use it",
 	}[refusal.code]
 	return rpc.ErrorData{Refusals: []rpc.Refusal{{
@@ -69,7 +71,9 @@ func rootRefusalData(err error) (rpc.ErrorData, bool) {
 // rootAuthorization reports, without a prompt, how this session would get root:
 // ready, prompt, or unavailable with its reason.
 func (cli *CLI) rootAuthorization(ctx context.Context) (state, reason string) {
-	if cli.effectiveUID() == 0 || cli.sudoAvailableWithoutPrompt(ctx) {
+	// What a running operation of the session obtained ends with it.
+	borrowed := cli.rootSession != nil && cli.rootSession.withdraws()
+	if cli.effectiveUID() == 0 || !borrowed && cli.sudoAvailableWithoutPrompt(ctx) {
 		return domain.RootAuthorizationReady, ""
 	}
 	if _, err := exec.LookPath("sudo"); err != nil {
@@ -78,13 +82,20 @@ func (cli *CLI) rootAuthorization(ctx context.Context) (state, reason string) {
 	if cli.rootPrompts() {
 		return domain.RootAuthorizationPrompt, ""
 	}
+	if cli.rootSession != nil {
+		return domain.RootAuthorizationUnavailable, domain.RootReasonUnsafeHelper
+	}
 	return domain.RootAuthorizationUnavailable, domain.RootReasonNoHelper
 }
 
 // rootTerminal is the only decision on whether an operator can answer a root
-// prompt. A nil terminal means this process's own streams. A migration child gets
-// its parent's controlling terminal, which the caller closes.
+// prompt at a terminal; nobody sees the private one of a root session. A nil terminal
+// means this process's own streams. A migration child gets its parent's controlling
+// terminal, which the caller closes.
 func (cli *CLI) rootTerminal() (terminal *os.File, ok bool) {
+	if cli.rootSession != nil {
+		return nil, false
+	}
 	if cli.operatorTerminal != nil && cli.operatorTerminal() {
 		return nil, true
 	}
@@ -97,6 +108,10 @@ func (cli *CLI) rootTerminal() (terminal *os.File, ok bool) {
 
 // rootPrompts reports whether an operator can answer a root prompt.
 func (cli *CLI) rootPrompts() bool {
+	if cli.rootSession != nil {
+		_, err := cli.rootSession.program()
+		return err == nil
+	}
 	terminal, ok := cli.rootTerminal()
 	if terminal != nil {
 		_ = terminal.Close()

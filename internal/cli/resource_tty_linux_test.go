@@ -1028,6 +1028,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(program.Run(context.Background()))
 	}
+	// The engine of a client that answers root prompts.
+	if root := os.Getenv(testRootServer); root != "" {
+		os.Exit(runRootTestServer(root))
+	}
 	// The guarded start fixture reads its own NetworkManager directories.
 	if root := os.Getenv("SUBYARD_TEST_NM_ROOT"); root != "" && len(os.Args) > 2 {
 		var output []byte

@@ -398,7 +398,8 @@ prompt. Important changes with inverse/rollback/simple recreation default yes; i
 meaningful-state loss without simple recovery defaults no. Missing/unknown/contradictory
 metadata fails closed. Required sequence is read-only assessment/plan → one prompt → apply/sudo
 → verify. No pre-consent target mutation/lease/secret transfer. Explicit automation consent
-answers only prompt, never stale/destructive guards or verification. Empty Enter accepts yes
+answers only prompt, never stale/destructive guards or verification. The root password is typed at the
+operator's terminal or into a local RPC client's `sudo` askpass program; Subyard never reads it. Empty Enter accepts yes
 only on interactive TTY; EOF/non-TTY without explicit consent rejects. Root reexec follows
 consent and never repeats it; profile handlers do not add child prompts.
 An update lists each pending disk-/tmp restart before this confirmation, including session,

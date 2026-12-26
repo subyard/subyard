@@ -142,6 +142,8 @@ type engine struct {
 	// configRefusals is where an init --configs child reports the files it
 	// refused to its config apply parent.
 	configRefusals *os.File
+	// rootSession is set in an RPC session whose client answers root prompts.
+	rootSession *rootSession
 
 	// yardStateRefresh replaces the detached refresh worker start in tests.
 	yardStateRefresh func(change string) bool
@@ -511,6 +513,11 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 	delete(baseEnvironment, "SUBYARD_PRESERVE_VM_REPORTING")
 	delete(baseEnvironment, releaseruntime.BootstrapDraftInput)
 	configRefusals := inheritedConfigRefusals(baseEnvironment)
+	var session *rootSession
+	if baseEnvironment[envRootTerminal] != "" {
+		session = newRootSession(baseEnvironment)
+		delete(baseEnvironment, envAskpass) // Only the session and a migration child ask.
+	}
 	activeEnvironment := make(map[string]string, len(baseEnvironment))
 	for name, value := range baseEnvironment {
 		activeEnvironment[name] = value
@@ -519,6 +526,7 @@ func newCLI(options Options, nested nestedEngine) (*CLI, error) {
 		catalog:       settings,
 		commandInputs: releaseruntime.CaptureCommandInputs(options.Environment, func(name string) bool { _, ok := settings.LookupSetting(name); return ok }),
 		manifest:      manifest, resources: resources, coreActions: coreActions, configRefusals: configRefusals,
+		rootSession:         session,
 		promptInputTerminal: func() bool { return terminalStream(options.Stdin) },
 		operatorTerminal: func() bool {
 			return terminalStream(options.Stdin) &&
@@ -1957,6 +1965,13 @@ func (cli *CLI) prepareSudoPrivileges(
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("authorize root steps for %s: %w", operation, err)
 	}
+	if cli.rootSession != nil {
+		if err := cli.rootSession.ask(ctx, cli, diagnostics, operation); err != nil {
+			return err
+		}
+		cli.setSudoPreauthorized()
+		return nil
+	}
 	stdin, stdout, stderr := cli.options.Stdin, cli.options.Stdout, cli.options.Stderr
 	terminal, ok := cli.rootTerminal()
 	if !ok {
@@ -1988,15 +2003,19 @@ func (cli *CLI) prepareSudoPrivileges(
 		}
 	}
 	if !cli.sudoAvailableWithoutPrompt(ctx) {
-		return &rootAuthorizationError{
-			code: rootAuthorizationNotSessionWide, next: "let the host's sudo policy keep an authorization for the session, then repeat the command",
-			err: fmt.Errorf(
-				"sudo authorization for root steps in %s did not create a non-interactive credential",
-				operation,
-			)}
+		return rootNotSessionWide(operation)
 	}
 	cli.setSudoPreauthorized()
 	return nil
+}
+
+func rootNotSessionWide(operation string) error {
+	return &rootAuthorizationError{
+		code: rootAuthorizationNotSessionWide, next: "let the host's sudo policy keep an authorization for the session, then repeat the command",
+		err: fmt.Errorf(
+			"sudo authorization for root steps in %s did not create a non-interactive credential",
+			operation,
+		)}
 }
 
 // askBeforeHostWork asks for the root password before the scripts of host work start, when
@@ -2018,6 +2037,10 @@ func (cli *CLI) askBeforeHostRestart(ctx context.Context, why string) error {
 
 func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
 	command := exec.CommandContext(ctx, "sudo", "-n", "true")
+	if cli.rootSession != nil {
+		// As the scripts will call it: a policy may bind the authorization to the parent process.
+		command = exec.CommandContext(ctx, "sh", "-c", "sudo -n true; exit $?")
+	}
 	command.Env = environmentList(cli.env, nil)
 	command.Stdin = nil
 	command.Stdout = io.Discard
@@ -2424,6 +2447,23 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 	if file, ok := cli.options.Stdin.(*os.File); protected && ok && term.IsTerminal(int(file.Fd())) {
 		cli.errorf("rpc --protected-input is for programs and does not read a terminal; run yard keys")
 		return 2
+	}
+	if !protected { // Protected input runs keys operations, which need no root.
+		if cli.askpassWanted() {
+			return cli.serveInRootSession(ctx, yard)
+		}
+		if cli.rootSession != nil {
+			if !cli.leadsRootSession() {
+				cli.errorf("%s is set by Subyard itself; start rpc without it", envRootTerminal)
+				return 2
+			}
+			leave, err := cli.rootSession.enter(cli.baseEnv[envRootTerminal])
+			if err != nil {
+				cli.errorf("take over the private terminal for root steps: %v", err)
+				return 1
+			}
+			defer leave()
+		}
 	}
 	loaded, err := cli.loadContext(yard)
 	ownerServicesOnly := false
@@ -3006,6 +3046,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
 		planned.sessionRelease = handler.requireActiveRelease
+		defer handler.cli.rootSession.execute(ctx, planned.CLI)()
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
 		// Execute recorded the change under the barrier; refresh in the background.
 		handler.cli.readiness().RefreshRecorded()
