@@ -57,7 +57,8 @@ def full_runtime():
 def manager(name):
     values = dict(line.split('=', 1) for line in run('systemctl', 'show', name, '--property=LoadState,ActiveState,SubState,UnitFileState,FragmentPath,DropInPaths,User,Group,Environment').splitlines() if '=' in line)
     # A failed service waiting for Restart= has failed; its next start cannot succeed either.
-    if values.get('ActiveState') == 'activating' and values.get('SubState') == 'auto-restart': values['ActiveState'] = 'failed'
+    # systemd shows auto-restart-queued for some milliseconds before each attempt.
+    if values.get('ActiveState') == 'activating' and values.get('SubState') in ('auto-restart', 'auto-restart-queued'): values['ActiveState'] = 'failed'
     # Discovery is a timer-driven oneshot: a run in progress says nothing about intent.
     if name == UNITS[1] and values.get('ActiveState') in ('activating', 'deactivating'): values['ActiveState'] = 'inactive'
     if values.get('LoadState') != 'loaded' or values.get('FragmentPath') != str(DIRECTORY/name) or any(Path(path).parent not in TYPE_DROPINS for path in values.get('DropInPaths', '').split()) or values.get('ActiveState') not in ('active', 'inactive', 'failed') or values.get('UnitFileState') not in ('enabled', 'disabled', 'static'):

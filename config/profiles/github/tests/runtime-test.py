@@ -32,6 +32,7 @@ class IdentityRecoveryTest(unittest.TestCase):
         for state, substate, rebooted, foreign, accepted in (
                 ('failed', 'failed', True, '', True),
                 ('activating', 'auto-restart', True, '', True),
+                ('activating', 'auto-restart-queued', True, '', True),
                 ('failed', 'failed', False, '', False),
                 ('activating', 'auto-restart', False, '', False),
                 ('activating', 'start', True, '', False),
@@ -58,8 +59,7 @@ class IdentityRecoveryTest(unittest.TestCase):
                 calls=[]
                 def manager(name,*args):
                     if args[0]=='show':
-                        if '--property=SubState' in args:return substate+'\n'
-                        return ''.join(key+'='+value+'\n' for key,value in fields.items())
+                        return ''.join(key+'='+value+'\n' for key,value in dict(fields,SubState=substate).items() if key in args[1])
                     calls.append(args[0]); fields['ActiveState']='inactive' if args[0]=='stop' else 'active'
                     return ''
                 environment=dict(SUBYARD_HOME=str(root/'data'),SUBYARD_OPERATOR_HOME=str(root/'home'),SUBYARD_YARD='sample',DEV_USER='old')

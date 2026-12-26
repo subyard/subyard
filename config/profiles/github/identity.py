@@ -92,15 +92,16 @@ def run(arguments):
         if digest(before) not in (captured['before'],captured['after']) or digest(unit_bytes)!=captured['unit'] or digest(read(engine,0o700))!=captured['engine']:
             raise ValueError('broker identity artifacts changed')
         if captured['installed']:
-            fields=dict(line.split('=',1) for line in manager(unit,'show','--property=ActiveState,UnitFileState,FragmentPath').splitlines() if '=' in line)
+            fields=dict(line.split('=',1) for line in manager(unit,'show','--property=ActiveState,SubState,UnitFileState,FragmentPath').splitlines() if '=' in line)
             expected=captured['manager']
             active=fields.get('ActiveState')
             allowed=active in (expected.get('ActiveState'),'inactive')
             # The host broker survives a guest reboot, but its SSH child may
             # fail while the guest is down. Only the protected guest journal's
             # boot change permits that exact owned service to be re-quiesced.
+            # systemd shows auto-restart-queued for some milliseconds before each attempt.
             if not allowed and result.get('rebooted') is True and expected.get('ActiveState')=='active':
-                allowed=active=='failed' or (active=='activating' and manager(unit,'show','--property=SubState','--value').strip()=='auto-restart')
+                allowed=active=='failed' or (active=='activating' and fields.get('SubState') in ('auto-restart', 'auto-restart-queued'))
             if fields.get('FragmentPath')!=str(unit_path) or fields.get('UnitFileState')!=expected.get('UnitFileState') or not allowed:
                 raise ValueError('broker identity manager changed')
     if action=='identity-observe':

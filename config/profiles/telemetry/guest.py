@@ -233,7 +233,7 @@ class Runtime:
                 fields=wanted.manager(unit)
             before=recipe['manager'][unit]
             if fields.get('UnitFileState','')!=before['UnitFileState'] or not (fields.get('ActiveState','') in (before['ActiveState'],'inactive') or (getattr(self,'identity_rebooted',False) and (fields.get('ActiveState')=='failed' or before['UnitFileState']=='enabled' and fields.get('ActiveState')=='active'))):
-                raise ValueError('telemetry identity service intent changed')
+                raise ValueError(f"telemetry identity service intent changed: {unit} is {fields.get('ActiveState')}/{fields.get('SubState')}, {fields.get('UnitFileState')}")
         return wanted
 
     def identity_apply(self,recipe,phase):
@@ -435,7 +435,8 @@ class Runtime:
         fields = dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
         # A failed service waiting for Restart= has failed, e.g. after a reboot
         # during a rename, while its unit still names the previous account.
-        if not startup and fields.get('ActiveState') == 'activating' and fields.get('SubState') == 'auto-restart':
+        # systemd shows auto-restart-queued for some milliseconds before each attempt.
+        if not startup and fields.get('ActiveState') == 'activating' and fields.get('SubState') in ('auto-restart', 'auto-restart-queued'):
             fields['ActiveState'] = 'failed'
         if fields.get('LoadState') not in ('not-found', None):
             dropins = fields.get('DropInPaths', '').split()
