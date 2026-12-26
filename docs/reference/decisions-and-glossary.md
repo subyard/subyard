@@ -275,6 +275,9 @@ transports already committed checkout content and never exports local overrides.
 Git checkout is transport/versioning, separate from live configuration. Sync has no background
 fetch/pull/push. It does not perform merge/rebase/stash/reset/conflict resolution/force.
 Dirty/detached/diverged/no-upstream/changed-origin/pending-transaction states fail closed.
+Only explicit `sync pull --set-aside` moves a dirty or diverged checkout to the shared version. It
+first stores local commits and uncommitted files under `refs/set-aside/<date>`, outside branches and
+tags, so ordinary pushes and clones never carry it; Subyard never deletes it.
 Authentication belongs to owner operator account, never yard/controller. Source record pins
 checkout/origin identity and sanitizes diagnostics. Remote sync runs on owner.
 
