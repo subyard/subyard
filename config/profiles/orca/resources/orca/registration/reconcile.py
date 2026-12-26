@@ -1027,7 +1027,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ta
         if reason or project_id in rootless or not verify_missing(scan, repo["path"]):
             continue
         if approved_targets is not None and _cleanup_target(repo) not in approved_targets[0]:
-            raise RpcError("plan_stale: unapproved Orca cleanup repository")
+            raise RpcError("the Orca project list changed while the command ran; run it again")
         if time.monotonic() >= state.deadline:
             raise RpcError("Orca registration time budget exhausted")
         # Legacy ownership comes from the persisted project/path relation, not
@@ -1151,7 +1151,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ta
             continue
         if group is not None:
             if approved_targets is not None and group_id not in approved_targets[1]:
-                raise RpcError("plan_stale: unapproved Orca cleanup group")
+                raise RpcError("the Orca project list changed while the command ran; run it again")
             proof_runtime = rpc.runtime_id
 
             def before_group_remove(runtime_id):
@@ -1250,8 +1250,14 @@ def reconcile(scan, rpc, state_dir, apply=True, deadline=None, host_name="", kno
             cleanup_repos = {_cleanup_target(repo) for repo in scoped_repos
                              if _local(repo) and repo["path"] not in desired_paths and verify_missing(scan, repo["path"])}
             cleanup_groups.intersection_update(group["id"] for group in scoped_groups if _local(group))
+            # Orca maintains these fields itself in serve mode since 1.4.323. The plan derives the kind of
+            # a wanted root, and the visibility of a Git root, from its folder, which stays bound through
+            # scope and rootMetadata; it does not use the visibility of a folder root.
+            derived = ("kind", "externalWorktreeVisibility")
+            wanted = lambda record: _local(record) and record.get("path") in desired_paths
             safe_records = lambda records: sorted(
-                [{key: record[key] for key in keys if key in record} for record in records],
+                [{key: record[key] for key in keys
+                  if key in record and not (key in derived and wanted(record))} for record in records],
                 key=lambda record: record["id"])
             catalog = {"scope": scope, "repos": safe_records(scoped_repos),
                        "groups": safe_records(scoped_groups), "attachments": attachments, "registration": state.data,
@@ -1267,7 +1273,7 @@ def reconcile(scan, rpc, state_dir, apply=True, deadline=None, host_name="", kno
             approved_targets = None
             if expected_scope:
                 if expected_scope != "conditional" and expected_scope != catalog_digest:
-                    raise RpcError("plan_stale: Orca verified project-root scope changed")
+                    raise RpcError("the Orca project list changed while the command ran; run it again")
                 approved_targets = (cleanup_repos, cleanup_groups)
             if apply:
                 for project in scan.projects:

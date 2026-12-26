@@ -374,6 +374,19 @@ def broker_spool_drained(data, mark):
     return not (spool/(segment[0]+'.sealed')).exists() and (current is None or current[0] != segment[0])
 
 
+def registration_evidence(data):
+    """What the broker hook left behind; empty evidence means that it stored nothing and refused nothing."""
+    intents = data/'sources'/'intents'
+    facts = dict(pending_intents=len(list(intents.glob('intent-*.json'))),
+                 registration_health=any((intents/name).exists() for name in ('registration-health', 'registration-health-reading')))
+    try:
+        facts['registration_gaps'] = dict(query(data, """SELECT json_extract(body,'$.reason'),count(*) FROM gaps
+            WHERE json_extract(body,'$.reason') LIKE 'correlation_registration_%' GROUP BY 1"""))
+    except sqlite3.Error:
+        facts['registration_gaps'] = 'unavailable'  # Diagnostics must not replace the binding failure.
+    return facts
+
+
 def wait_allocation_binding(data, agent, run, done_ns):
     """Return stored allocations, or fail after replay finishes or the failed poll budget is exhausted.
 
@@ -452,7 +465,7 @@ def wait_allocation_binding(data, agent, run, done_ns):
                      observer_at_head=head, spool_drained=drained or reason == 'source_offline',
                      registration_lost=unregistered)
         if reason:
-            facts['reason'] = reason
+            facts.update(registration_evidence(data), reason=reason)
         if facts != reported:
             print(json.dumps(facts, sort_keys=True), flush=True)
             reported = facts

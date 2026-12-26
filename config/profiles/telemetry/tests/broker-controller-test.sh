@@ -31,7 +31,7 @@ LEASE_YARD=yard LEASE_PROJECT=project LEASE_RUN=12345678 LEASE_SLOT=slot-001 LEA
 # Exercise the candidate hook even on a host with a released helper installed.
 timeout() {
   if [ "$#" -eq 4 ] && [ "${4##*/}" = broker-correlation.py ]; then
-    command timeout "$1" "$2" "$3" "$ROOT/config/profiles/telemetry/broker-correlation.py"
+    command timeout "${guard:-$1}" "$2" "$3" "${candidate:-$ROOT/config/profiles/telemetry/broker-correlation.py}"
   else
     command timeout "$@"
   fi
@@ -86,6 +86,24 @@ configs = [json.loads(path.read_text()) for path in (root/'sources').glob('*.jso
 config = next(item for item in configs if '12345679' in item['associations'])
 assert 'bastion_identity' not in sources.read_transport(root, config['route_id'])
 PY
+# A slow helper is awaited until it stored the registration.
+candidate="$tmp/slow.py"
+printf 'import runpy, sys, time\ntime.sleep(1.5)\n' > "$candidate"
+printf 'sys.path.insert(0, "%s")\nrunpy.run_path("%s", run_name="__main__")\n' "$ROOT/config/profiles/telemetry" \
+  "$ROOT/config/profiles/telemetry/broker-correlation.py" >> "$candidate"
+LEASE_RUN=12345680 LEASE_SLOT=slot-003 telemetry_correlation held 2> "$tmp/slow.err"
+[ ! -s "$tmp/slow.err" ]
+jq -se 'map(select(.request.correlation_id == "12345680")) | length == 1' \
+  "$SUBYARD_TELEMETRY_DATA_DIR"/sources/intents/intent-*.json >/dev/null \
+  || { printf 'FAIL: a slow helper lost the VM registration\n' >&2; exit 1; }
+# A stuck helper costs only the link: the lease goes on and one line says so.
+printf 'import time\ntime.sleep(60)\n' > "$candidate"
+guard=0.2
+telemetry_correlation request 2> "$tmp/stuck.err"
+telemetry_correlation held 2>> "$tmp/stuck.err"
+[ "$(wc -l < "$tmp/stuck.err")" = 1 ]
+grep -Fq 'telemetry did not answer' "$tmp/stuck.err"
+unset candidate guard
 # An unavailable observer cannot replace native controller success.
 SUBYARD_TELEMETRY_DATA_DIR="$tmp/unavailable/file"
 printf unavailable > "$tmp/unavailable"

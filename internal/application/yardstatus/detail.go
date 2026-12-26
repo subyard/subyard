@@ -10,23 +10,8 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/guestreset"
 	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/profile"
-	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/state"
 )
-
-// FactsContract is what the native status facts of one yard read.
-type FactsContract struct {
-	Environment  map[string]string
-	Resources    []resource.Definition
-	Integrations []profile.IntegrationDefinition
-	Profiles     []profile.Definition
-	// Program is the command that repair hints name.
-	Program  string
-	Incus    ports.Incus
-	Executor ports.InstanceExecutor
-	Security ports.SecurityChecker
-}
 
 // Reader reads the detailed status of a local yard.
 type Reader struct {

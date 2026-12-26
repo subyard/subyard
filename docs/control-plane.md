@@ -27,6 +27,8 @@ internal/
   ├── application/security              network policy audit of the security check
   ├── application/installation          read-only check of the whole installation
   ├── application/lifecycle             start and stop of a yard
+  ├── application/profiles              profile changes, provision, integrations and owner services
+  ├── application/resources             resource operations, public ingress and startup activation
   ├── releasegate                       yard-scoped release gate verdict and recovery advice
   ├── application, credential           routing/reconciliation and credential DAG policy
   ├── ownerapi                          typed owner queries and session preparation
@@ -44,7 +46,8 @@ config/profiles/<profile>/
 
 The `application/` packages hold use cases behind ports and reach no adapter, directly or through
 another package. `internal/cli` parses, prints and composes them; `internal/wiring` builds the native
-adapters and only the commands import it.
+adapters and only the commands import it. `internal/yardnetwork` is a domain package with its own host
+ports, so the `application/` packages may use it directly.
 
 The Go engine owns global yard selection, validated config, operation identity/audit, remote-plane
 selection, project state/resolution, read-only status/inventory, credential DAG decisions, official

@@ -71,7 +71,7 @@ func (cli *CLI) prepareInitProfile(ctx context.Context, execution *initExecution
 	var err error
 	// Narrow the operator's own profile settings before binding them.
 	_ = safefs.RepairPath(setup.path, 0o077)
-	setup.before, err = readInitSelectionSnapshot(setup.configHome, setup.path)
+	setup.before, err = config.ReadOptionalFileSnapshot(setup.configHome, setup.path)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (setup *initProfileSetup) check() error {
 			return fmt.Errorf("%w: synchronized profile connection changed", domain.ErrPlanStale)
 		}
 	}
-	current, err := readInitSelectionSnapshot(setup.configHome, setup.path)
+	current, err := config.ReadOptionalFileSnapshot(setup.configHome, setup.path)
 	if err != nil {
 		return err
 	}

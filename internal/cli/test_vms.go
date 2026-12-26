@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -139,7 +140,7 @@ func (cli *CLI) runTestVMLogs(ctx context.Context, arguments []string) int {
 }
 
 type testVMExecution struct {
-	service        *serviceSelection
+	service        *profiles.ServiceSelection
 	json           bool
 	environment    string
 	image          string
@@ -533,7 +534,7 @@ func (cli *CLI) executeTestVMs(
 		return domain.AdapterResult{}, errors.New("test-vms execution is required")
 	}
 	if execution.service != nil {
-		if err := cli.checkServiceSelection(ctx, loaded, execution.service); err != nil {
+		if err := cli.profileService().CheckServiceSelection(ctx, loaded, execution.service); err != nil {
 			return domain.AdapterResult{}, err
 		}
 	}
@@ -602,7 +603,7 @@ func (cli *CLI) executeTestVMs(
 	if execution.action == "status" && execution.service != nil && err == nil {
 		var response map[string]json.RawMessage
 		if json.Unmarshal([]byte(stderr), &response) == nil {
-			response["service"], _ = json.Marshal(execution.service.record.Public)
+			response["service"], _ = json.Marshal(execution.service.Record.Public)
 			if payload, marshalErr := json.Marshal(response); marshalErr == nil {
 				stderr = string(payload) + "\n"
 			}
@@ -660,7 +661,7 @@ func (execution *testVMExecution) binding() string {
 		return appoperation.StateDigest(struct {
 			Service any
 			Slot    string
-		}{execution.service.record, copy.binding()})
+		}{execution.service.Record, copy.binding()})
 	}
 	if execution.snapshot != nil {
 		return testVMSlotBinding(*execution.snapshot)
@@ -674,7 +675,7 @@ func (execution *testVMExecution) steps() []domain.OperationStep {
 	if execution.service != nil && execution.action != "status" {
 		copy := *execution
 		copy.service = nil
-		return append([]domain.OperationStep{execution.service.step()}, copy.steps()...)
+		return append([]domain.OperationStep{execution.service.OperationStep()}, copy.steps()...)
 	}
 	decision := domain.StepApply
 	if execution.noOp {

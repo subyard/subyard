@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -63,7 +63,7 @@ func TestInitProfileProvisionsSelectedHook(t *testing.T) {
 			cli.provisionEndpointAddresses = addresses
 			if scenario == "address changed" {
 				reads := 0
-				cli.provisionEndpointAddresses = func() ([]hostruntime.OwnerIPv4, error) {
+				cli.provisionEndpointAddresses = func() ([]resource.OwnerIPv4, error) {
 					reads++
 					if reads >= 3 {
 						return nil, nil
@@ -156,7 +156,7 @@ func TestInitProfileDefersOnlyUnavailableInstanceAssessment(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("persisted endpoint without instance ownership check")
 	}
-	execution.profileProvision.endpoint.readAddresses = func() ([]hostruntime.OwnerIPv4, error) { return nil, nil }
+	execution.profileProvision.Endpoint.ReadAddresses = func() ([]resource.OwnerIPv4, error) { return nil, nil }
 	if err := cli.observeInitProfileProvision(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("deferred address stale check: %v", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -192,7 +193,7 @@ func TestActivationConfigurationBoundary(t *testing.T) {
 						t.Fatalf("owner %s native hook received desired %s", owner.ID(), name)
 					}
 				}
-				return integrationConfigurationFingerprint(loaded)
+				return profiles.IntegrationFingerprint(loaded)
 			}
 			fingerprint := check()
 			if process == 1 {
@@ -286,7 +287,7 @@ func testNonRepairActivationConfiguration(t *testing.T) {
 						t.Fatal(err)
 					}
 					if got.Context.DevUser != "pending_"+name || !reflect.DeepEqual(got.Context, want.Context) || !maps.Equal(got.Environment, want.Environment) ||
-						integrationConfigurationFingerprint(got) != integrationConfigurationFingerprint(want) {
+						profiles.IntegrationFingerprint(got) != profiles.IntegrationFingerprint(want) {
 						t.Fatalf("owner %s changed ordinary yard %s configuration", owner.ID(), name)
 					}
 				}

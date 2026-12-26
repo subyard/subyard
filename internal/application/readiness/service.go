@@ -25,6 +25,10 @@ type Facts interface {
 	WithRecords(recorded func(source string) (yardstate.Record, bool), observe func(yardstate.Record)) ports.StatusFactsReader
 	// ReadStateRecords runs only the probes that yield state records.
 	ReadStateRecords(ctx context.Context, running bool) []yardstate.Record
+	// ReadIntegrationHealth and ReadUnmanagedIntegrations read the state and
+	// detail of the yard's integrations by name.
+	ReadIntegrationHealth(ctx context.Context, yard domain.Context, running bool) map[string]string
+	ReadUnmanagedIntegrations(ctx context.Context, yard domain.Context, running bool) map[string]string
 }
 
 // Worker runs the processes of the detached refresh.

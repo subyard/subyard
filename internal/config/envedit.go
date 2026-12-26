@@ -107,6 +107,16 @@ func ReadPersistentFileSnapshot(
 	}, nil
 }
 
+// ReadOptionalFileSnapshot is ReadPersistentFileSnapshot with an absent parent
+// directory read as an absent file.
+func ReadOptionalFileSnapshot(configHome, path string) (PersistentFileSnapshot, error) {
+	snapshot, err := ReadPersistentFileSnapshot(configHome, path)
+	if errors.Is(err, os.ErrNotExist) {
+		return PersistentFileSnapshot{}, nil
+	}
+	return snapshot, err
+}
+
 func openPersistentFileAt(
 	configHome string,
 	relative string,

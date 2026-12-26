@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Orca 1.4.323
+
+- Orca is updated from 1.4.291 to [1.4.323](https://github.com/stablyai/orca/releases/tag/v1.4.323).
+  Run `yard orca up` in each yard after the update: it installs the new package and restarts a running
+  Orca once. Terminals and chats of Orca 1.4.291 continue. Chats of an older Orca end and can be
+  reopened.
+- Orca now lets only a person change a chat's permission mode. If Subyard warns that saved Claude chats
+  still have Full access, switch each of them to Ask in Orca Desktop or mobile, then run `yard orca sync`.
+- `yard orca down` also stops the separate terminal host that this Orca starts.
+- After `yard update --rollback` the new Orca package stays installed and keeps working. If a saved
+  Claude chat still has Full access then, each `yard orca up` and `yard orca restart` of Subyard 0.42.1
+  restarts Orca again until you switch that chat to Ask.
+
 ### Root password from a desktop client
 
 - A client on the same computer can now run operations that need root, such as the first `yard init`,
@@ -40,6 +53,15 @@
 - `yard init` now continues when an earlier one was interrupted while it created the instance, before the
   yard's first start. Before, it failed with `operation plan is stale`, or, if the yard had been removed
   with `yard teardown` before, with `applied identity hint belongs to another native yard`.
+
+### Repeating an interrupted removal
+
+- `yard cleanup --hard` can now be repeated after the removal of the old yard failed or was interrupted.
+  Before, every repeat could fail with `operation plan is stale`; the project backup was kept, but the
+  cleanup could not finish.
+- `yard teardown` can now be repeated when only the yard's entry in the saved network policy is left.
+  Before, the repeat failed with `action_policy_invalid`. The plan and the confirmation now list the
+  removal of that entry and say when other running yards restart briefly.
 
 ### Installation without `jq`
 
@@ -162,13 +184,17 @@
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
 
+### Telemetry of emulator and test-VM leases
+
+- On a busy machine, telemetry no longer loses which agent run used an emulator or test-VM lease.
+
 ### Herdr, Orca and Android commands for a remote yard
 
 - `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
   with `exact resource mutations require a v2 native plan`.
 - `yard herdr sync` and `yard orca sync` now show their steps and check the result. They still ask for
-  no confirmation. If something else changes the projects during `orca sync`, it can stop with a stale
-  plan; repeat it.
+  no confirmation. If the project list changes while `orca sync` runs, it can stop and ask you to run it
+  again.
 
 ### Yard RPC: apps of a yard and their clients
 
@@ -277,6 +303,8 @@
 - `host.sync.history` lists the commits that a push would send, that a pull would bring or that the
   configuration repository already has, with the settings each one changes. `host.sync.status` names
   the changed files that block a sync.
+- Desktop clients can distinguish connectivity, authentication, locked SSH keys and unverified SSH
+  host keys when planning configuration sync or a Git-backed settings edit over Yard RPC.
 - `yard config set --git --pull` and `config unset --git --pull` save a setting when other hosts have
   published changes: one plan shows the commits and settings that you receive and then your change.
   Without `--pull`, the change is still refused until you run `yard config sync pull`.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -62,12 +63,12 @@ func (platform serviceUpdatePlatform) ApplyStage(ctx context.Context, stage port
 
 // serviceUpdateFixture binds a synthetic service to the native owner
 // "fixture-owner" in its default yard, with a drifted stage.
-func serviceUpdateFixture(t *testing.T) (*CLI, *testkit.Incus, *serviceSelection, *activationStageReconciler, *serviceUpdateCalls) {
+func serviceUpdateFixture(t *testing.T) (*CLI, *testkit.Incus, *profiles.ServiceSelection, *activationStageReconciler, *serviceUpdateCalls) {
 	t.Helper()
 	return serviceUpdateFixtureFor(t, "fixture-owner")
 }
 
-func serviceUpdateFixtureFor(t *testing.T, activation string) (*CLI, *testkit.Incus, *serviceSelection, *activationStageReconciler, *serviceUpdateCalls) {
+func serviceUpdateFixtureFor(t *testing.T, activation string) (*CLI, *testkit.Incus, *profiles.ServiceSelection, *activationStageReconciler, *serviceUpdateCalls) {
 	t.Helper()
 	cliFixture := newFixture(t, withWorkingDir(""))
 	root, environment := cliFixture.Root, cliFixture.Environment
@@ -94,7 +95,7 @@ func serviceUpdateFixtureFor(t *testing.T, activation string) (*CLI, *testkit.In
 	if !declared {
 		t.Fatal("synthetic service does not bind its native owner")
 	}
-	key := selection.record.Project + "/" + selection.record.Instance
+	key := selection.Record.Project + "/" + selection.Record.Instance
 	calls := &serviceUpdateCalls{platform: platform, incus: incus, key: key, instance: incus.Instances[key]}
 	stage := &activationStageReconciler{configuration: program, id: activation, stage: ports.ReconcileStageTestVMs,
 		inspectApplicability: func(ctx context.Context) (activationApplicability, error) {
@@ -128,16 +129,16 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			_, incus, selection, stage, calls := serviceUpdateFixture(t)
-			replace := func(change func(*serviceSelection)) {
-				if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+			replace := func(change func(*profiles.ServiceSelection)) {
+				if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
 				change(selection)
-				if err := selection.registry.Save(selection.record); err != nil {
+				if err := selection.Registry.Save(selection.Record); err != nil {
 					t.Fatal(err)
 				}
 			}
-			foreign := func(selection *serviceSelection) { selection.record.Owner = strings.Repeat("f", 32) }
+			foreign := func(selection *profiles.ServiceSelection) { selection.Record.Owner = strings.Repeat("f", 32) }
 			power := func(desired string) {
 				instance := incus.Instances[calls.key]
 				instance.Status, instance.Config["user.subyard.desired_power"] = "Stopped", desired
@@ -154,11 +155,11 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 				// A broker stopped by a host reboot keeps its running intent.
 				power("running")
 			case "unregistered":
-				if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+				if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 					t.Fatal(err)
 				}
 			case "other-yard":
-				replace(func(selection *serviceSelection) { selection.record.Yard = "other-runtime" })
+				replace(func(selection *profiles.ServiceSelection) { selection.Record.Yard = "other-runtime" })
 			case "foreign", "same-engine-foreign":
 				replace(foreign)
 				warnings = []string{"belongs to installation", "yard service remove fixture-service, then yard service install fixture-service --yard fixture-runtime"}
@@ -169,9 +170,9 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 				warnings = []string{"belongs to installation", "runtime changed"}
 			case "several":
 				second := *selection
-				second.record.Pool = "aaa"
+				second.Record.Pool = "aaa"
 				foreign(&second)
-				if err := selection.registry.Save(second.record); err != nil {
+				if err := selection.Registry.Save(second.Record); err != nil {
 					t.Fatal(err)
 				}
 				warnings = []string{"has 2 registrations", "belongs to installation"}
@@ -185,8 +186,8 @@ func TestServiceUpdateAppliesInPlaceOnlyToAProvenRuntime(t *testing.T) {
 			case "recheck":
 				// The registration changes after assessment, before any effect.
 				stage.authorize = func(context.Context) error {
-					replace(func(selection *serviceSelection) {
-						selection.record.Generation = strings.Repeat("e", len(selection.record.Generation))
+					replace(func(selection *profiles.ServiceSelection) {
+						selection.Record.Generation = strings.Repeat("e", len(selection.Record.Generation))
 					})
 					return nil
 				}
@@ -254,7 +255,7 @@ func TestServiceUpdateBindsEveryActivation(t *testing.T) {
 func TestServiceStageLeavesAnUnfinishedYardForTheWholeProcess(t *testing.T) {
 	program, incus, selection, _, _ := serviceUpdateFixture(t)
 	home := program.env["SUBYARD_CONFIG_HOME"]
-	key := selection.record.Project + "/" + selection.record.Instance
+	key := selection.Record.Project + "/" + selection.Record.Instance
 	initialized := func(value string) {
 		instance := incus.Instances[key]
 		instance.Config = maps.Clone(instance.Config)
@@ -287,7 +288,7 @@ func TestServiceStageLeavesAnUnfinishedYardForTheWholeProcess(t *testing.T) {
 
 func TestServiceStageApplicabilityLeavesAbsentAndUnfinishedRuntimes(t *testing.T) {
 	program, incus, selection, stage, _ := serviceUpdateFixture(t)
-	key := selection.record.Project + "/" + selection.record.Instance
+	key := selection.Record.Project + "/" + selection.Record.Instance
 	install := "yard service install fixture-service --yard fixture-runtime"
 	for _, test := range []struct {
 		name, status, desired, initialized string
@@ -317,11 +318,11 @@ func TestServiceStageApplicabilityLeavesAbsentAndUnfinishedRuntimes(t *testing.T
 		incus.Instances[key] = instance
 	}
 	// A named pool is part of each reinstall command.
-	if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
-	selection.record.Pool = "gpu"
-	if err := selection.registry.Save(selection.record); err != nil {
+	selection.Record.Pool = "gpu"
+	if err := selection.Registry.Save(selection.Record); err != nil {
 		t.Fatal(err)
 	}
 	unfinished := incus.Instances[key]
@@ -375,12 +376,12 @@ func TestLegacyTestYardInitNamesRecreation(t *testing.T) {
 // A refused update names the commands for the registration's own pool.
 func TestRefusedUpdateNamesTheRegisteredPool(t *testing.T) {
 	_, _, selection, stage, calls := serviceUpdateFixture(t)
-	if err := selection.registry.Remove(selection.record, selection.publication); err != nil {
+	if err := selection.Registry.Remove(selection.Record, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
-	foreign := selection.record
+	foreign := selection.Record
 	foreign.Owner, foreign.Pool = strings.Repeat("f", 32), "gpu"
-	if err := selection.registry.Save(foreign); err != nil {
+	if err := selection.Registry.Save(foreign); err != nil {
 		t.Fatal(err)
 	}
 	releases := releasetransition.ReleasePair{From: "previous-release", Target: "next-release"}

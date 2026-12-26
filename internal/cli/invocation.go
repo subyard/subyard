@@ -199,11 +199,12 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 		}
 	}
 	if inv.core && (family == command.FamilyService || family == command.FamilyTestVMs && !grammar.TestVMLogs(inv.args)) && !grammar.HelpRequested(inv.args) {
-		selected, arguments, selectionErr := cli.selectServiceInvocation(inv.ctx, inv.definition, inv.args)
+		target, selectionErr := cli.selectServiceInvocation(inv.ctx, inv.definition, inv.args)
 		if selectionErr != nil {
 			return cli.reportServiceError(grammar.JSONToken(inv.args), selectionErr), true
 		}
-		inv.yard, inv.explicit, inv.args = selected, true, arguments
+		cli.serviceRemote, cli.serviceExpectedOwner, cli.serviceSelection = target.remote, target.expectedOwner, target.selection
+		inv.yard, inv.explicit, inv.args = target.yard, true, target.arguments
 	}
 	inv.request = classify(inv.definition, inv.core, inv.args, inv.explicit)
 	cli.suppressAudit = inv.request.Help || family == command.FamilyHelp
