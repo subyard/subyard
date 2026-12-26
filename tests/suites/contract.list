@@ -12,6 +12,7 @@ incus-agent-wait.sh
 incus-exact-instance.sh
 incus-guest-file.sh
 guest-work.sh
+host-mounts-convergence.sh
 incus-seed-remote.sh
 init-extras-convergence.sh
 init-network-convergence.sh
@@ -33,6 +34,7 @@ provision-profile-check.sh
 proxy-address-boot-controller.sh
 ssh-agent-environment.sh
 ssh-client-alive.sh
+ssh-vm-transport-restore.sh
 test-runner.sh
 test-vms.sh
 workflow-real-adapter-gate.sh
@@ -42,6 +44,7 @@ ci-docker-mirror.sh
 ci-cpu-facts.sh
 litdiff.sh
 yard-extras-convergence.sh
+host-path-ownership.sh
 yard-usage.sh
 installed-runtime-refresh.sh
 run-temp.sh

@@ -260,15 +260,20 @@ func (client *inputClient) finish() rpc.ErrorCode {
 
 type inputPlan struct {
 	appoperation.ExactPlan
-	Input struct{ MaxBytes int }
+	Input, Output struct{ MaxBytes int }
 }
 
 func (client *inputClient) plan(arguments ...string) inputPlan {
 	client.t.Helper()
-	client.send(rpc.MethodOperationPlan, map[string]any{"command": "keys", "arguments": arguments, "exact": true, "stepSchema": 1})
+	return client.planCommand("keys", arguments...)
+}
+
+func (client *inputClient) planCommand(command string, arguments ...string) inputPlan {
+	client.t.Helper()
+	client.send(rpc.MethodOperationPlan, map[string]any{"command": command, "arguments": arguments, "exact": true, "stepSchema": 1})
 	response := client.read()
 	if response.Error != nil {
-		client.t.Fatalf("plan %v: %v; stderr %s", arguments, response.Error, client.stderr.String())
+		client.t.Fatalf("plan %s %v: %v; stderr %s", command, arguments, response.Error, client.stderr.String())
 	}
 	encoded, err := json.Marshal(response.Result)
 	if err != nil {
@@ -879,6 +884,8 @@ func TestProtectedInputAdmitsOnlyFormsThatReadIt(t *testing.T) {
 		{command: "keys", arguments: []string{"resolve", "x", "--rotate", "--choose", "y"}, want: rpc.CodeInteractiveOrPayloadCommand},
 		{command: "keys", arguments: []string{"list"}, want: rpc.CodeInteractiveOrPayloadCommand},
 		{command: "config", arguments: []string{"set", "SSH_PORT", "2224"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "profile", arguments: []string{"enable", "x"}, want: rpc.CodeInteractiveOrPayloadCommand},
+		{command: "profile", arguments: []string{"setup", "x"}, want: rpc.CodeInteractiveOrPayloadCommand},
 		{command: "start", want: rpc.CodeInteractiveOrPayloadCommand},
 		{command: "status", want: rpc.CodeCommandNotMutating},
 		{command: "_keys-exchange", arguments: []string{"identity"}, want: rpc.CodeCommandNotFound},
@@ -908,6 +915,9 @@ func TestProtectedInputAdmitsOnlyFormsThatReadIt(t *testing.T) {
 		if _, _, fault := session.admitPlanForm("keys", arguments, true); fault == nil || fault.Code != rpc.CodeInteractiveOrPayloadCommand {
 			t.Errorf("RPC session %v: %v", arguments, fault)
 		}
+	}
+	if _, _, fault := session.admitPlanForm("profile", []string{"setup", "x", "--field", "a=1"}, true); fault == nil || fault.Code != rpc.CodeInteractiveOrPayloadCommand {
+		t.Errorf("RPC session profile setup: %v", fault)
 	}
 	announced := rpc.Call{Method: rpc.MethodOperationExecute, OperationID: "x", Params: json.RawMessage(`{"confirmed":true,"inputBytes":1}`)}
 	if _, err := session.Handle(t.Context(), announced, nil); rpc.FaultOf(t.Context(), err).Code != rpc.CodeInvalidParams {

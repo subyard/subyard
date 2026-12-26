@@ -10,15 +10,15 @@ import (
 // InfrastructureService declares a profile-owned runtime role. The ordinary
 // yard reconciler still owns creation, power, upgrades and removal.
 type InfrastructureService struct {
-	ID               string            `json:"id"`
-	DefaultYard      string            `json:"default_yard"`
-	RequiredSettings map[string]string `json:"required_settings"`
-	RouteRoot        string            `json:"route_root"`
-	BindingHandler   string            `json:"binding_handler,omitempty"`
-	// LiveWorkHandler is a read-only executable that lists the runtime's live
-	// work, which a release recreation asks about separately.
-	LiveWorkHandler        string `json:"live_work_handler,omitempty"`
-	RegistrationActivation string `json:"registration_activation,omitempty"`
+	ID                     string            `json:"id"`
+	DefaultYard            string            `json:"default_yard"`
+	RequiredSettings       map[string]string `json:"required_settings"`
+	RouteRoot              string            `json:"route_root"`
+	BindingHandler         string            `json:"binding_handler,omitempty"`
+	RegistrationActivation string            `json:"registration_activation,omitempty"`
+	// LiveWorkHandler is accepted and ignored: releases up to 0.42.1 declare it,
+	// and a rollback reads the declarations of the retained release.
+	LiveWorkHandler string `json:"live_work_handler,omitempty"`
 }
 
 func (service InfrastructureService) validate() error {
@@ -27,9 +27,6 @@ func (service InfrastructureService) validate() error {
 	}
 	if service.BindingHandler != "" && !relative(service.BindingHandler) {
 		return errors.New("invalid infrastructure service binding handler")
-	}
-	if service.LiveWorkHandler != "" && !relative(service.LiveWorkHandler) {
-		return errors.New("invalid infrastructure service live work handler")
 	}
 	if service.RegistrationActivation != "" && !domain.SafeID(service.RegistrationActivation) {
 		return errors.New("invalid service registration activation")

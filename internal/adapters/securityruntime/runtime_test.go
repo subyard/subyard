@@ -1003,7 +1003,7 @@ func TestRemovedDashboardRetainsExactRouteGuard(t *testing.T) {
 }
 
 func TestResourceProxyMissingOwnerMetadataIsVerdict(t *testing.T) {
-	contract := resource.ProxyContract{Profile: "sample", Resource: "relay", Device: "sample-relay", AdvertiseHostSetting: "SAMPLE_HOST", HostPortSetting: "SAMPLE_PORT", Connect: "tcp:127.0.0.1:9119", AddressPolicy: resource.ProxyAddressLoopbackOrTailscale, OwnershipMetadata: true}
+	contract := resource.ProxyContract{Profile: "sample", Resource: "relay", Device: "sample-relay", AdvertiseHostSetting: "SAMPLE_HOST", HostPortSetting: "SAMPLE_PORT", Connect: "tcp:127.0.0.1:9119", AddressPolicy: resource.ProxyAddressLoopbackOrTailscale, OwnershipMetadata: true, Withdraw: "relay down"}
 	device := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:3111", "connect": contract.Connect}
 	runtime := Runtime{Yard: domain.Context{YardName: "fixture"}, Environment: map[string]string{"SAMPLE_HOST": "127.0.0.1", "SAMPLE_PORT": "3111"}}
 	err := runtime.CheckResourceProxy(context.Background(), contract, ports.InstanceInfo{Config: map[string]string{}, Devices: map[string]map[string]string{contract.Device: device}, LocalDevices: map[string]map[string]string{contract.Device: device}})
@@ -1011,7 +1011,8 @@ func TestResourceProxyMissingOwnerMetadataIsVerdict(t *testing.T) {
 		MigrationRefusal() bool
 		ActivationDiagnostic() (string, string)
 	}
-	if err == nil || !strings.Contains(err.Error(), "missing matching owner-side resource metadata") || !errors.As(err, &refusal) || !refusal.MigrationRefusal() {
+	if err == nil || !strings.Contains(err.Error(), "missing matching owner-side resource metadata") ||
+		!strings.Contains(err.Error(), "run yard -Y fixture relay down") || !errors.As(err, &refusal) || !refusal.MigrationRefusal() {
 		t.Fatalf("missing metadata became a dependency: %v", err)
 	}
 	message, _ := refusal.ActivationDiagnostic()

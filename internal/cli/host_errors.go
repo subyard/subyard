@@ -239,11 +239,7 @@ func (cli *CLI) hostErrorsPublisher() func(context.Context, domain.Context) {
 		if clock != nil {
 			now = clock.Now()
 		}
-		yardID := ""
-		if id, _, err := config.ReadYardIdentity(yard.Paths.ConfigHome, yard.YardName); err == nil {
-			yardID = id
-		}
-		payload, err := json.Marshal(hosterrors.Build(home, yard.YardName, yardID, now))
+		payload, err := json.Marshal(hosterrors.Build(home, yard.YardName, now))
 		if err != nil {
 			return
 		}

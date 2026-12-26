@@ -55,13 +55,6 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$MOCK_INCUS_LOG"
 case "${1:-} ${2:-} ${3:-}" in
   'info  ' | 'info yard --project' | 'project show subyard' | 'storage volume show') ;;
-  'config device list')
-    printf 'srv\nsubyard-e2e-routes\n'
-    # Earlier releases attached kvm to every container yard; a profile adds yx-dev-kvm.
-    for device in kvm yx-dev-kvm; do [ ! -e "$MOCK_STATE_DIR/device-$device" ] || printf '%s\n' "$device"; done
-    printf 'eth0\n'
-    if [ "$MOCK_DEVICE_LIST_PADDING" = 1 ]; then printf 'fixture-device-%05d\n' {1..10000}; fi
-    ;;
   'config device get')
     case "$5:$6" in
       srv:pool) printf 'default\n' ;;
@@ -76,9 +69,12 @@ case "${1:-} ${2:-} ${3:-}" in
       *) exit 90 ;;
     esac ;;
   'query /1.0/instances/yard?project=subyard ')
-    printf '{"devices":{"eth0":{"type":"nic","network":"incusbr0","ipv4.address":"%s"}' "$(cat "$MOCK_STATE_DIR/ipv4-pin")"
+    [ ! -e "$MOCK_STATE_DIR/devices-unreadable" ] || exit 1
+    printf '{"devices":{"srv":{"type":"disk"},"subyard-e2e-routes":{"type":"disk"},"eth0":{"type":"nic","network":"incusbr0","ipv4.address":"%s"}' "$(cat "$MOCK_STATE_DIR/ipv4-pin")"
+    # Earlier releases attached kvm to every container yard; a profile adds yx-dev-kvm.
     [ ! -e "$MOCK_STATE_DIR/device-kvm" ] || printf ',"kvm":{"type":"unix-char","source":"/dev/kvm","path":"/dev/kvm","mode":"0660","gid":"992"}'
     [ ! -e "$MOCK_STATE_DIR/device-yx-dev-kvm" ] || printf ',"yx-dev-kvm":{"type":"unix-char","source":"/dev/kvm","path":"/dev/kvm","mode":"0666"}'
+    if [ "$MOCK_DEVICE_LIST_PADDING" = 1 ]; then printf ',"fixture-device-%05d":{}' {1..10000}; fi
     printf '}}\n' ;;
   'config device set')
     [ "$5" = eth0 ] && [ "$6" = ipv4.address=10.80.0.10 ] || exit 90
@@ -89,6 +85,11 @@ case "${1:-} ${2:-} ${3:-}" in
       security.nesting) printf 'true\n' ;;
       security.syscalls.intercept.bpf | security.syscalls.intercept.bpf.devices) ;;
       user.subyard.vm_cpu_weight) printf '%s\n' "${VM_CPU_WEIGHT:-}" ;;
+      user.subyard.managed) printf 'true\n' ;;
+      user.subyard.initialized) printf 'false\n' ;;
+      user.subyard.ever_initialized) printf '%s\n' "${MOCK_EVER_INITIALIZED-true}" ;;
+      volatile.last_state.power) printf '\n' ;;
+      volatile.uuid) printf '11111111-1111-1111-1111-111111111111\n' ;;
       raw.qemu.conf) cat "$MOCK_STATE_DIR/raw.qemu.conf" ;;
       raw.qemu*) ;;
       *) exit 90 ;;
@@ -133,6 +134,8 @@ case "${1:-} ${2:-} ${3:-}" in
       *'/virtio_balloon/'*) printf '000001\n' ;;
       *'systemd-tmpfiles --create'*) cat >/dev/null; exit "$MOCK_REPORTING_EXIT" ;;
       *'rule-missing-or-unsafe'*) printf 'ready\n' ;;
+      *'sh -s -- apply' | *'sh -s -- check') cat >/dev/null ;;
+      */usr/share/zoneinfo/*) ;;
       *'ip -4 -o address show'*) printf '2: eth0    inet 10.80.0.10/24 brd 10.80.0.255 scope global eth0\n' ;;
       *) exit 90 ;;
     esac ;;
@@ -220,6 +223,13 @@ for YARD_KIND in container vm; do
     ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to remove a route mount'
   fi
 
+  # Only an instance whose init never finished gets the first boot of a new yard. A copied yard
+  # has no recorded power state either.
+  ! grep -Fq 'sh -s -- apply' "$MOCK_INCUS_LOG" || fail "$YARD_KIND treated a finished yard as a new one"
+  : > "$MOCK_INCUS_LOG"
+  MOCK_EVER_INITIALIZED='' run_create
+  grep -Fq 'sh -s -- apply' "$MOCK_INCUS_LOG" || fail "$YARD_KIND left the first boot of a new yard unfinished"
+
   # Core attaches /dev/kvm only for nested VMs: a running container yard detaches an earlier
   # release's kvm device live and re-attaches the declared profile device with its own settings.
   if [ "$YARD_KIND" = container ]; then
@@ -249,6 +259,13 @@ for YARD_KIND in container vm; do
     run_create
     [ ! -e "$MOCK_STATE_DIR/device-kvm" ] || fail 'repeated stage kept the core kvm device'
   fi
+
+  # An unreadable device map stops the stage before any device is added or removed.
+  touch "$MOCK_STATE_DIR/devices-unreadable"
+  : > "$MOCK_INCUS_LOG"
+  if run_create; then fail "$YARD_KIND took an unreadable device map for no devices"; fi
+  ! grep -Eq '^config device (add|remove) ' "$MOCK_INCUS_LOG" || fail "$YARD_KIND changed devices after a failed read"
+  rm "$MOCK_STATE_DIR/devices-unreadable"
 
   # Change one limit without rewriting the matching one.
   reset_state RUNNING 1 4GiB

@@ -144,10 +144,7 @@ func (service Service) HostSyncHistory(ctx context.Context, params SyncHistoryPa
 	if params.Limit != nil {
 		limit = *params.Limit
 	}
-	files := map[string]string{}
-	for _, mapping := range config.SyncableFileMappings(service.Loaded) {
-		files[mapping.Relative] = mapping.Name
-	}
+	files := service.historyFiles()
 	page, err := configsync.ReadHistory(ctx, checkout, state, params.Range, params.Offset, limit, slices.Sorted(maps.Keys(files)))
 	if ctx.Err() != nil {
 		return result, ctx.Err()
@@ -172,6 +169,38 @@ func (service Service) HostSyncHistory(ctx context.Context, params SyncHistoryPa
 		result.Commits = append(result.Commits, entry)
 	}
 	return result, nil
+}
+
+// SyncIncoming describes a fast-forward from the head to the upstream: at most
+// limit of its commits, newest first, and their combined change on this host.
+func (service Service) SyncIncoming(ctx context.Context, checkout string, state configsync.HistoryState, hostID string, limit int) ([]SyncHistoryCommit, SyncHistoryCommit, error) {
+	files := service.historyFiles()
+	assets := slices.Sorted(maps.Keys(files))
+	page, err := configsync.ReadHistory(ctx, checkout, state, "incoming", 0, limit, assets)
+	if err != nil {
+		return nil, SyncHistoryCommit{}, err
+	}
+	change, err := configsync.ReadIncomingChange(ctx, checkout, state, assets)
+	if err != nil {
+		return nil, SyncHistoryCommit{}, err
+	}
+	change.Files = slices.DeleteFunc(change.Files, func(file configsync.HistoryFile) bool {
+		return file.Source.HostID != "" && file.Source.HostID != hostID
+	})
+	var commits []SyncHistoryCommit
+	for _, commit := range page.Commits {
+		commits = append(commits, service.historyCommit(commit, hostID, files))
+	}
+	return commits, service.historyCommit(change, hostID, files), nil
+}
+
+// historyFiles names the file setting of each versioned file.
+func (service Service) historyFiles() map[string]string {
+	files := map[string]string{}
+	for _, mapping := range config.SyncableFileMappings(service.Loaded) {
+		files[mapping.Relative] = mapping.Name
+	}
+	return files
 }
 
 func (service Service) historyCommit(commit configsync.HistoryCommit, hostID string, files map[string]string) SyncHistoryCommit {

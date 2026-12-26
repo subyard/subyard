@@ -99,6 +99,16 @@ stop_holder_child() {
   wait "$root" >/dev/null 2>&1 || true
 }
 
+# broker_client STATE COMMAND... runs the agent client against this fixture's broker.
+broker_client() {
+  local state="$1"
+  shift
+  env SUBYARD_E2E_STATE_DIR="$STATE_PARENT/$state" SUBYARD_E2E_YARD="$YARD" SUBYARD_E2E_PROJECT_YARD="$YARD" \
+    SUBYARD_E2E_PROJECT_LABEL=Subyard SUBYARD_E2E_WORKSPACES_ROOT="$(dirname "$(dirname "$ROOT")")" \
+    SUBYARD_E2E_ROUTE_REGISTRY="$SUBYARD_HOME/e2e/routes" SUBYARD_E2E_BASTION_IDENTITY="$SUBYARD_HOME/e2e/id_ed25519" \
+    bash "$ROOT/config/profiles/test-vms-client/skills/subyard-test-vms/client.sh" "$@"
+}
+
 hold_lease() (
   local client="$1" purpose="$2" requested_slot="$3" ready_temp
   export SUBYARD_E2E_STATE_DIR="$STATE_PARENT/$client"

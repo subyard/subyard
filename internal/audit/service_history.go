@@ -8,50 +8,30 @@ import (
 )
 
 const (
-	ServiceHistorySchema    = "yard.service-history.v1"
+	ServiceHistorySchema    = "yard.service-updates.v1"
 	ServiceHistoryRetention = 30
-	// ServiceLiveWorkLimit bounds the live work kept with one event.
-	ServiceLiveWorkLimit  = 64
-	maxServiceRecordBytes = 32 << 10
+	maxServiceRecordBytes   = 32 << 10
 )
 
-// ServiceEvent is one thing the owner did to a profile infrastructure service
-// runtime: a release recreation that ran, failed or was declined because of
-// its live work. LiveWork lists the work it interrupted or kept.
+// ServiceEvent is an in-place release update of a profile infrastructure
+// service runtime that failed before it changed the runtime.
 type ServiceEvent struct {
 	SchemaVersion string `json:"schema"`
 	EventID       string `json:"eventId"`
 	OperationID   string `json:"operationId"`
 	Service       string `json:"service"`
 	Yard          string `json:"yard"`
-	// YardID is the service yard's stable ID, which the next release records;
-	// this release reads it and keeps matching by name.
-	YardID          string            `json:"yardId,omitempty"`
-	Action          string            `json:"action"`
-	Reason          string            `json:"reason"`
-	Status          string            `json:"status"`
-	ErrorCode       string            `json:"errorCode,omitempty"`
-	TargetRelease   string            `json:"targetRelease,omitempty"`
-	At              time.Time         `json:"at"`
-	LiveWork        []ServiceLiveWork `json:"liveWork"`
-	OmittedLiveWork int               `json:"omittedLiveWork,omitempty"`
+	// YardID is the service yard's stable ID, which survives a rename.
+	YardID        string    `json:"yardId,omitempty"`
+	ErrorCode     string    `json:"errorCode"`
+	TargetRelease string    `json:"targetRelease"`
+	At            time.Time `json:"at"`
 }
 
-// ServiceLiveWork is one item of a service's live work. Yard, when set, is the
-// yard the item belongs to, and YardID its stable ID when the owner knows it;
-// publication shows the item only to that yard, by ID when both sides have
-// one and by name otherwise, so a renamed yard keeps its items.
-type ServiceLiveWork struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	State string `json:"state"`
-	Yard  string `json:"yard,omitempty"`
-	// YardID is the item's yard stable ID, which the next release records.
-	YardID string `json:"yardId,omitempty"`
-}
-
-// ServiceHistory keeps the newest service events under logs/services of the
-// Subyard data home. Only the owner writes it.
+// ServiceHistory keeps the newest service events under logs/service-updates of
+// the Subyard data home. Only the owner writes it. Releases up to 0.42 keep
+// events of another form in logs/services and refuse the whole history over one
+// they do not know, so neither side reads the other's.
 type ServiceHistory struct {
 	Home string
 	Now  func() time.Time
@@ -67,9 +47,6 @@ func (history ServiceHistory) Record(event ServiceEvent) error {
 		return err
 	}
 	event.SchemaVersion, event.EventID, event.At = ServiceHistorySchema, "event-"+id[len("attempt-"):], history.now()
-	if event.LiveWork == nil {
-		event.LiveWork = []ServiceLiveWork{}
-	}
 	if !validServiceEvent(event) {
 		return errors.New("service history record is invalid")
 	}
@@ -84,7 +61,7 @@ func (history ServiceHistory) Read(limit int) ([]ServiceEvent, error) {
 func (history ServiceHistory) store() attemptStore[ServiceEvent] {
 	return attemptStore[ServiceEvent]{
 		home: history.Home, label: "service history",
-		directory: "services", lock: ".services.lock", temp: ".service-*.tmp",
+		directory: "service-updates", lock: ".service-updates.lock", temp: ".service-update-*.tmp",
 		retention: ServiceHistoryRetention, maxBytes: maxServiceRecordBytes,
 		identity: func(event ServiceEvent) (string, time.Time) { return event.EventID, event.At },
 		valid:    validServiceEvent,
@@ -99,32 +76,7 @@ func (history ServiceHistory) now() time.Time {
 }
 
 func validServiceEvent(event ServiceEvent) bool {
-	if event.SchemaVersion != ServiceHistorySchema || !safeHistoryID(event.EventID) || !safeHistoryID(event.OperationID) ||
-		!domain.SafeName(event.Service) || !domain.SafeName(event.Yard) || event.YardID != "" && !domain.YardIDShape(event.YardID) || event.At.IsZero() ||
-		event.Action != "recreate" || event.Reason != "release-update" ||
-		len(event.LiveWork) > ServiceLiveWorkLimit || event.OmittedLiveWork < 0 || event.LiveWork == nil {
-		return false
-	}
-	switch event.Status {
-	case "success", "failure", "declined":
-	default:
-		return false
-	}
-	if event.ErrorCode != "" && !safeHistoryToken(event.ErrorCode) ||
-		event.TargetRelease != "" && !safeHistoryID(event.TargetRelease) {
-		return false
-	}
-	for _, item := range event.LiveWork {
-		if !ValidLiveWork(item) {
-			return false
-		}
-	}
-	return true
-}
-
-// ValidLiveWork applies the token rule that publication shares with the guest
-// reader to one live work item.
-func ValidLiveWork(item ServiceLiveWork) bool {
-	return safeHistoryToken(item.Kind) && safeHistoryToken(item.ID) && safeHistoryToken(item.State) &&
-		(item.Yard == "" || domain.SafeName(item.Yard)) && (item.YardID == "" || domain.YardIDShape(item.YardID))
+	return event.SchemaVersion == ServiceHistorySchema && safeHistoryID(event.EventID) && safeHistoryID(event.OperationID) &&
+		domain.SafeName(event.Service) && domain.SafeName(event.Yard) && (event.YardID == "" || domain.YardIDShape(event.YardID)) &&
+		safeHistoryToken(event.ErrorCode) && safeHistoryID(event.TargetRelease) && !event.At.IsZero()
 }

@@ -392,7 +392,7 @@ They record the change in ENVIRONMENT_PROFILES_ADD or ENVIRONMENT_PROFILES_REMOV
 --scope host or shared records it at that level instead; both reach only the yard default. --git saves it in the registered settings repository, so that shared additions and removals reach your other machines. The profile's service changes only in this yard.
 List shows which settings level selects or removes each profile, and what it overrides.
 Enable offers missing setup interactively. Setup prepares the owner connection separately, even while the yard is stopped.
-Run setup on the owner host. --yes and non-interactive commands require an existing protected connection.
+Run setup on the owner host. --yes and non-interactive commands require an existing protected connection. Programs give the setup fields with --field NAME=VALUE over yard rpc --protected-input.
 Disable preserves shared credentials. Status reports selection, connection and observed runtime; --json applies only to list and status.
 ```
 
@@ -401,7 +401,7 @@ Disable preserves shared credentials. Status reports selection, connection and o
 inspect, author, sync and reconcile Subyard settings.
 
 ```text
-Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git] | status [--all-local] | apply [--all-local] [--yes] | sync <command>
+Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-local] [--json] | repair-alias SETTING VALUE ... --scope <scope> --local [--check] [--yes] | reduce-selection SETTING VALUE --scope <scope> --local [--check] [--yes] | set|unset|import|edit ... --scope <scope> [--local|--git [--pull]] | status [--all-local] | apply [--all-local] [--yes] | sync <command>
   fields  list the typed public settings contract (read-only)
   show    explain effective Subyard settings and their sources (read-only)
   paths   list configuration sources and storage roles (read-only)
@@ -410,6 +410,7 @@ Usage: yard config fields [SETTING] | show [SETTING] | paths | validate [--all-l
   repair-alias  canonicalize one to four explicit non-sensitive alias choices in one local scalar file; release readiness requires a separate assessment
   set     save SETTING VALUE pairs in one atomic local write (default/--local) or one commit and push (--git)
   unset   remove a local scalar override or a Git assignment (--git)
+          --pull  with set|unset --git: when the checkout is only behind, receive the new commits in the same plan
   import  save a typed file locally or commit/push it (--git)
   edit    edit a typed file with VISUAL/EDITOR; --git commits and pushes
   repair-registration <yard> [--check] [--yes]  preserve a shadowed flat registration in recovery

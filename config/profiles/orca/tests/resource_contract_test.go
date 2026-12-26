@@ -16,8 +16,8 @@ func TestShippedResourceContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if definition, _ := registry.Lookup("orca"); !slices.Equal(definition.PlanVerbs, []string{"up", "restart", "sync", "down", "remove"}) ||
-		definition.Client == nil || definition.Client.Kind != resource.ClientPairingLink {
+	if definition, _ := registry.Lookup("orca"); !slices.Equal(definition.PlanVerbs, []string{"up", "pair", "restart", "sync", "down", "remove"}) ||
+		definition.Client == nil || *definition.Client != (resource.ClientContract{Kind: resource.ClientPairingLink, Verb: "pair"}) {
 		t.Fatalf("Orca plan verbs %v, client %+v", definition.PlanVerbs, definition.Client)
 	}
 	profilecontract.CheckResourceProfileContract(t, root, "orca", []profilecontract.ResourceActionExpectation{

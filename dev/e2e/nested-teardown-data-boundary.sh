@@ -516,8 +516,8 @@ assert_outer_vm_ssh_address() {
   [ -n "$foreign" ] || die "$stage: foreign IPv4 fixture is missing"
   [ "$eth0" != "$foreign" ] || die "$stage: primary and foreign interfaces share an IPv4"
   [ "$pinned" = "$eth0" ] || die "$stage: eth0 pinned $pinned instead of $eth0"
-  ! incus config device list "$OUTER_INSTANCE" --project "$OUTER_PROJECT" \
-    | grep -x ssh >/dev/null || die "$stage: unsupported Incus VM proxy device is still attached"
+  incus query "/1.0/instances/$OUTER_INSTANCE?project=$OUTER_PROJECT" \
+    | jq -e '.devices | has("ssh") | not' >/dev/null || die "$stage: unsupported Incus VM proxy device is still attached"
   relay_unit="subyard-ssh-relay-$ssh_port.socket"
   relay_service="/etc/systemd/system/subyard-ssh-relay-$ssh_port.service"
   systemctl is-active --quiet "$relay_unit" \

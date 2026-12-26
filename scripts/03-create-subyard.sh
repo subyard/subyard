@@ -24,7 +24,7 @@ subyard_require_engine_context
 . "$SCRIPT_DIR/lib/instance-create.sh"
 subyard_instance_defaults
 
-device_exists() { incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null | grep -Fx -- "$1" >/dev/null; }
+device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
 device_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
 instance_get() { incus config get "$YARD_INSTANCE_NAME" "$1" "${PROJ[@]}" 2>/dev/null || true; }
 # Collects every independent raw QEMU refusal of a VM yard, then fails once.
@@ -125,7 +125,7 @@ undeclared_service_routes() {
     case "$root" in '' | /* | *..* | *[!a-z0-9/_-]*) die "unsafe service route root '$root'" ;; esac
     wanted+=("$(service_route_device "$root")")
   done
-  names="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" || die 'could not list yard devices'
+  names="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" || die 'could not list yard devices'
   while IFS= read -r name; do
     case "$name" in subyard-*-routes) ;; *) continue ;; esac
     [[ " ${wanted[*]} " == *" $name "* ]] && continue
@@ -230,17 +230,26 @@ if incus info "$YARD_INSTANCE_NAME" "${PROJ[@]}" >/dev/null 2>&1; then
     incus config set "$YARD_INSTANCE_NAME" security.nesting true "${PROJ[@]}"
     ok "reconciled security.nesting=true"
   fi
+  # An init interrupted before the first start left a new guest: finish its first boot below.
+  # A copied or moved instance has no recorded power state either, but it can hold a finished yard.
+  if power_never_initialized "$INCUS_PROJECT" "$YARD_INSTANCE_NAME"; then
+    last_power="$(incus config get "$YARD_INSTANCE_NAME" volatile.last_state.power "${PROJ[@]}")" \
+      || die 'could not read whether the yard has ever started'
+    [ -n "$last_power" ] || created=1
+  fi
 else
   subyard_instance_identity_flags
   if yard_instance_create; then
     created=1
-    created_uuid=$(incus config get "$YARD_INSTANCE_NAME" volatile.uuid "${PROJ[@]}")
-    [ -n "$created_uuid" ] || die 'new yard identity is unavailable'
   else
     rc=$?
     printf 'image lookup or instance creation failed (exit %s)\n' "$rc" >&2
     exit "$rc"
   fi
+fi
+if [ "$created" = 1 ]; then
+  created_uuid=$(incus config get "$YARD_INSTANCE_NAME" volatile.uuid "${PROJ[@]}")
+  [ -n "$created_uuid" ] || die 'new yard identity is unavailable'
 fi
 vm_storage_check_device_boundary true \
   || die 'existing instance has an unexpected effective host device or root disk override'
@@ -446,15 +455,9 @@ if [ "$YARD_KIND" = container ] && [ "${NESTED_E2E_VMS:-0}" != 1 ] && device_exi
   # keeps a node of its own in the running yard. It is detached before kvm: an interruption
   # before kvm goes repeats this stage, and one after it leaves a missing profile device that the
   # extras stage re-attaches.
-  kvm_listed="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" \
-    || die "could not list the yard's devices"
   kvm_devices_json="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" | jq -c .devices)" \
     || die "could not read the yard's /dev/kvm devices"
-  kvm_others=()
-  while IFS= read -r name; do
-    [ "$name" != kvm ] && [ "$(device_get "$name" type)" = unix-char ] \
-      && [ "$(device_get "$name" source)" = /dev/kvm ] && kvm_others+=("$name")
-  done <<<"$kvm_listed"
+  mapfile -t kvm_others < <(jq -r 'to_entries[] | select(.key != "kvm" and .value.type == "unix-char" and .value.source == "/dev/kvm") | .key' <<<"$kvm_devices_json")
   for name in ${kvm_others[@]+"${kvm_others[@]}"}; do
     incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
   done
@@ -518,7 +521,7 @@ if [ "$YARD_KIND" = vm ]; then
   agent_rc=0
   incus_wait_yard_agent "${boot_wait[@]}" || agent_rc=$?
   # The first in-guest reboot of a new VM makes Incus replace QEMU, and Incus can
-  # lose that restart and leave the VM STOPPED. Start a VM created by this
+  # lose that restart and leave the VM STOPPED. Start a VM first booted by this
   # invocation once more; never restart an existing yard on the operator's behalf.
   if [ "$agent_rc" = 3 ] && [ "$created" = 1 ]; then
     warn "new VM '$YARD_INSTANCE_NAME' stopped during its first boot; starting it once more"
@@ -529,7 +532,7 @@ if [ "$YARD_KIND" = vm ]; then
   [ "$agent_rc" = 0 ] || power_guest_start_failed "$INCUS_PROJECT" "$YARD_INSTANCE_NAME" "$AGENT_WAIT_ERROR" \
     || die "$POWER_ERROR"
 fi
-# Only a guest created by this invocation has no admitted user workload. Apply
+# Only a guest that never ran before this invocation has no admitted user workload. Apply
 # the base policy and finish its first boot before provisioning can publish READY.
 # An existing guest is never restarted to change its temporary storage.
 if [ "$created" = 1 ]; then

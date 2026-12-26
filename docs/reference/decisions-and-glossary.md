@@ -389,7 +389,7 @@ prepared-command pipeline owns canonical args/context/typed state/plan/execute/c
 RPC share prepare/execute; direct boundary owns preview/prompt/audit, RPC bounded single-use
 storage and wire errors. New public mutating commands enter this pipeline or have an explicit
 dedicated non-RPC reason. Sessions and generic profile resources retain their own workflows; a
-credential value uses the protected-input stream. No plugin framework/reflection/generic DAG/second command allowlist
+credential value and a pairing link use the protected-input stream. No plugin framework/reflection/generic DAG/second command allowlist
 is needed.
 
 Policy follows actual effect, blast radius, and recovery: exactly never, prompt-default-yes, or
@@ -406,11 +406,7 @@ An update lists each pending disk-/tmp restart before this confirmation, includi
 process and connection loss, `/tmp` reset and persistent-data retention. `--yes` prints the
 same list and answers the one prompt; stopped yards are not booted by update. That consent is
 the operator's decision to interrupt connected sessions: the stop guard still fences and reports
-them but does not refuse. The one exception is a profile service recreation whose runtime has live
-work when it is stopped: the stage asks a separate question with default no; `--yes` answers it yes,
-while no, EOF or a non-terminal keep that runtime and let the rest of the update continue. Under a
-0.34.0 controller, which sends no `--yes` signal, the engine asks on a terminal and otherwise answers
-yes, since that controller needs `--yes` for a non-interactive update.
+them but does not refuse.
 The update prompt keeps the action's default,
 because a superseded controller validates a release plan's recovery class against its own registry.
 A profile runtime's stated restart consequence follows the same rule. For a stopped pending yard, run
@@ -441,11 +437,15 @@ durable release/config authorization survives outer plan expiry/disconnect.
 Protected input never enters an RPC frame, argument, environment, audit, log or error. `yard rpc
 --protected-input` carries one operation on one stream: the owner shows the exact plan, takes its
 digest as the confirmation, only then asks for the announced number of raw bytes, and executes once.
-It admits only the operations that read such a value, through the admission of the RPC session, and
+It admits only the operations that read such a value (credential values and the credential of a new
+profile connection, whose nonsecret fields are ordinary plan arguments), through the admission of the RPC session, and
 the owner issues every deadline. Until the operation reads the value under its lock, a lost client, a
 signal or a deadline stores nothing; from then on nothing cuts the write. A client that lost the
 result must treat it as unknown and read the current state first: a new stream is a new operation and
-can store the value again. A remote client uses the owner's pinned SSH connection, and the value is
+can store the value again. The link of an app goes the other way on the same stream: only after the
+operation and its verification succeeded, once, as raw bytes, and only for a Tailscale address; a
+failure after the app began to restart is unknown, never success. The verb that issues the link is
+the only `external-change` action that `PLAN_VERBS` admits. A remote client uses the owner's pinned SSH connection, and the value is
 stored on that owner. SSH key passphrases keep their own workflow.
 
 A v1 operation step fact has a 512-byte limit. Init keeps readable paths when they fit and
@@ -641,14 +641,22 @@ no per-VM resident/PSS probes/new persisted schema. Unknown download/peak measur
 reported as zero/measured limits. Ordinary smoke requests one standard VM; pair only for
 both-guest checks. See [Test VMs](../test-vms.md).
 
-Release updates recreate a registered test-VM broker whose engine changed, after proving its exact
-registration; its leases, VMs and open sessions end. An idle broker is recreated under the update's
-consent. Provisioning, held or draining leases and established SSH connections are live work, as
-is an unreadable list: the operator answers a separate default-no question, and a no keeps the
-previous broker for that update.
-Base images are not preserved across the recreation: they live in the deleted nested Incus project.
-Settings and other drift with an unchanged engine are repaired in place.
-Refused, unproven or failed reads never tear anything down. The pre-v0.11 test yard name
+Release updates change a registered test-VM broker in place, after proving its exact registration,
+and never delete its yard. Deleting it lost every lease and base image and left no broker when the
+packages could not be downloaded again. Everything that can fail without the new engine, above all
+the package download, runs before the executable is replaced and keeps the working broker; the
+revision is recorded last, so a repeat completes an interrupted update. The broker units only want
+`incus.service`: with `Requires=`, a package upgrade that restarts Incus stopped the broker, whose stop
+drains every lease. Before the upgrade, new leases are refused and running acquires finish, so it breaks
+none; requests for held leases are answered meanwhile, because the store is locked only for the check.
+New leases use the new engine and base at once, held ones keep theirs, and the reaper removes the old
+base after its last lease. A change of a stored format needs a forward migration.
+Nothing an update does ends a lease or session, so it asks no question about them.
+The engine revision is a digest of the broker's own Go sources, embedded at build, and
+`provision.sh`; it leaves out the version and shared packages, so a release that changes neither
+only replaces the broker's executable. `scripts/lib/download.sh` is left out because it only
+transports packages, and base recipes because they are installed beside a working broker.
+Refused, unproven or failed reads change nothing. The pre-v0.11 test yard name
 `e2e-yard` is reserved: release activation matches it by name, skips it and warns with its
 recreation commands, so an ordinary yard must not use that name.
 
@@ -735,7 +743,7 @@ consumer file prevents mixing IDs and keys across revisions; local paths and tra
 are excluded. Existing PEM-only entries migrate through ordinary init, preserving local-only scope.
 
 Long-lived App private keys/PATs/refresh tokens stay on owner in protected encrypted-ledger
-consumer. Short-lived installation token may enter L1 command environment without Git/gh
+consumer; a desktop client may deliver a new App key to it once over protected input and keeps nothing. Short-lived installation token may enter L1 command environment without Git/gh
 auth-store persistence, remaining valid until GitHub expiry (up to an hour), not revoked at
 command completion. Installed App permissions/repositories define scope. Per-call approval/typed
 operation allowlists/hard push boundary are outside current credential contract; agent
@@ -786,7 +794,8 @@ catalogs rather than polling worktree.list; periodic discovery does not run sett
 convergence.
 
 Project-action per-repo errors yield warnings without aborting unrelated work; explicit sync
-fails on incomplete registration, status explains cause. Restart never emits pairing capability
+fails on incomplete registration, status explains cause. Restart never emits pairing capability;
+`pair` gives it to the terminal or once to a client over the protected stream;
 but stock startup may recreate protected unused offer; existing grants/state/projects survive,
 unused copied offer may expire. Stock shutdown can kill PTY/agent process trees, so preserved
 layouts/grants do not promise running-process preservation. Restart/update follows completed
@@ -929,7 +938,7 @@ contracts; profile-specific acceptance belongs to profile and must remain releas
 Test VMs are an explicit core exception: the `testvmsruntime` adapter stays in core while the
 `test-vms` and `test-vms-client` profiles own their packages and tests. The broker is the same
 engine binary reached through hidden `_test-vms-*` commands, it relies on host systemd units, and
-release updates recreate it when its engine changes (#193). An architecture test pins the
+release updates change it in place (#193). An architecture test pins the
 adapter's current importers, so no new core code depends on it.
 
 Hermes profile is substrate only: users/permissions/network/persistence/generic OS

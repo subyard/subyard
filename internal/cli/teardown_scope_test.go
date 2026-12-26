@@ -690,6 +690,16 @@ func TestLifecycleOnlyManagedPathsWaitForInstallationCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The service histories of this and of earlier releases.
+			var histories []string
+			for _, name := range []string{"services", "service-updates"} {
+				path := filepath.Join(loaded.Context.Paths.DataHome, "logs", name, "events.jsonl")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, path, []byte("{}\n"), 0o600)
+				histories = append(histories, path)
+			}
 			namespaces, scoped, err := fullRootNamespaces(loaded.Context.Paths.DataHome, uninstall.Installation{DataHome: loaded.Context.Paths.DataHome}, execution, definitions)
 			if err != nil || !scoped {
 				t.Fatal("installation namespace assessment", err)
@@ -724,6 +734,11 @@ func TestLifecycleOnlyManagedPathsWaitForInstallationCleanup(t *testing.T) {
 				}
 				if _, err := os.Stat(route); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("installation-owned path remains", err)
+				}
+				for _, path := range histories {
+					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("a service history remains", err)
+					}
 				}
 			}
 			if body, err := os.ReadFile(peer); err != nil || string(body) != "preserve until owning phase" {

@@ -1420,8 +1420,8 @@ perform unrelated activation work. When several yards drift, use `--all-local` t
 Use the typed persistent writers to save locally or in Git:
 
 ```sh
-yard config set <SETTING> <VALUE> [<SETTING> <VALUE> ...] --scope shared|host|yard [--local | --git]
-yard config unset <SETTING> --scope shared|host|yard [--local | --git]
+yard config set <SETTING> <VALUE> [<SETTING> <VALUE> ...] --scope shared|host|yard [--local | --git [--pull]]
+yard config unset <SETTING> --scope shared|host|yard [--local | --git [--pull]]
 yard config import <FILE_SETTING> <path> --scope shared|host|yard [--local | --git]
 yard config edit <FILE_SETTING> --scope shared|host|yard [--local | --git]
 ```
@@ -1654,8 +1654,7 @@ managed local file, complete this migration with `yard config sync` for a regist
 `yard config sync <checkout>` for an existing committed checkout imported directly. Restore that
 checkout first if it is unavailable. Sync prints its plan and requires confirmation; `--yes`
 provides explicit automation consent. Neither `--apply` nor a network pull is needed to separate
-the storage roles. Test-yard recreation guidance includes this prerequisite only while the old
-Git ownership remains. Runtime rollback verifies
+the storage roles. Runtime rollback verifies
 that the retained release supports the installed Git cache before planning or executing the rollback.
 
 Release installation and migration never ask for a Git URL or require network access. Connect the
@@ -1751,6 +1750,15 @@ resolve conflicts.
 Git scalar edits require a clean checkout at its upstream commit and a cache that matches
 the source outside the selected edit. Publish or reconcile pending checkout changes separately.
 Run `yard config sync pull` to reconcile any other differences before retrying the edit.
+
+When other hosts published changes and this checkout is only behind, an edit is refused, also with
+`--yes`. With `--pull`, `config set --git` and `config unset --git` receive those commits and save
+your change on top of them under one confirmation. The plan lists the received commits, the settings
+they change on this host with the time each takes effect, and a received value that yours replaces.
+Received changes pass the checks of `config sync pull`. Your value must also be valid with the settings
+this host has now; if it needs a received one, run `yard config sync pull` first. A checkout that is
+dirty, diverged or has unpublished commits is still refused, and so is a cache that differs from the
+checkout. If the push fails, your commit stays in the checkout; publish it with `yard config sync push`.
 
 `sync pull`, `sync push` and typed writers with `--git` fetch the upstream once to plan. A change
 fetches it once more after confirmation, before its first write, and fails if the upstream moved;

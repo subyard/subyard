@@ -167,7 +167,13 @@
         },
         "params": {
           "type": "object",
-          "properties": {},
+          "properties": {
+            "yard": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          },
           "required": [],
           "additionalProperties": false
         }
@@ -183,6 +189,25 @@
       "properties": {
         "method": {
           "const": "settings.validate"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "settings.applied"
         },
         "params": {
           "type": "object",
@@ -259,6 +284,25 @@
       "properties": {
         "method": {
           "const": "host.check"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "network.status"
         },
         "params": {
           "type": "object",

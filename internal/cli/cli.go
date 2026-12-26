@@ -186,12 +186,6 @@ type callState struct {
 	// initDefaultIsolation lets yard init, as the operator runs it, turn
 	// isolation on for a new host.
 	initDefaultIsolation bool
-	// migrationOperatorInput is the descriptor of the operator terminal a
-	// release engine receives with its grant, for the live work question only.
-	migrationOperatorInput int
-	// operationAssumeYes is the confirmed command's --yes, which a release
-	// controller passes on to its engine.
-	operationAssumeYes bool
 	// configConsent is the consent an in-process init --configs child of a
 	// confirmed config apply writes with.
 	configConsent *ports.ConfigConsent
@@ -245,17 +239,6 @@ func (cli *CLI) rpcOperation(operationID string) *CLI {
 }
 
 func (cli *CLI) runReleaseTransitionYardCommand(
-	ctx context.Context,
-	yard string,
-	output io.Writer,
-	arguments ...string,
-) error {
-	return cli.runReleaseTransitionYardCommandIO(
-		ctx, yard, output, output, arguments...,
-	)
-}
-
-func (cli *CLI) runReleaseTransitionYardCommandIO(
 	ctx context.Context,
 	yard string,
 	stdout io.Writer,
@@ -1507,7 +1490,6 @@ func (cli *CLI) freshMigrationEnvironment(
 		switch name {
 		case "E2E_VM_TTL_MINUTES",
 			"SUBYARD_CONFIG_DIR",
-			serviceLiveWorkAssumeYes,
 			"SUBYARD_CONFIG_LOADED",
 			"SUBYARD_DISPATCH_ARG0",
 			"SUBYARD_DISPATCH_COMMAND",
@@ -1620,8 +1602,6 @@ func (prompt streamPrompt) Confirm(ctx context.Context, request domain.Confirmat
 				return false, err
 			}
 			return accepted, promptErr
-		case descriptorReader:
-			return prompt.confirmDescriptor(ctx, request, label, int(input))
 		}
 	}
 	return prompt.confirmInput(ctx, request, label, prompt.input)
@@ -2684,6 +2664,9 @@ type rpcHandler struct {
 	loaded              config.Loaded
 	plansMu             sync.Mutex
 	historyMu           sync.Mutex
+	appliedOnce         sync.Once
+	appliedSlot         chan struct{}
+	appliedReads        sync.Map // yards whose comparison has not returned
 	plans               map[string]*preparedCommand
 	exactPlans          map[string]appoperation.ExactPlan
 	activeProjectCopies map[string]activeProjectCopy
@@ -3056,7 +3039,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		if handler.input != nil {
 			// A repair inspects the release again in Execute, which a process that
-			// holds a value cannot do. No keys operation is one.
+			// holds a value cannot do. No operation of this stream is one.
 			if planned.gateRecord.repair() || planned.gatePlanned != nil {
 				return nil, operationRPCError(rpcMutationGateFailedCode, errors.New("the release needs repair first; run yard migrate --check"))
 			}
@@ -3223,10 +3206,13 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		return boundedOwnerQuery(handler.prepareSession(ctx, params))
 	case rpc.MethodSettingsList:
-		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+		var params struct {
+			Yard *string `json:"yard"`
+		}
+		if err := decodeRPCParams(call.Params, &params); err != nil {
 			return nil, err
 		}
-		query, err := handler.currentOwnerQuery()
+		query, err := handler.localYardQuery(params.Yard)
 		if err != nil {
 			return nil, err
 		}
@@ -3236,6 +3222,11 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.settingsValidate())
+	case rpc.MethodSettingsApplied:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.settingsApplied(ctx))
 	case rpc.MethodAccessList:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
@@ -3251,6 +3242,11 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, err
 		}
 		return boundedOwnerQuery(handler.hostCheck(ctx))
+	case rpc.MethodNetworkStatus:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return boundedOwnerQuery(handler.networkStatus(ctx))
 	case rpc.MethodHostSyncStatus:
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err

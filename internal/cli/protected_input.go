@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	protectedInputForms = "rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file"
+	protectedInputForms = "rpc --protected-input accepts keys add, keys rotate and keys resolve --rotate without --file, profile setup with --field, and the verb of an app that returns a link"
 	// protectedInputLimit is the largest value the credential ledger stores.
 	protectedInputLimit = 1 << 20
 )
@@ -37,7 +37,8 @@ type protectedInput struct {
 	cancel context.CancelCauseFunc
 	taken  bool
 	value  *bytes.Reader
-	obtain func() error // asks the client for the value, once the operation is admitted
+	obtain func() error     // asks the client for the value, once the operation is admitted
+	output *protectedOutput // set by an operation that returns a link and reads no value
 }
 
 func newProtectedInput(parent context.Context) *protectedInput {
@@ -72,7 +73,10 @@ func (input *protectedInput) outcome(err error) error {
 	input.mu.Lock()
 	defer input.mu.Unlock()
 	if cause := context.Cause(input.ctx); err != nil && !input.taken && cause != nil {
-		return cause
+		err = cause
+	}
+	if err != nil && input.output != nil {
+		return input.output.outcome(err)
 	}
 	return err
 }
@@ -149,7 +153,8 @@ func leaveTerminal() {
 
 // serveProtectedInput runs one operation whose value follows its confirmation
 // on the same stream: plan, confirmed digest with a byte count, input.ready,
-// the raw bytes, one result.
+// the raw bytes, one result. The bytes of a link go to the client instead, after
+// output.ready.
 func (cli *CLI) serveProtectedInput(ctx context.Context, handler *rpcHandler, session rpc.Handler) int {
 	// A client that is gone must not end this process through SIGPIPE or
 	// SIGHUP in the middle of a write; the end of the input drops it in time.
@@ -211,13 +216,21 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 		input.refuse(rpc.CodePlanStale, "operation plan expired")
 	})
 	defer expiry.Stop()
-	type inputBounds struct {
+	type bounds struct {
 		MaxBytes int `json:"maxBytes"`
 	}
-	if err := respond(rpc.Response{Type: "response", Result: struct {
+	offer := struct {
 		appoperation.ExactPlan
-		Input inputBounds `json:"input"`
-	}{exact, inputBounds{protectedInputLimit}}}); err != nil {
+		Input  *bounds `json:"input,omitempty"`
+		Output *bounds `json:"output,omitempty"`
+	}{ExactPlan: exact}
+	if input.output != nil {
+		offer.Output = &bounds{protectedOutputLimit}
+		defer input.output.close()
+	} else {
+		offer.Input = &bounds{protectedInputLimit}
+	}
+	if err := respond(rpc.Response{Type: "response", Result: offer}); err != nil {
 		return request, nil, err
 	}
 
@@ -236,12 +249,21 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 		return request, nil, &rpc.Error{Code: rpc.CodePlanNotFound, Message: "this stream plans one operation"}
 	case !confirmation.Confirmed:
 		return request, nil, &rpc.Error{Code: rpc.CodeConfirmationRequired, Message: "execute requires confirmed=true"}
+	case input.output != nil:
+		if confirmation.InputBytes != 0 {
+			return request, nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "this operation takes no inputBytes"}
+		}
 	case confirmation.InputBytes < 1 || confirmation.InputBytes > protectedInputLimit:
 		return request, nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: fmt.Sprintf("inputBytes must be from 1 to %d", protectedInputLimit)}
 	}
 	release := func() {}
 	// operation.execute checks the digest and admits the operation first.
 	input.obtain = func() error {
+		if input.output != nil {
+			expiry.Stop()
+			go input.watch(codec)
+			return nil
+		}
 		if err := protectProcess(); err != nil {
 			return &rpc.Error{Code: rpc.CodeInternal, Message: fmt.Sprintf("protect the input from memory dumps: %v", err)}
 		}
@@ -262,5 +284,8 @@ func (input *protectedInput) run(codec *rpc.Codec, handler *rpcHandler, session 
 	}
 	defer func() { release() }()
 	result, err = call(request.Params)
+	if err == nil && input.output != nil {
+		err = input.deliver(codec, respond)
+	}
 	return request, result, err
 }

@@ -883,8 +883,9 @@ func TestStatusLeavesOutOnlyTheYardsItCannotRead(t *testing.T) {
 				test.prepare(h, &s, yards)
 			}
 			status, err := s.Status(ctx, yards, test.unread...)
+			notChecked := UnreadRefusals(status.Unread, NotChecked)
 			if err != nil || status.Converged || status.Drifted != test.drifted || status.Diagnostic != test.diagnostic ||
-				len(status.Unread) != 1 || status.Unread[0].Error() != test.notChecked {
+				len(notChecked) != 1 || notChecked[0].Error() != test.notChecked {
 				t.Fatalf("status = converged %t, drifted %t, unread %v, %q, %v", status.Converged, status.Drifted, status.Unread, status.Diagnostic, err)
 			}
 		})

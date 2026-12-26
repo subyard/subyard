@@ -1582,7 +1582,7 @@ P0ORDER
     (
       set -e
       # shellcheck disable=SC2034
-      P0_CURRENT_BASE_VERSION="$P0_ORDER_VERSION" P0_OWNER_VERSION=0.11.1-p0.owner
+      P0_CURRENT_BASE_VERSION="$P0_ORDER_VERSION" P0_OWNER_VERSION=0.11.1-p0.owner OWNER_YARD_DIR="$TMP/canonical-reader"
       export SUBYARD_HOME="$TMP/canonical-reader"
       export SUBYARD_KEYS_SYSTEMD_DIR=/units SUBYARD_KEYS_TOOLS_DIR=/tools SUBYARD_POWER_LIBEXEC_DIR=/libexec
       eval "$canonical_update_source"

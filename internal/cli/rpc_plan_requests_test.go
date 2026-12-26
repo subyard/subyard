@@ -133,6 +133,7 @@ func (rpcPlanYardData) Execute(_ context.Context, _ domain.Context, request port
 // form plans completely. Keyed by fixture name, for current and released fixtures alike.
 var rpcPlanRequestsInPreparation = map[string]string{
 	"request-plan-config-sync-connect":  "configuration source checkout must not overlap",
+	"request-plan-config-set-pull":      "no source is registered",
 	"request-plan-config-sync-pull":     "no source is registered",
 	"request-plan-config-sync-push":     "no source is registered",
 	"request-plan-keys-sync":            "pinned SOPS is missing",

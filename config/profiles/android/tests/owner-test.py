@@ -56,6 +56,8 @@ elif args[:3] == ['config', 'device', 'add']:
 elif args[:3] == ['config', 'device', 'remove']:
     if state.get('device_remove_fails'):
         sys.exit('Error: failed to remove the device')
+    if state.get('device_remove_ignored'):
+        sys.exit(0)
     del state['devices'][args[4]]; state['log'].append('device-remove'); save()
 elif args[:1] == ['exec']:
     command = args[args.index('--') + 1:]
@@ -320,6 +322,18 @@ class OwnerHook(unittest.TestCase):
                 self.assertIsNone(self.record())
                 self.assertEqual(self.unit_files(), {})
                 self.assertEqual(self.hook('--check', kind=kind, selected='0').returncode, 0)
+
+    def test_a_device_that_stays_attached_fails_the_withdrawal(self):
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.update(lambda s: s.update(device_remove_ignored=True))
+        result = self.hook('--yes', selected='0')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('its port is still published', result.stderr)
+        self.assertIsNotNone(self.record())
+        self.update(lambda s: s.update(device_remove_ignored=False))
+        self.assertEqual(self.hook('--yes', selected='0').returncode, 0)
+        self.assertEqual(self.published(), (None, None, None))
+        self.assertIsNone(self.record())
 
     def test_teardown_removal_withdraws_only_the_owner_side(self):
         # The confirmed teardown plan binds the instance's config and devices; they go with it.

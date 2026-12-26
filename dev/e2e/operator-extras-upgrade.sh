@@ -39,7 +39,7 @@ yard() { owner "$launcher" -Y "$name" "$@"; }
 # Presence is decided only from a device list that was read; a failed read stops the lane.
 attached_to() { # <instance> <project> <device>
   local devices
-  devices="$(incus config device list "$1" --project "$2")" \
+  devices="$(incus query "/1.0/instances/$1?project=$2" | jq -r '.devices | keys[]')" \
     || die "cannot read the device list of $1"
   grep -Fxq "$3" <<<"$devices"
 }

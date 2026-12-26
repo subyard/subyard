@@ -309,7 +309,7 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 	if err != nil {
 		return err
 	}
-	retainShared := execution.holdShared ||
+	retainShared := execution.full ||
 		reconcileruntime.RetainsShared(loaded.Context.YardName, execution.snapshot().Registered, execution.bound, len(survivors), shared)
 	for _, original := range execution.snapshot().Resources {
 		current, exists := remaining[original.Kind+"/"+original.Pool+"/"+original.Name]

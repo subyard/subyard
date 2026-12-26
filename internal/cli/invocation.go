@@ -198,8 +198,7 @@ func (cli *CLI) selectServiceStage(inv *invocation) (int, bool) {
 			return 2, true
 		}
 	}
-	// A migration child addresses its exact yard; registration may not exist yet.
-	if inv.core && !cli.releaseTransitionChild && (family == command.FamilyService || family == command.FamilyTestVMs && !grammar.TestVMLogs(inv.args)) && !grammar.HelpRequested(inv.args) {
+	if inv.core && (family == command.FamilyService || family == command.FamilyTestVMs && !grammar.TestVMLogs(inv.args)) && !grammar.HelpRequested(inv.args) {
 		selected, arguments, selectionErr := cli.selectServiceInvocation(inv.ctx, inv.definition, inv.args)
 		if selectionErr != nil {
 			return cli.reportServiceError(grammar.JSONToken(inv.args), selectionErr), true
@@ -860,7 +859,8 @@ func (cli *CLI) dispatchStage(inv *invocation) int {
 		releaseProject()
 	}()
 	if route == domain.TargetRemoteOwner {
-		if inv.profileResource && cli.resourceExactInvocation(inv.resource, inv.args) {
+		// The owner prints a link itself: an ordinary session returns none.
+		if inv.profileResource && cli.resourceExactInvocation(inv.resource, inv.args) && !cli.resourceLinkInvocation(inv.resource, inv.args) {
 			definition := resourceCommandDefinition(inv.resource)
 			prepared, err := cli.prepareCommand(ctx, prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: inv.args, ExplicitYard: inv.explicit, ReadOnly: true})
 			if err != nil {

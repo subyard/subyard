@@ -159,11 +159,13 @@ engine compatibility surface, not a client fallback.
 | `system.snapshot`, `system.resync` | `{}` | `core-results.schema.json#/$defs/snapshot` |
 | `system.ping` | `{}` | `core-results.schema.json#/$defs/ping` |
 | `profile.list` | `{}` | `profile-list.schema.json`, capability `profile-list-v1` |
-| `settings.list` | `{}` | `settings-list.schema.json`, capability `settings-list-v1` |
+| `settings.list` | optional `yard` (capability `settings-list-yard-v1`) | `settings-list.schema.json`, capability `settings-list-v1` |
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
+| `settings.applied` | `{}` | `settings-applied.schema.json`, capability `settings-applied-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
 | `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
+| `network.status` | `{}` | `network-status.schema.json`, capability `network-status-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `resource.list` | `{}` | `resource-list.schema.json`, capability `resource-list-v1` |
 | `host.sync.history` | `range`, optional `offset`, `limit`, `refresh` | `host-sync-history.schema.json`, capability `host-sync-history-v1` |
@@ -313,6 +315,21 @@ deselection preserves installed state. Explicit `provision`/`init` is a separate
 operation. Host sync actions retain the existing configuration and credential
 operation families. The query projections add no mutation methods.
 
+With `--git`, a settings edit is refused while the owner's checkout is behind its
+upstream. With capability `config-set-pull-v1`, add the argument `--pull` to
+`config set` or `config unset` to receive those commits and save the change in one
+operation; an older engine refuses the argument. Send it only when the user agreed to
+receive changes. When the checkout is behind, the plan has a `config.sync.receive.*`
+step for each received commit (one step counts those beyond 20) and a
+`config.sync.received-setting.*` step for each setting that they change on this host,
+from `observed`, its present value here, to `desired`. Its consequence says when the
+setting takes effect, or that your value replaces the received one; then `target` also
+names the received value, and the step is `skip` when yours is already the present one. Values follow the rules of
+`host.sync.history`; a value that is not shown is described in words. A checkout that
+is up to date gives the ordinary plan. If the upstream moves after the plan,
+`operation.execute` returns `plan_stale` and changes nothing: plan again. If only the
+push fails, the change is saved in the owner's checkout; `config sync push` publishes it.
+
 ## Protected input
 
 `keys add`, `keys rotate` and `keys resolve --rotate` need a value. When it is a file
@@ -322,7 +339,7 @@ operation. Otherwise the value never enters a session: with capability
 owner's pinned SSH connection, without a terminal. One process carries one operation
 on one stream, in this order and without negotiation:
 
-1. The client sends the `operation.plan` request with `command:"keys"`, `arguments`,
+1. The client sends the `operation.plan` request with `command`, `arguments`,
    `exact:true` and `stepSchema:1`. The response is the exact plan with
    `input.maxBytes`. Its consequences name the classification and every host that can
    read the value.
@@ -343,6 +360,28 @@ sent, `plan_stale`, any other error or a lost connection means unknown: show the
 credentials and ask again; never report success and never resend by itself. A new
 stream is a new operation: `keys add` with the same label stores a second credential, so
 the client reads the current state first.
+
+With capability `profile-setup-input-v1` the stream also connects a profile whose
+`profile.list` entry has `setup`: `profile setup ID`, with one `--field NAME=VALUE` for
+every entry of `setup.fields`, and the profile's credential as the value. `title`, `instructions`
+and each field's `label` and `kind` (`numeric-string` or `positive-integer`) are for the
+client's form. `invalid_params` after the bytes means that the credential was refused and
+nothing was stored. When the result is unknown, plan `profile setup ID` without fields in an
+ordinary session: a plan without changes means connected. A connection that exists already is
+refused with its command, usually `keys rotate`, which keeps the fields. Setup does not
+select the profile; `profile enable ID` is an ordinary plan.
+
+With capability `operation-output-v1` the stream also returns a link: plan the `client.verb`
+of a `pairing-link` client from `resource.list`, with its `command`. The response has
+`output.maxBytes` instead of `input.maxBytes`, `operation.execute` has no `inputBytes`, and after
+the operation succeeded the owner sends the event `output.ready` with `outputBytes`, exactly that
+many raw bytes, and the final response. The link gives access: use it only after a successful final
+response, hand it to the application once and never store or log it. Planning is refused when the
+endpoint is not a `tailscale` one or is not assigned; the refusal names the setting. Closing
+the input cancels the operation at any time. After `operation.execute`, `plan_binding_invalid`,
+`invalid_params`, `invalid_request` and `confirmation_required` mean that nothing was changed; any
+other error or a lost connection means unknown: the app may have restarted and no link counts as
+delivered. Read `resource.list`, then plan again for a new link.
 
 The stream admits no other form, and a session refuses these with
 `interactive_or_payload_command`. An error never repeats the value
@@ -400,7 +439,8 @@ from it), `add` or `remove`. The last entry decides, the earlier ones are overri
 `ENVIRONMENT_PROFILES_REMOVE` drops the profile. For settings with `merge:union`,
 `settings.list` reports as `value` the names that all effective levels contribute.
 `hasYardPreset` reports a protected regular non-symlink shipped `yard.env`;
-it exposes no preset content or path. The native loader validates the selected
+it exposes no preset content or path. `setup` is present when a client can
+[connect the profile](#protected-input). The native loader validates the selected
 preset when planning a named yard. Dedicated and
 exclusive roles control eligibility. Convergence uses only the existing
 `profile-check` contract for selected eligible hooks in an already running yard.
@@ -420,6 +460,12 @@ the exact plan still validates scope, role, current state and action guards.
 Values, defaults and provenance values preserve native typed scalar syntax:
 multiline values may contain LF, and list values may use whitespace separators.
 Clients must retain those representations; native authoring validates their types.
+With capability `settings-list-yard-v1`, `yard` names another local yard of the same
+host; without it the answer is for the session's yard, and `yardName` says which one
+it is. One call answers for one yard. A yard that this host does not know is
+`invalid_params`, a yard whose configuration does not load
+`owner_configuration_invalid`, and a remote yard `remote_owner_required`. Take the
+names from `owner.inventory` or `settings.validate`.
 
 `settings.validate` reads the configuration sources of every local yard and checks
 them as `yard config validate --all-local` does. It also answers in an
@@ -431,6 +477,41 @@ list assignments that load but are `dead`, `deprecated` or `ignored`, with their
 setting, scope and source; `notesOmitted` counts the others. `inventoryValid:false`
 means that the local yards could not all be listed. Results carry no assigned
 values and no paths.
+
+`settings.applied` compares, for every local yard, the settings as they are
+configured now with those installed in the yard, as `yard config status --all-local`
+does. It also answers in an `owner-services` session. `tracked` names every setting
+that the comparison can cover on this host: integration, developer identity and
+profile settings, and the configuration files of the agents. For a tracked setting
+and a yard, read the row in this order:
+
+1. `differences` has the setting: the yard still has the old state.
+2. `unknown` has it: it was not compared in this yard.
+3. Neither: the yard has the configured state.
+
+About a setting outside `tracked` the answer says nothing; its `application` in
+`settings.list` says when a change takes effect. `INTEGRATION_HOST_LINKS` in `tracked`
+is no setting to edit: it is the result of `HOST_LINKS` and the selected integrations.
+The answer does not cover drift of profile runtimes.
+
+`state` is `compared`, `stopped`, `missing` (no instance) or `unreadable`. Every yard
+that was not compared has all of `tracked` in `unknown`. `reason` says why settings
+are unknown: `configuration-invalid` (see `settings.validate`), `foreign-instance` (the
+instance belongs to another yard), `incus-unavailable`, `read-failed`, `timed-out`, or
+`no-baseline`: the yard has no complete record of its installed settings, which the
+next `yard init` writes. A `compared` yard may carry `read-failed` or `no-baseline`
+for a part of its settings. It can also have unknown settings without a reason, such
+as a setting of an integration that the yard does not select.
+
+A difference has `installed` and `desired` under the rules of `settings.list`; an absent
+side is not set. With `valueAvailable:false` the setting differs, but its values are
+sensitive, a path, file content or longer than 8,192 bytes, and are not returned.
+
+The query is expensive: it runs several commands inside each running yard, usually
+taking seconds. It starts and changes nothing. It reads up to eight yards at a time,
+each for at most 20 seconds, and one query at a time per session. A yard whose earlier
+read still hangs is `timed-out` at once and is not read again until that read ends.
+Ask after a change or when the user opens the view; do not poll.
 
 `yard.readiness` returns the recorded readiness of the session's yard without
 probing it: whether the yard is `running`, and one record for the `security` check
@@ -467,7 +548,8 @@ accept it. Prepare its connection with `session.prepare` kind `ssh`, and add the
 only while `state` is `up`. A client must not assume that a machine is missing because its
 name is absent: the user can have added it under another name. `pairing-link` means that the
 application connects with a link from the resource's own pairing. `resource.list` returns
-only the endpoint; the link itself is not available over RPC yet. `endpoint` is the assigned `host`, a name or an IPv4
+only the endpoint; `verb`, when present, issues the link over [protected input](#protected-input)
+and is never in `plannable`. `endpoint` is the assigned `host`, a name or an IPv4
 address, and `port`. `route` says who reaches it: `loopback` only the owner host,
 `tailscale` the owner's tailnet. The owner reads both from its settings and does not
 resolve a name; the resource's bring-up refuses a `tailscale` host that is not the
@@ -506,6 +588,26 @@ installs besides Incus. The yard storage is reported for the session's yard, wit
 yard's SSH port is not checked. `root` says whether this session can run root steps:
 `ready`, `prompt` or `unavailable` with a reason, as `authorization` of
 [a plan's `privilege`](#exact-operations).
+
+`network.status` is the network policy of the host as `yard network status` reads it. It
+covers all local yards and changes nothing. `isolation` has the `desired` mode
+and the `applied` one. `convergence` is `converged`, `drifted` or `unknown`. `drifted` means that a
+difference was found. `unknown` means that none was found, but some yards could not be read
+or the host could not be compared with the policy: do not suggest a reconcile then. `unread` names the
+yards that could not be read with the `reason`; a yard with two reasons appears twice.
+
+`links` connect two yards in both directions. `ports` let yard `from` reach one port of yard `to`.
+`services` are the exceptions from isolation: yard `from` may also reach this port of the host's bridge address
+(`destination` `gateway`) or of a network beyond the host (`lan`); the answer does not name the address,
+so two entries can look alike. An entry with a `profile` is declared by that environment profile and
+follows it. These lists have no effect while isolation is off, and may name an unread yard by its
+stable ID. `diagnostic` explains to people a drift, a comparison that failed, or a finding that
+needs no repair.
+
+Each list has at most 1024 entries
+and each text 8192 bytes; a larger answer is refused with `query_too_large`. When
+Incus does not answer, the error is `incus_disconnected`; another failed read of the policy
+or of the list of yards is `operation_failed`.
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,
@@ -593,8 +695,8 @@ to the yard. `access.list` shows the keys that have it, and `operation.plan` of
 `fixtures/*.json` are human-readable illustrative request, response and event
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
-(lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
+(lifecycle, init with and without a bootstrap profile, provision, `config set`
+with and without `--pull`, `config unset`, `config sync`, `keys sync`, `ssh-agent lock`, `access add` and
 `revoke`, and `host add`, `remove`, `repair` and `rename`; `clone`, `remove`, `update`, `migrate`, `cleanup`, `teardown` and
 `integration enable` and `disable`; and a resource verb, on a synthetic resource
 `demo`). Host-free tests require the current

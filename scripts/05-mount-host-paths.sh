@@ -26,7 +26,7 @@ DEV_UID="${DEV_UID:-1000}"
 # above). Lines: "<name>:<yard-path>:<ro|rw>:<dir-mode>".
 
 PROJ=(--project "$INCUS_PROJECT")
-device_exists() { incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null | grep -x >/dev/null "$1"; }
+device_exists() { incus_has_device instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT" "$1"; }
 dev_get() { incus config device get "$YARD_INSTANCE_NAME" "$1" "$2" "${PROJ[@]}" 2>/dev/null || true; }
 
 # Parse HOST_MOUNTS once into parallel arrays; build the announce summary too.
@@ -74,7 +74,7 @@ done
 # 'backups' is a host-side backup target, never mounted into the yard — keep it root.
 install -d -m 0755 "$HOST_BASE/backups"
 ok "$HOST_BASE/backups (0755, root)"
-python3 "$SCRIPT_DIR/lib/host-path-ownership.py" finish "$HOST_BASE"
+python3 "$SCRIPT_DIR/lib/host-path-ownership.py" finish "$HOST_BASE" "${m_name[@]}" backups
 
 # --- 2. reconcile host-mount devices to HOST_MOUNTS --------------------------
 echo "Host mounts → yard:"
@@ -116,12 +116,14 @@ done
 # host is never touched). Scoped to the 'host-*' naming so project workspace devices
 # are never affected.
 wanted=" ${m_name[*]} "
+attached="$(incus_device_names instance "$YARD_INSTANCE_NAME" "$INCUS_PROJECT")" \
+  || die "could not read the yard's devices"
 while IFS= read -r dev; do
   case "$dev" in host-*) ;; *) continue ;; esac
   case "$wanted" in *" $dev "*) continue ;; esac
   warn "detaching '$dev' — no longer in HOST_MOUNTS (source $(dev_get "$dev" source))"
   incus config device remove "$YARD_INSTANCE_NAME" "$dev" "${PROJ[@]}" >/dev/null
-done < <(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}" 2>/dev/null)
+done <<<"$attached"
 # 'backups' stays host-side only (backup target) — not mounted into the yard.
 
 # --- summary -----------------------------------------------------------------

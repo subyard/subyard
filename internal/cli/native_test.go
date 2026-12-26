@@ -3695,7 +3695,7 @@ func TestTrustedInProcessReleaseTransitionChildBypassesMutationGate(t *testing.T
 		AdapterRunner: runner, Incus: powerScriptedIncus(runner, nil), NetworkPolicy: allowTestNetworkPolicy(),
 	})
 	if err := program.runReleaseTransitionYardCommand(
-		context.Background(), "default", &stderr, "start",
+		context.Background(), "default", &stderr, &stderr, "start",
 	); err != nil || len(runner.Requests) != 1 {
 		t.Fatalf("trusted release child: err=%v requests=%#v stderr=%q",
 			err, runner.Requests, stderr.String())
@@ -3761,7 +3761,7 @@ printf '%s|%s\n' "$SUBYARD_DISPATCH_PATH" "$AGENT_codex_CONFIG"
 	})
 	var output bytes.Buffer
 	if err := program.runReleaseTransitionYardCommand(
-		context.Background(), "default", &output, "probe-dispatch", "status",
+		context.Background(), "default", &output, &output, "probe-dispatch", "status",
 	); err != nil {
 		t.Fatal(err)
 	}
