@@ -29,24 +29,24 @@ func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
 	program.teardown().SelectYard(removal, config.Loaded{})
 	removal.Yards[0].Snapshot = snapshot
 	baseline := &teardown.ResetBaseline{Execution: removal}
-	execution := &initExecution{
-		loaded: config.Loaded{Context: domain.Context{YardName: "default"}}, mode: initReset,
-		runtimePlan: &reconcileruntime.ProfileRuntimePlan{}, hookPlan: &reconcileruntime.ProjectHookPlan{},
-		approvedPersist: &persist, integrationAdoption: setup.IntegrationAdoption{Fingerprint: "adoption"},
-		requestedProfile: "selected", provisionProfile: "provisioned",
-		resourceCommand: "resource", resourceArguments: []string{"up"}, resetBaseline: baseline,
+	execution := &setup.Execution{
+		Loaded: config.Loaded{Context: domain.Context{YardName: "default"}}, Mode: setup.Reset,
+		RuntimePlan: &reconcileruntime.ProfileRuntimePlan{}, HookPlan: &reconcileruntime.ProjectHookPlan{},
+		ApprovedPersist: &persist, IntegrationAdoption: setup.IntegrationAdoption{Fingerprint: "adoption"},
+		RequestedProfile: "selected", ProvisionProfile: "provisioned",
+		ResourceCommand: "resource", ResourceArguments: []string{"up"}, ResetBaseline: baseline,
 	}
-	approval := reflect.ValueOf(execution.approval())
+	approval := reflect.ValueOf(execution.Approval())
 	for index := range approval.NumField() {
 		if approval.Field(index).IsZero() {
 			t.Errorf("init approves no %s", approval.Type().Field(index).Name)
 		}
 	}
-	if err := execution.authorizeRoot(context.Background(), program.setup(), io.Discard, "init"); err != nil {
+	if err := execution.AuthorizeRoot(context.Background(), program.setup(), io.Discard, "init"); err != nil {
 		t.Fatal(err)
 	}
-	runtime := nativeRuntime(execution.platform)
-	want := reconcileruntime.Runtime{}.WithInitApproval(execution.approval())
+	runtime := nativeRuntime(execution.Platform)
+	want := reconcileruntime.Runtime{}.WithInitApproval(execution.Approval())
 	for _, name := range []string{"RuntimePlan", "HookPlan", "ApprovedPersist", "AdoptLegacyIntegrations", "LegacyIntegrationFingerprint",
 		"InitProfile", "ProvisionProfile", "ResourceCommand", "ResourceArguments", "TeardownResources", "TeardownArtifacts", "TeardownServices"} {
 		got, approved := reflect.ValueOf(runtime).FieldByName(name), reflect.ValueOf(want).FieldByName(name)

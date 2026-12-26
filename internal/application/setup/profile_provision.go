@@ -1,4 +1,4 @@
-package cli
+package setup
 
 import (
 	"bytes"
@@ -18,20 +18,20 @@ import (
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
-func (execution *initExecution) profileProvisionChanged() bool {
-	p := execution.profileProvision
+func (execution *Execution) profileProvisionChanged() bool {
+	p := execution.ProfileProvision
 	return p != nil && (p.Endpoint != nil || p.RequiresPowerCycle || len(p.ChangedProfiles) != 0 || len(p.StartupSeeds) != 0)
 }
 
-func (execution *initExecution) profileProvisionConsequences() []string {
+func (execution *Execution) profileProvisionConsequences() []string {
 	if !execution.profileProvisionChanged() {
 		return nil
 	}
-	return execution.profileProvision.Policy(command.Definition{}, execution.loaded.Context).Consequences
+	return execution.ProfileProvision.Policy(command.Definition{}, execution.Loaded.Context).Consequences
 }
 
-func (service *setupService) prepareInitProfileProvision(ctx context.Context, initial config.Loaded, execution *initExecution) error {
-	profile := execution.requestedProfile
+func (service *Service) PrepareProvision(ctx context.Context, initial config.Loaded, execution *Execution) error {
+	profile := execution.RequestedProfile
 	if profile == "" {
 		return nil
 	}
@@ -44,43 +44,43 @@ func (service *setupService) prepareInitProfileProvision(ctx context.Context, in
 		return nil
 	}
 	var scope config.SettingScope // Init saves the profile with its yard.
-	execution.profileProvision, err = service.Profiles().PrepareProvision(execution.loaded, profile, scope)
+	execution.ProfileProvision, err = service.Profiles().PrepareProvision(execution.Loaded, profile, scope)
 	if err != nil {
 		return err
 	}
 	var draft *profiles.SettingsDraft
-	if execution.bootstrap != nil {
-		draft = &profiles.SettingsDraft{SourcePath: execution.bootstrap.sourcePath, Content: execution.bootstrap.content}
+	if execution.Bootstrap != nil {
+		draft = &profiles.SettingsDraft{SourcePath: execution.Bootstrap.SourcePath, Content: execution.Bootstrap.Content}
 	}
 	var notes []string
-	execution.profileProvision.Endpoint, notes, err = service.Profiles().PrepareProvisionEndpoint(initial, execution.profileProvision.Profiles, service.OwnerAddresses, draft)
+	execution.ProfileProvision.Endpoint, notes, err = service.Profiles().PrepareProvisionEndpoint(initial, execution.ProfileProvision.Profiles, service.OwnerAddresses, draft)
 	if err != nil {
 		return err
 	}
 	for _, note := range notes {
 		fmt.Fprintln(service.Diagnostics, note)
 	}
-	if endpoint := execution.profileProvision.Endpoint; endpoint != nil && execution.bootstrap != nil {
-		execution.bootstrap.content = endpoint.Content
+	if endpoint := execution.ProfileProvision.Endpoint; endpoint != nil && execution.Bootstrap != nil {
+		execution.Bootstrap.Content = endpoint.Content
 	}
-	return service.observeInitProfileProvision(ctx, execution)
+	return service.ObserveProvision(ctx, execution)
 }
 
-func (service *setupService) observeInitProfileProvision(ctx context.Context, execution *initExecution) (err error) {
-	p := execution.profileProvision
+func (service *Service) ObserveProvision(ctx context.Context, execution *Execution) (err error) {
+	p := execution.ProfileProvision
 	if p == nil {
 		return nil
 	}
 	if p.StartupSlots == nil {
 		p.StartupSlots = []resource.Definition{}
-		for _, definition := range service.Resources().SelectedStartup(execution.loaded) {
+		for _, definition := range service.Resources().SelectedStartup(execution.Loaded) {
 			if slices.Contains(p.Profiles, definition.Profile) {
 				p.StartupSlots = append(p.StartupSlots, definition)
 			}
 		}
 	}
-	pending := execution.bootstrap != nil
-	for _, step := range execution.plan.Steps {
+	pending := execution.Bootstrap != nil
+	for _, step := range execution.Plan.Steps {
 		if !step.Converged && (step.Stage.ID == ports.ReconcileStageIncus || step.Stage.ID == ports.ReconcileStageProject || step.Stage.ID == ports.ReconcileStageInstance || step.Stage.ID == ports.ReconcileStageProvision) {
 			pending = true
 		}
@@ -100,12 +100,12 @@ func (service *setupService) observeInitProfileProvision(ctx context.Context, ex
 		p.ChangedProfiles = slices.Clone(p.Profiles)
 		p.RequiresPowerCycle = true
 		p.StartupSeeds = nil
-		definitions := service.Resources().SelectedStartup(execution.loaded)
+		definitions := service.Resources().SelectedStartup(execution.Loaded)
 		if len(definitions) == 0 {
 			return nil
 		}
-		deferInspection := execution.bootstrap != nil
-		for _, step := range execution.plan.Steps {
+		deferInspection := execution.Bootstrap != nil
+		for _, step := range execution.Plan.Steps {
 			if !step.Converged && step.Stage.ID == ports.ReconcileStageIncus {
 				deferInspection = true
 			}
@@ -114,7 +114,7 @@ func (service *setupService) observeInitProfileProvision(ctx context.Context, ex
 		var instanceErr error
 		if !deferInspection {
 			incus := service.Incus()
-			instance, instanceErr = incus.Instance(ctx, execution.loaded.Context.IncusProject, execution.loaded.Context.YardInstanceName)
+			instance, instanceErr = incus.Instance(ctx, execution.Loaded.Context.IncusProject, execution.Loaded.Context.YardInstanceName)
 			if instanceErr != nil && !errors.Is(instanceErr, ports.ErrInstanceNotFound) && !errors.Is(instanceErr, ports.ErrIncusUnavailable) {
 				return instanceErr
 			}
@@ -123,7 +123,7 @@ func (service *setupService) observeInitProfileProvision(ctx context.Context, ex
 		for _, definition := range definitions {
 			if slices.Contains(p.Profiles, definition.Profile) {
 				if instanceErr == nil {
-					eligible, err := resources.StartupSeedEligible(execution.loaded, instance, definition)
+					eligible, err := resources.StartupSeedEligible(execution.Loaded, instance, definition)
 					if err != nil {
 						return err
 					}
@@ -136,19 +136,19 @@ func (service *setupService) observeInitProfileProvision(ctx context.Context, ex
 		}
 		return nil
 	}
-	return service.Profiles().ObserveProvision(ctx, execution.loaded, command.Definition{Family: command.FamilyProvision}, p)
+	return service.Profiles().ObserveProvision(ctx, execution.Loaded, command.Definition{Family: command.FamilyProvision}, p)
 }
 
-func (service *setupService) executeInitProfileProvision(ctx context.Context, execution *initExecution, orchestrator *application.Orchestrator, plan domain.OperationPlan, output io.Writer) (domain.AdapterResult, error) {
-	p := execution.profileProvision
+func (service *Service) RunProvision(ctx context.Context, execution *Execution, orchestrator *application.Orchestrator, plan domain.OperationPlan, output io.Writer) (domain.AdapterResult, error) {
+	p := execution.ProfileProvision
 	endpoint := p.Endpoint
 	// Init already wrote the approved bootstrap, or canonicalized its integration
 	// selection. Accept only those exact bytes before updating the endpoint baseline.
 	if endpoint != nil {
 		expected := endpoint.Before.Content
-		if execution.bootstrap != nil {
-			expected = execution.bootstrap.content
-		} else if selection := execution.integrationSelection; selection != nil && selection.write != nil {
+		if execution.Bootstrap != nil {
+			expected = execution.Bootstrap.Content
+		} else if selection := execution.IntegrationSelection; selection != nil && selection.write != nil {
 			expected = selection.write.Content
 		}
 		current, err := config.ReadPersistentFileSnapshot(endpoint.Initial.Context.Paths.ConfigHome, endpoint.Path)
@@ -158,7 +158,7 @@ func (service *setupService) executeInitProfileProvision(ctx context.Context, ex
 		if !bytes.Equal(current.Content, expected) {
 			return domain.AdapterResult{}, domain.ErrPlanStale
 		}
-		fresh, err := config.Load(config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: service.BaseEnvironment})
+		fresh, err := config.Load(config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.Loaded.Context.Paths.OperatorHome, YardName: execution.Loaded.Context.YardName, Environment: service.BaseEnvironment})
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
@@ -167,7 +167,7 @@ func (service *setupService) executeInitProfileProvision(ctx context.Context, ex
 			if name == "CODING_TOOL_INTEGRATIONS" || name == "AGENTS" {
 				continue
 			}
-			if execution.bootstrap != nil && endpoint.Values[name] != "" {
+			if execution.Bootstrap != nil && endpoint.Values[name] != "" {
 				value = endpoint.Values[name]
 			}
 			if fresh.Settings[name].EffectiveValue != value {
@@ -175,10 +175,10 @@ func (service *setupService) executeInitProfileProvision(ctx context.Context, ex
 			}
 		}
 		endpoint.Initial, endpoint.Before, endpoint.Draft = fresh, current, nil
-		if execution.bootstrap != nil {
+		if execution.Bootstrap != nil {
 			endpoint.Content = current.Content
 		}
-		if execution.integrationSelection != nil && execution.bootstrap == nil {
+		if execution.IntegrationSelection != nil && execution.Bootstrap == nil {
 			endpoint.Content = current.Content
 			for name, value := range endpoint.Values {
 				endpoint.Content, err = service.Catalog.EditPersistentAssignmentContent(endpoint.Path, endpoint.Content, name, &value)
@@ -190,7 +190,7 @@ func (service *setupService) executeInitProfileProvision(ctx context.Context, ex
 		if err := endpoint.Check(ctx, service.Profiles()); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		execution.loaded = fresh
+		execution.Loaded = fresh
 	}
-	return service.Provision(ctx, orchestrator, execution.loaded, plan, p, output)
+	return service.Provision(ctx, orchestrator, execution.Loaded, plan, p, output)
 }

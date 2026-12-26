@@ -1,4 +1,4 @@
-package cli
+package setup
 
 import (
 	"bytes"
@@ -9,26 +9,25 @@ import (
 	"sync"
 
 	"github.com/Subyard/Subyard/internal/application"
-	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-type initStageObservation struct {
+type stageObservation struct {
 	ports.ReconcileStageObservation
 	err      error
 	output   bytes.Buffer
 	observed bool
 }
 
-type initStageObserver struct {
-	setup.Platform
+type stageObserver struct {
+	Platform
 	diagnostics io.Writer
 	stages      []application.ReconcileStage
-	results     []initStageObservation
+	results     []stageObservation
 }
 
-func (observer *initStageObserver) ObserveStage(ctx context.Context, id ports.ReconcileStageID) (ports.ReconcileStageObservation, error) {
+func (observer *stageObserver) ObserveStage(ctx context.Context, id ports.ReconcileStageID) (ports.ReconcileStageObservation, error) {
 	index := slices.IndexFunc(observer.stages, func(stage application.ReconcileStage) bool { return stage.ID == id })
 	if index < 0 || !observer.results[index].observed {
 		return observer.Platform.ObserveStage(ctx, id)
@@ -43,15 +42,15 @@ func (observer *initStageObserver) ObserveStage(ctx context.Context, id ports.Re
 	return result.ReconcileStageObservation, result.err
 }
 
-func (service *setupService) initBatchEligible(execution *initExecution) bool {
-	runtime, ok := execution.platform.(setup.Platform)
+func (service *Service) BatchEligible(execution *Execution) bool {
+	runtime, ok := execution.Platform.(Platform)
 	return ok && runtime.ParallelReads() && service.ParallelReads &&
-		!service.ReleaseChild && execution.mode == initReconcile && execution.bootstrap == nil && execution.requestedProfile == "" && execution.resourceCommand == "" && execution.provisionProfile == "" && execution.adoption == nil
+		!service.ReleaseChild && execution.Mode == Reconcile && execution.Bootstrap == nil && execution.RequestedProfile == "" && execution.ResourceCommand == "" && execution.ProvisionProfile == "" && execution.Adoption == nil
 }
 
-func initReadyStageObserver(ctx context.Context, runtime setup.Platform, yard domain.Context, diagnostics io.Writer, stages []application.ReconcileStage,
+func NewStageObserver(ctx context.Context, runtime Platform, yard domain.Context, diagnostics io.Writer, stages []application.ReconcileStage,
 	known map[ports.ReconcileStageID]ports.ReconcileStageObservation) ports.ReconcileStageRunner {
-	observer := &initStageObserver{Platform: runtime, diagnostics: diagnostics, stages: stages, results: make([]initStageObservation, len(stages))}
+	observer := &stageObserver{Platform: runtime, diagnostics: diagnostics, stages: stages, results: make([]stageObservation, len(stages))}
 	observe := func(index int) {
 		if observation, found := known[stages[index].ID]; found {
 			observer.results[index].ReconcileStageObservation, observer.results[index].observed = observation, true
@@ -75,7 +74,7 @@ func initReadyStageObserver(ctx context.Context, runtime setup.Platform, yard do
 	if err != nil || !strings.EqualFold(instance.Status, "running") {
 		return observer
 	}
-	collectInitStageTail(prefix+1, len(stages), func(index int) {
+	collectStageTail(prefix+1, len(stages), func(index int) {
 		switch stages[index].ID {
 		case ports.ReconcileStageProvision, ports.ReconcileStageProfileServices, ports.ReconcileStageExtras, ports.ReconcileStageKeys:
 			observe(index)
@@ -84,7 +83,7 @@ func initReadyStageObserver(ctx context.Context, runtime setup.Platform, yard do
 	return observer
 }
 
-func collectInitStageTail(first, end int, observe func(int)) {
+func collectStageTail(first, end int, observe func(int)) {
 	slots := make(chan struct{}, 3)
 	var workers sync.WaitGroup
 	for index := first; index < end; index++ {

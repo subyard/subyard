@@ -25,60 +25,60 @@ import (
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
-func parseInitArguments(arguments []string) (initArguments, error) {
-	request := initArguments{mode: initReconcile}
+func parseInitArguments(arguments []string) (setup.Request, error) {
+	request := setup.Request{Mode: setup.Reconcile}
 	for index := 0; index < len(arguments); index++ {
 		argument := arguments[index]
 		switch argument {
 		case "-y", "--yes":
 		case "--config-consent-fd":
 			fd, err := strconv.Atoi(strings.Join(arguments[index+1:min(index+2, len(arguments))], ""))
-			if err != nil || fd < 3 || request.consentFD != 0 {
-				return initArguments{}, errors.New("--config-consent-fd needs one open descriptor")
+			if err != nil || fd < 3 || request.ConsentFD != 0 {
+				return setup.Request{}, errors.New("--config-consent-fd needs one open descriptor")
 			}
-			request.consentFD = fd
+			request.ConsentFD = fd
 			index++
 		case "--adopt":
-			if request.adopt {
-				return initArguments{}, errors.New("--adopt may be specified only once")
+			if request.Adopt {
+				return setup.Request{}, errors.New("--adopt may be specified only once")
 			}
-			request.adopt = true
+			request.Adopt = true
 		case "--continue-legacy":
-			return initArguments{}, errors.New("--continue-legacy was removed; run yard init instead")
+			return setup.Request{}, errors.New("--continue-legacy was removed; run yard init instead")
 		case "--configs":
-			if request.mode == initReset || request.profile != "" {
-				return initArguments{}, errors.New("--configs, --reset and --profile cannot be used together")
+			if request.Mode == setup.Reset || request.Profile != "" {
+				return setup.Request{}, errors.New("--configs, --reset and --profile cannot be used together")
 			}
-			request.mode = initConfigs
+			request.Mode = setup.Configs
 		case "--reset":
-			if request.mode == initConfigs || request.profile != "" {
-				return initArguments{}, errors.New("--configs, --reset and --profile cannot be used together")
+			if request.Mode == setup.Configs || request.Profile != "" {
+				return setup.Request{}, errors.New("--configs, --reset and --profile cannot be used together")
 			}
-			request.mode = initReset
+			request.Mode = setup.Reset
 		case "--profile":
 			if index+1 >= len(arguments) {
-				return initArguments{}, errors.New("--profile needs a value")
+				return setup.Request{}, errors.New("--profile needs a value")
 			}
 			index++
-			if request.profile != "" {
-				return initArguments{}, errors.New("--profile may be specified only once")
+			if request.Profile != "" {
+				return setup.Request{}, errors.New("--profile may be specified only once")
 			}
-			if request.mode != initReconcile {
-				return initArguments{}, errors.New("--configs, --reset and --profile cannot be used together")
+			if request.Mode != setup.Reconcile {
+				return setup.Request{}, errors.New("--configs, --reset and --profile cannot be used together")
 			}
-			request.profile = arguments[index]
-			if !domain.SafeName(request.profile) {
-				return initArguments{}, fmt.Errorf("invalid profile %q", request.profile)
+			request.Profile = arguments[index]
+			if !domain.SafeName(request.Profile) {
+				return setup.Request{}, fmt.Errorf("invalid profile %q", request.Profile)
 			}
 		default:
-			return initArguments{}, fmt.Errorf("unknown option %q", argument)
+			return setup.Request{}, fmt.Errorf("unknown option %q", argument)
 		}
 	}
-	if request.consentFD != 0 && request.mode != initConfigs {
-		return initArguments{}, errors.New("--config-consent-fd is only for init --configs")
+	if request.ConsentFD != 0 && request.Mode != setup.Configs {
+		return setup.Request{}, errors.New("--config-consent-fd is only for init --configs")
 	}
-	if request.adopt && (request.mode != initReconcile || request.profile != "") {
-		return initArguments{}, errors.New("--adopt cannot be combined with --configs, --reset or --profile")
+	if request.Adopt && (request.Mode != setup.Reconcile || request.Profile != "") {
+		return setup.Request{}, errors.New("--adopt cannot be combined with --configs, --reset or --profile")
 	}
 	return request, nil
 }
@@ -90,27 +90,27 @@ func (cli *CLI) loadInitContext(
 	yard string,
 	explicit bool,
 	arguments []string,
-) (config.Loaded, *initBootstrap, error) {
+) (config.Loaded, *setup.Draft, error) {
 	request, err := parseInitArguments(arguments)
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
-	if request.profile == "" {
+	if request.Profile == "" {
 		loaded, err := cli.loadContext(yard)
-		if errors.Is(err, config.ErrUnknownYard) && explicit && yard != "" && yard != "default" && request.mode == initReconcile && !request.adopt {
+		if errors.Is(err, config.ErrUnknownYard) && explicit && yard != "" && yard != "default" && request.Mode == setup.Reconcile && !request.Adopt {
 			if domain.YardIDShape(yard) {
 				return config.Loaded{}, nil, errYardNameIDShape
 			}
 			return cli.loadEmptyNamedYard(yard)
 		}
-		if err == nil && request.adopt && loaded.Context.AccessKind != domain.AccessLocal {
+		if err == nil && request.Adopt && loaded.Context.AccessKind != domain.AccessLocal {
 			return config.Loaded{}, nil, errors.New("--adopt must run locally through the installed owner launcher")
 		}
 		return loaded, nil, err
 	}
-	pkg, err := profile.ResolvePackage(cli.options.RepositoryRoot, request.profile)
+	pkg, err := profile.ResolvePackage(cli.options.RepositoryRoot, request.Profile)
 	if errors.Is(err, os.ErrNotExist) {
-		return config.Loaded{}, nil, domain.UsageError{Cause: fmt.Errorf("unknown profile %q", request.profile)}
+		return config.Loaded{}, nil, domain.UsageError{Cause: fmt.Errorf("unknown profile %q", request.Profile)}
 	}
 	if err != nil {
 		return config.Loaded{}, nil, fmt.Errorf("inspect profile preset: %w", err)
@@ -157,13 +157,13 @@ func (cli *CLI) loadInitContext(
 		if name := cli.firstInitProfileConflict(existing, existingPath, preset, source); name != "" {
 			return config.Loaded{}, nil, fmt.Errorf(
 				"named yard %q conflicts with profile %q at setting %s; use plain init for an intentionally customized yard",
-				yard, request.profile, name,
+				yard, request.Profile, name,
 			)
 		}
 		if name := cli.firstInitProfileOverride(existing, preset, source); name != "" {
 			return config.Loaded{}, nil, fmt.Errorf(
 				"command environment overrides profile %q at setting %s",
-				request.profile, name,
+				request.Profile, name,
 			)
 		}
 		cli.adoptContext(existing)
@@ -183,11 +183,11 @@ func (cli *CLI) loadInitContext(
 	if name := cli.firstInitProfileOverride(loaded, loaded, source); name != "" {
 		return config.Loaded{}, nil, fmt.Errorf(
 			"command environment overrides profile %q at setting %s",
-			request.profile, name,
+			request.Profile, name,
 		)
 	}
-	return loaded, &initBootstrap{
-		profile: request.profile, sourcePath: source, targetPath: target, content: content, source: pkg.Preset,
+	return loaded, &setup.Draft{
+		Profile: request.Profile, SourcePath: source, TargetPath: target, Content: content, Source: pkg.Preset,
 	}, nil
 }
 
@@ -460,7 +460,7 @@ func prepareLegacyIntegrationAdoption(ctx context.Context, selection config.Inte
 
 // Only init supplies this draft. Ordinary context loading still requires a
 // registered name, and all freshness checks continue to inspect native inputs.
-func (cli *CLI) loadEmptyNamedYard(yard string) (config.Loaded, *initBootstrap, error) {
+func (cli *CLI) loadEmptyNamedYard(yard string) (config.Loaded, *setup.Draft, error) {
 	home := cli.env["SUBYARD_OPERATOR_HOME"]
 	if home == "" {
 		home = cli.env["HOME"]
@@ -469,17 +469,17 @@ func (cli *CLI) loadEmptyNamedYard(yard string) (config.Loaded, *initBootstrap, 
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
-	bootstrap := &initBootstrap{targetPath: filepath.Join(configHome, "yards", yard, "config.env")}
+	bootstrap := &setup.Draft{TargetPath: filepath.Join(configHome, "yards", yard, "config.env")}
 	// Clear the independent selections, including an inherited yard preset.
-	bootstrap.content = []byte("YARD_TEMPLATE=''\nENVIRONMENT_PROFILES=''\nCODING_TOOL_INTEGRATIONS=''\nSSH_PORT=2222\n")
+	bootstrap.Content = []byte("YARD_TEMPLATE=''\nENVIRONMENT_PROFILES=''\nCODING_TOOL_INTEGRATIONS=''\nSSH_PORT=2222\n")
 	files := &config.ProspectiveFiles{Root: configHome, ReadSnapshot: func(path string) (config.PersistentFileSnapshot, error) {
 		return config.ReadPersistentFileSnapshot(configHome, path)
 	}}
 	files.ReadPreparedInput = func(path string) (config.PersistentFileSnapshot, bool, error) {
-		if path != bootstrap.targetPath {
+		if path != bootstrap.TargetPath {
 			return config.PersistentFileSnapshot{}, false, nil
 		}
-		return config.PersistentFileSnapshot{Exists: true, Content: bootstrap.content}, true, nil
+		return config.PersistentFileSnapshot{Exists: true, Content: bootstrap.Content}, true, nil
 	}
 	load := func() (config.Loaded, error) {
 		return config.Load(config.LoadOptions{Catalog: &cli.catalog, Resources: cli.operationResourceRegistry,
@@ -500,14 +500,14 @@ func (cli *CLI) loadEmptyNamedYard(yard string) (config.Loaded, *initBootstrap, 
 	}
 	port := 2222
 	for ; port <= 65535; port++ {
-		if !used[port] && availableSSHPort(port) == nil {
+		if !used[port] && setup.AvailableSSHPort(port) == nil {
 			break
 		}
 	}
 	if port > 65535 {
 		return config.Loaded{}, nil, errors.New("no available owner-local SSH port for named yard")
 	}
-	bootstrap.content = []byte("YARD_TEMPLATE=''\nENVIRONMENT_PROFILES=''\nCODING_TOOL_INTEGRATIONS=''\nSSH_PORT=" + strconv.Itoa(port) + "\n")
+	bootstrap.Content = []byte("YARD_TEMPLATE=''\nENVIRONMENT_PROFILES=''\nCODING_TOOL_INTEGRATIONS=''\nSSH_PORT=" + strconv.Itoa(port) + "\n")
 	loaded, err = load()
 	if err != nil {
 		return config.Loaded{}, nil, err
@@ -534,8 +534,8 @@ func (cli *CLI) initProfileEndpointSetting(preset config.Loaded, name string) bo
 }
 
 // setup initializes yards with this invocation's current call state.
-func (cli *CLI) setup() *setupService {
-	return &setupService{
+func (cli *CLI) setup() *setup.Service {
+	return &setup.Service{
 		Catalog: cli.catalog, Registry: cli.resources, RepositoryRoot: cli.options.RepositoryRoot,
 		BaseEnvironment: cli.baseEnv, Output: cli.options.Stdout, Diagnostics: cli.options.Stderr,
 		Open: cli.setupPlatform, Supplied: cli.options.InitPlatform != nil,
@@ -549,15 +549,15 @@ func (cli *CLI) setup() *setupService {
 		},
 		OwnerAddresses: cli.ownerAddresses(),
 		Peers:          cli.powerYardContextsLocked,
-		CaptureInputs: func(loaded config.Loaded, preset string, peers []domain.Context) (setupInputs, error) {
+		CaptureInputs: func(loaded config.Loaded, preset string, peers []domain.Context) (setup.Inputs, error) {
 			inputs, err := cli.captureOwnerInputs(loaded, preset, peers)
 			if err != nil {
 				return nil, err
 			}
 			return boundSetupInputs{inputs, cli}, nil
 		},
-		CheckOwner: func(ctx context.Context, loaded config.Loaded, request initArguments) error {
-			owners, ownershipErr := cli.observeInitNativeOwner(ctx, loaded, request.mode == initReconcile)
+		CheckOwner: func(ctx context.Context, loaded config.Loaded, request setup.Request) error {
+			owners, ownershipErr := cli.observeInitNativeOwner(ctx, loaded, request.Mode == setup.Reconcile)
 			return domain.CollectRefusals(cli.checkNativeTargets(loaded, false, owners), ownershipErr)
 		},
 		CheckGrantedOwner: func(ctx context.Context, loaded config.Loaded) error {

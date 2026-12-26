@@ -280,7 +280,7 @@ func TestUnreadRegistrationsAreNotAbsent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ports, err := program.setup().resourceReservedPorts(loaded, resource.Definition{Proxy: &resource.ProxyContract{}}); err == nil {
+			if ports, err := program.setup().ResourceReservedPorts(loaded, resource.Definition{Proxy: &resource.ProxyContract{}}); err == nil {
 				t.Errorf("the ports of beta are missing from %v", ports)
 			}
 			if len(host.Events) != 0 {

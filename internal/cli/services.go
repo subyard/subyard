@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -409,7 +410,7 @@ func (cli *CLI) loadServiceYard(yard string) (config.Loaded, error) {
 	return loaded, err
 }
 
-func (cli *CLI) loadServiceContext(yard string, arguments []string) (config.Loaded, *initBootstrap, error) {
+func (cli *CLI) loadServiceContext(yard string, arguments []string) (config.Loaded, *setup.Draft, error) {
 	loaded, bootstrap, err := cli.serviceContextReader().resolveServiceContext(yard, arguments)
 	if err == nil {
 		cli.adoptContext(loaded)
@@ -417,7 +418,7 @@ func (cli *CLI) loadServiceContext(yard string, arguments []string) (config.Load
 	return loaded, bootstrap, err
 }
 
-func (cli *CLI) resolveServiceContext(yard string, arguments []string) (config.Loaded, *initBootstrap, error) {
+func (cli *CLI) resolveServiceContext(yard string, arguments []string) (config.Loaded, *setup.Draft, error) {
 	request, err := parseServiceArguments(arguments)
 	if err != nil {
 		return config.Loaded{}, nil, err
@@ -491,7 +492,7 @@ func (prepared *preparedCommand) prepareServiceUnregister(selection *profiles.Se
 	return nil
 }
 
-func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *initBootstrap) error {
+func (prepared *preparedCommand) prepareService(ctx context.Context, bootstrap *setup.Draft) error {
 	cli := prepared.CLI
 	request, err := parseServiceArguments(prepared.Arguments)
 	if err != nil {

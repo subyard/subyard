@@ -1,4 +1,4 @@
-package cli
+package setup
 
 import (
 	"crypto/sha256"
@@ -15,22 +15,22 @@ import (
 
 // Keep the integration inputs of every init plan, including already-canonical
 // selections. Adoption is only one possible settings mutation during init.
-type initIntegrationBaseline struct {
+type integrationBaseline struct {
 	Selection config.IntegrationSelection
 	Settings  map[string]config.SettingTrace
-	Sources   map[string]initIntegrationSource
+	Sources   map[string]IntegrationSource
 	Packages  map[string]string
 }
 
-type initIntegrationSource struct {
+type IntegrationSource struct {
 	Exists        bool
 	Digest        [32]byte
 	Device, Inode uint64
 	Mode          os.FileMode
 }
 
-func captureInitIntegrationBaseline(loaded config.Loaded) (*initIntegrationBaseline, error) {
-	baseline := &initIntegrationBaseline{Selection: loaded.Integrations, Settings: map[string]config.SettingTrace{}, Sources: map[string]initIntegrationSource{}}
+func CaptureIntegrationBaseline(loaded config.Loaded) (*integrationBaseline, error) {
+	baseline := &integrationBaseline{Selection: loaded.Integrations, Settings: map[string]config.SettingTrace{}, Sources: map[string]IntegrationSource{}}
 	baseline.Packages = map[string]string{}
 	for _, definition := range loaded.Catalog.Integrations() {
 		if definition.Retired {
@@ -71,7 +71,7 @@ func captureInitIntegrationBaseline(loaded config.Loaded) (*initIntegrationBasel
 			if _, seen := baseline.Sources[path]; seen {
 				continue
 			}
-			source, err := readInitIntegrationSource(path)
+			source, err := ReadIntegrationSource(path)
 			if err != nil {
 				return nil, err
 			}
@@ -89,57 +89,57 @@ func initIntegrationSetting(name string) bool {
 	return strings.HasPrefix(name, "AGENT_") || strings.HasPrefix(name, "CCUSAGE_")
 }
 
-func readInitIntegrationSource(path string) (initIntegrationSource, error) {
+func ReadIntegrationSource(path string) (IntegrationSource, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return initIntegrationSource{}, nil
+		return IntegrationSource{}, nil
 	}
 	if err != nil {
-		return initIntegrationSource{}, err
+		return IntegrationSource{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 8<<20 {
-		return initIntegrationSource{}, fmt.Errorf("init integration source must be a bounded regular file: %s", path)
+		return IntegrationSource{}, fmt.Errorf("init integration source must be a bounded regular file: %s", path)
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return initIntegrationSource{}, err
+		return IntegrationSource{}, err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return initIntegrationSource{}, fmt.Errorf("cannot identify init integration source: %s", path)
+		return IntegrationSource{}, fmt.Errorf("cannot identify init integration source: %s", path)
 	}
-	return initIntegrationSource{Exists: true, Digest: sha256.Sum256(content), Device: uint64(stat.Dev), Inode: stat.Ino, Mode: info.Mode()}, nil
+	return IntegrationSource{Exists: true, Digest: sha256.Sum256(content), Device: uint64(stat.Dev), Inode: stat.Ino, Mode: info.Mode()}, nil
 }
 
-func (execution *initExecution) checkIntegrationBaseline(service *setupService) error {
-	if execution.integrationBaseline == nil {
+func (execution *Execution) CheckIntegrationBaseline(service *Service) error {
+	if execution.IntegrationBaseline == nil {
 		return nil
 	}
-	options := config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: service.BaseEnvironment, ProspectiveFiles: execution.loaded.ProspectiveFiles}
-	if execution.bootstrap != nil {
-		options.YardSettingsFile = execution.bootstrap.sourcePath
+	options := config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.Loaded.Context.Paths.OperatorHome, YardName: execution.Loaded.Context.YardName, Environment: service.BaseEnvironment, ProspectiveFiles: execution.Loaded.ProspectiveFiles}
+	if execution.Bootstrap != nil {
+		options.YardSettingsFile = execution.Bootstrap.SourcePath
 	}
 	loaded, err := config.Load(options)
 	if err != nil {
 		return err
 	}
-	if execution.profileSetup != nil {
-		for _, setup := range execution.profileSetup.items {
-			if !setup.definition.Selected(loaded.Context.YardName, loaded.Environment) {
+	if execution.ProfileSetup != nil {
+		for _, setup := range execution.ProfileSetup.Items {
+			if !setup.Definition.Selected(loaded.Context.YardName, loaded.Environment) {
 				return fmt.Errorf("%w: profile selection changed", domain.ErrPlanStale)
 			}
 		}
 		for _, name := range []string{"SUBYARD_KEYS_ROOT", "SUBYARD_KEYS_CONSUMER_ROOT", "SUBYARD_KEYS_TOOLS_DIR"} {
-			if loaded.Environment[name] != execution.loaded.Environment[name] {
+			if loaded.Environment[name] != execution.Loaded.Environment[name] {
 				return fmt.Errorf("%w: profile credential location changed", domain.ErrPlanStale)
 			}
 		}
 	}
-	current, err := captureInitIntegrationBaseline(loaded)
+	current, err := CaptureIntegrationBaseline(loaded)
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(current, execution.integrationBaseline) {
+	if !reflect.DeepEqual(current, execution.IntegrationBaseline) {
 		return fmt.Errorf("%w: init integration configuration changed after planning", domain.ErrPlanStale)
 	}
 	return nil
@@ -148,14 +148,14 @@ func (execution *initExecution) checkIntegrationBaseline(service *setupService) 
 // A composed resource bootstrap may publish ENVIRONMENT_PROFILES before init.
 // Accept only the exact bytes from that already-authorized CAS, keeping all
 // other source and integration-setting observations unchanged.
-func (baseline *initIntegrationBaseline) acceptPublishedSource(path string, content []byte) error {
+func (baseline *integrationBaseline) acceptPublishedSource(path string, content []byte) error {
 	if baseline == nil {
 		return nil
 	}
 	if _, tracked := baseline.Sources[path]; !tracked {
 		return nil
 	}
-	observed, err := readInitIntegrationSource(path)
+	observed, err := ReadIntegrationSource(path)
 	if err != nil {
 		return err
 	}

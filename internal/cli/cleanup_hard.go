@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/command"
@@ -539,7 +540,7 @@ func hardCleanupSteps(yard domain.Context) []domain.OperationStep {
 	for _, phase := range []string{"backup", "verify", "reset", "restore"} {
 		consequence := "recreate selected environment while restoring registered projects from verified backup"
 		if phase == "reset" {
-			consequence += "; " + defaultIsolationConsequence + "; the recreation refuses if the host cannot isolate, " +
+			consequence += "; " + setup.DefaultIsolationConsequence + "; the recreation refuses if the host cannot isolate, " +
 				"such as without nft or with a foreign port on the yard bridge, until yard network isolation off lets it continue"
 		}
 		steps = append(steps, domain.OperationStep{ID: "cleanup.hard." + phase, Target: yard.IncusProject + "/" + yard.YardInstanceName, Observed: "owned selected yard and independent backup boundary", Desired: phase + " projects with exact registration and bind semantics", Decision: domain.StepApply, Verify: "native operation completion and project content comparison", Consequence: consequence})
@@ -731,7 +732,7 @@ func (cli *CLI) recreateCleanupProjects(ctx context.Context, loaded config.Loade
 	if !ok {
 		return errors.New("base guest provisioning is unavailable")
 	}
-	prefix := application.Reconciler{Stages: stages[:end], Runner: platform, Reporter: initReporter{output: out}}
+	prefix := application.Reconciler{Stages: stages[:end], Runner: platform, Reporter: setup.Reporter{Output: out}}
 	plan, err := prefix.Plan(ctx)
 	if err != nil {
 		return err
@@ -750,11 +751,11 @@ func (cli *CLI) recreateCleanupProjects(ctx context.Context, loaded config.Loade
 	if err != nil {
 		return err
 	}
-	execution, err := service.prepareInitExecution(ctx, loaded, request, nil)
+	execution, err := service.Prepare(ctx, loaded, request, nil)
 	if err != nil {
 		return err
 	}
-	return execution.run(ctx, service, out)
+	return execution.Run(ctx, service, out)
 }
 
 func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, journal *hardCleanupJournal, path string, native ports.YardBackupManager, inspector []byte, out io.Writer) error {

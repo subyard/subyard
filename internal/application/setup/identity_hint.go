@@ -1,4 +1,4 @@
-package cli
+package setup
 
 import (
 	"context"
@@ -7,17 +7,16 @@ import (
 	"strings"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
-	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-func (service *setupService) PublishIdentityHint(ctx context.Context, loaded config.Loaded) error {
+func (service *Service) PublishIdentityHint(ctx context.Context, loaded config.Loaded) error {
 	if service.Supplied || loaded.Context.AccessKind != domain.AccessLocal {
 		return nil
 	}
-	runtime := service.Open(loaded, nil).(setup.Platform)
+	runtime := service.Open(loaded, nil).(Platform)
 	instance, err := runtime.Instances().Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
 		return nil
@@ -36,7 +35,7 @@ func (service *setupService) PublishIdentityHint(ctx context.Context, loaded con
 	if err != nil {
 		return err
 	}
-	release, err := identityReleaseBinding(loaded.Context.Paths.ConfigHome)
+	release, err := IdentityReleaseBinding(loaded.Context.Paths.ConfigHome)
 	if err != nil {
 		return err
 	}
@@ -48,7 +47,7 @@ func (service *setupService) PublishIdentityHint(ctx context.Context, loaded con
 	return config.PublishAppliedIdentityHint(loaded.Context.Paths.ConfigHome, hint, before)
 }
 
-func identityReleaseBinding(root string) (string, error) {
+func IdentityReleaseBinding(root string) (string, error) {
 	snapshot, err := config.ReadPersistentFileSnapshot(root, filepath.Join(root, "release-transition", "v2", "journal.json"))
 	if err != nil {
 		return "", err

@@ -17,6 +17,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -44,7 +45,7 @@ func TestInitIntegrationSelectionWithAbsentIncusSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	proposed, selection, err := program.setup().prepareInitIntegrationSelection(ctx, loaded, nil)
+	proposed, selection, err := program.setup().PrepareIntegrationSelection(ctx, loaded, nil)
 	if err != nil || selection != nil || strings.Join(proposed.Integrations.Requested, " ") != "codex" {
 		t.Fatalf("cold named init did not preserve inherited selection: selection=%v proposed=%#v err=%v", selection, proposed.Integrations, err)
 	}
@@ -53,7 +54,7 @@ func TestInitIntegrationSelectionWithAbsentIncusSocket(t *testing.T) {
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	again, next, err := program.setup().prepareInitIntegrationSelection(ctx, loaded, nil)
+	again, next, err := program.setup().PrepareIntegrationSelection(ctx, loaded, nil)
 	if err != nil || next != nil || strings.Join(again.Integrations.Requested, " ") != "codex" {
 		t.Fatalf("unavailable Incus changed inherited selection: selection=%v proposed=%#v err=%v", next, again.Integrations, err)
 	}
@@ -108,11 +109,11 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline, err := captureInitIntegrationBaseline(loaded)
+	baseline, err := setup.CaptureIntegrationBaseline(loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proposed, selection, err := program.setup().prepareInitIntegrationSelection(ctx, loaded, nil)
+	proposed, selection, err := program.setup().PrepareIntegrationSelection(ctx, loaded, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,35 +127,35 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 	program.options.InitPlatform = runtime
 	// Stop at the ownership check so the test proves that public preparation
 	// assesses legacy artifacts before proceeding to host reconciliation.
-	_, err = program.setup().prepareInitExecution(ctx, loaded, initArguments{}, nil)
+	_, err = program.setup().Prepare(ctx, loaded, setup.Request{}, nil)
 	if !executor.observed || err == nil || !strings.Contains(err.Error(), "unowned selected artifact") {
 		t.Fatalf("persistent legacy intent bypassed ownership assessment: %v", err)
 	}
 	executor.conflict = false
-	platform, adoption, err := prepareSetupIntegrationAdoption(ctx, baseline.Selection, nativeSetup(runtime))
+	platform, adoption, err := setup.AdoptIntegrations(ctx, baseline.Selection, nativeSetup(runtime))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if adoption.Fingerprint == "" {
 		t.Fatal("legacy evidence was not bound to the plan")
 	}
-	execution := &initExecution{loaded: proposed, platform: platform, integrationBaseline: baseline,
-		integrationSelection: selection, integrationAdoption: adoption}
-	execution.printPlan(&output)
+	execution := &setup.Execution{Loaded: proposed, Platform: platform, IntegrationBaseline: baseline,
+		IntegrationSelection: selection, IntegrationAdoption: adoption}
+	execution.PrintPlan(&output)
 	want := "yard default: take matching legacy path under integration management: /home/dev/.codex/rules/repo.rules"
-	if !strings.Contains(output.String(), want) || !strings.Contains(strings.Join(execution.consequences(), "\n"), want) {
+	if !strings.Contains(output.String(), want) || !strings.Contains(strings.Join(execution.Consequences(), "\n"), want) {
 		t.Fatal("ownership adoption was omitted from the preview or consent consequences")
 	}
 	definition, _ := program.manifest.Lookup("init")
 	planExecution := *execution
-	planExecution.hostID = "fixture-host"
-	planExecution.bootstrap = &initBootstrap{profile: "fixture", targetPath: path}
+	planExecution.HostID = "fixture-host"
+	planExecution.Bootstrap = &setup.Draft{Profile: "fixture", TargetPath: path}
 	for _, stage := range application.InitStages(proposed.Context) {
-		planExecution.plan.Steps = append(planExecution.plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
+		planExecution.Plan.Steps = append(planExecution.Plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
 	}
 	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Loaded: proposed, Definition: definition,
-		steps: planExecution.operationSteps, stepsComplete: true,
-		assess: func(context.Context) (domain.ActionID, domain.ActionDelta, error) { return execution.actionPlan() },
+		steps: planExecution.OperationSteps, stepsComplete: true,
+		assess: func(context.Context) (domain.ActionID, domain.ActionDelta, error) { return execution.ActionPlan() },
 		execute: func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error) {
 			t.Fatal("read-only planning executed init")
 			return domain.AdapterResult{}, nil
@@ -193,10 +194,10 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 			t.Fatalf("typed init plan or confirmation omitted captured adoption path %s", path)
 		}
 	}
-	for _, mode := range []initMode{initConfigs, initReset} {
+	for _, mode := range []setup.Mode{setup.Configs, setup.Reset} {
 		other := planExecution
-		other.mode = mode
-		for _, step := range other.operationSteps() {
+		other.Mode = mode
+		for _, step := range other.OperationSteps() {
 			if strings.HasPrefix(step.ID, "init.integration-adoption.") {
 				t.Fatalf("mode %v acquired ordinary init adoption work", mode)
 			}
@@ -206,19 +207,19 @@ func TestInitLegacyAdoptionPreservesIntentAndRejectsStaleEvidenceBeforeSettings(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !settings.SameSnapshot(before, selection.before) {
+	if !settings.SameSnapshot(before, selection.Before) {
 		t.Fatal("read-only adoption planning changed settings")
 	}
-	execution.rebuildPlatform(program.setup())
-	rebuilt := nativeRuntime(execution.platform)
+	execution.RebuildPlatform(program.setup())
+	rebuilt := nativeRuntime(execution.Platform)
 	if !rebuilt.AdoptLegacyIntegrations || rebuilt.LegacyIntegrationFingerprint != adoption.Fingerprint {
 		t.Fatal("platform reconstruction discarded approved adoption")
 	}
 	executor.fingerprint = strings.Repeat("b", 64)
-	if err := execution.refreshAssessment(ctx, program.setup()); !errors.Is(err, domain.ErrPlanStale) {
+	if err := execution.RefreshAssessment(ctx, program.setup()); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("composed init refresh accepted changed adoption: %v", err)
 	}
-	if err := execution.run(ctx, program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+	if err := execution.Run(ctx, program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("changed ownership evidence did not reject apply: %v", err)
 	}
 	after, err := settings.ReadTarget(path)
@@ -280,7 +281,7 @@ func TestInitIntegrationSelectionFreshAndAdopted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			proposed, plan, err := program.setup().prepareInitIntegrationSelection(context.Background(), loaded, nil)
+			proposed, plan, err := program.setup().PrepareIntegrationSelection(context.Background(), loaded, nil)
 			if test.reject {
 				if err == nil {
 					t.Fatal("unsafe adoption accepted")
@@ -303,14 +304,14 @@ func TestInitIntegrationSelectionFreshAndAdopted(t *testing.T) {
 			if plan == nil {
 				t.Fatal("explicit local legacy selection was not migrated")
 			}
-			if !settings.SameSnapshot(before, plan.before) {
+			if !settings.SameSnapshot(before, plan.Before) {
 				t.Fatal("planning changed persistent settings")
 			}
-			execution := &initExecution{loaded: proposed, integrationSelection: plan}
-			if err := plan.check(context.Background(), program.setup(), execution); err != nil {
+			execution := &setup.Execution{Loaded: proposed, IntegrationSelection: plan}
+			if err := plan.Check(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
-			if err := plan.apply(execution); err != nil {
+			if err := plan.Apply(execution); err != nil {
 				t.Fatal(err)
 			}
 			content, err := os.ReadFile(target)
@@ -367,9 +368,9 @@ func TestInitGitFallbackSelectionUsesDefaultsWithoutWriting(t *testing.T) {
 			if err := configsync.RegisterSourceOrigin(configHome, testkit.TempDir(t), ""); err != nil {
 				t.Fatal(err)
 			}
-			before := map[string]initIntegrationSource{}
+			before := map[string]setup.IntegrationSource{}
 			for _, path := range []string{target, shared, profile, configsync.SourceRecordPath(configHome), filepath.Join(configHome, "yards", test.yard, "config.env")} {
-				snapshot, err := readInitIntegrationSource(path)
+				snapshot, err := setup.ReadIntegrationSource(path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -392,7 +393,7 @@ func TestInitGitFallbackSelectionUsesDefaultsWithoutWriting(t *testing.T) {
 					t.Fatalf("effective integrations=%q, want %q", got, test.want)
 				}
 				for path, snapshot := range before {
-					after, err := readInitIntegrationSource(path)
+					after, err := setup.ReadIntegrationSource(path)
 					if err != nil || after != snapshot {
 						t.Fatalf("init changed source-managed configuration %s: %v", path, err)
 					}
@@ -421,23 +422,23 @@ func TestInitProfileBootstrapPreservesInheritedSelectionWithoutIncus(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	proposed, selection, err := program.setup().prepareInitIntegrationSelection(context.Background(), loaded, bootstrap)
+	proposed, selection, err := program.setup().PrepareIntegrationSelection(context.Background(), loaded, bootstrap)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if selection != nil || strings.Join(proposed.Integrations.Requested, " ") != "codex" {
 		t.Fatalf("fresh bootstrap selection: plan=%#v proposed=%#v", selection, proposed.Integrations)
 	}
-	if _, err := os.Stat(bootstrap.targetPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(bootstrap.TargetPath); !os.IsNotExist(err) {
 		t.Fatalf("bootstrap planning wrote registration: %v", err)
 	}
-	if string(bootstrap.content) != "SSH_PORT=2234\n" {
-		t.Fatalf("init inserted a tool override into the profile: %q", bootstrap.content)
+	if string(bootstrap.Content) != "SSH_PORT=2234\n" {
+		t.Fatalf("init inserted a tool override into the profile: %q", bootstrap.Content)
 	}
 	if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), testkit.TempDir(t), ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, selection, err := program.setup().prepareInitIntegrationSelection(context.Background(), loaded, bootstrap); err != nil || selection != nil {
+	if _, selection, err := program.setup().PrepareIntegrationSelection(context.Background(), loaded, bootstrap); err != nil || selection != nil {
 		t.Fatalf("registered source blocked inherited bootstrap selection: %v", err)
 	}
 }
@@ -470,7 +471,7 @@ func TestInitPreservesProfileSelectionAcrossRuns(t *testing.T) {
 				platform := newInitPlatformFixture()
 				platform.converged[ports.ReconcileStageInstance] = false
 				program := fixture.New(Options{InitPlatform: platform})
-				prepare := func(want string) *initExecution {
+				prepare := func(want string) *setup.Execution {
 					t.Helper()
 					// Each init invocation starts from persistent inputs, not the previous
 					// command's resolved runtime environment.
@@ -479,21 +480,21 @@ func TestInitPreservesProfileSelectionAcrossRuns(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					execution, err := program.setup().prepareInitExecution(context.Background(), loaded, initArguments{}, nil)
+					execution, err := program.setup().Prepare(context.Background(), loaded, setup.Request{}, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
-					selection := execution.loaded.Integrations
-					if execution.integrationSelection != nil || strings.Join(selection.Requested, " ") != want {
+					selection := execution.Loaded.Integrations
+					if execution.IntegrationSelection != nil || strings.Join(selection.Requested, " ") != want {
 						t.Fatalf("init overrode profile selection: %#v", selection)
 					}
-					if restricted && (len(selection.Effective) != 0 || execution.loaded.Environment["CODING_TOOL_INTEGRATIONS"] != "") {
+					if restricted && (len(selection.Effective) != 0 || execution.Loaded.Environment["CODING_TOOL_INTEGRATIONS"] != "") {
 						t.Fatal("restricted profile enabled tools")
 					}
 					return execution
 				}
 				for range 2 {
-					if err := prepare("codex").run(context.Background(), program.setup(), io.Discard); err != nil {
+					if err := prepare("codex").Run(context.Background(), program.setup(), io.Discard); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -501,13 +502,13 @@ func TestInitPreservesProfileSelectionAcrossRuns(t *testing.T) {
 				applied := len(platform.applied)
 				hooks := platform.projectHooks
 				writeCLIFile(t, profile, fmt.Sprintf("CODING_TOOL_INTEGRATIONS=relay\nALLOWS_CODING_TOOLS=%t\n", !restricted), 0o600)
-				if err := stale.run(context.Background(), program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+				if err := stale.Run(context.Background(), program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 					t.Fatalf("changed profile accepted by stale init: %v", err)
 				}
 				if len(platform.applied) != applied || platform.projectHooks != hooks {
 					t.Fatal("stale init changed runtime")
 				}
-				if err := prepare("relay").run(context.Background(), program.setup(), io.Discard); err != nil {
+				if err := prepare("relay").Run(context.Background(), program.setup(), io.Discard); err != nil {
 					t.Fatal(err)
 				}
 				after, err := settings.ReadTarget(target)
@@ -552,18 +553,18 @@ func TestInitRestrictedRolePreservesTransitionOwnedRegistration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				execution, err := program.setup().prepareInitExecution(context.Background(), loaded, initArguments{}, nil)
+				execution, err := program.setup().Prepare(context.Background(), loaded, setup.Request{}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if execution.integrationBaseline == nil || execution.loaded.Integrations.AllowsCodingTools ||
-					len(execution.loaded.Integrations.Effective) != 0 || execution.loaded.Environment["CODING_TOOL_INTEGRATIONS"] != "" {
+				if execution.IntegrationBaseline == nil || execution.Loaded.Integrations.AllowsCodingTools ||
+					len(execution.Loaded.Integrations.Effective) != 0 || execution.Loaded.Environment["CODING_TOOL_INTEGRATIONS"] != "" {
 					t.Fatal("restricted transition init lost its baseline or empty runtime selection")
 				}
-				if (execution.integrationSelection == nil) != internal {
+				if (execution.IntegrationSelection == nil) != internal {
 					t.Fatal("registration adoption did not distinguish trusted transition from caller marker")
 				}
-				if err := execution.run(context.Background(), program.setup(), io.Discard); err != nil {
+				if err := execution.Run(context.Background(), program.setup(), io.Discard); err != nil {
 					t.Fatal(err)
 				}
 				if internal {
@@ -602,11 +603,11 @@ func TestInitIntegrationSelectionRejectsStalePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proposed, plan, err := program.setup().prepareInitIntegrationSelection(context.Background(), loaded, nil)
+	proposed, plan, err := program.setup().PrepareIntegrationSelection(context.Background(), loaded, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution := &initExecution{loaded: proposed, integrationSelection: plan}
+	execution := &setup.Execution{Loaded: proposed, IntegrationSelection: plan}
 	value := "codex"
 	before, err := config.ReadPersistentFileSnapshot(filepath.Join(root, "state"), target)
 	if err != nil {
@@ -615,10 +616,10 @@ func TestInitIntegrationSelectionRejectsStalePlan(t *testing.T) {
 	if err := (config.Catalog{}).WritePersistentAssignmentIfUnchanged(filepath.Join(root, "state"), target, "CODING_TOOL_INTEGRATIONS", &value, before); err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.check(context.Background(), program.setup(), execution); !errors.Is(err, config.ErrPersistentTargetStale) {
+	if err := plan.Check(context.Background(), program.setup(), execution); !errors.Is(err, config.ErrPersistentTargetStale) {
 		t.Fatalf("concurrent requested selection accepted: %v", err)
 	}
-	if err := plan.apply(execution); err == nil {
+	if err := plan.Apply(execution); err == nil {
 		t.Fatal("concurrent requested selection overwritten")
 	}
 }
@@ -692,11 +693,11 @@ func TestInitRejectsIntegrationInputsChangedAfterPlan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution, err := program.setup().prepareInitExecution(context.Background(), loaded, initArguments{}, nil)
+			execution, err := program.setup().Prepare(context.Background(), loaded, setup.Request{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if execution.integrationSelection != nil {
+			if execution.IntegrationSelection != nil {
 				t.Fatal("fixture must not require a selection write")
 			}
 			switch change {
@@ -716,10 +717,10 @@ func TestInitRejectsIntegrationInputsChangedAfterPlan(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := execution.checkIntegrationBaseline(program.setup()); !errors.Is(err, domain.ErrPlanStale) {
+			if err := execution.CheckIntegrationBaseline(program.setup()); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("changed integration inputs accepted: %v", err)
 			}
-			if err := execution.run(context.Background(), program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+			if err := execution.Run(context.Background(), program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("changed inputs reached runtime: %v", err)
 			}
 			if len(platform.applied) != 0 || platform.projectHooks != 0 {
@@ -747,7 +748,7 @@ func TestInitIntegrationBaselineBindsInstalledPackageDefaultsAndAssets(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline, err := captureInitIntegrationBaseline(loaded)
+	baseline, err := setup.CaptureIntegrationBaseline(loaded)
 	if err != nil {
 		t.Fatalf("installed package defaults prevented init assessment: %v", err)
 	}
@@ -761,12 +762,12 @@ func TestInitIntegrationBaselineBindsInstalledPackageDefaultsAndAssets(t *testin
 			}
 		}
 	}
-	execution := &initExecution{loaded: loaded, integrationBaseline: baseline}
-	if err := execution.checkIntegrationBaseline(program.setup()); err != nil {
+	execution := &setup.Execution{Loaded: loaded, IntegrationBaseline: baseline}
+	if err := execution.CheckIntegrationBaseline(program.setup()); err != nil {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(packageRoot, "proxy.sh"), []byte("#!/bin/sh\nexit 1\n"), 0755)
-	if err := execution.checkIntegrationBaseline(program.setup()); !errors.Is(err, domain.ErrPlanStale) {
+	if err := execution.CheckIntegrationBaseline(program.setup()); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("installed package asset drift was not rejected: %v", err)
 	}
 }

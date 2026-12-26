@@ -17,6 +17,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/resources"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -155,17 +156,17 @@ func TestColdNamedYardDefersOnlyUnixSocketPermission(t *testing.T) {
 	if _, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded); !errors.Is(err, resources.ErrOrphanIngressDeferred) {
 		t.Fatalf("cold named yard was not deferred: %v", err)
 	}
-	execution := &initExecution{loaded: loaded, orphanIngressDeferred: true,
-		platform:     &initPlatformFixture{converged: map[ports.ReconcileStageID]bool{}},
-		approvedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}}
-	if err := execution.refreshOrphanIngress(context.Background(), program.setup()); err != nil {
+	execution := &setup.Execution{Loaded: loaded, OrphanIngressDeferred: true,
+		Platform:     &initPlatformFixture{converged: map[ports.ReconcileStageID]bool{}},
+		ApprovedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}}
+	if err := execution.RefreshOrphanIngress(context.Background(), program.setup()); err != nil {
 		t.Fatalf("pre-consent refresh rejected the same inaccessible socket: %v", err)
 	}
 	host.instanceErr = nil
-	if err := execution.finishDeferredOrphanIngress(context.Background(), program.setup(), io.Discard); err != nil {
+	if err := execution.FinishDeferredOrphanIngress(context.Background(), program.setup(), io.Discard); err != nil {
 		t.Fatalf("fresh named yard did not pass post-bootstrap inspection: %v", err)
 	}
-	if got := execution.platform.(*initPlatformFixture).applied; len(got) != 0 {
+	if got := execution.Platform.(*initPlatformFixture).applied; len(got) != 0 {
 		t.Fatalf("deferred inspection repeated the Incus prerequisite: %v", got)
 	}
 	host.instanceErr = &url.Error{Op: "Get", Err: os.ErrPermission}
@@ -184,10 +185,10 @@ func TestDeferredOrphanIngressRequiresNewAssessmentAfterIncusStage(t *testing.T)
 			LocalDevices: map[string]map[string]string{contract.Device: maps.Clone(device)},
 			Devices:      map[string]map[string]string{contract.Device: maps.Clone(device)},
 			LocalConfig:  map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device)}}}}
-	execution := &initExecution{loaded: loaded, orphanIngressDeferred: true,
-		platform:     &initPlatformFixture{converged: map[ports.ReconcileStageID]bool{}},
-		approvedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}}
-	if err := execution.finishDeferredOrphanIngress(context.Background(), program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+	execution := &setup.Execution{Loaded: loaded, OrphanIngressDeferred: true,
+		Platform:     &initPlatformFixture{converged: map[ports.ReconcileStageID]bool{}},
+		ApprovedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}}
+	if err := execution.FinishDeferredOrphanIngress(context.Background(), program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("newly visible orphan reused old consent: %v", err)
 	}
 	plan, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded)
@@ -214,18 +215,18 @@ func TestDeferredIngressKeepsIncusPrerequisiteBeforeNamedBootstrap(t *testing.T)
 	}
 	host.instanceErr = orphanIngressUnixPermission()
 	stopped := errors.New("stop after approved Incus prerequisite")
-	execution := &initExecution{loaded: loaded, bootstrap: bootstrap, orphanIngressDeferred: true,
-		platform: orphanBootstrapStage{initPlatformFixture: &initPlatformFixture{
-			converged: map[ports.ReconcileStageID]bool{}}, target: bootstrap.targetPath, stopped: stopped}}
-	execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment)
+	execution := &setup.Execution{Loaded: loaded, Bootstrap: bootstrap, OrphanIngressDeferred: true,
+		Platform: orphanBootstrapStage{initPlatformFixture: &initPlatformFixture{
+			converged: map[ports.ReconcileStageID]bool{}}, target: bootstrap.TargetPath, stopped: stopped}}
+	execution.HostID, execution.HostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment)
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution.approvedPlan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}
-	if err := execution.run(context.Background(), program.setup(), io.Discard); !errors.Is(err, stopped) {
+	execution.ApprovedPlan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}
+	if err := execution.Run(context.Background(), program.setup(), io.Discard); !errors.Is(err, stopped) {
 		t.Fatalf("Incus prerequisite did not precede named publication: %v", err)
 	}
-	if _, err := os.Stat(bootstrap.targetPath); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(bootstrap.TargetPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("registration was published before Incus prerequisite completion: %v", err)
 	}
 }

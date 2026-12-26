@@ -386,7 +386,7 @@ func TestStrictNativeInspectorsAcceptTheStableYardIDMarker(t *testing.T) {
 	})
 	t.Run("stamped adopted project", func(t *testing.T) {
 		_, execution, fake := adoptionFixture(t)
-		runtime := nativeRuntime(execution.platform)
+		runtime := nativeRuntime(execution.Platform)
 		_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
 		if err != nil {
 			t.Fatal(err)

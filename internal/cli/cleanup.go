@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -81,7 +82,7 @@ func (cli *CLI) cleanupPaths(loaded config.Loaded) ([]string, error) {
 	return merged, nil
 }
 
-func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareCleanup(ctx context.Context, _ *setup.Draft) error {
 	hard, err := cleanupMode(prepared.Arguments)
 	if err != nil {
 		return err

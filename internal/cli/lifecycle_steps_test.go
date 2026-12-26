@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -206,9 +207,9 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				init := &initExecution{loaded: loaded, mode: initReset, resetBaseline: baseline, teardownResources: baseline.Resources()}
-				init.rebuildPlatform(program.setup())
-				runtime := nativeRuntime(init.platform)
+				init := &setup.Execution{Loaded: loaded, Mode: setup.Reset, ResetBaseline: baseline, TeardownResources: baseline.Resources()}
+				init.RebuildPlatform(program.setup())
+				runtime := nativeRuntime(init.Platform)
 				if appoperation.StateDigest(runtime.TeardownArtifacts) != appoperation.StateDigest(baseline.Artifacts()) {
 					t.Fatal("reset platform rebuild lost approved artifact scope")
 				}

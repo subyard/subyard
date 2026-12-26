@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -52,18 +53,18 @@ func (fake *adoptionIncus) AdoptProject(_ context.Context, _ string, before, met
 	}
 	return nil
 }
-func adoptionFixture(t *testing.T) (*CLI, *initExecution, *adoptionIncus) {
+func adoptionFixture(t *testing.T) (*CLI, *setup.Execution, *adoptionIncus) {
 	t.Helper()
 	program, execution, fake, _ := installedAdoptionFixture(t)
 	return program, execution, fake
 }
 
-func installedAdoptionFixture(t *testing.T, implicitDefault ...bool) (*CLI, *initExecution, *adoptionIncus, string) {
+func installedAdoptionFixture(t *testing.T, implicitDefault ...bool) (*CLI, *setup.Execution, *adoptionIncus, string) {
 	t.Helper()
 	program, execution, incus, path := installedUnmarkedFixture(t, implicitDefault...)
 	fake := &adoptionIncus{Incus: incus}
-	runtime := nativeRuntime(execution.platform)
-	runtime.Environment = environmentList(structuredCommandContext(execution.loaded), nil)
+	runtime := nativeRuntime(execution.Platform)
+	runtime.Environment = environmentList(structuredCommandContext(execution.Loaded), nil)
 	// Host free space is not an input of these contracts; the storage floor owns its own tests.
 	runtime.Environment = append(runtime.Environment, "MIN_DISK_GIB=0", "RESUME_MIN_DISK_GIB=0")
 	// Incus isolates these namespaces by default on project creation.
@@ -75,7 +76,7 @@ func installedAdoptionFixture(t *testing.T, implicitDefault ...bool) (*CLI, *ini
 		return os.ReadFile("../../scripts/lib/project-config.sh")
 	}
 	runtime.Incus = fake
-	execution.platform = nativeSetup(runtime)
+	execution.Platform = nativeSetup(runtime)
 	program.options.Incus = fake
 	return program, execution, fake, path
 }
@@ -104,14 +105,14 @@ func TestYardAdoptionPublishesOnlyMetadataAndRemovesTheLegacyRecord(t *testing.T
 			}
 			writeLegacyRecord(t, execution, nil)
 			before := fake.Reconcile.Instance
-			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+			if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err != nil {
 				t.Fatal(err)
 			}
-			_, delta, err := execution.actionPlan()
-			if err != nil || !delta.Changed || execution.operationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
+			_, delta, err := execution.ActionPlan()
+			if err != nil || !delta.Changed || execution.OperationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
 				t.Fatal("adoption not assessed read-only", err)
 			}
-			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
+			if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(before, fake.Reconcile.Instance) || fake.writes != 1 || len(fake.ConfigUpdates) != 0 {
@@ -121,8 +122,8 @@ func TestYardAdoptionPublishesOnlyMetadataAndRemovesTheLegacyRecord(t *testing.T
 				t.Fatal("adoption invented creation ownership")
 			}
 			requireNoLegacyRecord(t, execution)
-			execution.adoption = nil
-			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || execution.adoption != nil {
+			execution.Adoption = nil
+			if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{}, true); err != nil || execution.Adoption != nil {
 				t.Fatal("normal init still needs adoption", err)
 			}
 		})
@@ -159,7 +160,7 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 			if scenario == "feature-namespace" {
 				fake.Reconcile.ProjectConfig["features.networks"] = "true"
 			}
-			err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true)
 			if scenario != "drift" && scenario != "retirement-interrupted" {
 				if err == nil || fake.writes != 0 {
 					t.Fatal("unsafe yard admitted", err)
@@ -171,20 +172,20 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 			}
 			if scenario == "drift" {
 				fake.Reconcile.Instance.Config["volatile.uuid"] = "replacement"
-				if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+				if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 					t.Fatal("post-consent drift wrote metadata", err)
 				}
 				return
 			}
 			// Publish atomically, then interrupt before the legacy record is removed.
-			if err := fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata); err != nil {
+			if err := fake.AdoptProject(context.Background(), "", execution.Adoption.ProjectBefore, execution.Adoption.Metadata); err != nil {
 				t.Fatal(err)
 			}
-			execution.adoption = nil
-			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+			execution.Adoption = nil
+			if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err != nil {
 				t.Fatal("published adoption cannot recover", err)
 			}
-			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
+			if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -198,20 +199,20 @@ func TestYardAdoptionRequiresExplicitLocalScope(t *testing.T) {
 		}
 	}
 	program, execution, fake := adoptionFixture(t)
-	if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true); err == nil || !strings.Contains(err.Error(), "use yard -Y default init --adopt") || fake.writes != 0 {
+	if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{}, true); err == nil || !strings.Contains(err.Error(), "use yard -Y default init --adopt") || fake.writes != 0 {
 		t.Fatal("ordinary init expanded authority", err)
 	}
-	if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+	if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err != nil {
 		t.Fatal(err)
 	}
-	before, err := config.ReadPersistentFileSnapshot(execution.loaded.Context.Paths.ConfigHome, execution.adoption.registrationPath)
+	before, err := config.ReadPersistentFileSnapshot(execution.Loaded.Context.Paths.ConfigHome, execution.Adoption.RegistrationPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := config.CompareAndSwapLocalSettingsFile(execution.loaded.Context.Paths.ConfigHome, execution.adoption.registrationPath, before, append(before.Content, []byte("\n# drift\n")...)); err != nil {
+	if err := config.CompareAndSwapLocalSettingsFile(execution.Loaded.Context.Paths.ConfigHome, execution.Adoption.RegistrationPath, before, append(before.Content, []byte("\n# drift\n")...)); err != nil {
 		t.Fatal(err)
 	}
-	if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+	if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 		t.Fatal("changed protected registration admitted", err)
 	}
 }
@@ -239,15 +240,15 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 			}
 			leftover := strings.HasPrefix(scenario, "legacy-leftover")
 			if leftover {
-				requireDiagnosticNoError(t, program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true))
-				requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
-				execution.adoption = nil
-				if record := teardown.LegacyRecordPath(execution.loaded.Context); scenario == "legacy-leftover-unreadable" {
+				requireDiagnosticNoError(t, program.setup().PrepareAdoption(context.Background(), execution, setup.Request{}, true))
+				requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.Adoption.ProjectBefore, execution.Adoption.Metadata))
+				execution.Adoption = nil
+				if record := teardown.LegacyRecordPath(execution.Loaded.Context); scenario == "legacy-leftover-unreadable" {
 					requireDiagnosticNoError(t, os.Rename(record, record+".target"))
 					requireDiagnosticNoError(t, os.Symlink(record+".target", record))
 				}
 			}
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			runtime.Executor = adoptionHookExecutor{}
 			fake.ServerInfo.Version = "6.0.7"
 			fake.Reconcile.HostPoolFound, fake.Reconcile.HostNetworkFound = true, true
@@ -273,14 +274,14 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 					// the native fixture owns their actual installed adapters.
 					fake.Reconcile.HostPoolFound = false
 				}
-				prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.loaded, Arguments: slices.Clone(arguments)}
-				prepared.policy = commandPolicy(definition, execution.loaded.Context, nil, nil)
+				prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: admitPreparedFixture(program), Definition: definition, Loaded: execution.Loaded, Arguments: slices.Clone(arguments)}
+				prepared.policy = commandPolicy(definition, execution.Loaded.Context, nil, nil)
 				if err := prepared.prepareInit(context.Background(), nil); err != nil {
 					t.Fatal(err)
 				}
 				fake.afterWrite = func() {
 					normal.converged[ports.ReconcileStageProject] = true
-					prepared.initExecution.platform = normal
+					prepared.initExecution.Platform = normal
 					if scenario == "skip-drift" {
 						normal.converged[ports.ReconcileStageIncus] = false
 					}
@@ -292,20 +293,20 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 				if err := prepared.preparePlan(context.Background()); err != nil {
 					t.Fatal(err)
 				}
-				steps := prepared.initExecution.operationSteps()
+				steps := prepared.initExecution.OperationSteps()
 				if leftover {
 					planned := prepared.initExecution
-					if !slices.Contains(planned.consequences(), "remove the unused legacy continuation record of this registered yard") {
-						t.Fatal("plan hides the removal of the leftover record", planned.consequences())
+					if !slices.Contains(planned.Consequences(), "remove the unused legacy continuation record of this registered yard") {
+						t.Fatal("plan hides the removal of the leftover record", planned.Consequences())
 					}
-					bound := planned.stateBinding()
-					planned.legacyLeftover = false
-					if planned.stateBinding() == bound {
+					bound := planned.StateBinding()
+					planned.LegacyLeftover = false
+					if planned.StateBinding() == bound {
 						t.Fatal("plan does not bind the removal of the leftover record")
 					}
-					planned.legacyLeftover = true
+					planned.LegacyLeftover = true
 					normal.converged[ports.ReconcileStageProject] = true
-					planned.platform = normal
+					planned.Platform = normal
 					return prepared
 				}
 				if steps[0].ID != "init.adopt" || !slices.ContainsFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.extras" }) || steps[len(steps)-1].ID != "init.finalize" {
@@ -362,7 +363,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 			}
 			requireNoLegacyRecord(t, execution)
 			if scenario == "legacy-leftover-unreadable" {
-				if _, err := os.Stat(teardown.LegacyRecordPath(execution.loaded.Context) + ".target"); err != nil {
+				if _, err := os.Stat(teardown.LegacyRecordPath(execution.Loaded.Context) + ".target"); err != nil {
 					t.Fatal("removal followed the symlinked record", err)
 				}
 			}
@@ -374,7 +375,7 @@ func TestYardAdoptionAdmitsConfiguredNativeKinds(t *testing.T) {
 	for _, kind := range []string{"nested", "unselected-memory", "no-host", "vm", "base-image", "foreign-image", "duplicate-image"} {
 		t.Run(kind, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			instance := &fake.Reconcile.Instance
 			if strings.Contains(kind, "image") {
 				instance.Config["volatile.base_image"] = strings.Repeat("a", 64)
@@ -443,7 +444,7 @@ func TestYardAdoptionVMVerifiedDiskBusMetadata(t *testing.T) {
 	for _, scenario := range []string{"9p", "virtiofs", "stopped", "unknown-device", "undeclared-disk", "wrong-type", "local-disk-any-state", "profile-disk", "profile-invalid-bus", "container-local-disk", "container-profile-disk", "disk-policy-drift"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			runtime.Environment = append(runtime.Environment, "HOST_MOUNTS=fixture-mount:/mnt/fixture:ro:0755")
 			canonicalInstanceFixture(runtime, fake.Incus)
 			instance := &fake.Reconcile.Instance
@@ -529,7 +530,7 @@ func TestYardAdoptionVMRuntimeMetadata(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			instance := &fake.Reconcile.Instance
 			if !test.container {
 				canonicalAdoptionVMFixture(&runtime, instance)
@@ -564,7 +565,7 @@ func TestYardAdoptionSSHNativeBoundary(t *testing.T) {
 	for _, scenario := range []string{"vm-relay", "vm-proxy", "container-proxy", "container-missing", "container-modified"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			instance := &fake.Reconcile.Instance
 			proxy := maps.Clone(instance.LocalDevices["ssh"])
 			if strings.HasPrefix(scenario, "vm-") {
@@ -593,7 +594,7 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 	for _, scenario := range []string{"legacy", "current", "unregistered", "other-yard", "sync", "source", "path", "options", "expanded", "inherited", "collision", "symlink", "malformed", "broad-directory", "stale-record"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			record := domain.ProjectRecord{Schema: 1, ProjectID: "Demo.Project", Name: "Demo", HostPath: "/host/project", YardPath: "/srv/workspaces/Demo.Project/src", Mode: domain.ProjectBind, SSHHost: runtime.Yard.SSHHost}
 			if scenario == "current" {
 				record.IdentityVersion = 2
@@ -665,7 +666,7 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 				delete(fake.Reconcile.Instance.LocalDevices, name)
 			}
 			before := appoperation.StateDigest(fake.Reconcile.Instance)
-			err = program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err = program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true)
 			// Registry integrity and inconsistent effective devices still refuse.
 			// An operator-owned broader state directory is not a refusal.
 			refused := slices.Contains([]string{"expanded", "inherited", "collision", "symlink", "malformed"}, scenario)
@@ -687,12 +688,12 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 				record.ImportedAt = "changed-after-assessment"
 				payload, _ = json.Marshal(record)
 				testkit.WriteFile(t, path, payload, 0600)
-				if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+				if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 					t.Fatalf("registry change not rejected: %v", err)
 				}
 				return
 			}
-			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
+			if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 			if appoperation.StateDigest(fake.Reconcile.Instance) != before || fake.writes != 1 {
@@ -765,7 +766,7 @@ func TestYardAdoptionTakesExistingDevicesAsFound(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			instance := &fake.Reconcile.Instance
 			change(&runtime, instance, fake)
 			for device, values := range instance.LocalDevices {
@@ -786,7 +787,7 @@ func TestYardAdoptionRefusesPersistentVolumeIdentityDrift(t *testing.T) {
 	for _, scenario := range []string{"other-volume", "other-path", "extra-option", "missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			instance := &fake.Reconcile.Instance
 			switch scenario {
 			case "other-volume":
@@ -834,7 +835,7 @@ func TestYardAdoptionTakesProfileDevicesAsFound(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			fake.Reconcile.ProfileDevices[test.device][test.key] = test.value
 			fake.Reconcile.Instance.Devices[test.device] = maps.Clone(fake.Reconcile.ProfileDevices[test.device])
 			_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
@@ -878,7 +879,7 @@ func registeredIngressOwner(t *testing.T) (*migration.RegisteredYardMigration, *
 	t.Helper()
 	_, execution, base := adoptionFixture(t)
 	fake := &adoptionIngressIncus{adoptionIncus: base}
-	runtime := nativeRuntime(execution.platform)
+	runtime := nativeRuntime(execution.Platform)
 	runtime.Incus = fake
 	specs := []resource.ResourceSpec{}
 	for _, row := range [][2]string{
@@ -899,7 +900,7 @@ func registeredIngressOwner(t *testing.T) (*migration.RegisteredYardMigration, *
 	for _, contract := range resources.ProxyContracts([]string{"sample"}) {
 		contracts[contract.Device] = contract
 	}
-	loaded := execution.loaded
+	loaded := execution.Loaded
 	loaded.Context = runtime.Yard
 	loaded.Environment = maps.Clone(loaded.Environment)
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "sample"
@@ -1032,9 +1033,9 @@ func TestRegisteredOwnerIngressEntersManagementAsFound(t *testing.T) {
 	}
 }
 
-func registeredRefusalOwner(t *testing.T, execution *initExecution, fake *adoptionIncus) (*migration.RegisteredYardMigration, reconcileruntime.Runtime, resource.ProxyContract) {
+func registeredRefusalOwner(t *testing.T, execution *setup.Execution, fake *adoptionIncus) (*migration.RegisteredYardMigration, reconcileruntime.Runtime, resource.ProxyContract) {
 	t.Helper()
-	runtime := nativeRuntime(execution.platform)
+	runtime := nativeRuntime(execution.Platform)
 	spec, err := resource.ParseResource("sample", "server", strings.NewReader("COMMAND=server\nHANDLER=handler.sh\nTITLE=sample\nPROXY=\"sample-server SAMPLE_HOST SAMPLE_PORT tcp:127.0.0.1:9119 owner-metadata-v1 loopback-or-tailscale\"\nACTION=\"up up security-change reversible\"\nACTION=\"down down security-change reversible\"\nBRINGUP=up\nSHUTDOWN=down\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -1043,7 +1044,7 @@ func registeredRefusalOwner(t *testing.T, execution *initExecution, fake *adopti
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded := execution.loaded
+	loaded := execution.Loaded
 	loaded.Context = runtime.Yard
 	loaded.Environment = maps.Clone(loaded.Environment)
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "sample"
@@ -1164,7 +1165,7 @@ func TestRegisteredMigrationReportsNestingAndIDMapDifferences(t *testing.T) {
 
 func TestAdoptionRefusalsSurviveOperatorStderr(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
-	runtime := nativeRuntime(execution.platform)
+	runtime := nativeRuntime(execution.Platform)
 	instance := &fake.Reconcile.Instance
 	delete(instance.LocalDevices, "srv")
 	delete(instance.Devices, "srv")
@@ -1189,7 +1190,7 @@ func TestAdoptionRefusalsSurviveOperatorStderr(t *testing.T) {
 
 func TestYardAdoptionAllowsAbsentSelectedTelemetry(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
-	runtime := nativeRuntime(execution.platform)
+	runtime := nativeRuntime(execution.Platform)
 	runtime.RepositoryRoot = testkit.TempDir(t)
 	if err := os.MkdirAll(filepath.Join(runtime.RepositoryRoot, "config/profiles/telemetry"), 0700); err != nil {
 		t.Fatal(err)
@@ -1208,7 +1209,7 @@ func TestYardAdoptionAllowsAbsentSelectedTelemetry(t *testing.T) {
 // Only declared historical adoption keys are accepted; removed profile keys remain foreign.
 func TestYardAdoptionPreservesOnlyDeclaredRetiredKeys(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
-	runtime := nativeRuntime(execution.platform)
+	runtime := nativeRuntime(execution.Platform)
 	runtime.Incus = fake
 	writeCLIFile(t, filepath.Join(runtime.RepositoryRoot, "config/retired-components.json"), `{"schema_version":1,"components":[{"kind":"integration","id":"old-tool","adoption_keys":["user.subyard.old_provision","user.subyard.old_proxy","user.subyard.deferred_publication.old-tool"]},{"kind":"profile","id":"removed-profile"}]}`, 0644)
 	instance := &fake.Reconcile.Instance
@@ -1239,7 +1240,7 @@ func TestYardAdoptionContextIsStableAcrossProcessLabels(t *testing.T) {
 	_, execution, fake := adoptionFixture(t)
 	inspect := func(pid string) map[string]string {
 		t.Helper()
-		runtime := nativeRuntime(execution.platform)
+		runtime := nativeRuntime(execution.Platform)
 		runtime.Yard.Paths.RepositoryRoot = "/proc/" + pid + "/fd/7"
 		runtime.Yard.Paths.ConfigDir = "/proc/" + pid + "/fd/7/config"
 		_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
@@ -1264,7 +1265,7 @@ func TestYardAdoptionAcceptsOnlyProcessLabelsInStampedContext(t *testing.T) {
 	stamp := func(t *testing.T, change func(*domain.Context) string) (reconcileruntime.Runtime, *adoptionIncus, string) {
 		t.Helper()
 		_, execution, fake := adoptionFixture(t)
-		runtime := nativeRuntime(execution.platform)
+		runtime := nativeRuntime(execution.Platform)
 		_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
 		if err != nil {
 			t.Fatal(err)

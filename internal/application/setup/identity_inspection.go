@@ -1,4 +1,4 @@
-package cli
+package setup
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
-	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -25,7 +24,7 @@ import (
 // identityInspectionWithoutIncus reports an unreachable Incus with no pending developer identity
 // rename. Before Incus is reachable no yard instance exists to inspect, and ordinary init installs
 // Incus or reports its own refusal. A pending rename still fails closed on its native query.
-func identityInspectionWithoutIncus(ctx context.Context, runtime setup.Platform, yard domain.Context) bool {
+func identityInspectionWithoutIncus(ctx context.Context, runtime Platform, yard domain.Context) bool {
 	if runtime.Instances() == nil {
 		return false
 	}
@@ -40,12 +39,12 @@ func identityInspectionWithoutIncus(ctx context.Context, runtime setup.Platform,
 	return err == nil && !marker.Exists
 }
 
-func (service *setupService) prepareIdentityInspection(ctx context.Context, init identityInit) (*initOperation, error) {
-	loaded, request := init.loaded, init.request
+func (service *Service) PrepareIdentityInspection(ctx context.Context, init IdentityInit) (*Operation, error) {
+	loaded, request := init.Loaded, init.Request
 	if service.Supplied || service.ReleaseChild {
 		return nil, nil
 	}
-	runtime, yard := service.Open(loaded, nil).(setup.Platform), loaded.Context
+	runtime, yard := service.Open(loaded, nil).(Platform), loaded.Context
 	if identityInspectionWithoutIncus(ctx, runtime, yard) {
 		return nil, nil
 	}
@@ -68,7 +67,7 @@ func (service *setupService) prepareIdentityInspection(ctx context.Context, init
 		// to inspect; ordinary init finishes its first boot.
 		return nil, nil
 	}
-	if request.mode != initReconcile || request.profile != "" || request.adopt {
+	if request.Mode != Reconcile || request.Profile != "" || request.Adopt {
 		if !marker.Exists {
 			// Other modes keep their own account handling, as for a running
 			// yard, and must not depend on identity hints or native bindings.
@@ -80,7 +79,7 @@ func (service *setupService) prepareIdentityInspection(ctx context.Context, init
 	if err != nil {
 		return nil, err
 	}
-	release, err := identityReleaseBinding(yard.Paths.ConfigHome)
+	release, err := IdentityReleaseBinding(yard.Paths.ConfigHome)
 	if err != nil {
 		return nil, err
 	}
@@ -109,19 +108,19 @@ func (service *setupService) prepareIdentityInspection(ctx context.Context, init
 	if err != nil {
 		return nil, err
 	}
-	execution, hookRuntime, err := service.deferredInitExecution(ctx, loaded, request, runtime, peers, projects, true)
+	execution, hookRuntime, err := service.DeferredInitExecution(ctx, loaded, request, runtime, peers, projects, true)
 	if err != nil {
 		return nil, err
 	}
 	if loaded.Integrations.AllowsCodingTools {
-		execution.integrationWarnings, err = runtime.IntegrationOwnershipNotices(ctx)
+		execution.IntegrationWarnings, err = runtime.IntegrationOwnershipNotices(ctx)
 		if err != nil {
 			return nil, err
 		}
 	}
 	target := yard.IncusProject + "/" + yard.YardInstanceName
 	description := fmt.Sprintf("temporarily start stopped yard to inspect its protected applied developer identity; if different, rename to %s and /home/%s preserving UID %d, primary GID and retained data; quiesce captured account services and SSH before account changes; preserve desired power", yard.DevUser, yard.DevUser, yard.DevUID)
-	steps := identityPrerequisiteSteps(execution.operationSteps(), target, description)
+	steps := IdentityPrerequisiteSteps(execution.OperationSteps(), target, description)
 	steps[0].Decision = domain.StepConditional
 	steps = append([]domain.OperationStep{{ID: "init.identity-inspection-start", Target: target, Observed: "stopped native yard; applied identity requires inspection", Desired: "temporary running state with original desired power", Decision: domain.StepApply, Verify: "same native UUID, source, configuration and project scope", Consequence: description}}, steps...)
 	steps[1].DependsOn = []string{"init.identity-inspection-start"}
@@ -138,7 +137,7 @@ func (service *setupService) prepareIdentityInspection(ctx context.Context, init
 		if appoperation.StateDigest(current) != appoperation.StateDigest(projects) {
 			return domain.ErrPlanStale
 		}
-		currentRelease, err := identityReleaseBinding(yard.Paths.ConfigHome)
+		currentRelease, err := IdentityReleaseBinding(yard.Paths.ConfigHome)
 		if err != nil {
 			return err
 		}
@@ -177,22 +176,22 @@ func (service *setupService) prepareIdentityInspection(ctx context.Context, init
 		}
 		return hookRuntime.CheckProjectHookPlan(ctx, true)
 	}
-	operation := &initOperation{execution: execution, hookPlan: execution.hookPlan}
-	operation.exactState = appoperation.StateDigest([]string{inputs.Binding(), appoperation.StateDigest(instance), appoperation.StateDigest(projects), source, release, appoperation.StateDigest(config.BindPersistentSnapshot(hintBefore)), execution.adoption.binding(), strconv.FormatBool(execution.legacyLeftover)})
-	operation.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
-	operation.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		return "yard.init.reconcile", domain.ActionDelta{Changed: true, Consequences: append([]string{description}, execution.consequences()...)}, nil
+	operation := &Operation{Execution: execution, HookPlan: execution.HookPlan}
+	operation.ExactState = appoperation.StateDigest([]string{inputs.Binding(), appoperation.StateDigest(instance), appoperation.StateDigest(projects), source, release, appoperation.StateDigest(config.BindPersistentSnapshot(hintBefore)), execution.Adoption.binding(), strconv.FormatBool(execution.LegacyLeftover)})
+	operation.Steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
+	operation.Assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
+		return "yard.init.reconcile", domain.ActionDelta{Changed: true, Consequences: append([]string{description}, execution.Consequences()...)}, nil
 	}
-	operation.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation.Refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := check(ctx, true); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		if err := execution.adoption.check(ctx, service, execution); err != nil {
+		if err := execution.Adoption.Check(ctx, service, execution); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		return operation.assess(ctx)
+		return operation.Assess(ctx)
 	}
-	operation.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
+	operation.Execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		unlock, err := service.Hold(ctx, loaded)
 		if err != nil {
 			return domain.AdapterResult{}, err
@@ -201,7 +200,7 @@ func (service *setupService) prepareIdentityInspection(ctx context.Context, init
 			if err := check(ctx, true); err != nil {
 				return err
 			}
-			if err := execution.adoption.check(ctx, service, execution); err != nil {
+			if err := execution.Adoption.Check(ctx, service, execution); err != nil {
 				return err
 			}
 			rootSteps, err := service.StartRoot(ctx, loaded, instance)
@@ -245,23 +244,23 @@ func (service *setupService) prepareIdentityInspection(ctx context.Context, init
 			}
 		}
 		next := init
-		next.ordinary = init.continued
-		fresh, err := service.prepareIdentityRename(ctx, next)
+		next.Ordinary = init.Continued
+		fresh, err := service.PrepareIdentityRename(ctx, next)
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
 		if fresh == nil {
-			if fresh, err = init.continued(ctx); err != nil {
+			if fresh, err = init.Continued(ctx); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}
-		if err := identityContinuationScope(steps, fresh.steps()); err != nil {
+		if err := IdentityContinuationScope(steps, fresh.Steps()); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if err := execution.hookPlan.CheckContinuationScope(fresh.hookPlan); err != nil {
+		if err := execution.HookPlan.CheckContinuationScope(fresh.HookPlan); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		result, err := fresh.execute(ctx, orchestrator, diagnostics)
+		result, err := fresh.Execute(ctx, orchestrator, diagnostics)
 		if err != nil {
 			return result, err
 		}

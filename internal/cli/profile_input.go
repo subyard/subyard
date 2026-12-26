@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -17,7 +18,7 @@ import (
 // prepareProfileInput plans a new connection whose fields are arguments and
 // whose credential follows the confirmation on protected input. Every other
 // state of the connection has its own command, which the refusal names.
-func (prepared *preparedCommand) prepareProfileInput(ctx context.Context, definition profile.Definition, fields []string, connected bool) (*initProfileSetup, error) {
+func (prepared *preparedCommand) prepareProfileInput(ctx context.Context, definition profile.Definition, fields []string, connected bool) (*setup.ProfileSetup, error) {
 	loaded, schema := prepared.Loaded, definition.Setup
 	if schema == nil {
 		return nil, domain.UsageError{Cause: fmt.Errorf("profile %q has no connection to set up", definition.Name)}
@@ -26,17 +27,17 @@ func (prepared *preparedCommand) prepareProfileInput(ctx context.Context, defini
 	if fieldsErr != nil {
 		fieldsErr = domain.UsageError{Cause: fieldsErr}
 	}
-	setup := &initProfileSetup{definition: definition, configHome: loaded.Context.Paths.ConfigHome, values: values}
+	setup := &setup.ProfileSetup{Definition: definition, ConfigHome: loaded.Context.Paths.ConfigHome, Values: values}
 	if err := domain.CollectRefusals(fieldsErr, prepared.inspectNewConnection(ctx, setup, connected)); err != nil {
 		return nil, err
 	}
-	return setup, setup.prepareInputKey(ctx)
+	return setup, prepareInputKey(ctx, setup)
 }
 
 // inspectNewConnection reads the state of setup and refuses anything but a new
 // connection.
-func (prepared *preparedCommand) inspectNewConnection(ctx context.Context, setup *initProfileSetup, connected bool) error {
-	cli, loaded, definition, schema := prepared.CLI, prepared.Loaded, setup.definition, setup.definition.Setup
+func (prepared *preparedCommand) inspectNewConnection(ctx context.Context, setup *setup.ProfileSetup, connected bool) error {
+	cli, loaded, definition, schema := prepared.CLI, prepared.Loaded, setup.Definition, setup.Definition.Setup
 	runtime, err := cli.credentialRuntimeWithStreams(loaded, prepared.input, io.Discard, cli.options.Stderr)
 	if err != nil {
 		return err
@@ -49,16 +50,16 @@ func (prepared *preparedCommand) inspectNewConnection(ctx context.Context, setup
 	if err != nil {
 		return err
 	}
-	setup.runtime = runtime
-	setup.path = filepath.Join(setup.configHome, schema.ConfigFile)
-	if setup.before, err = config.ReadOptionalFileSnapshot(setup.configHome, setup.path); err != nil {
+	setup.Runtime = runtime
+	setup.Path = filepath.Join(setup.ConfigHome, schema.ConfigFile)
+	if setup.Before, err = config.ReadOptionalFileSnapshot(setup.ConfigHome, setup.Path); err != nil {
 		return err
 	}
-	if setup.keyPath, err = runtime.ConsumerPath(schema.Consumer, schema.Zone); err != nil {
+	if setup.KeyPath, err = runtime.ConsumerPath(schema.Consumer, schema.Zone); err != nil {
 		return err
 	}
-	leftover := setup.before.Exists
-	for _, path := range []string{setup.keyPath, runtime.LegacyConsumerPath(schema.Consumer)} {
+	leftover := setup.Before.Exists
+	for _, path := range []string{setup.KeyPath, runtime.LegacyConsumerPath(schema.Consumer)} {
 		if _, err := os.Lstat(path); path != "" && !errors.Is(err, os.ErrNotExist) {
 			leftover = true
 		}

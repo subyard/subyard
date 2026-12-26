@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -58,7 +59,7 @@ type invocationTarget struct {
 	loaded config.Loaded
 	// context is the loaded context the yard state dispatch observes.
 	context   domain.Context
-	bootstrap *initBootstrap
+	bootstrap *setup.Draft
 	plane     command.RemotePlane
 	// A config sync that finds an interrupted transaction recovers it first.
 	configSyncHome    string

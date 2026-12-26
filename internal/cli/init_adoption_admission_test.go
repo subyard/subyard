@@ -18,6 +18,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -94,7 +95,7 @@ func canonicalInstanceFixture(runtime reconcileruntime.Runtime, incus *testkit.I
 	incus.Instances = map[string]ports.InstanceInfo{instance.Project + "/" + instance.Name: instance}
 }
 
-func installedUnmarkedFixture(t *testing.T, implicitDefault ...bool) (*CLI, *initExecution, *testkit.Incus, string) {
+func installedUnmarkedFixture(t *testing.T, implicitDefault ...bool) (*CLI, *setup.Execution, *testkit.Incus, string) {
 	t.Helper()
 	program, _, configHome := completedSelectionAuthoringFixture(t)
 	options := program.options
@@ -157,7 +158,7 @@ func installedUnmarkedFixture(t *testing.T, implicitDefault ...bool) (*CLI, *ini
 	incus.Reconcile.ProfileDevices["eth0"]["network"] = loaded.Context.IncusBridge
 	incus.TeardownResources = []ports.TeardownResource{{Kind: "project", Name: loaded.Context.IncusProject, Binding: "project"}, {Kind: "profile", Name: "default", Binding: "profile"}, {Kind: "instance", Name: instance.Name, Binding: "instance"}, {Kind: "volume", Name: volume, Pool: pool, Binding: "volume"}}
 	canonicalInstanceFixture(runtime, incus)
-	execution := &initExecution{loaded: loaded, platform: nativeSetup(runtime), hostID: hostID}
+	execution := &setup.Execution{Loaded: loaded, Platform: nativeSetup(runtime), HostID: hostID}
 	return program, execution, incus, path
 }
 
@@ -217,7 +218,7 @@ func TestYardAdoptionRefusesForeignIncompleteAndExpandedScope(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, execution, incus := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			test.change(&runtime, incus.Incus)
 			if _, _, _, _, err := runtime.InspectYardAdoption(context.Background()); err == nil {
 				t.Fatal("unsafe yard admitted")
@@ -233,7 +234,7 @@ func TestYardAdoptionBindsEveryAssessedInput(t *testing.T) {
 	for _, scenario := range []string{"accept", "changed-config", "changed-resource", "changed-project", "changed-epoch", "changed-host-id", "changed-disk-tmp", "replaced-registration", "missing-history", "unsafe-provenance"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, incus, path := installedAdoptionFixture(t)
-			configHome := execution.loaded.Context.Paths.ConfigHome
+			configHome := execution.Loaded.Context.Paths.ConfigHome
 			unsealed := false
 			switch scenario {
 			case "missing-history":
@@ -243,7 +244,7 @@ func TestYardAdoptionBindsEveryAssessedInput(t *testing.T) {
 				unsealed = true
 				testkit.WriteFile(t, filepath.Join(program.options.RepositoryRoot, "runtime-files.sha256"), []byte("invalid\n"), 0600)
 			}
-			err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true)
 			if unsealed {
 				if err == nil || incus.writes != 0 {
 					t.Fatal("unsealed source admitted", err)
@@ -269,10 +270,10 @@ func TestYardAdoptionBindsEveryAssessedInput(t *testing.T) {
 			case "changed-project":
 				incus.Reconcile.ProjectConfig["restricted.devices.gpu"] = "allow"
 			case "changed-epoch":
-				requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(uninstall.OwnerEpochPath(execution.loaded.Context.Paths.DataHome)), 0700))
-				requireDiagnosticNoError(t, uninstall.AdvanceOwnerEpoch(execution.loaded.Context.Paths.DataHome, 0, 1))
+				requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(uninstall.OwnerEpochPath(execution.Loaded.Context.Paths.DataHome)), 0700))
+				requireDiagnosticNoError(t, uninstall.AdvanceOwnerEpoch(execution.Loaded.Context.Paths.DataHome, 0, 1))
 			}
-			err = execution.adoption.apply(context.Background(), program.setup(), execution)
+			err = execution.Adoption.Apply(context.Background(), program.setup(), execution)
 			if scenario == "accept" {
 				if err != nil || incus.writes != 1 {
 					t.Fatal("unchanged assessment refused", err)
@@ -337,14 +338,14 @@ func TestYardAdoptionRejectsUnknownInitialPermission(t *testing.T) {
 				incus.Reconcile.Instance.LocalDevices["srv"]["readonly"] = "false"
 				incus.Reconcile.Instance.Devices["srv"]["readonly"] = "false"
 			case "network-drift":
-				native := nativeRuntime(execution.platform)
+				native := nativeRuntime(execution.Platform)
 				native.NetworkPolicy = unmarkedNetworkFixture{physical: true}
-				execution.platform = nativeSetup(native)
+				execution.Platform = nativeSetup(native)
 			}
 			if kind == "GPU" && incus.Reconcile.ProjectConfig["restricted.devices.gpu"] != "allow" {
 				t.Fatal("GPU precondition missing")
 			}
-			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
+			if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err == nil {
 				t.Fatal("unsafe initial permission admitted", kind)
 			}
 			if incus.writes != 0 || len(incus.ConfigUpdates) != 0 {
@@ -379,8 +380,8 @@ func TestYardAdoptionMissingConfigHomeAssessment(t *testing.T) {
 			}
 			runtime := program.initPlatform(loaded, nil).(reconcileruntime.Runtime)
 			runtime.Incus = &testkit.Incus{}
-			execution := &initExecution{loaded: loaded, platform: nativeSetup(runtime)}
-			err = program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: scenario == "explicit"}, true)
+			execution := &setup.Execution{Loaded: loaded, Platform: nativeSetup(runtime)}
+			err = program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: scenario == "explicit"}, true)
 			if scenario == "plain" || scenario == "broad-directory" {
 				// An operator-owned broader root is narrowed, not refused.
 				if err != nil {
@@ -409,7 +410,7 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 	for _, scenario := range []string{"accepted", "host-stale", "host-inode", "yard-created", "missing-host", "unsafe-host-mode", "unsafe-host-link", "unsafe-yard-mode", "unsafe-yard-link", "named-missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, incus, yardPath := installedAdoptionFixture(t, true)
-			home := execution.loaded.Context.Paths.ConfigHome
+			home := execution.Loaded.Context.Paths.ConfigHome
 			hostPath := filepath.Join(home, "config.env")
 			hostBefore, err := config.ReadPersistentFileSnapshot(home, hostPath)
 			if err != nil || !hostBefore.Exists || hostBefore.Identity.Mode&0777 != 0600 {
@@ -455,12 +456,12 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "named-missing":
-				execution.loaded.Context.YardName = "other"
-				native := nativeRuntime(execution.platform)
-				native.Yard = execution.loaded.Context
-				execution.platform = nativeSetup(native)
+				execution.Loaded.Context.YardName = "other"
+				native := nativeRuntime(execution.Platform)
+				native.Yard = execution.Loaded.Context
+				execution.Platform = nativeSetup(native)
 			}
-			err = program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err = program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true)
 			unsafe := strings.HasPrefix(scenario, "unsafe-") || scenario == "missing-host" || scenario == "named-missing"
 			if unsafe {
 				if err == nil {
@@ -500,7 +501,7 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 				case "yard-created":
 					writeConfigCommandFile(t, yardPath, "SSH_PORT=2222\n")
 				}
-				err = execution.adoption.check(context.Background(), program.setup(), execution)
+				err = execution.Adoption.Check(context.Background(), program.setup(), execution)
 				if scenario != "accepted" {
 					if !errors.Is(err, domain.ErrPlanStale) {
 						t.Fatal("changed protected old input admitted", scenario, err)
@@ -509,7 +510,7 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
+					if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); err != nil {
 						t.Fatal(err)
 					}
 					hostAfter, err := config.ReadPersistentFileSnapshot(home, hostPath)
@@ -535,10 +536,10 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			program, execution, incus, _ := installedAdoptionFixture(t, true)
 			tail := "one"
-			native := nativeRuntime(execution.platform)
+			native := nativeRuntime(execution.Platform)
 			native.Profiles = []profile.Definition{{Name: "synthetic", InstancePublication: &profile.RevisionedSettingsPublication{SchemaKey: "user.subyard.synthetic_schema", SchemaValue: "1", RevisionKey: "user.subyard.synthetic_revision", DisabledSetting: "SYN_ENABLED", LegacySettingsCount: 1, Settings: []profile.PublicationSetting{{Name: "SYN_IMAGE"}, {Name: "SYN_LIMIT", LegacyDefault: &tail}}}}}
 			native.Environment = append(native.Environment, "SYN_ENABLED=0", "SYN_IMAGE=images:debian/13/cloud", "SYN_LIMIT=one")
-			execution.platform = nativeSetup(native)
+			execution.Platform = nativeSetup(native)
 			old := "0:" + strings.Repeat("a", 64) + ":images:debian/13/cloud"
 			modern := "0:" + strings.Repeat("b", 64) + ":images:debian/13/cloud:one"
 			if scenario == "initial-foreign-source" || scenario == "own-source" {
@@ -548,7 +549,7 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 				}
 				native.Profiles[0].InstancePublication.Settings[0] = profile.PublicationSetting{Name: "SYN_SOURCE", FallbackSetting: "YARD_NAME"}
 				native.Environment = append(native.Environment, "SYN_SOURCE="+source, "YARD_NAME="+source)
-				execution.platform = nativeSetup(native)
+				execution.Platform = nativeSetup(native)
 				old = "0:" + strings.Repeat("a", 64) + ":" + source
 				modern = "0:" + strings.Repeat("b", 64) + ":" + source + ":one"
 			}
@@ -576,7 +577,7 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 						values["user.subyard.synthetic_revision"] = "1" + old[1:]
 					}
 				}
-				if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
+				if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err == nil {
 					t.Fatal("invalid initial metadata admitted", scenario)
 				}
 				if incus.writes != 0 || len(incus.ConfigUpdates) != 0 {
@@ -584,19 +585,19 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 				}
 				return
 			}
-			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+			if err := program.setup().PrepareAdoption(context.Background(), execution, setup.Request{Adopt: true}, true); err != nil {
 				t.Fatal("valid declared publication refused", err)
 			}
 			if scenario == "raw-recheck" {
 				for _, values := range []map[string]string{incus.Reconcile.Instance.Config, incus.Reconcile.Instance.LocalConfig} {
 					values["user.subyard.synthetic_revision"] = modern
 				}
-				if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || incus.writes != 0 {
+				if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || incus.writes != 0 {
 					t.Fatal("raw exact consent observation was projected away", err)
 				}
 				return
 			}
-			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
+			if err := execution.Adoption.Apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -646,7 +647,7 @@ func TestYardAdoptionInstallationDiagnostics(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			program, execution, _, _ := installedUnmarkedFixture(t)
 			path := filepath.Join(program.env["YARD_RUNTIME_ROOT"], uninstall.ManifestName)
-			installation, err := uninstall.ReadInstallationFile(path, execution.loaded.Context.Paths.DataHome, uint32(os.Getuid()))
+			installation, err := uninstall.ReadInstallationFile(path, execution.Loaded.Context.Paths.DataHome, uint32(os.Getuid()))
 			requireDiagnosticNoError(t, err)
 			switch test.name {
 			case "missing":
@@ -671,7 +672,7 @@ func TestYardAdoptionInstallationDiagnostics(t *testing.T) {
 				testkit.WriteFile(t, path, diagnosticJSON(t, installation), 0600)
 			}
 			requireDiagnosticNoError(t, err)
-			_, err = program.adoptionSource(context.Background(), execution.loaded)
+			_, err = program.adoptionSource(context.Background(), execution.Loaded)
 			diagnostic := requireOwnerDiagnostic(t, err, append(test.want, "installation.json")...)
 			if strings.Contains(diagnostic, "SECRET_JSON") {
 				t.Fatal("private JSON exposed", diagnostic)
@@ -735,16 +736,16 @@ func TestFullInstallationExplicitRootDiagnostics(t *testing.T) {
 	for _, field := range []string{"SUBYARD_HOME", "SUBYARD_CONFIG_HOME"} {
 		t.Run(field, func(t *testing.T) {
 			program, execution, _, _ := installedUnmarkedFixture(t)
-			stored := execution.loaded.Context.Paths.DataHome
+			stored := execution.Loaded.Context.Paths.DataHome
 			if field == "SUBYARD_CONFIG_HOME" {
-				stored = execution.loaded.Context.Paths.ConfigHome
+				stored = execution.Loaded.Context.Paths.ConfigHome
 			}
 			current := stored + "-other"
 			program.baseEnv[field] = current
 			path := filepath.Join(program.env["YARD_RUNTIME_ROOT"], uninstall.ManifestName)
 			before, err := os.ReadFile(path)
 			requireDiagnosticNoError(t, err)
-			err = (&preparedCommand{CLI: admitPreparedFixture(program), Loaded: execution.loaded}).bindFullInstallation()
+			err = (&preparedCommand{CLI: admitPreparedFixture(program), Loaded: execution.Loaded}).bindFullInstallation()
 			diagnostic := requireOwnerDiagnostic(t, err, field+": stored="+config.QuoteMetadataPath(stored)+", current="+config.QuoteMetadataPath(current), "installation.json")
 			if strings.Contains(err.Error(), current) {
 				t.Fatal(diagnostic, err)

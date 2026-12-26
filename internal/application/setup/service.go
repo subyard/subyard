@@ -1,4 +1,4 @@
-package cli
+package setup
 
 import (
 	"context"
@@ -15,8 +15,8 @@ import (
 	"github.com/Subyard/Subyard/internal/resourceendpoint"
 )
 
-// setupService initializes the yards of one invocation.
-type setupService struct {
+// Service initializes the yards of one invocation.
+type Service struct {
 	Catalog        config.Catalog
 	Registry       resource.Registry
 	RepositoryRoot string
@@ -47,11 +47,11 @@ type setupService struct {
 	// Peers are the registered local yards; locked says that the caller holds
 	// the configuration.
 	Peers         func(current config.Loaded, locked bool) ([]domain.Context, error)
-	CaptureInputs func(loaded config.Loaded, preset string, peers []domain.Context) (setupInputs, error)
+	CaptureInputs func(loaded config.Loaded, preset string, peers []domain.Context) (Inputs, error)
 	// CheckOwner refuses a yard that another one or another installation owns.
 	// Before the Incus stage, a cold host without access is not refused;
 	// CheckGrantedOwner repeats it strictly after that stage.
-	CheckOwner        func(context.Context, config.Loaded, initArguments) error
+	CheckOwner        func(context.Context, config.Loaded, Request) error
 	CheckGrantedOwner func(context.Context, config.Loaded) error
 	// AdoptionSource binds an adoption to the verified installed release.
 	AdoptionSource func(context.Context, config.Loaded) (string, error)
@@ -74,12 +74,12 @@ type setupService struct {
 	// VerifyRelease reads back that the release admits the initialized yard.
 	VerifyRelease func(ctx context.Context, yard string, diagnostics io.Writer) error
 
-	AuthorizeRoot     func(ctx context.Context, diagnostics io.Writer, operation string, steps []rootStep) error
+	AuthorizeRoot     func(ctx context.Context, diagnostics io.Writer, operation string, steps []RootStep) error
 	SudoPreauthorized func() bool
 	// StartRoot and ProvisionRoot are what starting a stopped yard and a
 	// provision plan use root for.
-	StartRoot     func(context.Context, config.Loaded, ports.InstanceInfo) ([]rootStep, error)
-	ProvisionRoot func(context.Context, config.Loaded, *profiles.Provision) []rootStep
+	StartRoot     func(context.Context, config.Loaded, ports.InstanceInfo) ([]RootStep, error)
+	ProvisionRoot func(context.Context, config.Loaded, *profiles.Provision) []RootStep
 	Provision     func(ctx context.Context, orchestrator *application.Orchestrator, loaded config.Loaded, plan domain.OperationPlan, provision *profiles.Provision, output io.Writer) (domain.AdapterResult, error)
 
 	// Hold takes the yard's operation lock and HoldRegistrations the one of all
@@ -88,8 +88,8 @@ type setupService struct {
 	HoldRegistrations func(context.Context, config.Loaded) (func(), error)
 }
 
-// setupInputs are the captured owner configuration and sources of an operation.
-type setupInputs interface {
+// Inputs are the captured owner configuration and sources of an operation.
+type Inputs interface {
 	Binding() string
 	Check(ctx context.Context, locked bool) error
 }

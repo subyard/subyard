@@ -1,4 +1,4 @@
-package cli
+package setup
 
 import (
 	"bytes"
@@ -15,14 +15,14 @@ import (
 )
 
 // This is a prepared write to the existing yard config, not another desired store.
-type initIntegrationSelection struct {
+type integrationSelection struct {
 	write    *config.YardIntegrationWrite
 	path     string
-	before   config.PersistentFileSnapshot
+	Before   config.PersistentFileSnapshot
 	original config.IntegrationSelection
 }
 
-func (service *setupService) prepareInitIntegrationSelection(ctx context.Context, loaded config.Loaded, bootstrap *initBootstrap) (config.Loaded, *initIntegrationSelection, error) {
+func (service *Service) PrepareIntegrationSelection(ctx context.Context, loaded config.Loaded, bootstrap *Draft) (config.Loaded, *integrationSelection, error) {
 	selection := loaded.Integrations
 	path, err := settings.ScalarPath(loaded, config.ScopeYard)
 	if err != nil {
@@ -34,7 +34,7 @@ func (service *setupService) prepareInitIntegrationSelection(ctx context.Context
 	}
 	content := snapshot.Content
 	if bootstrap != nil {
-		content = bootstrap.content
+		content = bootstrap.Content
 	}
 	assignments, err := config.ParsePersistentAssignments(path, content)
 	if err != nil {
@@ -82,18 +82,18 @@ func (service *setupService) prepareInitIntegrationSelection(ctx context.Context
 		return config.Loaded{}, nil, err
 	}
 	if bootstrap != nil {
-		bootstrap.content = candidate
+		bootstrap.Content = candidate
 		// Bootstrap creation already has its own exact absent-target guard.
-		return proposed, &initIntegrationSelection{path: path, before: snapshot, original: selection}, nil
+		return proposed, &integrationSelection{path: path, Before: snapshot, original: selection}, nil
 	}
 	write, err := config.PlanYardIntegrationWrite(loaded, desired)
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
-	return proposed, &initIntegrationSelection{write: write, path: path, before: snapshot, original: selection}, nil
+	return proposed, &integrationSelection{write: write, path: path, Before: snapshot, original: selection}, nil
 }
 
-func (selection *initIntegrationSelection) check(ctx context.Context, service *setupService, execution *initExecution) error {
+func (selection *integrationSelection) Check(ctx context.Context, service *Service, execution *Execution) error {
 	if selection == nil {
 		return nil
 	}
@@ -102,19 +102,19 @@ func (selection *initIntegrationSelection) check(ctx context.Context, service *s
 			return err
 		}
 	}
-	current, err := config.ReadOptionalFileSnapshot(execution.loaded.Context.Paths.ConfigHome, selection.path)
+	current, err := config.ReadOptionalFileSnapshot(execution.Loaded.Context.Paths.ConfigHome, selection.path)
 	if err != nil {
 		return err
 	}
-	if !settings.SameSnapshot(current, selection.before) || current.Identity != selection.before.Identity {
+	if !settings.SameSnapshot(current, selection.Before) || current.Identity != selection.Before.Identity {
 		return fmt.Errorf("%w: yard integration settings changed", domain.ErrPlanStale)
 	}
-	if err := config.CheckLocalSettingsWritable(execution.loaded.Context.Paths.ConfigHome); err != nil {
+	if err := config.CheckLocalSettingsWritable(execution.Loaded.Context.Paths.ConfigHome); err != nil {
 		return err
 	}
-	options := config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: service.BaseEnvironment, ProspectiveFiles: execution.loaded.ProspectiveFiles}
-	if execution.bootstrap != nil {
-		options.YardSettingsFile = execution.bootstrap.sourcePath
+	options := config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.Loaded.Context.Paths.OperatorHome, YardName: execution.Loaded.Context.YardName, Environment: service.BaseEnvironment, ProspectiveFiles: execution.Loaded.ProspectiveFiles}
+	if execution.Bootstrap != nil {
+		options.YardSettingsFile = execution.Bootstrap.SourcePath
 	}
 	currentLoaded, err := config.Load(options)
 	if err != nil {
@@ -126,8 +126,8 @@ func (selection *initIntegrationSelection) check(ctx context.Context, service *s
 	return nil
 }
 
-func (selection *initIntegrationSelection) apply(execution *initExecution) error {
-	if selection == nil || execution.bootstrap != nil {
+func (selection *integrationSelection) Apply(execution *Execution) error {
+	if selection == nil || execution.Bootstrap != nil {
 		return nil
 	}
 	return selection.write.Apply()

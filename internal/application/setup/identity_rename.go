@@ -1,45 +1,45 @@
-package cli
+package setup
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/state"
 	"io"
 	"os"
 	"slices"
 	"strconv"
 
+	"github.com/Subyard/Subyard/internal/state"
+
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
-	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-// identityInit is an init of a registered yard whose account may differ from
+// IdentityInit is an init of a registered yard whose account may differ from
 // the configured one.
-type identityInit struct {
-	loaded  config.Loaded
-	request initArguments
+type IdentityInit struct {
+	Loaded  config.Loaded
+	Request Request
 	// ordinary prepares the init itself, and continued the one that follows an
 	// account prerequisite without asking again.
-	ordinary, continued func(context.Context) (*initOperation, error)
+	Ordinary, Continued func(context.Context) (*Operation, error)
 	// admit refuses to resume a pending rename with changed inputs.
-	admit func(context.Context) error
+	Admit func(context.Context) error
 }
 
-// prepareIdentityRename is a private prerequisite of the same approved
+// PrepareIdentityRename is a private prerequisite of the same approved
 // init operation. It never creates a second confirmation or authorizes a child
 // operation. Ordinary observations are discarded and rebuilt after the rename.
 // A nil operation says that no account is to be renamed.
-func (service *setupService) prepareIdentityRename(ctx context.Context, init identityInit) (*initOperation, error) {
-	loaded, request := init.loaded, init.request
+func (service *Service) PrepareIdentityRename(ctx context.Context, init IdentityInit) (*Operation, error) {
+	loaded, request := init.Loaded, init.Request
 	if service.Supplied || service.ReleaseChild {
 		return nil, nil
 	}
-	runtime := service.Open(loaded, nil).(setup.Platform)
+	runtime := service.Open(loaded, nil).(Platform)
 	if identityInspectionWithoutIncus(ctx, runtime, loaded.Context) {
 		return nil, nil
 	}
@@ -51,13 +51,13 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 	if err != nil {
 		return nil, err
 	}
-	plain := request.mode == initReconcile && request.profile == "" && !request.adopt
+	plain := request.Mode == Reconcile && request.Profile == "" && !request.Adopt
 	if !plain && !markerBefore.Exists {
 		// Only plain init renames. Other modes keep their own account handling
 		// and must not depend on reading the guest; a pending rename still fences them.
 		return nil, nil
 	}
-	var identity setup.IdentityPlan
+	var identity IdentityPlan
 	if markerBefore.Exists {
 		var marker config.DeveloperIdentityMarker
 		if err := json.Unmarshal(markerBefore.Content, &marker); err != nil {
@@ -74,7 +74,7 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 		if !markerBefore.Exists {
 			return nil, nil
 		}
-		if err := init.admit(ctx); err != nil {
+		if err := init.Admit(ctx); err != nil {
 			return nil, err
 		}
 		var completed config.DeveloperIdentityMarker
@@ -84,12 +84,12 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 		if err := runtime.VerifyCompletedDeveloperIdentity(ctx, completed.Proof, completed.Identity); err != nil {
 			return nil, err
 		}
-		ordinary, err := init.ordinary(ctx)
+		ordinary, err := init.Ordinary(ctx)
 		if err != nil {
 			return nil, err
 		}
-		run := ordinary.execute
-		ordinary.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
+		run := ordinary.Execute
+		ordinary.Execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 			if err := runtime.VerifyCompletedDeveloperIdentity(ctx, completed.Proof, completed.Identity); err != nil {
 				return domain.AdapterResult{}, err
 			}
@@ -122,21 +122,21 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 	if err != nil {
 		return nil, err
 	}
-	execution, hookRuntime, err := service.deferredInitExecution(ctx, loaded, request, runtime, peers, projects, false)
+	execution, hookRuntime, err := service.DeferredInitExecution(ctx, loaded, request, runtime, peers, projects, false)
 	if err != nil {
 		return nil, err
 	}
 	if loaded.Integrations.AllowsCodingTools {
-		execution.integrationWarnings, err = identity.IntegrationOwnershipNotices(ctx)
+		execution.IntegrationWarnings, err = identity.IntegrationOwnershipNotices(ctx)
 		if err != nil {
 			return nil, err
 		}
 	}
-	steps := execution.operationSteps()
+	steps := execution.OperationSteps()
 	target := loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName
-	steps = identityPrerequisiteSteps(steps, target, identity.Description())
+	steps = IdentityPrerequisiteSteps(steps, target, identity.Description())
 	binding := identity.Binding()
-	releaseBinding, err := identityReleaseBinding(loaded.Context.Paths.ConfigHome)
+	releaseBinding, err := IdentityReleaseBinding(loaded.Context.Paths.ConfigHome)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +162,7 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 		if appoperation.StateDigest(current) != appoperation.StateDigest(projects) {
 			return fmt.Errorf("%w: identity continuation projects changed", domain.ErrPlanStale)
 		}
-		release, err := identityReleaseBinding(loaded.Context.Paths.ConfigHome)
+		release, err := IdentityReleaseBinding(loaded.Context.Paths.ConfigHome)
 		if err != nil {
 			return err
 		}
@@ -171,17 +171,17 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 		}
 		return nil
 	}
-	operation := &initOperation{hookPlan: execution.hookPlan}
-	operation.exactState = appoperation.StateDigest([]string{binding, inputs.Binding(), appoperation.StateDigest(projects), execution.adoption.binding(), strconv.FormatBool(execution.legacyLeftover)})
-	operation.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
-	operation.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		return "yard.init.reconcile", domain.ActionDelta{Changed: true, Consequences: append([]string{identity.Description(), "reconcile captured init stages, profile runtimes and project hooks after the identity prerequisite"}, execution.consequences()...)}, nil
+	operation := &Operation{HookPlan: execution.HookPlan}
+	operation.ExactState = appoperation.StateDigest([]string{binding, inputs.Binding(), appoperation.StateDigest(projects), execution.Adoption.binding(), strconv.FormatBool(execution.LegacyLeftover)})
+	operation.Steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
+	operation.Assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
+		return "yard.init.reconcile", domain.ActionDelta{Changed: true, Consequences: append([]string{identity.Description(), "reconcile captured init stages, profile runtimes and project hooks after the identity prerequisite"}, execution.Consequences()...)}, nil
 	}
-	operation.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation.Refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := check(ctx); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		if err := execution.adoption.check(ctx, service, execution); err != nil {
+		if err := execution.Adoption.Check(ctx, service, execution); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
 		if err := hookRuntime.CheckProjectHookPlan(ctx, true); err != nil {
@@ -194,13 +194,13 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 		if current == nil || current.Binding() != binding {
 			return "", domain.ActionDelta{}, domain.ErrPlanStale
 		}
-		return operation.assess(ctx)
+		return operation.Assess(ctx)
 	}
-	operation.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
+	operation.Execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		if err := check(ctx); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if err := execution.adoption.check(ctx, service, execution); err != nil {
+		if err := execution.Adoption.Check(ctx, service, execution); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		if err := hookRuntime.CheckProjectHookPlan(ctx, true); err != nil {
@@ -236,46 +236,46 @@ func (service *setupService) prepareIdentityRename(ctx context.Context, init ide
 		if err := config.RemovePersistentFileSnapshot(loaded.Context.Paths.ConfigHome, markerPath, markerBefore); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		fresh, err := init.continued(ctx)
+		fresh, err := init.Continued(ctx)
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if err := identityContinuationScope(steps, fresh.steps()); err != nil {
+		if err := IdentityContinuationScope(steps, fresh.Steps()); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if err := execution.hookPlan.CheckContinuationScope(fresh.hookPlan); err != nil {
+		if err := execution.HookPlan.CheckContinuationScope(fresh.HookPlan); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		return fresh.execute(ctx, orchestrator, diagnostics)
+		return fresh.Execute(ctx, orchestrator, diagnostics)
 	}
 	return operation, nil
 }
 
-// deferredInitExecution describes the ordinary init that continues an identity
+// DeferredInitExecution describes the ordinary init that continues an identity
 // prerequisite. Its consent already covers the registration of a recorded yard;
 // observations that need the final account stay conditional.
-func (service *setupService) deferredInitExecution(ctx context.Context, loaded config.Loaded, request initArguments, runtime setup.Platform, peers []domain.Context, projects []domain.ProjectRecord, stopped bool) (*initExecution, setup.Platform, error) {
-	execution := &initExecution{loaded: loaded, mode: initReconcile, platform: runtime, powerYards: peers}
+func (service *Service) DeferredInitExecution(ctx context.Context, loaded config.Loaded, request Request, runtime Platform, peers []domain.Context, projects []domain.ProjectRecord, stopped bool) (*Execution, Platform, error) {
+	execution := &Execution{Loaded: loaded, Mode: Reconcile, Platform: runtime, PowerYards: peers}
 	var err error
-	if execution.runtimePlan, err = runtime.DeferredIdentityRuntimes(); err != nil {
+	if execution.RuntimePlan, err = runtime.DeferredIdentityRuntimes(); err != nil {
 		return nil, runtime, err
 	}
-	if execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment); err != nil {
+	if execution.HostID, execution.HostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment); err != nil {
 		return nil, runtime, err
 	}
-	if err = service.prepareYardAdoption(ctx, execution, request, true); err != nil {
+	if err = service.PrepareAdoption(ctx, execution, request, true); err != nil {
 		return nil, runtime, err
 	}
-	if execution.hookPlan, err = runtime.PrepareProjectHooks(ctx, false, stopped); err != nil {
+	if execution.HookPlan, err = runtime.PrepareProjectHooks(ctx, false, stopped); err != nil {
 		return nil, runtime, err
 	}
-	execution.hookPlan.CaptureOwnerProjects(projects)
-	runtime = runtime.WithHookPlan(execution.hookPlan)
+	execution.HookPlan.CaptureOwnerProjects(projects)
+	runtime = runtime.WithHookPlan(execution.HookPlan)
 	if err = runtime.PrepareProjectMetadata(ctx); err != nil {
 		return nil, runtime, err
 	}
 	for _, stage := range application.InitStages(loaded.Context) {
-		execution.plan.Steps = append(execution.plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
+		execution.Plan.Steps = append(execution.Plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
 	}
 	return execution, runtime, nil
 }
@@ -290,7 +290,7 @@ func createDeveloperIdentityMarker(root, path string, before config.PersistentFi
 	return config.ReadPersistentFileSnapshot(root, path)
 }
 
-func identityPrerequisiteSteps(steps []domain.OperationStep, target, description string) []domain.OperationStep {
+func IdentityPrerequisiteSteps(steps []domain.OperationStep, target, description string) []domain.OperationStep {
 	steps = append([]domain.OperationStep{{ID: "init.developer-identity", Target: target, Observed: "captured account, home and profile owner identity", Desired: description, Decision: domain.StepApply, Verify: "protected identity journal and owner receipts agree", Consequence: description}}, steps...)
 	for index := 1; index < len(steps); index++ {
 		steps[index].DependsOn = []string{"init.developer-identity"}
@@ -298,7 +298,7 @@ func identityPrerequisiteSteps(steps []domain.OperationStep, target, description
 	return steps
 }
 
-func identityContinuationScope(approved, current []domain.OperationStep) error {
+func IdentityContinuationScope(approved, current []domain.OperationStep) error {
 	for _, step := range current {
 		if !slices.ContainsFunc(approved, func(before domain.OperationStep) bool { return before.ID == step.ID && before.Target == step.Target }) {
 			return fmt.Errorf("%w: identity continuation acquired step %s", domain.ErrPlanStale, step.ID)

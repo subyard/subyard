@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -518,8 +519,8 @@ func TestRetiredIntegrationCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		var output bytes.Buffer
-		execution := &initExecution{loaded: loaded, integrationWarnings: []string{"kept state"}}
-		execution.printIntegrationWarnings(&output)
+		execution := &setup.Execution{Loaded: loaded, IntegrationWarnings: []string{"kept state"}}
+		execution.PrintIntegrationWarnings(&output)
 		for _, want := range []string{"Warning: yard default: kept state"} {
 			if !strings.Contains(output.String(), want) {
 				t.Fatalf("init plan output=%q", output.String())

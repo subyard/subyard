@@ -74,7 +74,7 @@ func TestYardAdoptionPublicVerdictsNameFieldsAndDevices(t *testing.T) {
 	for _, scenario := range []string{"identity", "missing-device"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, native := adoptionFixture(t)
-			runtime := nativeRuntime(execution.platform)
+			runtime := nativeRuntime(execution.Platform)
 			instance := &native.Reconcile.Instance
 			want := "user.subyard.name"
 			if scenario == "identity" {

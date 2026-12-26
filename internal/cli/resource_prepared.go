@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -29,7 +30,7 @@ func (cli *CLI) resourceExactInvocation(definition resource.Definition, argument
 	return err == nil && !invocation.Help && slices.Contains(definition.PlanVerbs, invocation.Verb)
 }
 
-func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, _ *setup.Draft) error {
 	cli := prepared.CLI
 	definition, ok := cli.resources.Lookup(prepared.Definition.Name)
 	if !ok || !cli.resourceExactInvocation(definition, prepared.Arguments) {
@@ -40,12 +41,12 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 		return err
 	}
 	baseline, loaded := prepared.Loaded, prepared.Loaded
-	bootstrap, err := cli.setup().prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
+	bootstrap, err := cli.setup().PrepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		return err
 	}
 	if bootstrap != nil {
-		loaded = bootstrap.loaded
+		loaded = bootstrap.Loaded
 	}
 	var refusal error
 	if prepared.input != nil {
@@ -55,7 +56,7 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	operation.Service, operation.Bootstrap = cli.resourceService, cli.setup().bindBootstrap(bootstrap)
+	operation.Service, operation.Bootstrap = cli.resourceService, cli.setup().BindBootstrap(bootstrap)
 	prepared.Loaded = operation.Loaded
 	if prepared.input != nil {
 		output := &protectedOutput{yard: loaded.Context.YardName}
@@ -64,7 +65,7 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 	return prepared.attachResourceExecution(operation, bootstrap, baseline)
 }
 
-func (prepared *preparedCommand) attachResourceExecution(operation *resources.Operation, bootstrap *profileBootstrap, baseline config.Loaded) error {
+func (prepared *preparedCommand) attachResourceExecution(operation *resources.Operation, bootstrap *setup.Bootstrap, baseline config.Loaded) error {
 	// A resource verb is a repair only as its declared shutdown, and only a
 	// reversible shutdown without persistent data or external effects, as for
 	// an orphaned ingress. Both facts are always recorded, so the decision in
@@ -88,11 +89,11 @@ func (prepared *preparedCommand) attachResourceExecution(operation *resources.Op
 	}
 	prepared.stepsComplete = true
 	prepared.steps = operation.Steps
-	prepared.rootSteps = func(ctx context.Context) []rootStep {
+	prepared.rootSteps = func(ctx context.Context) []setup.RootStep {
 		if !operation.Assessment().Changed {
 			return nil
 		}
-		return append(bootstrap.rootSteps(ctx, prepared.CLI.setup()), prepared.CLI.ingressRootSteps(operation.Ingress)...)
+		return append(bootstrap.RootSteps(ctx, prepared.CLI.setup()), prepared.CLI.ingressRootSteps(operation.Ingress)...)
 	}
 	// Even an initially converged resource must validate its skips under the
 	// owner lock and query the native verifier before reporting success.
@@ -103,7 +104,7 @@ func (prepared *preparedCommand) attachResourceExecution(operation *resources.Op
 		// Handler stderr stays on stderr, so a redirected stdout keeps its failure.
 		operationCLI := prepared.CLI.child(childOutput)
 		operationCLI.options.Stdout = diagnostics
-		operation.Service, operation.Bootstrap = operationCLI.resourceService, operationCLI.setup().bindBootstrap(bootstrap)
+		operation.Service, operation.Bootstrap = operationCLI.resourceService, operationCLI.setup().BindBootstrap(bootstrap)
 		orchestrator.Runner = operation
 		result, stderr, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
 			Schema: 1, OperationID: prepared.Plan.OperationID, Adapter: "resource", Action: operation.Local,

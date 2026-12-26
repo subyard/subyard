@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -67,15 +68,15 @@ func TestResourceBootstrapProfileCASFailureDoesNotReserveEndpoint(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	reserved, err := program.setup().resourceReservedPorts(loaded, definition)
+	reserved, err := program.setup().ResourceReservedPorts(loaded, definition)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &profileBootstrap{initial: loaded, loaded: loaded, definition: definition,
-		selectionPath: path, selection: snapshot, selectionEdit: config.ProfileEdit{Assignments: []config.PersistentAssignment{{Name: config.ProfileListSetting, Value: "existing fixture"}}},
-		request: resourceendpoint.Request{Directory: filepath.Join(root, "data", "resource-endpoints"), Yard: "default", Resource: "fixture.demo", Host: "127.0.0.1", PreferredPort: 6768, ReservedPorts: reserved}}
+	b := &setup.Bootstrap{Initial: loaded, Loaded: loaded, Definition: definition,
+		SelectionPath: path, Selection: snapshot, SelectionEdit: config.ProfileEdit{Assignments: []config.PersistentAssignment{{Name: config.ProfileListSetting, Value: "existing fixture"}}},
+		Request: resourceendpoint.Request{Directory: filepath.Join(root, "data", "resource-endpoints"), Yard: "default", Resource: "fixture.demo", Host: "127.0.0.1", PreferredPort: 6768, ReservedPorts: reserved}}
 	probes := 0
-	b.manager = resourceendpoint.Manager{Occupied: func(context.Context, string, int) (bool, error) {
+	b.Manager = resourceendpoint.Manager{Occupied: func(context.Context, string, int) (bool, error) {
 		probes++
 		if probes == 3 {
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -85,16 +86,16 @@ func TestResourceBootstrapProfileCASFailureDoesNotReserveEndpoint(t *testing.T) 
 		}
 		return false, nil
 	}}
-	plan, err := b.manager.Preview(context.Background(), b.request)
+	plan, err := b.Manager.Preview(context.Background(), b.Request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.endpoint = &plan
-	err = b.apply(context.Background(), program.setup())
+	b.Endpoint = &plan
+	err = b.Apply(context.Background(), program.setup())
 	if !errors.Is(err, config.ErrPersistentTargetStale) {
 		t.Fatalf("error=%v", err)
 	}
-	_, _, exists, readErr := resourceendpoint.ReadSaved(b.request.Directory, b.request.Yard, nil, b.request.Resource)
+	_, _, exists, readErr := resourceendpoint.ReadSaved(b.Request.Directory, b.Request.Yard, nil, b.Request.Resource)
 	if readErr != nil || exists {
 		t.Fatalf("stale profile wrote endpoint: exists=%v error=%v", exists, readErr)
 	}
@@ -119,7 +120,7 @@ func TestResourceEndpointReservesPortsOfStoppedLocalYards(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := program.resources.Lookup("demo")
-	ports, err := program.setup().resourceReservedPorts(loaded, definition)
+	ports, err := program.setup().ResourceReservedPorts(loaded, definition)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,14 +335,14 @@ func TestResourceBootstrapResumesResourceAfterPlatformRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := program.resources.Lookup("demo")
-	bootstrap, err := program.setup().prepareResourceBootstrap(context.Background(), loaded, definition, []string{"run", "--fixture-value", "two words"})
-	if err != nil || bootstrap == nil || bootstrap.init == nil {
+	bootstrap, err := program.setup().PrepareResourceBootstrap(context.Background(), loaded, definition, []string{"run", "--fixture-value", "two words"})
+	if err != nil || bootstrap == nil || bootstrap.Init == nil {
 		t.Fatalf("bootstrap=%#v err=%v", bootstrap, err)
 	}
 	// Applying bootstrap rebuilds the real adapter after acquiring sudo privileges.
 	program.options.InitPlatform = nil
-	bootstrap.init.rebuildPlatform(program.setup())
-	runtime := nativeRuntime(bootstrap.init.platform)
+	bootstrap.Init.RebuildPlatform(program.setup())
+	runtime := nativeRuntime(bootstrap.Init.Platform)
 	if runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, []string{"run", "--fixture-value", "two words"}) {
 		t.Fatalf("retained adapter rebuild lost the outer resource command: %q, %q", runtime.ResourceCommand, runtime.ResourceArguments)
 	}
@@ -379,11 +380,11 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	definition, _ := program.resources.Lookup("demo")
 	arguments := []string{"run", "--fixture-value", "two words"}
-	bootstrap, err := program.setup().prepareResourceBootstrap(context.Background(), loaded, definition, arguments)
-	if err != nil || bootstrap == nil || bootstrap.init == nil {
+	bootstrap, err := program.setup().PrepareResourceBootstrap(context.Background(), loaded, definition, arguments)
+	if err != nil || bootstrap == nil || bootstrap.Init == nil {
 		t.Fatalf("bootstrap=%#v err=%v", bootstrap, err)
 	}
-	if err := bootstrap.apply(context.Background(), program.setup()); err != nil {
+	if err := bootstrap.Apply(context.Background(), program.setup()); err != nil {
 		t.Fatal(err)
 	}
 	local := filepath.Join(configHome, "yards", "cached", "config.env")
@@ -409,8 +410,8 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	// Retained execution rebuilds the adapter after publishing the local selection.
 	program.options.InitPlatform = nil
-	bootstrap.init.rebuildPlatform(program.setup())
-	runtime := nativeRuntime(bootstrap.init.platform)
+	bootstrap.Init.RebuildPlatform(program.setup())
+	runtime := nativeRuntime(bootstrap.Init.Platform)
 	if runtime.Yard.YardName != "cached" || runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, arguments) {
 		t.Fatalf("retained adapter rebuild lost the selected yard or outer resource arguments: %s, %q, %q", runtime.Yard.YardName, runtime.ResourceCommand, runtime.ResourceArguments)
 	}
@@ -487,18 +488,18 @@ func TestResourceBootstrapRetainsPendingMetadataRepairAndPreservesReadyNoOp(t *t
 		if err := runtime.PrepareProjectMetadata(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		execution := &initExecution{mode: initReconcile, hookPlan: hooks}
-		bootstrap := &profileBootstrap{}
-		if execution.needsResourceInit() {
-			bootstrap.init = execution
+		execution := &setup.Execution{Mode: setup.Reconcile, HookPlan: hooks}
+		bootstrap := &setup.Bootstrap{}
+		if execution.NeedsResourceInit() {
+			bootstrap.Init = execution
 		}
-		assessment := bootstrap.augment(domain.ActionAssessment{Changed: false})
+		assessment := bootstrap.Augment(domain.ActionAssessment{Changed: false})
 		if assessment.Changed != pending {
 			t.Fatalf("pending=%t resource changed=%t", pending, assessment.Changed)
 		}
 		if pending {
 			found := false
-			for _, step := range bootstrap.operationSteps() {
+			for _, step := range bootstrap.OperationSteps() {
 				if strings.HasSuffix(step.ID, "init.project-metadata") {
 					found = step.Decision == domain.StepApply
 				}

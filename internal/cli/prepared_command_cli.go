@@ -104,7 +104,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		cli.printOperationSteps(prepared.Plan)
 		// Steps replace the init preview, and --yes shows no consequences.
 		if prepared.initExecution != nil {
-			prepared.initExecution.printIntegrationWarnings(cli.options.Stdout)
+			prepared.initExecution.PrintIntegrationWarnings(cli.options.Stdout)
 		}
 	} else if prepared.preview != nil {
 		prepared.preview()

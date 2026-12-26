@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasegate"
 )
@@ -22,9 +23,9 @@ import (
 // initSubject: plain init repeats the yard's whole convergence and --reset
 // rebuilds it; --configs, --profile and --adopt change what
 // the yard is or do only part of the work.
-func initSubject(request initArguments) releasegate.Subject {
-	partial := request.adopt || request.profile != "" || request.mode != initReconcile && request.mode != initReset
-	return releasegate.InitSubject(request.mode == initReset, partial, request.mode == initReconcile)
+func initSubject(request setup.Request) releasegate.Subject {
+	partial := request.Adopt || request.Profile != "" || request.Mode != setup.Reconcile && request.Mode != setup.Reset
+	return releasegate.InitSubject(request.Mode == setup.Reset, partial, request.Mode == setup.Reconcile)
 }
 
 // configAuthoringSubject: local authoring at any scope is a configuration
