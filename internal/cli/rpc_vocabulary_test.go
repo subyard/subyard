@@ -190,7 +190,7 @@ func TestRPCDispatchMethodsDeclared(t *testing.T) {
 		}
 		return false
 	})
-	source, err := parser.ParseFile(files, filepath.Join(root, "internal/cli/cli.go"), nil, 0)
+	source, err := parser.ParseFile(files, filepath.Join(root, "internal/cli/rpc_server.go"), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
