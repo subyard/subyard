@@ -211,10 +211,7 @@ type callState struct {
 // the owner barrier and its admission, configuration and owner route caches,
 // a shared configuration SSH session and the record of its yard state change.
 type callResources struct {
-	yardStateRequested bool
-	// yardStateBumped: an execution recorded its change under the barrier.
-	// It is set atomically, since RPC requests may execute concurrently.
-	yardStateBumped int32
+	yardState readiness.Call
 
 	configResources           *resource.Registry
 	configResourcesRoot       string

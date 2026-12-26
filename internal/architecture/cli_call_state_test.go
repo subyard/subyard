@@ -34,7 +34,6 @@ var callAdmissionWriters = map[string][]string{
 // shrinks: such a value belongs in the admission, a child's construction or
 // the prepared command.
 var callParameterWritersAfterAdmission = map[string][]string{
-	"prepared_command.go:prepareCommand":      {"serviceSelection"},
 	"prepared_command.go:prepareOrdinaryInit": {"initDefaultIsolation"},
 }
 

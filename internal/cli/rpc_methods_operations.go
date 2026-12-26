@@ -101,7 +101,7 @@ func (handler *rpcHandler) planOperation(ctx context.Context, call rpc.Call) (an
 	operationCLI := handler.cli.rpcOperation(call.OperationID)
 	operationLoaded := handler.loaded
 	var bootstrap *setup.Draft
-	if operationCLI.declaredServiceCommand(definition) {
+	if definition.Family == command.FamilyTestVMs || operationCLI.declaredServiceCommand(definition) {
 		target, selectionErr := operationCLI.selectServiceInvocation(ctx, definition, params.Arguments)
 		if selectionErr != nil {
 			return nil, preparationRPCError(definition, selectionErr)
