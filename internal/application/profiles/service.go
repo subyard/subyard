@@ -10,6 +10,7 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/profile"
 )
 
 // Service runs the profile commands of one invocation.
@@ -19,6 +20,11 @@ type Service struct {
 	// InstallationOwner is the identity of this installation.
 	InstallationOwner func() (string, error)
 	PlanIntegrations  func(context.Context, config.Loaded) (IntegrationPlan, error)
+	// Runtime applies the owner services of profiles.
+	Runtime func(config.Loaded) Runtime
+	// Connection validates a profile's protected connection and returns its binding.
+	Connection      func(config.Loaded, profile.Definition) (string, error)
+	ArtifactBinding func(path string) (string, error)
 	// CheckRunner runs the read-only checks of a command's adapter.
 	CheckRunner func(config.Loaded, command.Definition) ports.AdapterRunner
 	Power       func() (application.PowerService, error)

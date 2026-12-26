@@ -298,7 +298,7 @@ func (bootstrap *profileBootstrap) augment(assessment domain.ActionAssessment) d
 	}
 	consequences := []string{}
 	if bootstrap.selectionPath != "" {
-		consequences = append(consequences, "enable profile "+bootstrap.profile+" for yard "+bootstrap.loaded.Context.YardName+" while preserving existing profiles; "+describeProfileEdit(bootstrap.selectionEdit))
+		consequences = append(consequences, "enable profile "+bootstrap.profile+" for yard "+bootstrap.loaded.Context.YardName+" while preserving existing profiles; "+bootstrap.selectionEdit.Describe())
 	}
 	if bootstrap.endpoint != nil && (bootstrap.endpoint.HostSource != "saved" || bootstrap.endpoint.PortSource != "saved") {
 		// Explicit overrides can already be recorded; an idempotent commit does not

@@ -135,7 +135,7 @@ func rootStepsFor(whys []string) []rootStep {
 }
 
 // profileServiceRoot is what applying, or removing, a profile service needs root for.
-func profileServiceRoot(ctx context.Context, runtime ProfileServiceRuntime, name string, remove bool) string {
+func profileServiceRoot(ctx context.Context, runtime profiles.Runtime, name string, remove bool) string {
 	if runtime, ok := runtime.(interface {
 		ProfileServiceRoot(context.Context, string, bool) string
 	}); ok {

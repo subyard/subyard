@@ -368,7 +368,7 @@ func TestProvisionActivationAllowsRegisteredSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
-	if err != nil || bootstrap == nil || describeProfileEdit(bootstrap.selectionEdit) != "ENVIRONMENT_PROFILES_ADD=[sample]" {
+	if err != nil || bootstrap == nil || bootstrap.selectionEdit.Describe() != "ENVIRONMENT_PROFILES_ADD=[sample]" {
 		t.Fatalf("registered source blocked local activation: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "state", "yards", "default", "config.env")); !os.IsNotExist(err) {

@@ -93,7 +93,7 @@ type Options struct {
 	AdapterRunner        ports.AdapterRunner
 	InitPlatform         ports.InitPlatform
 	IntegrationRuntime   func(config.Loaded) IntegrationRuntime
-	ProfileRuntime       func(config.Loaded) ProfileServiceRuntime
+	ProfileRuntime       func(config.Loaded) profiles.Runtime
 	ObserveCoreProducers func(config.Loaded, uninstall.RecoveryPlan, []string, int) ([]uninstall.RecoveryService, error)
 	RemoteControl        ports.RemoteControl
 	Prompt               ports.Prompter

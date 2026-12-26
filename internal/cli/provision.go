@@ -113,6 +113,7 @@ func printProvisionable(output io.Writer, names []string) {
 // profileService runs profile commands with this invocation's current call state.
 func (cli *CLI) profileService() *profiles.Service {
 	return &profiles.Service{Service: cli.resourceService(), OperationID: cli.operationID(), DispatcherPath: cli.options.DispatcherPath,
+		Runtime: cli.profileRuntime, Connection: cli.profileConnection, ArtifactBinding: teardownArtifactBinding,
 		PlanIntegrations: cli.planIntegrations, Power: cli.lifecyclePowerService,
 		InstallationOwner: func() (string, error) {
 			_, _, owner, err := cli.servicePaths()
