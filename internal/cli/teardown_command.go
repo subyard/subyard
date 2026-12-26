@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -17,9 +18,9 @@ import (
 )
 
 // teardown removes yards with this invocation's ports.
-func (cli *CLI) teardown() *teardownService {
+func (cli *CLI) teardown() *teardown.Service {
 	incusPort, _ := cli.statusPorts()
-	return &teardownService{
+	return &teardown.Service{
 		Catalog: cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, DispatcherPath: cli.options.DispatcherPath,
 		Program: cli.options.Program, Environment: cli.env,
 		Incus: incusPort, Grants: cli.sshAgentGrants, Network: cli.networkService,
@@ -46,7 +47,7 @@ func (cli *CLI) teardown() *teardownService {
 		SudoPreauthorized: cli.sudoPreauthorized, ApplyEgress: cli.applyEgressAsRoot, Diagnostics: writeAdapterDiagnostics,
 		RetirePending: cli.retireTornDownActivationPending,
 		Recovery:      cli.fullTeardownRecovery, OwnerLock: cli.ownerMutationLock,
-		Retained: func(directory string) *teardownService {
+		Retained: func(directory string) *teardown.Service {
 			retained := cli.child(childRetainedRuntime)
 			retained.options.RepositoryRoot = filepath.Join(directory, "runtime")
 			retained.options.DispatcherPath = filepath.Join(retained.options.RepositoryRoot, "bin", "yard-engine")
@@ -63,28 +64,28 @@ func (cli *CLI) teardown() *teardownService {
 	}
 }
 
-func prepareTeardownExecution(arguments []string) (*teardownExecution, error) {
-	execution := &teardownExecution{revokeAgent: true}
+func prepareTeardownExecution(arguments []string) (*teardown.Execution, error) {
+	execution := &teardown.Execution{RevokeAgent: true}
 	for _, argument := range arguments {
 		switch argument {
 		case "-y", "--yes":
-			execution.assumeYes = true
+			execution.AssumeYes = true
 		case "--keep-data":
-			execution.keepData = true
+			execution.KeepData = true
 		case "--reset-config":
-			execution.resetConfig = true
+			execution.ResetConfig = true
 		case "--full":
-			execution.full = true
+			execution.Full = true
 		case "-h", "--help":
 			return nil, errors.New("help is not an executable teardown operation")
 		default:
 			return nil, fmt.Errorf("unknown teardown argument %q", argument)
 		}
 	}
-	if execution.keepData && execution.resetConfig {
+	if execution.KeepData && execution.ResetConfig {
 		return nil, errors.New("--reset-config cannot be combined with --keep-data")
 	}
-	if execution.full && execution.keepData {
+	if execution.Full && execution.KeepData {
 		return nil, errors.New("--full cannot be combined with --keep-data")
 	}
 	return execution, nil
@@ -97,10 +98,10 @@ func (cli *CLI) chooseTeardownScope(yard domain.Context, arguments []string) ([]
 	if err != nil {
 		return nil, err
 	}
-	if execution.full && yard.AccessKind != domain.AccessLocal {
+	if execution.Full && yard.AccessKind != domain.AccessLocal {
 		return nil, errors.New("--full must run locally on the owner host; run yard teardown --full there")
 	}
-	if execution.full || cli.env["ASSUME_YES"] == "1" || cli.promptInputTerminal == nil || !cli.promptInputTerminal() {
+	if execution.Full || cli.env["ASSUME_YES"] == "1" || cli.promptInputTerminal == nil || !cli.promptInputTerminal() {
 		return arguments, nil
 	}
 	for _, argument := range arguments {

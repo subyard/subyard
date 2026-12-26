@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -18,12 +19,15 @@ import (
 func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
 	program := newFixture(t).New(Options{})
 	persist := "persist"
-	snapshot := &teardownSnapshot{
+	snapshot := &uninstall.TeardownSnapshot{
 		Resources: []ports.TeardownResource{{Kind: "instance", Name: "yard"}},
 		Artifacts: []ports.TeardownArtifact{{Path: "/artifact"}},
 		Services:  []uninstall.RecoveryService{{Scope: "user"}},
 	}
-	baseline := &resetTeardownBaseline{execution: &teardownExecution{activeYard: &uninstall.RecoveryYard{Snapshot: snapshot}}}
+	removal := &teardown.Execution{}
+	program.teardown().SelectYard(removal, config.Loaded{})
+	removal.Yards[0].Snapshot = snapshot
+	baseline := &teardown.ResetBaseline{Execution: removal}
 	execution := &initExecution{
 		loaded: config.Loaded{Context: domain.Context{YardName: "default"}}, mode: initReset,
 		runtimePlan: &reconcileruntime.ProfileRuntimePlan{}, hookPlan: &reconcileruntime.ProjectHookPlan{},

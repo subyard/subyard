@@ -360,7 +360,7 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		if parseErr != nil {
 			return nil, domain.UsageError{Cause: parseErr}
 		}
-		if execution.full && request.Loaded.Context.AccessKind != domain.AccessLocal {
+		if execution.Full && request.Loaded.Context.AccessKind != domain.AccessLocal {
 			return nil, errors.New("--full must run locally on the owner host; remote operation plans cannot authorize full uninstall")
 		}
 	}
@@ -1096,7 +1096,7 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 			return err
 		}
 	}
-	if execution.full {
+	if execution.Full {
 		if err := prepared.CLI.checkNativeTargets(prepared.Loaded, true, nil); err != nil {
 			return err
 		}
@@ -1105,7 +1105,7 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 		}
 
 		if prepared.CLI.fullTeardownRecovery != "" {
-			if err := prepared.CLI.teardown().restoreFullTeardown(execution); err != nil {
+			if err := prepared.CLI.teardown().Restore(execution); err != nil {
 				return err
 			}
 			if !execution.OwnerLockExpired() {
@@ -1113,39 +1113,39 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 			}
 		}
 	}
-	prepared.policy = execution.policy(prepared.Definition, prepared.Loaded.Context)
+	prepared.policy = execution.Policy(prepared.Definition, prepared.Loaded.Context)
 	prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		if execution.full {
+		if execution.Full {
 			full := execution
-			if full.resumed {
+			if full.Resumed {
 				if err := full.RecoveryBinding.Check(); err != nil {
 					return "", domain.ActionDelta{}, err
 				}
-			} else if err := prepared.CLI.teardown().observeFullTeardown(ctx, prepared.Loaded, full); err != nil {
+			} else if err := prepared.CLI.teardown().ObserveFull(ctx, prepared.Loaded, full); err != nil {
 				return "", domain.ActionDelta{}, err
 			}
-			prepared.exactState = full.installationBinding()
+			prepared.exactState = full.FullBinding()
 			return "yard.teardown.full", domain.ActionDelta{Changed: true, Consequences: []string{"permanently remove this installation and all its local yards"}}, nil
 		}
-		if err := prepared.CLI.teardown().observeTeardownExecution(ctx, prepared.Loaded, execution); err != nil {
+		if err := prepared.CLI.teardown().Observe(ctx, prepared.Loaded, execution); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
 		if prepared.exactState == "" {
-			prepared.exactState = execution.binding()
+			prepared.exactState = execution.Binding()
 		}
-		return execution.actionPlan(prepared.Definition, prepared.Loaded.Context)
+		return execution.ActionPlan(prepared.Definition, prepared.Loaded.Context)
 	}
 	prepared.refresh = prepared.assess
 	prepared.steps = func() []domain.OperationStep {
-		if execution.full {
-			return prepared.CLI.teardown().installationSteps(execution)
+		if execution.Full {
+			return prepared.CLI.teardown().FullSteps(execution)
 		}
-		return append(execution.steps(prepared.Loaded.Context), execution.networkSteps(prepared.Loaded.Context)...)
+		return append(execution.Steps(prepared.Loaded.Context), execution.NetworkSteps(prepared.Loaded.Context)...)
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		return prepared.CLI.teardown().executeTeardown(ctx, orchestrator, prepared.Loaded, prepared.Plan, execution, diagnostics)
+		return prepared.CLI.teardown().Execute(ctx, orchestrator, prepared.Loaded, prepared.Plan, execution, diagnostics)
 	}
-	if !execution.full {
+	if !execution.Full {
 		return prepared.bindServiceTeardown(ctx)
 	}
 	return nil

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -188,7 +189,7 @@ func TestSelectedProvisionLeavesRegistrationToInit(t *testing.T) {
 	if _, err := program.prepareProfileBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil, config.ScopeYard); err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") {
 		t.Fatalf("provision used or replaced the missing registration: %v", err)
 	}
-	if _, err := os.Lstat(legacyRecordPath(loaded.Context)); err != nil {
+	if _, err := os.Lstat(teardown.LegacyRecordPath(loaded.Context)); err != nil {
 		t.Fatal("provision consumed the record", err)
 	}
 }

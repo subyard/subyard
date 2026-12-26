@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"cmp"
@@ -18,10 +18,7 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-type teardownArtifact = ports.TeardownArtifact
-type teardownSnapshot = uninstall.TeardownSnapshot
-
-func (service *teardownService) captureTeardownSnapshot(ctx context.Context, loaded config.Loaded, state ports.ReconcileState, paths []string, registered []domain.Context) (*teardownSnapshot, error) {
+func (service *Service) captureSnapshot(ctx context.Context, loaded config.Loaded, state ports.ReconcileState, paths []string, registered []domain.Context) (*uninstall.TeardownSnapshot, error) {
 	resources, err := service.Incus.TeardownInventory(ctx, loaded.Context.IncusProject)
 	if err != nil {
 		return nil, err
@@ -37,7 +34,7 @@ func (service *teardownService) captureTeardownSnapshot(ctx context.Context, loa
 	statePayload, _ := json.Marshal(state)
 	var capturedState ports.ReconcileState
 	_ = json.Unmarshal(statePayload, &capturedState)
-	snapshot := &teardownSnapshot{Resources: resources, State: capturedState}
+	snapshot := &uninstall.TeardownSnapshot{Resources: resources, State: capturedState}
 	agent, err := service.Grants(loaded.Context).CaptureLock(ctx)
 	if err != nil {
 		return nil, err
@@ -62,7 +59,7 @@ func (service *teardownService) captureTeardownSnapshot(ctx context.Context, loa
 	return snapshot, nil
 }
 
-func checkTeardownSnapshot(before, after *teardownSnapshot) error {
+func checkSnapshot(before, after *uninstall.TeardownSnapshot) error {
 	if before == nil || after == nil {
 		return errors.New("exact teardown snapshot is required")
 	}
@@ -127,9 +124,9 @@ func checkTeardownSnapshot(before, after *teardownSnapshot) error {
 // deleted the instance, removed the default profile's eth0 and root devices and
 // restored what the network policy had changed. Exactly those changes are
 // accepted in the project and its default profile; the saved plan stays as is.
-func (execution *teardownExecution) resumeSnapshot(live *teardownSnapshot) *teardownSnapshot {
-	approved, removal := execution.snapshot(), execution.networkRemoval()
-	if !execution.full || !execution.resumed || removal == nil ||
+func (execution *Execution) resumeSnapshot(live *uninstall.TeardownSnapshot) *uninstall.TeardownSnapshot {
+	approved, removal := execution.Snapshot(), execution.NetworkRemoval()
+	if !execution.Full || !execution.Resumed || removal == nil ||
 		slices.ContainsFunc(live.Resources, func(resource ports.TeardownResource) bool { return resource.Kind == "instance" }) {
 		return approved
 	}
@@ -183,7 +180,7 @@ func (execution *teardownExecution) resumeSnapshot(live *teardownSnapshot) *tear
 // it goes on to the network policy, which would open the project's network
 // access and change the project the saved plan names. To a failed removal it
 // adds what the project still holds once its instance is gone.
-func (service *teardownService) checkProjectRemoved(ctx context.Context, project string, failure error) error {
+func (service *Service) checkProjectRemoved(ctx context.Context, project string, failure error) error {
 	resources, err := service.Incus.TeardownInventory(ctx, project)
 	if failure != nil && err != nil {
 		return failure
@@ -217,58 +214,58 @@ func (service *teardownService) checkProjectRemoved(ctx context.Context, project
 
 // staleUntilReboot reports that a stale yard differs from the approved one only
 // by what a resume accepts after a host reboot.
-func (execution *teardownExecution) staleUntilReboot(live *teardownSnapshot) bool {
-	if !execution.full || !execution.RecoveryPlan.ExpiresWithBoot() {
+func (execution *Execution) staleUntilReboot(live *uninstall.TeardownSnapshot) bool {
+	if !execution.Full || !execution.RecoveryPlan.ExpiresWithBoot() {
 		return false
 	}
-	restarted, approved := *execution.activeYard, *execution.snapshot()
+	restarted, approved := *execution.activeYard, *execution.Snapshot()
 	approved.Resources = slices.Clone(approved.Resources)
 	restarted.Snapshot = &approved
-	return restarted.RebindInstances(live.Resources) == nil && checkTeardownSnapshot(&approved, live) == nil
+	return restarted.RebindInstances(live.Resources) == nil && checkSnapshot(&approved, live) == nil
 }
 
-func (execution *teardownExecution) binding() string {
+func (execution *Execution) Binding() string {
 	return appoperation.StateDigest(struct {
-		Physical      *teardownSnapshot
-		Configuration *teardownConfigSnapshot
+		Physical      *uninstall.TeardownSnapshot
+		Configuration *settingsSnapshot
 		Owner         domain.YardOwner
-	}{execution.snapshot(), execution.configSnapshot, execution.teardownOwnerBinding()})
+	}{execution.Snapshot(), execution.settings, execution.ownerBinding()})
 }
-func (execution *teardownExecution) steps(yard domain.Context) []domain.OperationStep {
-	if execution == nil || execution.snapshot() == nil {
+func (execution *Execution) Steps(yard domain.Context) []domain.OperationStep {
+	if execution == nil || execution.Snapshot() == nil {
 		return nil
 	}
 	var steps []domain.OperationStep
-	if execution.revokeAgent && execution.snapshot().AgentState != "" {
+	if execution.RevokeAgent && execution.Snapshot().AgentState != "" {
 		decision := domain.StepApply
-		if execution.snapshot().AgentState == "locked" {
+		if execution.Snapshot().AgentState == "locked" {
 			decision = domain.StepSkip
 		}
-		steps = append(steps, domain.OperationStep{ID: "ssh-signing-grant", Target: "yard/" + yard.YardName + "/ssh-signing-grant", Observed: execution.snapshot().AgentState, Desired: "locked", Decision: decision, Preconditions: []string{"captured worker identity and grant deadline unchanged"}, Verify: "native signing grant is locked", Consequence: "revoke the captured yard SSH signing grant"})
+		steps = append(steps, domain.OperationStep{ID: "ssh-signing-grant", Target: "yard/" + yard.YardName + "/ssh-signing-grant", Observed: execution.Snapshot().AgentState, Desired: "locked", Decision: decision, Preconditions: []string{"captured worker identity and grant deadline unchanged"}, Verify: "native signing grant is locked", Consequence: "revoke the captured yard SSH signing grant"})
 	}
 
-	for index, resource := range execution.snapshot().Resources {
+	for index, resource := range execution.Snapshot().Resources {
 		decision := domain.StepApply
 		desired := "absent"
 		if resource.Kind == "network" || resource.Kind == "pool" || resource.Kind == "host-profile" {
 			decision = domain.StepConditional
 			desired = "remove exact unused yard infrastructure; preserve surviving shared consumers"
 		}
-		if execution.completedReset || execution.keepData && resource.Kind != "instance" {
+		if execution.CompletedReset || execution.KeepData && resource.Kind != "instance" {
 			decision = domain.StepSkip
 			desired = "preserved"
 		}
 		steps = append(steps, domain.OperationStep{ID: fmt.Sprintf("incus-%d", index), Target: "incus/" + yard.IncusProject + "/" + resource.Kind + "/" + resource.Pool + "/" + resource.Name, Observed: "present", Desired: desired, Decision: decision, Preconditions: []string{"captured resource identity and metadata remain unchanged"}, Verify: desired + " exact Incus resource", Consequence: desired + " " + resource.Kind + " " + resource.Name})
 	}
-	for index, artifact := range execution.snapshot().Artifacts {
+	for index, artifact := range execution.Snapshot().Artifacts {
 		decision := domain.StepApply
 		if artifact.Binding == "" {
 			decision = domain.StepSkip
 		}
 		steps = append(steps, domain.OperationStep{ID: fmt.Sprintf("artifact-%d", index), Target: "yard-artifact/" + artifact.Path, Observed: map[bool]string{true: "present", false: "absent"}[artifact.Binding != ""], Desired: "absent", Decision: decision, Preconditions: []string{"captured artifact metadata remains unchanged"}, Verify: "selected-yard artifact absent", Consequence: "remove the captured selected-yard artifact"})
 	}
-	if execution.resetConfig && execution.configSnapshot != nil {
-		for index, artifact := range execution.configSnapshot.Artifacts {
+	if execution.ResetConfig && execution.settings != nil {
+		for index, artifact := range execution.settings.Artifacts {
 			decision := domain.StepApply
 			if artifact.Binding == "" {
 				decision = domain.StepSkip
@@ -276,10 +273,10 @@ func (execution *teardownExecution) steps(yard domain.Context) []domain.Operatio
 			steps = append(steps, domain.OperationStep{ID: fmt.Sprintf("local-settings-%d", index), Target: "yard-local-settings/" + artifact.Path, Observed: map[bool]string{true: "present", false: "absent"}[artifact.Binding != ""], Desired: "absent", Decision: decision, Preconditions: []string{"captured local settings metadata and namespace unchanged", "physical teardown verified"}, Verify: "selected local settings absent", Consequence: "remove captured selected-yard local settings and overrides"})
 		}
 		decision := domain.StepApply
-		if execution.configSnapshot.Reset {
+		if execution.settings.Reset {
 			decision = domain.StepSkip
 		}
-		steps = append(steps, domain.OperationStep{ID: "yard-fallback-ownership", Target: "yard/" + yard.YardName + "/fallback-ownership", Observed: map[bool]string{true: "local", false: "inherited"}[execution.configSnapshot.Reset], Desired: "local", Decision: decision, Preconditions: []string{"captured ownership marker unchanged", "physical teardown verified"}, Verify: "previous nonlocal yard fallback suppressed", Consequence: "preserve shared sources and prevent old yard settings reactivation"})
+		steps = append(steps, domain.OperationStep{ID: "yard-fallback-ownership", Target: "yard/" + yard.YardName + "/fallback-ownership", Observed: map[bool]string{true: "local", false: "inherited"}[execution.settings.Reset], Desired: "local", Decision: decision, Preconditions: []string{"captured ownership marker unchanged", "physical teardown verified"}, Verify: "previous nonlocal yard fallback suppressed", Consequence: "preserve shared sources and prevent old yard settings reactivation"})
 	}
 	return steps
 }
@@ -287,8 +284,8 @@ func (execution *teardownExecution) steps(yard domain.Context) []domain.Operatio
 // networkSteps is the removal of the yard from the saved network policy, the
 // only work left when an earlier teardown failed after the physical removal.
 // yard init --reset keeps that policy and so does not list it.
-func (execution *teardownExecution) networkSteps(yard domain.Context) []domain.OperationStep {
-	removal := execution.networkRemoval()
+func (execution *Execution) NetworkSteps(yard domain.Context) []domain.OperationStep {
+	removal := execution.NetworkRemoval()
 	if removal == nil || !removal.Cleanup {
 		return nil
 	}
@@ -300,11 +297,11 @@ func (execution *teardownExecution) networkSteps(yard domain.Context) []domain.O
 	return []domain.OperationStep{{ID: "network-policy", Target: "yard/" + yard.YardName + "/network-policy", Observed: "present", Desired: "absent", Decision: domain.StepApply, Preconditions: []string{"saved network policy is unchanged"}, Verify: "yard absent from the saved network policy", Consequence: consequence}}
 }
 
-func (service *teardownService) verifyTeardown(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
-	if execution.completedReset {
+func (service *Service) verify(ctx context.Context, loaded config.Loaded, execution *Execution) error {
+	if execution.CompletedReset {
 		return nil
 	}
-	if execution.revokeAgent {
+	if execution.RevokeAgent {
 		status, err := service.Grants(loaded.Context).Status(ctx)
 		if err != nil {
 			return err
@@ -330,20 +327,20 @@ func (service *teardownService) verifyTeardown(ctx context.Context, loaded confi
 	if err != nil {
 		return err
 	}
-	retainShared := execution.full ||
-		ports.RetainsShared(loaded.Context.YardName, execution.snapshot().Registered, execution.bound, len(survivors), shared)
-	for _, original := range execution.snapshot().Resources {
+	retainShared := execution.Full ||
+		ports.RetainsShared(loaded.Context.YardName, execution.Snapshot().Registered, execution.Bound, len(survivors), shared)
+	for _, original := range execution.Snapshot().Resources {
 		current, exists := remaining[original.Kind+"/"+original.Pool+"/"+original.Name]
-		preserve := execution.keepData && original.Kind != "instance"
+		preserve := execution.KeepData && original.Kind != "instance"
 		if original.Kind == "host-profile" && exists && current.Binding != original.Binding && !slices.Contains(original.Bindings, current.Binding) {
 			return errors.New("shared host profile changed outside approved device removal")
 		}
-		if (original.Kind == "network" || original.Kind == "pool") && !execution.keepData && exists && !retainShared {
+		if (original.Kind == "network" || original.Kind == "pool") && !execution.KeepData && exists && !retainShared {
 			return errors.New("unused shared teardown infrastructure remains after apply")
 		}
 		if preserve {
 			expected := original.Binding
-			if removal := execution.networkRemoval(); removal != nil {
+			if removal := execution.NetworkRemoval(); removal != nil {
 				if expected, err = removal.RetainedBinding(original); err != nil {
 					return err
 				}
@@ -356,7 +353,7 @@ func (service *teardownService) verifyTeardown(ctx context.Context, loaded confi
 			return fmt.Errorf("teardown did not remove an approved resource: kind=%s name=%s pool=%s", original.Kind, original.Name, original.Pool)
 		}
 	}
-	for _, artifact := range execution.snapshot().Artifacts {
+	for _, artifact := range execution.Snapshot().Artifacts {
 		binding, err := uninstall.ArtifactBinding(artifact.Path)
 		if err != nil {
 			return err
@@ -369,10 +366,10 @@ func (service *teardownService) verifyTeardown(ctx context.Context, loaded confi
 	if err != nil {
 		return err
 	}
-	if state.InstanceFound || (!execution.keepData && state.ProjectFound) {
+	if state.InstanceFound || (!execution.KeepData && state.ProjectFound) {
 		return errors.New("teardown physical postcondition did not converge")
 	}
-	if execution.keepData && ((execution.snapshot().State.HostPoolFound && !state.HostPoolFound) || (execution.snapshot().State.HostNetworkFound && !state.HostNetworkFound) || (execution.snapshot().State.VolumeFound && !state.VolumeFound)) {
+	if execution.KeepData && ((execution.Snapshot().State.HostPoolFound && !state.HostPoolFound) || (execution.Snapshot().State.HostNetworkFound && !state.HostNetworkFound) || (execution.Snapshot().State.VolumeFound && !state.VolumeFound)) {
 		return errors.New("teardown did not retain approved data infrastructure")
 	}
 	return nil

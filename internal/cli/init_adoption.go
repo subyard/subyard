@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -130,10 +131,10 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 		}
 		return nil
 	}
-	record, recordErr := config.ReadOptionalFileSnapshot(runtime.Yard.Paths.ConfigHome, legacyRecordPath(runtime.Yard))
+	record, recordErr := config.ReadOptionalFileSnapshot(runtime.Yard.Paths.ConfigHome, teardown.LegacyRecordPath(runtime.Yard))
 	mark := state.ProjectConfig["user.subyard.installation"]
 	if registered := !state.ProjectFound || mark == "1" || mark == domain.AdoptedInstallation; registered && (!request.adopt || cli.registeredInitMigrated) {
-		_, missing := os.Lstat(legacyRecordPath(runtime.Yard))
+		_, missing := os.Lstat(teardown.LegacyRecordPath(runtime.Yard))
 		execution.legacyLeftover = ordinary && !errors.Is(missing, os.ErrNotExist)
 		return nil
 	}
@@ -148,7 +149,7 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 			return fmt.Errorf("%s; run yard -Y %s init first to register it", reason, runtime.Yard.YardName)
 		}
 		if recordErr != nil {
-			reason += "; its legacy record " + legacyRecordPath(runtime.Yard) + " does not prove an earlier initialization: " + recordErr.Error()
+			reason += "; its legacy record " + teardown.LegacyRecordPath(runtime.Yard) + " does not prove an earlier initialization: " + recordErr.Error()
 		}
 		return fmt.Errorf("%s; use yard -Y %s init --adopt to assess registration and initialization together", reason, runtime.Yard.YardName)
 	}
@@ -334,7 +335,7 @@ func (adoption *initYardAdoption) apply(ctx context.Context, cli *CLI, execution
 		return fmt.Errorf("%w: adopted identity changed", domain.ErrPlanStale)
 	}
 	adoption.published = true
-	return retireLegacyRecord(runtime.Yard)
+	return teardown.RetireLegacyRecord(runtime.Yard)
 }
 
 func (adoption *initYardAdoption) binding() string {

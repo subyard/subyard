@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -48,7 +49,7 @@ func TestFullTeardownKeepsApprovedProducerSources(t *testing.T) {
 	}
 	incus.Reconcile.ProjectFound = true
 	program.options.Incus = &fullOwnershipFixture{Incus: incus, owner: ports.InstallationYard{Project: loaded.Context.IncusProject, OperatorUID: strconv.Itoa(os.Getuid()), DataHome: installation.DataHome, ConfigHome: installation.ConfigHome, HostBase: loaded.Context.Paths.HostBase}}
-	err = program.teardown().observeFullTeardown(context.Background(), loaded, &fullTeardown{})
+	err = program.teardown().ObserveFull(context.Background(), loaded, &teardown.Execution{})
 	if err == nil || !strings.Contains(err.Error(), "continuity-captured") {
 		t.Fatalf("owning hook was not reached: %v", err)
 	}

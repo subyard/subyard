@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"cmp"
@@ -18,7 +18,7 @@ import (
 // Legacy installation discovery uses the executing public runtime plus exact
 // entrypoint and migration records. It never treats an unrelated PATH command
 // or a similarly named directory as ownership.
-func (service *teardownService) discoverLegacyInstallation(current config.Loaded) (uninstall.Installation, error) {
+func (service *Service) discoverLegacyInstallation(current config.Loaded) (uninstall.Installation, error) {
 	uid := uint32(os.Getuid())
 	installation := uninstall.Installation{Schema: 1, OperatorUID: uid, DataHome: current.Context.Paths.DataHome, ConfigHome: current.Context.Paths.ConfigHome, RuntimeRoot: uninstall.RuntimeRootOf(service.RepositoryRoot, filepath.Join(current.Context.Paths.DataHome, "runtime")), CacheRoot: cmp.Or(service.Environment["YARD_RELEASE_CACHE"], filepath.Join(current.Context.Paths.DataHome, "releases"))}
 	record := filepath.Join(installation.DataHome, "recovery", "pre-go-source")

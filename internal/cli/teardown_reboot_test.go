@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -215,23 +216,23 @@ func TestFullTeardownRecognizesYardsAfterHostReboot(t *testing.T) {
 	live := func(yard, binding, restart string) {
 		incus.yards["subyard-"+yard] = []ports.TeardownResource{{Kind: "instance", Name: "yard-" + yard, Binding: digest(binding), RestartBinding: digest(restart)}}
 	}
-	approved := &fullTeardown{full: true, Assessed: true}
+	approved := &teardown.Execution{Full: true, Assessed: true}
 	targets := []config.Loaded{loaded, loaded}
 	for index, name := range []string{"first", "second"} {
 		target := &targets[index].Context
 		target.YardName, target.YardInstanceName, target.IncusProject = name, "yard-"+name, "subyard-"+name
-		program.teardown().selectYard(approved, targets[index])
+		program.teardown().SelectYard(approved, targets[index])
 		live(name, "a", "e")
 	}
-	for _, target := range targets {
-		if err := program.teardown().observeTeardownYard(t.Context(), target, approved, false); err != nil {
+	for index, target := range targets {
+		if err := program.teardown().Observe(t.Context(), target, approved); err != nil {
 			t.Fatal(err)
 		}
 		removal, err := policy.PrepareRemoval(t.Context(), networkYard(target.Context))
 		if err != nil {
 			t.Fatal(err)
 		}
-		approved.activeYard.Network = &removal
+		approved.Yards[index].Network = &removal
 	}
 	plan.Stage, plan.Yards = uninstall.RecoveryProducersStopped, approved.Yards
 	delete(incus.yards, "subyard-first") // removed before the interruption
@@ -338,7 +339,7 @@ esac
 					t.Fatal(err)
 				}
 				base := testkit.TempDir(t)
-				execution := &fullTeardown{full: true, Assessed: true}
+				execution := &teardown.Execution{Full: true, Assessed: true}
 				var targets []config.Loaded
 				for _, name := range order {
 					target := loaded
@@ -352,17 +353,17 @@ esac
 						target.Environment["ROOT_DISK_SIZE"] = "10GiB"
 					}
 					targets = append(targets, target)
-					program.teardown().selectYard(execution, target)
+					program.teardown().SelectYard(execution, target)
 				}
-				for _, target := range targets {
-					if err := program.teardown().observeTeardownYard(t.Context(), target, execution, false); err != nil {
+				for index, target := range targets {
+					if err := program.teardown().Observe(t.Context(), target, execution); err != nil {
 						t.Fatal(err)
 					}
 					removal, err := policy.PrepareRemoval(t.Context(), networkYard(target.Context))
 					if err != nil {
 						t.Fatal(err)
 					}
-					execution.activeYard.Network = &removal
+					execution.Yards[index].Network = &removal
 				}
 				path := filepath.Join(fixture.Root, "scripts", "teardown-physical.sh")
 				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -404,7 +405,7 @@ esac
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := program.teardown().executeFullTeardown(t.Context(), orchestrator, targets[0], operation, execution, io.Discard); err == nil || !strings.Contains(err.Error(), "exit status 1") {
+					if _, err := program.teardown().Execute(t.Context(), orchestrator, targets[0], operation, execution, io.Discard); err == nil || !strings.Contains(err.Error(), "exit status 1") {
 						t.Fatal(err)
 					}
 					for _, key := range []string{"UNKNOWN_KEY", "SRV_VOLUME_SIZE"} {
@@ -448,11 +449,11 @@ func TestFullTeardownRecordsBootAndInstancesBeforeRemoval(t *testing.T) {
 	}
 	digest := strings.Repeat("e", 64)
 	plan.Stage, plan.OwnerLock = uninstall.RecoveryPrepared, nil
-	plan.Yards = []uninstall.RecoveryYard{{Context: loaded.Context, Snapshot: &teardownSnapshot{
+	plan.Yards = []uninstall.RecoveryYard{{Context: loaded.Context, Snapshot: &uninstall.TeardownSnapshot{
 		Resources: []ports.TeardownResource{{Kind: "instance", Name: "yard", Binding: strings.Repeat("a", 64), RestartBinding: digest}}}}}
-	execution := &fullTeardown{full: true, Assessed: true, RecoveryPlan: plan}
+	execution := &teardown.Execution{Full: true, Assessed: true, RecoveryPlan: plan}
 	orchestrator := &application.Orchestrator{Runner: &testkit.ScriptedAdapter{}}
-	if _, err := program.teardown().executeFullTeardown(t.Context(), orchestrator, loaded, domain.OperationPlan{OperationID: "fresh"}, execution, io.Discard); err == nil {
+	if _, err := program.teardown().Execute(t.Context(), orchestrator, loaded, domain.OperationPlan{OperationID: "fresh"}, execution, io.Discard); err == nil {
 		t.Fatal("removal completed without an adapter")
 	}
 	saved, _, err := store.Read()

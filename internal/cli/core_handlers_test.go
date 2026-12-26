@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -693,16 +694,16 @@ func TestLifecycleStartFailsClosedWithoutNetworkPolicyAdapter(t *testing.T) {
 func TestTeardownExecutionBuildsTypedActionDelta(t *testing.T) {
 	for _, test := range []struct {
 		name      string
-		execution teardownExecution
+		execution teardown.Execution
 		action    domain.ActionID
 		changed   bool
 	}{
-		{name: "absent", execution: teardownExecution{}, action: "yard.teardown.purge"},
-		{name: "keep data", execution: teardownExecution{keepData: true, changed: true}, action: "yard.teardown.keep-data", changed: true},
-		{name: "purge", execution: teardownExecution{changed: true}, action: "yard.teardown.purge", changed: true},
+		{name: "absent", execution: teardown.Execution{}, action: "yard.teardown.purge"},
+		{name: "keep data", execution: teardown.Execution{KeepData: true, Changed: true}, action: "yard.teardown.keep-data", changed: true},
+		{name: "purge", execution: teardown.Execution{Changed: true}, action: "yard.teardown.purge", changed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			action, delta, err := test.execution.actionPlan(command.Definition{Name: "teardown"}, domain.Context{
+			action, delta, err := test.execution.ActionPlan(command.Definition{Name: "teardown"}, domain.Context{
 				IncusProject: "subyard", YardInstanceName: "yard",
 			})
 			if err != nil || action != test.action || delta.Changed != test.changed {
@@ -734,12 +735,12 @@ func TestObserveTeardownExecutionDetectsOwnedTarget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution := &teardownExecution{}
-			if err := program.teardown().observeTeardownExecution(context.Background(), loaded, execution); err != nil {
+			execution := &teardown.Execution{}
+			if err := program.teardown().Observe(context.Background(), loaded, execution); err != nil {
 				t.Fatal(err)
 			}
-			if execution.changed != test.changed {
-				t.Fatalf("changed=%t, want %t", execution.changed, test.changed)
+			if execution.Changed != test.changed {
+				t.Fatalf("changed=%t, want %t", execution.Changed, test.changed)
 			}
 		})
 	}

@@ -17,6 +17,7 @@ import (
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -82,7 +83,7 @@ type initExecution struct {
 	approvedFinalize     application.ReconcilePlan
 	inputBaseline        *ownerInputBaseline
 	teardownResources    []ports.TeardownResource
-	resetBaseline        *resetTeardownBaseline
+	resetBaseline        *teardown.ResetBaseline
 	platform             ports.InitPlatform
 	configConsent        *ports.ConfigConsent
 	powerYards           []domain.Context
@@ -726,11 +727,11 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 	}
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
 		if mode == initReset {
-			execution.resetBaseline, err = cli.teardown().prepareResetTeardownBaseline(ctx, loaded)
+			execution.resetBaseline, err = cli.teardown().PrepareReset(ctx, loaded)
 			if err != nil {
 				return nil, err
 			}
-			execution.teardownResources = execution.resetBaseline.resources()
+			execution.teardownResources = execution.resetBaseline.Resources()
 		}
 		execution.platform = runtime.WithInitApproval(execution.approval())
 	}
@@ -1292,7 +1293,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 			}
 		}
 		if execution.resetBaseline != nil {
-			if err := execution.resetBaseline.check(ctx, cli.teardown()); err != nil {
+			if err := execution.resetBaseline.Check(ctx, cli.teardown()); err != nil {
 				return err
 			}
 		}
@@ -1300,7 +1301,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 			return fmt.Errorf("teardown before reset: %w", err)
 		}
 		if execution.resetBaseline != nil {
-			if err := execution.resetBaseline.verify(ctx, cli.teardown()); err != nil {
+			if err := execution.resetBaseline.Verify(ctx, cli.teardown()); err != nil {
 				return fmt.Errorf("verify teardown before reset: %w", err)
 			}
 		}
@@ -1348,7 +1349,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		return errors.Join(err, retired)
 	}
 	if execution.legacyLeftover {
-		retired = errors.Join(retired, retireLegacyRecord(execution.loaded.Context))
+		retired = errors.Join(retired, teardown.RetireLegacyRecord(execution.loaded.Context))
 	}
 	return retired
 }
@@ -1565,7 +1566,7 @@ func (execution *initExecution) approval() ports.InitApproval {
 		Profile:            execution.requestedProfile, ProvisionProfile: execution.provisionProfile,
 		ResourceCommand: execution.resourceCommand, ResourceArguments: execution.resourceArguments}
 	if execution.mode == initReset {
-		approval.Reset = execution.resetBaseline.approval()
+		approval.Reset = execution.resetBaseline.Approval()
 	}
 	return approval
 }

@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"cmp"
@@ -24,8 +24,8 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-func (service *teardownService) observeFullTeardown(ctx context.Context, current config.Loaded, execution *fullTeardown) error {
-	execution.full, execution.revokeAgent = true, true
+func (service *Service) ObserveFull(ctx context.Context, current config.Loaded, execution *Execution) error {
+	execution.Full, execution.RevokeAgent = true, true
 	installation, err := uninstall.ReadInstallation(current.Context.Paths.DataHome, uint32(os.Getuid()))
 	if uninstall.InstallationAbsent(err) {
 		runtimeRoot := uninstall.RuntimeRootOf(service.RepositoryRoot, cmp.Or(current.Environment["YARD_RUNTIME_ROOT"], filepath.Join(current.Context.Paths.DataHome, "runtime")))
@@ -71,8 +71,8 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 			return domain.ErrPlanStale
 		}
 		for _, yard := range execution.Yards {
-			loaded := service.teardownLoaded(yard)
-			if err := service.observeTeardownExecution(ctx, loaded, execution); err != nil {
+			loaded := service.loaded(yard)
+			if err := service.Observe(ctx, loaded, execution); err != nil {
 				return err
 			}
 		}
@@ -106,7 +106,7 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 	}
 	execution.Installation = installation
 	original, _ := service.Provenance.ProducerEvidence(ctx, installation.RuntimeRoot)
-	execution.Services, err = service.captureCoreServices(current, uninstall.RecoveryPlan{Installation: installation}, []string{"power", "keys"}, 0, original)
+	execution.Services, err = service.captureServices(current, uninstall.RecoveryPlan{Installation: installation}, []string{"power", "keys"}, 0, original)
 	if err != nil {
 		return err
 	}
@@ -230,7 +230,7 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 			}
 			if native.ProjectFound {
 				// The record belongs to a project no ownership evidence covers yet.
-				if _, err := os.Lstat(legacyRecordPath(loaded.Context)); !errors.Is(err, os.ErrNotExist) {
+				if _, err := os.Lstat(LegacyRecordPath(loaded.Context)); !errors.Is(err, os.ErrNotExist) {
 					return fmt.Errorf("project %s is not registered to this installation but has a legacy continuation record; run yard -Y %s init to register it, then repeat full removal", loaded.Context.IncusProject, loaded.Context.YardName)
 				}
 				if err := service.inspectLegacyFullYardProvenance(ctx, loaded, installation); err != nil {
@@ -240,17 +240,17 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 			}
 		}
 		ownedSources = append(ownedSources, loaded.Context.YardName, cmp.Or(loaded.Environment["E2E_BROKER_SOURCE"], loaded.Context.YardName))
-		if err := service.observeTeardownExecution(ctx, loaded, execution); err != nil {
+		if err := service.Observe(ctx, loaded, execution); err != nil {
 			return err
 		}
 		if legacy {
-			if err := validateLegacyFullYard(loaded, installation, execution.snapshot()); err != nil {
+			if err := validateLegacyFullYard(loaded, installation, execution.Snapshot()); err != nil {
 				return fmt.Errorf("project %s has no exact installation ownership: %w; preserve its resources and restore proven ownership before full removal", loaded.Context.IncusProject, err)
 			}
 			unprovenProjects[loaded.Context.IncusProject] = true
 			execution.ManagedRoots = append(execution.ManagedRoots, filepath.Join(installation.DataHome, "e2e", "routes"))
 		}
-		if execution.snapshot().State.ProjectFound || execution.snapshot().State.InstanceFound {
+		if execution.Snapshot().State.ProjectFound || execution.Snapshot().State.InstanceFound {
 			knownProjects[loaded.Context.IncusProject] = true
 			roots = append(roots, loaded.Context.Paths.HostBase)
 		}
@@ -280,7 +280,7 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 				protected = append(protected, project.HostPath)
 			}
 		}
-		if execution.physicalChanged || execution.snapshot().Agent.State != "locked" {
+		if execution.PhysicalChanged || execution.Snapshot().Agent.State != "locked" {
 			environment := service.CommandContext(loaded)
 			for name, value := range environment {
 				if err := config.ValidateNonSecretContent(name, value); err != nil {
@@ -405,10 +405,10 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 			profilePlan.Artifacts[index] = captured
 		}
 		if len(profilePlan.Services) == 0 && len(profilePlan.Artifacts) > 0 {
-			execution.Services = append(execution.Services, fullTeardownService{Scope: "system", Artifacts: profilePlan.Artifacts})
+			execution.Services = append(execution.Services, uninstall.RecoveryService{Scope: "system", Artifacts: profilePlan.Artifacts})
 		}
 		for _, service := range profilePlan.Services {
-			execution.Services = append(execution.Services, fullTeardownService{Scope: service.Scope, Units: service.Units, Artifacts: profilePlan.Artifacts})
+			execution.Services = append(execution.Services, uninstall.RecoveryService{Scope: service.Scope, Units: service.Units, Artifacts: profilePlan.Artifacts})
 		}
 		execution.Preserved = append(execution.Preserved, profilePlan.Preserved...)
 	}
@@ -426,7 +426,7 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 		}
 		execution.Services = kept
 	}
-	relays, err := service.captureCoreServices(current, execution.RecoveryPlan, []string{"relay"}, 0, uninstall.ProducerEvidence{})
+	relays, err := service.captureServices(current, execution.RecoveryPlan, []string{"relay"}, 0, uninstall.ProducerEvidence{})
 	if err != nil {
 		return err
 	}
@@ -451,7 +451,7 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 	}
 	protected = append(protected, execution.PreservedRoots...)
 	roots = append(roots, execution.MutableRoots...)
-	storageTrees, err := service.captureFullShared(ctx, execution, knownProjects, unprovenProjects)
+	storageTrees, err := service.captureShared(ctx, execution, knownProjects, unprovenProjects)
 	if err != nil {
 		return err
 	}
@@ -616,13 +616,13 @@ func (service *teardownService) observeFullTeardown(ctx context.Context, current
 	return nil
 }
 
-func (execution *fullTeardown) installationBinding() string {
+func (execution *Execution) FullBinding() string {
 	return appoperation.StateDigest(execution.RecoveryPlan)
 }
 
 func uniqueFullRoots(paths []string) []string { sort.Strings(paths); return slices.Compact(paths) }
 
-func (service *teardownService) installationSteps(execution *fullTeardown) []domain.OperationStep {
+func (service *Service) FullSteps(execution *Execution) []domain.OperationStep {
 	steps := execution.sharedSteps()
 	for index, check := range execution.ProfileChecks {
 		steps = append(steps, domain.OperationStep{ID: fmt.Sprintf("conditional-owner-%d", index), Target: "profile/" + check.Profile, Observed: "private owner evidence requires privileged inspection", Desired: "approved producer ownership verified", Decision: domain.StepApply, Preconditions: []string{"read-only privileged proof after consent and before resource or data removal", "foreign or unknown producer evidence refuses dependent cleanup"}, Verify: "owning hook proves only the approved installation sources", Consequence: "conditionally inspect private ownership metadata for " + check.Profile + " without exposing its contents"})
@@ -651,9 +651,9 @@ func (service *teardownService) installationSteps(execution *fullTeardown) []dom
 			Preconditions: []string{"captured matching unit, enablement and helper identities unchanged"}, Verify: "units inactive and processes absent before removing artifacts", Consequence: "synchronously stop and remove " + strings.Join(service.Units, ", ") + " before their data"})
 	}
 	for _, yard := range execution.Yards {
-		loaded := service.teardownLoaded(yard)
-		service.selectYard(execution, loaded)
-		for _, step := range execution.steps(loaded.Context) {
+		loaded := service.loaded(yard)
+		service.SelectYard(execution, loaded)
+		for _, step := range execution.Steps(loaded.Context) {
 			step.ID = "yard-" + loaded.Context.YardName + "-" + step.ID
 			steps = append(steps, step)
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -241,7 +242,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 				requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
 				requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
 				execution.adoption = nil
-				if record := legacyRecordPath(execution.loaded.Context); scenario == "legacy-leftover-unreadable" {
+				if record := teardown.LegacyRecordPath(execution.loaded.Context); scenario == "legacy-leftover-unreadable" {
 					requireDiagnosticNoError(t, os.Rename(record, record+".target"))
 					requireDiagnosticNoError(t, os.Symlink(record+".target", record))
 				}
@@ -361,7 +362,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 			}
 			requireNoLegacyRecord(t, execution)
 			if scenario == "legacy-leftover-unreadable" {
-				if _, err := os.Stat(legacyRecordPath(execution.loaded.Context) + ".target"); err != nil {
+				if _, err := os.Stat(teardown.LegacyRecordPath(execution.loaded.Context) + ".target"); err != nil {
 					t.Fatal("removal followed the symlinked record", err)
 				}
 			}

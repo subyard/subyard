@@ -120,7 +120,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 	}
 	if execution.mode == initReset {
 		if execution.resetBaseline != nil {
-			for _, step := range execution.resetBaseline.steps() {
+			for _, step := range execution.resetBaseline.Steps() {
 				step.ID = "init.reset." + step.ID
 				for index := range step.DependsOn {
 					step.DependsOn[index] = "init.reset." + step.DependsOn[index]
@@ -306,7 +306,7 @@ func (execution *initExecution) resetBinding() string {
 	if execution.resetBaseline == nil {
 		return ""
 	}
-	return execution.resetBaseline.binding()
+	return execution.resetBaseline.Binding()
 }
 
 // assessExtrasDetach records the owned extras devices that the pending extras

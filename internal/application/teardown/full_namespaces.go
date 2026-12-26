@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 
 // Installation roots are containers for explicit owner namespaces. An ordinary
 // foreign file beside those namespaces is never approved by tree capture alone.
-func fullRootNamespaces(root string, installation uninstall.Installation, execution *fullTeardown, definitions []profile.Definition) ([]string, bool, error) {
+func fullRootNamespaces(root string, installation uninstall.Installation, execution *Execution, definitions []profile.Definition) ([]string, bool, error) {
 	owned := []string{}
 	scoped := false
 	switch root {

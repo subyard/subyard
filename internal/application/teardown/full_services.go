@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"maps"
@@ -7,9 +7,7 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-type fullTeardownService = uninstall.RecoveryService
-
-func (service *teardownService) captureCoreServices(current config.Loaded, plan uninstall.RecoveryPlan, owners []string, port int, original uninstall.ProducerEvidence) ([]fullTeardownService, error) {
+func (service *Service) captureServices(current config.Loaded, plan uninstall.RecoveryPlan, owners []string, port int, original uninstall.ProducerEvidence) ([]uninstall.RecoveryService, error) {
 	if service.ObserveProducers != nil {
 		return service.ObserveProducers(current, plan, owners, port)
 	}

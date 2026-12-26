@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"context"
@@ -16,20 +16,20 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-type teardownConfigDirectory struct {
+type settingsDirectory struct {
 	Path           string
 	Device, Inode  uint64
 	Mode, UID, GID uint32
 }
 
-type teardownConfigSnapshot struct {
-	Artifacts   []teardownArtifact
-	Directories []teardownConfigDirectory
-	Marker      teardownArtifact
+type settingsSnapshot struct {
+	Artifacts   []ports.TeardownArtifact
+	Directories []settingsDirectory
+	Marker      ports.TeardownArtifact
 	Reset       bool
 }
 
-func captureTeardownConfig(yard domain.Context) (*teardownConfigSnapshot, error) {
+func captureSettings(yard domain.Context) (*settingsSnapshot, error) {
 	root, name := yard.Paths.ConfigHome, yard.YardName
 	paths, err := config.YardResetPaths(root, name)
 	if err != nil {
@@ -42,7 +42,7 @@ func captureTeardownConfig(yard domain.Context) (*teardownConfigSnapshot, error)
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &teardownConfigSnapshot{Reset: reset, Marker: teardownArtifact{Path: config.YardResetMarkerPath(root, name)}}
+	snapshot := &settingsSnapshot{Reset: reset, Marker: ports.TeardownArtifact{Path: config.YardResetMarkerPath(root, name)}}
 	snapshot.Marker.Binding, err = uninstall.ArtifactBinding(snapshot.Marker.Path)
 	if err != nil {
 		return nil, err
@@ -60,14 +60,14 @@ func captureTeardownConfig(yard domain.Context) (*teardownConfigSnapshot, error)
 		if !ok || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || stat.Uid != uint32(os.Getuid()) {
 			return nil, errors.New("yard reset namespace must be an operator-owned non-writable real directory")
 		}
-		snapshot.Directories = append(snapshot.Directories, teardownConfigDirectory{directory, uint64(stat.Dev), stat.Ino, stat.Mode, stat.Uid, stat.Gid})
+		snapshot.Directories = append(snapshot.Directories, settingsDirectory{directory, uint64(stat.Dev), stat.Ino, stat.Mode, stat.Uid, stat.Gid})
 	}
 	for _, path := range paths {
 		binding, err := uninstall.ArtifactBinding(path)
 		if err != nil {
 			return nil, err
 		}
-		snapshot.Artifacts = append(snapshot.Artifacts, teardownArtifact{Path: path, Binding: binding})
+		snapshot.Artifacts = append(snapshot.Artifacts, ports.TeardownArtifact{Path: path, Binding: binding})
 	}
 	payload, err := json.Marshal(ports.ArtifactBindings(snapshot.Artifacts))
 	if err != nil {
@@ -79,7 +79,7 @@ func captureTeardownConfig(yard domain.Context) (*teardownConfigSnapshot, error)
 	return snapshot, nil
 }
 
-func checkTeardownConfig(before, after *teardownConfigSnapshot) error {
+func checkSettings(before, after *settingsSnapshot) error {
 	if before == nil || after == nil {
 		return errors.New("captured local configuration reset scope is required")
 	}
@@ -110,7 +110,7 @@ func checkTeardownConfig(before, after *teardownConfigSnapshot) error {
 	return nil
 }
 
-func (service *teardownService) removeTeardownConfigArtifact(ctx context.Context, approved []ports.TeardownArtifactBinding, path string) error {
+func removeSettings(ctx context.Context, approved []ports.TeardownArtifactBinding, path string) error {
 	err := uninstall.RemoveArtifact(ctx, path, approved)
 	if errors.Is(err, domain.ErrPlanStale) {
 		return domain.ErrPlanStale
@@ -121,31 +121,30 @@ func (service *teardownService) removeTeardownConfigArtifact(ctx context.Context
 	return nil
 }
 
-func (service *teardownService) resetTeardownConfiguration(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
-	yard := loaded.Context
+func (execution *Execution) resetSettings(ctx context.Context, yard domain.Context) error {
 	registration := func(path string) bool {
 		return path == filepath.Join(yard.Paths.ConfigHome, "yards", yard.YardName, "config.env") || path == filepath.Join(yard.Paths.ConfigHome, "yards", yard.YardName+".env")
 	}
 	remove := func(registrations bool) error {
-		approved := ports.ArtifactBindings(execution.configSnapshot.Artifacts)
+		approved := ports.ArtifactBindings(execution.settings.Artifacts)
 		// The flat shadow goes first; the canonical registration remains loadable
 		// through every earlier failure, with its original physical identity.
-		for _, artifact := range execution.configSnapshot.Artifacts {
+		for _, artifact := range execution.settings.Artifacts {
 			if registration(artifact.Path) != registrations {
 				continue
 			}
-			if err := service.removeTeardownConfigArtifact(ctx, approved, artifact.Path); err != nil {
+			if err := removeSettings(ctx, approved, artifact.Path); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	err := config.ResetYardConfiguration(yard.Paths.ConfigHome, yard.YardName, func() error {
-		current, err := captureTeardownConfig(yard)
+		current, err := captureSettings(yard)
 		if err != nil {
 			return err
 		}
-		return checkTeardownConfig(execution.configSnapshot, current)
+		return checkSettings(execution.settings, current)
 	}, func() error { return remove(false) }, func() error { return remove(true) })
 	if err != nil {
 		return err

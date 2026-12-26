@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -167,8 +168,8 @@ func newFullTeardownCase(t *testing.T) *teardownCase {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approved := &fullTeardown{full: true, Assessed: true}
-	if err := test.fixture.New(Options{Incus: test.incus, NetworkPolicy: test.service}).teardown().observeTeardownYard(t.Context(), loaded, approved, false); err != nil {
+	approved := &teardown.Execution{Full: true, Assessed: true}
+	if err := test.fixture.New(Options{Incus: test.incus, NetworkPolicy: test.service}).teardown().Observe(t.Context(), loaded, approved); err != nil {
 		t.Fatal(err)
 	}
 	plan.Stage, plan.Yards = uninstall.RecoveryPrepared, approved.Yards

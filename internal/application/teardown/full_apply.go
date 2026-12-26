@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"context"
@@ -19,12 +19,12 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-func (service *teardownService) restoreFullTeardown(execution *fullTeardown) error {
+func (service *Service) Restore(execution *Execution) error {
 	saved, binding, err := (uninstall.RecoveryStore{Directory: service.Recovery, UID: uint32(os.Getuid())}).Read()
 	if err != nil {
 		return err
 	}
-	execution.RecoveryPlan, execution.RecoveryBinding, execution.resumed = saved, &binding, true
+	execution.RecoveryPlan, execution.RecoveryBinding, execution.Resumed = saved, &binding, true
 	if err := saved.CheckOwnerLock(); err != nil {
 		return err
 	}
@@ -32,7 +32,7 @@ func (service *teardownService) restoreFullTeardown(execution *fullTeardown) err
 }
 
 // rebindRestartedInstances accepts the yards of a plan whose host rebooted.
-func (service *teardownService) rebindRestartedInstances(ctx context.Context, saved *uninstall.RecoveryPlan) error {
+func (service *Service) rebindRestartedInstances(ctx context.Context, saved *uninstall.RecoveryPlan) error {
 	if saved.Stage != uninstall.RecoveryPrepared && saved.Stage != uninstall.RecoveryProducersStopped {
 		return nil
 	}
@@ -50,9 +50,9 @@ func (service *teardownService) rebindRestartedInstances(ctx context.Context, sa
 	return domain.CollectRefusals(refusals...)
 }
 
-func (service *teardownService) executeFullTeardown(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *fullTeardown, diagnostics io.Writer) (result domain.AdapterResult, err error) {
+func (service *Service) executeFull(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *Execution, diagnostics io.Writer) (result domain.AdapterResult, err error) {
 	result = domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: operation.OperationID, Status: "ok"}
-	if err = service.prepareTeardownPrivileges(ctx, execution, diagnostics); err != nil {
+	if err = service.preparePrivileges(ctx, execution, diagnostics); err != nil {
 		return result, err
 	}
 	directory := service.Recovery
@@ -72,7 +72,7 @@ func (service *teardownService) executeFullTeardown(ctx context.Context, orchest
 	}()
 	saved := &execution.RecoveryPlan
 	binding := execution.RecoveryBinding
-	if !execution.resumed {
+	if !execution.Resumed {
 		saved.BindOwnerLock(service.OwnerLock)
 		saved.BindInstances()
 		// Capture this goal once under the stable owner barrier, before first publication.
@@ -144,7 +144,7 @@ func (service *teardownService) executeFullTeardown(ctx context.Context, orchest
 	// All following leaves use the retained engine and public assets, never a
 	// runtime root that this operation may already have removed.
 	retained := service.Retained(directory)
-	if execution.resumed && (saved.Stage == uninstall.RecoveryPrepared || saved.Stage == uninstall.RecoveryProducersStopped) {
+	if execution.Resumed && (saved.Stage == uninstall.RecoveryPrepared || saved.Stage == uninstall.RecoveryProducersStopped) {
 		for _, yard := range execution.Yards {
 			agent, agentErr := service.Grants(yard.Context).CaptureLock(ctx)
 			if agentErr != nil {
@@ -166,7 +166,7 @@ func (service *teardownService) executeFullTeardown(ctx context.Context, orchest
 	}
 	orchestrator.Runner = retained.Runner(operation.OperationID, admitted)
 	leaf := func(action string, values map[string]string) error {
-		if bindErr := retained.bindFullPlanContext(execution, values); bindErr != nil {
+		if bindErr := retained.bindPlan(execution, values); bindErr != nil {
 			return bindErr
 		}
 		request := domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: operation.OperationID, Adapter: "teardown", Action: action, Arguments: []string{action, "--yes"}, Context: values}
@@ -218,7 +218,7 @@ func (service *teardownService) executeFullTeardown(ctx context.Context, orchest
 			}
 			return nil
 		}
-		if _, err = retained.executeTeardownYards(ctx, orchestrator, current, operation, execution, diagnostics, before, after, leaf); err != nil {
+		if _, err = retained.executeYards(ctx, orchestrator, current, operation, execution, diagnostics, before, after, leaf); err != nil {
 			return result, err
 		}
 		saved.Stage = uninstall.RecoveryYardsRemoved
@@ -283,7 +283,7 @@ func (service *teardownService) executeFullTeardown(ctx context.Context, orchest
 	return result, nil
 }
 
-func (service *teardownService) bindFullPlanContext(execution *teardownExecution, values map[string]string) error {
+func (service *Service) bindPlan(execution *Execution, values map[string]string) error {
 	if service.Recovery == "" {
 		return nil
 	}

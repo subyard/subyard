@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -28,14 +29,14 @@ func writeLegacyRecord(t *testing.T, execution *initExecution, changed map[strin
 	for name, value := range changed {
 		record[name] = value
 	}
-	path := legacyRecordPath(runtime.Yard)
+	path := teardown.LegacyRecordPath(runtime.Yard)
 	requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	testkit.WriteFile(t, path, diagnosticJSON(t, record), 0600)
 }
 
 func requireNoLegacyRecord(t *testing.T, execution *initExecution) {
 	t.Helper()
-	if _, err := os.Lstat(legacyRecordPath(execution.loaded.Context)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(teardown.LegacyRecordPath(execution.loaded.Context)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("legacy record remains", err)
 	}
 }
@@ -73,7 +74,7 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 				if err := execution.adoption.apply(context.Background(), program, execution); err == nil {
 					t.Fatal("unverified registration accepted")
 				}
-				if _, err := os.Lstat(legacyRecordPath(execution.loaded.Context)); err != nil {
+				if _, err := os.Lstat(teardown.LegacyRecordPath(execution.loaded.Context)); err != nil {
 					t.Fatal("record lost before verified registration", err)
 				}
 				fake.adoptErr, fake.afterWrite, execution.adoption = nil, nil, nil
@@ -89,7 +90,7 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 				if _, delta, err := execution.actionPlan(); err != nil || !delta.Changed || execution.hooksOnly() {
 					t.Fatal("leftover record is not a planned change", err)
 				}
-				requireDiagnosticNoError(t, retireLegacyRecord(execution.loaded.Context))
+				requireDiagnosticNoError(t, teardown.RetireLegacyRecord(execution.loaded.Context))
 			} else if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
 				t.Fatal(err)
 			}
@@ -125,15 +126,15 @@ func TestLegacyRecordProvesOnlyItsOwnYard(t *testing.T) {
 		"data-home":   yard(func(c *domain.Context) { c.Paths.DataHome = "/other" }),
 		"mode": func(t *testing.T, e *initExecution) {
 			writeLegacyRecord(t, e, nil)
-			requireDiagnosticNoError(t, os.Chmod(legacyRecordPath(e.loaded.Context), 0640))
+			requireDiagnosticNoError(t, os.Chmod(teardown.LegacyRecordPath(e.loaded.Context), 0640))
 		},
 		"malformed": func(t *testing.T, e *initExecution) {
 			writeLegacyRecord(t, e, nil)
-			testkit.WriteFile(t, legacyRecordPath(e.loaded.Context), []byte("PRIVATE"), 0600)
+			testkit.WriteFile(t, teardown.LegacyRecordPath(e.loaded.Context), []byte("PRIVATE"), 0600)
 		},
 		"linked": func(t *testing.T, e *initExecution) {
 			writeLegacyRecord(t, e, nil)
-			path := legacyRecordPath(e.loaded.Context)
+			path := teardown.LegacyRecordPath(e.loaded.Context)
 			requireDiagnosticNoError(t, os.Link(path, path+".alias"))
 		},
 	} {

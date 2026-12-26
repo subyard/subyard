@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"cmp"
@@ -23,7 +23,7 @@ func fullOwnedConsumer(raw string, projects map[string]bool) bool {
 	return projects[parsed.Query().Get("project")]
 }
 
-func (service *teardownService) captureFullShared(ctx context.Context, execution *fullTeardown, knownProjects, legacyProjects map[string]bool) ([]uninstall.Tree, error) {
+func (service *Service) captureShared(ctx context.Context, execution *Execution, knownProjects, legacyProjects map[string]bool) ([]uninstall.Tree, error) {
 	reader, ok := service.Incus.(ports.InstallationSharedReader)
 	if !ok {
 		if len(execution.Yards) == 0 {
@@ -145,7 +145,7 @@ func (service *teardownService) captureFullShared(ctx context.Context, execution
 	return trees, nil
 }
 
-func (execution *fullTeardown) sharedSteps() []domain.OperationStep {
+func (execution *Execution) sharedSteps() []domain.OperationStep {
 	steps := []domain.OperationStep{}
 	for index, resource := range execution.Shared {
 		if resource.Kind == "host-profile" {

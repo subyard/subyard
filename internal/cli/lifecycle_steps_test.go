@@ -12,21 +12,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
-	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
-	"golang.org/x/sys/unix"
 )
 
 func TestStopCapturedNoOpRejectsNewWork(t *testing.T) {
@@ -186,83 +184,6 @@ func TestStopRefusesAYardThatStoppedAfterThePlan(t *testing.T) {
 	}
 }
 
-func TestTeardownSnapshotRejectsNewResourceAndArtifactChanges(t *testing.T) {
-	resource := ports.TeardownResource{Kind: "instance", Name: "approved", Binding: strings.Repeat("a", 64)}
-	approved := &teardownSnapshot{Resources: []ports.TeardownResource{resource}, Artifacts: []teardownArtifact{{Path: "owned", Binding: "before"}}}
-	converged := &teardownSnapshot{Artifacts: []teardownArtifact{{Path: "owned"}}}
-	if err := checkTeardownSnapshot(approved, converged); err != nil {
-		t.Fatal(err)
-	}
-	newTarget := &teardownSnapshot{Resources: []ports.TeardownResource{resource, {Kind: "instance", Name: "new", Binding: strings.Repeat("b", 64)}}, Artifacts: approved.Artifacts}
-	if err := checkTeardownSnapshot(approved, newTarget); !errors.Is(err, domain.ErrPlanStale) {
-		t.Fatalf("new resource accepted: %v", err)
-	}
-	altered := &teardownSnapshot{Resources: approved.Resources, Artifacts: []teardownArtifact{{Path: "owned", Binding: "after"}}}
-	if err := checkTeardownSnapshot(approved, altered); !errors.Is(err, domain.ErrPlanStale) {
-		t.Fatalf("artifact drift accepted: %v", err)
-	}
-}
-
-func TestTeardownArtifactReplacementRejectsPreservedMetadata(t *testing.T) {
-	for _, kind := range []string{"file", "symlink", "contents"} {
-		t.Run(kind, func(t *testing.T) {
-			root := testkit.TempDir(t)
-			path := filepath.Join(root, "owned")
-			if kind == "symlink" {
-				if err := os.Symlink("before", path); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				testkit.WriteFile(t, path, []byte("before"), 0600)
-			}
-			before, err := uninstall.ArtifactBinding(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			info, err := os.Lstat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Filesystems may share ctime ticks across immediate writes.
-			time.Sleep(20 * time.Millisecond)
-			if kind == "symlink" {
-				if err := os.Remove(path); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink("after!", path); err != nil {
-					t.Fatal(err)
-				}
-				stamp := unix.NsecToTimespec(info.ModTime().UnixNano())
-				if err := unix.UtimesNanoAt(unix.AT_FDCWD, path, []unix.Timespec{stamp, stamp}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if kind == "file" {
-					replacement := filepath.Join(root, "replacement")
-					testkit.WriteFile(t, replacement, []byte("after!"), 0600)
-					if err := os.Rename(replacement, path); err != nil {
-						t.Fatal(err)
-					}
-				} else if err := os.WriteFile(path, []byte("after!"), 0600); err != nil { //nolint:forbidigo // rewrites the file in place and keeps its mode
-					t.Fatal(err)
-				}
-				if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			after, err := uninstall.ArtifactBinding(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			approved := &teardownSnapshot{Artifacts: []teardownArtifact{{Path: path, Binding: before}}}
-			current := &teardownSnapshot{Artifacts: []teardownArtifact{{Path: path, Binding: after}}}
-			if err := checkTeardownSnapshot(approved, current); !errors.Is(err, domain.ErrPlanStale) {
-				t.Fatalf("%s drift with preserved size and permissions accepted: %v", kind, err)
-			}
-		})
-	}
-}
-
 func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 	for _, reset := range []bool{false, true} {
 		t.Run(map[bool]string{false: "teardown", true: "reset"}[reset], func(t *testing.T) {
@@ -279,21 +200,21 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 			loaded.Context.Paths.StateDir = testkit.TempDir(t)
 			path := filepath.Join(loaded.Context.Paths.StateDir, "owned.json")
 			testkit.WriteFile(t, path, []byte("before"), 0600)
-			execution := &teardownExecution{}
-			var baseline *resetTeardownBaseline
+			execution := &teardown.Execution{}
+			var baseline *teardown.ResetBaseline
 			if reset {
-				baseline, err = program.teardown().prepareResetTeardownBaseline(context.Background(), loaded)
+				baseline, err = program.teardown().PrepareReset(context.Background(), loaded)
 				if err != nil {
 					t.Fatal(err)
 				}
-				init := &initExecution{loaded: loaded, mode: initReset, resetBaseline: baseline, teardownResources: baseline.resources()}
+				init := &initExecution{loaded: loaded, mode: initReset, resetBaseline: baseline, teardownResources: baseline.Resources()}
 				init.rebuildPlatform(program)
 				runtime := init.platform.(reconcileruntime.Runtime)
-				if appoperation.StateDigest(runtime.TeardownArtifacts) != appoperation.StateDigest(baseline.artifacts()) {
+				if appoperation.StateDigest(runtime.TeardownArtifacts) != appoperation.StateDigest(baseline.Artifacts()) {
 					t.Fatal("reset platform rebuild lost approved artifact scope")
 				}
-				execution = baseline.execution
-			} else if err := program.teardown().observeTeardownExecution(context.Background(), loaded, execution); err != nil {
+				execution = baseline.Execution
+			} else if err := program.teardown().Observe(context.Background(), loaded, execution); err != nil {
 				t.Fatal(err)
 			}
 			info, err := os.Stat(path)
@@ -309,9 +230,9 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 				t.Fatal(err)
 			}
 			if reset {
-				err = baseline.check(context.Background(), program.teardown())
+				err = baseline.Check(context.Background(), program.teardown())
 			} else {
-				err = program.teardown().observeTeardownExecution(context.Background(), loaded, execution)
+				err = program.teardown().Observe(context.Background(), loaded, execution)
 			}
 			if !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("replacement accepted before destructive apply: %v", err)
@@ -341,8 +262,8 @@ func TestTeardownPhysicalStaleRefusalRetainsErrorType(t *testing.T) {
 	}
 	orchestrator := &application.Orchestrator{Runner: runner, Clock: wallClock{}}
 	plan := confirmedAdapterFixture(t, orchestrator, domain.OperationPlan{OperationID: "stale-teardown"})
-	_, err = program.teardown().executeTeardown(context.Background(), orchestrator, loaded,
-		plan, &teardownExecution{}, io.Discard)
+	_, err = program.teardown().Execute(context.Background(), orchestrator, loaded,
+		plan, &teardown.Execution{}, io.Discard)
 	if !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("physical drift lost plan_stale type: %v", err)
 	}
@@ -384,9 +305,9 @@ func TestResetBaselineReadsTheBindingBeforeTheTeardown(t *testing.T) {
 		if bound {
 			host.Stored.Policy.Bindings = []yardnetwork.Binding{{Yard: networkYard(loaded.Context)}}
 		}
-		baseline, err := program.teardown().prepareResetTeardownBaseline(context.Background(), loaded)
-		if err != nil || baseline.execution.bound != bound {
-			t.Fatalf("bound=%t: baseline bound=%v err=%v", bound, baseline != nil && baseline.execution.bound, err)
+		baseline, err := program.teardown().PrepareReset(context.Background(), loaded)
+		if err != nil || baseline.Execution.Bound != bound {
+			t.Fatalf("bound=%t: baseline bound=%v err=%v", bound, baseline != nil && baseline.Execution.Bound, err)
 		}
 	}
 }

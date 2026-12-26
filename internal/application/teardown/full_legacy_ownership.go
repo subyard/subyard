@@ -1,4 +1,4 @@
-package cli
+package teardown
 
 import (
 	"cmp"
@@ -17,7 +17,7 @@ import (
 // binds the exact data root; the persisted registration and sealed original
 // runtime supply the remaining provenance. Every project resource is checked:
 // proving one instance never approves unrelated neighbors or custom volumes.
-func (service *teardownService) inspectLegacyFullYardProvenance(ctx context.Context, loaded config.Loaded, installation uninstall.Installation) error {
+func (service *Service) inspectLegacyFullYardProvenance(ctx context.Context, loaded config.Loaded, installation uninstall.Installation) error {
 	if err := service.Provenance.VerifyLegacySource(ctx, installation.RuntimeRoot); err != nil {
 		return err
 	}
@@ -47,7 +47,7 @@ func readLegacyFullRegistration(configHome, yardName string) error {
 	return nil
 }
 
-func validateLegacyFullYard(loaded config.Loaded, installation uninstall.Installation, snapshot *teardownSnapshot) error {
+func validateLegacyFullYard(loaded config.Loaded, installation uninstall.Installation, snapshot *uninstall.TeardownSnapshot) error {
 	state := snapshot.State
 	if state.ProjectConfig["features.storage.volumes"] == "false" || state.ProjectConfig["features.profiles"] == "false" {
 		return errors.New("legacy project shares unproven storage or profiles")

@@ -304,8 +304,9 @@ func TestNativeTargetSurfacesRefuseBeforeMutation(t *testing.T) {
 				other := loaded.Context
 				other.YardName = "other"
 				execution.Yards = []uninstall.RecoveryYard{{Context: other}, {Context: loaded.Context}}
-				program.teardown().selectYard(execution, loaded)
-				if execution.activeYard != &execution.Yards[1] {
+				program.teardown().SelectYard(execution, loaded)
+				execution.Yards[1].Snapshot = &uninstall.TeardownSnapshot{}
+				if execution.Snapshot() != execution.Yards[1].Snapshot {
 					t.Fatal("selected native alias instead of yard")
 				}
 			}

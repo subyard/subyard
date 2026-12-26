@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -406,11 +407,11 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		return errors.New("finish owner HostID rename recovery before hard cleanup")
 	}
 	if journal == nil {
-		baseline, err := cli.teardown().prepareResetTeardownBaseline(ctx, loaded)
+		baseline, err := cli.teardown().PrepareReset(ctx, loaded)
 		if err != nil {
 			return err
 		}
-		for _, resource := range baseline.resources() {
+		for _, resource := range baseline.Resources() {
 			if resource.Kind == "instance" && resource.Name != loaded.Context.YardInstanceName {
 				return errors.New("hard cleanup refuses additional instances in selected project")
 			}
@@ -790,11 +791,11 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 		if err := native.CheckYardBackupSource(ctx, journal.Native); err != nil {
 			return err
 		}
-		baseline, err := cli.teardown().prepareResetTeardownBaseline(ctx, loaded)
+		baseline, err := cli.teardown().PrepareReset(ctx, loaded)
 		if err != nil {
 			return err
 		}
-		journal.Reset = &baseline.execution.RecoveryPlan
+		journal.Reset = &baseline.Execution.RecoveryPlan
 		store, err := releasetransition.NewPOSIXV2Store(loaded.Context.Paths.ConfigHome)
 		if err != nil {
 			return err
@@ -832,20 +833,20 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 			if journal.Reset == nil {
 				return errors.New("missing exact teardown checkpoint")
 			}
-			execution := &teardownExecution{RecoveryPlan: *journal.Reset, Assessed: true}
-			cli.teardown().selectYard(execution, loaded)
-			baseline := &resetTeardownBaseline{loaded: loaded, execution: execution}
-			if err := baseline.check(ctx, cli.teardown()); err != nil {
+			execution := &teardown.Execution{RecoveryPlan: *journal.Reset, Assessed: true}
+			cli.teardown().SelectYard(execution, loaded)
+			baseline := &teardown.ResetBaseline{Loaded: loaded, Execution: execution}
+			if err := baseline.Check(ctx, cli.teardown()); err != nil {
 				return err
 			}
 			platform := cli.initPlatform(loaded, nil)
 			if runtime, ok := platform.(reconcileruntime.Runtime); ok {
-				platform = runtime.WithInitApproval(ports.InitApproval{Reset: baseline.approval()})
+				platform = runtime.WithInitApproval(ports.InitApproval{Reset: baseline.Approval()})
 			}
 			if err := platform.Teardown(ctx); err != nil {
 				return err
 			}
-			if err := baseline.verify(ctx, cli.teardown()); err != nil {
+			if err := baseline.Verify(ctx, cli.teardown()); err != nil {
 				return err
 			}
 			return save("recreate")

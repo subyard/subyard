@@ -272,11 +272,11 @@ func (cli *CLI) admitTeardownInvocation(inv *invocation) (code int, done bool) {
 		cli.errorf("%v", err)
 		return 2, true
 	}
-	if execution.full && strings.Contains(yard, "/") {
+	if execution.Full && strings.Contains(yard, "/") {
 		cli.errorf("--full must run locally on the owner host; remote selectors do not authorize host uninstall")
 		return 2, true
 	}
-	if execution.full {
+	if execution.Full {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
 		if root := uninstall.RuntimeRootOf(cli.options.RepositoryRoot, ""); root != "" {
 			if own, readErr := uninstall.ReadInstallationFile(filepath.Join(root, uninstall.ManifestName), "", uint32(os.Getuid())); readErr == nil {
@@ -287,7 +287,7 @@ func (cli *CLI) admitTeardownInvocation(inv *invocation) (code int, done bool) {
 		directory := home + ".uninstall"
 		if _, statErr := os.Lstat(directory); statErr == nil {
 			retry := []string{directory}
-			if execution.assumeYes || cli.env["ASSUME_YES"] == "1" {
+			if execution.AssumeYes || cli.env["ASSUME_YES"] == "1" {
 				retry = append(retry, "--yes")
 			}
 			cli.gateAdmitted = &gateAdmission{kind: admissionExempt} // the recovery owns its admission
@@ -300,7 +300,7 @@ func (cli *CLI) admitTeardownInvocation(inv *invocation) (code int, done bool) {
 			return 1, true
 		}
 	}
-	cli.allowResetYard = cli.allowResetYard || execution.resetConfig
+	cli.allowResetYard = cli.allowResetYard || execution.ResetConfig
 	return 0, false
 }
 

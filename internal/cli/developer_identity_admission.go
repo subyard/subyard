@@ -27,7 +27,7 @@ func (cli *CLI) admitDeveloperIdentity(ctx context.Context, yard string, family 
 	// Full removal owns a separately assessed destructive scope and producer
 	// fencing. It does not resume identity work or replace its live source.
 	if family == command.FamilyTeardown && !strings.Contains(yard, "/") {
-		if execution, err := prepareTeardownExecution(arguments); err == nil && execution.full {
+		if execution, err := prepareTeardownExecution(arguments); err == nil && execution.Full {
 			return false, nil
 		}
 	}

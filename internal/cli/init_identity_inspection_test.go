@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -335,7 +336,7 @@ func TestIdentityPlansBindTheRegistration(t *testing.T) {
 			requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
 			requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
 			leftover := prepare().exactState
-			requireDiagnosticNoError(t, retireLegacyRecord(yard))
+			requireDiagnosticNoError(t, teardown.RetireLegacyRecord(yard))
 			if prepare().exactState == leftover {
 				t.Fatal("plan digest omits the leftover record")
 			}
