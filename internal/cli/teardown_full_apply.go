@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -200,12 +199,11 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	clone.fullTeardownRecovery = directory
 	if execution.resumed && (saved.Stage == uninstall.RecoveryPrepared || saved.Stage == uninstall.RecoveryProducersStopped) {
 		for _, yard := range execution.Yards {
-			manager := sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(yard.Context.Paths.DataHome, yard.Context.YardName)}}
-			agent, agentErr := manager.PrepareLock(ctx)
+			agent, agentErr := cli.sshAgentGrants(yard.Context).CaptureLock(ctx)
 			if agentErr != nil {
 				return result, agentErr
 			}
-			if agent.State() != "locked" && agent.Binding() != yard.Snapshot.AgentBinding {
+			if agent.State != "locked" && agent.Binding != yard.Snapshot.AgentBinding {
 				return result, domain.ErrPlanStale
 			}
 			yard.Snapshot.Agent = agent

@@ -97,6 +97,22 @@ func TeardownRestartBinding(observed map[string]any, config map[string]string, n
 	return TeardownBinding("instance", observed)
 }
 
+// CapturedGrant is the SSH signing grant a plan showed. Revoke ends only that
+// grant: one that replaced it makes the plan stale, and an ended one needs nothing.
+type CapturedGrant struct {
+	// Directory is the control directory of the yard's grants.
+	Directory, State, Binding string
+	Revoke                    func(context.Context) error
+}
+
+// Check refuses fresh unless it is the same grant or none is left.
+func (grant *CapturedGrant) Check(fresh *CapturedGrant) error {
+	if fresh == nil || grant.Directory != fresh.Directory || fresh.State != "locked" && grant.Binding != fresh.Binding {
+		return domain.ErrPlanStale
+	}
+	return nil
+}
+
 // TeardownInventoryReader provides read-only identities at the physical owner.
 // It is optional so generic Incus consumers need not implement deletion policy.
 type TeardownInventoryReader interface {

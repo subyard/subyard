@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -40,7 +39,7 @@ type TeardownSnapshot struct {
 	Registered   []domain.Context
 	Services     []RecoveryService `json:",omitempty"`
 	State        ports.ReconcileState
-	Agent        *sshagentruntime.PreparedLock `json:"-"`
+	Agent        *ports.CapturedGrant `json:"-"`
 	AgentBinding string
 	AgentState   string
 }

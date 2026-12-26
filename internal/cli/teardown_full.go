@@ -15,7 +15,6 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/incusclient"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -312,7 +311,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 				protected = append(protected, project.HostPath)
 			}
 		}
-		if execution.physicalChanged || execution.snapshot().Agent.State() != "locked" {
+		if execution.physicalChanged || execution.snapshot().Agent.State != "locked" {
 			environment := structuredCommandContext(loaded)
 			for name, value := range environment {
 				if err := config.ValidateNonSecretContent(name, value); err != nil {
@@ -464,7 +463,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	}
 	execution.Services = append(execution.Services, relays...)
 	for _, yard := range execution.Yards {
-		directory := sshagentruntime.Directory(installation.DataHome, yard.Context.YardName)
+		directory := yard.Snapshot.Agent.Directory
 		tree, err := uninstall.Capture(directory)
 		if err != nil {
 			return err

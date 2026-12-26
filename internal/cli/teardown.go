@@ -15,7 +15,6 @@ import (
 	"syscall"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
@@ -252,7 +251,7 @@ func (execution *teardownExecution) actionPlan(
 	if execution.keepData {
 		action = "yard.teardown.keep-data"
 	}
-	if !execution.resetConfig && !execution.physicalChanged && execution.snapshot() != nil && execution.snapshot().Agent != nil && execution.snapshot().Agent.State() == "locked" && execution.networkRemoval() != nil && execution.networkRemoval().Cleanup {
+	if !execution.resetConfig && !execution.physicalChanged && execution.snapshot() != nil && execution.snapshot().Agent != nil && execution.snapshot().Agent.State == "locked" && execution.networkRemoval() != nil && execution.networkRemoval().Cleanup {
 		action = "yard.network.save"
 		if execution.networkRemoval().Stored.Policy.Isolation {
 			action = "yard.network.apply"
@@ -446,7 +445,7 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 						return errors.New("unregistered reset yard acquired runtime artifacts; register the target before teardown")
 					}
 				}
-				if snapshot.Agent.State() != "locked" {
+				if snapshot.Agent.State != "locked" {
 					return errors.New("unregistered reset yard acquired an SSH signing grant")
 				}
 				execution.physicalChanged = false
@@ -465,7 +464,7 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 			execution.changed = execution.changed || artifact.Binding != ""
 		}
 	}
-	if execution.revokeAgent && snapshot.Agent.State() != "locked" {
+	if execution.revokeAgent && snapshot.Agent.State != "locked" {
 		execution.changed = true
 	}
 	service := cli.networkService([]domain.Context{loaded.Context})
@@ -569,8 +568,10 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 	apply := func() error {
 		for _, yard := range execution.Yards {
 			if execution.revokeAgent {
-				manager := sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(yard.Context.Paths.DataHome, yard.Context.YardName)}}
-				if err := manager.LockPrepared(ctx, yard.Snapshot.Agent); err != nil {
+				if yard.Snapshot.Agent == nil {
+					return domain.ErrPlanStale
+				}
+				if err := yard.Snapshot.Agent.Revoke(ctx); err != nil {
 					return err
 				}
 			}

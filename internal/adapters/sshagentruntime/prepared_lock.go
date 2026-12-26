@@ -9,19 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 )
-
-// PreparedLock captures only the grant's control identity and deadline. No key
-// material is opened, and expiry may converge to locked before execution.
-type PreparedLock struct {
-	directory string
-	identity  string
-	state     string
-	expires   time.Time
-}
 
 func grantState(status Status) string {
 	if status.State == "unlocked" || status.State == "reconnecting" {
@@ -30,13 +21,15 @@ func grantState(status Status) string {
 	return status.State
 }
 
-func (m Manager) PrepareLock(ctx context.Context) (*PreparedLock, error) {
+// PrepareLock captures only the grant's control identity and deadline. No key
+// material is opened, and expiry may converge to locked before execution.
+func (m Manager) PrepareLock(ctx context.Context) (*ports.CapturedGrant, error) {
 	status, err := m.Status(ctx)
 	if err != nil {
 		return nil, err
 	}
-	prepared := &PreparedLock{directory: m.Config.Directory, state: grantState(status), expires: status.ExpiresAt}
-	if prepared.state != "locked" && prepared.state != "pending" && prepared.state != "granted" {
+	prepared := &ports.CapturedGrant{Directory: m.Config.Directory, State: grantState(status)}
+	if prepared.State != "locked" && prepared.State != "pending" && prepared.State != "granted" {
 		return nil, errors.New("SSH agent grant state is invalid")
 	}
 	var identities []struct {
@@ -68,34 +61,17 @@ func (m Manager) PrepareLock(ctx context.Context) (*PreparedLock, error) {
 	}
 	payload, _ := json.Marshal(identities)
 	digest := sha256.Sum256(payload)
-	prepared.identity = hex.EncodeToString(digest[:])
+	payload, _ = json.Marshal([]any{prepared.Directory, hex.EncodeToString(digest[:]), prepared.State, status.ExpiresAt})
+	digest = sha256.Sum256(payload)
+	prepared.Binding = hex.EncodeToString(digest[:])
+	prepared.Revoke = func(ctx context.Context) error { return m.LockPrepared(ctx, prepared) }
 	return prepared, nil
-}
-
-func (p *PreparedLock) State() string { return p.state }
-func (p *PreparedLock) Binding() string {
-	payload, _ := json.Marshal([]any{p.directory, p.identity, p.state, p.expires})
-	digest := sha256.Sum256(payload)
-	return hex.EncodeToString(digest[:])
-}
-
-func (p *PreparedLock) Check(fresh *PreparedLock) error {
-	if fresh == nil || p.directory != fresh.directory {
-		return domain.ErrPlanStale
-	}
-	if fresh.state == "locked" {
-		return nil
-	}
-	if p.Binding() != fresh.Binding() {
-		return domain.ErrPlanStale
-	}
-	return nil
 }
 
 // LockPrepared checks under the existing manager lock, which also serializes
 // grants. A plan to revoke one grant cannot revoke a replacement grant.
-func (m Manager) LockPrepared(ctx context.Context, p *PreparedLock) error {
-	if p == nil || p.directory != m.Config.Directory {
+func (m Manager) LockPrepared(ctx context.Context, p *ports.CapturedGrant) error {
+	if p == nil || p.Directory != m.Config.Directory {
 		return domain.ErrPlanStale
 	}
 	fresh, err := m.PrepareLock(ctx)
@@ -105,7 +81,7 @@ func (m Manager) LockPrepared(ctx context.Context, p *PreparedLock) error {
 	if err = p.Check(fresh); err != nil {
 		return err
 	}
-	if fresh.state == "locked" {
+	if fresh.State == "locked" {
 		return nil
 	}
 	lock, err := acquireLock(ctx, filepath.Join(m.Config.Directory, "manager.lock"))
@@ -120,7 +96,7 @@ func (m Manager) LockPrepared(ctx context.Context, p *PreparedLock) error {
 	if err = p.Check(fresh); err != nil {
 		return err
 	}
-	if fresh.state == "locked" {
+	if fresh.State == "locked" {
 		return nil
 	}
 	if err = m.stop(ctx); err != nil {

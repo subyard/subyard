@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -46,11 +45,11 @@ func (cli *CLI) captureTeardownSnapshot(ctx context.Context, loaded config.Loade
 	var capturedState ports.ReconcileState
 	_ = json.Unmarshal(statePayload, &capturedState)
 	snapshot := &teardownSnapshot{Resources: resources, State: capturedState}
-	agent, err := (sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(loaded.Context.Paths.DataHome, loaded.Context.YardName)}}).PrepareLock(ctx)
+	agent, err := cli.sshAgentGrants(loaded.Context).CaptureLock(ctx)
 	if err != nil {
 		return nil, err
 	}
-	snapshot.Agent, snapshot.AgentBinding, snapshot.AgentState = agent, agent.Binding(), agent.State()
+	snapshot.Agent, snapshot.AgentBinding, snapshot.AgentState = agent, agent.Binding, agent.State
 	for _, path := range paths {
 		artifact, err := uninstall.CaptureArtifact(path)
 		if err != nil {
@@ -314,7 +313,7 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 		return nil
 	}
 	if execution.revokeAgent {
-		status, err := (sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(loaded.Context.Paths.DataHome, loaded.Context.YardName)}}).Status(ctx)
+		status, err := cli.sshAgentGrants(loaded.Context).Status(ctx)
 		if err != nil {
 			return err
 		}

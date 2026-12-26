@@ -116,13 +116,8 @@ type sshAgentGrants struct{ sshagentruntime.Manager }
 
 func (sshAgentGrants) ValidateKey(path string) error { return sshagentruntime.ValidateKey(path) }
 
-func (grants sshAgentGrants) CaptureLock(ctx context.Context) (sessions.CapturedGrant, error) {
-	captured, err := grants.PrepareLock(ctx)
-	if err != nil {
-		return sessions.CapturedGrant{}, err
-	}
-	return sessions.CapturedGrant{State: captured.State(), Binding: captured.Binding(),
-		Revoke: func(ctx context.Context) error { return grants.LockPrepared(ctx, captured) }}, nil
+func (grants sshAgentGrants) CaptureLock(ctx context.Context) (*ports.CapturedGrant, error) {
+	return grants.PrepareLock(ctx)
 }
 
 // SSHAgentGrants keeps the SSH-agent grant of a yard.
