@@ -282,7 +282,7 @@ func TestNativeTargetSurfacesRefuseBeforeMutation(t *testing.T) {
 			}
 			if tc.name == "apply-refresh" {
 				targets := []settings.Target{{Name: "named", Loaded: loaded}}
-				err := cli.refreshConfigApply(context.Background(), &configApplyExecution{approved: []settings.Assessment{{Target: targets[0]}}, selector: func() ([]settings.Target, error) { return targets, nil }})
+				err := cli.settingsService().RefreshApply(context.Background(), &settings.ApplyPlan{Approved: []settings.Assessment{{Target: targets[0]}}, Selector: func() ([]settings.Target, error) { return targets, nil }})
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("refresh refusal: %v", err)
 				}

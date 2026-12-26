@@ -616,7 +616,7 @@ type materializedConfigActivationReconciler struct {
 	allLocal         bool
 	scopeResolved    bool
 	integrationPlans map[string]reconcileruntime.IntegrationPlan
-	recoveryApply    *configApplyExecution
+	recoveryApply    *settings.ApplyPlan
 	// deferral records the yards this owner defers for pending configuration;
 	// it is the activation's shared record when the owner belongs to one.
 	deferral *pendingYardDeferral
@@ -1556,7 +1556,7 @@ func (reconciler *materializedConfigActivationReconciler) PrepareActivationRecov
 		return "", err
 	}
 	selector := func() ([]settings.Target, error) { return reconciler.configTargets(ctx, operation, loaded, true) }
-	execution, err := operation.prepareConfigApply(ctx, targets, selector)
+	execution, err := operation.settingsService().PrepareApply(ctx, targets, selector)
 	if err != nil {
 		return "", err
 	}
@@ -1564,7 +1564,7 @@ func (reconciler *materializedConfigActivationReconciler) PrepareActivationRecov
 	return activationStageFingerprint(struct {
 		Configs      []domain.OperationStep
 		Integrations map[string]string
-	}{execution.steps(), integrationRecoveryBindings(reconciler.integrationPlans)})
+	}{execution.Steps(), integrationRecoveryBindings(reconciler.integrationPlans)})
 }
 
 func integrationRecoveryBindings(plans map[string]reconcileruntime.IntegrationPlan) map[string]string {
@@ -1598,7 +1598,7 @@ func (reconciler *materializedConfigActivationReconciler) Reconcile(
 		return err
 	}
 	if reconciler.recoveryApply != nil {
-		if err := operation.refreshConfigApply(ctx, reconciler.recoveryApply); err != nil {
+		if err := operation.settingsService().RefreshApply(ctx, reconciler.recoveryApply); err != nil {
 			return err
 		}
 	}
@@ -1614,7 +1614,7 @@ func (reconciler *materializedConfigActivationReconciler) Reconcile(
 	}
 	execution := reconciler.recoveryApply
 	if execution == nil {
-		execution, err = operation.prepareConfigApply(ctx, targets, selector)
+		execution, err = operation.settingsService().PrepareApply(ctx, targets, selector)
 		if err != nil {
 			return err
 		}
@@ -1623,7 +1623,7 @@ func (reconciler *materializedConfigActivationReconciler) Reconcile(
 		applier.approvedTargets = targets
 		operation.options.Config = applier
 	}
-	return operation.executeConfigApply(ctx, execution, execution.steps(), operation.options.Stdout)
+	return operation.settingsService().Apply(ctx, execution, execution.Steps(), operation.options.Stdout)
 }
 
 // configTargets selects the same durable configuration view for assessment,

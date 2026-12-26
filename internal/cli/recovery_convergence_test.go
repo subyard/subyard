@@ -106,7 +106,7 @@ func gateEntry(render func(gate releasegate.Gate, yard string, attempted domain.
 				written.Problem = guestconfig.ProblemChanged
 			}
 			cause := domain.CollectRefusals(guestconfig.Refusals(world.filesYard, []guestconfig.File{written})...)
-			_, next := configApplyFailure(settings.Assessment{Target: settings.Target{Name: world.filesYard}}, cause).(configApplyRefusal).ActivationDiagnostic()
+			_, next := (&CLI{}).settingsService().ApplyFailure(settings.Assessment{Target: settings.Target{Name: world.filesYard}}, cause).(settings.ApplyRefusal).ActivationDiagnostic()
 			return world.filesYard, next
 		}
 		// config status names the files a refresh refuses, with their step.

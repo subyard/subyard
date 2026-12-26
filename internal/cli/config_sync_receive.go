@@ -38,11 +38,11 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, n
 		if commit.WriterHostID != "" {
 			text += " of host " + commit.WriterHostID
 		}
-		steps = append(steps, configSyncMetadata(fmt.Sprintf("receive.%d", index), "commit "+commit.ID, "not received", "received",
+		steps = append(steps, settings.SyncStep(fmt.Sprintf("receive.%d", index), "commit "+commit.ID, "not received", "received",
 			configStepText(text+": "+commit.Subject, domain.MaxOperationStepTextBytes), true))
 	}
 	if rest := native.Received - len(commits); rest > 0 {
-		steps = append(steps, configSyncMetadata("receive.more", "older upstream commits", "not received", "received", fmt.Sprintf("receive %d more commits", rest), true))
+		steps = append(steps, settings.SyncStep("receive.more", "older upstream commits", "not received", "received", fmt.Sprintf("receive %d more commits", rest), true))
 	}
 	for index, setting := range change.Settings {
 		scope, level := config.SettingScope(setting.Scope), loaded
@@ -74,11 +74,11 @@ func (cli *CLI) configReceivedSteps(ctx context.Context, loaded config.Loaded, n
 			if !kept && desired == before {
 				desired = "your value"
 			}
-			steps = append(steps, configSyncMetadata(id, target+", received as "+after, before, desired,
+			steps = append(steps, settings.SyncStep(id, target+", received as "+after, before, desired,
 				configStepText(fmt.Sprintf("replace the received change of %s (%s -> %s) with yours: %s", place, before, after, desired), domain.MaxOperationStepTextBytes), !kept))
 			continue
 		}
-		steps = append(steps, configSyncMetadata(id, target, before, after, cli.settingsService().WithEffect(
+		steps = append(steps, settings.SyncStep(id, target, before, after, cli.settingsService().WithEffect(
 			configStepText(fmt.Sprintf("receive %s: %s -> %s", place, before, after), domain.MaxOperationStepTextBytes), level, []settings.Request{{Name: setting.Name, Scope: scope}}), true))
 	}
 	return steps, nil
@@ -98,17 +98,6 @@ func configReplacesReceived(loaded config.Loaded, setting ownerapi.SyncHistorySe
 		return request, setting.After == nil || setting.ValueTruncated || *setting.After != request.Value
 	}
 	return settings.Request{}, false
-}
-
-func configReceiveConsequence(native *settings.PreparedPush, requests []settings.Request) string {
-	text := "receive " + settings.CommitCount(native.Received)
-	if !native.CreatedCommit {
-		return text + "; they already contain your change"
-	}
-	if full := text + ", then save your change: " + settings.GitAuthoringMessage(requests); len(full) <= domain.MaxOperationStepTextBytes {
-		return full
-	}
-	return text + ", then save your change"
 }
 
 func configReceivedValue(value *string, hidden string) string {

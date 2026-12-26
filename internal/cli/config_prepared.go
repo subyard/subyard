@@ -15,7 +15,6 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
@@ -117,7 +116,7 @@ func (prepared *preparedCommand) prepareConfig(ctx context.Context, _ *initBoots
 		}
 		prepared.setGateSubject(subject)
 		targets = prepared.gateSkipped(targets, true)
-		execution, err := prepared.CLI.prepareConfigApply(ctx, targets, func() ([]settings.Target, error) {
+		execution, err := prepared.CLI.settingsService().PrepareApply(ctx, targets, func() ([]settings.Target, error) {
 			refreshed, err := prepared.CLI.settingsService().RefreshTargets(prepared.Loaded, allLocal)
 			if allLocal {
 				refreshed, err = prepared.CLI.skipInvalidYards(refreshed, err, prepared.Loaded, false)
@@ -417,134 +416,11 @@ func configPreparedResult(prepared *preparedCommand) domain.AdapterResult {
 	return domain.AdapterResult{Schema: 1, OperationID: prepared.Plan.OperationID, Status: "ok"}
 }
 
-type configApplyExecution struct {
-	approved []settings.Assessment
-	current  []settings.Assessment
-	selector settings.TargetSelector
-	// inProcess applies in this process under the barrier the command holds,
-	// with the migration child's ownership semantics: for a repair, and for
-	// consumers refreshed after a publication left the release not ready.
-	inProcess bool
-}
-
-// prepareConfigApply plans a refresh of targets that carries the guest tokens
-// it shows, so each write replaces only the bytes it was planned on.
-func (cli *CLI) prepareConfigApply(ctx context.Context, targets []settings.Target, selector settings.TargetSelector) (*configApplyExecution, error) {
-	if len(targets) == 0 {
-		return nil, errors.New("config apply: no local yards selected")
-	}
-	if err := cli.checkNativeTargets(targets[0].Loaded, len(targets) > 1, nil); err != nil {
-		return nil, err
-	}
-	if err := settings.ValidateTree(targets[0].Loaded.Context.Paths.ConfigHome); err != nil {
-		return nil, err
-	}
-	execution := &configApplyExecution{selector: selector}
-	for _, target := range targets {
-		if target.Loaded.Context.AccessKind == domain.AccessRemote {
-			return nil, fmt.Errorf("config apply does not implicitly operate on remote yard %s", target.Name)
-		}
-		// A yard that cannot be assessed, or with a file a refresh cannot
-		// replace, is refused alone, with its files and next step; the plan
-		// refreshes the others.
-		assessment, err := cli.settingsService().Assess(ctx, target, true)
-		if err != nil {
-			assessment = settings.Assessment{Target: target, Refusal: materializedConfigActivationError{err, target.Name, "materialized config", "config status", "inspect", target.Loaded.Context.Paths.ConfigHome}}
-		} else if refused := guestconfig.Refusals(target.Name, assessment.Files); len(refused) != 0 {
-			assessment.Refusal = materializedConfigActivationError{domain.CollectRefusals(refused...), target.Name, "materialized config", "config status", "apply", target.Loaded.Context.Paths.ConfigHome}
-		}
-		execution.approved = append(execution.approved, assessment)
-	}
-	execution.current = slices.Clone(execution.approved)
-	return execution, nil
-}
-
-func (execution *configApplyExecution) changed() bool {
-	// A yard the plan refuses is reported, not refreshed.
-	for index, item := range execution.current {
-		if item.Changed && execution.approved[index].Refusal == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// steps are the approved plan's: the refresh writes with the approved consent.
-func (execution *configApplyExecution) steps() []domain.OperationStep {
-	var steps []domain.OperationStep
-	for _, assessment := range execution.approved {
-		decision, observed := domain.StepSkip, assessment.State+"; fingerprint:"+assessment.MaterializedFingerprint
-		if assessment.Changed {
-			decision = domain.StepApply
-		}
-		if assessment.Refusal != nil {
-			decision, observed = domain.StepSkip, "refused: "+assessment.Refusal.Error()
-		}
-		steps = append(steps, domain.OperationStep{ID: "config.apply." + assessment.Target.Name, Target: "local yard " + assessment.Target.Name,
-			Observed: observed, Desired: "fingerprint:" + assessment.DesiredFingerprint,
-			Decision: decision, Preconditions: []string{"the selected local target set, desired configuration and yard instance are unchanged", "each guest config file still holds the bytes observed here, or has converged"},
-			Verify: "check native materialized file settings against the approved desired fingerprint", Consequence: "refresh materialized agent configs in local running yard " + assessment.Target.Name})
-	}
-	return steps
-}
-
-func (cli *CLI) refreshConfigApply(ctx context.Context, execution *configApplyExecution) error {
-	if execution.selector == nil {
-		return errors.New("config apply: target selector is required")
-	}
-	targets, err := execution.selector()
-	if err != nil {
-		return fmt.Errorf("revalidate targets: %w", err)
-	}
-	if !settings.SameTargets(execution.approved, targets) {
-		return fmt.Errorf("%w: selected local yard set changed after confirmation", domain.ErrPlanStale)
-	}
-	if err := cli.checkNativeTargets(targets[0].Loaded, len(targets) > 1, nil); err != nil {
-		return err
-	}
-	if err := settings.ValidateTree(targets[0].Loaded.Context.Paths.ConfigHome); err != nil {
-		return err
-	}
-	byName := make(map[string]settings.Assessment, len(targets))
-	failures := make(map[string]error, len(targets))
-	for _, target := range targets {
-		byName[target.Name], failures[target.Name] = cli.settingsService().Assess(ctx, target, true)
-	}
-	// Guest bytes are compared in the guest, by the exec that replaces them:
-	// only the host-side target, desired configuration and instance recheck
-	// here. A yard the plan refused is reported as planned; a yard that can
-	// no longer be assessed is refused alone and the others proceed.
-	var current []settings.Assessment
-	for _, initial := range execution.approved {
-		fresh, name := byName[initial.Target.Name], initial.Target.Name
-		switch {
-		case initial.Refusal != nil:
-			current = append(current, initial)
-			continue
-		case failures[name] != nil:
-			current = append(current, settings.Assessment{Target: initial.Target, Refusal: materializedConfigActivationError{failures[name], name, "materialized config", "config status", "verify", initial.Target.Loaded.Context.Paths.ConfigHome}})
-			continue
-		}
-		if initial.DesiredFingerprint != fresh.DesiredFingerprint {
-			return fmt.Errorf("%w: yard %s: desired configuration or target changed after confirmation", domain.ErrPlanStale, initial.Target.Name)
-		}
-		if !initial.Changed && fresh.Changed {
-			return fmt.Errorf("%w: yard %s: materialized configuration drifted after a confirmed no-op", domain.ErrPlanStale, initial.Target.Name)
-		}
-		if initial.Changed && fresh.Changed && initial.Running && initial.Instance != fresh.Instance {
-			return fmt.Errorf("%w: yard %s: the yard instance changed after confirmation", domain.ErrPlanStale, initial.Target.Name)
-		}
-		current = append(current, fresh)
-	}
-	execution.current = current
-	return nil
-}
-
-func (prepared *preparedCommand) attachConfigApply(execution *configApplyExecution) {
+func (prepared *preparedCommand) attachConfigApply(execution *settings.ApplyPlan) {
 	cli := prepared.CLI
-	prepared.exactState = appoperation.StateDigest(execution.approved)
-	consequences := domain.OperationStepConsequences(execution.steps())
-	for _, assessment := range execution.approved {
+	prepared.exactState = appoperation.StateDigest(execution.Approved)
+	consequences := domain.OperationStepConsequences(execution.Steps())
+	for _, assessment := range execution.Approved {
 		if assessment.Refusal != nil {
 			consequences = append(consequences, "leave local yard "+assessment.Target.Name+" unchanged: "+assessment.Refusal.Error())
 		}
@@ -553,116 +429,19 @@ func (prepared *preparedCommand) attachConfigApply(execution *configApplyExecuti
 		consequences = []string{"no running local yards have materialized configuration drift"}
 	}
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		return "config.apply", domain.ActionDelta{Changed: execution.changed(), Consequences: consequences}, nil
+		return "config.apply", domain.ActionDelta{Changed: execution.Changed(), Consequences: consequences}, nil
 	}
 	prepared.stepsComplete = true
-	prepared.steps = execution.steps
+	prepared.steps = execution.Steps
 	prepared.executeNoOp = true
 
 	prepared.execute = func(ctx context.Context, _ *application.Orchestrator, output io.Writer) (domain.AdapterResult, error) {
-		execution.inProcess = prepared.repairing
-		if err := cli.executeConfigApply(ctx, execution, prepared.Plan.Steps, output); err != nil {
+		execution.InProcess = prepared.repairing
+		if err := cli.settingsService().Apply(ctx, execution, prepared.Plan.Steps, output); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		return configPreparedResult(prepared), nil
 	}
-}
-
-func (cli *CLI) executeConfigApply(ctx context.Context, execution *configApplyExecution, approvedSteps []domain.OperationStep, output io.Writer) error {
-	copyCLI := cli.child(childOutput)
-	copyCLI.options.Stdout, copyCLI.options.Stderr = output, output
-	if err := cli.refreshConfigApply(ctx, execution); err != nil {
-		return err
-	}
-	if err := domain.CheckOperationSteps(approvedSteps, execution.steps()); err != nil {
-		return err
-	}
-	var targets []settings.Assessment
-	// Yards refresh in order, each with its own consent; one yard's refusal,
-	// at plan time or by its writes, does not stop the next.
-	var refusals []error
-	for index, assessment := range execution.current {
-		switch approved := execution.approved[index]; {
-		case approved.Refusal != nil:
-			refusals = append(refusals, approved.Refusal)
-		case assessment.Refusal != nil:
-			refusals = append(refusals, assessment.Refusal)
-		case approved.Changed && assessment.Changed:
-			targets = append(targets, approved)
-		case approved.Changed:
-			fmt.Fprintf(output, "yard %s materialized-config: %s after confirmation; skipped\n", assessment.Target.Name, assessment.State)
-		}
-	}
-	applier := cli.options.Config
-	// An in-process apply uses the migration child's ownership semantics under
-	// the barrier this command holds: one admission per operator command.
-	// Every other apply runs the ordinary child, admitted on its own.
-	if applier == nil && execution.inProcess {
-		applier = releaseTransitionConfigApplier{cli: copyCLI}
-	}
-	if applier == nil {
-		applier = dispatcherConfigApplier{path: cli.options.DispatcherPath, environment: cli.baseEnv, stdout: output, stderr: output}
-	}
-	var refreshed []settings.Target
-	for _, approved := range targets {
-		target := approved.Target
-		if err := applier.ApplyConfig(ctx, target.Name, approved.Consent()); err != nil {
-			refusals = append(refusals, configApplyFailure(approved, err))
-			continue
-		}
-		refreshed = append(refreshed, target)
-	}
-	if len(refreshed) != 0 {
-		expected := make(map[string]string, len(execution.approved))
-		for _, target := range execution.approved {
-			expected[target.Target.Name] = target.DesiredFingerprint
-		}
-		if _, err := copyCLI.configStatus(ctx, refreshed, true, expected); err != nil {
-			refusals = append(refusals, fmt.Errorf("config apply verification: %w", err))
-		}
-	}
-	if err := domain.CollectRefusals(refusals...); err != nil {
-		return err
-	}
-	if len(targets) == 0 && len(refusals) == 0 {
-		if slices.ContainsFunc(execution.approved, func(item settings.Assessment) bool { return item.Changed }) {
-			fmt.Fprintln(output, "config apply: drift converged after confirmation; nothing to refresh")
-		} else {
-			fmt.Fprintln(output, "config apply: no running local yards to refresh")
-		}
-	}
-	return nil
-}
-
-// configApplyFailure is a refused refresh of one yard with its one next step.
-// Only the writer renders a file refusal's step: when cause consists only of
-// file refusals, as a relayed report does, the first one names it, a changed
-// file included. Otherwise the refresh child runs again and plans over what
-// the guest has then.
-func configApplyFailure(approved settings.Assessment, cause error) error {
-	name := approved.Target.Name
-	next := "run " + domain.RenderAction(domain.Action{Verb: domain.VerbInit, Yard: name}) + " --configs"
-	if refusals, ok := guestconfig.FileRefusals(cause); ok {
-		_, next = refusals[0].ActivationDiagnostic()
-	}
-	return configApplyRefusal{materializedConfigActivationError{cause, name, "materialized config", "config status", "apply", approved.Target.Loaded.Context.Paths.ConfigHome}, next}
-}
-
-// configApplyRefusal is a refused yard refresh and its one next step.
-type configApplyRefusal struct {
-	materializedConfigActivationError
-	next string
-}
-
-func (refusal configApplyRefusal) Error() string {
-	return refusal.materializedConfigActivationError.Error() + "; next: " + refusal.next
-}
-
-func (refusal configApplyRefusal) Unwrap() error { return refusal.materializedConfigActivationError }
-
-func (refusal configApplyRefusal) ActivationDiagnostic() (string, string) {
-	message, _ := refusal.materializedConfigActivationError.ActivationDiagnostic()
-	return message, refusal.next
 }
 
 // Protected drafts are captured on the dedicated owner-local authoring path.

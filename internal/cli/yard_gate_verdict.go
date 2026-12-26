@@ -52,7 +52,7 @@ func configSyncSubject(paths []string, consumers []string) releasegate.Subject {
 	subject.Member = releasegate.MemberConfig
 	subject.Scope = releasegate.ScopeNamed
 	for _, path := range paths {
-		yard, ok := configSyncPathYard(path)
+		yard, ok := settings.PathYard(path)
 		if !ok {
 			subject.Scope, subject.Named = releasegate.ScopeEvery, nil
 			break

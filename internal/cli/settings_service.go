@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"io"
 
 	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
@@ -20,7 +21,10 @@ func (cli *CLI) settingsService() *settings.Service {
 		Guests: cli.statusPorts, Resources: cli.resourceService,
 		NoteUninitialized: cli.noteYardUninitialized, Installed: cli.installedReleaseTarget,
 		PendingInit: pendingInitSettings, PendingEffective: cli.pendingEffectiveSettings,
-		Finding: cli.configFinding}
+		Finding:     cli.configFinding,
+		WithOutput:  func(output io.Writer) *settings.Service { return cli.withOutput(output).settingsService() },
+		CheckNative: cli.checkNativeTargets, Hold: lockIntegrationYard, Applier: cli.configApplier, VerifyApply: cli.verifyConfigApply,
+		AdmitRefresh: cli.configConsumerAdmission, ReceivedSteps: cli.configReceivedSteps}
 }
 
 // loadConfigTarget loads one yard of a target list: a release activation and a
@@ -53,4 +57,39 @@ func (cli *CLI) shareConfigGitSSH(ctx context.Context, directory string, remotes
 		}
 		connection.Close()
 	}
+}
+
+// withOutput is this invocation with its results written to output.
+func (cli *CLI) withOutput(output io.Writer) *CLI {
+	copyCLI := cli.child(childOutput)
+	copyCLI.options.Stdout, copyCLI.options.Stderr = output, output
+	return copyCLI
+}
+
+// configApplier writes the configuration files of one yard. An in-process apply
+// uses the migration child's ownership semantics under the barrier this command
+// holds: one admission per operator command. Every other apply runs the
+// ordinary child, admitted on its own.
+func (cli *CLI) configApplier(inProcess bool, output io.Writer) ports.ConfigApplier {
+	switch {
+	case cli.options.Config != nil:
+		return cli.options.Config
+	case inProcess:
+		return releaseTransitionConfigApplier{cli: cli.withOutput(output)}
+	}
+	return dispatcherConfigApplier{path: cli.options.DispatcherPath, environment: cli.baseEnv, stdout: output, stderr: output}
+}
+
+func (cli *CLI) verifyConfigApply(ctx context.Context, targets []settings.Target, expected map[string]string, output io.Writer) error {
+	_, err := cli.withOutput(output).configStatus(ctx, targets, true, expected)
+	return err
+}
+
+// configConsumerAdmission decides how a sync refreshes its consumer yards after
+// it published; a release transition child is admitted by its parent.
+func (cli *CLI) configConsumerAdmission(ctx context.Context, yard string, names []string) (inProcess bool, finish func() error, err error) {
+	if cli.releaseTransitionChild {
+		return false, func() error { return nil }, nil
+	}
+	return cli.consumerRefreshAdmission(ctx, yard, names)
 }

@@ -360,7 +360,7 @@ func (cli *CLI) writeConfigSyncFollowups(
 	initAll, applyAll, recorded := false, false, false
 	initYards, applyYards := map[string]struct{}{}, map[string]struct{}{}
 	for _, change := range plan.Changes {
-		yard, scoped := configSyncPathYard(change.Path)
+		yard, scoped := settings.PathYard(change.Path)
 		for _, application := range change.Applications {
 			switch application {
 			case config.SettingNextCommand:
@@ -468,15 +468,6 @@ func initSettingsChanged(before, after config.Loaded) bool {
 		}
 	}
 	return false
-}
-
-func configSyncPathYard(path string) (string, bool) {
-	path = strings.TrimPrefix(filepath.ToSlash(path), config.GitSettingsRelativePath+"/")
-	parts := strings.Split(path, "/")
-	if len(parts) >= 3 && parts[0] == "yards" && domain.SafeName(parts[1]) {
-		return parts[1], true
-	}
-	return "", false
 }
 
 func sortedSet(values map[string]struct{}) []string {

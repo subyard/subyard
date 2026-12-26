@@ -921,7 +921,7 @@ func TestConfigApplyAndRPCAuthoringIgnoreProfileOnlyAssignments(t *testing.T) {
 	if len(targets) < 2 || !slices.ContainsFunc(targets, func(target settings.Target) bool { return len(target.Loaded.IgnoredAssignments()) == 1 }) {
 		t.Fatalf("--all-local fixture lacks the target with an ignored assignment: %d", len(targets))
 	}
-	if _, err := program.prepareConfigApply(context.Background(), targets, nil); err != nil {
+	if _, err := program.settingsService().PrepareApply(context.Background(), targets, nil); err != nil {
 		t.Fatalf("--all-local apply refused an ignored assignment: %v", err)
 	}
 

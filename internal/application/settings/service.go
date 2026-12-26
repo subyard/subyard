@@ -47,6 +47,22 @@ type Service struct {
 	PendingEffective func(desired, installed config.Loaded, settings []domain.ConfigurationDifference) ([]domain.ConfigurationDifference, error)
 	// Finding attributes a failure to a yard and to the command that repairs it.
 	Finding func(cause error, yard, phase, command, action, configHome string) error
+
+	// WithOutput is the service of the same invocation, writing its results to output.
+	WithOutput func(output io.Writer) *Service
+	// CheckNative refuses yards that share one native instance.
+	CheckNative func(current config.Loaded, allLocal bool, owners map[string]string) error
+	// Hold serializes changes of one yard with its integrations.
+	Hold func(context.Context, config.Loaded) (release func(), err error)
+	// Applier writes the files of one yard: as a command of its own, or in this
+	// process under the barrier the caller holds.
+	Applier func(inProcess bool, output io.Writer) ports.ConfigApplier
+	// VerifyApply reads refreshed yards again and compares the expected fingerprints.
+	VerifyApply func(ctx context.Context, targets []Target, expected map[string]string, output io.Writer) error
+	// AdmitRefresh decides after a publication how its yards are refreshed.
+	AdmitRefresh func(ctx context.Context, yard string, names []string) (inProcess bool, finish func() error, err error)
+	// ReceivedSteps shows the upstream commits that a push receives first.
+	ReceivedSteps func(context.Context, config.Loaded, *PreparedPush, []Request) ([]domain.OperationStep, error)
 }
 
 type withoutPromptsKey struct{}
