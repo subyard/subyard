@@ -98,6 +98,11 @@ else
   printf 'kept\n' > "$STATE/copy/file"
   yard -Y "$NAME" sync "$STATE/copy" --name copy --yes
   walk cleanup-hard present copy_kept -Y "$NAME" cleanup --hard --yes
+  # Full removal stops the operator's user services, as in full-uninstall.sh.
+  sudo -n loginctl enable-linger "$(id -un)"
+  sudo -n systemctl start "user@$(id -u).service"
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR
   # Near its end the removal deletes its own launcher and names a yard on PATH to continue.
   PATH="$PATH:$ROOT/.subyard-acceptance/runtime/bin" walk teardown-full removed all_removed teardown --full --yes
 fi
