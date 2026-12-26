@@ -21,6 +21,7 @@ CGROUP = Path('/sys/fs/cgroup')
 TYPE_DROPINS = tuple(Path(root)/'service.d' for root in ('/run/systemd/system', '/etc/systemd/system', '/usr/lib/systemd/system'))
 # These end with the user manager without ending anybody's work.
 STALE_RUNTIME = 'Orca runtime differs from this release; restore the previous DEV_USER, run yard orca up, then rename again'
+UNSETTLED = 'owner services are starting or stopping; wait a moment, then repeat yard init'
 RUNNING_WORK = 'agent terminals are running; close them or run yard orca down, then retry yard init'
 
 
@@ -165,7 +166,8 @@ def execute(mode, source, user, target_user, manifest):
         markers = [sha(old_marker), sha(new_marker)]
     immutable = {name: sha(value) for name, value in zip(manifest['files'], data) if name != str(DIRECTORY/UNITS[0])}
     states = [manager(name) for name in services]
-    if phase is None and any(row['ActiveState'] not in ('active','inactive') for row in states):raise ValueError('Orca identity requires stable owner services')
+    if phase is None and any(row['ActiveState'] not in ('active','inactive') for row in states):
+        raise ValueError('Orca identity requires stable owner services' if any(row['ActiveState'] == 'failed' for row in states) else UNSETTLED)
     for row in states[:len(rebound)]:
         allowed = (original,) if phase is None else (original, target)
         if not any(row.get('User') == account['user'] and row.get('Group') == account['group'] and 'HOME='+account['home'] in row.get('Environment', '').split() for account in allowed):

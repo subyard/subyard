@@ -46,9 +46,10 @@ class Identity(unittest.TestCase):
             def account(user): return SimpleNamespace(pw_uid=1001, pw_gid=1002, pw_dir='/home/'+user)
             with patch.object(m, 'DIRECTORY', directory), patch.object(m, 'MARKER', marker), patch.object(m, 'manager', manager), patch.object(m, 'run', run), patch.object(m.pwd, 'getpwnam', account), patch.object(m.grp, 'getgrgid', return_value=SimpleNamespace(gr_name='old')):
                 with patch.object(m.authority, 'load', side_effect=FileNotFoundError):
-                    for unstable in ('failed', 'activating'):
+                    for unstable, message in (('failed', 'requires stable owner services'), ('activating', 'repeat yard init'), ('deactivating', 'repeat yard init')):
                         states[-1] = unstable
-                        with self.assertRaisesRegex(ValueError, 'requires stable owner services'): m.execute('identity-observe', 'source', 'old', 'new', manifest)
+                        with self.assertRaisesRegex(ValueError, message) as refused: m.execute('identity-observe', 'source', 'old', 'new', manifest)
+                        self.assertRegex(str(refused.exception), m.authority.PUBLIC_REFUSAL)
                     states[-1] = 'active'
                     recipe = m.execute('identity-observe', 'source', 'old', 'new', manifest)
                 journal = dict(phase='prepared',plan={})
