@@ -5,7 +5,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 
@@ -23,7 +22,7 @@ type hostCheckResult struct {
 	Root          rootAccess           `json:"root"`
 }
 
-// rootAccess says whether this session can run root steps: ready or unavailable.
+// rootAccess says how this session would get root, in the words of plan.privilege.
 type rootAccess struct {
 	Authorization string `json:"authorization"`
 	Reason        string `json:"reason,omitempty"`
@@ -45,16 +44,8 @@ func (handler *rpcHandler) hostCheck(ctx context.Context) (hostCheckResult, erro
 }
 
 func (cli *CLI) rootAccess(ctx context.Context) rootAccess {
-	if os.Geteuid() == 0 {
-		return rootAccess{Authorization: "ready"}
-	}
-	if _, err := exec.LookPath("sudo"); err != nil {
-		return rootAccess{Authorization: "unavailable", Reason: "no-sudo"}
-	}
-	if cli.sudoAvailableWithoutPrompt(ctx) {
-		return rootAccess{Authorization: "ready"}
-	}
-	return rootAccess{Authorization: "unavailable", Reason: "no-helper"}
+	authorization, reason := cli.rootAuthorization(ctx)
+	return rootAccess{Authorization: authorization, Reason: reason}
 }
 
 // releaseReplaced reports that the active release is not the one this engine
