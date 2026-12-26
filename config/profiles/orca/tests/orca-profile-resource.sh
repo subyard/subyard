@@ -844,11 +844,11 @@ if [ "${1:-}" = --startup-binding-fixture ]; then
   stages="$(count_log 'mktemp -d /tmp/subyard-orca.')"
   if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up SUBYARD_OPERATION_ID=orca-startup-fixture \
     "$4" up > "$TMP/source-drift-output" 2>&1; then fail 'changed native source bytes accepted'; fi
-  grep -Fq 'plan_stale: Orca native desired scope changed' "$TMP/source-drift-output" \
+  grep -Fq 'Orca settings or files changed while the command ran; run it again' "$TMP/source-drift-output" \
     || fail 'native source byte guard did not reject before effects'
   if ORCA_HOST_PORT=17679 SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up SUBYARD_OPERATION_ID=orca-startup-fixture \
     "$3" up > "$TMP/target-drift-output" 2>&1; then fail 'changed native desired endpoint accepted'; fi
-  grep -Fq 'plan_stale: Orca native desired scope changed' "$TMP/target-drift-output" \
+  grep -Fq 'Orca settings or files changed while the command ran; run it again' "$TMP/target-drift-output" \
     || fail 'native desired endpoint guard did not reject before effects'
   [ "$stages" = "$(count_log 'mktemp -d /tmp/subyard-orca.')" ] || fail 'stale native input started target staging'
   exit 0
@@ -1661,7 +1661,7 @@ restart_count="$(count_log 'systemctl restart subyard-orca.service')"
 # A change before the native guard makes the plan stale.
 cp "$TMP/invocation" "$TMP/chat-dirty"
 if chat_up_apply; then fail 'up applied a plan whose chat reset state changed'; fi
-grep -Fq 'plan_stale' "$TMP/chat-up.out" || fail "stale chat state was not refused as stale: $(cat "$TMP/chat-up.out")"
+grep -Fq 'changed while the command ran' "$TMP/chat-up.out" || fail "stale chat state was not refused as stale: $(cat "$TMP/chat-up.out")"
 rm -f "$TMP/chat-dirty"
 # A reset during the approved launch-default repair is left pending with a warning.
 touch "$TMP/chat-reset-during-apply"
