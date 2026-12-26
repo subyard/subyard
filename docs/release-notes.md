@@ -25,6 +25,16 @@
 - Installing OpenCode, ccusage or the Node of the `openclaw` profile no longer fails when the download
   server has a short outage: the download is retried for up to two minutes.
 
+### The yard option after the command
+
+- `-Y NAME` and `--yard NAME` now also work after the command: `yard status -Y work` is the same as
+  `yard -Y work status`, and shell completion offers yard names there. Naming two different yards in one
+  command is refused, also when both stand in front; before, the last one was used. Arguments behind `--`,
+  of `yard usage` and behind the verb of a profile resource such as `yard emu run` stay with the inner
+  program. `emu run`, `emu acquire` and `emu view` have their own `--yard` label, so name the yard before
+  the verb there: `yard emu -Y work run`.
+- An empty yard name, such as `-Y "$NAME"` with `NAME` unset, is refused. Before, it meant the default yard.
+
 ### One plan for a pull of shared settings
 
 - The plan of `yard config sync pull` now shows, before you confirm it, the received commits and settings

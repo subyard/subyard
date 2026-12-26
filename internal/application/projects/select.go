@@ -243,7 +243,7 @@ func (service Service) RouteSource(
 	}
 	if service.ExplicitYard() {
 		if explicitTarget != "" && explicitTarget != yard.YardName {
-			return "", fmt.Errorf("conflicting yard: context is -Y %s but @%s was given", yard.YardName, explicitTarget)
+			return "", domain.UsageError{Cause: fmt.Errorf("conflicting yard: context is -Y %s but @%s was given", yard.YardName, explicitTarget)}
 		}
 		return yard.YardName, nil
 	}
