@@ -8,8 +8,8 @@ trap 'rm -rf "$TMP"' EXIT
 fixture="$TMP/repository"
 no_go_path="$TMP/no-go-bin"
 
-install -d "$fixture/scripts" "$fixture/cmd/yard" "$fixture/internal/sample" "$fixture/keyanswer" "$fixture/.build" "$no_go_path"
-for command in bash basename dirname find grep readlink uname; do
+install -d "$fixture/scripts" "$fixture/cmd/yard" "$fixture/internal/sample" "$fixture/internal/adapters/testvmsruntime" "$fixture/keyanswer" "$fixture/.build" "$no_go_path"
+for command in bash basename cut dirname find grep readlink sha256sum sort uname xargs; do
   ln -s "$(command -v "$command")" "$no_go_path/$command"
 done
 install -m 0755 "$ROOT/dev/build-engine.sh" "$fixture/scripts/build-engine.sh"
@@ -20,15 +20,31 @@ printf 'package sample\n' > "$fixture/internal/sample/sample_test.go"
 printf 'module example.invalid/fixture/keyanswer\n\ngo 1.22.0\n' > "$fixture/keyanswer/go.mod"
 printf 'package keyanswer\n' > "$fixture/keyanswer/answer.go"
 printf 'package keyanswer\n' > "$fixture/keyanswer/answer_test.go"
-cat > "$fixture/.build/yard" <<'SH'
-#!/usr/bin/env bash
-printf 'yard 0.1.0-dev\n'
-SH
+broker="$fixture/internal/adapters/testvmsruntime"
+printf 'package testvmsruntime\n' > "$broker/backend.go"
+source_digest() { "$fixture/scripts/build-engine.sh" --test-vms-digest; }
+digest="$(source_digest)"
+printf '#!/usr/bin/env bash\n# %s\nprintf "yard 0.1.0-dev\\n"\n' "$digest" > "$fixture/.build/yard"
 chmod +x "$fixture/.build/yard"
 
 touch -r "$fixture/.build/yard" -d '+1 second' "$fixture/internal/sample/sample_test.go"
 touch -r "$fixture/.build/yard" -d '+1 second' "$fixture/keyanswer/answer_test.go"
 PATH="$no_go_path" /bin/bash "$fixture/scripts/build-engine.sh"
+
+# The broker digest follows shipped test-VM sources only, and an engine without it is stale.
+printf 'package testvmsruntime\n' > "$broker/backend_test.go"
+[[ "$digest" =~ ^[0-9a-f]{64}$ ]] && [ "$(YARD_BUILD_VERSION=9.9.9 source_digest)" = "$digest" ] \
+  || { printf 'build-engine: a test file or the version changed the test-VM source digest\n' >&2; exit 1; }
+printf 'package testvmsruntime // changed\n' > "$broker/backend.go"
+[ "$(source_digest)" != "$digest" ] \
+  || { printf 'build-engine: a test-VM source change kept its digest\n' >&2; exit 1; }
+touch -r "$fixture/.build/yard" -d '-1 second' "$broker/backend.go"
+if PATH="$no_go_path" /bin/bash "$fixture/scripts/build-engine.sh" >/dev/null 2>&1; then
+  printf 'build-engine: an engine without the current test-VM digest was reused\n' >&2
+  exit 1
+fi
+printf 'package testvmsruntime\n' > "$broker/backend.go"
+touch -r "$fixture/.build/yard" "$broker/backend.go"
 
 for source in cmd/yard/main.go keyanswer/answer.go keyanswer/go.mod; do
   touch -r "$fixture/.build/yard" -d '+1 second' "$fixture/$source"
@@ -62,7 +78,8 @@ set -euo pipefail
 [ "$PWD" = "$EXPECTED_BUILD_CWD" ] || exit 71
 [ "$*" = "mod download" ] && exit 0
 while [ $# -gt 0 ]; do
-  if [ "$1" = -o ]; then : > "$2"; exit 0; fi
+  if [ "$1" = -ldflags ] && [ "${DROP_DIGEST:-0}" = 0 ]; then flags="$2"; fi
+  if [ "$1" = -o ]; then printf '%s\n' "${flags:-}" > "$2"; exit 0; fi
   shift
 done
 exit 72
@@ -70,6 +87,12 @@ SH
 chmod +x "$TMP/fake-go-bin/go"
 (cd "$TMP" && PATH="$TMP/fake-go-bin:$PATH" EXPECTED_BUILD_CWD="$ROOT" \
   "$ROOT/dev/build-engine.sh" --force --output "$TMP/yard")
+if PATH="$TMP/fake-go-bin:$PATH" EXPECTED_BUILD_CWD="$ROOT" DROP_DIGEST=1 \
+  "$ROOT/dev/build-engine.sh" --force --output "$TMP/undigested" 2>"$TMP/stderr"; then
+  printf 'build-engine: an engine without the test-VM source digest was published\n' >&2; exit 1
+fi
+grep -Fq 'lacks its test-VM source digest' "$TMP/stderr" && [ ! -e "$TMP/undigested" ] \
+  || { printf 'build-engine: missing digest diagnostic regressed\n' >&2; exit 1; }
 [ -x "$TMP/yard" ] \
   || { printf 'build-engine: invocation outside the repository did not produce an engine\n' >&2; exit 1; }
 [ "$(stat -c '%a' "$TMP")" = 700 ] \

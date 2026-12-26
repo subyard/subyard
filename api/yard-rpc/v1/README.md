@@ -156,11 +156,13 @@ engine compatibility surface, not a client fallback.
 | `system.snapshot`, `system.resync` | `{}` | `core-results.schema.json#/$defs/snapshot` |
 | `system.ping` | `{}` | `core-results.schema.json#/$defs/ping` |
 | `profile.list` | `{}` | `profile-list.schema.json`, capability `profile-list-v1` |
-| `settings.list` | `{}` | `settings-list.schema.json`, capability `settings-list-v1` |
+| `settings.list` | optional `yard` (capability `settings-list-yard-v1`) | `settings-list.schema.json`, capability `settings-list-v1` |
 | `settings.validate` | `{}` | `settings-validate.schema.json`, capability `settings-review-v1` |
+| `settings.applied` | `{}` | `settings-applied.schema.json`, capability `settings-applied-v1` |
 | `host.list` | `{}` | `host-list.schema.json`, capability `host-list-v1` |
 | `access.list` | `{}` | `access-list.schema.json`, capability `yard-access-v1` |
 | `host.check` | `{}` | `host-check.schema.json`, capability `host-check-v1` |
+| `network.status` | `{}` | `network-status.schema.json`, capability `network-status-v1` |
 | `host.sync.status` | `{}` | `host-sync-status.schema.json`, capability `host-sync-status-v1` |
 | `resource.list` | `{}` | `resource-list.schema.json`, capability `resource-list-v1` |
 | `host.sync.history` | `range`, optional `offset`, `limit`, `refresh` | `host-sync-history.schema.json`, capability `host-sync-history-v1` |
@@ -399,6 +401,12 @@ the exact plan still validates scope, role, current state and action guards.
 Values, defaults and provenance values preserve native typed scalar syntax:
 multiline values may contain LF, and list values may use whitespace separators.
 Clients must retain those representations; native authoring validates their types.
+With capability `settings-list-yard-v1`, `yard` names another local yard of the same
+host; without it the answer is for the session's yard, and `yardName` says which one
+it is. One call answers for one yard. A yard that this host does not know is
+`invalid_params`, a yard whose configuration does not load
+`owner_configuration_invalid`, and a remote yard `remote_owner_required`. Take the
+names from `owner.inventory` or `settings.validate`.
 
 `settings.validate` reads the configuration sources of every local yard and checks
 them as `yard config validate --all-local` does. It also answers in an
@@ -410,6 +418,41 @@ list assignments that load but are `dead`, `deprecated` or `ignored`, with their
 setting, scope and source; `notesOmitted` counts the others. `inventoryValid:false`
 means that the local yards could not all be listed. Results carry no assigned
 values and no paths.
+
+`settings.applied` compares, for every local yard, the settings as they are
+configured now with those installed in the yard, as `yard config status --all-local`
+does. It also answers in an `owner-services` session. `tracked` names every setting
+that the comparison can cover on this host: integration, developer identity and
+profile settings, and the configuration files of the agents. For a tracked setting
+and a yard, read the row in this order:
+
+1. `differences` has the setting: the yard still has the old state.
+2. `unknown` has it: it was not compared in this yard.
+3. Neither: the yard has the configured state.
+
+About a setting outside `tracked` the answer says nothing; its `application` in
+`settings.list` says when a change takes effect. `INTEGRATION_HOST_LINKS` in `tracked`
+is no setting to edit: it is the result of `HOST_LINKS` and the selected integrations.
+The answer does not cover drift of profile runtimes.
+
+`state` is `compared`, `stopped`, `missing` (no instance) or `unreadable`. Every yard
+that was not compared has all of `tracked` in `unknown`. `reason` says why settings
+are unknown: `configuration-invalid` (see `settings.validate`), `foreign-instance` (the
+instance belongs to another yard), `incus-unavailable`, `read-failed`, `timed-out`, or
+`no-baseline`: the yard has no complete record of its installed settings, which the
+next `yard init` writes. A `compared` yard may carry `read-failed` or `no-baseline`
+for a part of its settings. It can also have unknown settings without a reason, such
+as a setting of an integration that the yard does not select.
+
+A difference has `installed` and `desired` under the rules of `settings.list`; an absent
+side is not set. With `valueAvailable:false` the setting differs, but its values are
+sensitive, a path, file content or longer than 8,192 bytes, and are not returned.
+
+The query is expensive: it runs several commands inside each running yard, usually
+taking seconds. It starts and changes nothing. It reads up to eight yards at a time,
+each for at most 20 seconds, and one query at a time per session. A yard whose earlier
+read still hangs is `timed-out` at once and is not read again until that read ends.
+Ask after a change or when the user opens the view; do not poll.
 
 `yard.readiness` returns the recorded readiness of the session's yard without
 probing it: whether the yard is `running`, and one record for the `security` check
@@ -485,6 +528,26 @@ installs besides Incus. The yard storage is reported for the session's yard, wit
 yard's SSH port is not checked. `root` says whether this session can run root steps:
 `ready`, or `unavailable` with the reason `no-sudo` or `no-helper` (`sudo` needs a
 password that the session cannot ask for).
+
+`network.status` is the network policy of the host as `yard network status` reads it. It
+covers all local yards and changes nothing. `isolation` has the `desired` mode
+and the `applied` one. `convergence` is `converged`, `drifted` or `unknown`. `drifted` means that a
+difference was found. `unknown` means that none was found, but some yards could not be read
+or the host could not be compared with the policy: do not suggest a reconcile then. `unread` names the
+yards that could not be read with the `reason`; a yard with two reasons appears twice.
+
+`links` connect two yards in both directions. `ports` let yard `from` reach one port of yard `to`.
+`services` are the exceptions from isolation: yard `from` may also reach this port of the host's bridge address
+(`destination` `gateway`) or of a network beyond the host (`lan`); the answer does not name the address,
+so two entries can look alike. An entry with a `profile` is declared by that environment profile and
+follows it. These lists have no effect while isolation is off, and may name an unread yard by its
+stable ID. `diagnostic` explains to people a drift, a comparison that failed, or a finding that
+needs no repair.
+
+Each list has at most 1024 entries
+and each text 8192 bytes; a larger answer is refused with `query_too_large`. When
+Incus does not answer, the error is `incus_disconnected`; another failed read of the policy
+or of the list of yards is `operation_failed`.
 
 `host.sync.status` is always offline and never fetches, repairs permissions or
 creates missing configuration roots. It projects native source registration,

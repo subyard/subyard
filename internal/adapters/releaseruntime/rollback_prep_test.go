@@ -396,7 +396,10 @@ func TestRollbackPreparesOwnersByDeclaredFormats(t *testing.T) {
 		{name: "other prepared format", active: `,"format":3,"prepares_rollback_to":2`, refusal: "sample-runtime 1 instead of 3"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{active: test.active, target: test.target})
+			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{active: test.active, target: test.target, seed: func(_, target string) {
+				// The form that releases up to 0.42.1 ship.
+				writePrepProfile(t, target, "service", `{"schema_version":1,"infrastructure_service":{"id":"service","default_yard":"service-yard","required_settings":{"FIXTURE_ENABLED":"1"},"route_root":"routes","live_work_handler":"service-live-work.py"}}`)
+			}})
 			prepared, err := fixture.prepare(t)
 			if test.refusal != "" {
 				if outcome := outcomeOf(t, err); !strings.Contains(outcome.Message, test.refusal) || outcome.Retry != keepActiveRetry || len(fixture.observed) != 0 {

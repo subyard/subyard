@@ -37,15 +37,11 @@ import (
 type Config struct {
 	// OwnerLockHeld reports whether the calling operation already owns the
 	// installation barrier that the transition child inherits.
-	OwnerLockHeld  func() bool
-	Inputs         CommandInputs
-	Context        RuntimeContext
-	Installer      string
-	RepositoryRoot string
-	OperatorInput  *os.File
-	// AssumeYes reports the confirmed command's --yes, which also answers the
-	// engine's separate live work question.
-	AssumeYes                 func() bool
+	OwnerLockHeld             func() bool
+	Inputs                    CommandInputs
+	Context                   RuntimeContext
+	Installer                 string
+	RepositoryRoot            string
 	Stdout                    io.Writer
 	Stderr                    io.Writer
 	Progress                  io.Writer

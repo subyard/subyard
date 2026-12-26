@@ -111,6 +111,9 @@ case "$command" in
       capacity)
         printf '%s\n' '{"schema_version":1,"status":"error","code":"capacity","reason":"memory","message":"insufficient memory"}'
         exit 0 ;;
+      updating)
+        printf '%s\n' '{"schema_version":1,"status":"error","code":"capacity","reason":"disk","message":"Incus in the test yard is being updated"}'
+        exit 0 ;;
       provisioning-quarantine)
         printf '%s\n' '{"schema_version":1,"status":"error","code":"quarantined","message":"slot provisioning failed"}'
         exit 0 ;;
@@ -615,7 +618,7 @@ grep -Fxq 'Base failure: capacity_disk' "$TMP/out" || fail "builder capacity ref
 : > "$TMP/resources.json"
 
 # Refusals leave no handle and keep the typed outcome and holder.
-for scenario in busy busy-wait capacity; do
+for scenario in busy busy-wait capacity updating; do
   printf '%s\n' "$scenario" > "$TMP/scenario"
   wait_args=()
   [ "$scenario" != busy-wait ] || wait_args=(--wait 2s)
@@ -632,6 +635,9 @@ for scenario in busy busy-wait capacity; do
       || fail "busy wait: rc=$rc $(cat "$TMP/err")" ;;
     capacity) [ "$rc" = 4 ] && grep -Fq 'retryable capacity refusal for slot-002: resource=memory' "$TMP/err" \
       || fail "capacity refusal: rc=$rc $(cat "$TMP/err")" ;;
+    updating) [ "$rc" = 4 ] && grep -Fq 'retryable capacity refusal for slot-002: resource=disk; retry' "$TMP/err" \
+      && grep -Fxq 'subyard-test-vms: reason: Incus in the test yard is being updated' "$TMP/err" \
+      || fail "update refusal: rc=$rc $(cat "$TMP/err")" ;;
   esac
   [ ! -s "$TMP/refused-handle" ] && [ -z "$(ls -A "$TMP/client/handles")" ] \
     || fail "$scenario refusal left a handle"

@@ -18,10 +18,27 @@ import (
 // It deliberately contains no host paths or ambient configuration.
 type CapacityError struct {
 	Resource, Reason string
-	Admission        *MemoryAdmission
+	// Cause replaces the message where the resource itself is not short. The
+	// resource stays, because released clients know no other.
+	Cause     string
+	Admission *MemoryAdmission
+}
+
+var errIncusSilent = errors.New("incus does not answer")
+
+// diskTelemetryError is a refusal for storage that cannot be measured.
+func diskTelemetryError(reason string, err error) *CapacityError {
+	refusal := &CapacityError{Resource: "disk", Reason: reason}
+	if errors.Is(err, errIncusSilent) {
+		refusal.Cause = "Incus in the test yard does not answer"
+	}
+	return refusal
 }
 
 func (err *CapacityError) Error() string {
+	if err.Cause != "" {
+		return err.Cause
+	}
 	message := "test environment capacity: " + err.Resource + ": " + err.Reason
 	if err.Admission != nil {
 		body, _ := json.Marshal(err.Admission)
@@ -229,7 +246,7 @@ type StorageCapacity struct {
 func (runtime *Runtime) storageCapacity(ctx context.Context) (StorageCapacity, error) {
 	body, err := runtime.incus(ctx, "query", "/1.0/storage-pools/default/resources")
 	if err != nil {
-		return StorageCapacity{}, err
+		return StorageCapacity{}, fmt.Errorf("%w: %w", errIncusSilent, err)
 	}
 	var response struct {
 		Space struct {
@@ -324,7 +341,7 @@ func (runtime *Runtime) reserveEnvironment(ctx context.Context, store LeaseStore
 		memoryScope := memory.scope
 		storageBefore, err := runtime.storageCapacity(ctx)
 		if err != nil {
-			return &CapacityError{Resource: "disk", Reason: "storage telemetry unavailable"}
+			return diskTelemetryError("storage telemetry unavailable", err)
 		}
 		memoryBefore := memory
 		overhead := budgetBytes(runtime.Config.VMOverhead, config.DefaultTestVMOverhead)
@@ -352,7 +369,7 @@ func (runtime *Runtime) reserveEnvironment(ctx context.Context, store LeaseStore
 		}
 		storage, err := runtime.storageCapacity(ctx)
 		if err != nil {
-			return &CapacityError{Resource: "disk", Reason: "storage telemetry unavailable"}
+			return diskTelemetryError("storage telemetry unavailable", err)
 		}
 		if memoryBefore.Available < memory.Available {
 			memory = memoryBefore

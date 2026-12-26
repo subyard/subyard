@@ -65,12 +65,39 @@ type Status struct {
 	// HostFirewall are the commands an active host firewall needs to admit
 	// the saved services on the bridge gateway.
 	HostFirewall []string `json:"hostFirewall,omitempty"`
-	// Unread are the yards left out of the check, one refusal per cause.
+	// Unread are the yards left out of the check, once per reason.
 	// Converged is then false, and Diagnostic covers only the other yards.
-	Unread []error `json:"-"`
+	Unread []UnreadYard `json:"-"`
 	// Drifted reports a finding among the yards that were checked. Without
 	// one, a status with Unread yards is unknown rather than not converged.
 	Drifted bool `json:"-"`
+	// Unchecked is why the host could not be compared with the policy, also
+	// when another part of the check found drift. Converged is then false.
+	Unchecked error `json:"-"`
+}
+
+// The values of Convergence.
+const (
+	Converged          = "converged"
+	Drifted            = "drifted"
+	ConvergenceUnknown = "unknown"
+)
+
+// Convergence says whether the policy is applied. A finding among the checked
+// yards counts whatever the unread ones hold; without one they are unknown.
+func (status Status) Convergence() string {
+	switch {
+	case status.Drifted:
+		return Drifted
+	case len(status.Unread) != 0 || status.Unchecked != nil:
+		return ConvergenceUnknown
+	}
+	return Converged
+}
+
+// OnlyUnread reports that nothing but the unread yards keeps Converged false.
+func (status Status) OnlyUnread() bool {
+	return len(status.Unread) != 0 && !status.Drifted && status.Unchecked == nil
 }
 
 // UnreadYard is a registered yard whose settings or saved binding could not
@@ -160,20 +187,20 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 		}
 	}
 	snapshot, unread, err := s.inspectReadable(ctx, stored.Policy, yards, unread)
+	unchecked := err
 	var plan Plan
 	if err == nil {
 		s.PairSource = s.keepUnnamedPairs(stored.Policy, snapshot.Unread)
 		plan, err = s.prepareFrom(stored, snapshot, Change{})
 	}
-	notChecked := UnreadRefusals(unread, NotChecked)
 	if err != nil {
 		// A failed declaration does not hide those that resolved unsaved.
 		diagnostics := append([]string{err.Error()}, unsavedDeclarations(stored.Policy, plan.Snapshot)...)
 		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall,
-			Unread: notChecked, Drifted: true}, nil
+			Unread: unread, Drifted: unchecked == nil, Unchecked: unchecked}, nil
 	}
 	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed && len(unread) == 0, HostFirewall: hostFirewall,
-		Unread: notChecked, Drifted: plan.Changed}
+		Unread: unread, Drifted: plan.Changed}
 	var diagnostics []string
 	if s.PairSource != nil && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
 		diagnostics = append(diagnostics, ErrPairsNotSaved.Error())

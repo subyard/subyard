@@ -188,7 +188,8 @@ run_with_progress() {
   ) &
   ticker=$!
   if "$@"; then rc=0; else rc=$?; fi
-  kill "$ticker" 2>/dev/null || true
+  # Killed right after its fork by another signal, it would run the EXIT trap of this shell.
+  kill -KILL "$ticker" 2>/dev/null || true
   wait "$ticker" 2>/dev/null || true
   return "$rc"
 }

@@ -386,6 +386,41 @@ die() {{ exit 2; }}
         assert disk['error_kind'] == 'telemetry_unavailable', disk
 print('cold backing capacity receipts bind explicit fixture reserve and preserve strict refusal boundaries')
 
+# An update with another revision installs the pending packages; the same one replaces only the executable.
+functions = '\n'.join(re.search(rf'^{name}\(\) \{{\n.*?^\}}', fixture, re.MULTILINE | re.DOTALL)[0]
+                      for name in ('upgrade_broker_state', 'assert_update_scope'))
+PENDING, REAL = '1:6.0.0-subyard-staging', '1:7.0-test'
+for name, after, version, expected in [
+        ('another revision', 'r2 m2 e2 20', REAL, {'provisioned': True, 'base_changed': True}),
+        ('same revision', 'r1 m1 e2 10', PENDING, {'provisioned': False, 'base_changed': False}),
+        ('same revision, other recipes', 'r1 m2 e2 10', PENDING, {'provisioned': False, 'base_changed': True}),
+        ('another revision without packages', 'r2 m2 e2 20', PENDING, None),
+        ('same revision with packages', 'r1 m1 e2 20', REAL, None),
+        ('same revision with a restart', 'r1 m1 e2 20', PENDING, None),
+        ('same executable', 'r1 m1 e1 10', PENDING, None),
+        ('no revision', '- m2 e2 20', REAL, None)]:
+    revision, manifest, engine, started = after.replace('-', '').split(' ') if after.startswith('-') else after.split()
+    script = f'''set -euo pipefail
+INSTANCE=yard PROJECT=subyard UPGRADE_INCUS_VERSION={REAL}
+die() {{ exit 2; }}
+incus() {{ printf '%s\\n' '{revision}'; }}
+outer_exec() {{
+  case "$*" in
+    *manifest.sha256) printf '%s  x\\n' '{manifest}' ;;
+    *test-vms-inner) printf '%s  x\\n' '{engine}' ;;
+    systemctl*) printf '%s\\n' '{started}' ;;
+    dpkg-query*) printf '%s' '{version}' ;;
+    sed*) printf 'RESTORED\\n' ;;
+  esac
+}}
+''' + functions + "\nassert_update_scope $'r1\\nm1\\ne1\\n10'\n"
+    result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=5)
+    assert result.returncode == (2 if expected is None else 0), (name, result)
+    if expected is not None:
+        assert json.loads(result.stdout.split('STAGING_UPDATE_SCOPE=', 1)[1]) == expected, (name, result)
+        assert ('RESTORED' in result.stdout) == (not expected['provisioned']), (name, result)
+print('update scope follows the broker revision and the recipes')
+
 measure = fixture.split("<<'PYDISPOSABLE'", 1)[1].split('\n', 1)[1].split('\nPYDISPOSABLE', 1)[0]
 with tempfile.TemporaryDirectory(prefix='subyard-disposable-sizes-', dir='/tmp') as directory:
     root = pathlib.Path(directory)
@@ -461,6 +496,7 @@ with tempfile.TemporaryDirectory(prefix='subyard-minimal-owner-', dir='/tmp') as
     for failed, expected in [('foreign-project', 2), ('inventory', 2), ('post-inventory', 2), ('missing-project', 2), ('instances', 2), ('nonempty', 2), ('legacy', 0), ('prerequisites', 42), ('backend', 7), ('evidence-baseline', 2), ('audit', 2), ('', 0)]:
         checkout = root/(failed or 'passed'); (checkout/'.build').mkdir(parents=True)
         (checkout/'native-state').mkdir(mode=0o700)
+        (checkout/'dev').mkdir(); (checkout/'dev/build-engine.sh').write_text('[ "$1" = --test-vms-digest ] && echo source-digest\n')
         native_config = checkout/'native-config'
         native_config.write_text('E2E_VM_STATE_DIR='+('/foreign' if failed == 'evidence-baseline' else '/var/lib/subyard/test-vms')+'\nE2E_BROKER_SOURCE=test-yard\n')
         native_config.chmod(0o644)
@@ -476,6 +512,7 @@ YARD=test-yard; OWNER_BASE_IMAGE=marked-image; MARKER=subyard-p0-123; OWNER_DIAG
 diagnostic_cpu=4; MINIMAL_OWNER=0; BROKER_INSTALLED=0; LOG={str(log)!r}; FAILED={failed!r}
 die() {{ exit 2; }}
 go() {{
+  [[ "$*" = *testvmsruntime.sourceDigest=source-digest* ]] || return 42
   printf 'compile\\n' >> "$LOG"
   printf '#!/bin/sh\\n[ "$5" = "$1" ] || exit 42\\nprintf "backend\\n" >> "$LOG"\\n[ "$FAILED" != backend ] || exit 7\\n' > "$ROOT/.build/p0-staging-owner/owner"
   chmod 0700 "$ROOT/.build/p0-staging-owner/owner"
@@ -1335,6 +1372,7 @@ esac
 ROOT={str(root)!r}; SUBYARD_HOME={str(root)!r}; OWNER_CONFIG_HOME="$ROOT/config"; STATE_PARENT="$ROOT"; baseline={ANCHOR_VERSION}; PROJECT=fixture; INSTANCE=owner; MARKER=owned; YARD=test-yard
 export PREDECESSOR_CALLS={str(log)!r} PREDECESSOR_FAILURE={failure!r}
 p0_retry_init_after_plan_stale() {{ "$@" 2>&1; }}
+upgrade_settings() {{ cat "$1"; }}
 prepare_minimal_owner() {{ exit 99; }}
 runtime_yard() {{
   if [ "$*" = --version ]; then printf '%s\n' 'yard {"0.22.0" if failure == "version" else ANCHOR_VERSION}'; return; fi
@@ -1360,7 +1398,7 @@ outer_exec() {{
     *'_test-vms-worker status')
       printf 'native-state\n' >> '{log}'
       [ "$PREDECESSOR_FAILURE" != native-query ] || return 1
-      printf '%s\n' '{{"status":"ok","pool":{{"resource_type":"agent-e2e","resource_id":"test-vms","slots":[{{"state":"{"held" if failure == "native-state" else "available"}"}}]}},"resources":{json.dumps(native_resources)}}}' ;;
+      printf '%s\n' '{{"status":"ok","pool":{{"resource_type":"agent-e2e","resource_id":"test-vms","slots":[{{"state":"available"}},{{"state":"{"held" if failure == "native-state" else "available"}"}}]}},"resources":{json.dumps(native_resources)}}}' ;;
     'incus list --all-projects --format csv -c n') [ "$PREDECESSOR_FAILURE" != native-instances ] || printf 'unexpected-builder\n' ;;
     *sha256sum*)
       if [ "$PREDECESSOR_FAILURE" = registration-mutates ] && [ -f "$PREDECESSOR_CALLS.registered" ]; then printf '%s  leases.json\n' '{'c'*64}'
@@ -1579,52 +1617,3 @@ for fault in ['', 'missing', 'generation', 'pin', 'mode', 'link', 'hardlink']:
         assert (result.returncode==0)==(fault==''),(fault,result)
         assert ('SERVICE_CONTAINER_BOUNDARY=' in result.stdout)==(fault==''),(fault,result)
 print('post-release boundary proof binds persistent owner/pool/generation pins and refuses missing, changed, unsafe or linked receipts without reading client identity')
-# The actual shared driver must wait for a complete, exact disclosure on a real
-# controlling terminal. No staged stdin or inherited product FD grants consent.
-
-# The live work driver answers each prompt after it appears: yes, except the
-# release update's live work question, which it declines or forbids.
-fake_update = r'''
-import sys
-def ask(summary):
-    sys.stdout.write('\n' + summary + '\nThis will:\n  - x\n\nProceed? [y/N] '); sys.stdout.flush()
-    return sys.stdin.readline().strip()
-answers = [ask('Update Subyard?')]
-if sys.argv[1] == 'live':
-    answers.append(ask('Interrupt live work for the release update?'))
-print('answers=' + ','.join(answers))
-'''
-driver = REPO/'dev/e2e/pty-answer.py'
-for live, mode, code, questions in [('live', 'no', 0, 1), ('idle', 'forbid', 0, 0), ('live', 'forbid', 3, 1)]:
-    with tempfile.TemporaryDirectory(prefix='subyard-pty-answer-', dir='/tmp') as directory:
-        transcript = pathlib.Path(directory)/'transcript.log'
-        result = subprocess.run([sys.executable, str(driver), '--transcript', str(transcript), '--live-work', mode, '--',
-                                 sys.executable, '-c', fake_update, live], capture_output=True, text=True, timeout=10)
-        summary = json.loads(result.stdout.splitlines()[-1])
-        assert result.returncode == code and summary['live_work_questions'] == questions and summary['exit_code'] == 0, result
-        expected = 'answers=y,n' if live == 'live' else 'answers=y'
-        assert expected in transcript.read_text(), transcript.read_text()
-print('live work driver answers the update yes and declines or forbids only the live work question')
-
-# The broker's service history check takes the newest test-vms event only.
-service_event = re.search(r'^service_event\(\) \{\n.*?^\}', fixture, re.MULTILINE | re.DOTALL)[0]
-def history_event(status, at, live):
-    return dict(schema='yard.service-history.v1', eventId='event-'+at, operationId='op', service='test-vms', yard='test-yard',
-                action='recreate', reason='release-update', status=status, targetRelease='target', at=at, liveWork=live)
-ssh = [dict(kind='ssh-connections', id='1', state='established')]
-for events, arguments, accepted in [
-        ([history_event('declined', '2026-01-01T00:00:01Z', ssh)], ['declined'], True),
-        ([history_event('declined', '2026-01-01T00:00:01Z', ssh), history_event('success', '2026-01-01T00:00:02Z', ssh)], ['declined'], False),
-        ([history_event('success', '2026-01-01T00:00:02Z', ssh)], ['success', 'idle'], False),
-        ([history_event('success', '2026-01-01T00:00:02Z', [])], ['success', 'idle'], True),
-        ([history_event('success', '2026-01-01T00:00:02Z', [dict(ssh[0], yard='test-yard')])], ['success'], False),
-        ([history_event('success', '2026-01-01T00:00:02Z', ssh + ssh)], ['success'], False),
-        ([], ['success'], False)]:
-    with tempfile.TemporaryDirectory(prefix='subyard-service-event-', dir='/tmp') as directory:
-        services = pathlib.Path(directory)/'logs/services'; services.mkdir(parents=True)
-        for event in events:
-            (services/(event['eventId']+'.json')).write_text(json.dumps(event)+'\n')
-        result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + service_event + '\nservice_event "$@"', 'service-event', *arguments],
-                                env=dict(os.environ, SUBYARD_HOME=directory), capture_output=True, text=True, timeout=10)
-        assert (result.returncode == 0) == accepted, (events, arguments, result)
-print('broker service history check requires the newest event with its status and the session or no live work')

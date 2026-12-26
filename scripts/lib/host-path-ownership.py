@@ -64,7 +64,9 @@ def main():
             if not entry["created"]:
                 continue
             observed = identity(root + "/" + entry["name"])
-            if entry["identity"] and entry["identity"] != observed:
+            # Setup has just applied the configured owner and mode to the named directories.
+            keys = ("Device", "Inode") if entry["name"] in names else observed
+            if entry["identity"] and any(entry["identity"][key] != observed[key] for key in keys):
                 raise ValueError("owned host namespace identity changed")
             entry["identity"] = observed
     else:

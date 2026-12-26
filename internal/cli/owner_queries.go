@@ -32,6 +32,34 @@ func (handler *rpcHandler) requireQueryOwner() error {
 	return nil
 }
 
+// localYardQuery answers for one other local yard, whose configuration it loads
+// anew. Without a name it is the session's own yard.
+func (handler *rpcHandler) localYardQuery(name *string) (*rpcHandler, error) {
+	yard := handler.loaded.Context.YardName
+	if name != nil {
+		yard = *name
+	}
+	if yard == handler.loaded.Context.YardName {
+		return handler.currentOwnerQuery()
+	}
+	if err := handler.requireQueryOwner(); err != nil {
+		return nil, err
+	}
+	names, err := config.LocalBatchYardNames(handler.loaded.Context.Paths.ConfigHome)
+	if !slices.Contains(names, yard) {
+		if err != nil {
+			return nil, &rpc.Error{Code: rpc.CodeOwnerConfigurationInvalid, Message: "the yards of this host cannot all be listed"}
+		}
+		return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "yard names no yard of this host"}
+	}
+	loaded, err := handler.cli.child(childRPCOperation).loadInventoryLoaded(yard, handler.loaded)
+	if err != nil {
+		return nil, &rpc.Error{Code: rpc.CodeOwnerConfigurationInvalid, Message: "the configuration of this yard is unavailable or invalid"}
+	}
+	query := &rpcHandler{cli: handler.cli, loaded: loaded}
+	return query, query.requireQueryOwner()
+}
+
 func (handler *rpcHandler) currentOwnerQuery() (*rpcHandler, error) {
 	if err := handler.requireQueryOwner(); err != nil {
 		return nil, err
@@ -160,6 +188,85 @@ func (handler *rpcHandler) settingsValidate() (ownerapi.SettingsValidation, erro
 		return ownerapi.SettingsValidation{}, err
 	}
 	return handler.ownerQueries().SettingsValidate(handler.cli.configSourceEnvironment()), nil
+}
+
+// settingsApplied loads every yard itself, so it also answers when the session's
+// own configuration does not load.
+func (handler *rpcHandler) settingsApplied(ctx context.Context) (ownerapi.SettingsApplied, error) {
+	if err := handler.requireQueryOwner(); err != nil {
+		return ownerapi.SettingsApplied{}, err
+	}
+	// One comparison at a time bounds the guest commands of a session.
+	handler.appliedOnce.Do(func() { handler.appliedSlot = make(chan struct{}, 1) })
+	select {
+	case handler.appliedSlot <- struct{}{}:
+		defer func() { <-handler.appliedSlot }()
+	case <-ctx.Done():
+		return ownerapi.SettingsApplied{}, ctx.Err()
+	}
+	names, inventoryErr := config.LocalBatchYardNames(handler.loaded.Context.Paths.ConfigHome)
+	result, err := handler.ownerQueries().SettingsApplied(ctx, names, trackedSettings(config.Loaded{Catalog: handler.cli.catalog}),
+		func(ctx context.Context, yard string) ownerapi.YardComparison {
+			// A read that outlived its time is never joined by a second one.
+			if _, running := handler.appliedReads.LoadOrStore(yard, true); running {
+				return ownerapi.YardComparison{State: ownerapi.AppliedUnreadable, Reason: ownerapi.AppliedTimedOut}
+			}
+			defer handler.appliedReads.Delete(yard)
+			return handler.cli.child(childRPCOperation).compareYardSettings(ctx, yard, handler.loaded)
+		})
+	result.InventoryValid = inventoryErr == nil
+	return result, err
+}
+
+func (cli *CLI) compareYardSettings(ctx context.Context, yard string, session config.Loaded) ownerapi.YardComparison {
+	loaded, err := cli.loadInventoryLoaded(yard, session)
+	if err != nil {
+		return ownerapi.YardComparison{State: ownerapi.AppliedUnreadable, Reason: ownerapi.AppliedConfigurationInvalid}
+	}
+	result := ownerapi.YardComparison{State: ownerapi.AppliedUnreadable, Tracked: trackedSettings(loaded), Lookup: loaded.Catalog.LookupSetting}
+	if loaded.Context.AccessKind != domain.AccessLocal {
+		return ownerapi.YardComparison{Remote: true}
+	}
+	target := configTarget{Name: yard, Loaded: loaded}
+	assessment, stateErr, err := cli.inspectConfigTarget(ctx, target, true)
+	var foreign *domain.NativeTargetRefusal
+	if errors.As(err, &foreign) {
+		result.Reason = ownerapi.AppliedForeignInstance
+		return result
+	}
+	notRunning := func(state string, err error) bool {
+		switch {
+		case err != nil:
+			result.Reason = ownerapi.AppliedIncusUnavailable
+		case state == "absent":
+			result.State, result.Reason = ownerapi.AppliedMissing, ""
+		case state == "stopped":
+			result.State, result.Reason = ownerapi.AppliedStopped, ""
+		default:
+			return false
+		}
+		result.Diagnostic = domain.YardConfigurationDiagnostic{}
+		return true
+	}
+	if notRunning(assessment.State, stateErr) {
+		return result
+	}
+	var installedErr error
+	result.Diagnostic, installedErr = cli.configTargetDiagnostic(ctx, target, assessment)
+	switch {
+	case err != nil || installedErr != nil:
+		result.Reason = ownerapi.AppliedReadFailed
+	case result.Diagnostic.Unavailable != "":
+		result.Reason = ownerapi.AppliedNoBaseline
+	}
+	// A yard that stopped during the reads also answers without a baseline.
+	if result.Reason != "" && notRunning(cli.configDiagnosticState(ctx, target)) {
+		return result
+	}
+	if installedErr == nil || len(result.Diagnostic.Equal) != 0 || slices.ContainsFunc(result.Diagnostic.Differences, domain.ConfigurationDifference.Known) {
+		result.State = ownerapi.AppliedCompared
+	}
+	return result
 }
 
 // hostList answers from the registry of the engine that runs the session,

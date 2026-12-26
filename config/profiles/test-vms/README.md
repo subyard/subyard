@@ -29,9 +29,9 @@ the preflight. The core suite owns the separate installer identity regression.
 Recipe/archive producer, installer or called library, broker activation and release migration
 changes require `tests/e2e/acceptance.sh --slot N --lane broker-cold-upgrade`. It installs the
 checksum-pinned published direct-update anchor, initializes a disposable broker owner,
-and invokes its supported updater with the frozen candidate. The update recreates the registered broker: a new
-runtime with empty leases and the same yard settings.
-With no cached base, the candidate's first acquire builds and validates its base, grants a
+and invokes its supported updater with the frozen candidate. The update changes the registered broker in
+place: its yard, settings, a held lease and an open SSH session stay. The lane then removes the bases,
+and the candidate's first acquire builds and validates its base, grants a
 singleton, proves SSH and a second boot, releases it, and returns available without pending
 builders or VMs. The fixture reuses `dev/e2e/staging-reliability.sh --supported-upgrade` and its
 marker-owned cleanup on a 50 GiB `android-test` guest: its cold builder needs 34 GiB free

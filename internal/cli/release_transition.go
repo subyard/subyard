@@ -35,12 +35,10 @@ import (
 const releaseTransitionRequestLimit = 1 << 20
 
 func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) int {
-	// The controller passes its operator input with a grant; only the separate
-	// live work question of a service recreation reads it. Native child
-	// helpers never inherit it.
+	// A controller up to 0.42 passes its operator terminal with a grant. Nothing
+	// reads it, and native child helpers never inherit it.
 	if fd, err := strconv.Atoi(os.Getenv("SUBYARD_MIGRATION_OPERATOR_INPUT_FD")); err == nil && fd >= 3 && fd <= 64 {
 		syscall.CloseOnExec(fd)
-		cli.migrationOperatorInput = fd
 	}
 	if len(arguments) != 0 {
 		cli.errorf("internal: _release-transition accepts a JSON request on stdin")
@@ -220,9 +218,9 @@ type activationStageReconciler struct {
 	authorize            func(context.Context) error
 	planned              func() []string
 	after                func(context.Context) error
-	// recreation replaces the in-place apply of a proven service runtime whose
-	// engine differs from the target release's.
-	recreation *serviceRecreation
+	// update guards the apply of a service runtime whose engine differs from
+	// the target release's.
+	update *serviceUpdate
 }
 
 type activationStageError struct {
@@ -279,44 +277,42 @@ func (reconciler *activationStageReconciler) Observe(
 		return releasetransition.V2ActivationObservation{}, err
 	}
 	var consequences []string
-	// The plan binds the recreation decision through Actual, so a registration
-	// that appears or disappears before convergence makes the plan stale.
-	recreate := false
-	engineChanged := false
-	if !converged && reconciler.recreation != nil {
-		if engineChanged, err = stageEngineChanged(ctx, platform, reconciler.stage); err != nil {
-			return releasetransition.V2ActivationObservation{}, err
-		}
+	kept := func(warning string) (releasetransition.V2ActivationObservation, error) {
+		return releasetransition.V2ActivationObservation{
+			Actual: desired, Desired: desired, Converged: true, Planned: planned,
+			Warnings: append(applicability.warnings, warning),
+		}, nil
 	}
-	if engineChanged {
-		recreation, err := reconciler.recreation.assess(ctx, applicability.target)
+	if update := reconciler.update; !converged && update != nil {
+		if reason := update.keptReason(applicability.target); reason != "" {
+			return kept(update.keptWarning(applicability.target, reason))
+		}
+		changed, err := stageEngineChanged(ctx, platform, reconciler.stage)
 		if err != nil {
 			return releasetransition.V2ActivationObservation{}, err
 		}
-		if recreation.refusal != nil {
-			return releasetransition.V2ActivationObservation{
-				Actual: desired, Desired: desired, Converged: true, Planned: planned,
-				Warnings: append(applicability.warnings, reconciler.recreation.warning(applicability.target, recreation.refusal)),
-			}, nil
-		}
-		if recreation.selection != nil {
-			recreate = true
-			consequences = []string{reconciler.recreation.consequence(recreation)}
-			if line := reconciler.recreation.liveWorkConsequence(recreation); line != "" {
-				consequences = append(consequences, line)
+		if changed {
+			plan, err := update.assess(ctx, applicability.target)
+			if err != nil {
+				return releasetransition.V2ActivationObservation{}, err
+			}
+			if plan.refusal != nil {
+				return kept(update.refusalWarning(applicability.target, plan.refusal))
+			}
+			if plan.selection != nil {
+				consequences = update.consequences(plan)
 			}
 		}
 	}
 	actual := desired
 	if !converged {
 		actual, err = activationStageFingerprint(struct {
-			ID       string                      `json:"id"`
-			Stage    ports.ReconcileStageID      `json:"stage"`
-			State    string                      `json:"state"`
-			Active   releasetransition.ReleaseID `json:"active"`
-			Drift    bool                        `json:"drift"`
-			Recreate bool                        `json:"recreate,omitempty"`
-		}{reconciler.id, reconciler.stage, applicability.state, links.Active, true, recreate})
+			ID     string                      `json:"id"`
+			Stage  ports.ReconcileStageID      `json:"stage"`
+			State  string                      `json:"state"`
+			Active releasetransition.ReleaseID `json:"active"`
+			Drift  bool                        `json:"drift"`
+		}{reconciler.id, reconciler.stage, applicability.state, links.Active, true})
 		if err != nil {
 			return releasetransition.V2ActivationObservation{}, err
 		}
@@ -347,19 +343,23 @@ func (reconciler *activationStageReconciler) Reconcile(
 		return reconciler.failure("pre-verify", err)
 	}
 	if !converged {
-		var recreation serviceRecreationPlan
-		engineChanged := false
-		if reconciler.recreation != nil {
-			if engineChanged, err = stageEngineChanged(ctx, platform, reconciler.stage); err != nil {
-				return reconciler.failure("recreation", err)
-			}
-		}
-		if engineChanged {
-			if recreation, err = reconciler.recreation.assess(ctx, applicability.target); err != nil {
-				return reconciler.failure("recreation", err)
-			}
-			if recreation.refusal != nil {
+		var plan serviceUpdatePlan
+		update := reconciler.update
+		if update != nil {
+			if update.keptReason(applicability.target) != "" {
 				return nil
+			}
+			changed, err := stageEngineChanged(ctx, platform, reconciler.stage)
+			if err != nil {
+				return reconciler.failure("service-update", err)
+			}
+			if changed {
+				if plan, err = update.assess(ctx, applicability.target); err != nil {
+					return reconciler.failure("service-update", err)
+				}
+				if plan.refusal != nil {
+					return nil
+				}
 			}
 		}
 		if reconciler.authorize != nil {
@@ -371,17 +371,16 @@ func (reconciler *activationStageReconciler) Reconcile(
 				return reconciler.failure("platform", err)
 			}
 		}
-		if recreation.selection != nil {
-			if err := reconciler.recreation.run(ctx, recreation, platform); errors.Is(err, errLiveWorkKept) {
-				// A no keeps the runtime; the rest of the update continues.
+		if plan.selection != nil {
+			// Recheck the exact owner immediately before the update.
+			if err := update.cli.profileService().CheckServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
+				return reconciler.failure("service-update", err)
+			}
+		}
+		if err := platform.ApplyStage(ctx, reconciler.stage); err != nil {
+			if update != nil && update.keptBefore(applicability.target, err) {
 				return nil
-			} else if err != nil {
-				return reconciler.failure("recreation", err)
 			}
-			if platform, err = reconciler.platform(ctx, applicability); err != nil {
-				return reconciler.failure("platform", err)
-			}
-		} else if err := platform.ApplyStage(ctx, reconciler.stage); err != nil {
 			return reconciler.failure("apply", err)
 		}
 	}
@@ -416,10 +415,10 @@ func activationStageFingerprint(value any) (releasetransition.Fingerprint, error
 	return releasetransition.Fingerprint(fmt.Sprintf("%x", digest[:])), nil
 }
 
-// releaseTransitionReconcilers binds registration and recreation of declared
+// releaseTransitionReconcilers binds registration and update of declared
 // infrastructure services onto the native activation owners.
 func (cli *CLI) releaseTransitionReconcilers(request releasetransition.ProcessRequest) []releasetransition.V2ActivationReconciler {
-	return cli.bindServiceRecreation(request, cli.bindServiceRegistrationActivation(request, cli.activationReconcilers(request)))
+	return cli.bindServiceUpdate(request, cli.bindServiceRegistrationActivation(request, cli.activationReconcilers(request)))
 }
 
 func (cli *CLI) brokerActivationReconciler(
@@ -663,7 +662,7 @@ func (applier releaseTransitionConfigApplier) ApplyConfig(
 	// The in-process init --configs child writes with this consent.
 	child := applier.cli.child(childConfigRefresh)
 	child.configConsent = consent
-	return child.runReleaseTransitionYardCommandIO(
+	return child.runReleaseTransitionYardCommand(
 		ctx,
 		yard,
 		applier.cli.options.Stdout,

@@ -44,6 +44,7 @@ ci-docker-mirror.sh
 ci-cpu-facts.sh
 litdiff.sh
 yard-extras-convergence.sh
+host-path-ownership.sh
 yard-usage.sh
 installed-runtime-refresh.sh
 run-temp.sh

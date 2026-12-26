@@ -18,12 +18,42 @@ without image metadata retain their Debian behavior. Explicit selection requires
 `image-v1` capability; clients refuse it on older brokers before acquiring a lease.
 
 
-A Subyard update recreates a registered broker whose engine changed: open SSH sessions through it
-end, its VMs, leases and base images are removed, its yard settings are kept, the registration is
-recreated with the new runtime UUID, and the next acquire builds a fresh base. Agents holding a
-lease acquire a new one. The engine is the broker's sealed engine, provisioning and recipe files;
-`E2E_*` settings, a stopped broker, host units, routes and other drift are repaired in place. A
-broker stopped by the operator is not changed. Rollback updates the broker in place.
+A Subyard update changes a broker in place and never deletes its yard:
+
+- What continues: every held lease keeps its VMs, its base image and its SSH access, through the
+  update and through the build of a new base. Open SSH sessions, settings and the registration stay.
+- What is new: a lease acquired after the update runs on the new broker, and gets its VMs from a base
+  of the new release. If there is none yet, that acquire builds it while earlier leases stay held.
+- When the old is removed: the broker's one-minute reaper deletes a replaced base after the last lease
+  on it was returned, and replaced recipe scripts when no base build runs (at the earliest 10 minutes
+  after their installation).
+
+The engine revision covers the Go sources of the broker (`internal/adapters/testvmsruntime`) and
+`scripts/e2e-lab/provision.sh`. With the same revision only the executable is replaced, without
+provisioning. With another one, the packages are downloaded first, then the executable is replaced,
+the yard is provisioned, and the revision is recorded last.
+
+Packages that restart Incus would break an acquire that is creating its VMs. Before the executable
+is replaced, the update says so and waits at most 30 minutes for running acquires. New leases are
+refused meanwhile with the retryable `capacity` code and the cause "Incus in the test yard is being
+updated". Requests for held leases are answered during the whole update; one that needs Incus while
+it restarts fails or is repaired as after any Incus outage. The refusal is a file beside the lease
+store, `leases.json.update-until`, that holds its own end: the update removes it when it finishes or
+fails, and after a kill new leases are accepted again within 15 minutes. A broker of 0.42.1 or
+earlier ignores the file, so the first update from it can wait once more after the executable is
+replaced.
+
+A failure before the executable is replaced, such as a dead package source or an acquire that
+outlasts the wait, keeps the broker as it
+was: the update finishes with a warning that names the failure, and `yard update` repeats the step. A
+later failure fails the update; the broker keeps its leases, and `yard update` completes it.
+
+Changed recipe scripts, `E2E_*` settings, a stopped broker, host units, routes and other drift are
+repaired in place. Lease base images are fetched and built at the first acquire that
+needs them or by an explicit `refresh`, never during an update. A broker stopped by the operator is
+not changed.
+To rebuild a broker from scratch, run `yard service remove test-vms`, then
+`yard service install test-vms`; this ends its leases and deletes its VMs and bases.
 Inner VM disks live in the default Incus pool on the yard root. Provisioning removes an earlier
 release's `/srv/incus-e2e` pool directory from a `/srv` volume kept by `teardown --keep-data` once
 no inner pool uses it.
@@ -1082,18 +1112,17 @@ missing, skipped or failed required cases before allocation. A validated collect
 PASS is reusable under the existing binding rules. It selects one Android disposable stage for
 the owner, cold builder and singleton, with native memory and backing-storage preflight before
 acquire. Its authentic TSV-pinned 0.36.0 owner upgrades through its supported updater to the
-frozen candidate and retains broker state. With an SSH session open through the broker, that
-update runs on a terminal: the candidate asks the live work question, the lane answers no and
-proves the kept broker, the open session and the `declined` service event. A same-release
-`--yes` update then recreates the broker, ends the session and records `success` with that
-session; the broker yard's host-errors snapshot shows both. The forward update after the published
-rollback recreates the idle broker without the question. No refresh warms the candidate base: the first acquire
-runs the real recipe, validates a new base, boots a singleton, checks SSH and a second boot, then
-releases and proves available without pending work. Candidate engine/recipe, base fingerprint and
-native terminal/cleanup evidence are printed by the shared staging fixture. This changes only the
-leased stage; the operator-owned allocation broker stays independent. Default profile acceptance
-runs this lane and full-uninstall. Release collection runs these VM checks only when explicitly
-requested; synthetic host-free migration/rollback gates remain part of the default release checks.
+frozen candidate in place, with a lease held and an SSH session open through the broker and an Incus
+upgrade pending in it. A second lease gets a new base while the first keeps its own. The published
+rollback and the forward update follow. After each step the runtime UUID, registration, settings,
+lease, its base and the session are the same; returning the lease removes the old base and recipes.
+No refresh warms the candidate base: the first acquire runs the real recipe, validates a new base,
+boots a singleton, checks SSH and a second boot, then releases and proves available without pending
+work. Candidate engine/recipe, base fingerprint and native terminal/cleanup evidence are printed by
+the shared staging fixture. This changes only the leased stage; the operator-owned allocation broker
+stays independent. Default profile acceptance runs this lane and full-uninstall. Release collection
+runs these VM checks only when explicitly requested; synthetic host-free migration/rollback gates
+remain part of the default release checks.
 
 For GitHub/native-helper release activation, the owning singleton controller requires the same
 frozen public bundle used by supported candidate transport. Include its normal

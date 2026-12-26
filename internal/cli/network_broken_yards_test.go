@@ -134,6 +134,16 @@ func TestNetworkReportsCheckTheOtherYardsBesideBrokenOnes(t *testing.T) {
 				t.Errorf("network status --json: exit=%d\n got %s%s\nwant %s\n%s", run.Code, run.Stdout, run.Stderr, want, stderr)
 			}
 
+			answer := networkStatusQuery(t, networkStatusHandler(t, fixture, options))
+			var unread []string
+			for _, yard := range answer.Unread {
+				unread = append(unread, "yard "+yard.Yard+" could not be checked: "+yard.Reason)
+			}
+			convergence := map[string]string{"true": "converged", "false": "drifted", "unknown": "unknown"}[converged]
+			if answer.Convergence != convergence || !slices.Equal(unread, test.broken) || test.drifted != (answer.Diagnostic == drift) || !test.drifted && answer.Diagnostic != "" {
+				t.Errorf("network.status = %+v, want %s without %q", answer, convergence, test.broken)
+			}
+
 			run = fixture.Run(options, "security", "--quiet")
 			stderr = ""
 			for _, broken := range test.broken {

@@ -19,6 +19,12 @@
 - During the update from an older release, that release still drives the update: after Ctrl+C the
   prompt can return up to about 20 seconds before the work has ended, and other commands wait for it.
 
+### `yard init` after an interrupted init
+
+- `yard init` now continues when an earlier one was interrupted while it created the instance, before the
+  yard's first start. Before, it failed with `operation plan is stale`, or, if the yard had been removed
+  with `yard teardown` before, with `applied identity hint belongs to another native yard`.
+
 ### Installation without `jq`
 
 - The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they
@@ -44,6 +50,24 @@
     `yard update --version 0.28.1 && yard update --version 0.42.0 && yard update`
 - If an earlier update of such an installation is unfinished, the refusal prints how to finish it
   first.
+
+### Updates keep the test VMs
+
+- `yard update` no longer deletes and rebuilds the test-VM yard. It updates the broker in place: leases,
+  VMs, base images, open SSH sessions and settings stay. If the broker itself did not change, only its
+  executable is replaced. New leases use the new release at once; an old base image is deleted after
+  its last lease ends.
+- The update downloads the broker's packages first. If a package source does not answer, the broker
+  keeps working as it was, the update finishes with a warning that names the failure, and
+  `yard update` repeats the step.
+- An Incus upgrade inside the test-VM yard no longer ends held leases. The update tells you when it
+  waits for test VMs that are being created, at most 30 minutes, and refuses new leases meanwhile. If
+  they take longer, the test yard keeps working as it was and `yard update` repeats the step.
+- A test-VM request that is refused with `resource=disk` now also prints the reason, for example that
+  Incus in the test yard does not answer or is being updated.
+- `yard service install test-vms` after `yard service remove test-vms` no longer fails with "host
+  namespace ownership could not be verified" for a test yard created before 0.26.0. If yours already
+  fails, run `yard update`, then repeat `yard service install test-vms`.
 
 ### `yard start` without a password
 
@@ -138,6 +162,11 @@
 - `session.prepare` with kind `ssh` returns the yard's SSH endpoint and pinned host key without a project.
 - `operation.plan` accepts `sync` of Herdr and Orca.
 - `yard.readiness` reports an app that is not installed as `absent`.
+
+### Yard RPC: network state
+
+- `network.status` returns whether yards are isolated, the links and ports between them, the host and
+  LAN services that stay open to them, whether the policy is applied, and the yards that could not be checked with the reason.
 
 ### Faster commands
 
@@ -251,6 +280,11 @@
 - `migrate` run over Yard RPC no longer breaks the session: its printed result went into the protocol
   stream. `update --check` and `migrate --check` did the same and are now refused over RPC; the
   refusal names `release.readiness`.
+- `settings.applied` says in which local yards a changed setting is already in effect, which yards
+  still have the old value, and what could not be compared, for example because a yard is stopped.
+  `settings.list` accepts `yard` to show the settings of another local yard.
+- `yard config status` now says that the content of an agent's configuration file is unknown when it
+  could not be read in the yard. Before, it said that the content differs.
 - `credential.status` now identifies this host and its peers by key fingerprints, names the connected
   host behind a peer and classifies the last sync error.
 - A desktop client can now add or rotate a credential without a terminal, on this computer or on a

@@ -67,6 +67,7 @@ printf '  [ .. ] package coverage bundle=%s\n' "$bundle_hash"
   go test -cover -covermode=atomic -coverpkg=./... ./... \
     -args -test.gocoverdir="$package_cov"
   go build -cover -covermode=atomic -coverpkg=./... -buildvcs=false -trimpath \
+    -ldflags "-X github.com/Subyard/Subyard/internal/adapters/testvmsruntime.sourceDigest=$(bash dev/build-engine.sh --test-vms-digest)" \
     -o "$TEMP/yard" ./cmd/yard
 )
 if [ ! -e "$ROOT/.build/yard" ]; then

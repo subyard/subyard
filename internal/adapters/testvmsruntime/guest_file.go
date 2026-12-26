@@ -32,6 +32,7 @@ if [ "$(stat -c %s -- "$temporary")" != "$size" ]; then
 fi
 chown -- "$owner" "$temporary"
 chmod -- "$mode" "$temporary"
+sync -- "$temporary"
 mv -fT -- "$temporary" "$destination"
 `
 
