@@ -30,7 +30,10 @@ letters, digits, `-` and `_`, a non-empty value-free `text`, and optionally the
 refused `resource`, a `next` step and a typed `action` (a `verb` in the same
 charset and the rendered `command`, which starts with `yard `). Configuration
 refusals name only validated profile, setting, integration or yard-kind names,
-never a setting value, secret or path. At most 32 refusals are sent; `omitted`
+never a setting value, secret or path; `names` lists those names, at most 16, in the
+order of the text. `source-invalid` (source `config`) is a wrong value, an unknown name or
+another error in a configuration source: `names` holds its setting when one is known, and
+the owner's diagnostics give the file and line. A client handles an unknown code by its text. At most 32 refusals are sent; `omitted`
 counts the rest. Texts are at most 512 bytes and contain no control or format
 characters. The owner leaves out a refusal outside these rules and marks the
 data `incomplete`, which also means the error had causes that are not typed
@@ -541,7 +544,8 @@ them as `yard config validate --all-local` does. It also answers in an
 `owner-services` session, where the workspace configuration does not load.
 `refusals` have the shape and bounds of configuration refusals in error data.
 `incomplete:true` means that some causes have no typed refusal; `next` then names
-the exact repair, or the command that prints the full reason on the owner. `notes`
+the command that prints the full reason on the owner. With one exact repair, `next`
+names it in either case. `notes`
 list assignments that load but are `dead`, `deprecated` or `ignored`, with their
 setting, scope and source; `notesOmitted` counts the others. `inventoryValid:false`
 means that the local yards could not all be listed. Results carry no assigned

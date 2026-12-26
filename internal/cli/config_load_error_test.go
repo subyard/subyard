@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,8 +46,24 @@ func TestRefusedLoadTextIsSafeAtEveryBoundary(t *testing.T) {
 		_, err := program.loadContext("named")
 		fault := operationRPCError(rpc.CodePlanFailed, fmt.Errorf("prepare: %w", err))
 		check(t, fault.Message, badShift, broadBase)
-		if data := decodeErrorData(t, fault); len(data.Refusals) != 1 || data.Refusals[0].Text != broadBase || !data.Incomplete {
+		check(t, string(fault.Data), broadBase)
+		if data := decodeErrorData(t, fault); len(data.Refusals) != 2 || data.Refusals[0].Code != config.SourceInvalidCode ||
+			!slices.Equal(data.Refusals[0].Names, []string{"SHIFT_MODE"}) || data.Refusals[0].Text != "SHIFT_MODE: invalid value; must be one of shift, acl" || data.Incomplete {
 			t.Errorf("typed refusals = %+v", data)
+		}
+	})
+	t.Run("rpc without a setting", func(t *testing.T) {
+		broken := filepath.Join(fixture.ConfigHome, "yards", "broken", "config.env")
+		fixture.Write(broken, "SENTINEL text\n")
+		_, err := program.loadContext("broken")
+		fault := operationRPCError(rpc.CodePlanFailed, err)
+		check(t, string(fault.Data), "scalar settings: only variable assignments are allowed")
+		if data := decodeErrorData(t, fault); len(data.Refusals) != 1 || data.Refusals[0].Names != nil || data.Incomplete {
+			t.Errorf("typed refusals = %+v", data)
+		}
+		// The terminal of a remote client still names the owner's file and line.
+		if text, lines, _ := ownerErrorReport(fault); !strings.Contains(text, "yards/broken/config.env:1 ") || lines != nil {
+			t.Errorf("owner error = %q %q", text, lines)
 		}
 	})
 	t.Run("unknown yard", func(t *testing.T) {

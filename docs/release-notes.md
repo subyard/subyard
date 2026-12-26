@@ -366,6 +366,9 @@
 
 ### Desktop clients
 
+- A wrong value or unknown name of a setting is now the refusal `source-invalid` with the setting in
+  `names`, in the errors of planned operations and in `settings.validate`. All configuration refusals
+  carry `names`.
 - Yard RPC contract revision 7 adds `settings.validate`, which checks the configuration of every
   local yard even when it does not load, `host.list`, which lists the connected hosts and their
   pinned SSH keys, and a `summary` in `settings.list`. The `yard.status` schema now declares

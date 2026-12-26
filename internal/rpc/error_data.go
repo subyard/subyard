@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -13,11 +14,14 @@ const (
 	MaxErrorRefusals    = 32
 	MaxRefusalText      = 512
 	MaxRefusalName      = 128
+	MaxRefusalNames     = 16
 	errorDataSchema     = 1
 	RefusalSourceConfig = "config"
 	RefusalSourceGate   = "release-gate"
 	RefusalSourceHost   = "host"
 )
+
+var refusedName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 // ErrorData is the typed diagnostic attached to an RPC error. It carries only
 // value-free refusals that the owner already renders to its operator.
@@ -54,6 +58,8 @@ type Refusal struct {
 	Next     string         `json:"next,omitempty"`
 	Action   *RefusalAction `json:"action,omitempty"`
 	Repair   *Repair        `json:"repair,omitempty"`
+	// Names are the validated names the refusal refers to, such as its settings.
+	Names []string `json:"names,omitempty"`
 }
 
 // Repair is an operation.plan invocation that the engine offers against a
@@ -74,8 +80,8 @@ type RefusalAction struct {
 // RefusalError builds an error whose data holds refusals within the bounds.
 // It returns the plain error when there is nothing typed to attach.
 func RefusalError(code ErrorCode, message string, data ErrorData) *Error {
-	fault := &Error{Code: code, Message: message}
 	data = data.Bounded()
+	fault := &Error{Code: code, Message: message}
 	if len(data.Refusals) == 0 {
 		return fault
 	}
@@ -120,7 +126,8 @@ func DecodeErrorData(fault *Error) (ErrorData, bool) {
 // accepts, without mutating the caller's slices. It is the single place the
 // bounds and the client validation rules are applied: a refusal with an unknown
 // source, an invalid code or an empty text is dropped and marks the data
-// incomplete; an action whose verb or command is invalid becomes prose in Next.
+// incomplete; a list with an invalid name is dropped; an
+// action whose verb or command is invalid becomes prose in Next.
 func (data ErrorData) Bounded() ErrorData {
 	if data.Omitted < 0 {
 		data.Omitted = 0
@@ -138,6 +145,9 @@ func (data ErrorData) Bounded() ErrorData {
 		}
 		refusal.Resource = BoundText(refusal.Resource, MaxRefusalName)
 		refusal.Text = BoundText(refusal.Text, MaxRefusalText)
+		if len(refusal.Names) > MaxRefusalNames || slices.ContainsFunc(refusal.Names, func(name string) bool { return !refusedName.MatchString(name) }) {
+			refusal.Names = nil
+		}
 		if refusal.Action != nil {
 			action := RefusalAction{Verb: refusal.Action.Verb, Command: BoundText(refusal.Action.Command, MaxRefusalText)}
 			if ValidRefusalName(action.Verb) && strings.HasPrefix(action.Command, "yard ") {

@@ -91,7 +91,7 @@ func TestInitPreparationFailureIsRecordedInSetupHistory(t *testing.T) {
 		t.Fatalf("setup history leaks the value: %s", payload)
 	}
 	if record.Yard != "broken" || record.Status != "failure" || record.Phase != "prepare" || record.ErrorCode != "configuration_invalid" ||
-		!record.Incomplete || len(record.Refusals) != 1 || record.Refusals[0].Code != "source-invalid" ||
+		record.Incomplete || len(record.Refusals) != 1 || record.Refusals[0].Code != "source-invalid" ||
 		strings.Join(record.Refusals[0].Names, ",") != "SSH_PORT" {
 		t.Fatalf("record=%#v", record)
 	}

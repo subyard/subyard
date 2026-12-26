@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "plan",
+  "operationId": "op-plan",
+  "error": {
+    "code": "invalid_params",
+    "message": "invalid config invocation: configuration: SSH_PORT (scalar settings): invalid port value; must be in range 1..65535",
+    "data": {
+      "schemaVersion": 1,
+      "refusals": [
+        {
+          "source": "config",
+          "code": "source-invalid",
+          "text": "SSH_PORT: invalid port value; must be in range 1..65535",
+          "next": "use a supported value for the named setting",
+          "names": [
+            "SSH_PORT"
+          ]
+        }
+      ]
+    }
+  }
+}
