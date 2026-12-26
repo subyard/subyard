@@ -154,6 +154,7 @@ await_repo() {
   die "periodic Orca discovery did not register: $path"
 }
 
+# An explicit sync refuses its plan when a periodic run changes the catalog first.
 pause_discovery() {
   guest_root systemctl stop subyard-orca-discovery.timer subyard-orca-discovery.service
 }
@@ -844,7 +845,9 @@ git -C "$path" -c user.name=Fixture -c user.email=fixture@example.invalid commit
 printf 'new-nested-dirty\n' > "$path/fixture.txt"
 YARD
 await_repo "$clone_root/new/nested"
+pause_discovery
 yard orca sync --yes >/dev/null
+resume_discovery
 assert_repo "$clone_root/new/nested" git "$clone_group" new/nested
 assert_git_checkout "$clone_root/new/nested" new-nested
 
@@ -855,7 +858,9 @@ guest_root install -d -m 000 "$clone_root/partial-unreadable"
 yard sync "$folder_source" --name folder-partial-event --yes >/dev/null
 await_repo "$clone_root/partial-good"
 assert_repo "$clone_root/partial-good" git "$clone_group" partial-good
+pause_discovery
 yard orca sync --yes >/dev/null
+resume_discovery
 yard orca status >"$STATE/partial-status.out" 2>&1
 grep -Fq "$clone_root/partial-aaa-unsearchable" "$STATE/partial-status.out" \
   || die 'status did not diagnose the unsearchable discovery path'
@@ -863,11 +868,11 @@ grep -Fq "$clone_root/partial-unreadable" "$STATE/partial-status.out" \
   || die 'status did not diagnose the unreadable discovery path'
 grep -Fq 'project groups and kinds verified' "$STATE/partial-status.out" \
   || die 'unfinished discovery blocked known-root readiness'
+pause_discovery
 guest_root chmod 0755 "$clone_root/partial-aaa-unsearchable" "$clone_root/partial-unreadable"
 yard orca sync --yes >/dev/null
 
 stage 'preserving manual presentation while repairing owned membership only'
-pause_discovery
 manual_group_json="$(orca_rpc projectGroup.create \
   '{"name":"Manual mixed group","createdFrom":"manual"}')"
 manual_group="$(jq -er '.group.id' <<<"$manual_group_json")"
@@ -963,7 +968,6 @@ done
 catalog | jq -e --arg id "$foreign_id" --arg group "$manual_group" '
   .repos | any(.id == $id and .projectGroupId == $group)' >/dev/null \
   || die 'project-group recreation changed the foreign repository'
-resume_discovery
 
 stage 'keeping root identity and terminal session across folder/git/folder transitions'
 folder_id="$(repo_id "$folder_root")"
@@ -1008,7 +1012,9 @@ stale_gone="$clone_root/stale-gone"
 stale_folder_id="$(repo_id "$stale_folder")"
 saved_gone="$clone_root/saved-gone"
 guest_dev git init -q "$saved_gone"
+resume_discovery
 await_repo "$saved_gone"
+pause_discovery
 yard orca sync --yes >/dev/null
 saved_gone_id="$(repo_id "$saved_gone")"
 saved_session="$(guest_dev python3 -B /tmp/orca-projects-helper.py cleanup-terminal \
@@ -1035,7 +1041,6 @@ guest_dev test ! -e "$stale_folder/.git" \
   || die 'registration repaired project filesystem content'
 
 stage 'pruning missing checkouts retained only by stopped terminal layouts'
-pause_discovery
 clone_id="$(repo_id "$clone_root")"
 pending_selectors=()
 for mode in sync periodic; do
