@@ -53,6 +53,11 @@ type candidate struct {
 
 type activeGate struct{}
 
+// Attach gives the SSH clients of ctx the options of manager.
+func (manager *Manager) Attach(ctx context.Context) context.Context {
+	return transport.WithSSHTrust(ctx, manager.Options)
+}
+
 func (manager *Manager) Close() {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()

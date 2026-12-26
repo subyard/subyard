@@ -1,0 +1,173 @@
+package teardown
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/safefs"
+	"github.com/Subyard/Subyard/internal/uninstall"
+)
+
+type settingsDirectory struct {
+	Path           string
+	Device, Inode  uint64
+	Mode, UID, GID uint32
+}
+
+type settingsSnapshot struct {
+	Artifacts   []ports.TeardownArtifact
+	Directories []settingsDirectory
+	Marker      ports.TeardownArtifact
+	Reset       bool
+}
+
+func captureSettings(yard domain.Context) (*settingsSnapshot, error) {
+	root, name := yard.Paths.ConfigHome, yard.YardName
+	paths, err := config.YardResetPaths(root, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) > 256 {
+		return nil, errors.New("local yard settings exceed the bounded reset artifact inventory")
+	}
+	reset, err := config.YardFallbackReset(root, name)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &settingsSnapshot{Reset: reset, Marker: ports.TeardownArtifact{Path: config.YardResetMarkerPath(root, name)}}
+	snapshot.Marker.Binding, err = uninstall.ArtifactBinding(snapshot.Marker.Path)
+	if err != nil {
+		return nil, err
+	}
+	for _, directory := range []string{root, filepath.Join(root, "yards"), filepath.Join(root, "yards", name)} {
+		_ = safefs.RepairPath(directory, 0o022)
+		info, err := os.Lstat(directory)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || stat.Uid != uint32(os.Getuid()) {
+			return nil, errors.New("yard reset namespace must be an operator-owned non-writable real directory")
+		}
+		snapshot.Directories = append(snapshot.Directories, settingsDirectory{directory, uint64(stat.Dev), stat.Ino, stat.Mode, stat.Uid, stat.Gid})
+	}
+	for _, path := range paths {
+		binding, err := uninstall.ArtifactBinding(path)
+		if err != nil {
+			return nil, err
+		}
+		snapshot.Artifacts = append(snapshot.Artifacts, ports.TeardownArtifact{Path: path, Binding: binding})
+	}
+	payload, err := json.Marshal(ports.ArtifactBindings(snapshot.Artifacts))
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) > 64<<10 {
+		return nil, errors.New("local yard settings exceed the reset artifact guard size limit")
+	}
+	return snapshot, nil
+}
+
+func checkSettings(before, after *settingsSnapshot) error {
+	if before == nil || after == nil {
+		return errors.New("captured local configuration reset scope is required")
+	}
+	if before.Marker.Path != after.Marker.Path || before.Marker.Binding != after.Marker.Binding {
+		return fmt.Errorf("%w: selected local configuration reset scope changed", domain.ErrPlanStale)
+	}
+	approvedArtifacts := make(map[string]string, len(before.Artifacts))
+	for _, artifact := range before.Artifacts {
+		approvedArtifacts[artifact.Path] = artifact.Binding
+	}
+	for _, artifact := range after.Artifacts {
+		binding, approved := approvedArtifacts[artifact.Path]
+		if !approved || artifact.Binding != "" && artifact.Binding != binding {
+			return fmt.Errorf("%w: selected local configuration reset scope changed", domain.ErrPlanStale)
+		}
+	}
+	for _, approved := range before.Directories {
+		found := false
+		for _, current := range after.Directories {
+			if approved == current {
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("%w: local configuration namespace changed", domain.ErrPlanStale)
+		}
+	}
+	return nil
+}
+
+func removeSettings(ctx context.Context, approved []ports.TeardownArtifactBinding, path string) error {
+	err := uninstall.RemoveArtifact(ctx, path, approved)
+	if errors.Is(err, domain.ErrPlanStale) {
+		return domain.ErrPlanStale
+	}
+	if err != nil {
+		return fmt.Errorf("remove approved local yard settings: %w", err)
+	}
+	return nil
+}
+
+func (execution *Execution) resetSettings(ctx context.Context, yard domain.Context) error {
+	registration := func(path string) bool {
+		return path == filepath.Join(yard.Paths.ConfigHome, "yards", yard.YardName, "config.env") || path == filepath.Join(yard.Paths.ConfigHome, "yards", yard.YardName+".env")
+	}
+	remove := func(registrations bool) error {
+		approved := ports.ArtifactBindings(execution.settings.Artifacts)
+		// The flat shadow goes first; the canonical registration remains loadable
+		// through every earlier failure, with its original physical identity.
+		for _, artifact := range execution.settings.Artifacts {
+			if registration(artifact.Path) != registrations {
+				continue
+			}
+			if err := removeSettings(ctx, approved, artifact.Path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	err := config.ResetYardConfiguration(yard.Paths.ConfigHome, yard.YardName, func() error {
+		current, err := captureSettings(yard)
+		if err != nil {
+			return err
+		}
+		return checkSettings(execution.settings, current)
+	}, func() error { return remove(false) }, func() error { return remove(true) })
+	if err != nil {
+		return err
+	}
+	reset, err := config.YardFallbackReset(yard.Paths.ConfigHome, yard.YardName)
+	if err != nil {
+		return err
+	}
+	if !reset {
+		return errors.New("yard reset ownership did not converge")
+	}
+	paths, err := config.YardResetPaths(yard.Paths.ConfigHome, yard.YardName)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		binding, err := uninstall.ArtifactBinding(path)
+		if err != nil {
+			return err
+		}
+		if binding != "" {
+			return errors.New("local yard settings remain after reset")
+		}
+	}
+	return nil
+}

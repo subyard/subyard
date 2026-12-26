@@ -11,9 +11,11 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -58,7 +60,7 @@ type invocationTarget struct {
 	loaded config.Loaded
 	// context is the loaded context the yard state dispatch observes.
 	context   domain.Context
-	bootstrap *initBootstrap
+	bootstrap *setup.Draft
 	plane     command.RemotePlane
 	// A config sync that finds an interrupted transaction recovers it first.
 	configSyncHome    string
@@ -274,7 +276,7 @@ func (cli *CLI) admitStage(inv *invocation) (int, bool) {
 	}
 	if !readOnly && !request.Help && request.Shared {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
-		pending, err := hardCleanupJournalPaths(home)
+		pending, err := cleanup.PendingJournals(home)
 		if err != nil || len(pending) > 0 {
 			cli.errorf("hard cleanup is pending; finish selected-yard recovery before changing shared owner configuration or runtime")
 			return 1, true
@@ -488,7 +490,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	trust := cli.sshTrust(inv.ownerDataHome, inv.yes || cli.env["ASSUME_YES"] == "1" || inv.request.AssumeYes)
 	trust.ReadOnly = inv.core && inv.definition.Family == command.FamilyClientProjects
 	inv.cleanups = append(inv.cleanups, trust.Close)
-	inv.ctx = withSSHTrust(inv.ctx, trust)
+	inv.ctx = trust.Attach(inv.ctx)
 	target, code, done := cli.resolveTarget(inv)
 	if done {
 		return code, true
@@ -566,7 +568,7 @@ func (cli *CLI) resolveTarget(inv *invocation) (invocationTarget, int, bool) {
 		}
 	}
 	if err == nil && loaded.Context.AccessKind == domain.AccessLocal && !readOnly && family != command.FamilyCleanup && !request.Help {
-		if err := pendingHardCleanup(loaded.Context); err != nil {
+		if err := cleanup.CheckPending(loaded.Context); err != nil {
 			cli.errorf("%v", err)
 			return target, 1, true
 		}

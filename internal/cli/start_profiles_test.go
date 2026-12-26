@@ -6,17 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -190,48 +187,5 @@ func TestLifecycleStartAnchorPrecedesPhysicalEffects(t *testing.T) {
 	}
 	if execution.Started != captured {
 		t.Fatal("physical startup anchor was reset after the adapter")
-	}
-}
-
-func TestIdentityInspectionPhysicalStartNeverProbesDesiredAccount(t *testing.T) {
-	for _, marker := range []bool{false, true} {
-		t.Run(fmt.Sprint(marker), func(t *testing.T) {
-			root := testkit.TempDir(t)
-			scripts := filepath.Join(root, "scripts")
-			if err := os.MkdirAll(filepath.Join(scripts, "lib"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			guard, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts/lifecycle-guard.sh"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			testkit.WriteFile(t, filepath.Join(scripts, "lifecycle-guard.sh"), guard, 0700)
-			for name, body := range map[string]string{
-				"lib/engine-context.sh": "subyard_require_engine_context() { :; }",
-				"lib/ui.sh":             "info() { :; }; die() { exit 1; }",
-				"lib-power.sh":          "power_nm_prepare_reader() { :; }; power_start_guarded() { :; }",
-				"lib/host.sh":           "incus_preflight() { :; }; incus_wait_yard_agent() { :; }",
-				"lib/ssh-listener.sh":   "ssh_listener_restore() { :; }",
-				"profile-services.sh":   "#!/bin/sh\nexit 91\n",
-			} {
-				testkit.WriteFile(t, filepath.Join(scripts, name), []byte(body+"\n"), 0700)
-			}
-			testkit.WriteFile(t, filepath.Join(root, "incus"), []byte("#!/bin/sh\nexit 0\n"), 0700)
-			yard := domain.Context{YardName: "default", IncusProject: "project", YardInstanceName: "yard", DevUser: "not-created-yet", DevUID: 1002}
-			if marker {
-				testkit.WriteFile(t, config.DeveloperIdentityMarkerPath(root, "default"), []byte(`{}`), 0600)
-			}
-			before := ports.InstanceInfo{Name: "yard", Status: "Stopped", Config: map[string]string{"volatile.uuid": "same"}}
-			native := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"project/yard": before}}
-			power := application.PowerService{Instances: native, Config: native}
-			_, err = startIdentityInspectionPower(context.Background(), power, yard, before, func() error {
-				command := exec.Command("bash", filepath.Join(scripts, "lifecycle-guard.sh"), "start", "--reconcile")
-				command.Env = environmentList(environmentMap(os.Environ()), map[string]string{"PATH": root + ":" + os.Getenv("PATH"), "DEV_USER": yard.DevUser, "VM_CPU_WEIGHT": ""})
-				return command.Run()
-			})
-			if err != nil {
-				t.Fatal("inspection boot was blocked by profile readiness", err)
-			}
-		})
 	}
 }

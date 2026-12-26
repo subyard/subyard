@@ -19,7 +19,6 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
-	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 )
@@ -293,59 +292,6 @@ func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 	}
 }
 
-// A teardown whose root egress apply fails still finishes: it warns, and the
-// rules of the removed yard stay drift for status until a reconcile.
-func TestTeardownWarnsWhenTheHostRulesWereNotApplied(t *testing.T) {
-	ctx := context.Background()
-	yard := yardnetwork.Yard{Name: "client", Project: "subyard-client", Instance: "yard-client", Network: "incusbr0"}
-	host := yardnetworktest.NewHost(yardnetwork.Snapshot{Firewall: "nftables", Networks: map[string]yardnetwork.Network{
-		"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}},
-		Yards: []yardnetwork.ObservedYard{{Yard: yard, ProjectFound: true, ProfileFound: true,
-			ProjectConfig:  map[string]string{"restricted": "true"},
-			ProfileDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": "incusbr0", "name": "eth0"}},
-			IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(yard)},
-			InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}})
-	service := yardnetworktest.Service(host)
-	yards := []yardnetwork.Yard{}
-	for _, observed := range host.Snapshot.Yards {
-		yards = append(yards, observed.Yard)
-	}
-	on := true
-	plan, err := service.Prepare(ctx, yards, yardnetwork.Change{Isolation: &on})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Apply(ctx, plan); err != nil {
-		t.Fatal(err)
-	}
-	egress := &yardnetworktest.Egress{}
-	service.Egress = egress
-	service.Host.(*yardnetworktest.Host).Stored.Policy.Services = []yardnetwork.HostService{
-		{From: yards[0].Name, Protocol: "tcp", Port: 5432, Destination: yardnetwork.ServiceGateway, Profile: "db"}}
-	if err := service.ApplyEgress(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
-	var diagnostics strings.Builder
-	service.ApplyEgressAsRoot = warnOnEgressFailure(&diagnostics, func(context.Context) error { return errors.New("root helper failed") })
-	removal, err := service.PrepareRemoval(ctx, yards[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	remove := func() error {
-		host.Snapshot.Yards[0].InstanceFound = false
-		return nil
-	}
-	if err := service.WithRemovals(ctx, []yardnetwork.RemovalPlan{removal}, remove, nil); err != nil {
-		t.Fatalf("teardown failed on the root egress apply: %v", err)
-	}
-	if !strings.Contains(diagnostics.String(), "root helper failed") || !strings.Contains(diagnostics.String(), "yard network reconcile") {
-		t.Fatalf("no warning: %q", diagnostics.String())
-	}
-	if err := service.CheckEgress(ctx, ""); !errors.Is(err, yardnetwork.ErrEgressNotConverged) {
-		t.Fatalf("rules of the removed yard are not drift: %v", err)
-	}
-}
-
 // Both status views, and the summary under a remote selector, name this
 // host's egress rules that differ from the saved policy until a reconcile.
 func TestYardStatusReportsHostEgressDrift(t *testing.T) {
@@ -459,25 +405,6 @@ func TestYardStatusReportsHostEgressDrift(t *testing.T) {
 	network("reconcile")
 	if reported := drifting(); !slices.Equal(reported, []int{0, 0, 0}) {
 		t.Fatalf("status views report drift after a reconcile: %v", reported)
-	}
-}
-
-// A full uninstall continues past a failed egress apply after its yards are
-// gone, with a warning, and still removes its files, as an ordinary removal does.
-func TestFullUninstallWarnsWhenTheHostRulesWereNotApplied(t *testing.T) {
-	var diagnostics strings.Builder
-	leaves := []string{}
-	saved := &uninstall.RecoveryPlan{Yards: []uninstall.RecoveryYard{{}}}
-	err := removeFilesAfterYards(context.Background(), &diagnostics, saved, func(action string) error {
-		leaves = append(leaves, action)
-		if action == "converge-egress" {
-			return errors.New("nft refused")
-		}
-		return nil
-	}, func() error { return nil })
-	if err != nil || !slices.Equal(leaves, []string{"converge-egress", "remove-files"}) ||
-		!strings.Contains(diagnostics.String(), "Warning: nft refused") || !strings.Contains(diagnostics.String(), "yard network reconcile") {
-		t.Fatalf("err=%v leaves=%v diagnostics=%q", err, leaves, diagnostics.String())
 	}
 }
 

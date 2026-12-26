@@ -20,7 +20,8 @@ import sys
 # The CLI and every destination of the CLI/core refactor slices; absent ones are skipped.
 DEFAULT_DIRS = ("internal/cli", "internal/adapters", "internal/application", "internal/command",
                 "internal/domain", "internal/guestconfig", "internal/migration", "internal/ports",
-                "internal/releasegate", "internal/releasetransition", "internal/rpcserver", "internal/wiring")
+                "internal/releasegate", "internal/releasetransition", "internal/sshtrust", "internal/uninstall",
+                "internal/wiring")
 # Go tokens that can contain a quote, plus words and parentheses for import declarations.
 TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|`[^`]*`|\'(?:[^\'\\\n]|\\.)*\'|\w+|[()]', re.S)
 

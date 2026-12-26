@@ -10,12 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func syncedProfileSetupFixture(t *testing.T) (*CLI, *initExecution, string) {
+func syncedProfileSetupFixture(t *testing.T) (*CLI, *setup.Execution, string) {
 	t.Helper()
 	cli, execution := profileSetupFixture(t, "")
 	path := filepath.Join(cli.options.RepositoryRoot, "config", "profiles", "fixture", "profile.json")
@@ -31,7 +32,7 @@ func syncedProfileSetupFixture(t *testing.T) (*CLI, *initExecution, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyPath := filepath.Join(execution.loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
+	keyPath := filepath.Join(execution.Loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
 	rawPath := filepath.Join(testkit.TempDir(t), "key.pem")
 	writeProfileSetupPEM(t, rawPath)
 	key, err := os.ReadFile(rawPath)
@@ -53,13 +54,13 @@ func TestSyncedInitProfilePeerRecoveryAndLegacyAdoption(t *testing.T) {
 	if err != nil || set != nil {
 		t.Fatalf("complete peer requested setup: %v %v", set, err)
 	}
-	cfg := filepath.Join(execution.loaded.Context.Paths.ConfigHome, "fixture.json")
+	cfg := filepath.Join(execution.Loaded.Context.Paths.ConfigHome, "fixture.json")
 	writeProfileTestFile(t, cfg, []byte(`{"account_id":"42","installation_id":987}`), 0o600)
 	set, err = cli.prepareInitProfiles(ctx, execution, []string{"--yes"})
-	if err != nil || set == nil || set.items[0].key != nil {
+	if err != nil || set == nil || set.Items[0].Key != nil {
 		t.Fatalf("legacy adoption: %v %v", set, err)
 	}
-	if err := set.apply(ctx, execution, cli.options.Stdout); err != nil {
+	if err := set.Apply(ctx, execution, cli.options.Stdout); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(cfg)
@@ -87,7 +88,7 @@ func TestSyncedInitProfilePeerRecoveryAndLegacyAdoption(t *testing.T) {
 
 func TestSyncedInitProfileAdoptionRejectsDriftAndConflicts(t *testing.T) {
 	cli, execution, keyPath := syncedProfileSetupFixture(t)
-	cfg := filepath.Join(execution.loaded.Context.Paths.ConfigHome, "fixture.json")
+	cfg := filepath.Join(execution.Loaded.Context.Paths.ConfigHome, "fixture.json")
 	original := []byte(`{"account_id":"42","installation_id":987}`)
 	writeProfileTestFile(t, cfg, original, 0o600)
 	set, err := cli.prepareInitProfiles(context.Background(), execution, []string{"--yes"})
@@ -96,7 +97,7 @@ func TestSyncedInitProfileAdoptionRejectsDriftAndConflicts(t *testing.T) {
 	}
 	data, _ := os.ReadFile(keyPath)
 	testkit.WriteFile(t, keyPath, append(data, '\n'), 0o600)
-	if err := set.apply(context.Background(), execution, cli.options.Stdout); !errors.Is(err, domain.ErrPlanStale) {
+	if err := set.Apply(context.Background(), execution, cli.options.Stdout); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("connection drift accepted: %v", err)
 	}
 	current, _ := os.ReadFile(cfg)

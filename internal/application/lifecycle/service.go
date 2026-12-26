@@ -24,7 +24,7 @@ type Service struct {
 	// Network is the host network policy of the yard; nil without one.
 	Network func() *yardnetwork.Service
 	// InstalledOwner reads the account the yard runs with.
-	InstalledOwner func(context.Context) Owner
+	InstalledOwner func(context.Context) domain.YardOwner
 	// NativeAdapters: the physical adapters change this host, which may need
 	// privileges first. NativePolicy says the same of the network policy.
 	NativeAdapters, NativePolicy bool

@@ -8,6 +8,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -56,7 +57,7 @@ func configExactInvocation(loaded config.Loaded, arguments []string) bool {
 	}
 }
 
-func (prepared *preparedCommand) prepareConfig(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareConfig(ctx context.Context, _ *setup.Draft) error {
 	arguments := grammar.ConfigVerbs(prepared.Arguments)
 	if len(arguments) != 0 && arguments[0] == "reduce-selection" {
 		return fmt.Errorf("%w: activation source reduction is owner-local CLI only; preview config reduce-selection with --check, then inspect a fresh sealed-owner migrate plan", settings.ErrUsage)

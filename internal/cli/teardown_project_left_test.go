@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -164,12 +165,12 @@ func TestFullTeardownFinishesAfterTheProjectWasLeft(t *testing.T) {
 			}
 
 			// The approved plan of the running uninstall.
-			approved := &fullTeardown{full: true, Assessed: true}
+			approved := &teardown.Execution{Full: true, Assessed: true}
 			for _, target := range targets {
-				approved.selectYard(target)
+				fixture.New(Options{Incus: incus}).teardown().SelectYard(approved, target)
 			}
 			for _, target := range targets {
-				if err := fixture.New(Options{Incus: incus, NetworkPolicy: &service}).observeTeardownYard(ctx, target, approved, false); err != nil {
+				if err := fixture.New(Options{Incus: incus, NetworkPolicy: &service}).teardown().Observe(ctx, target, approved); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -227,7 +228,7 @@ func TestFullTeardownFinishesAfterTheProjectWasLeft(t *testing.T) {
 			if test.earlier {
 				// It reported either this policy failure or the project after
 				// a complete policy cleanup.
-				_ = service.WithRemoval(ctx, *approved.networkRemoval(), func() error { remove(yard.Project); return nil })
+				_ = service.WithRemoval(ctx, *approved.NetworkRemoval(), func() error { remove(yard.Project); return nil })
 			} else {
 				before := yardnetworktest.Clone(host.Stored)
 				access := observed.ProjectConfig["restricted.networks.access"]
@@ -294,7 +295,7 @@ func TestTeardownFinishesAfterTheInstanceWasLeft(t *testing.T) {
 				}
 				orchestrator := &application.Orchestrator{Runner: runner, Clock: wallClock{}}
 				plan := confirmedAdapterFixture(t, orchestrator, domain.OperationPlan{OperationID: "instance-left"})
-				_, err = program.executeTeardown(t.Context(), orchestrator, loaded, plan, execution, io.Discard)
+				_, err = program.teardown().Execute(t.Context(), orchestrator, loaded, plan, execution, io.Discard)
 				return err
 			}
 			if err := teardown(); !errors.Is(err, failure) {

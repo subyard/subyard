@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -79,17 +80,17 @@ func TestIncusInstallationRetainsPreparedCommandEnvironment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			platform := program.initPlatform(loaded, nil)
+			platform := program.setupPlatform(loaded, nil)
 			arguments := []string{"run", "--label=two words '$HOME'", "--", "--yes"}
 			if scenario == "resource continuation" {
 				definition, _ := program.resources.Lookup("demo")
-				bootstrap, err := program.prepareResourceBootstrap(context.Background(), loaded, definition, arguments)
-				if err != nil || bootstrap == nil || bootstrap.init == nil {
+				bootstrap, err := program.setup().PrepareResourceBootstrap(context.Background(), loaded, definition, arguments)
+				if err != nil || bootstrap == nil || bootstrap.Init == nil {
 					t.Fatalf("prepare resource bootstrap: %v", err)
 				}
 				program.options.InitPlatform = nil
-				bootstrap.init.rebuildPlatform(program)
-				platform = bootstrap.init.platform
+				bootstrap.Init.RebuildPlatform(program.setup())
+				platform = bootstrap.Init.Platform
 			}
 			beforePID := os.Getpid()
 			operation := program.ensureOperationID()
@@ -114,7 +115,7 @@ func TestIncusInstallationRetainsPreparedCommandEnvironment(t *testing.T) {
 				t.Fatal("installer lost caller override")
 			}
 			if scenario == "resource continuation" {
-				runtime := platform.(reconcileruntime.Runtime)
+				runtime := nativeRuntime(platform)
 				if runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, arguments) {
 					t.Fatal("installer changed retained resource arguments")
 				}
@@ -168,25 +169,25 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			baseline, err := program.captureOwnerInputs(loaded, "", nil)
+			baseline, err := program.setup().CaptureInputs(loaded, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution := &initExecution{loaded: loaded, platform: runtime, inputBaseline: baseline, runtimePlan: runtimePlan, hookPlan: hooks, hookProjects: []domain.ProjectRecord{}}
-			execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment)
+			execution := &setup.Execution{Loaded: loaded, Platform: nativeSetup(runtime), InputBaseline: baseline, RuntimePlan: runtimePlan, HookPlan: hooks, HookProjects: []domain.ProjectRecord{}}
+			execution.HostID, execution.HostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, stage := range application.InitStages(loaded.Context) {
-				execution.approvedPlan.Steps = append(execution.approvedPlan.Steps, application.ReconcileStep{Stage: stage, Conditional: stage.ID != ports.ReconcileStageIncus})
+				execution.ApprovedPlan.Steps = append(execution.ApprovedPlan.Steps, application.ReconcileStep{Stage: stage, Conditional: stage.ID != ports.ReconcileStageIncus})
 			}
-			execution.plan = execution.approvedPlan
+			execution.Plan = execution.ApprovedPlan
 			// Exercise the same authorization transition as prepared init execution.
 			if err := program.prepareSudoPrivileges(context.Background(), io.Discard, 0, "init"); err != nil {
 				t.Fatal(err)
 			}
-			execution.rebuildPlatform(program)
-			attached := execution.platform.(reconcileruntime.Runtime)
+			execution.RebuildPlatform(program.setup())
+			attached := nativeRuntime(execution.Platform)
 			// The synthetic installer provides both server access and native ACL tools.
 			attached.ACLToolsAvailable = func() (bool, error) {
 				_, err := os.Stat(marker)
@@ -195,7 +196,7 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 				}
 				return err == nil, err
 			}
-			execution.platform = attached
+			execution.Platform = nativeSetup(attached)
 			if attached.RuntimePlan != runtimePlan || attached.HookPlan != hooks {
 				t.Fatal("native rebuild discarded approved plans")
 			}
@@ -204,11 +205,11 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 			if appoperation.StateDigest(beforeEnv) != appoperation.StateDigest(afterEnv) {
 				t.Fatal("authorization rebuilt business inputs rather than changing only its internal marker")
 			}
-			steps := execution.operationSteps()
+			steps := execution.OperationSteps()
 			if len(steps) < 2 || steps[0].ID != "init.stage.incus" || steps[1].DependsOn[0] != steps[0].ID {
 				t.Fatal("public steps omit Incus-before-publication dependency")
 			}
-			err = execution.run(context.Background(), program, io.Discard)
+			err = execution.Run(context.Background(), program.setup(), io.Discard)
 			if changed == "unchanged" {
 				if err == nil || !strings.Contains(err.Error(), `apply init stage "project"`) || !strings.Contains(err.Error(), "exit status 69") {
 					t.Fatalf("authorized parent did not reach later native stage: %v", err)
@@ -232,7 +233,7 @@ func TestIncusPrerequisiteRejectsInstallerDriftBeforeOwnerPublication(t *testing
 				}
 			}
 			if _, err := os.Stat(marker); err != nil {
-				t.Fatal(fmt.Errorf("approved installer did not execute: %w; refusal: %v", err, execution.checkBeforeInitWrites(context.Background(), program)))
+				t.Fatal(fmt.Errorf("approved installer did not execute: %w; refusal: %v", err, execution.CheckBeforeInitWrites(context.Background(), program.setup())))
 			}
 		})
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -1038,39 +1039,28 @@ func (runtime Runtime) bridgeOwner() ports.InstallationResourceOwner {
 	}
 }
 
-// BridgeConversion is init's assessment of the nested host bridge's IPv4 filter.
-type BridgeConversion int
-
-const (
-	BridgeConversionNone BridgeConversion = iota
-	// BridgeConversionPossible: the host is nested and the bridge could not be
-	// read, so the installer may still convert an owned bridge.
-	BridgeConversionPossible
-	BridgeConversionNeeded
-)
-
 // BridgeFirewallConversion reports whether init turns off the Incus IPv4
 // filter of the owned host bridge on a host inside a user namespace.
-func (runtime Runtime) BridgeFirewallConversion(ctx context.Context) (BridgeConversion, error) {
+func (runtime Runtime) BridgeFirewallConversion(ctx context.Context) (setup.BridgeConversion, error) {
 	if runtime.Incus == nil {
-		return BridgeConversionNone, nil
+		return setup.BridgeConversionNone, nil
 	}
 	nested, err := runtime.hostUsesUserNamespace()
 	if err != nil || !nested {
-		return BridgeConversionNone, err
+		return setup.BridgeConversionNone, err
 	}
 	if ready, err := runtime.incusReady(ctx); err != nil || !ready {
-		return BridgeConversionPossible, err
+		return setup.BridgeConversionPossible, err
 	}
 	name := runtime.hostBridge()
 	status, config, err := runtime.Incus.HostBridge(ctx, name)
 	if err != nil {
-		return BridgeConversionNone, err
+		return setup.BridgeConversionNone, err
 	}
 	if convert, _ := incusclient.AssessBridgeFirewall(name, status, config, runtime.bridgeOwner()); convert {
-		return BridgeConversionNeeded, nil
+		return setup.BridgeConversionNeeded, nil
 	}
-	return BridgeConversionNone, nil
+	return setup.BridgeConversionNone, nil
 }
 
 func versionAtLeast(current, minimum string) bool {
@@ -1199,6 +1189,20 @@ func (runtime Runtime) bridgeFirewallPreflight(ctx context.Context) error {
 	return refusal
 }
 
+// WithInitApproval binds the platform to an approved init plan.
+func (runtime Runtime) WithInitApproval(approval ports.InitApproval) Runtime {
+	runtime.RuntimePlan, _ = approval.Runtimes.(*ProfileRuntimePlan)
+	runtime.HookPlan, _ = approval.Hooks.(*ProjectHookPlan)
+	runtime.ApprovedPersist = approval.Persist
+	runtime.AdoptLegacyIntegrations = approval.LegacyIntegrations != ""
+	runtime.LegacyIntegrationFingerprint = approval.LegacyIntegrations
+	runtime.InitProfile, runtime.ProvisionProfile = approval.Profile, approval.ProvisionProfile
+	runtime.ResourceCommand, runtime.ResourceArguments = approval.ResourceCommand, slices.Clone(approval.ResourceArguments)
+	runtime.TeardownResources, runtime.TeardownArtifacts = slices.Clone(approval.Reset.Resources), approval.Reset.Artifacts
+	runtime.TeardownServices = approval.Reset.Services
+	return runtime
+}
+
 func (runtime Runtime) Teardown(ctx context.Context) error {
 	if runtime.TeardownResources == nil || runtime.TeardownArtifacts == nil {
 		return errors.New("approved exact reset teardown inventory is required")
@@ -1229,7 +1233,7 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 		return err
 	}
 	keepShared := "0"
-	if RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, 0, nil) {
+	if ports.RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, 0, nil) {
 		keepShared = "1"
 	}
 	services := runtime.TeardownServices
@@ -1265,7 +1269,7 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sharedRetained := RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, len(survivors), remaining)
+	sharedRetained := ports.RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, len(survivors), remaining)
 	for _, resource := range remaining {
 		index := slices.IndexFunc(runtime.TeardownResources, func(original ports.TeardownResource) bool {
 			return original.Kind == resource.Kind && original.Pool == resource.Pool && original.Name == resource.Name
@@ -1284,39 +1288,6 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	}
 	return nil
 
-}
-
-// RetainsShared reports whether a teardown of yard current keeps the shared
-// bridge, pool and host profile: another local yard is registered, the saved
-// network policy binds the yard to an address on the bridge, an Incus
-// instance survives, or anything but the default profile uses the bridge or
-// pool among resources.
-func RetainsShared(current string, registered []domain.Context, bound bool, survivors int, resources []ports.TeardownResource) bool {
-	if bound || survivors != 0 || HasOtherRegisteredLocalYard(current, registered) {
-		return true
-	}
-	for _, resource := range resources {
-		if resource.Kind == "pool" || resource.Kind == "network" {
-			for _, consumer := range resource.UsedBy {
-				if !strings.HasPrefix(consumer, "/1.0/profiles/default") {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// HasOtherRegisteredLocalYard reports a registered local yard other than
-// current and the default yard.
-func HasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
-	for _, yard := range yards {
-		if yard.AccessKind == domain.AccessLocal &&
-			yard.YardName != "default" && yard.YardName != current {
-			return true
-		}
-	}
-	return false
 }
 
 func (runtime Runtime) powerImportsConverged(ctx context.Context) (bool, error) {
@@ -1590,14 +1561,6 @@ func (runtime Runtime) testVMBackend(desired domain.DesiredPower) (*testvmsrunti
 	}, nil
 }
 
-// ExtrasDetach is the device loss of a pending extras stage. Unverified means
-// the instance could not be read: the stage then detaches any attached yx-*
-// device that no selected profile requests, and Devices is empty.
-type ExtrasDetach struct {
-	Devices    []string
-	Unverified bool
-}
-
 // ExtrasDetachPlanned names the Subyard-owned yx-* devices of the yard that the
 // extras stage detaches because no selected profile requests them, resolved as
 // 09-yard-extras.sh resolves them. This includes a device that only an operator
@@ -1605,17 +1568,17 @@ type ExtrasDetach struct {
 // declaration refusal is returned. A yard without an instance detaches nothing.
 // When the instance cannot be read, for example while Incus is stopped, the
 // result is unverified.
-func (runtime Runtime) ExtrasDetachPlanned(ctx context.Context) (ExtrasDetach, error) {
+func (runtime Runtime) ExtrasDetachPlanned(ctx context.Context) (setup.ExtrasDetach, error) {
 	requests, err := runtime.profileRequests()
 	if err != nil {
-		return ExtrasDetach{}, err
+		return setup.ExtrasDetach{}, err
 	}
 	instance, err := runtime.Incus.Instance(readOnlyProbeContext(ctx), runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
-		return ExtrasDetach{}, nil
+		return setup.ExtrasDetach{}, nil
 	}
 	if err != nil {
-		return ExtrasDetach{Unverified: true}, nil
+		return setup.ExtrasDetach{Unverified: true}, nil
 	}
 	// A source refusal belongs to the stage itself; its device is still named.
 	wanted, _, _ := runtime.extrasDevices(ports.ReconcileState{Instance: instance}, requests.extras, nil)
@@ -1625,7 +1588,7 @@ func (runtime Runtime) ExtrasDetachPlanned(ctx context.Context) (ExtrasDetach, e
 			detached = append(detached, name)
 		}
 	}
-	return ExtrasDetach{Devices: detached}, nil
+	return setup.ExtrasDetach{Devices: detached}, nil
 }
 
 func (runtime Runtime) extrasContext() (map[string]string, error) {

@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/sessions"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
@@ -76,6 +77,7 @@ type NativePorts interface {
 	YardStateWorker(environment []string) readiness.Worker
 	LocalAddresses() ([]netip.Addr, error)
 	CredentialMetadata(root string) ports.CredentialMetadataReader
+	TeardownProvenance() teardown.Provenance
 }
 
 // defaultNativePorts serves an Options without Native. Only the package's

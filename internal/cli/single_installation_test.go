@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -79,6 +81,30 @@ func TestColdFirstInitRefusesAnotherInstallationAfterAccessGrant(t *testing.T) {
 	}
 	if !slices.Equal(platform.applied, []ports.ReconcileStageID{ports.ReconcileStageIncus}) {
 		t.Fatalf("init applied %v, want only the Incus stage", platform.applied)
+	}
+}
+
+// The owner check precedes the argument error, and arguments that init cannot
+// read get none of a cold host's leniency.
+func TestInitPlanChecksTheOwnerBeforeItsArguments(t *testing.T) {
+	for _, test := range []struct {
+		granted bool
+		want    string
+	}{{false, domain.ErrIncusAccessDenied.Error()}, {true, `unknown option "--bogus"`}} {
+		cliFixture, root, environment, _ := newMigrateCLIFixture(t, false)
+		native := &installationProjectsIncus{grantedIncus: &grantedIncus{Incus: &testkit.Incus{}, granted: test.granted}}
+		program := cliFixture.New(Options{RepositoryRoot: root, Program: "yard", Environment: environment,
+			InitPlatform: newInitPlatformFixture(), Incus: native, Executor: native})
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := &rpcHandler{cli: program, loaded: loaded}
+		defer handler.closePlans()
+		_, err = handler.Handle(context.Background(), rpc.Call{Method: rpc.MethodOperationPlan, OperationID: "bogus", Params: json.RawMessage(`{"command":"init","arguments":["--bogus"]}`)}, nil)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("granted=%t: init plan = %v, want %q", test.granted, err, test.want)
+		}
 	}
 }
 

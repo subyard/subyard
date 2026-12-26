@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -387,7 +386,7 @@ func TestStrictNativeInspectorsAcceptTheStableYardIDMarker(t *testing.T) {
 	})
 	t.Run("stamped adopted project", func(t *testing.T) {
 		_, execution, fake := adoptionFixture(t)
-		runtime := execution.platform.(reconcileruntime.Runtime)
+		runtime := nativeRuntime(execution.Platform)
 		_, _, metadata, _, err := runtime.InspectYardAdoption(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -485,28 +484,6 @@ func TestYardIDsActivationSkipsAYardNamedLikeAnIDWithAWarning(t *testing.T) {
 	}
 	if loaded, err := owner.cli.loadNativeTargetContext(yardIDOne, home, nil, ""); err != nil || yards.LocalID(loaded.Context) != "" {
 		t.Fatalf("UUID-named yard = %v", err)
-	}
-}
-
-func TestHardCleanupRequiresTheInstancesOwnNameMarker(t *testing.T) {
-	yard := domain.Context{YardName: "work", IncusBridge: "subyard-br"}
-	own := map[string]string{"user.subyard.managed": "true", "user.subyard.name": "work", "user.subyard.bridge": "subyard-br"}
-	instance := ports.InstanceInfo{Config: maps.Clone(own), LocalConfig: maps.Clone(own)}
-	if err := hardCleanupOwnsInstance(yard, "", instance); err != nil {
-		t.Fatal(err)
-	}
-	// The name marker only inherited from a profile is not ownership.
-	delete(instance.LocalConfig, "user.subyard.name")
-	if err := hardCleanupOwnsInstance(yard, "", instance); err == nil {
-		t.Fatal("an inherited name marker passed the hard cleanup guard")
-	}
-	instance.LocalConfig["user.subyard.name"] = "work"
-	instance.Config[domain.YardIDKey], instance.LocalConfig[domain.YardIDKey] = yardIDTwo, yardIDTwo
-	if err := hardCleanupOwnsInstance(yard, yardIDOne, instance); err == nil {
-		t.Fatal("another yard ID passed the hard cleanup guard")
-	}
-	if err := hardCleanupOwnsInstance(yard, yardIDTwo, instance); err != nil {
-		t.Fatal(err)
 	}
 }
 

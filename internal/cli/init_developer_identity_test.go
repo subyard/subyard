@@ -7,6 +7,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -28,29 +29,29 @@ func TestIdentityPrerequisitePlanPassesOperationPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution := &initExecution{loaded: loaded, mode: initReconcile}
-	execution.hostID, execution.hostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment)
+	execution := &setup.Execution{Loaded: loaded, Mode: setup.Reconcile}
+	execution.HostID, execution.HostIDPending, err = configsync.ResolveHostID(loaded.Context.Paths.ConfigHome, loaded.Environment)
 	if err != nil {
 		t.Fatal(err)
 	}
 	runtime := reconcileruntime.Runtime{RepositoryRoot: "../..", Yard: loaded.Context, Incus: &testkit.Incus{}, Integrations: []profile.IntegrationDefinition{}, Profiles: []profile.Definition{{Name: "synthetic", Runtime: &profile.RuntimeHook{ActivationID: "synthetic-runtime", ProjectsChangedHooks: []string{"/usr/local/libexec/subyard/synthetic"}}}}}
-	execution.runtimePlan, err = runtime.DeferredIdentityRuntimes()
+	execution.RuntimePlan, err = runtime.DeferredIdentityRuntimes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution.hookPlan, err = runtime.PrepareProjectHooks(context.Background(), true)
+	execution.HookPlan, err = runtime.PrepareProjectHooks(context.Background(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution.hookPlan.CaptureOwnerProjects([]domain.ProjectRecord{{Schema: 1, ProjectID: "project", Name: "project", YardPath: "/srv/workspaces/project/src", SSHHost: "yard", Mode: domain.ProjectSync}})
-	runtime.HookPlan = execution.hookPlan
+	execution.HookPlan.CaptureOwnerProjects([]domain.ProjectRecord{{Schema: 1, ProjectID: "project", Name: "project", YardPath: "/srv/workspaces/project/src", SSHHost: "yard", Mode: domain.ProjectSync}})
+	runtime = nativeRuntime(nativeSetup(runtime).WithHookPlan(execution.HookPlan))
 	if err := runtime.PrepareProjectMetadata(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for _, stage := range application.InitStages(loaded.Context) {
-		execution.plan.Steps = append(execution.plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
+		execution.Plan.Steps = append(execution.Plan.Steps, application.ReconcileStep{Stage: stage, Conditional: true})
 	}
-	steps := identityPrerequisiteSteps(execution.operationSteps(), "project/yard", "rename developer and canonical home; preserve UID, GID and retained data")
+	steps := setup.IdentityPrerequisiteSteps(execution.OperationSteps(), "project/yard", "rename developer and canonical home; preserve UID, GID and retained data")
 	if err := domain.ValidateOperationSteps(steps); err != nil {
 		t.Fatal(err)
 	}
@@ -64,44 +65,6 @@ func TestIdentityPrerequisitePlanPassesOperationPolicy(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("composed identity plan omitted %s", expected)
-		}
-	}
-}
-
-func TestDeveloperIdentityMarkerCreatesPrivateAuthorityWithoutReplacingConcurrentFile(t *testing.T) {
-	root := testkit.TempDir(t)
-	path := config.DeveloperIdentityMarkerPath(root, "default")
-	content := []byte(`{"schema":1,"proof":"captured-private-completion-proof"}`)
-	snapshot, err := createDeveloperIdentityMarker(root, path, config.PersistentFileSnapshot{}, content)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !snapshot.Exists || snapshot.Identity.Mode&0777 != 0600 || string(snapshot.Content) != string(content) {
-		t.Fatal("marker publication lost exact private content or mode")
-	}
-	if _, err := createDeveloperIdentityMarker(root, path, config.PersistentFileSnapshot{}, []byte("foreign")); !errors.Is(err, config.ErrPersistentTargetStale) {
-		t.Fatalf("concurrent marker was not protected: %v", err)
-	}
-	current, err := config.ReadPersistentFileSnapshot(root, path)
-	if err != nil || string(current.Content) != string(content) || current.Identity != snapshot.Identity {
-		t.Fatal("concurrent creation changed the published authority", err)
-	}
-	if err := config.RemovePersistentFileSnapshot(root, path, snapshot); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestIdentityContinuationScope(t *testing.T) {
-	approved := []domain.OperationStep{{ID: "init.stage.provision", Target: "project/yard", Decision: domain.StepConditional}}
-	if err := identityContinuationScope(approved, approved); err != nil {
-		t.Fatal(err)
-	}
-	if err := identityContinuationScope(approved, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, changed := range []domain.OperationStep{{ID: "init.reset", Target: "project/yard"}, {ID: "init.stage.provision", Target: "foreign/yard"}} {
-		if err := identityContinuationScope(approved, []domain.OperationStep{changed}); !errors.Is(err, domain.ErrPlanStale) {
-			t.Fatalf("changed continuation admitted: %v", err)
 		}
 	}
 }
@@ -133,11 +96,11 @@ func TestIdentityContinuationProjectHookCountersAreDescriptive(t *testing.T) {
 	if approved.Observed == current.Observed || approved.Target != current.Target {
 		t.Fatal("hook counts changed resource identity or disappeared")
 	}
-	if err := identityContinuationScope([]domain.OperationStep{approved}, []domain.OperationStep{current}); err != nil {
+	if err := setup.IdentityContinuationScope([]domain.OperationStep{approved}, []domain.OperationStep{current}); err != nil {
 		t.Fatal(err)
 	}
 	current.ID = "init.new-resource"
-	if err := identityContinuationScope([]domain.OperationStep{approved}, []domain.OperationStep{current}); !errors.Is(err, domain.ErrPlanStale) {
+	if err := setup.IdentityContinuationScope([]domain.OperationStep{approved}, []domain.OperationStep{current}); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatal("new step admitted", err)
 	}
 }
@@ -163,7 +126,7 @@ func TestDeveloperIdentityAdmissionBindsSourceAndDesiredConfiguration(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			release, err := identityReleaseBinding(loaded.Context.Paths.ConfigHome)
+			release, err := setup.IdentityReleaseBinding(loaded.Context.Paths.ConfigHome)
 			if err != nil {
 				t.Fatal(err)
 			}

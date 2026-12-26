@@ -6,7 +6,6 @@ package lifecycle
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,28 +26,13 @@ type Execution struct {
 	// Observed is the target as first captured.
 	Observed *ports.InstanceInfo
 	// Owner is the installed account a stop approved.
-	Owner *Owner
+	Owner *domain.YardOwner
 	// Started anchors the physical start.
 	Started time.Time
 
 	status        string
 	vmCPUReady    bool
 	approvedSteps []domain.OperationStep
-}
-
-// Owner is the installed account. Physical session and owner-service guards
-// address it. Provisioning, resource scope and desired configuration retain
-// their own inputs.
-type Owner struct {
-	User     string
-	UID      int
-	Profiles string
-}
-
-// Apply addresses an adapter context to the account.
-func (owner Owner) Apply(values map[string]string) {
-	values["DEV_USER"], values["DEV_UID"] = owner.User, strconv.Itoa(owner.UID)
-	values["ENVIRONMENT_PROFILES"] = owner.Profiles
 }
 
 // Policy is the command policy of the action.
@@ -120,7 +104,7 @@ func (execution *Execution) Binding() string {
 		Action   string
 		Force    bool
 		Instance *ports.InstanceInfo
-		Owner    *Owner
+		Owner    *domain.YardOwner
 	}{execution.Action, execution.Force, execution.Observed, execution.Owner})
 }
 func (execution *Execution) Steps(yard domain.Context) []domain.OperationStep {

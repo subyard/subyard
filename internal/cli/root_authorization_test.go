@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -236,7 +237,7 @@ func TestRootRefusalsAreTyped(t *testing.T) {
 		fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{Exit: 1}).
 			On(testkit.Match{Tool: "sudo", Args: []string{"-v"}}, testkit.Reply{Exit: test.validate})
 		program := asRootless(fixture.New(Options{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}), test.terminal)
-		err := program.authorizeRootSteps(context.Background(), io.Discard, "init", []rootStep{{why: "change power"}})
+		err := program.authorizeRootSteps(context.Background(), io.Discard, "init", []setup.RootStep{{Why: "change power"}})
 		data, ok := rootRefusalData(err)
 		if !ok || len(data.Refusals) != 1 || data.Refusals[0].Source != "host" || data.Refusals[0].Code != test.code ||
 			data.Refusals[0].Text == "" || data.Refusals[0].Next == "" {

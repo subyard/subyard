@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -337,4 +338,49 @@ func (cli *CLI) runInstallationHistoryOwner(candidate releasetransition.ReleaseI
 		fmt.Fprintln(cli.options.Stdout, step)
 	}
 	return 0
+}
+
+// adoptionSource binds a yard adoption to the verified installed release.
+func (cli *CLI) adoptionSource(ctx context.Context, loaded config.Loaded) (string, error) {
+	options, available, err := cli.mutationGateReleaseOptions()
+	if err != nil {
+		return "", config.OwnerMetadataError("", "yard adoption installed release", "cannot verify installed release and protected history", "", err)
+	}
+	if !available {
+		return "", errors.New("yard adoption requires a verified installed release and completed protected history")
+	}
+	installation, err := uninstall.ReadInstallationFile(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), loaded.Context.Paths.DataHome, uint32(os.Getuid()))
+	if err != nil {
+		if uninstall.InstallationAbsent(err) {
+			return "", config.OwnerMetadataError(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), "runtime installation inventory", "source is missing (observed metadata unavailable); run yard migrate to assess runtime installation enrollment", "", err)
+		}
+		return "", err
+	}
+	identity, err := cli.installationIdentity(options.RuntimeRoot, loaded.Context.Paths.ConfigHome, true)
+	if err != nil {
+		return "", err
+	}
+	if err := installation.CheckRoots(identity.ConfigHome, identity.RuntimeRoot, identity.CacheRoot); err != nil {
+		return "", config.OwnerMetadataContext(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), "installation inventory", err)
+	}
+	if err := installation.CheckRuntimeScope(); err != nil {
+		return "", config.OwnerMetadataContext(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), "runtime installation inventory", err)
+	}
+	inspector := releaseruntime.NewSourceInspector(cli.options.RepositoryRoot, cli.options.Stderr)
+	defer inspector.Close()
+	configDir, tooling, err := inspector.InspectSourceTooling(ctx, options.RuntimeRoot, cli.options.RepositoryRoot)
+	if err != nil {
+		return "", config.OwnerMetadataError(options.RuntimeRoot, "yard adoption installed configuration assets", "cannot verify sealed installed configuration assets", "", err)
+	}
+	if current := filepath.Clean(loaded.Context.Paths.ConfigDir); current != configDir {
+		return "", config.OwnerMetadataError(options.RuntimeRoot, "yard adoption installed configuration assets", "configuration asset roots differ", "configDir: stored="+config.QuoteMetadataPath(configDir)+", current="+config.QuoteMetadataPath(current), nil)
+	}
+	proof, err := cli.inspectConfigSourceAdmission(ctx, inspector)
+	if err != nil {
+		return "", err
+	}
+	if proof.Metadata.Journal == nil || proof.Metadata.Journal.Checkpoint != releasetransition.JournalComplete {
+		return "", errors.New("finish the installed release transition before yard adoption")
+	}
+	return appoperation.StateDigest([]string{proof.Binding, tooling}), nil
 }

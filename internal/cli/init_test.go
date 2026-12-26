@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +17,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
-	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -188,7 +187,7 @@ func newInitPlatformFixture() *initPlatformFixture {
 
 func TestParseInitProfile(t *testing.T) {
 	request, err := parseInitArguments([]string{"--profile", "sample-service", "--yes"})
-	if err != nil || request.mode != initReconcile || request.profile != "sample-service" {
+	if err != nil || request.Mode != setup.Reconcile || request.Profile != "sample-service" {
 		t.Fatalf("unexpected init request: %#v err=%v", request, err)
 	}
 
@@ -207,104 +206,6 @@ func TestParseInitProfile(t *testing.T) {
 			_, err := parseInitArguments(test.arguments)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("parseInitArguments(%v) error=%v, want %q", test.arguments, err, test.want)
-			}
-		})
-	}
-}
-
-func TestInitExecutionBuildsTypedActionDelta(t *testing.T) {
-	for _, test := range []struct {
-		name      string
-		execution initExecution
-		action    domain.ActionID
-		changed   bool
-	}{
-		{name: "converged infrastructure retries hooks", execution: initExecution{mode: initReconcile, hooksApplicable: true}, action: "yard.init.project-hooks", changed: true},
-		{name: "stopped yard skips hooks", execution: initExecution{mode: initReconcile}, action: "yard.init.project-hooks"},
-		{
-			name: "pending reconcile",
-			execution: initExecution{mode: initReconcile, plan: application.ReconcilePlan{
-				Steps: []application.ReconcileStep{{Stage: application.ReconcileStage{ID: "fixture", Label: "apply fixture"}}},
-			}},
-			action: "yard.init.reconcile", changed: true,
-		},
-		{name: "pending host identity", execution: initExecution{mode: initReconcile, hostIDPending: true}, action: "yard.init.reconcile", changed: true},
-		{name: "configs converged", execution: initExecution{mode: initConfigs}, action: "yard.init.configs"},
-		{name: "configs changed", execution: initExecution{mode: initConfigs, configsChanged: true}, action: "yard.init.configs", changed: true},
-		{name: "reset", execution: initExecution{mode: initReset}, action: "yard.init.reset", changed: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			action, delta, err := test.execution.actionPlan()
-			if err != nil || action != test.action || delta.Changed != test.changed {
-				t.Fatalf("action=%q delta=%#v err=%v", action, delta, err)
-			}
-			if test.changed && len(delta.Consequences) == 0 {
-				t.Fatal("changed init action has no consequences")
-			}
-		})
-	}
-}
-
-func TestInitExecutionPlansForwardedSSHAgentBoundaryOnlyForPendingSSH(t *testing.T) {
-	sshStep := application.ReconcileStep{
-		Stage: application.ReconcileStage{ID: ports.ReconcileStageSSH, Label: "Set up SSH access"},
-	}
-	for _, test := range []struct {
-		name      string
-		execution initExecution
-		forward   bool
-		want      bool
-	}{
-		{
-			name: "pending SSH",
-			execution: initExecution{mode: initReconcile, plan: application.ReconcilePlan{
-				Steps: []application.ReconcileStep{sshStep},
-			}},
-			forward: true,
-			want:    true,
-		},
-		{
-			name: "reset",
-			execution: initExecution{mode: initReset, plan: application.ReconcilePlan{
-				Steps: []application.ReconcileStep{sshStep},
-			}},
-			forward: true,
-			want:    true,
-		},
-		{
-			name: "pending SSH without forwarding",
-			execution: initExecution{mode: initReconcile, plan: application.ReconcilePlan{
-				Steps: []application.ReconcileStep{sshStep},
-			}},
-		},
-		{
-			name: "converged SSH",
-			execution: initExecution{mode: initReconcile, plan: application.ReconcilePlan{
-				Steps: []application.ReconcileStep{{Stage: sshStep.Stage, Converged: true}},
-			}},
-			forward: true,
-		},
-		{name: "configs only", execution: initExecution{mode: initConfigs, configsChanged: true}, forward: true},
-		{name: "hooks only", execution: initExecution{mode: initReconcile, hooksApplicable: true}, forward: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			test.execution.loaded.Context.ForwardSSHAgent = test.forward
-			_, delta, err := test.execution.actionPlan()
-			if err != nil {
-				t.Fatal(err)
-			}
-			consequences := strings.Join(delta.Consequences, "\n")
-			for _, expected := range []string{
-				"git push",
-				"forwarded, write-enabled credential",
-				"No private key is copied",
-				"any process that can reach the forwarded agent can exercise it",
-				"agent ask-rules are a UX safeguard, not a security boundary",
-			} {
-				if strings.Contains(consequences, expected) != test.want {
-					t.Fatalf("forwarding consequence presence for %q = %v, want %v: %q",
-						expected, strings.Contains(consequences, expected), test.want, consequences)
-				}
 			}
 		})
 	}
@@ -332,10 +233,10 @@ func TestPrepareInitConfigsUsesReadOnlyConvergence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution, err := program.prepareInitExecution(
-				context.Background(), loaded, []string{"--configs"}, nil,
+			execution, err := program.setup().Prepare(
+				context.Background(), loaded, setup.Request{Mode: setup.Configs}, nil,
 			)
-			if err != nil || execution.configsChanged != test.changed {
+			if err != nil || execution.ConfigsChanged != test.changed {
 				t.Fatalf("execution=%#v err=%v", execution, err)
 			}
 		})
@@ -389,12 +290,12 @@ func TestPrepareInitValidatesEffectiveIncusProject(t *testing.T) {
 			if loaded.Context.IncusProject != test.project {
 				t.Fatalf("effective project=%q, want %q", loaded.Context.IncusProject, test.project)
 			}
-			execution, err := program.prepareInitExecution(context.Background(), loaded, nil, nil)
+			execution, err := program.setup().Prepare(context.Background(), loaded, setup.Request{}, nil)
 			if test.invalid {
 				if err == nil || !strings.Contains(err.Error(), "invalid effective INCUS_PROJECT") || execution != nil {
 					t.Fatalf("invalid project reached preparation: execution=%#v err=%v", execution, err)
 				}
-			} else if err != nil || execution.loaded.Context.IncusProject != test.project {
+			} else if err != nil || execution.Loaded.Context.IncusProject != test.project {
 				t.Fatalf("valid project was rejected or changed: err=%v", err)
 			}
 		})
@@ -602,8 +503,8 @@ func TestLoadInitProfileUsesShippedPresetForUnknownYard(t *testing.T) {
 		t.Fatalf("profile preset was not loaded for selected yard: %#v %#v", loaded.Context, loaded.Environment)
 	}
 	target := filepath.Join(root, "state", "yards", "custom-name", "config.env")
-	if bootstrap == nil || bootstrap.profile != "sample-service" || bootstrap.sourcePath != preset ||
-		bootstrap.targetPath != target || string(bootstrap.content) != content {
+	if bootstrap == nil || bootstrap.Profile != "sample-service" || bootstrap.SourcePath != preset ||
+		bootstrap.TargetPath != target || string(bootstrap.Content) != content {
 		t.Fatalf("unexpected bootstrap: %#v", bootstrap)
 	}
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
@@ -1464,46 +1365,6 @@ type initRecheckPlatformFixture struct {
 	observedLock  bool
 }
 
-func TestInitExecutionLockScopeBelongsToOneLiveExecution(t *testing.T) {
-	cliFixture := newFixture(t, withWorkingDir(""))
-	root, environment := cliFixture.Root, cliFixture.Environment
-	program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment})
-	loaded, err := program.loadContext("default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	execution := &initExecution{loaded: loaded}
-	ctx, unlock, err := execution.lock(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := ctx.Value(initExecutionLockKey{}).(*initExecutionBoundary)
-	first.assessed = true
-	other := &initExecution{loaded: loaded}
-	other.loaded.Context.YardName = "other"
-	otherCtx, otherUnlock, err := other.lock(ctx)
-	if err != nil {
-		unlock()
-		t.Fatal(err)
-	}
-	if otherCtx.Value(initExecutionLockKey{}) == first {
-		t.Fatal("another execution reused the lock or assessment")
-	}
-	otherUnlock()
-	unlock()
-	if first.active || first.assessed {
-		t.Fatal("released lock retained its assessment")
-	}
-	ctx, unlock, err = execution.lock(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	if ctx.Value(initExecutionLockKey{}) == first {
-		t.Fatal("expired context reused its lock scope")
-	}
-}
-
 func (fixture *initRecheckPlatformFixture) CheckStage(ctx context.Context, stage ports.ReconcileStageID) (bool, error) {
 	if fixture.lateExpansion && stage == ports.ReconcileStageProject {
 		fd, err := unix.Open(fixture.lockPath, unix.O_RDWR|unix.O_CLOEXEC, 0)
@@ -1606,24 +1467,24 @@ func TestPreparedEmptyInitSkipsDispatchAfterLockedRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			execution := prepared.initExecution
-			execution.hookPlan = runtime.HookPlan
+			execution.HookPlan = runtime.HookPlan
 			store, err := state.OpenProjectsReadOnly(loaded.Context.Paths.StateDir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution.hookProjects, err = store.List(context.Background())
+			execution.HookProjects, err = store.List(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(execution.hookProjects) != 0 {
+			if len(execution.HookProjects) != 0 {
 				t.Fatal("fixture unexpectedly registered projects")
 			}
-			runtime.HookPlan.CaptureOwnerProjects(execution.hookProjects)
+			runtime.HookPlan.CaptureOwnerProjects(execution.HookProjects)
 			if err := runtime.PrepareProjectMetadata(context.Background()); err != nil || len(native.ExecCalls) != 1 {
 				t.Fatalf("empty owner set acquired metadata probes: calls=%d err=%v", len(native.ExecCalls), err)
 			}
-			execution.hooksApplicable, err = execution.projectHooksApplicable(context.Background(), program, true)
-			if err != nil || execution.hooksApplicable {
+			execution.HooksApplicable, err = execution.ProjectHooksApplicable(context.Background(), program.setup(), true)
+			if err != nil || execution.HooksApplicable {
 				t.Fatalf("empty native plan requires dispatch: %v", err)
 			}
 			// The effectful closure also owns the post-effect release gate. An
@@ -1661,67 +1522,10 @@ func TestPreparedEmptyInitSkipsDispatchAfterLockedRefresh(t *testing.T) {
 			// Direct callers, repair completion, and injected platforms without
 			// native plans retain their existing applicability behavior.
 			platform.hooksApplicable = true
-			if applicable, err := execution.projectHooksApplicable(context.Background(), program, false); err != nil || !applicable {
+			if applicable, err := execution.ProjectHooksApplicable(context.Background(), program.setup(), false); err != nil || !applicable {
 				t.Fatalf("unlocked fallback omitted hooks: applicable=%t err=%v", applicable, err)
 			}
 		})
-	}
-}
-
-// The init plan names each owned extras device the pending extras stage
-// detaches, and renders an extras diagnostic of a converged VM yard stage as
-// observed state.
-func TestInitPlanDisclosesExtrasDetachAndDiagnostics(t *testing.T) {
-	extras := application.ReconcileStage{ID: ports.ReconcileStageExtras, Label: "yard extras"}
-	execution := &initExecution{mode: initReconcile, loaded: config.Loaded{Context: domain.Context{YardName: "box", IncusProject: "subyard-box", YardInstanceName: "yard-box"}}}
-	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: extras, Diagnostic: `YARD_DEVICES entry "kvm" in /p/profile.conf is not applicable to VM yards`}}}
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{Devices: []string{"yx-dev-dri-renderD128", "yx-dev-fuse"}}
-	steps := execution.operationSteps()
-	index := slices.IndexFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.extras" })
-	if index < 0 {
-		t.Fatalf("plan lacks the extras stage: %#v", steps)
-	}
-	step := steps[index]
-	if step.Consequence != "yard box: detaches devices no selected profile requests: yx-dev-dri-renderD128 yx-dev-fuse" ||
-		step.Observed != "not converged" || step.Decision != domain.StepApply {
-		t.Fatalf("extras step = %#v", step)
-	}
-	// An unreadable instance discloses the generic loss.
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{Unverified: true}
-	if step := execution.operationSteps()[index]; step.Consequence != "yard box: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)" {
-		t.Fatalf("unverified extras step = %#v", step)
-	}
-	// Many long device names stay within the step text bound.
-	var many []string
-	for index := range 25 {
-		many = append(many, fmt.Sprintf("yx-%s-%02d", strings.Repeat("long-mount-name", 3), index))
-	}
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{Devices: many}
-	step = execution.operationSteps()[index]
-	step.DependsOn = nil
-	if err := domain.ValidateOperationSteps([]domain.OperationStep{step}); err != nil {
-		t.Fatalf("bounded step refused: %v", err)
-	}
-	if consequence := step.Consequence; len(consequence) > 512 || !strings.Contains(consequence, many[0]) || !regexp.MustCompile(` and \d+ more$`).MatchString(consequence) {
-		t.Fatalf("unbounded consequence %q", consequence)
-	}
-	execution.extrasDetach = reconcileruntime.ExtrasDetach{}
-	// Many VM not-applicable diagnostics stay within the step text bound too.
-	var diagnostics []string
-	for index := range 12 {
-		diagnostics = append(diagnostics, fmt.Sprintf(`YARD_DEVICES entry "kvm" in /srv/%s-%02d/profile.conf is not applicable to VM yards`, strings.Repeat("profile-path", 3), index))
-	}
-	execution.plan.Steps[0].Converged, execution.plan.Steps[0].Diagnostic = true, strings.Join(diagnostics, "; ")
-	step = execution.operationSteps()[index]
-	step.DependsOn = nil
-	if err := domain.ValidateOperationSteps([]domain.OperationStep{step}); err != nil || !strings.HasPrefix(step.Observed, "converged; "+diagnostics[0]) ||
-		!regexp.MustCompile(` and \d+ more$`).MatchString(step.Observed) {
-		t.Fatalf("unbounded diagnostics %q: %v", step.Observed, err)
-	}
-	execution.plan.Steps[0].Diagnostic = `YARD_DEVICES entry "kvm" in /p/profile.conf is not applicable to VM yards`
-	step = execution.operationSteps()[index]
-	if step.Consequence != "yard extras" || step.Observed != `converged; YARD_DEVICES entry "kvm" in /p/profile.conf is not applicable to VM yards` {
-		t.Fatalf("converged extras step = %#v", step)
 	}
 }
 
@@ -1735,18 +1539,18 @@ func TestInitExtrasDetachPreviewReadsNoIncusOnColdHost(t *testing.T) {
 	incus := &testkit.Incus{Err: errors.New("dial unix /var/lib/incus/unix.socket: connect: no such file or directory")}
 	runtime := reconcileruntime.Runtime{RepositoryRoot: root, Incus: incus, HostDeviceRoot: devices,
 		Yard: domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}}
-	execution := &initExecution{mode: initReconcile}
-	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: incusStage}, {Stage: extrasStage, Conditional: true}}}
+	execution := &setup.Execution{Mode: setup.Reconcile}
+	execution.Plan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: incusStage}, {Stage: extrasStage, Conditional: true}}}
 	// The unreadable instance discloses the generic loss, since a deselected
 	// profile's device can remain attached.
-	if err := execution.assessExtrasDetach(context.Background(), runtime); err != nil || len(execution.extrasDetach.Devices) != 0 || !execution.extrasDetach.Unverified {
-		t.Fatalf("cold init detach preview = %#v, %v", execution.extrasDetach, err)
+	if err := execution.AssessExtrasDetach(context.Background(), nativeSetup(runtime)); err != nil || len(execution.ExtrasDetach.Devices) != 0 || !execution.ExtrasDetach.Unverified {
+		t.Fatalf("cold init detach preview = %#v, %v", execution.ExtrasDetach, err)
 	}
 	// A leftover instance of a yard being registered is inspected too.
-	incus.Err, execution.bootstrap = nil, &initBootstrap{}
+	incus.Err, execution.Bootstrap = nil, &setup.Draft{}
 	incus.Instances = map[string]ports.InstanceInfo{"subyard/yard": {Name: "yard", Project: "subyard", LocalDevices: map[string]map[string]string{"yx-dev-kvm": {}}}}
-	if err := execution.assessExtrasDetach(context.Background(), runtime); err != nil || execution.extrasDetach.Unverified || strings.Join(execution.extrasDetach.Devices, " ") != "yx-dev-kvm" {
-		t.Fatalf("leftover instance detach = %#v, %v", execution.extrasDetach, err)
+	if err := execution.AssessExtrasDetach(context.Background(), nativeSetup(runtime)); err != nil || execution.ExtrasDetach.Unverified || strings.Join(execution.ExtrasDetach.Devices, " ") != "yx-dev-kvm" {
+		t.Fatalf("leftover instance detach = %#v, %v", execution.ExtrasDetach, err)
 	}
 	// A declaration refusal refuses planning even when Incus is unreadable.
 	incus.Err = errors.New("Incus is stopped")
@@ -1755,7 +1559,7 @@ func TestInitExtrasDetachPreviewReadsNoIncusOnColdHost(t *testing.T) {
 	}
 	writeCLIFile(t, filepath.Join(root, "config", "profiles", "bad", "profile.conf"), "YARD_DEVICES='tape'\n", 0o600)
 	runtime.Environment = []string{"ENVIRONMENT_PROFILES=bad"}
-	if err := execution.assessExtrasDetach(context.Background(), runtime); err == nil || !strings.Contains(err.Error(), `invalid YARD_DEVICES entry "tape"`) {
+	if err := execution.AssessExtrasDetach(context.Background(), nativeSetup(runtime)); err == nil || !strings.Contains(err.Error(), `invalid YARD_DEVICES entry "tape"`) {
 		t.Fatalf("declaration refusal hidden: %v", err)
 	}
 }
@@ -1880,27 +1684,5 @@ func TestInitRefreshesProfilesOnEveryInitAsWarningOnly(t *testing.T) {
 		Environment: environment, WorkingDir: root, Stdout: io.Discard, Stderr: io.Discard, InitPlatform: platform})
 	if code := program.Run(context.Background()); code != 0 || platform.profileRefreshes != 3 {
 		t.Fatalf("init --configs: code=%d refreshes=%d", code, platform.profileRefreshes)
-	}
-}
-
-// The init plan names each route mount the pending instance stage removes, and
-// why a VM yard restarts for it, and the undeclared core kvm device it detaches.
-func TestInitPlanDisclosesRouteMountRemoval(t *testing.T) {
-	instance := application.ReconcileStage{ID: ports.ReconcileStageInstance, Label: "yard instance"}
-	execution := &initExecution{mode: initReconcile, loaded: config.Loaded{Context: domain.Context{YardName: "box", YardKind: domain.YardVM, IncusProject: "subyard-box", YardInstanceName: "yard-box"}}}
-	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: instance}}}
-	execution.routeRemoval = []string{"subyard-e2e-routes"}
-	steps := execution.operationSteps()
-	index := slices.IndexFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.instance" })
-	if index < 0 || steps[index].Consequence != "yard instance. yard box: removes route mounts no selected profile declares: subyard-e2e-routes; a running VM yard restarts to remove them" {
-		t.Fatalf("instance step = %#v", steps)
-	}
-	execution.loaded.Context.YardKind = domain.YardContainer
-	if step := execution.operationSteps()[index]; strings.Contains(step.Consequence, "restarts") || !strings.Contains(step.Consequence, "subyard-e2e-routes") {
-		t.Fatalf("container instance step = %#v", step)
-	}
-	execution.routeRemoval, execution.kvmDetach = nil, true
-	if step := execution.operationSteps()[index]; step.Consequence != "yard instance. yard box: detaches the core /dev/kvm device kvm (only NESTED_E2E_VMS uses it); a profile's YARD_DEVICES=kvm keeps its own yx-dev-kvm; processes that opened it keep it until they exit" {
-		t.Fatalf("core KVM detach step = %#v", step)
 	}
 }

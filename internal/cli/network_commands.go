@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/networkruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -357,7 +358,7 @@ func networkYards(contexts []domain.Context) []yardnetwork.Yard {
 	return yards
 }
 
-func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *setup.Draft) error {
 	if prepared.Loaded.Context.AccessKind != domain.AccessLocal {
 		return errors.New("network policy requires the local owner host")
 	}

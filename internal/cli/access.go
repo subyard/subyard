@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -127,7 +128,7 @@ func (cli *CLI) printAccess(list accessList, machine bool) {
 	}
 }
 
-func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareAccess(ctx context.Context, _ *setup.Draft) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
 	request, err := grammar.ParseAccess(prepared.Arguments)
 	if err != nil {

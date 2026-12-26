@@ -9,6 +9,7 @@ import (
 	"maps"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/application/installation"
 	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
@@ -58,7 +59,7 @@ func (cli *CLI) runInstallationCheck(ctx context.Context, explicit bool, argumen
 	trust := cli.sshTrust(installation.DataHome(sources), false)
 	trust.ReadOnly = true
 	defer trust.Close()
-	report, err := application.InspectConformance(cli.installationCheck(sources, command).Sections(withSSHTrust(ctx, trust)))
+	report, err := application.InspectConformance(cli.installationCheck(sources, command).Sections(trust.Attach(ctx)))
 	if err == nil {
 		if structured {
 			err = json.NewEncoder(cli.options.Stdout).Encode(report)
@@ -83,7 +84,7 @@ func (cli *CLI) installationCheck(sources, command map[string]string) installati
 		YardRefusal: func(home, name string, err error) (string, string) {
 			return (settings.ProspectiveError{Home: home, Cause: err}).Error(), config.SourceRetry(home, name, err)
 		},
-		LegacyInputs: settings.LegacyInputsAt, ConfigTree: configTreeRefusals, CleanupJournals: inspectHardCleanupJournals,
+		LegacyInputs: settings.LegacyInputsAt, ConfigTree: configTreeRefusals, CleanupJournals: cleanup.InspectJournals,
 		Release: func() (func(context.Context) []domain.Inspected, error) {
 			options, available, err := cli.mutationGateReleaseOptions()
 			if err == nil && !available {

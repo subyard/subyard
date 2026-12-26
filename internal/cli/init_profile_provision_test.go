@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
@@ -140,15 +141,15 @@ func TestInitProfileDefersOnlyUnavailableInstanceAssessment(t *testing.T) {
 	cli, loaded, path, _ := provisionEndpointFixture(t)
 	incus := cli.options.Incus.(*testkit.Incus)
 	incus.Err = ports.ErrIncusUnavailable
-	execution := &initExecution{loaded: loaded, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}}}}}
+	execution := &setup.Execution{RequestedProfile: "sample", Loaded: loaded, Plan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}}}}}
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cli.prepareInitProfileProvision(context.Background(), loaded, execution, []string{"--profile", "sample"}); err != nil {
+	if err := cli.setup().PrepareProvision(context.Background(), loaded, execution); err != nil {
 		t.Fatalf("blocked recoverable init: %v", err)
 	}
-	_, err = cli.executeInitProfileProvision(context.Background(), execution, &application.Orchestrator{}, domain.OperationPlan{}, &bytes.Buffer{})
+	_, err = cli.setup().RunProvision(context.Background(), execution, &application.Orchestrator{}, domain.OperationPlan{}, &bytes.Buffer{})
 	if !errors.Is(err, ports.ErrIncusUnavailable) {
 		t.Fatalf("did not require instance check after reconciliation: %v", err)
 	}
@@ -156,8 +157,8 @@ func TestInitProfileDefersOnlyUnavailableInstanceAssessment(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("persisted endpoint without instance ownership check")
 	}
-	execution.profileProvision.Endpoint.ReadAddresses = func() ([]resource.OwnerIPv4, error) { return nil, nil }
-	if err := cli.observeInitProfileProvision(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
+	execution.ProfileProvision.Endpoint.ReadAddresses = func() ([]resource.OwnerIPv4, error) { return nil, nil }
+	if err := cli.setup().ObserveProvision(context.Background(), execution); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("deferred address stale check: %v", err)
 	}
 }

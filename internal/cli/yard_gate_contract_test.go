@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"go/ast"
 	"go/parser"
@@ -36,8 +37,8 @@ func TestCommandSubjectVerdicts(t *testing.T) {
 		name    string
 		subject releasegate.Subject
 	}{
-		{"plain init", initSubject(initArguments{mode: initReconcile})},
-		{"init --configs", initSubject(initArguments{mode: initConfigs})},
+		{"plain init", initSubject(setup.Request{Mode: setup.Reconcile})},
+		{"init --configs", initSubject(setup.Request{Mode: setup.Configs})},
 		{"local yard setting", configAuthoringSubject("selected", []settings.Request{{Scope: "yard"}})},
 		{"local host setting", configAuthoringSubject("selected", []settings.Request{{Scope: "host"}})},
 		{"Git setting", configAuthoringSubject("selected", []settings.Request{{Scope: "yard", Git: true}})},

@@ -46,9 +46,9 @@ func (cli *CLI) observeNativeOwner(ctx context.Context, loaded config.Loaded) (m
 // reconcile mode too: it defers here, and its own native assessment refuses
 // later without access. --configs and --reset run no
 // Incus stage, so they never defer.
-func (cli *CLI) observeInitNativeOwner(ctx context.Context, loaded config.Loaded, arguments []string) (map[string]string, error) {
+func (cli *CLI) observeInitNativeOwner(ctx context.Context, loaded config.Loaded, reconcile bool) (map[string]string, error) {
 	owners, err := cli.observeNativeOwner(ctx, loaded)
-	if request, parseErr := parseInitArguments(arguments); parseErr == nil && request.mode == initReconcile &&
+	if reconcile &&
 		errors.Is(err, domain.ErrIncusAccessDenied) && cli.coldInstallation() {
 		return nil, nil
 	}

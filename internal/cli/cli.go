@@ -37,6 +37,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
@@ -371,7 +372,7 @@ func (cli *CLI) mutationGateReleaseOptions() (migration.ReleaseOptions, bool, er
 		return migration.ReleaseOptions{}, false,
 			errors.New("mutation gate runtime root must be an absolute non-root path")
 	}
-	runtimeRoot = runtimeRootForRepository(cli.options.RepositoryRoot, filepath.Clean(runtimeRoot))
+	runtimeRoot = uninstall.RuntimeRootOf(cli.options.RepositoryRoot, filepath.Clean(runtimeRoot))
 	return migration.ReleaseOptions{
 		RegistryPath:   filepath.Join(cli.options.RepositoryRoot, "config", "migrations.json"),
 		RepositoryRoot: cli.options.RepositoryRoot,
@@ -1505,14 +1506,6 @@ func (cli *CLI) freshMigrationEnvironment(
 	}
 	environment["SUBYARD_REPOSITORY_ROOT"] = repositoryRoot
 	return environment
-}
-
-func runtimeRootForRepository(repositoryRoot, fallback string) string {
-	releases := filepath.Dir(filepath.Clean(repositoryRoot))
-	if filepath.Base(releases) == "releases" {
-		return filepath.Dir(releases)
-	}
-	return filepath.Clean(fallback)
 }
 
 func (cli *CLI) handlerEnvironment(name, arg0 string) map[string]string {
@@ -2841,7 +2834,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			request, err := parseInitArguments(params.Arguments)
 			if params.Command != "init" || !params.Exact || params.Source != nil || params.Export != nil ||
 				!domain.SafeName(*params.TargetYard) || *params.TargetYard == "default" ||
-				err != nil || request.profile == "" {
+				err != nil || request.Profile == "" {
 				return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "targetYard requires exact init with a profile and a safe non-default yard name"}
 			}
 		}
@@ -2852,7 +2845,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		var err error
 		operationCLI := handler.cli.rpcOperation(call.OperationID)
 		operationLoaded := handler.loaded
-		var bootstrap *initBootstrap
+		var bootstrap *setup.Draft
 		if operationCLI.declaredServiceCommand(definition) {
 			target, selectionErr := operationCLI.selectServiceInvocation(ctx, definition, params.Arguments)
 			if selectionErr != nil {
