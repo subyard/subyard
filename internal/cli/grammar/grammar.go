@@ -72,8 +72,12 @@ func ParseGlobals(arguments []string, inheritedYard string) (Globals, error) {
 }
 
 // selectYard records a selected yard. Naming the same yard again is harmless;
-// two different yards are refused.
+// two different yards are refused, and so is an empty name, such as an unset
+// shell variable, which must not mean the default yard.
 func (globals *Globals) selectYard(yard string) error {
+	if yard == "" {
+		return errors.New("the yard name is empty; name a yard or leave the option out")
+	}
 	if globals.Explicit && globals.Yard != yard {
 		return fmt.Errorf("two yards are selected: %q and %q; name one", globals.Yard, yard)
 	}
@@ -142,9 +146,6 @@ scan:
 			positional = append(positional, argument)
 		}
 		kept = append(kept, arguments[index])
-	}
-	if globals.Yard == "" {
-		globals.Yard = "default"
 	}
 	globals.Rest = append(kept, arguments[index:]...)
 	return nil

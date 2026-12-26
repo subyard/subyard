@@ -179,7 +179,7 @@ func TestProjectCommandRefusals(t *testing.T) {
 		{args: "sync src/fresh/README", want: "prepare sync: not a directory: src/fresh/README", code: 1},
 		{args: "sync src/fresh --name ..", want: `prepare sync: invalid project name ".."; choose a safe name with --name`, usage: true},
 		{args: "sync src/fresh @ghost", want: `prepare sync: unknown yard "ghost"`, code: 1},
-		{args: "-Y default sync src/fresh @named", want: "prepare sync: conflicting yard: context is -Y default but @named was given", code: 1},
+		{args: "-Y default sync src/fresh @named", want: "prepare sync: conflicting yard: context is -Y default but @named was given", code: 2},
 		{args: "sync src/spread", want: "prepare sync: this path is already in multiple yards (default named) — pick one with @<yard> or -Y <yard>"},
 		{args: "sync src/fresh --target ../x", want: `prepare sync: invalid project target "../x"`, code: 1},
 		{args: "sync src/fresh --target ghost", want: `prepare sync: project target "ghost" is not active on yard "default"`, code: 1},

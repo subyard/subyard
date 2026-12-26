@@ -85,7 +85,7 @@ var specs = map[string]Spec{
 	"up":          {only(VerbWrite), options("--rebuild")},
 	"down":        {only(VerbWrite), options()},
 	"info":        {only(VerbRead), options()},
-	"yards":       {only(VerbRead), options("--verbose", "--json")},
+	"yards":       {only(VerbRead), options("-v", "--verbose", "--json")},
 	"rename":      {only(VerbEarly), options("read:--check")},
 	"host":        {map[string]string{"add": VerbWrite, "list": VerbRead, "rename": VerbWrite, "remove": VerbWrite, "repair": VerbWrite}, options("value:--source-host-id")},
 	"remote":      {verbs(VerbWrite, "add", "repair-key", "remove", "list"), options("value:--yard")},

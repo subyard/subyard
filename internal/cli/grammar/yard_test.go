@@ -37,7 +37,6 @@ func TestYardAfterCommand(t *testing.T) {
 		{"@work stop --yard=work", "work", "stop"},
 		{"-Y work -Y work stop", "work", "stop"},
 		{"uninstall -Y work", "work", "uninstall"},
-		{"status --yard=", "default", "status"},
 		{"version -Y work", "work", "version"},
 		{"config -Y work show SSH_PORT", "work", "config show SSH_PORT"},
 		{"config show SSH_PORT -Y work", "work", "config show SSH_PORT"},
@@ -75,6 +74,8 @@ func TestYardAfterCommand(t *testing.T) {
 		{line: "@work teardown -Y home"},
 		{line: "-Y work -Y home status"},
 		{line: "status -Y"},
+		{line: "status --yard="},
+		{line: "--yard= status"},
 		{line: "shell -Y -- tool"},
 	} {
 		globals, err := ParseGlobals(strings.Fields(test.line), "")
@@ -88,8 +89,7 @@ func TestYardAfterCommand(t *testing.T) {
 			}
 			continue
 		}
-		selected := test.yard != "default" || slices.Contains(strings.Fields(test.line), "--yard=")
-		if got := strings.Join(globals.Rest, " "); globals.Yard != test.yard || got != test.rest || globals.Explicit != selected {
+		if got := strings.Join(globals.Rest, " "); globals.Yard != test.yard || got != test.rest || globals.Explicit != (test.yard != "default") {
 			t.Errorf("%s: yard %q explicit %t rest %q, want %q %q", test.line, globals.Yard, globals.Explicit, got, test.yard, test.rest)
 		}
 	}

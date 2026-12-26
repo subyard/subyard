@@ -26,7 +26,9 @@
   `yard -Y work status`, and shell completion offers yard names there. Naming two different yards in one
   command is refused, also when both stand in front; before, the last one was used. Arguments behind `--`,
   of `yard usage` and behind the verb of a profile resource such as `yard emu run` stay with the inner
-  program.
+  program. `emu run`, `emu acquire` and `emu view` have their own `--yard` label, so name the yard before
+  the verb there: `yard emu -Y work run`.
+- An empty yard name, such as `-Y "$NAME"` with `NAME` unset, is refused. Before, it meant the default yard.
 
 ### One plan for a pull of shared settings
 
