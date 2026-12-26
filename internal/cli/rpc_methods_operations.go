@@ -106,7 +106,10 @@ func (handler *rpcHandler) planOperation(ctx context.Context, call rpc.Call) (an
 		if selectionErr != nil {
 			return nil, preparationRPCError(definition, selectionErr)
 		}
-		operationCLI.serviceRemote, operationCLI.serviceExpectedOwner, operationCLI.serviceSelection = target.remote, target.expectedOwner, target.selection
+		if target.remote != nil {
+			return nil, &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "request the service operation on its owner host"}
+		}
+		operationCLI.serviceSelection = target.selection
 		yard := target.yard
 		params.Arguments = target.arguments
 		if domain.SafeName(yard) {

@@ -49,12 +49,11 @@ config/profiles/<profile>/
   └── resources/<resource>/             profile-owned lifecycle mechanics
 ```
 
-The `application/` packages hold use cases behind ports and reach no adapter, directly or through
-another package. `internal/cli` parses, prints and composes them, serves Yard RPC (`rpc_server.go`
-dispatches, `rpc_methods_*.go` hold the longer methods) and holds the [release activation
-owners](reference/decisions-and-glossary.md#go-package-layers); `internal/wiring` builds the native
-adapters and only the commands import it. `internal/yardnetwork` is a domain package with its own
-host ports, so the `application/` packages may use it directly.
+[Go package layers](reference/decisions-and-glossary.md#go-package-layers) records what each layer owns
+and what stays in `internal/cli`. Yard RPC is served by `internal/cli/rpc_server.go`, which dispatches,
+and `internal/cli/rpc_methods_*.go`, which hold the longer methods. Only the commands import
+`internal/wiring`. `internal/yardnetwork` is a domain package with its own host ports, so the
+`application/` packages may use it directly.
 
 The Go engine owns global yard selection, validated config, operation identity/audit, remote-plane
 selection, project state/resolution, read-only status/inventory, credential DAG decisions, official

@@ -328,21 +328,7 @@ esac
 		t.Fatal("cancelled resource command did not return")
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		allStopped := true
-		for _, pid := range pids {
-			status, statusErr := os.ReadFile("/proc/" + pid + "/status")
-			if statusErr == nil && !strings.Contains(string(status), "\nState:\tZ") {
-				allStopped = false
-			}
-		}
-		if allStopped {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("resource process group still has a live member: pids %s", strings.Join(pids, ", "))
+	assertNoLiveProcesses(t, pids)
 }
 
 func TestResourceSessionCancellationRestoresTerminalAndReapsGroup(t *testing.T) {
