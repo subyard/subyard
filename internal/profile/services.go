@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
@@ -270,9 +270,7 @@ func runInitRefresh(ctx context.Context, root string, definitions []Definition, 
 		command.Dir = root
 		command.Env = serviceEnvironment(definition, yard, environment)
 		command.Stdout, command.Stderr = stdout, stderr
-		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-		command.WaitDelay = time.Second
+		childwork.Probe(command)
 		err := command.Run()
 		if err != nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("stopped after %s", timeout)

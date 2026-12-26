@@ -2559,9 +2559,9 @@ func (runtime Runtime) observeProfileServices(ctx context.Context, postApply boo
 	if state.InstanceFound && strings.EqualFold(state.Instance.Status, "stopped") && instanceIntentionallyStopped(state.Instance) {
 		environment["SUBYARD_PROFILE_STOPPED"] = "1"
 	}
-	output := &profileRuntimeBoundedBuffer{limit: 256}
+	output := &childwork.BoundedOutput{Limit: 256}
 	err = runtime.runScriptEnvironment(ctx, output, environment, "profile-services.sh", "--check")
-	return profileServiceObservation(output.String(), output.exceeded, err)
+	return profileServiceObservation(output.String(), output.Overflow, err)
 }
 
 func profileServiceObservation(output string, exceeded bool, err error) (ports.ReconcileStageObservation, error) {
@@ -2619,9 +2619,9 @@ func (runtime Runtime) ProfileServicePostApplyConverged(ctx context.Context, nam
 
 func (runtime Runtime) scopedProfileServiceObservation(ctx context.Context, name string, environment map[string]string) (ports.ReconcileStageObservation, error) {
 	ctx = readOnlyProbeContext(ctx)
-	output := &profileRuntimeBoundedBuffer{limit: 256}
+	output := &childwork.BoundedOutput{Limit: 256}
 	err := runtime.runScriptEnvironment(ctx, output, environment, "profile-services.sh", "--check", name)
-	return profileServiceObservation(output.String(), output.exceeded, err)
+	return profileServiceObservation(output.String(), output.Overflow, err)
 }
 
 func (runtime Runtime) ApplyProfileService(ctx context.Context, name string, artifacts []ports.TeardownArtifact) error {

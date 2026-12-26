@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -182,12 +183,31 @@ func TestSealVerifiedEngineRetriesOnlyBusy(t *testing.T) {
 	}
 }
 
-func TestCandidateResponseBufferIsBoundedWhileWriting(t *testing.T) {
-	var output boundedResponseBuffer
-	payload := bytes.Repeat([]byte("x"), 2*maximumCandidateResponseBytes)
-	written, err := output.Write(payload)
-	if err != nil || written != len(payload) || output.Len() != maximumCandidateResponseBytes+1 {
-		t.Fatalf("bounded response write=%d len=%d err=%v", written, output.Len(), err)
+func TestCandidateResponseIsBoundedWhileReading(t *testing.T) {
+	root := testkit.TempDir(t)
+	candidate := writeRuntimeCandidatePayload(t, root, `#!/bin/sh
+case "${1:-}" in
+  --version) printf 'yard-engine 1.2.3\n' ;;
+  _release-transition) cat >/dev/null; head -c 67108864 /dev/zero ;;
+  *) exit 64 ;;
+esac
+`)
+	linkActiveTransitionFixture(t, root, candidate)
+	owner := New(Config{})
+	verified, err := owner.verifyPublishedCandidate(context.Background(), candidate, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verified.Close()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = owner.invokeVerifiedCandidateTransition(context.Background(), verified, candidateProtocolRequest(verified, root), "")
+	runtime.ReadMemStats(&after)
+	if err == nil || err.Error() != "candidate release transition response is too large" {
+		t.Fatalf("oversized response: %v", err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 32<<20 {
+		t.Fatalf("reading a 64 MiB response allocated %d bytes", allocated)
 	}
 }
 

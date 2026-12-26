@@ -634,8 +634,8 @@ func (runtime Runtime) runShippedHandler(ctx context.Context, definition profile
 	if action == "observe" && len(runtime.projectMetadataProjection) != 0 {
 		command.Stdin = bytes.NewReader(runtime.projectMetadataProjection)
 	}
-	stdout := &profileRuntimeBoundedBuffer{limit: profileRuntimeOutputLimit}
-	stderr := &profileRuntimeBoundedBuffer{limit: profileRuntimeOutputLimit}
+	stdout := &childwork.BoundedOutput{Limit: profileRuntimeOutputLimit}
+	stderr := &childwork.BoundedOutput{Limit: profileRuntimeOutputLimit}
 	command.Stdout = stdout
 	command.Stderr = stderr
 	if action == "observe" {
@@ -645,7 +645,7 @@ func (runtime Runtime) runShippedHandler(ctx context.Context, definition profile
 		command.WaitDelay = 2 * time.Second
 		err = childwork.RunScript(callContext, command)
 	}
-	if stdout.exceeded || stderr.exceeded {
+	if stdout.Overflow || stderr.Overflow {
 		return nil, stderr.Bytes(), errors.New("profile runtime handler output exceeded limit")
 	}
 	if callContext.Err() != nil {
@@ -733,32 +733,6 @@ func (runtime Runtime) reportProfileRuntimeDeferred(activationID string, observa
 		return
 	}
 	fmt.Fprintf(runtime.Stderr, "  [ .. ] Profile runtime %s refresh deferred while the yard is stopped; it will be inspected after the yard starts\n", activationID)
-}
-
-type profileRuntimeBoundedBuffer struct {
-	bytes.Buffer
-	limit    int
-	exceeded bool
-}
-
-// io.Copy must use Write rather than the embedded buffer's unbounded ReadFrom.
-func (buffer *profileRuntimeBoundedBuffer) ReadFrom(reader io.Reader) (int64, error) {
-	return io.Copy(struct{ io.Writer }{buffer}, reader)
-}
-
-func (buffer *profileRuntimeBoundedBuffer) Write(value []byte) (int, error) {
-	if buffer.exceeded {
-		return len(value), nil
-	}
-	remaining := buffer.limit - buffer.Len()
-	if len(value) > remaining {
-		buffer.exceeded = true
-		if remaining > 0 {
-			_, _ = buffer.Buffer.Write(value[:remaining])
-		}
-		return len(value), nil
-	}
-	return buffer.Buffer.Write(value)
 }
 
 // ProfileServiceBinding binds scoped service approval to its declared runtime,

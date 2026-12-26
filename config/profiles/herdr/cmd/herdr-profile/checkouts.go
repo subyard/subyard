@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
@@ -73,26 +74,18 @@ func validCheckoutPath(path string) bool {
 		!strings.ContainsAny(path, "\x00\r\n") && (strings.HasPrefix(path, "src/") || !strings.Contains(path, "/"))
 }
 
-type limitedBuffer struct {
-	bytes.Buffer
-	limit int
-}
-
-func (buffer *limitedBuffer) Write(data []byte) (int, error) {
-	if buffer.Len()+len(data) > buffer.limit {
-		return 0, errors.New("output limit exceeded")
-	}
-	return buffer.Buffer.Write(data)
-}
-
 func runDiscovery(input []byte, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, discoveryProgram[0], append(slices.Clone(discoveryProgram[1:]), args...)...)
 	command.Stdin = bytes.NewReader(input)
-	stdout, stderr := &limitedBuffer{limit: discoveryReportLimit}, &limitedBuffer{limit: 64 << 10}
+	stdout, stderr := &childwork.BoundedOutput{Limit: discoveryReportLimit}, &childwork.BoundedOutput{Limit: 64 << 10}
 	command.Stdout, command.Stderr = stdout, stderr
-	if err := command.Run(); err != nil {
+	err := command.Run()
+	if stdout.Overflow || stderr.Overflow {
+		return nil, errors.New("checkout discovery failed: output limit exceeded")
+	}
+	if err != nil {
 		lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 		if last := strings.ToValidUTF8(lines[len(lines)-1], "?"); last != "" {
 			return nil, fmt.Errorf("checkout discovery failed: %w: %s", err, last)

@@ -106,9 +106,9 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 	command.Stdin = bytes.NewReader(secretBytes)
 	command.ExtraFiles = []*os.File{metadataRead}
 	command.WaitDelay = 2 * time.Second
-	limit := runner.outputLimit()
-	stdout := &limitedBuffer{limit: limit}
-	stderr := &limitedBuffer{limit: limit}
+	limit := int(runner.outputLimit())
+	stdout := &childwork.BoundedOutput{Limit: limit}
+	stderr := &childwork.BoundedOutput{Limit: limit}
 	refusals := direct && action.Refusals
 	var liveDiagnostics io.Writer
 	if runner.Diagnostics != nil && len(secretBytes) == 0 && direct && !action.Capture {
@@ -138,7 +138,7 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 	waitErr := script.Wait()
 	diagnostics := stderr.String()
 	var refusal string
-	if refusals && !stderr.exceeded && command.ProcessState.ExitCode() == refusalExitCode {
+	if refusals && !stderr.Overflow && command.ProcessState.ExitCode() == refusalExitCode {
 		if record := refusalRecord.FindStringSubmatchIndex(diagnostics); record != nil {
 			refusal = redactText(diagnostics[record[2]:record[3]], request, secretBytes)
 			diagnostics = diagnostics[:record[0]]
@@ -156,7 +156,7 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 		}
 		redactedStderr = ""
 	}
-	if stdout.exceeded || stderr.exceeded {
+	if stdout.Overflow || stderr.Overflow {
 		return domain.AdapterResult{}, redactedStderr, errors.New("adapter output exceeded limit")
 	}
 	if callContext.Err() != nil {
@@ -282,12 +282,6 @@ func validateResult(request domain.AdapterRequest, result domain.AdapterResult) 
 	return nil
 }
 
-type limitedBuffer struct {
-	buffer   bytes.Buffer
-	limit    int64
-	exceeded bool
-}
-
 type lockedWriter struct {
 	mu     sync.Mutex
 	writer io.Writer
@@ -298,24 +292,6 @@ func (writer *lockedWriter) Write(value []byte) (int, error) {
 	defer writer.mu.Unlock()
 	return writer.writer.Write(value)
 }
-
-func (buffer *limitedBuffer) Write(value []byte) (int, error) {
-	remaining := buffer.limit - int64(buffer.buffer.Len())
-	if remaining <= 0 {
-		buffer.exceeded = true
-		return len(value), nil
-	}
-	write := value
-	if int64(len(write)) > remaining {
-		write = write[:remaining]
-		buffer.exceeded = true
-	}
-	_, _ = buffer.buffer.Write(write)
-	return len(value), nil
-}
-
-func (buffer *limitedBuffer) Bytes() []byte  { return buffer.buffer.Bytes() }
-func (buffer *limitedBuffer) String() string { return buffer.buffer.String() }
 
 func (runner Runner) outputLimit() int64 {
 	if runner.MaxOutput > 0 {

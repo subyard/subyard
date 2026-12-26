@@ -1,7 +1,6 @@
 package credentialruntime
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -20,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -591,8 +591,8 @@ func (runtime *Runtime) runWithEnvironment(
 		command.Env = append(command.Env, key+"="+value)
 	}
 	command.Stdin = stdin
-	stdout := &limitedBuffer{limit: maximumOutput}
-	stderr := &limitedBuffer{limit: maximumOutput}
+	stdout := &childwork.BoundedOutput{Limit: maximumOutput}
+	stderr := &childwork.BoundedOutput{Limit: maximumOutput}
 	command.Stdout = stdout
 	command.Stderr = stderr
 	if err := command.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
@@ -607,7 +607,7 @@ func (runtime *Runtime) runWithEnvironment(
 		}
 		return nil, &toolError{message: message, exitCode: exitCode}
 	}
-	if stdout.exceeded || stderr.exceeded {
+	if stdout.Overflow || stderr.Overflow {
 		return nil, errors.New("credential tool output exceeded limit")
 	}
 	return append([]byte(nil), stdout.Bytes()...), nil
@@ -751,32 +751,6 @@ func positiveInt(value string, fallback int) int {
 		return fallback
 	}
 	return parsed
-}
-
-type limitedBuffer struct {
-	bytes.Buffer
-	limit    int
-	exceeded bool
-}
-
-// Do not inherit bytes.Buffer.ReadFrom: io.Copy would bypass the output limit.
-func (buffer *limitedBuffer) ReadFrom(reader io.Reader) (int64, error) {
-	return io.Copy(struct{ io.Writer }{buffer}, reader)
-}
-
-func (buffer *limitedBuffer) Write(payload []byte) (int, error) {
-	written := len(payload)
-	remaining := buffer.limit - buffer.Len()
-	if remaining <= 0 {
-		buffer.exceeded = true
-		return written, nil
-	}
-	if len(payload) > remaining {
-		payload = payload[:remaining]
-		buffer.exceeded = true
-	}
-	_, _ = buffer.Buffer.Write(payload)
-	return written, nil
 }
 
 func (runtime *Runtime) now() time.Time { return time.Now().UTC().Truncate(time.Second) }

@@ -11,11 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
@@ -52,9 +52,7 @@ func AssessFullCleanup(ctx context.Context, root string, environment map[string]
 		childCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		command := exec.CommandContext(childCtx, filepath.Join(definition.Root, definition.FullCleanup), "--assess")
 		command.Dir = root
-		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-		command.WaitDelay = time.Second
+		childwork.Probe(command)
 		for name, value := range environment {
 			command.Env = append(command.Env, name+"="+value)
 		}

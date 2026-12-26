@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	incus "github.com/lxc/incus/v7/client"
@@ -286,7 +287,12 @@ func (client *Client) exec(
 	if err := client.validateServerExtensions(server); err != nil {
 		return ports.InstanceExecResult{}, err
 	}
-	stdout, stderr := cappedBuffer{limit: request.MaxOutput}, cappedBuffer{limit: request.MaxOutput}
+	limit := request.MaxOutput
+	if limit <= 0 {
+		limit = math.MaxInt
+	}
+	// The dropped rest is accepted, so the command's streams still end normally.
+	stdout, stderr := childwork.BoundedOutput{Limit: limit}, childwork.BoundedOutput{Limit: limit}
 	dataDone := make(chan bool)
 	operation, err := server.UseProject(project).ExecInstance(name, api.InstanceExecPost{
 		Command: request.Command, Environment: cloneMap(request.Environment),
@@ -325,24 +331,6 @@ func (client *Client) exec(
 		return result, nil
 	}
 }
-
-// cappedBuffer bounds what an untrusted guest can make the owner keep. It
-// accepts and drops the rest, so the command's streams still end normally.
-type cappedBuffer struct {
-	buffer bytes.Buffer
-	limit  int
-}
-
-func (capped *cappedBuffer) Write(data []byte) (int, error) {
-	kept := data
-	if capped.limit > 0 {
-		kept = data[:min(len(data), capped.limit-capped.buffer.Len())]
-	}
-	capped.buffer.Write(kept)
-	return len(data), nil
-}
-
-func (capped *cappedBuffer) Bytes() []byte { return capped.buffer.Bytes() }
 
 func (client *Client) EnsureDiskDevice(
 	ctx context.Context,
