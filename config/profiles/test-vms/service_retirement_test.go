@@ -13,7 +13,7 @@ import (
 )
 
 // Release admission selects the broker yard only through its own settings.
-// Recreation never targets a yard it did not admit, so each state below is
+// An update never targets a yard it did not admit, so each state below is
 // either a definite absence or a failed read; none of them is followed,
 // loaded or changed.
 func TestServiceRemovedRuntimeIsAbsentForReleaseAdmission(t *testing.T) {

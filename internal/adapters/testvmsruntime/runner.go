@@ -9,8 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/childwork"
 )
 
 type CommandRunner interface {
@@ -44,14 +45,23 @@ func (ProcessRunner) Run(
 	stdin io.Reader,
 ) ([]byte, []byte, error) {
 	command := exec.CommandContext(ctx, name, arguments...)
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		if command.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	command.WaitDelay = 2 * time.Second
+	childwork.Probe(command)
+	return run(command, environment, stdin, command.Run)
+}
+
+// scriptRunner runs a command that changes the yard for a long time. Stopping it, or
+// a killed engine, ends the guest work with it. Other runners use Run.
+type scriptRunner interface {
+	RunScript(ctx context.Context, name string, arguments []string, stdin io.Reader) ([]byte, []byte, error)
+}
+
+func (ProcessRunner) RunScript(ctx context.Context, name string, arguments []string, stdin io.Reader) ([]byte, []byte, error) {
+	command := exec.Command(name, arguments...)
+	return run(command, nil, stdin, func() error { return childwork.RunScript(ctx, command) })
+}
+
+func run(command *exec.Cmd, environment []string, stdin io.Reader, start func() error) ([]byte, []byte, error) {
+	name, arguments := command.Args[0], append([]string(nil), command.Args[1:]...)
 	command.Env = append(os.Environ(), environment...)
 	if stdin == nil {
 		stdin = strings.NewReader("")
@@ -61,7 +71,7 @@ func (ProcessRunner) Run(
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	started := time.Now()
-	err := command.Run()
+	err := start()
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
@@ -76,7 +86,7 @@ func (ProcessRunner) Run(
 			exitCode = exitError.ExitCode()
 		}
 		err = &CommandError{
-			Name: name, Args: append([]string(nil), arguments...),
+			Name: name, Args: arguments,
 			ExitCode: exitCode, Duration: time.Since(started), Message: message,
 		}
 	}
@@ -93,9 +103,7 @@ type streamRunner interface {
 
 func (ProcessRunner) Stream(ctx context.Context, name string, arguments []string, stdout, stderr io.Writer) error {
 	command := exec.CommandContext(ctx, name, arguments...)
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = 2 * time.Second
+	childwork.Probe(command)
 	command.Stdin = strings.NewReader("")
 	command.Stdout = stdout
 	command.Stderr = stderr

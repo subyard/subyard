@@ -20,7 +20,8 @@ run_with_progress() {
   ) &
   ticker=$!
   if "$@"; then rc=0; else rc=$?; fi
-  kill "$ticker" 2>/dev/null || true
+  # Killed right after its fork by another signal, it would run the EXIT trap of this shell.
+  kill -KILL "$ticker" 2>/dev/null || true
   wait "$ticker" 2>/dev/null || true
   return "$rc"
 }
@@ -64,16 +65,54 @@ reconcile_inner_incus_service() {
   return 1
 }
 
+open_test_vm_pool() {
+  rm -f -- "${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json.update-until"
+}
+
+# A restart of the inner Incus breaks an acquire that is creating its VMs. Refuse
+# new leases, then wait until no slot is provisioning. An acquire looks for the
+# refusal under the store's lock, so the lock is needed only for the check, and
+# requests for held leases are answered during the update. The refusal ends by
+# itself after 14 minutes, so a killed update opens the pool again; the broker
+# ignores an end more than 15 minutes away.
+await_test_vm_acquires() {
+  local store="${E2E_VM_STATE_DIR:-/var/lib/subyard/test-vms}/leases.json" rc
+  local deadline=$((SECONDS + ${E2E_POOL_WAIT_SECONDS:-1800}))
+  [ -f "$store" ] || return 0
+  while :; do
+    printf '%s\n' "$(($(date +%s) + 840))" > "$store.update-until.new"
+    mv -fT -- "$store.update-until.new" "$store.update-until"
+    rc=0
+    flock -w 30 -E 75 "$store.lock" grep -Eq '"state": ?"provisioning"' "$store" || rc=$?
+    case "$rc" in
+      1) return 0 ;; # grep found none
+      0|75) ;;       # one is provisioning, or the lock is busy
+      *) printf 'the lease store of the test VMs cannot be checked\n' >&2; break ;;
+    esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      printf 'test VMs are still being created, or their lease store is busy; repeat yard update later\n' >&2
+      break
+    fi
+    sleep 2
+  done
+  open_test_vm_pool
+  return 1
+}
+
+inner_apparmor_unit() {
+  printf '%s\n' \
+    '# Managed by Subyard: the outer yard profile remains the L0 security boundary.' \
+    '[Service]' \
+    'Environment=INCUS_SECURITY_APPARMOR=false' \
+    'TimeoutStartSec=45s'
+}
+
 reconcile_inner_apparmor_compat() {
   local dropin temp changed=0
   dropin="$(inner_apparmor_dropin)"
   install -d -m 0755 "$(dirname "$dropin")"
   temp="$(mktemp)"
-  printf '%s\n' \
-    '# Managed by Subyard: the outer yard profile remains the L0 security boundary.' \
-    '[Service]' \
-    'Environment=INCUS_SECURITY_APPARMOR=false' \
-    'TimeoutStartSec=45s' > "$temp"
+  inner_apparmor_unit > "$temp"
   if ! cmp -s "$temp" "$dropin"; then
     install -m 0644 "$temp" "$dropin"
     changed=1
@@ -632,16 +671,43 @@ version_ok() {
     && dpkg --compare-versions "$(incus --version 2>/dev/null)" ge 6.0.7
 }
 
-reconcile_inner_packages() {
+INNER_PACKAGES=(incus qemu-system-x86 qemu-utils ovmf openssh-client nftables genisoimage)
+
+# Fetch the packages without installing them, so a dead source changes nothing.
+download_inner_packages() {
   if ! version_ok; then
     reconcile_inner_zabbly_repo
   fi
-
   export DEBIAN_FRONTEND=noninteractive
   run_with_progress "updating inner VM backend packages" apt-get update -qq
+  run_with_progress "downloading inner Incus and QEMU" \
+    apt-get install --download-only -y -qq --no-install-recommends "${INNER_PACKAGES[@]}"
+}
+
+# An interrupted installation leaves only packages to configure. An unknown plan
+# counts as a change.
+inner_packages_change() {
+  local plan
+  plan="$(apt-get -s install --no-install-recommends "${INNER_PACKAGES[@]}")" || return 0
+  grep -Eq '^(Inst|Conf|Remv) ' <<<"$plan"
+}
+
+# The caller announces the wait and closes the pool only for a restart.
+report_inner_incus_restart() {
+  if inner_packages_change || ! inner_apparmor_unit | cmp -s - "$(inner_apparmor_dropin)"; then
+    printf 'inner-incus=restarts\n'
+  fi
+}
+
+reconcile_inner_packages() {
+  [ "${E2E_PROVISION_STEP:-all}" = install ] || download_inner_packages
+  export DEBIAN_FRONTEND=noninteractive
+  if [ -n "$(report_inner_incus_restart)" ]; then
+    await_test_vm_acquires
+  fi
   run_with_progress "installing inner Incus and QEMU" \
-    apt-get install -y -qq --no-install-recommends \
-      incus qemu-system-x86 qemu-utils ovmf openssh-client nftables genisoimage
+    apt-get install -y -qq --no-install-recommends "${INNER_PACKAGES[@]}"
+  apt-get clean
   command -v mkisofs >/dev/null 2>&1 \
     || { printf 'mkisofs is required for VM cloud-init metadata disks\n' >&2; exit 1; }
   version_ok || { printf 'Incus 6.0.7 or newer is required inside the yard\n' >&2; exit 1; }
@@ -660,12 +726,12 @@ reconcile_test_vm_access() {
   retire_agent_static_keys
 }
 
-# Optional output paths keep host-free callers inside their fixture.
+# Written before the packages: a package upgrade restarts Incus, and a unit
+# that requires it would stop with it and drain every lease. An optional output
+# path keeps host-free callers inside their fixture.
 # shellcheck disable=SC2120
-reconcile_test_vm_broker() {
+write_test_vm_broker_units() {
   local system_dir="${1:-/etc/systemd/system}"
-  local config_path="${2:-/etc/subyard/test-vms.env}"
-  local worker="${3:-/usr/local/libexec/subyard/test-vms-inner}"
   # This top-level slice contains only broker workers. The Go entrypoint
   # execs systemd-run as the stdio transport; PID1 starts each real worker inside
   # the slice. Existing SSH/lifecycle transport ceilings remain in place, and
@@ -697,7 +763,8 @@ EOF
 [Unit]
 Description=Fence expired Subyard test VM leases
 After=incus.service subyardtestvms.slice
-Requires=incus.service subyardtestvms.slice
+Wants=incus.service
+Requires=subyardtestvms.slice
 
 [Service]
 Type=oneshot
@@ -720,7 +787,8 @@ EOF
 [Unit]
 Description=Subyard test VM lease broker lifecycle
 After=incus.service subyardtestvms.slice
-Requires=incus.service subyardtestvms.slice
+Wants=incus.service
+Requires=subyardtestvms.slice
 
 [Service]
 Type=oneshot
@@ -735,6 +803,12 @@ TimeoutStopSec=10min
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
+}
+
+# shellcheck disable=SC2120
+reconcile_test_vm_broker() {
+  local config_path="${1:-/etc/subyard/test-vms.env}"
+  local worker="${2:-/usr/local/libexec/subyard/test-vms-inner}"
   systemctl start subyardtestvms.slice
   # Apply changed limits to an already-active slice on a repeated setup.
   systemctl set-property --runtime subyardtestvms.slice MemoryMax=2G MemorySwapMax=2G
@@ -753,6 +827,10 @@ EOF
 [ "${BASH_SOURCE[0]:-$0}" = "$0" ] || return 0
 
 [ "$(id -u)" = 0 ] || { printf 'test-vms provision requires root inside the yard\n' >&2; exit 1; }
+case "${E2E_PROVISION_STEP:-all}" in
+  download) download_inner_packages; report_inner_incus_restart; exit 0 ;;
+  wait) await_test_vm_acquires; exit 0 ;;
+esac
 prepare_test_vm_config
 
 if [ "$NESTED_E2E_VMS" = 0 ]; then
@@ -772,11 +850,13 @@ for node in /dev/kvm /dev/vsock /dev/vhost-vsock /dev/net/tun; do
   [ -c "$node" ] || { printf 'nested VM device missing inside yard: %s\n' "$node" >&2; exit 1; }
 done
 
+write_test_vm_broker_units
 reconcile_inner_packages
 # AppArmor 4.1 userspace emits AF_UNIX rules that the 6.8 kernel rejects with a type/protocol ABI
 # mismatch. Disable only the inner daemon's per-instance profiles. The trusted L1 container remains
 # confined by its L0 AppArmor profile and the inner daemon has no L0 socket or host paths.
 reconcile_inner_apparmor_compat
+open_test_vm_pool
 
 reconcile_test_vm_access
 

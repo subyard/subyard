@@ -96,17 +96,27 @@ native_owner bash "$STATE/subyard-install.sh" --version "$BASELINE" --yes
 launcher="$YARD_BIN_DIR/yard"
 yard service install test-vms --yes
 
-# The update activates the candidate and recreates the service yard. The published controller kills
+# The update activates the candidate and updates the service yard in place. The published controller kills
 # the candidate engine at once, so its work ends shortly after the prompt returns.
 candidate="$(jq -er .version "$ROOT/.subyard-acceptance/candidate.json")"
 export YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" YARD_RELEASE_VERSION="$candidate"
+# Record the installed Incus as an older one, as in staging-reliability.sh, so that the update installs it.
+incus exec yard-test-yard --project subyard-test-yard -- bash -euo pipefail -c '
+  version="$(dpkg-query -W -f="\${Version}" incus-base)"
+  sed -i "s|${version//./\\.}|1:6.0.0-subyard-interrupt|g" /var/lib/dpkg/status' || die 'could not leave an Incus upgrade pending'
+service_yard="$(incus config get yard-test-yard volatile.uuid --project subyard-test-yard)"
 interrupt update-published int test-yard 30 update --yes
 [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == "releases/$candidate-"* ]] || die 'the candidate was not active yet'
-# The repeated update leaves the unfinished service yard to its own installation, as it says.
+# The repeated update finishes the same service yard.
 yard update --yes 2>&1 | tee "$STATE/update-again.log"
 [ "$(yard version)" = "yard $candidate" ] || die 'the update did not finish'
-grep -Fq 'has not finished installing; run yard service install test-vms' "$STATE/update-again.log" \
-  || die 'the update does not name the continuation of the service yard'
+[ "$(incus config get yard-test-yard volatile.uuid --project subyard-test-yard)" = "$service_yard" ] \
+  || die 'the update replaced the service yard'
+packages_finished test-yard
+[ "$(incus exec yard-test-yard --project subyard-test-yard -- dpkg-query -W -f='${Version}' incus-base)" != 1:6.0.0-subyard-interrupt ] \
+  || die 'the repeated update did not install Incus'
+yard -Y test-yard test-vms status --json | jq -e '.status == "ok"' >/dev/null || die 'the updated broker does not answer'
+yard service remove test-vms --yes
 
 # From here on the candidate drives every command.
 interrupt service-install int test-yard 0 service install test-vms --yes

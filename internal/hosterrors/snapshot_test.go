@@ -51,7 +51,7 @@ func TestSnapshotCarriesOnlyFactsOfTheYard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snapshot := Build(home, "work", "", at.Add(time.Minute))
+	snapshot := Build(home, "work", at.Add(time.Minute))
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestSnapshotBoundsSectionsAndNamesUnreadableSources(t *testing.T) {
 	}
 	testkit.WriteFile(t, filepath.Join(home, "logs", "updates", "attempt-broken.json"), []byte("{"), 0o600)
 
-	snapshot := Build(home, "default", "", at)
+	snapshot := Build(home, "default", at)
 	if len(snapshot.RPC) != SectionEntries || snapshot.Omitted.RPC != 5 || snapshot.RPC[0].Method != "operation.plan" ||
 		len(snapshot.Setup) != SectionEntries || snapshot.Omitted.Setup != 2 ||
 		len(snapshot.Setup[0].Refusals) != SnapshotRefusals || snapshot.Setup[0].OmittedRefusals != 12 ||
@@ -114,7 +114,7 @@ func TestSnapshotBoundsSectionsAndNamesUnreadableSources(t *testing.T) {
 	if err != nil || len(payload) > MaxBytes {
 		t.Fatalf("payload=%d err=%v", len(payload), err)
 	}
-	empty := Build(testkit.TempDir(t), "default", "", at)
+	empty := Build(testkit.TempDir(t), "default", at)
 	if empty.RPC == nil || empty.Updates == nil || empty.Setup == nil || empty.Unavailable == nil || len(empty.Unavailable) != 0 {
 		t.Fatalf("empty=%#v", empty)
 	}
@@ -140,64 +140,28 @@ func TestSnapshotFitDropsOldestEntries(t *testing.T) {
 	}
 }
 
-// A service event shows this yard's live work items and counts the others,
-// so one yard never sees another yard's leases.
-func TestSnapshotShowsServiceEventsWithOnlyThisYardsLiveWork(t *testing.T) {
+// Guest readers of 0.36 to 0.42 need both live work keys in a service entry.
+func TestSnapshotShowsServiceUpdatesInTheFormOfOlderGuestReaders(t *testing.T) {
 	home := testkit.TempDir(t)
 	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	history := audit.ServiceHistory{Home: home, Now: func() time.Time { return at }}
-	if err := history.Record(audit.ServiceEvent{
-		OperationID: "op-" + secret, Service: "test-vms", Yard: "broker", Action: "recreate", Reason: "release-update",
-		Status: "success", TargetRelease: "0.35.0",
-		LiveWork: []audit.ServiceLiveWork{
-			{Kind: "lease", ID: "slot-001", State: "held", Yard: "work"},
-			{Kind: "lease", ID: "slot-002", State: "provisioning", Yard: "neighbour"},
-			{Kind: "ssh-connections", ID: "2", State: "established"},
-		},
-	}); err != nil {
+	if err := history.Record(audit.ServiceEvent{OperationID: "op-" + secret, Service: "test-vms", Yard: "broker",
+		ErrorCode: "packages_unavailable", TargetRelease: "0.43.0"}); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := Build(home, "work", "", at.Add(time.Minute))
-	payload, err := json.Marshal(snapshot)
+	// An event that a release up to 0.42 left behind is not read.
+	if err := os.MkdirAll(filepath.Join(home, "logs", "services"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(home, "logs", "services", "event-20261203T090000Z-0f2b6c1e.json"), []byte("{}\n"), 0o600)
+	snapshot := Build(home, "work", at.Add(time.Minute))
+	payload, err := json.Marshal(snapshot.Services)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leaked := range []string{secret, "neighbour", "slot-002", "event-"} {
-		if strings.Contains(string(payload), leaked) {
-			t.Fatalf("snapshot leaks %q: %s", leaked, payload)
-		}
-	}
-	want := ServiceEntry{At: "2026-12-03T10:00:00Z", Service: "test-vms", ServiceYard: "broker", Action: "recreate",
-		Reason: "release-update", Status: "success", Target: "0.35.0", OtherLiveWork: 2,
-		LiveWork: []LiveEntry{{Kind: "lease", ID: "slot-001", State: "held"}}}
-	if len(snapshot.Services) != 1 || fmt.Sprint(snapshot.Services[0]) != fmt.Sprint(want) || snapshot.Schema != 2 {
-		t.Fatalf("services=%#v", snapshot.Services)
-	}
-	if other := Build(home, "neighbour", "", at); len(other.Services[0].LiveWork) != 1 || other.Services[0].LiveWork[0].ID != "slot-002" {
-		t.Fatalf("neighbour services=%#v", other.Services)
-	}
-	// An item recorded with a yard ID follows its yard across a rename; one
-	// recorded without it keeps matching by name.
-	const workID, otherID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b", "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
-	history.Now = func() time.Time { return at.Add(time.Second) }
-	if err := history.Record(audit.ServiceEvent{
-		OperationID: "op-2", Service: "test-vms", Yard: "broker", Action: "recreate", Reason: "release-update", Status: "success",
-		LiveWork: []audit.ServiceLiveWork{
-			{Kind: "lease", ID: "slot-003", State: "held", Yard: "work", YardID: workID},
-			{Kind: "lease", ID: "slot-004", State: "held", Yard: "lab"},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct{ yard, id, want string }{
-		{"renamed", workID, "slot-003"}, {"work", otherID, ""}, {"lab", otherID, "slot-004"},
-	} {
-		var got []string
-		for _, item := range Build(home, test.yard, test.id, at).Services[0].LiveWork {
-			got = append(got, item.ID)
-		}
-		if strings.Join(got, ",") != test.want {
-			t.Errorf("yard %s (%s) live work = %v, want %q", test.yard, test.id, got, test.want)
-		}
+	want := `[{"at":"2026-12-03T10:00:00Z","service":"test-vms","service_yard":"broker","action":"update","reason":"release-update",` +
+		`"status":"failure","code":"packages_unavailable","target":"0.43.0","live_work":[],"other_live_work":0}]`
+	if string(payload) != want || len(snapshot.Unavailable) != 0 || snapshot.Schema != 2 {
+		t.Fatalf("services=%s unavailable=%v", payload, snapshot.Unavailable)
 	}
 }

@@ -74,7 +74,7 @@ done
 # 'backups' is a host-side backup target, never mounted into the yard — keep it root.
 install -d -m 0755 "$HOST_BASE/backups"
 ok "$HOST_BASE/backups (0755, root)"
-python3 "$SCRIPT_DIR/lib/host-path-ownership.py" finish "$HOST_BASE"
+python3 "$SCRIPT_DIR/lib/host-path-ownership.py" finish "$HOST_BASE" "${m_name[@]}" backups
 
 # --- 2. reconcile host-mount devices to HOST_MOUNTS --------------------------
 echo "Host mounts → yard:"

@@ -184,12 +184,6 @@ type callState struct {
 	// initDefaultIsolation lets yard init, as the operator runs it, turn
 	// isolation on for a new host.
 	initDefaultIsolation bool
-	// migrationOperatorInput is the descriptor of the operator terminal a
-	// release engine receives with its grant, for the live work question only.
-	migrationOperatorInput int
-	// operationAssumeYes is the confirmed command's --yes, which a release
-	// controller passes on to its engine.
-	operationAssumeYes bool
 	// configConsent is the consent an in-process init --configs child of a
 	// confirmed config apply writes with.
 	configConsent *ports.ConfigConsent
@@ -243,17 +237,6 @@ func (cli *CLI) rpcOperation(operationID string) *CLI {
 }
 
 func (cli *CLI) runReleaseTransitionYardCommand(
-	ctx context.Context,
-	yard string,
-	output io.Writer,
-	arguments ...string,
-) error {
-	return cli.runReleaseTransitionYardCommandIO(
-		ctx, yard, output, output, arguments...,
-	)
-}
-
-func (cli *CLI) runReleaseTransitionYardCommandIO(
 	ctx context.Context,
 	yard string,
 	stdout io.Writer,
@@ -1499,7 +1482,6 @@ func (cli *CLI) freshMigrationEnvironment(
 		switch name {
 		case "E2E_VM_TTL_MINUTES",
 			"SUBYARD_CONFIG_DIR",
-			serviceLiveWorkAssumeYes,
 			"SUBYARD_CONFIG_LOADED",
 			"SUBYARD_DISPATCH_ARG0",
 			"SUBYARD_DISPATCH_COMMAND",
@@ -1612,8 +1594,6 @@ func (prompt streamPrompt) Confirm(ctx context.Context, request domain.Confirmat
 				return false, err
 			}
 			return accepted, promptErr
-		case descriptorReader:
-			return prompt.confirmDescriptor(ctx, request, label, int(input))
 		}
 	}
 	return prompt.confirmInput(ctx, request, label, prompt.input)

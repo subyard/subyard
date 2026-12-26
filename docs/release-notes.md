@@ -51,6 +51,24 @@
 - If an earlier update of such an installation is unfinished, the refusal prints how to finish it
   first.
 
+### Updates keep the test VMs
+
+- `yard update` no longer deletes and rebuilds the test-VM yard. It updates the broker in place: leases,
+  VMs, base images, open SSH sessions and settings stay. If the broker itself did not change, only its
+  executable is replaced. New leases use the new release at once; an old base image is deleted after
+  its last lease ends.
+- The update downloads the broker's packages first. If a package source does not answer, the broker
+  keeps working as it was, the update finishes with a warning that names the failure, and
+  `yard update` repeats the step.
+- An Incus upgrade inside the test-VM yard no longer ends held leases. The update tells you when it
+  waits for test VMs that are being created, at most 30 minutes, and refuses new leases meanwhile. If
+  they take longer, the test yard keeps working as it was and `yard update` repeats the step.
+- A test-VM request that is refused with `resource=disk` now also prints the reason, for example that
+  Incus in the test yard does not answer or is being updated.
+- `yard service install test-vms` after `yard service remove test-vms` no longer fails with "host
+  namespace ownership could not be verified" for a test yard created before 0.26.0. If yours already
+  fails, run `yard update`, then repeat `yard service install test-vms`.
+
 ### `yard start` without a password
 
 - On a host with active NetworkManager, `yard start` and a start from a desktop client no longer ask
