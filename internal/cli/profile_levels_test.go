@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -212,6 +213,18 @@ func TestScopedProfileGitEditIsPushedAndApplied(t *testing.T) {
 	}
 	if strings.Join(runtime.recorded, " ") != "fixture=false fixture=true" {
 		t.Fatalf("runtime records=%v", runtime.recorded)
+	}
+	// Local settings that change during the push stop the change before its runtime.
+	prepared, err := prepareScopedProfile(t, cli, "disable", "fixture", "--scope", "shared", "--git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Close()
+	testkit.WriteFile(t, filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nprintf 'LIMITS_CPU=3\\n' > "+shellquote.Word(path)+"\n"), 0o700)
+	applied := len(runtime.applied)
+	if code := cli.runPreparedCommand(context.Background(), prepared, true); code == 0 || len(runtime.applied) != applied ||
+		!strings.Contains(output.String(), "profile configuration changed during apply; inspect status and retry") {
+		t.Fatalf("changed candidate: exit=%d applied=%v %s", code, runtime.applied, output)
 	}
 }
 

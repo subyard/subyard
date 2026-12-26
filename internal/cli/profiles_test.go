@@ -25,6 +25,7 @@ type profileRuntimeFixture struct {
 	applied    []string
 	recorded   []string
 	root       string // what its services need root for
+	binding    string // identifies what a plan would apply
 }
 type profileRuntimeSelection struct {
 	fixture  *profileRuntimeFixture
@@ -33,6 +34,9 @@ type profileRuntimeSelection struct {
 
 func (runtime profileRuntimeSelection) ProfileServiceConverged(context.Context, string) (bool, error) {
 	return runtime.fixture.installed == runtime.selected, nil
+}
+func (runtime profileRuntimeSelection) ProfileServiceBinding(context.Context, string) (string, error) {
+	return runtime.fixture.binding, nil
 }
 func (runtime profileRuntimeSelection) ApplyProfileService(_ context.Context, name string, _ []ports.TeardownArtifact) error {
 	runtime.fixture.applied = append(runtime.fixture.applied, name)
@@ -412,9 +416,22 @@ func TestScopedProfileFailureRetainsSelectionAndRetryRepairs(t *testing.T) {
 }
 
 func TestScopedProfileStaleAndDeclinePreserveSelection(t *testing.T) {
-	for _, condition := range []string{"stale", "decline", "stopped-after-prepare", "replaced-after-prepare"} {
+	refusals := map[string]string{
+		"runtime-after-prepare":    "operation plan is stale: profile runtime assessment changed",
+		"connection-after-prepare": "operation plan is stale: profile connection changed",
+	}
+	for _, condition := range []string{"stale", "decline", "stopped-after-prepare", "replaced-after-prepare", "runtime-after-prepare", "connection-after-prepare"} {
 		t.Run(condition, func(t *testing.T) {
-			_, cli, incus, runtime, path, _ := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
+			_, cli, incus, runtime, path, output := newScopedProfileFixture(t, "ENVIRONMENT_PROFILES=neighbor\n")
+			key := ""
+			if condition == "connection-after-prepare" {
+				cli, incus, path, output = scopedProfileSetupFixture(t)
+				runtime = cli.options.ProfileRuntime(config.Loaded{}).(profileRuntimeSelection).fixture
+				home := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+				key = filepath.Join(home, "generated", "fixture", "key.pem")
+				writeProfileSetupPEM(t, key)
+				writeCLIFile(t, filepath.Join(home, "fixture.json"), `{"account_id":"42","installation_id":987}`, 0600)
+			}
 			cli.options.Prompt = &testkit.Prompt{Answers: []bool{false}}
 			prepared, err := prepareScopedProfile(t, cli, "enable", "fixture")
 			if err != nil {
@@ -434,9 +451,18 @@ func TestScopedProfileStaleAndDeclinePreserveSelection(t *testing.T) {
 				instance.Config["volatile.uuid"] = "replacement"
 				incus.Instances["subyard/yard"] = instance
 			}
+			if condition == "runtime-after-prepare" {
+				runtime.binding = "changed"
+			}
+			if condition == "connection-after-prepare" {
+				writeProfileSetupPEM(t, key) // The rotated credential is valid too.
+			}
 			before, _ := os.ReadFile(path)
 			if code := cli.runPreparedCommand(context.Background(), prepared, condition != "decline"); code == 0 {
 				t.Fatal("unapproved or stale apply succeeded")
+			}
+			if !strings.Contains(output.String(), refusals[condition]) {
+				t.Fatalf("refusal is not %q: %s", refusals[condition], output)
 			}
 			after, _ := os.ReadFile(path)
 			if !bytes.Equal(before, after) || len(runtime.applied) != 0 {
