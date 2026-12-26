@@ -93,15 +93,15 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(named.profiles, []string{"sample"}) {
-				t.Fatal("named selection expanded", named.profiles)
+			if !slices.Equal(named.Profiles, []string{"sample"}) {
+				t.Fatal("named selection expanded", named.Profiles)
 			}
 			unnamed, err := program.prepareProvisionExecution(loaded, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(unnamed.profiles, []string{"sample", "other"}) {
-				t.Fatal("unnamed selection changed", unnamed.profiles)
+			if !slices.Equal(unnamed.Profiles, []string{"sample", "other"}) {
+				t.Fatal("unnamed selection changed", unnamed.Profiles)
 			}
 			if err := bootstrap.refresh(context.Background(), program); err != nil {
 				t.Fatalf("unchanged native prerequisites rejected: %v", err)
@@ -368,7 +368,7 @@ func TestProvisionActivationAllowsRegisteredSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
-	if err != nil || bootstrap == nil || describeProfileEdit(bootstrap.selectionEdit) != "ENVIRONMENT_PROFILES_ADD=[sample]" {
+	if err != nil || bootstrap == nil || bootstrap.selectionEdit.Describe() != "ENVIRONMENT_PROFILES_ADD=[sample]" {
 		t.Fatalf("registered source blocked local activation: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "state", "yards", "default", "config.env")); !os.IsNotExist(err) {

@@ -96,7 +96,7 @@ func TestAmneziaYardFromPublishedReleaseKeepsItsRoutes(t *testing.T) {
 				t.Fatalf("upgraded Xray port: %q, want %s", loaded.Environment["RESOURCE_XRAY_PORT"], xray)
 			}
 			if !test.closed {
-				security := securityruntime.Runtime{Environment: loaded.Environment, Yard: loaded.Context, OwnerIPv4OnInterface: func(string, string) bool { return true }}
+				security := securityruntime.Runtime{SecurityContract: resource.SecurityContract{Environment: loaded.Environment, Yard: loaded.Context}, OwnerIPv4OnInterface: func(string, string) bool { return true }}
 				if err := security.CheckResourceProxy(context.Background(), contract, instance); err != nil {
 					t.Fatalf("open route refused after the update: %v", err)
 				}

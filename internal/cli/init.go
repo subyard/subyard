@@ -15,6 +15,8 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -64,7 +66,7 @@ type initExecution struct {
 	resourceArguments    []string
 	provisionProfile     string
 	requestedProfile     string
-	profileProvision     *provisionExecution
+	profileProvision     *profiles.Provision
 	profileSetup         *initProfileSet
 	operationID          string
 	integrationSelection *initIntegrationSelection
@@ -94,7 +96,7 @@ type initExecution struct {
 	// refreshingRecords belong to owners this init applies; each goes only if
 	// its refreshed runtime then converges.
 	refreshingRecords     []string
-	orphanIngress         *orphanIngressPlan
+	orphanIngress         *resources.OrphanIngress
 	orphanIngressDeferred bool
 	runtimePlan           *reconcileruntime.ProfileRuntimePlan
 	hookPlan              *reconcileruntime.ProjectHookPlan
@@ -150,8 +152,8 @@ func (execution *initExecution) lock(ctx context.Context) (context.Context, func
 }
 
 func (execution *initExecution) refreshOrphanIngress(ctx context.Context, cli *CLI) error {
-	err := execution.orphanIngress.refresh(ctx, cli, execution.loaded)
-	if execution.orphanIngressDeferred && errors.Is(err, errOrphanIngressAccessDeferred) {
+	err := execution.orphanIngress.Refresh(ctx, cli.resourceService(), execution.loaded)
+	if execution.orphanIngressDeferred && errors.Is(err, resources.ErrOrphanIngressDeferred) {
 		return nil
 	}
 	return err
@@ -161,7 +163,7 @@ func (execution *initExecution) finishDeferredOrphanIngress(ctx context.Context,
 	if !execution.orphanIngressDeferred {
 		return nil
 	}
-	if err := execution.orphanIngress.refresh(ctx, cli, execution.loaded); err != nil {
+	if err := execution.orphanIngress.Refresh(ctx, cli.resourceService(), execution.loaded); err != nil {
 		if errors.Is(err, domain.ErrPlanStale) {
 			return fmt.Errorf("%w: deselected public ingress was discovered after owner Incus access was restored; rerun init for a new assessment and approval", domain.ErrPlanStale)
 		}
@@ -737,8 +739,8 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 		execution.platform = runtime
 	}
 	if mode == initReconcile && cli.options.InitPlatform == nil {
-		execution.orphanIngress, err = cli.prepareOrphanIngress(ctx, loaded)
-		if errors.Is(err, errOrphanIngressAccessDeferred) {
+		execution.orphanIngress, err = cli.resourceService().PrepareOrphanIngress(ctx, loaded)
+		if errors.Is(err, resources.ErrOrphanIngressDeferred) {
 			execution.orphanIngressDeferred = true
 		} else if err != nil {
 			return nil, fmt.Errorf("inspect deselected public ingress: %w", err)
@@ -856,7 +858,7 @@ func (execution *initExecution) consequences() []string {
 	if execution.hostIDPending {
 		hostIDConsequences = append(hostIDConsequences, "record owner HostID "+execution.hostID)
 	}
-	hostIDConsequences = append(hostIDConsequences, execution.orphanIngress.consequences()...)
+	hostIDConsequences = append(hostIDConsequences, execution.orphanIngress.Consequences()...)
 	if execution.mode == initReconcile {
 		hostIDConsequences = append(hostIDConsequences, execution.runtimePlan.Consequences()...)
 	}
@@ -1146,7 +1148,7 @@ func (cli *CLI) printInitPlan(execution *initExecution) {
 		fmt.Fprintf(cli.options.Stdout, "  [do  ] %s\n", consequence)
 	}
 	cli.printInitIntegrationWarnings(execution)
-	for _, consequence := range execution.orphanIngress.consequences() {
+	for _, consequence := range execution.orphanIngress.Consequences() {
 		fmt.Fprintf(cli.options.Stdout, "  [do  ] %s\n", consequence)
 	}
 	if execution.orphanIngressDeferred {
@@ -1239,7 +1241,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		}
 	}
 	if !execution.orphanIngressDeferred {
-		if err := execution.orphanIngress.apply(ctx, cli, execution.loaded, execution.operationID); err != nil {
+		if err := execution.orphanIngress.Apply(ctx, cli.resourceService(), execution.loaded, execution.operationID); err != nil {
 			return fmt.Errorf("close deselected public ingress: %w", err)
 		}
 	}
@@ -1466,7 +1468,7 @@ func (cli *CLI) printInitProvisionHint(
 	if err != nil {
 		return err
 	}
-	profiles := provision.profiles
+	profiles := provision.Profiles
 	hint := cli.yardHint(execution.loaded.Context)
 	if len(profiles) == 0 {
 		fmt.Fprintf(output, "  %s provision -l\n", hint)

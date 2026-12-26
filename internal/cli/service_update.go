@@ -10,6 +10,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -200,7 +201,7 @@ type serviceUpdate struct {
 // serviceUpdatePlan is empty for an unregistered runtime, which the stage
 // registers after its update. A refusal keeps the runtime and its engine.
 type serviceUpdatePlan struct {
-	selection *serviceSelection
+	selection *profiles.ServiceSelection
 	loaded    config.Loaded
 	refusal   error
 }
@@ -243,7 +244,7 @@ func (update *serviceUpdate) assess(ctx context.Context, yard string) (serviceUp
 		return serviceUpdatePlan{}, err
 	}
 	record := records[0]
-	selection := &serviceSelection{definition: update.definition, record: record, registry: registry, publication: filepath.Join(home, service.RouteRoot, "services")}
+	selection := &profiles.ServiceSelection{Definition: update.definition, Record: record, Registry: registry, Publication: filepath.Join(home, service.RouteRoot, "services")}
 	var findings []error
 	if len(records) > 1 {
 		findings = append(findings, fmt.Errorf("yard %s has %d registrations", yard, len(records)))
@@ -254,8 +255,8 @@ func (update *serviceUpdate) assess(ctx context.Context, yard string) (serviceUp
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		findings = append(findings, errors.New("its yard is not a local runtime"))
 	} else {
-		uuid, ownership, err := cli.serviceRuntime(ctx, loaded, update.definition)
-		var unproven serviceRuntimeUnproven
+		uuid, ownership, err := cli.profileService().ServiceRuntime(ctx, loaded, update.definition)
+		var unproven profiles.ServiceRuntimeUnproven
 		switch {
 		case errors.As(err, &unproven):
 			findings = append(findings, err)
@@ -273,7 +274,7 @@ func serviceUpdateConsequencePrefix(service string) string {
 }
 
 func (update *serviceUpdate) consequences(plan serviceUpdatePlan) []string {
-	record := plan.selection.record
+	record := plan.selection.Record
 	return []string{serviceUpdateConsequencePrefix(record.Service) + record.Yard + " in place for the new release. " +
 		"Its runtime, leases, VMs, open SSH sessions and settings stay"}
 }

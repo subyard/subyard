@@ -22,6 +22,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -372,7 +373,7 @@ func (reconciler *activationStageReconciler) Reconcile(
 		}
 		if plan.selection != nil {
 			// Recheck the exact owner immediately before the update.
-			if err := update.cli.checkServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
+			if err := update.cli.profileService().CheckServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
 				return reconciler.failure("service-update", err)
 			}
 		}
@@ -649,7 +650,7 @@ func (applier releaseTransitionConfigApplier) ApplyConfig(
 			return err
 		}
 		fresh := configTarget{Name: yard, Loaded: loaded}
-		if integrationConfigurationFingerprint(fresh.Loaded) != integrationConfigurationFingerprint(target.Loaded) {
+		if profiles.IntegrationFingerprint(fresh.Loaded) != profiles.IntegrationFingerprint(target.Loaded) {
 			return fmt.Errorf("%w: yard %s activation configuration changed", domain.ErrPlanStale, yard)
 		}
 		// This is the same native config refresh as init --configs, with the

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -72,6 +75,28 @@ func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Load
 	return bootstrap, nil
 }
 
+// boundBootstrap is a bootstrap with the call state it runs with.
+type boundBootstrap struct {
+	*profileBootstrap
+	cli *CLI
+}
+
+// bindBootstrap returns nil without a bootstrap.
+func (cli *CLI) bindBootstrap(bootstrap *profileBootstrap) resources.Bootstrap {
+	if bootstrap == nil {
+		return nil
+	}
+	return boundBootstrap{bootstrap, cli}
+}
+
+func (bound boundBootstrap) Augment(assessment domain.ActionAssessment) domain.ActionAssessment {
+	return bound.augment(assessment)
+}
+func (bound boundBootstrap) Steps() []domain.OperationStep     { return bound.operationSteps() }
+func (bound boundBootstrap) StateBinding() string              { return bound.stateBinding() }
+func (bound boundBootstrap) Refresh(ctx context.Context) error { return bound.refresh(ctx, bound.cli) }
+func (bound boundBootstrap) Apply(ctx context.Context) error   { return bound.apply(ctx, bound.cli) }
+
 // Shared activation path for explicit provision and resource bring-up. A new
 // profile is recorded in the local settings of scope.
 func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loaded, profile, command string, resourceDefinition *resource.Definition, scope config.SettingScope) (*profileBootstrap, error) {
@@ -122,9 +147,9 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 			return nil, err
 		}
 		bootstrap.request.ReservedPorts = reserved
-		bootstrap.manager = cli.resourceEndpointManager()
+		bootstrap.manager = cli.native().HostProcesses().Endpoints(cli.baseEnv["PATH"])
 		endpoint, err := bootstrap.previewEndpoint(ctx)
-		if err != nil && !(definition.Endpoint.Optional && errors.Is(err, errNoEndpointProvider)) {
+		if err != nil && !(definition.Endpoint.Optional && errors.Is(err, resourceendpoint.ErrNoProvider)) {
 			return nil, err
 		}
 		if err == nil {
@@ -262,7 +287,7 @@ func (cli *CLI) resourceReservedPorts(current config.Loaded, definition resource
 }
 
 func (bootstrap *profileBootstrap) previewEndpoint(ctx context.Context) (resourceendpoint.Plan, error) {
-	bounded, cancel := context.WithTimeout(ctx, resourcePrepareTimeout)
+	bounded, cancel := context.WithTimeout(ctx, resources.PrepareTimeout)
 	defer cancel()
 	return bootstrap.manager.Preview(bounded, bootstrap.request)
 }
@@ -273,7 +298,7 @@ func (bootstrap *profileBootstrap) augment(assessment domain.ActionAssessment) d
 	}
 	consequences := []string{}
 	if bootstrap.selectionPath != "" {
-		consequences = append(consequences, "enable profile "+bootstrap.profile+" for yard "+bootstrap.loaded.Context.YardName+" while preserving existing profiles; "+describeProfileEdit(bootstrap.selectionEdit))
+		consequences = append(consequences, "enable profile "+bootstrap.profile+" for yard "+bootstrap.loaded.Context.YardName+" while preserving existing profiles; "+bootstrap.selectionEdit.Describe())
 	}
 	if bootstrap.endpoint != nil && (bootstrap.endpoint.HostSource != "saved" || bootstrap.endpoint.PortSource != "saved") {
 		// Explicit overrides can already be recorded; an idempotent commit does not
@@ -419,7 +444,7 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 		return nil
 	}
 	if bootstrap.endpoint != nil {
-		bounded, cancel := context.WithTimeout(ctx, resourcePrepareTimeout)
+		bounded, cancel := context.WithTimeout(ctx, resources.PrepareTimeout)
 		err := bootstrap.manager.CommitWith(bounded, bootstrap.request, *bootstrap.endpoint, writeSelection)
 		cancel()
 		if err != nil {
@@ -448,4 +473,58 @@ func (bootstrap *profileBootstrap) checkSelectionSource() error {
 		return nil
 	}
 	return config.CheckLocalSettingsWritable(bootstrap.loaded.Context.Paths.ConfigHome)
+}
+
+// acceptProfileBootstrap accepts only the exact settings writes already approved and published by init.
+func (cli *CLI) acceptProfileBootstrap(plan *profiles.ProvisionEndpoint, bootstrap *profileBootstrap) error {
+	if plan == nil {
+		return nil
+	}
+	expected := plan.Before.Content
+	var err error
+	if bootstrap.selectionPath == plan.Path {
+		expected, err = cli.catalog.EditPersistentAssignmentsContent(plan.Path, expected, bootstrap.selectionEdit.Assignments)
+		if err != nil {
+			return err
+		}
+	}
+	if bootstrap.init != nil && bootstrap.init.integrationSelection != nil && bootstrap.init.integrationSelection.write != nil {
+		expected = bootstrap.init.integrationSelection.write.Content
+	}
+	current, err := config.ReadOptionalFileSnapshot(plan.Initial.Context.Paths.ConfigHome, plan.Path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current.Content, expected) {
+		return domain.ErrPlanStale
+	}
+	fresh, err := config.Load(config.LoadOptions{RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: plan.Initial.Context.Paths.OperatorHome, YardName: plan.Initial.Context.YardName, Environment: cli.baseEnv})
+	if err != nil {
+		return err
+	}
+	for name, trace := range plan.Initial.Settings {
+		want := trace.EffectiveValue
+		if bootstrap.selectionPath != "" && config.IsProfileSelectionSetting(name) {
+			// The effective set is the approved result of the edit.
+			if fresh.Environment[config.ProfileListSetting] != bootstrap.loaded.Environment[config.ProfileListSetting] {
+				return domain.ErrPlanStale
+			}
+			continue
+		}
+		if bootstrap.init != nil && bootstrap.init.integrationSelection != nil && (name == "CODING_TOOL_INTEGRATIONS" || name == "AGENTS") {
+			continue
+		}
+		if fresh.Settings[name].EffectiveValue != want {
+			return domain.ErrPlanStale
+		}
+	}
+	plan.Initial, plan.Before, plan.Content = fresh, current, current.Content
+	for _, name := range slices.Sorted(maps.Keys(plan.Values)) {
+		value := plan.Values[name]
+		plan.Content, err = cli.catalog.EditPersistentAssignmentContent(plan.Path, plan.Content, name, &value)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

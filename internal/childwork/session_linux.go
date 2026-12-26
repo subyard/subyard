@@ -1,4 +1,4 @@
-package cli
+package childwork
 
 import (
 	"errors"
@@ -14,11 +14,12 @@ import (
 	"golang.org/x/term"
 )
 
-// A session owns its process group for the lifetime of its handler.
+// RunSession runs a prepared Probe command for the operator, after
+// SessionForeground. A session owns its process group for the lifetime of its handler.
 // Ctrl-C reaches that foreground group instead of the caller's cancellation
 // context, and background shell children may ignore it. Observe handler exit
 // without reaping it, so its PID cannot be reused before group cleanup.
-func runResourceSession(command *exec.Cmd, grace time.Duration) error {
+func RunSession(command *exec.Cmd, grace time.Duration) error {
 	exited := make(chan struct{})
 	var fence sync.Mutex
 	signalGroup := func(signal unix.Signal) error {
@@ -78,7 +79,9 @@ func runResourceSession(command *exec.Cmd, grace time.Duration) error {
 	return waitErr
 }
 
-func configureResourceSessionForeground(command *exec.Cmd, input io.Reader) (func() error, error) {
+// SessionForeground gives the terminal of input to the command. The result, nil
+// without a terminal, gives it back.
+func SessionForeground(command *exec.Cmd, input io.Reader) (func() error, error) {
 	terminal, ok := input.(*os.File)
 	if !ok || !term.IsTerminal(int(terminal.Fd())) {
 		return nil, nil

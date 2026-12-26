@@ -34,14 +34,7 @@ import (
 )
 
 type Runtime struct {
-	Environment  map[string]string
-	Resources    []resource.Definition
-	Integrations []profile.IntegrationDefinition
-	Profiles     []profile.Definition
-	Program      string
-	Security     ports.SecurityChecker
-	Incus        ports.Incus
-	Executor     ports.InstanceExecutor
+	resource.StatusContract
 	Now          func() time.Time
 	ProbeTimeout time.Duration
 	// Observe, when set, receives each state record a read observes.

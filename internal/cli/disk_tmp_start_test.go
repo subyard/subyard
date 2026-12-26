@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -121,7 +122,7 @@ esac
 `, calls)), 0700)
 	contract := *definition.Proxy
 	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000", "connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
-	values := map[string]string{"volatile.uuid": "same-instance", "user.subyard.desired_power": "running", "user.subyard.managed": "true", "user.subyard.initialized": "true", contract.OwnershipKey(): contract.OwnershipValue(device), startupIntentKey(definition): intent}
+	values := map[string]string{"volatile.uuid": "same-instance", "user.subyard.desired_power": "running", "user.subyard.managed": "true", "user.subyard.initialized": "true", contract.OwnershipKey(): contract.OwnershipValue(device), resources.StartupIntentKey(definition): intent}
 	maps.Copy(values, metadata)
 	instance := ports.InstanceInfo{Project: loaded.Context.IncusProject, Name: loaded.Context.YardInstanceName, Status: "Stopped", Type: domain.YardVM, Config: maps.Clone(values), LocalConfig: maps.Clone(values), LocalDevices: map[string]map[string]string{contract.Device: maps.Clone(device)}, Devices: map[string]map[string]string{contract.Device: maps.Clone(device), "eth0": {"type": "nic", "ipv4.address": "10.80.0.10"}}}
 	status := filepath.Join(root, "power")
@@ -136,9 +137,9 @@ func TestStartCompletesPendingDiskTmpAndReportsFailures(t *testing.T) {
 	for _, startup := range []bool{false, true} {
 		for _, outcome := range []string{"success", "marked", "running-failure", "stopped-failure"} {
 			t.Run(fmt.Sprintf("startup=%t/%s", startup, outcome), func(t *testing.T) {
-				intent := startupDisabled
+				intent := resources.StartupDisabled
 				if startup {
-					intent = startupPending
+					intent = resources.StartupPending
 				}
 				var metadata map[string]string
 				if outcome == "marked" {
@@ -232,7 +233,7 @@ func TestStartCompletesPendingDiskTmpAndReportsFailures(t *testing.T) {
 				} else if !strings.Contains(output.String(), "warning: yard private: disk-/tmp completion pending") || after.Config["user.subyard.disk_tmp"] != "" || strings.Contains(output.String(), "disk-backed /tmp is active") {
 					t.Fatal("running completion failure hidden", output.String())
 				}
-				if startup && after.Config[startupIntentKey(definition)] != startupEnabled {
+				if startup && after.Config[resources.StartupIntentKey(definition)] != resources.StartupEnabled {
 					t.Fatal("startup resource did not finish", after.Config)
 				}
 			})

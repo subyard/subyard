@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/cli"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ownerpublication"
@@ -139,7 +140,7 @@ func TestRemovedOpenLITProfileEnableChangesNothing(t *testing.T) {
 	testkit.WriteFile(t, path, before, 0600)
 	var output bytes.Buffer
 	incus := &testkit.Incus{}
-	program, err := cli.New(cli.Options{Native: wiring.Native{}, RepositoryRoot: root, Environment: []string{"HOME=" + testkit.TempDir(t), "SUBYARD_CONFIG_HOME=" + home, "SUBYARD_HOME=" + testkit.TempDir(t), "SUBYARD_NO_AUDIT=1"}, Arguments: []string{"profile", "enable", "openlit", "--yes"}, Incus: incus, Executor: incus, Stdout: &output, Stderr: &output, ProfileRuntime: func(config.Loaded) cli.ProfileServiceRuntime { t.Fatal("removed owner was invoked"); return nil }})
+	program, err := cli.New(cli.Options{Native: wiring.Native{}, RepositoryRoot: root, Environment: []string{"HOME=" + testkit.TempDir(t), "SUBYARD_CONFIG_HOME=" + home, "SUBYARD_HOME=" + testkit.TempDir(t), "SUBYARD_NO_AUDIT=1"}, Arguments: []string{"profile", "enable", "openlit", "--yes"}, Incus: incus, Executor: incus, Stdout: &output, Stderr: &output, ProfileRuntime: func(config.Loaded) profiles.Runtime { t.Fatal("removed owner was invoked"); return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package cli
+package hostruntime
 
 import (
 	"context"
@@ -15,58 +15,28 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/childwork"
-	"github.com/Subyard/Subyard/internal/config"
-	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/resourceendpoint"
 )
 
-const noEndpointAddress = "cannot discover owner Tailscale address; connect this host to Tailscale or explicitly configure a loopback endpoint for SSH forwarding"
+var errEndpointCommandAbsent = errors.New("command is not installed")
 
-var (
-	errEndpointCommandAbsent = errors.New("command is not installed")
-	// errNoEndpointProvider is an owner without Tailscale at all, the only
-	// discovery failure that an optional endpoint accepts.
-	errNoEndpointProvider = errors.New(noEndpointAddress)
-)
-
-func (cli *CLI) printResourceEndpoint(loaded config.Loaded, definition resource.Definition) {
-	host := loaded.Environment[definition.Proxy.AdvertiseHostSetting]
-	port := loaded.Environment[definition.Proxy.HostPortSetting]
-	if !definition.EndpointAssigned(loaded.Environment) {
-		if definition.Endpoint.Optional {
-			fmt.Fprintf(cli.options.Stdout, "Endpoint: none (optional); %s %s selects one when the owner has Tailscale\n", definition.Command, definition.BringUp)
-			return
-		}
-		fmt.Fprintf(cli.options.Stdout, "Endpoint: not allocated; %s up discovers the owner Tailscale address and selects a port starting at %d\n", definition.Command, definition.Endpoint.PreferredPort)
-		return
-	}
-	hostOverride, portOverride := config.ResourceEndpointOverrides(loaded, definition)
-	hostSource, portSource := "saved", "saved"
-	if hostOverride != "" {
-		hostSource = "override"
-	}
-	if portOverride != "" {
-		portSource = "override"
-	}
-	fmt.Fprintf(cli.options.Stdout, "Endpoint: %s:%s (host: %s; port: %s)\n", host, port, hostSource, portSource)
-}
-
-func (cli *CLI) resourceEndpointManager() resourceendpoint.Manager {
+// Endpoints discovers and inspects owner endpoints with the tools on path.
+func (Processes) Endpoints(path string) resourceendpoint.Manager {
 	return resourceendpoint.Manager{
 		Discover: func(ctx context.Context) (string, error) {
-			data, err := cli.readEndpointCommand(ctx, "tailscale", "status", "--json")
+			data, err := readEndpointCommand(ctx, path, "tailscale", "status", "--json")
 			if errors.Is(err, errEndpointCommandAbsent) {
-				return "", errNoEndpointProvider
+				return "", resourceendpoint.ErrNoProvider
 			}
 			if err != nil {
-				return "", errors.New(noEndpointAddress)
+				return "", errors.New(resourceendpoint.ErrNoProvider.Error())
 			}
 			host, address, err := tailscaleEndpointHost(data)
 			if err != nil {
 				return "", err
 			}
 			if host != address {
-				resolved, resolveErr := cli.readEndpointCommand(ctx, "getent", "ahostsv4", host)
+				resolved, resolveErr := readEndpointCommand(ctx, path, "getent", "ahostsv4", host)
 				matches := false
 				for _, line := range strings.Split(string(resolved), "\n") {
 					fields := strings.Fields(line)
@@ -86,7 +56,7 @@ func (cli *CLI) resourceEndpointManager() resourceendpoint.Manager {
 				address = "127.0.0.1"
 			}
 			if _, err := netip.ParseAddr(address); err != nil {
-				data, err := cli.readEndpointCommand(ctx, "getent", "ahostsv4", host)
+				data, err := readEndpointCommand(ctx, path, "getent", "ahostsv4", host)
 				if err != nil {
 					return false, errors.New("cannot resolve owner endpoint hostname")
 				}
@@ -96,7 +66,7 @@ func (cli *CLI) resourceEndpointManager() resourceendpoint.Manager {
 				}
 				address = fields[0]
 			}
-			data, err := cli.readEndpointCommand(ctx, "ss", "-H", "-ltn", "sport = :"+strconv.Itoa(port))
+			data, err := readEndpointCommand(ctx, path, "ss", "-H", "-ltn", "sport = :"+strconv.Itoa(port))
 			if err != nil {
 				return false, errors.New("cannot inspect owner TCP listeners with ss")
 			}
@@ -105,8 +75,7 @@ func (cli *CLI) resourceEndpointManager() resourceendpoint.Manager {
 	}
 }
 
-func (cli *CLI) readEndpointCommand(ctx context.Context, name string, arguments ...string) ([]byte, error) {
-	path := cli.baseEnv["PATH"]
+func readEndpointCommand(ctx context.Context, path, name string, arguments ...string) ([]byte, error) {
 	if path == "" {
 		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
@@ -135,12 +104,12 @@ func (cli *CLI) readEndpointCommand(ctx context.Context, name string, arguments 
 	command := exec.CommandContext(ctx, program, arguments...)
 	childwork.Probe(command)
 	command.Env = []string{"PATH=" + path, "LANG=C.UTF-8", "LC_ALL=C.UTF-8"}
-	output := &boundedResourceBuffer{limit: 4 << 20}
+	output := &childwork.BoundedOutput{Limit: 4 << 20}
 	command.Stdout = output
 	if err := command.Run(); err != nil {
 		return nil, fmt.Errorf("%s inspection failed", name)
 	}
-	if output.overflow {
+	if output.Overflow {
 		return nil, fmt.Errorf("%s inspection exceeded output limit", name)
 	}
 	return output.Bytes(), nil

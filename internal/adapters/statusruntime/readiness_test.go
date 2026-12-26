@@ -72,8 +72,7 @@ func TestResourceReadinessAddsDriftRowsWithRepair(t *testing.T) {
 		"delta": "[ \"$1\" = is-up ]\n",
 	}, "alpha", "beta", "gamma")
 	var records []yardstate.Record
-	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions, Program: "yard -Y demo",
-		Observe: func(record yardstate.Record) { records = append(records, record) }}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions, Program: "yard -Y demo"}, Observe: func(record yardstate.Record) { records = append(records, record) }}
 	got := runtime.resourceStatus(context.Background(), true)
 	want := []domain.SharedResourceStatus{
 		{Profile: "demo", Name: "alpha", State: "up", Hint: "yard -Y demo alpha down"},
@@ -126,8 +125,7 @@ func TestAbsentResourceHasNoReadinessRow(t *testing.T) {
 		"alpha": "[ \"$1\" = is-up ] && exit 1\nprintf '{\"state\":\"absent\"}\\n'\n",
 	}, "alpha")
 	var records []yardstate.Record
-	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": filepath.Join(root, "calls")}, Resources: definitions,
-		Observe: func(record yardstate.Record) { records = append(records, record) }}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": filepath.Join(root, "calls")}, Resources: definitions}, Observe: func(record yardstate.Record) { records = append(records, record) }}
 	if got := runtime.resourceStatus(context.Background(), true); len(got) != 1 || got[0].State != "down" ||
 		!reflect.DeepEqual(records, []yardstate.Record{{Source: "resource/demo.alpha", State: yardstate.StateAbsent}}) {
 		t.Fatalf("rows %+v, records %+v", got, records)
@@ -143,7 +141,7 @@ func TestResourceReadinessFailureIsUnknown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := testkit.TempDir(t)
 			definitions := readinessResources(t, root, map[string]string{"alpha": test.body}, "alpha")
-			got := (Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": filepath.Join(root, "calls")}, Resources: definitions}).resourceStatus(context.Background(), true)
+			got := (Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": filepath.Join(root, "calls")}, Resources: definitions}}).resourceStatus(context.Background(), true)
 			if len(got) != 2 || got[0].State != "up" || got[1].Profile != "demo" || got[1].Name != "alpha-readiness" || got[1].State != "?" ||
 				!strings.HasPrefix(got[1].Hint, "profile check reason="+test.reason+" native_exit="+test.native+" ") || strings.HasSuffix(got[1].Hint, ")") {
 				t.Fatalf("failed readiness was not unknown: %+v", got)
@@ -158,7 +156,7 @@ func TestResourceReadinessSkipsStoppedYardAndUnansweredIsUp(t *testing.T) {
 	definitions := readinessResources(t, root, map[string]string{
 		"alpha": "[ \"$1\" = is-up ] && exec sleep 2\nprintf '{\"state\":\"ready\"}\\n'\n",
 	}, "alpha")
-	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions, ProbeTimeout: 50 * time.Millisecond}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions}, ProbeTimeout: 50 * time.Millisecond}
 	if got := runtime.resourceStatus(context.Background(), false); len(got) != 1 || got[0].State != "?" {
 		t.Fatalf("stopped yard: %+v", got)
 	}
@@ -180,7 +178,7 @@ func TestResourceReadinessSharesBudgetAndKillsDescendants(t *testing.T) {
 		"alpha": "sleep 30 &\nprintf '%s\\n' \"$!\" > \"$CHILD_PID\"\nwait\n",
 		"beta":  "printf '{\"state\":\"ready\"}\\n'\n",
 	}, "alpha", "beta")
-	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls, "CHILD_PID": pidFile}}
+	runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls, "CHILD_PID": pidFile}}}
 	// One phase context serves every resource: a hung probe spends the
 	// budget and the next resource is not run.
 	phase, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -237,7 +235,7 @@ func TestSecurityRecordListsEachFailure(t *testing.T) {
 		failures = append(failures, "failure "+strconv.Itoa(len(failures)))
 	}
 	var records []yardstate.Record
-	runtime := Runtime{Security: failingSecurity(failures), Observe: func(record yardstate.Record) { records = append(records, record) }}
+	runtime := Runtime{StatusContract: resource.StatusContract{Security: failingSecurity(failures)}, Observe: func(record yardstate.Record) { records = append(records, record) }}
 	if runtime.security(context.Background()) != "FAIL" || len(records) != 1 {
 		t.Fatalf("records %+v", records)
 	}

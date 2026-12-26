@@ -22,7 +22,7 @@ func (cli *CLI) reportPreparationError(definition command.Definition, err error)
 	var commandUsage domain.UsageError
 	usageFailure := errors.As(err, &commandUsage)
 	if !usageFailure && definition.Family == command.FamilyTestVMs && cli.serviceSelection != nil && cli.argvJSON {
-		record := cli.serviceSelection.record
+		record := cli.serviceSelection.Record
 		return cli.reportServiceError(true, &ownerservice.ResolutionError{Code: "service_unavailable", Owner: record.Owner, Service: record.Service, Pool: record.Pool, Candidates: []ownerservice.Public{record.Public}})
 	}
 	behavior := coreBehavior(definition.Family)

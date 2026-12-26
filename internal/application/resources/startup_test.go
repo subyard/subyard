@@ -1,4 +1,4 @@
-package cli
+package resources
 
 import (
 	"maps"
@@ -40,8 +40,8 @@ func TestStartupSeedOnlyArmsCleanProvisionedResource(t *testing.T) {
 		{name: "legacy owned active route", makeInstance: owned},
 		{name: "explicit down stays disabled", makeInstance: func() ports.InstanceInfo {
 			instance := ports.InstanceInfo{LocalConfig: map[string]string{}, Config: map[string]string{}}
-			key := startupIntentKey(definition)
-			instance.LocalConfig[key], instance.Config[key] = startupDisabled, startupDisabled
+			key := StartupIntentKey(definition)
+			instance.LocalConfig[key], instance.Config[key] = StartupDisabled, StartupDisabled
 			return instance
 		}},
 		{name: "partial marker", makeInstance: func() ports.InstanceInfo {
@@ -67,7 +67,7 @@ func TestStartupSeedOnlyArmsCleanProvisionedResource(t *testing.T) {
 		}, bad: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			eligible, err := startupSeedEligible(loaded, test.makeInstance(), definition)
+			eligible, err := StartupSeedEligible(loaded, test.makeInstance(), definition)
 			if eligible != test.eligible || (err != nil) != test.bad {
 				t.Fatalf("eligible=%v error=%v", eligible, err)
 			}
@@ -77,7 +77,7 @@ func TestStartupSeedOnlyArmsCleanProvisionedResource(t *testing.T) {
 
 func TestStartupIntentRequiresLocalRecognizedState(t *testing.T) {
 	definition := resource.Definition{Command: "service", Proxy: &resource.ProxyContract{Device: "service-port"}}
-	key := startupIntentKey(definition)
+	key := StartupIntentKey(definition)
 	for _, test := range []struct {
 		name      string
 		local     map[string]string
@@ -86,10 +86,10 @@ func TestStartupIntentRequiresLocalRecognizedState(t *testing.T) {
 		bad       bool
 	}{
 		{name: "unprovisioned", local: map[string]string{}, effective: map[string]string{}},
-		{name: "pending", local: map[string]string{key: startupPending}, effective: map[string]string{key: startupPending}, want: startupPending},
-		{name: "disabled", local: map[string]string{key: startupDisabled}, effective: map[string]string{key: startupDisabled}, want: startupDisabled},
-		{name: "inherited", local: map[string]string{}, effective: map[string]string{key: startupPending}, bad: true},
-		{name: "conflicting", local: map[string]string{key: startupPending}, effective: map[string]string{key: startupEnabled}, bad: true},
+		{name: "pending", local: map[string]string{key: StartupPending}, effective: map[string]string{key: StartupPending}, want: StartupPending},
+		{name: "disabled", local: map[string]string{key: StartupDisabled}, effective: map[string]string{key: StartupDisabled}, want: StartupDisabled},
+		{name: "inherited", local: map[string]string{}, effective: map[string]string{key: StartupPending}, bad: true},
+		{name: "conflicting", local: map[string]string{key: StartupPending}, effective: map[string]string{key: StartupEnabled}, bad: true},
 		{name: "invalid", local: map[string]string{key: "surprise"}, effective: map[string]string{key: "surprise"}, bad: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

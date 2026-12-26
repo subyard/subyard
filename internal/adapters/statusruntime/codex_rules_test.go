@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -92,7 +93,7 @@ esac
 				script = "#!/bin/sh\nprintf 'private diagnostic' >&2\nexit 2\n"
 			}
 			write("bin/codex", script, 0o700)
-			runtime := Runtime{Executor: statusExecutorFunc(func(ctx context.Context, _, _ string, req ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+			runtime := Runtime{StatusContract: resource.StatusContract{Executor: statusExecutorFunc(func(ctx context.Context, _, _ string, req ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
 				args := append([]string(nil), req.Command[1:]...)
 				args[len(args)-1] = strings.ReplaceAll(args[len(args)-1], "/usr/local/bin/codex-policy-check", filepath.Join(home, "managed-check"))
 				args[len(args)-1] = strings.ReplaceAll(args[len(args)-1], "/etc/codex/requirements.toml", filepath.Join(home, "requirements.toml"))
@@ -107,7 +108,7 @@ esac
 					return ports.InstanceExecResult{ExitCode: exitErr.ExitCode()}, err
 				}
 				return ports.InstanceExecResult{}, err
-			})}
+			})}}
 			got := runtime.codexRulesStatus(context.Background(), domain.Context{}, true)
 			if got.State != tc.state || tc.state == "rules-ok" && (strings.Contains(got.Hint, "managed Git prompts off") != tc.off ||
 				strings.Contains(got.Hint, "sudo prompt") != tc.sudo) {
@@ -138,17 +139,16 @@ func TestCodexRulesStatusKeepsUnavailableChecksUnknown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			runtime := Runtime{Environment: map[string]string{"CODING_TOOL_INTEGRATIONS": "codex claude opencode pi"},
-				Executor: statusExecutorFunc(func(ctx context.Context, project, instance string, req ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
-					calls++
-					_, bounded := ctx.Deadline()
-					if project != "project" || instance != "yard" || !bounded || req.User != 1234 || req.Group != 1234 ||
-						req.Environment["HOME"] != "/home/developer" || req.Environment["CODEX_HOME"] != "/home/developer/.codex" ||
-						!slices.Equal(req.Command[:5], []string{"/usr/bin/timeout", "--kill-after=1", "8", "/bin/bash", "-c"}) {
-						t.Fatal("probe target, identity or time bound changed")
-					}
-					return ports.InstanceExecResult{ExitCode: tc.code, Stderr: []byte("private diagnostic")}, tc.err
-				})}
+			runtime := Runtime{StatusContract: resource.StatusContract{Environment: map[string]string{"CODING_TOOL_INTEGRATIONS": "codex claude opencode pi"}, Executor: statusExecutorFunc(func(ctx context.Context, project, instance string, req ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+				calls++
+				_, bounded := ctx.Deadline()
+				if project != "project" || instance != "yard" || !bounded || req.User != 1234 || req.Group != 1234 ||
+					req.Environment["HOME"] != "/home/developer" || req.Environment["CODEX_HOME"] != "/home/developer/.codex" ||
+					!slices.Equal(req.Command[:5], []string{"/usr/bin/timeout", "--kill-after=1", "8", "/bin/bash", "-c"}) {
+					t.Fatal("probe target, identity or time bound changed")
+				}
+				return ports.InstanceExecResult{ExitCode: tc.code, Stderr: []byte("private diagnostic")}, tc.err
+			})}}
 			statuses := runtime.agentStatus(context.Background(), yard, true)
 			if statuses[0].State != tc.state || strings.Contains(statuses[0].Hint, "private diagnostic") || calls != 1 {
 				t.Fatalf("statuses = %#v, calls = %d", statuses, calls)

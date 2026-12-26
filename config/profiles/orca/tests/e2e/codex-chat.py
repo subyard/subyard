@@ -16,6 +16,7 @@ import uuid
 
 sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
 from transport import RuntimeRPC, call_busy_chat, chat_history
+from orca_person import PersonRPC
 
 
 def envelope(method, session, fields, fence=None):
@@ -123,7 +124,7 @@ def approval_checks(rpc, provider, worktree, sessions):
                        item['body'].get('resolution', {}).get('state') == 'pending'
                        for item in reread['items']), 'pending approval lost on reconnect'
             fields = {'itemId': prompt['itemId'], 'expectedRevision': prompt['revision'], 'optionId': choice}
-            accepted(reconnected.call('agentSession.respondToApproval', {
+            accepted(PersonRPC().call('agentSession.respondToApproval', {
                 # Orca promptPlan hashes its canonical approval mutation, not the RPC alias.
                 **fields, 'envelope': envelope('agentSession.respondTo:approval', session, fields,
                                               reread['fence'])}), 'respond-approval')

@@ -32,6 +32,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/owners"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/projects"
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/security"
@@ -92,7 +93,7 @@ type Options struct {
 	AdapterRunner        ports.AdapterRunner
 	InitPlatform         ports.InitPlatform
 	IntegrationRuntime   func(config.Loaded) IntegrationRuntime
-	ProfileRuntime       func(config.Loaded) ProfileServiceRuntime
+	ProfileRuntime       func(config.Loaded) profiles.Runtime
 	ObserveCoreProducers func(config.Loaded, uninstall.RecoveryPlan, []string, int) ([]uninstall.RecoveryService, error)
 	RemoteControl        ports.RemoteControl
 	Prompt               ports.Prompter
@@ -149,7 +150,7 @@ type engine struct {
 	// yardStateSystemd, when set, runs the user-manager commands that arm the
 	// next refresh.
 	yardStateSystemd             func(ctx context.Context, arguments ...string) error
-	provisionEndpointAddresses   func() ([]hostruntime.OwnerIPv4, error)
+	provisionEndpointAddresses   func() ([]resource.OwnerIPv4, error)
 	promptInputTerminal          func() bool
 	operatorTerminal             func() bool
 	openTerminal                 func() (*os.File, error)
@@ -176,7 +177,7 @@ type callState struct {
 	releaseRepairTarget  releasetransition.ReleaseID
 	serviceExpectedOwner string
 	serviceRemote        *config.Loaded
-	serviceSelection     *serviceSelection
+	serviceSelection     *profiles.ServiceSelection
 
 	yardStateDispatch *readiness.Dispatch
 
@@ -193,8 +194,6 @@ type callState struct {
 	// invocation; a repair admission is rechecked once after consent.
 	gateAdmitted             *gateAdmission
 	allowResetYard           bool
-	resourceSessionTransport string
-	resourceWire             string
 	fullTeardownRecovery     string
 	localMetadataDiagnostics bool
 
@@ -208,6 +207,8 @@ type callState struct {
 	// coldNative marks a release-activation operation of an installation that
 	// owns no native yard state; its Incus reads observe an absent server.
 	coldNative bool
+	// configGitDetached runs Git without the terminal: SSH asks there even without an askpass program.
+	configGitDetached bool
 
 	callResources
 }
@@ -674,7 +675,7 @@ func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress 
 		return !slices.Contains(profiles, definition.Profile)
 	})
 	incusPort, executor := cli.statusPorts()
-	return cli.native().StatusFacts(yardstatus.FactsContract{
+	return cli.native().StatusFacts(resource.StatusContract{
 		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: program,
 		Incus: incusPort, Executor: executor, Security: cli.securityChecker(loaded, io.Discard, io.Discard, egress),
 	})
@@ -2432,22 +2433,9 @@ func environmentMap(environment []string) map[string]string {
 
 func environmentList(values map[string]string, extra map[string]string) []string {
 	merged := make(map[string]string, len(values)+len(extra))
-	for key, value := range values {
-		merged[key] = value
-	}
-	for key, value := range extra {
-		merged[key] = value
-	}
-	keys := make([]string, 0, len(merged))
-	for key := range merged {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	environment := make([]string, 0, len(keys))
-	for _, key := range keys {
-		environment = append(environment, key+"="+merged[key])
-	}
-	return environment
+	maps.Copy(merged, values)
+	maps.Copy(merged, extra)
+	return resource.EnvironmentList(merged)
 }
 
 func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) int {
@@ -2858,11 +2846,13 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		operationLoaded := handler.loaded
 		var bootstrap *initBootstrap
 		if operationCLI.declaredServiceCommand(definition) {
-			yard, arguments, selectionErr := operationCLI.selectServiceInvocation(ctx, definition, params.Arguments)
+			target, selectionErr := operationCLI.selectServiceInvocation(ctx, definition, params.Arguments)
 			if selectionErr != nil {
 				return nil, preparationRPCError(definition, selectionErr)
 			}
-			params.Arguments = arguments
+			operationCLI.serviceRemote, operationCLI.serviceExpectedOwner, operationCLI.serviceSelection = target.remote, target.expectedOwner, target.selection
+			yard := target.yard
+			params.Arguments = target.arguments
 			if domain.SafeName(yard) {
 				noteRPCYard(ctx, domain.Context{YardName: yard})
 			}
@@ -2911,7 +2901,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		} else if params.Export != nil {
 			prepared, err = operationCLI.prepareOwnerProjectExport(ctx, handler.loaded, *params.Export)
 		} else {
-			prepared, err = operationCLI.prepareCommand(ctx, prepareCommandRequest{
+			prepared, err = operationCLI.prepareCommand(context.WithValue(ctx, rpcPlanContextKey{}, true), prepareCommandRequest{
 				Loaded: operationLoaded, Definition: definition, Arguments: params.Arguments,
 				ExplicitYard: true, ReadOnly: params.Exact, Bootstrap: bootstrap, StatePrivilege: true, Input: handler.input,
 			})

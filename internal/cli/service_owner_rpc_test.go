@@ -88,18 +88,18 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 		t.Fatal("fallback refusal performed native effects")
 	}
 	var plan domain.OperationPlan
-	if err := session.Call(context.Background(), "operation.plan", "service-status", map[string]any{"command": "test-vms", "arguments": []string{"status", "--json", "--expect-owner", selection.record.Owner}}, &plan); err != nil {
+	if err := session.Call(context.Background(), "operation.plan", "service-status", map[string]any{"command": "test-vms", "arguments": []string{"status", "--json", "--expect-owner", selection.Record.Owner}}, &plan); err != nil {
 		t.Fatal(err)
 	}
 	var response appoperation.OwnerResponse
 	if err := session.Call(context.Background(), "operation.execute", "service-status", map[string]any{"confirmed": true}, &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Result.Status != "ok" || len(runner.Requests) != 1 || runner.Requests[0].Context["YARD_NAME"] != "fixture-runtime" || !strings.Contains(diagnostics.String(), selection.record.Generation) {
+	if response.Result.Status != "ok" || len(runner.Requests) != 1 || runner.Requests[0].Context["YARD_NAME"] != "fixture-runtime" || !strings.Contains(diagnostics.String(), selection.Record.Generation) {
 		t.Fatal("framed status did not use published service context")
 	}
 	var exact appoperation.ExactPlan
-	if err := session.Call(context.Background(), "operation.plan", "service-revoke", map[string]any{"command": "test-vms", "arguments": []string{"revoke", "--slot", "1", "--expect-owner", selection.record.Owner}, "exact": true, "stepSchema": 1}, &exact); err != nil {
+	if err := session.Call(context.Background(), "operation.plan", "service-revoke", map[string]any{"command": "test-vms", "arguments": []string{"revoke", "--slot", "1", "--expect-owner", selection.Record.Owner}, "exact": true, "stepSchema": 1}, &exact); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := session.Execute(context.Background(), exact); err != nil {
@@ -120,7 +120,6 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 func TestOwnerServiceControllerSelectionDoesNotReadDefaultWorkspace(t *testing.T) {
 	cliFixture := newFixture(t, withWorkingDir(""))
 	root, environment := cliFixture.Root, cliFixture.Environment
-	var err error
 	program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment})
 	registerStructuredOwnerFixture(t, program, "fixture-owner", "owner.example")
 	if err := os.MkdirAll(filepath.Join(root, "state/yards/default"), 0o700); err != nil {
@@ -128,18 +127,18 @@ func TestOwnerServiceControllerSelectionDoesNotReadDefaultWorkspace(t *testing.T
 	}
 	testkit.WriteFile(t, filepath.Join(root, "state/yards/default/config.env"), []byte("SSH_PORT=invalid\n"), 0o600)
 	definition, _ := program.manifest.Lookup("test-vms")
-	_, _, err = program.selectServiceInvocation(context.Background(), definition, []string{"status", "--owner", "fixture-owner"})
+	target, err := program.selectServiceInvocation(context.Background(), definition, []string{"status", "--owner", "fixture-owner"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded := *program.serviceRemote
+	loaded := *target.remote
 	if loaded.Context.NestedE2EVMs || loaded.Context.AccessKind != domain.AccessRemote {
 		t.Fatal("controller invented native service settings")
 	}
 	if _, err := program.prepareTestVMExecution(context.Background(), loaded, []string{"status", "--json"}); err != nil {
 		t.Fatalf("controller applied owner admission locally: %v", err)
 	}
-	_, _, err = program.selectServiceInvocation(context.Background(), command.Definition{Name: "test-vms", Family: command.FamilyTestVMs}, []string{"status", "--owner", "absent-owner"})
+	_, err = program.selectServiceInvocation(context.Background(), command.Definition{Name: "test-vms", Family: command.FamilyTestVMs}, []string{"status", "--owner", "absent-owner"})
 	if err == nil || !strings.Contains(err.Error(), "service_owner_absent") {
 		t.Fatalf("absent owner fell back: %v", err)
 	}

@@ -68,8 +68,8 @@ func TestRetainedRepositoryDescriptorNumbersDoNotChangePreparedBindings(t *testi
 		t.Fatal(err)
 	}
 	y, err := b.PrepareConfigs(context.Background())
-	if err != nil || x.binding != y.binding {
-		t.Fatal("descriptor number entered prepared config recipe", err)
+	if err != nil || x.runtime != y.runtime {
+		t.Fatal("descriptor number entered prepared config runtime", err)
 	}
 	testkit.WriteFile(t, filepath.Join(root, "config", "repo.rules"), []byte("different actual source\n"), 0o600)
 	right, err = b.profileRuntimeInputs(nil)

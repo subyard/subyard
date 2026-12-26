@@ -147,7 +147,7 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 		}
 		return nil
 	}
-	record, recordErr := readInitSelectionSnapshot(runtime.Yard.Paths.ConfigHome, legacyRecordPath(runtime.Yard))
+	record, recordErr := config.ReadOptionalFileSnapshot(runtime.Yard.Paths.ConfigHome, legacyRecordPath(runtime.Yard))
 	mark := state.ProjectConfig["user.subyard.installation"]
 	if registered := !state.ProjectFound || mark == "1" || mark == domain.AdoptedInstallation; registered && (!request.adopt || cli.registeredInitMigrated) {
 		_, missing := os.Lstat(legacyRecordPath(runtime.Yard))

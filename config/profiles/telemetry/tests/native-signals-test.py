@@ -1015,6 +1015,7 @@ class ResourceBindingWaitTest(unittest.TestCase):
                 'CREATE TABLE allocations(object_id TEXT, body TEXT, source_time TEXT, origin_id TEXT);'
                 'CREATE TABLE associations(association_id TEXT, object_id TEXT, agent_run_id TEXT, quality TEXT,'
                 ' start_time TEXT, end_time TEXT, shared INTEGER, body TEXT, origin_id TEXT);'
+                'CREATE TABLE gaps(origin_id TEXT, event_id TEXT, body TEXT);'
                 'CREATE TABLE spool_offsets(id TEXT PRIMARY KEY, offset INTEGER NOT NULL, terminal INTEGER NOT NULL);')
         spool = data/'spool'
         open_segment = spool/'broker.open'
@@ -1043,6 +1044,15 @@ class ResourceBindingWaitTest(unittest.TestCase):
                 db.execute("INSERT INTO allocations VALUES('allocation-1','{}','t','origin')")
                 db.execute("INSERT INTO associations VALUES('a','allocation-1',?,'explicit','t','',0,'{}','origin')", (self.RUN,))
 
+        def registration(intents, gaps):
+            pending = data/'sources/intents'
+            pending.mkdir()
+            for index in range(intents):
+                (pending/f'intent-{index}.json').write_text('{}')
+            (pending/'registration-health').write_text('{}')
+            with closing(sqlite3.connect(data/'telemetry.sqlite')) as db, db:
+                db.executemany("INSERT INTO gaps VALUES('origin','event',?)", [(json.dumps(dict(reason=gap)),) for gap in gaps])
+
         def sealed(present):
             path = data/'spool'/'broker.fedcba9876543210fedcba9876543210.0000000000000000.sealed'
             path.write_bytes(b'') if present else path.unlink()
@@ -1067,7 +1077,7 @@ class ResourceBindingWaitTest(unittest.TestCase):
             else:
                 source_lock.close()
 
-        actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed,
+        actions = dict(observer=observer, drained=drained, bind=bind, registration=registration, sealed=sealed,
                        produce=produce, seal_open=seal_open, retire=retire, retired=retired, lock_sources=lock_sources)
         self.world_actions = actions
         pending = list(steps)
@@ -1313,7 +1323,20 @@ class ResourceBindingWaitTest(unittest.TestCase):
                                     [('observer', 'b', 61, self.CURSOR, False)]])
         self.assertIsInstance(result, AssertionError)
         self.assertIn('did not bind its allocation', str(result))
-        self.assertTrue(json.loads(output.splitlines()[-1])['registration_lost'])
+        facts = json.loads(output.splitlines()[-1])
+        self.assertTrue(facts['registration_lost'])
+        # Nothing stored and nothing refused: the hook did not finish.
+        self.assertEqual((facts['pending_intents'], facts['registration_health'], facts['registration_gaps']), (0, False, {}))
+
+    def test_a_lost_registration_reports_what_the_hook_left_behind(self):
+        conflict = 'correlation_registration_conflict'
+        result, _ = self.wait([[('observer', 'b', 0, self.CURSOR, False)], [('observer', 'b', 31, self.CURSOR, False)],
+                               [('observer', 'b', 61, self.CURSOR, False),
+                                ('registration', 2, [conflict, conflict, 'source_offline'])]])
+        self.assertIsInstance(result, AssertionError)
+        facts = json.loads(str(result).split(': ', 2)[-1])
+        self.assertEqual((facts['pending_intents'], facts['registration_health'], facts['registration_gaps']),
+                         (2, True, {conflict: 2}))
 
 
 if __name__ == '__main__':

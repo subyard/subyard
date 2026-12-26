@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
@@ -190,8 +191,8 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 
 // renameRoot is what moving the profile services of a yard needs root for, if somebody can
 // be asked. A yard that cannot be read counts as root.
-func (cli *CLI) renameRoot(ctx context.Context, renames yards.Renames, yard string, profiles []string, remove bool) []string {
-	if len(profiles) == 0 || !cli.rootPrompts() {
+func (cli *CLI) renameRoot(ctx context.Context, renames yards.Renames, yard string, names []string, remove bool) []string {
+	if len(names) == 0 || !cli.rootPrompts() {
 		return nil
 	}
 	loaded, err := renames.LoadYard(yard)
@@ -200,10 +201,10 @@ func (cli *CLI) renameRoot(ctx context.Context, renames yards.Renames, yard stri
 	}
 	runtime := cli.profileRuntime(loaded)
 	var whys []string
-	for _, name := range profiles {
-		whys = append(whys, profileServiceRoot(ctx, runtime, name, false))
+	for _, name := range names {
+		whys = append(whys, profiles.ServiceRoot(ctx, runtime, name, false))
 		if remove {
-			whys = append(whys, profileServiceRoot(ctx, runtime, name, true))
+			whys = append(whys, profiles.ServiceRoot(ctx, runtime, name, true))
 		}
 	}
 	return whys

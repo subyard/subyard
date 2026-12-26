@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
+	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -126,7 +127,7 @@ print(json.dumps(doc))
 	testkit.WriteFile(t, s.sshKeygen, []byte("#!/bin/sh\n[ \"$2\" = sign ] || exit 0\nfor last; do :; done\nprintf 'fixture\\n' > \"$last.sig\"\n"), 0o700)
 	s.options = Options{Incus: incus, Executor: incus, NetworkPolicy: &yardnetwork.Service{Host: network, Lock: testNetworkPolicyLock{}},
 		Environment: append(slices.Clone(fixture.Environment), "SUBYARD_SOPS_BIN="+tools, "SUBYARD_GIT_BIN="+s.git, "SUBYARD_SSH_KEYGEN_BIN="+s.sshKeygen, "SUBYARD_AGE_KEYGEN_BIN=/bin/true"),
-		ProfileRuntime: func(loaded config.Loaded) ProfileServiceRuntime {
+		ProfileRuntime: func(loaded config.Loaded) profiles.Runtime {
 			return renameServices{yard: loaded.Context.YardName, services: s.services}
 		}}
 	return s
