@@ -1248,7 +1248,13 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	if err != nil || len(producerPayload) > 64<<10 {
 		return errors.New("reset producer inventory exceeds physical guard limit")
 	}
-	err = runtime.withNetworkStart(ctx, func() error {
+	guarded := runtime.withNetworkStart
+	if bound && !slices.ContainsFunc(current, func(resource ports.TeardownResource) bool { return resource.Kind == "project" }) {
+		// An interrupted teardown already deleted the project. The policy refuses a bound yard
+		// without one, and nothing is left here that could start.
+		guarded = func(_ context.Context, finish func() error) error { return finish() }
+	}
+	err = guarded(ctx, func() error {
 		return runtime.runScriptEnvironment(ctx, runtime.Stdout,
 			map[string]string{
 				"SUBYARD_TEARDOWN_KEEP_DATA":   "0",

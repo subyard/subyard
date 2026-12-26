@@ -23,6 +23,8 @@
   with "the guest facts hold no successful refresh of this yard's instance; run yard init".
 - `yard init` interrupted between the first start of a new yard and its restart for disk-backed `/tmp` now
   makes that restart when repeated. Before, it failed and asked you to stop and start the yard.
+- `yard cleanup --hard` interrupted while it deletes the yard now finishes when repeated and restores the
+  projects from its backup. Before, it stopped with "yard NAME is missing its project/profile".
 - `yard init` that renames the developer now continues whatever state its services are in, for example
   after a restart in between, and starts again the ones that ran.
 - `yard bind` after a crash of the same `yard bind` continues at once instead of refusing for up to six hours.

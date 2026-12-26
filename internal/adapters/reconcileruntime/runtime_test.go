@@ -3020,3 +3020,44 @@ func TestResetOfTheOnlyBoundYardKeepsTheSharedBridge(t *testing.T) {
 		})
 	}
 }
+
+// The policy refuses to start a bound yard without its project. A repeated
+// teardown whose interrupted run deleted the project still finishes; one with
+// the project, or of an unbound yard, stays guarded.
+func TestResetTeardownFinishesAfterItsProjectIsGone(t *testing.T) {
+	pool := ports.TeardownResource{Kind: "pool", Name: "default", Binding: "pool-original"}
+	project := ports.TeardownResource{Kind: "project", Name: "subyard", Binding: "project-original"}
+	refusal := errors.New("yard default is missing its project/profile")
+	for _, test := range []struct {
+		name   string
+		bound  bool
+		before []ports.TeardownResource
+		want   error
+	}{
+		{name: "project gone", bound: true, before: []ports.TeardownResource{pool}},
+		{name: "project present", bound: true, before: []ports.TeardownResource{pool, project}, want: refusal},
+		{name: "unbound", before: []ports.TeardownResource{pool}, want: refusal},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := testkit.TempDir(t)
+			marker := filepath.Join(root, "finished")
+			if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(root, "scripts", "teardown-physical.sh"), []byte("#!/bin/sh\n: > \"$MARKER\"\n"), 0700)
+			runtime := Runtime{
+				RepositoryRoot: root, Environment: []string{"MARKER=" + marker},
+				NetworkPolicy:     boundPolicyFixture{networkPolicyFixture: &networkPolicyFixture{startErr: refusal}, bound: test.bound},
+				Incus:             &resetSharedInventoryFixture{Incus: &testkit.Incus{}, before: test.before, after: []ports.TeardownResource{pool}},
+				TeardownResources: []ports.TeardownResource{pool, project}, TeardownArtifacts: []ports.TeardownArtifact{},
+				Yard: domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0"},
+			}
+			if err := runtime.Teardown(context.Background()); !errors.Is(err, test.want) {
+				t.Fatalf("teardown = %v, want %v", err, test.want)
+			}
+			if _, err := os.Stat(marker); (err == nil) != (test.want == nil) {
+				t.Fatalf("teardown script ran = %v, want %v", err == nil, test.want == nil)
+			}
+		})
+	}
+}
