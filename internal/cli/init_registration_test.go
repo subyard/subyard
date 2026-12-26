@@ -17,9 +17,9 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func emptyNamedFixture(t *testing.T) *cliFixture {
+func emptyNamedFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 	t.Helper()
-	fixture := newFixture(t, withWorkingDir(""), withoutEnv("SSH_PORT", "HOST_BASE", "RESTRICTED_DISK_PATHS"))
+	fixture := newFixture(t, append(options, withWorkingDir(""), withoutEnv("SSH_PORT", "HOST_BASE", "RESTRICTED_DISK_PATHS"))...)
 	path := filepath.Join("config", "subyard.env")
 	fixture.Write(path, strings.ReplaceAll(fixture.Read(path), filepath.Join(fixture.Root, "host"), "/srv/subyard"))
 	return fixture
