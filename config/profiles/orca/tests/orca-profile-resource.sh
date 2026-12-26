@@ -1565,7 +1565,8 @@ ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RE
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/chat-plan.json"
 jq -e '.changed == true and any(.steps[]; .id == "chat-permissions" and .decision == "apply"
   and .observed == "saved-claude-chats-await-orca-restart" and (.consequence | test("restarting Orca once"))
-  and (.consequence | test("a reset chat that keeps running leaves Full access with its next message")))
+  and (.consequence | test("a reset chat that keeps running leaves Full access with its next message"))
+  and (.consequence | test("switch each such chat to Ask in an Orca client")))
   and any(.steps[]; .id == "codex-defaults" and .decision == "skip")' "$TMP/chat-plan.json" >/dev/null \
   || fail "up plan hid the pending saved Claude chat restart: $(cat "$TMP/chat-plan.json")"
 SUBYARD_RESOURCE_MODE=prepare "$ROOT/config/profiles/orca/resources/orca/handler.sh" sync >"$TMP/chat-sync-plan.json"
@@ -1686,6 +1687,8 @@ touch "$TMP/chat-reset-incomplete"
 chat_status
 chat_status_has 'Codex and Claude stock YOLO launch defaults disabled' 'an incomplete chat reset hid ready launch defaults'
 chat_status_has 'saved Claude chat reset from Full access is incomplete' 'status hid an incomplete saved Claude chat reset'
+chat_status_has 'if a chat still has Full access, switch it to Ask in an Orca client' \
+  'status did not say how to finish an incomplete saved Claude chat reset'
 chat_status_lacks 'until Orca restarts' 'an incomplete chat reset asked for a restart'
 rm -f "$TMP/chat-reset-incomplete"
 
@@ -1756,6 +1759,9 @@ touch "$TMP/discovery-active"
 cp "$TMP/invocation" "$TMP/chat-dirty"
 orca_readiness 'chat-reset' 'chat-reset=orca restart'
 rm -f "$TMP/chat-dirty"
+touch "$TMP/chat-reset-incomplete"
+orca_readiness 'chat-reset' 'chat-reset=orca sync'
+rm -f "$TMP/chat-reset-incomplete"
 touch "$TMP/yard-stopped"
 if "$ROOT/config/profiles/orca/resources/orca/handler.sh" readiness >"$TMP/readiness-stopped.out" 2>&1; then
   fail 'readiness answered for a stopped yard'

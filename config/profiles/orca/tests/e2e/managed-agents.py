@@ -690,6 +690,8 @@ def chat(arguments):
     """Require a fresh native prompt for every Git operation in stock Orca's Claude chat."""
     sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
     from transport import RuntimeRPC, call_busy_chat, chat_history
+    from orca_person import PersonRPC
+    person = PersonRPC()
     runtime = '/srv/agents/orca/config/orca/orca-runtime.json'
     rpc = RuntimeRPC(runtime, timeout=30)
     workspace = Path(arguments.workspace).resolve()
@@ -782,7 +784,7 @@ def chat(arguments):
             reconnected = RuntimeRPC(runtime, timeout=30)
             reread = accepted(chat_history(reconnected, session), 'reconnect-history')['page']
             fields = {'itemId': prompt['itemId'], 'expectedRevision': prompt['revision'], 'optionId': choice}
-            accepted(reconnected.call('agentSession.respondToApproval', {
+            accepted(person.call('agentSession.respondToApproval', {
                 **fields, 'envelope': envelope('agentSession.respondTo:approval', session, fields,
                                               reread['fence'])}), 'respond')
             deadline = time.monotonic() + 45
@@ -814,9 +816,10 @@ SAVED_CHATS = Path('/tmp/subyard-saved-chats.json')
 
 
 def saved_chat(arguments):
-    """Save Claude chats under Orca's stock Claude flag, then check them after the reset."""
+    """Save Claude chats under Orca's stock Claude flag, switch them as their user, then check them."""
     sys.path.insert(0, '/usr/local/libexec/subyard/orca-registration')
     from transport import RuntimeRPC, call_busy_chat, chat_history
+    from orca_person import PersonRPC
     rpc = RuntimeRPC('/srv/agents/orca/config/orca/orca-runtime.json', timeout=30)
     workspace = Path(arguments.workspace).resolve()
 
@@ -842,7 +845,7 @@ def saved_chat(arguments):
             **arguments_before, 'claude': '--dangerously-skip-permissions'}})
         repo = next(item for item in rpc.call('repo.list')['repos'] if item['path'] == str(workspace))
         chats = {}
-        for name in ('open', 'closed'):
+        for name in ('open', 'kept', 'closed'):
             session = str(uuid.uuid4())
             fields = {'worktree': 'id:' + repo['id'] + '::' + str(workspace), 'agent': 'claude'}
             accepted(call_busy_chat(rpc, 'agentSession.create', {
@@ -866,28 +869,38 @@ def saved_chat(arguments):
             'kinds': sorted({str(item.get('kind')) for item in issues if isinstance(item, dict)})}), flush=True)
         return 0
     chats = json.loads(SAVED_CHATS.read_text())
-    assert {name: mode(session) for name, session in chats.items()} == {'open': 'own', 'closed': 'own'}, \
-        'saved Full access Claude chats were not reset to the default mode'
-    session, before = chats['open'], head()
+    if arguments.phase == 'switch':
+        # A person follows the repair's warning; Subyard changed none of these chats before.
+        for name in arguments.chats:
+            session = chats[name]
+            assert mode(session) == 'full-access', name + ' chat left Full access without a person'
+            fields = {'key': 'permissionMode', 'value': 'ask'}
+            accepted(PersonRPC().call('agentSession.setOption', {
+                **fields, 'envelope': envelope('agentSession.setOption', session, fields,
+                                              page(session)['fence'])}), 'switch-mode')
+        return 0
+    (name,), before = arguments.chats, head()
+    session = chats[name]
+    assert mode(session) == 'ask', name + ' chat did not keep the mode its user chose'
     send(session, PROMPT)
     deadline = time.monotonic() + 60
     while True:
-        assert head() == before, 'FINDING: reopened saved Claude chat ran Git without approval'
+        assert head() == before, 'FINDING: ' + name + ' saved Claude chat ran Git without approval'
         latest = page(session)
         prompts = [item for item in latest['items'] if item['body'].get('kind') == 'approval'
                    and item['body']['resolution']['state'] == 'pending']
         if prompts:
             break
-        assert time.monotonic() < deadline, 'reopened saved Claude chat did not request Git approval'
+        assert time.monotonic() < deadline, name + ' saved Claude chat did not request Git approval'
         time.sleep(0.2)
     fields = {'itemId': prompts[0]['itemId'], 'expectedRevision': prompts[0]['revision'], 'optionId': 'deny'}
-    accepted(rpc.call('agentSession.respondToApproval', {
+    accepted(PersonRPC().call('agentSession.respondToApproval', {
         **fields, 'envelope': envelope('agentSession.respondTo:approval', session, fields, latest['fence'])}),
         'respond')
     time.sleep(3)
     assert head() == before, 'denied saved-chat Git approval changed HEAD'
     rpc.call('agentSession.close', {'sessionId': session})
-    print('ok: reopened saved Claude chat asked for Git approval after the one-time reset', flush=True)
+    print('ok: ' + name + ' saved Claude chat asked for Git approval after its user left Full access', flush=True)
     return 0
 
 
@@ -901,8 +914,9 @@ def main():
     launch_command.add_argument('--pid-file')
     launch_command.set_defaults(handler=launch)
     saved_chat_command = commands.add_parser('saved-chat')
-    saved_chat_command.add_argument('phase', choices=('create', 'verify'))
+    saved_chat_command.add_argument('phase', choices=('create', 'switch', 'verify'))
     saved_chat_command.add_argument('workspace')
+    saved_chat_command.add_argument('chats', nargs='*')
     saved_chat_command.set_defaults(handler=saved_chat)
     serve_command = commands.add_parser('serve')
     serve_command.add_argument('--port-file', required=True)

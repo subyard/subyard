@@ -210,7 +210,9 @@ def main():
             assert current is None or current["start"] != saved[name]["start"], f"{name} survived down"
         assert not user_systemctl("list-units", "--no-legend", "--plain", "--type=scope,slice",
                                   "--state=active,activating,deactivating", "orca-daemon-*.scope",
-                                  "orca_pty_orca_daemon_*.scope", "orca_ptys_orca_daemon_*.slice"), "unit survived down"
+                                  "orca_pty_orca_daemon_*.scope", "orca_ptys_orca_daemon_*.slice",
+                                  "orca-terminal-host-*.scope", "orca_ptys_orca_terminal_host_*.slice"), \
+            "unit survived down"
     else:
         for name in ("daemon", "pty", "manager"):
             current = identity(saved[name]["pid"])

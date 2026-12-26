@@ -23,14 +23,17 @@ class RpcError(Exception):
     """unknown: a write may have applied. rejected: the request was sent and Orca answered it
     with a definitive refusal (an ok:false frame). Any other error happened before sending, or
     concerns a read, and says nothing about the request's effect. data is the rejection's own
-    structured error data, such as an agent-session refusal; it is never part of the message."""
-    def __init__(self, message, unknown=False, timed_out=False, rejected=False, retryable=False, data=None):
+    structured error data, such as an agent-session refusal; it is never part of the message.
+    code is the rejection's protocol error code."""
+    def __init__(self, message, unknown=False, timed_out=False, rejected=False, retryable=False, data=None,
+                 code=None):
         super().__init__(message)
         self.unknown = unknown
         self.timed_out = timed_out
         self.rejected = rejected
         self.retryable = retryable
         self.data = data
+        self.code = code
 
 
 def _rejection(method, error):
@@ -47,7 +50,7 @@ def _rejection(method, error):
         message += " (" + ": ".join(details) + ")"
     data = error.get("data")
     return RpcError(message, rejected=True, retryable=method == "terminal.list" and (liveness or uncoded),
-                    data=data if isinstance(data, dict) else None)
+                    data=data if isinstance(data, dict) else None, code=code)
 
 
 class RuntimeRPC:

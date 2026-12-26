@@ -55,6 +55,47 @@ class ReconcileTests(unittest.TestCase):
         self.assertTrue(applied["ready"], applied["errors"])
         self.assertEqual(applied["scopeDigest"], approved["scopeDigest"])
 
+    def test_approved_registration_binds_only_fields_the_plan_does_not_derive(self):
+        converted = {"kind": "git", "externalWorktreeVisibility": "hide"}
+        cases = (("wanted record", "wanted", converted, True),
+                 ("wanted record name", "wanted", {"displayName": "Renamed"}, False),
+                 ("wanted record group", "wanted", {"projectGroupId": None}, False),
+                 ("cleanup candidate", "missing", converted, False),
+                 ("record of another host", "other-host", converted, False),
+                 ("record of another connection", "other-connection", converted, False),
+                 ("folder itself", "", {}, False))
+        for name, target, change, accepted in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.assertTrue(self.run_sync()["ready"])
+                root = str(self.root)
+                wanted = next(repo for repo in self.rpc.repos if repo["path"] == root)
+                self.assertEqual(wanted["kind"], "folder")
+                extra = {"missing": {"path": root + "/missing"},
+                         "other-host": {"path": root, "executionHostId": "other"},
+                         "other-connection": {"path": root, "connectionId": "other"}}.get(target)
+                record = wanted
+                if extra:
+                    record = {"id": target, "displayName": target, "kind": "folder", **extra}
+                    self.rpc.repos.append(record)
+                if target:
+                    init_git(self.root)
+                approved = self.run_sync(apply=False)["catalogDigest"]
+                record.update(change)
+                if not target:
+                    init_git(self.root)
+                self.rpc.calls.clear()
+                with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
+                    report = self.run_sync()
+                refused = "the Orca project list changed while the command ran; run it again" in report["errors"]
+                self.assertEqual(refused, not accepted, report["errors"])
+                if accepted:
+                    self.assertTrue(report["ready"], report["errors"])
+                    self.assertEqual({key: wanted[key] for key in converted}, converted)
+                else:
+                    self.assertFalse(any(method not in ("repo.list", "projectGroup.list", "folderWorkspace.list")
+                                         for method, _ in self.rpc.calls))
+
     def test_exact_scope_rejects_new_root_before_registration_writes(self):
         approved = self.run_sync(apply=False)["catalogDigest"]
         init_git(self.root / "new-root")

@@ -179,6 +179,7 @@ fi
 stage 'running stock Orca native Codex chat start and resume'
 chat_helper="$ROOT/config/profiles/orca/tests/e2e/codex-chat.py"
 e2e_install_guest_file "$PROJECT" "$INSTANCE" "$chat_helper" /tmp/subyard-codex-chat.py --mode 0644
+install_person_client
 guest_root runuser -u dev -- env HOME=/home/dev \
   python3 -B /tmp/subyard-codex-chat.py "$guest_helper" "$workspace_two" \
   || die 'stock Orca native Codex chat permissions failed'
