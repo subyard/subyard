@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
@@ -110,11 +111,11 @@ func TestTeardownKeepDataAcceptsOnlyTheNetworkPolicyCleanup(t *testing.T) {
 				t.Fatalf("fixture isolation = %t, want %t", isolated, isolation)
 			}
 
-			execution := &teardownExecution{keepData: true}
-			if err := program.observeTeardownExecution(ctx, loaded, execution); err != nil {
+			execution := &teardown.Execution{KeepData: true}
+			if err := program.teardown().Observe(ctx, loaded, execution); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.WithRemoval(ctx, *execution.networkRemoval(), func() error {
+			if err := service.WithRemoval(ctx, *execution.NetworkRemoval(), func() error {
 				observed.InstanceFound = false
 				return nil
 			}); err != nil {
@@ -123,7 +124,7 @@ func TestTeardownKeepDataAcceptsOnlyTheNetworkPolicyCleanup(t *testing.T) {
 			if test.interfere != nil {
 				test.interfere(fake, observed)
 			}
-			err = program.verifyTeardown(ctx, loaded, execution)
+			err = (&teardown.ResetBaseline{Loaded: loaded, Execution: execution}).Verify(ctx, program.teardown())
 			if test.refusal == "" {
 				if err != nil {
 					t.Fatal(err)

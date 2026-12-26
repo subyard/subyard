@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
@@ -14,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
@@ -52,7 +54,7 @@ func (cli *CLI) yardRenames(home, data, operatorHome string) yards.Renames {
 			return core, resource
 		},
 		ProfileServices: func(loaded config.Loaded) yards.ProfileServices { return cli.profileRuntime(loaded) },
-		ArtifactBinding: teardownArtifactBinding,
+		ArtifactBinding: uninstall.ArtifactBinding,
 		Network:         cli.yardRenameNetwork,
 		Credentials:     cli.yardCredentials,
 		PersistTransfers: func(loaded config.Loaded) (yards.PendingPersistReader, bool) {
@@ -60,7 +62,7 @@ func (cli *CLI) yardRenames(home, data, operatorHome string) yards.Renames {
 			return reader, ok
 		},
 		LockAgent:    func(ctx context.Context, yard string) error { return cli.native().LockSSHAgent(ctx, data, yard) },
-		HardCleanups: func() ([]string, error) { return hardCleanupJournalPaths(data) },
+		HardCleanups: func() ([]string, error) { return cleanup.PendingJournals(data) },
 		AdmitWrite:   cli.admitOwnerWrite,
 		Warn:         func(message string) { fmt.Fprintf(cli.options.Stderr, "warning: %s\n", message) },
 		Interrupt:    cli.options.yardRenameInterrupt,

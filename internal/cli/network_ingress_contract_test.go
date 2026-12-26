@@ -96,13 +96,13 @@ func TestRegisteredMigrationRetainsCurrentNetworkInventoryWithoutPowerScope(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := &networkCLIHost{policy: policy, ready: true, instances: map[string]ports.InstanceInfo{execution.loaded.Context.YardName: native.Reconcile.Instance}}
+	host := &networkCLIHost{policy: policy, ready: true, instances: map[string]ports.InstanceInfo{execution.Loaded.Context.YardName: native.Reconcile.Instance}}
 	options := program.options
 	options.InitPlatform, options.Incus = nil, native
 	options.NetworkPolicy = &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}
 	program = mustNew(t, options)
-	native.Instances = map[string]ports.InstanceInfo{execution.loaded.Context.IncusProject + "/" + execution.loaded.Context.YardInstanceName: native.Reconcile.Instance}
-	loaded, err := program.resolveReleaseTransitionContext(context.Background(), "default", execution.loaded.Context.Paths.ConfigHome)
+	native.Instances = map[string]ports.InstanceInfo{execution.Loaded.Context.IncusProject + "/" + execution.Loaded.Context.YardInstanceName: native.Reconcile.Instance}
+	loaded, err := program.resolveReleaseTransitionContext(context.Background(), "default", execution.Loaded.Context.Paths.ConfigHome)
 	if err != nil {
 		t.Fatal(err)
 	}

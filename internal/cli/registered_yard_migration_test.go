@@ -23,7 +23,7 @@ func TestRegisteredNestedBrokerRecognizesOwnedHostMemory(t *testing.T) {
 	for _, scenario := range []string{"selected", "selected-omitted-mode", "unselected", "foreign", "writable", "inherited", "divergent", "selected-vm", "char-mode", "char-option", "char-source", "char-missing", "char-inherited", "char-divergent"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, execution, fake := adoptionFixture(t)
-			runtime := execution.platform.(reconcileruntime.Runtime)
+			runtime := nativeRuntime(execution.Platform)
 			runtime.Yard.NestedE2EVMs = scenario != "unselected"
 			runtime.Environment = append(runtime.Environment, "NESTED_E2E_VMS=1")
 			instance := &fake.Reconcile.Instance
@@ -68,7 +68,7 @@ func TestRegisteredNestedBrokerRecognizesOwnedHostMemory(t *testing.T) {
 				instance.Devices["e2e-vhost-vsock"]["mode"] = "0666"
 			}
 			fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: *instance}
-			loaded := execution.loaded
+			loaded := execution.Loaded
 			loaded.Context = runtime.Yard
 			owner := &migration.RegisteredYardMigration{Yard: loaded.Context.YardName, ConfigHome: loaded.Context.Paths.ConfigHome, LoadTargets: func(context.Context) ([]migration.RegisteredYardTarget, error) {
 				return []migration.RegisteredYardTarget{{Loaded: loaded, Runtime: runtime}}, nil

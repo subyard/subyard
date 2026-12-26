@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -40,7 +39,7 @@ type TeardownSnapshot struct {
 	Registered   []domain.Context
 	Services     []RecoveryService `json:",omitempty"`
 	State        ports.ReconcileState
-	Agent        *sshagentruntime.PreparedLock `json:"-"`
+	Agent        *ports.CapturedGrant `json:"-"`
 	AgentBinding string
 	AgentState   string
 }
@@ -55,11 +54,7 @@ type RecoveryYard struct {
 	RestartBindings map[string]string `json:",omitempty"`
 }
 
-type RecoveryService struct {
-	Scope     string   `json:"scope"`
-	Units     []string `json:"units"`
-	Artifacts []ports.TeardownArtifact
-}
+type RecoveryService = ports.RecoveryService
 
 // RecoveryProfileCheck pins a shipped owner's read-only conditional proof to
 // the same public hook and nonsecret installation context approved by the plan.

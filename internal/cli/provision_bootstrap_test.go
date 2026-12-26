@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -73,7 +73,7 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+			bootstrap, err := program.setup().PrepareBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 			if scenario == "missing" || scenario == "unmarked" {
 				if err == nil || !strings.Contains(err.Error(), "init --adopt") {
 					t.Fatalf("missing native prerequisite skipped ownership assessment: %v", err)
@@ -81,12 +81,12 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 				return
 			}
 			if scenario == "foreign" {
-				if err == nil && bootstrap.ready != nil {
+				if err == nil && bootstrap.Ready != nil {
 					t.Fatal("foreign project admitted to guest-only provision")
 				}
 				return
 			}
-			if err != nil || bootstrap.init != nil {
+			if err != nil || bootstrap.Init != nil {
 				t.Fatalf("guest-only hook requested unrelated init: %v", err)
 			}
 			named, err := program.prepareProvisionExecution(loaded, []string{"sample"}, nil)
@@ -103,7 +103,7 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if !slices.Equal(unnamed.Profiles, []string{"sample", "other"}) {
 				t.Fatal("unnamed selection changed", unnamed.Profiles)
 			}
-			if err := bootstrap.refresh(context.Background(), program); err != nil {
+			if err := bootstrap.Refresh(context.Background(), program.setup()); err != nil {
 				t.Fatalf("unchanged native prerequisites rejected: %v", err)
 			}
 			t.Run("volatile instance config", func(t *testing.T) {
@@ -117,7 +117,7 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 					}
 				})
 				incus.Reconcile.Instance.Config[key] = "RUNNING"
-				if err := bootstrap.refresh(context.Background(), program); err != nil {
+				if err := bootstrap.Refresh(context.Background(), program.setup()); err != nil {
 					t.Fatalf("unchanged provision prerequisites: %v", err)
 				}
 			})
@@ -132,13 +132,13 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 					}
 				})
 				config["volatile.uuid"] = "replacement"
-				if err := bootstrap.refresh(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
+				if err := bootstrap.Refresh(context.Background(), program.setup()); !errors.Is(err, domain.ErrPlanStale) {
 					t.Fatalf("changed instance identity admitted: %v", err)
 				}
 			})
 
 			incus.Reconcile.ProjectConfig["user.subyard.data_home"] = "/foreign"
-			if err := bootstrap.apply(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
+			if err := bootstrap.Apply(context.Background(), program.setup()); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("changed project authority admitted before hook: %v", err)
 			}
 			incus.Reconcile.ProjectConfig["user.subyard.data_home"] = runtime.Yard.Paths.DataHome
@@ -146,8 +146,8 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			device := map[string]string{"type": "unix-char", "source": "/dev/kvm", "path": "/dev/kvm", "mode": "0666"}
 			incus.Reconcile.Instance.LocalDevices["yx-dev-kvm"] = device
 			incus.Reconcile.Instance.Devices["yx-dev-kvm"] = device
-			withDevice, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
-			if err != nil || withDevice.ready == nil {
+			withDevice, err := program.setup().PrepareBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+			if err != nil || withDevice.Ready == nil {
 				t.Fatalf("matching device refused: %v", err)
 			}
 			if err := os.Remove(filepath.Join(runtime.HostDeviceRoot, "kvm")); err != nil {
@@ -156,11 +156,11 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if err := os.Symlink("/dev/zero", filepath.Join(runtime.HostDeviceRoot, "kvm")); err != nil {
 				t.Fatal(err)
 			}
-			if err := withDevice.apply(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
+			if err := withDevice.Apply(context.Background(), program.setup()); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("replaced device source admitted before hook: %v", err)
 			}
 			incus.Reconcile.Instance.Config["volatile.uuid"] = "replacement"
-			if err := bootstrap.refresh(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
+			if err := bootstrap.Refresh(context.Background(), program.setup()); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("changed native identity admitted: %v", err)
 			}
 		})
@@ -176,19 +176,19 @@ func TestSelectedProvisionLeavesRegistrationToInit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.Platform)
 	runtime.Environment = environmentList(loaded.Environment, nil)
 	runtime.HostDeviceRoot = testkit.TempDir(t)
 	canonicalInstanceFixture(runtime, incus)
 	// The selection does not use the test-VM service; init removed its route mount.
 	removeServiceRoute(incus.Reconcile.Instance)
-	execution.loaded, execution.platform = loaded, runtime
+	execution.Loaded, execution.Platform = loaded, nativeSetup(runtime)
 	writeLegacyRecord(t, execution, nil)
 	program.options.InitPlatform = runtime
-	if _, err := program.prepareProfileBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil, config.ScopeYard); err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") {
+	if _, err := program.setup().PrepareBootstrap(context.Background(), loaded, "fixture-selected", "provision", nil, config.ScopeYard); err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") {
 		t.Fatalf("provision used or replaced the missing registration: %v", err)
 	}
-	if _, err := os.Lstat(legacyRecordPath(loaded.Context)); err != nil {
+	if _, err := os.Lstat(teardown.LegacyRecordPath(loaded.Context)); err != nil {
 		t.Fatal("provision consumed the record", err)
 	}
 }
@@ -202,16 +202,16 @@ func TestProvisionBootstrapPreservesGroupReexecContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+	bootstrap, err := program.setup().PrepareBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bootstrap.init == nil {
+	if bootstrap.Init == nil {
 		t.Fatal("fresh profile skipped init")
 	}
 	program.options.InitPlatform = nil
-	bootstrap.init.rebuildPlatform(program)
-	runtime := bootstrap.init.platform.(reconcileruntime.Runtime)
+	bootstrap.Init.RebuildPlatform(program.setup())
+	runtime := nativeRuntime(bootstrap.Init.Platform)
 	if runtime.ProvisionProfile != "sample" {
 		t.Fatalf("group reexec lost provision continuation: %q", runtime.ProvisionProfile)
 	}
@@ -367,8 +367,8 @@ func TestProvisionActivationAllowsRegisteredSource(t *testing.T) {
 	if err := configsync.RegisterSourceOrigin(filepath.Join(root, "state"), filepath.Join(root, "checkout"), ""); err != nil {
 		t.Fatal(err)
 	}
-	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
-	if err != nil || bootstrap == nil || bootstrap.selectionEdit.Describe() != "ENVIRONMENT_PROFILES_ADD=[sample]" {
+	bootstrap, err := program.setup().PrepareBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+	if err != nil || bootstrap == nil || bootstrap.SelectionEdit.Describe() != "ENVIRONMENT_PROFILES_ADD=[sample]" {
 		t.Fatalf("registered source blocked local activation: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "state", "yards", "default", "config.env")); !os.IsNotExist(err) {
@@ -395,11 +395,11 @@ func TestProvisionActivationKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+	bootstrap, err := program.setup().PrepareBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bootstrap.apply(context.Background(), program); err != nil {
+	if err := bootstrap.Apply(context.Background(), program.setup()); err != nil {
 		t.Fatal(err)
 	}
 	local, err := os.ReadFile(filepath.Join(configHome, "yards/demo/config.env"))

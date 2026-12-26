@@ -9,12 +9,13 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareKeys(ctx context.Context, _ *setup.Draft) error {
 	protected := prepared.Definition.Name == "keys" && keysProtected(prepared.Arguments)
 	if !protected && !grammar.KeysExact(prepared.Definition, prepared.Arguments) {
 		return errors.New("credential operation requires its dedicated owner-local transport")

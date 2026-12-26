@@ -116,13 +116,13 @@ func (cli *CLI) runResourceCommand(
 		service = func() *resources.Service { return cli.resourceSession("", string(encoded)) }
 	}
 	baseline := loaded
-	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
+	bootstrap, err := cli.setup().PrepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		cli.errorf("%s: prepare bootstrap: %v", definition.Command, err)
 		return 1
 	}
 	if bootstrap != nil {
-		loaded = bootstrap.loaded
+		loaded = bootstrap.Loaded
 	}
 	if definition.Endpoint != nil && invocation.Verb == "status" {
 		cli.printResourceEndpoint(loaded, definition)
@@ -158,7 +158,7 @@ func (cli *CLI) runResourceCommand(
 		return 1
 	}
 	assessment := native.Assessment
-	assessment = bootstrap.augment(assessment)
+	assessment = bootstrap.Augment(assessment)
 	ingress, err := service().PrepareIngress(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		cli.errorf("%s: prepare ingress: %v", definition.Command, err)
@@ -183,7 +183,7 @@ func (cli *CLI) runResourceCommand(
 	operation := &resources.Operation{
 		Action:  resources.Action{Loaded: loaded, Definition: definition, Local: localAction, Effect: assessment.Effect},
 		Service: service, Verb: invocation.Verb, Arguments: slices.Clone(invocation.Arguments),
-		Bootstrap: cli.bindBootstrap(bootstrap), Native: native, Ingress: ingress, Intent: intent,
+		Bootstrap: cli.setup().BindBootstrap(bootstrap), Native: native, Ingress: ingress, Intent: intent,
 	}
 	if exact {
 		prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: resourceCommandDefinition(definition), Arguments: slices.Clone(arguments), Loaded: loaded}

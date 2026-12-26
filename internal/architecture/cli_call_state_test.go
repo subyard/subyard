@@ -26,7 +26,7 @@ var callAdmissionWriters = map[string][]string{
 	"invocation.go:scopeStage":                                    {"gateAdmitted"},
 	"invocation.go:selectServiceStage":                            {"serviceExpectedOwner", "serviceRemote", "serviceSelection", "suppressAudit"},
 	"registered_yard_migration.go:finishRegisteredInitMigrations": {"gateAdmitted", "profileOfferSuppressed"},
-	"teardown_full_apply.go:runFullTeardownRecovery":              {"fullTeardownRecovery"},
+	"teardown_command.go:runFullTeardownRecovery":                 {"fullTeardownRecovery"},
 }
 
 // callParameterWritersAfterAdmission still set a call parameter of their own

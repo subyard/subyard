@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/sessions"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
@@ -137,7 +138,7 @@ func sshAgentLock(arguments []string) bool {
 
 // prepareSSHAgentLock plans the revocation of the grant it captures: a grant
 // that replaced it before execution makes the plan stale.
-func (prepared *preparedCommand) prepareSSHAgentLock(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareSSHAgentLock(ctx context.Context, _ *setup.Draft) error {
 	if !sshAgentLock(prepared.Arguments) {
 		return errors.New("only ssh-agent lock has an operation plan")
 	}

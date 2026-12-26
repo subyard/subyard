@@ -14,7 +14,8 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
-	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -45,7 +46,7 @@ func TestAppliedIdentityHintPublishesVerifiedIdentityAfterRecreation(t *testing.
 		t.Fatal(err)
 	}
 	prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
-	if handled, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil); err != nil || handled {
+	if handled, err := identityInspection(prepared)(context.Background(), nil); err != nil || handled {
 		t.Fatal("missing native instance incorrectly blocked guarded recreation", handled, err)
 	}
 	key := loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName
@@ -53,7 +54,7 @@ func TestAppliedIdentityHintPublishesVerifiedIdentityAfterRecreation(t *testing.
 	native.Instances[key] = ports.InstanceInfo{Name: loaded.Context.YardInstanceName, Status: "Running", Config: map[string]string{"volatile.uuid": uuid}}
 	observed := []byte(`{"installed":true,"applied_settings":{"DEV_USER":"verified-user","DEV_UID":"1001"},"selected":[]}`)
 	native.ExecSteps = []testkit.IncusExecStep{{Result: ports.InstanceExecResult{Stdout: observed}}, {Result: ports.InstanceExecResult{Stdout: observed}}, {Result: ports.InstanceExecResult{Stdout: []byte(`{}`)}}}
-	if err := cli.publishAppliedIdentityHint(context.Background(), loaded); err != nil {
+	if err := cli.setup().PublishIdentityHint(context.Background(), loaded); err != nil {
 		t.Fatal(err)
 	}
 	hint, _, err := config.ReadAppliedIdentityHint(loaded.Context.Paths.ConfigHome, loaded.Context.YardName)
@@ -85,7 +86,7 @@ func TestIdentityInspectionLeavesUnreachableIncusToOrdinaryInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
-	check := func(name string, prepare func(context.Context, *initBootstrap) (bool, error), refuses bool) {
+	check := func(name string, prepare func(context.Context, *setup.Draft) (bool, error), refuses bool) {
 		t.Helper()
 		handled, err := prepare(context.Background(), nil)
 		if handled || refuses != (err != nil) {
@@ -98,16 +99,16 @@ func TestIdentityInspectionLeavesUnreachableIncusToOrdinaryInit(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		check("stopped inspection", prepared.prepareStoppedIdentityInspection, false)
-		check("identity init", prepared.prepareDeveloperIdentityInit, false)
+		check("stopped inspection", identityInspection(prepared), false)
+		check("identity init", identityRename(prepared), false)
 	}
 	marker := config.DeveloperIdentityMarkerPath(loaded.Context.Paths.ConfigHome, loaded.Context.YardName)
 	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, marker, []byte(`{}`), 0600)
-	check("pending stopped inspection", prepared.prepareStoppedIdentityInspection, true)
-	check("pending identity init", prepared.prepareDeveloperIdentityInit, true)
+	check("pending stopped inspection", identityInspection(prepared), true)
+	check("pending identity init", identityRename(prepared), true)
 }
 
 func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
@@ -143,7 +144,7 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			release, err := identityReleaseBinding(loaded.Context.Paths.ConfigHome)
+			release, err := setup.IdentityReleaseBinding(loaded.Context.Paths.ConfigHome)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,7 +161,7 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 				}
 			}
 			prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
-			handled, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil)
+			handled, err := identityInspection(prepared)(context.Background(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -217,30 +218,44 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 // legacy record, or the continuation refuses the extra step after a guest start.
 func TestIdentityPrerequisitePlansTheLegacyRecord(t *testing.T) {
 	program, execution, fake := adoptionFixture(t)
-	runtime := execution.platform.(reconcileruntime.Runtime)
+	runtime := nativeRuntime(execution.Platform)
 	program.options.InitPlatform = nil
 	uuid := "11111111-1111-1111-1111-111111111111"
 	fake.Reconcile.Instance.Config["volatile.uuid"], fake.Reconcile.Instance.LocalConfig["volatile.uuid"] = uuid, uuid
 	fake.Reconcile.Instance.Status = "Stopped"
 	fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: fake.Reconcile.Instance}
-	prepared := &preparedCommand{CLI: program, Loaded: execution.loaded}
-	if _, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "init --adopt") {
+	prepared := &preparedCommand{CLI: program, Loaded: execution.Loaded}
+	if _, err := identityInspection(prepared)(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "init --adopt") {
 		t.Fatal("unproven project admitted to a temporary start", err)
 	}
 	writeLegacyRecord(t, execution, nil)
-	deferred := func() *initExecution {
-		planned, _, err := program.deferredInitExecution(context.Background(), execution.loaded, initArguments{}, runtime, []domain.Context{runtime.Yard}, nil, true)
+	deferred := func() *setup.Execution {
+		planned, _, err := program.setup().DeferredInitExecution(context.Background(), execution.Loaded, setup.Request{}, nativeSetup(runtime), []domain.Context{runtime.Yard}, nil, true)
 		requireDiagnosticNoError(t, err)
 		return planned
 	}
-	requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
-	requireDiagnosticNoError(t, identityContinuationScope(deferred().operationSteps(), execution.operationSteps()[:1]))
-	if execution.operationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
+	requireDiagnosticNoError(t, program.setup().PrepareAdoption(context.Background(), execution, setup.Request{}, true))
+	requireDiagnosticNoError(t, setup.IdentityContinuationScope(deferred().OperationSteps(), execution.OperationSteps()[:1]))
+	if execution.OperationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
 		t.Fatal("registration not planned read-only")
 	}
-	requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
-	if !slices.Contains(deferred().consequences(), "remove the unused legacy continuation record of this registered yard") {
+	requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.Adoption.ProjectBefore, execution.Adoption.Metadata))
+	if !slices.Contains(deferred().Consequences(), "remove the unused legacy continuation record of this registered yard") {
 		t.Fatal("plan hides the leftover record")
+	}
+}
+
+type identityPreparation = func(context.Context, *setup.Draft) (bool, error)
+
+func identityInspection(prepared *preparedCommand) identityPreparation {
+	return func(ctx context.Context, bootstrap *setup.Draft) (bool, error) {
+		return prepared.prepareIdentityInit(ctx, bootstrap, (*setup.Service).PrepareIdentityInspection)
+	}
+}
+
+func identityRename(prepared *preparedCommand) identityPreparation {
+	return func(ctx context.Context, bootstrap *setup.Draft) (bool, error) {
+		return prepared.prepareIdentityInit(ctx, bootstrap, (*setup.Service).PrepareIdentityRename)
 	}
 }
 
@@ -287,7 +302,7 @@ func TestIdentityPlansBindTheRegistration(t *testing.T) {
 	for _, plan := range []string{"stopped", "rename"} {
 		t.Run(plan, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
-			yard := execution.loaded.Context
+			yard := execution.Loaded.Context
 			uuid := "11111111-1111-1111-1111-111111111111"
 			fake.Reconcile.Instance.Config["volatile.uuid"], fake.Reconcile.Instance.LocalConfig["volatile.uuid"] = uuid, uuid
 			if plan == "stopped" {
@@ -301,10 +316,10 @@ func TestIdentityPlansBindTheRegistration(t *testing.T) {
 			program.options.NetworkPolicy = &yardnetwork.Service{Host: &networkCLIHost{policy: policy, ready: true, instances: map[string]ports.InstanceInfo{yard.YardName: fake.Reconcile.Instance}}, Lock: testNetworkPolicyLock{}}
 			program.options.Executor = identityRenameExecutor{"old-developer", strconv.Itoa(yard.DevUID)}
 			prepare := func() *preparedCommand {
-				prepared := &preparedCommand{CLI: admitPreparedFixture(program), Loaded: execution.loaded}
-				run := prepared.prepareStoppedIdentityInspection
+				prepared := &preparedCommand{CLI: admitPreparedFixture(program), Loaded: execution.Loaded}
+				run := identityInspection(prepared)
 				if plan == "rename" {
-					run = prepared.prepareDeveloperIdentityInit
+					run = identityRename(prepared)
 				}
 				handled, err := run(context.Background(), nil)
 				if err != nil || !handled {
@@ -332,54 +347,12 @@ func TestIdentityPlansBindTheRegistration(t *testing.T) {
 			}
 			// The same yard, now registered, still has its record to remove.
 			fake.Reconcile.ProjectConfig = registered
-			requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
-			requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
+			requireDiagnosticNoError(t, program.setup().PrepareAdoption(context.Background(), execution, setup.Request{}, true))
+			requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.Adoption.ProjectBefore, execution.Adoption.Metadata))
 			leftover := prepare().exactState
-			requireDiagnosticNoError(t, retireLegacyRecord(yard))
+			requireDiagnosticNoError(t, teardown.RetireLegacyRecord(yard))
 			if prepare().exactState == leftover {
 				t.Fatal("plan digest omits the leftover record")
-			}
-		})
-	}
-}
-
-func TestStoppedIdentityInspectionImportsPowerBeforePhysicalStart(t *testing.T) {
-	for _, desired := range []string{"running", "stopped", "legacy"} {
-		t.Run(desired, func(t *testing.T) {
-			yard := domain.Context{YardName: "default", IncusProject: "project", YardInstanceName: "yard", IncusBridge: "incusbr0"}
-			values := map[string]string{"volatile.uuid": "11111111-1111-1111-1111-111111111111", "foreign.retained": "exact"}
-			wanted := desired
-			if desired == "legacy" {
-				wanted = "stopped"
-			} else {
-				for key, value := range map[string]string{"user.subyard.managed": "true", "user.subyard.name": "default", "user.subyard.bridge": "incusbr0", "user.subyard.initialized": "true", "user.subyard.desired_power": desired, "boot.autostart": "false"} {
-					values[key] = value
-				}
-			}
-			before := ports.InstanceInfo{Name: "yard", Status: "Stopped", Config: values}
-			native := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"project/yard": before}}
-			power := application.PowerService{Instances: native, Config: native}
-			called := false
-			expected, err := startIdentityInspectionPower(context.Background(), power, yard, before, func() error {
-				called = true
-				current := native.Instances["project/yard"]
-				if current.Config["user.subyard.desired_power"] != wanted || current.Config["foreign.retained"] != "exact" {
-					t.Fatal("boot imported post-start intent or changed foreign data")
-				}
-				current.Status = "Running"
-				native.Instances["project/yard"] = current
-				return nil
-			})
-			if err != nil || !called {
-				t.Fatal(err)
-			}
-			actual := native.Instances["project/yard"]
-			if identityInspectionInstanceBinding(actual) != identityInspectionInstanceBinding(expected) {
-				t.Fatal("power import escaped expected native envelope")
-			}
-			actual.Config["foreign.retained"] = "changed"
-			if identityInspectionInstanceBinding(actual) == identityInspectionInstanceBinding(expected) {
-				t.Fatal("foreign native change accepted after boot")
 			}
 		})
 	}
@@ -416,7 +389,7 @@ func TestStoppedIdentityInspectionStartReceivesSudoPreauthorization(t *testing.T
 	key := loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName
 	native.Instances[key] = ports.InstanceInfo{Name: loaded.Context.YardInstanceName, Status: "Stopped", Config: map[string]string{"volatile.uuid": "11111111-1111-1111-1111-111111111111"}}
 	prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
-	handled, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil)
+	handled, err := identityInspection(prepared)(context.Background(), nil)
 	if err != nil || !handled {
 		t.Fatal("stopped account inspection omitted", handled, err)
 	}

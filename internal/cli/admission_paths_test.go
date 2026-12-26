@@ -12,6 +12,7 @@ import (
 	"time"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -184,7 +185,7 @@ func TestRPCOperationGateRecoverySkip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		release, err := identityReleaseBinding(loaded.Context.Paths.ConfigHome)
+		release, err := setup.IdentityReleaseBinding(loaded.Context.Paths.ConfigHome)
 		if err != nil {
 			t.Fatal(err)
 		}

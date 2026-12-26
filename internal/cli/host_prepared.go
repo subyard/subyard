@@ -8,6 +8,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/hosts"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -52,7 +53,7 @@ func (cli *CLI) hosts() hosts.Service {
 	}
 }
 
-func (prepared *preparedCommand) prepareHost(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareHost(ctx context.Context, _ *setup.Draft) error {
 	arguments := grammar.WithoutConsent(prepared.Arguments)
 	if len(arguments) == 0 || grammar.HelpRequested(arguments) {
 		prepared.displayOnly = prepared.CLI.hostUsage

@@ -15,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -56,7 +57,7 @@ func (cli *CLI) planIntegrations(ctx context.Context, loaded config.Loaded) (pro
 	}, nil
 }
 
-func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareIntegration(ctx context.Context, _ *setup.Draft) error {
 	cli := prepared.CLI
 	request, err := grammar.ParseIntegration(prepared.Arguments)
 	if err != nil {

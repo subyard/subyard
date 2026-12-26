@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -231,8 +232,8 @@ func TestInitPathFactsKeepShortTextAndBindLongPaths(t *testing.T) {
 				"SUBYARD_POWER_RECONCILER_PATH=" + filepath.Join(scenario.root, "power"),
 				"SUBYARD_POWER_UNIT_PATH=" + filepath.Join(scenario.root, "power.service"),
 			}}
-			execution := initExecution{loaded: config.Loaded{Context: yard}, hostID: "owner", powerPaths: write}
-			steps := execution.operationSteps()
+			execution := setup.Execution{Loaded: config.Loaded{Context: yard}, HostID: "owner", PowerPaths: write}
+			steps := execution.OperationSteps()
 			if err := domain.ValidateOperationSteps(steps); err != nil {
 				t.Fatal(err)
 			}
@@ -247,7 +248,7 @@ func TestInitPathFactsKeepShortTextAndBindLongPaths(t *testing.T) {
 				t.Fatalf("power step = %#v", step)
 			}
 			write.Assignments[0] += ".different"
-			if err := domain.CheckOperationSteps(steps, execution.operationSteps()); !errors.Is(err, domain.ErrPlanStale) {
+			if err := domain.CheckOperationSteps(steps, execution.OperationSteps()); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("changed power path did not invalidate the step: %v", err)
 			}
 		})

@@ -38,6 +38,16 @@ internal/cli/config_file_publish_test.go:generic-api-key:151
 internal/cli/config_file_publish_test.go:generic-api-key:179
 internal/cli/config_file_publish_test.go:generic-api-key:193
 internal/cli/init_adoption_test.go:generic-api-key:425
+internal/application/cleanup/cleanup_test.go:generic-api-key:165
+internal/cli/cleanup_formats_test.go:generic-api-key:65
+internal/cli/cleanup_formats_test.go:generic-api-key:66
+internal/cli/cleanup_hard_test.go:generic-api-key:210
+internal/cli/config_file_publish_test.go:generic-api-key:22
+internal/cli/config_file_publish_test.go:generic-api-key:52
+internal/cli/config_file_publish_test.go:generic-api-key:80
+internal/cli/config_file_publish_test.go:generic-api-key:94
+internal/cli/testdata/cleanup/journal.json:generic-api-key:1
+internal/cli/testdata/cleanup/retired.json:generic-api-key:1
 internal/testyardmigration/migration_test.go:generic-api-key:20
 release-owner/src/custody.rs:generic-api-key:1248
 

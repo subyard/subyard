@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -305,12 +306,13 @@ func TestNativeTargetSurfacesRefuseBeforeMutation(t *testing.T) {
 				other := loaded.Context
 				other.YardName = "other"
 				execution.Yards = []uninstall.RecoveryYard{{Context: other}, {Context: loaded.Context}}
-				execution.selectYard(loaded)
-				if execution.activeYard != &execution.Yards[1] {
+				program.teardown().SelectYard(execution, loaded)
+				execution.Yards[1].Snapshot = &uninstall.TeardownSnapshot{}
+				if execution.Snapshot() != execution.Yards[1].Snapshot {
 					t.Fatal("selected native alias instead of yard")
 				}
 			}
-			for _, absent := range []string{hardCleanupPath(loaded.Context), filepath.Join(home, "yards/fresh/config.env")} {
+			for _, absent := range []string{cleanup.JournalPath(loaded.Context), filepath.Join(home, "yards/fresh/config.env")} {
 				if _, err := os.Stat(absent); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("refusal published %s: %v", absent, err)
 				}

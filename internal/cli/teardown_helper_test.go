@@ -1,18 +1,14 @@
 package cli
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
@@ -88,38 +84,6 @@ incus() {
 	}
 }
 
-func TestTeardownArtifactBindingIncludesOwnership(t *testing.T) {
-	path := filepath.Join(testkit.TempDir(t), "owned")
-	testkit.WriteFile(t, path, []byte("protected"), 0600)
-	current, err := teardownArtifactBinding(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifact, err := uninstall.CaptureArtifact(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"UID", "GID"} {
-		entries := slices.Clone(artifact.Entries)
-		if field == "UID" {
-			entries[0].UID++
-		} else {
-			entries[0].GID++
-		}
-		body, err := json.Marshal(entries)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(body)
-		output := hex.EncodeToString(sum[:])
-		approved := &teardownSnapshot{Artifacts: []teardownArtifact{{Path: path, Binding: output}}}
-		after := &teardownSnapshot{Artifacts: []teardownArtifact{{Path: path, Binding: current}}}
-		if err := checkTeardownSnapshot(approved, after); !errors.Is(err, domain.ErrPlanStale) {
-			t.Fatalf("%s drift accepted: %v", field, err)
-		}
-	}
-}
-
 func TestTeardownStateHelperPreservesCanonicalBoundary(t *testing.T) {
 	for _, scenario := range []string{"canonical", "custom", "symlink", "stale"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -144,14 +108,14 @@ func TestTeardownStateHelperPreservesCanonicalBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			binding, err := teardownArtifactBinding(path)
+			binding, err := uninstall.ArtifactBinding(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if scenario == "stale" {
 				testkit.WriteFile(t, filepath.Join(path, "new.json"), []byte("unapproved"), 0600)
 			}
-			payload, err := json.Marshal([]teardownArtifact{{Path: path, Binding: binding}})
+			payload, err := json.Marshal([]ports.TeardownArtifact{{Path: path, Binding: binding}})
 			if err != nil {
 				t.Fatal(err)
 			}

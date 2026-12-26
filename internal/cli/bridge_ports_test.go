@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -118,23 +119,23 @@ func TestInitAdmissionChecksTheBridgeUnderIsolation(t *testing.T) {
 	yard.YardKind = domain.YardContainer
 	for _, test := range []struct {
 		isolated bool
-		mode     initMode
-	}{{true, initReset}, {true, initReconcile}, {false, initReset}} {
+		mode     setup.Mode
+	}{{true, setup.Reset}, {true, setup.Reconcile}, {false, setup.Reset}} {
 		host, service := foreignPortHost(yard, bridgeCase{test.isolated, "foreign"})
 		runtime := reconcileruntime.Runtime{RepositoryRoot: fixture.Root, NetworkPolicy: service, Incus: &testkit.Incus{}, Yard: yard,
 			Environment: []string{"PATH=" + bin}, Stderr: &bytes.Buffer{}}
-		execution := &initExecution{platform: runtime, mode: test.mode}
+		execution := &setup.Execution{Platform: nativeSetup(runtime), Mode: test.mode}
 		// The pending instance stage leaves the network-policy stage conditional.
 		stages := []application.ReconcileStage{{ID: ports.ReconcileStageInstance, Label: "instance"}, {ID: ports.ReconcileStageNetworkPolicy, Label: "network policy"}}
-		err := execution.prepareStageObservations(context.Background(), stages, false)
+		err := execution.PrepareStageObservations(context.Background(), stages, false, nil)
 		if test.isolated != errors.Is(err, yardnetwork.ErrForeignBridgePort) || len(host.Events) != 0 {
 			t.Fatalf("%+v: admission = %v, events %v", test, err, host.Events)
 		}
-		if test.isolated && execution.approvedPlan.Steps != nil {
+		if test.isolated && execution.ApprovedPlan.Steps != nil {
 			t.Fatalf("%+v: a refused admission approved a plan", test)
 		}
 		// The stage planning error is reported beside the bridge finding.
-		if test.mode == initReconcile && !strings.Contains(fmt.Sprint(err), "AppArmor") {
+		if test.mode == setup.Reconcile && !strings.Contains(fmt.Sprint(err), "AppArmor") {
 			t.Fatalf("%+v: admission = %v", test, err)
 		}
 	}

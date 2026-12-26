@@ -8,6 +8,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -21,7 +22,7 @@ func (cli *CLI) clientProjectsUsage(definition command.Definition) {
 	fmt.Fprintln(cli.options.Stdout, "Prepare SSH and host trust separately; this command never registers, repairs or starts a yard.")
 }
 
-func (prepared *preparedCommand) prepareClientProjects(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareClientProjects(ctx context.Context, _ *setup.Draft) error {
 	cli := prepared.CLI
 	request, err := grammar.ParseClientProjects(prepared.Arguments)
 	if err != nil {

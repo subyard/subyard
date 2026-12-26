@@ -10,6 +10,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -70,7 +71,7 @@ func (cli *CLI) runCurrentMigration(ctx context.Context, definition command.Defi
 	return exit
 }
 
-func (prepared *preparedCommand) prepareCurrentMigration(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareCurrentMigration(ctx context.Context, _ *setup.Draft) error {
 	if prepared.Loaded.Context.AccessKind == domain.AccessRemote {
 		return errors.New("migrate operates on the local installation; run it on the owner host")
 	}

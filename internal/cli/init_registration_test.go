@@ -12,14 +12,15 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func emptyNamedFixture(t *testing.T) *cliFixture {
+func emptyNamedFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 	t.Helper()
-	fixture := newFixture(t, withWorkingDir(""), withoutEnv("SSH_PORT", "HOST_BASE", "RESTRICTED_DISK_PATHS"))
+	fixture := newFixture(t, append(options, withWorkingDir(""), withoutEnv("SSH_PORT", "HOST_BASE", "RESTRICTED_DISK_PATHS"))...)
 	path := filepath.Join("config", "subyard.env")
 	fixture.Write(path, strings.ReplaceAll(fixture.Read(path), filepath.Join(fixture.Root, "host"), "/srv/subyard"))
 	return fixture
@@ -113,14 +114,14 @@ func TestInitEmptyNamedYardRegistrationRaces(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution := &initExecution{loaded: loaded, bootstrap: bootstrap}
-			execution.inputBaseline, err = program.captureOwnerInputs(loaded, "", nil)
+			execution := &setup.Execution{Loaded: loaded, Bootstrap: bootstrap}
+			execution.InputBaseline, err = program.setup().CaptureInputs(loaded, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			switch race {
 			case "name":
-				writeEmptyNamedFile(t, bootstrap.targetPath, "SSH_PORT=2555\n", 0600)
+				writeEmptyNamedFile(t, bootstrap.TargetPath, "SSH_PORT=2555\n", 0600)
 			case "port":
 				writeEmptyNamedFile(t, filepath.Join(root, "state", "yards", "other", "config.env"), "SSH_PORT="+loaded.Environment["SSH_PORT"]+"\n", 0600)
 			case "listener":
@@ -135,11 +136,11 @@ func TestInitEmptyNamedYardRegistrationRaces(t *testing.T) {
 				program.options.InitPlatform = nil
 				program.options.Incus = &testkit.Incus{Reconcile: ports.ReconcileState{ProjectFound: true}}
 			}
-			if err := execution.publishRegistration(context.Background(), program); err == nil {
+			if err := execution.PublishRegistration(context.Background(), program.setup()); err == nil {
 				t.Fatal("changed registration inputs accepted")
 			}
 			if race != "name" {
-				if _, err := os.Stat(bootstrap.targetPath); !errors.Is(err, os.ErrNotExist) {
+				if _, err := os.Stat(bootstrap.TargetPath); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("stale plan published registration", err)
 				}
 			}
@@ -157,7 +158,7 @@ func writeEmptyNamedFile(t *testing.T, path, content string, mode os.FileMode) {
 
 func TestInitEmptyNamedYardConcurrentPortPublication(t *testing.T) {
 	fixture := emptyNamedFixture(t)
-	executions := make([]*initExecution, 2)
+	executions := make([]*setup.Execution, 2)
 	programs := make([]*CLI, 2)
 	for i, name := range []string{"first", "second"} {
 		program := fixture.New(Options{InitPlatform: newInitPlatformFixture()})
@@ -165,15 +166,15 @@ func TestInitEmptyNamedYardConcurrentPortPublication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		programs[i], executions[i] = program, &initExecution{loaded: loaded, bootstrap: bootstrap}
+		programs[i], executions[i] = program, &setup.Execution{Loaded: loaded, Bootstrap: bootstrap}
 	}
-	if executions[0].loaded.Context.SSHPort != executions[1].loaded.Context.SSHPort {
+	if executions[0].Loaded.Context.SSHPort != executions[1].Loaded.Context.SSHPort {
 		t.Fatal("fixture did not plan a competing port")
 	}
 	results := make(chan error, 2)
 	var workers sync.WaitGroup
 	for i := range executions {
-		workers.Go(func() { results <- executions[i].publishRegistration(context.Background(), programs[i]) })
+		workers.Go(func() { results <- executions[i].PublishRegistration(context.Background(), programs[i].setup()) })
 	}
 	workers.Wait()
 	close(results)
@@ -221,18 +222,18 @@ func TestInitRegistrationChecksRunUnderRootWriteLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution := &initExecution{loaded: loaded, bootstrap: bootstrap}
-	execution.inputBaseline, err = program.captureOwnerInputs(loaded, "", nil)
+	execution := &setup.Execution{Loaded: loaded, Bootstrap: bootstrap}
+	execution.InputBaseline, err = program.setup().CaptureInputs(loaded, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := execution.publishRegistration(context.Background(), program); err != nil {
+	if err := execution.PublishRegistration(context.Background(), program.setup()); err != nil {
 		t.Fatal(err)
 	}
 	if !probe.called {
 		t.Fatal("registration skipped its native namespace recheck")
 	}
-	if _, err := os.Stat(bootstrap.targetPath); err != nil {
+	if _, err := os.Stat(bootstrap.TargetPath); err != nil {
 		t.Fatal("checked registration was not published", err)
 	}
 }

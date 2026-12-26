@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -78,7 +79,7 @@ type retiredLeftoversActivation struct {
 // A missing yard or installation remains the normal fresh-init path.
 func (cli *CLI) finishRegisteredInitMigrations(ctx context.Context, yard string, arguments []string, yes bool) (int, error) {
 	request, err := parseInitArguments(arguments)
-	if err != nil || request.mode != initReconcile || request.profile != "" {
+	if err != nil || request.Mode != setup.Reconcile || request.Profile != "" {
 		return -1, err
 	}
 	options, available, err := cli.mutationGateReleaseOptions()

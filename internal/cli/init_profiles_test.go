@@ -17,20 +17,21 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func profileSetupFixture(t *testing.T, input string) (*CLI, *initExecution) {
+func profileSetupFixture(t *testing.T, input string) (*CLI, *setup.Execution) {
 	t.Helper()
 	program, loaded, _, _ := credentialCLIFixture(t, strings.NewReader(input), nil, false)
 	program.promptInputTerminal = func() bool { return true }
 	program.options.RepositoryRoot = testkit.TempDir(t)
 	writeProfileSetupDeclaration(t, program.options.RepositoryRoot)
 	loaded.Environment["ENVIRONMENT_PROFILES"] = "fixture"
-	return program, &initExecution{loaded: loaded, mode: initReconcile, platform: newInitPlatformFixture()}
+	return program, &setup.Execution{Loaded: loaded, Mode: setup.Reconcile, Platform: newInitPlatformFixture()}
 }
 
 func writeProfileSetupPEM(t *testing.T, path string) {
@@ -57,15 +58,15 @@ func TestInitProfileSetupSkipsWithoutReadingInput(t *testing.T) {
 			case "environment-yes":
 				cli.env["ASSUME_YES"] = "1"
 			case "profile-disabled":
-				execution.loaded.Environment["ENVIRONMENT_PROFILES"] = "unselected"
+				execution.Loaded.Environment["ENVIRONMENT_PROFILES"] = "unselected"
 			case "test-vms":
-				execution.loaded.Environment["NESTED_E2E_VMS"] = "1"
+				execution.Loaded.Environment["NESTED_E2E_VMS"] = "1"
 			case "remote":
-				execution.loaded.Context.AccessKind = domain.AccessRemote
+				execution.Loaded.Context.AccessKind = domain.AccessRemote
 			case "configs":
-				execution.mode = initConfigs
+				execution.Mode = setup.Configs
 			case "reset":
-				execution.mode = initReset
+				execution.Mode = setup.Reset
 			case "release":
 				cli.releaseTransitionChild = true
 			}
@@ -76,7 +77,7 @@ func TestInitProfileSetupSkipsWithoutReadingInput(t *testing.T) {
 			if name != "skip" && input.reads != 0 {
 				t.Fatalf("read input %d times", input.reads)
 			}
-			if _, err := os.Stat(execution.loaded.Context.Paths.ConfigHome); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(execution.Loaded.Context.Paths.ConfigHome); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("preparation wrote settings: %v", err)
 			}
 		})
@@ -85,10 +86,10 @@ func TestInitProfileSetupSkipsWithoutReadingInput(t *testing.T) {
 
 func TestInitProfileSetupReusesProtectedKeyAndIsIdempotent(t *testing.T) {
 	cli, execution := profileSetupFixture(t, "not-an-id\n42\n-1\n987\ny\n")
-	path := filepath.Join(execution.loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
+	path := filepath.Join(execution.Loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
 	writeProfileSetupPEM(t, path)
 	setup, err := cli.prepareInitProfiles(context.Background(), execution, nil)
-	if err != nil || setup == nil || setup.items[0].key != nil {
+	if err != nil || setup == nil || setup.Items[0].Key != nil {
 		t.Fatalf("setup=%v err=%v", setup, err)
 	}
 	// Text input must leave the subsequent confirmation answer untouched.
@@ -96,21 +97,21 @@ func TestInitProfileSetupReusesProtectedKeyAndIsIdempotent(t *testing.T) {
 	if string(tail) != "y\n" {
 		t.Fatalf("confirmation input lost: %q", tail)
 	}
-	execution.profileSetup = setup
-	action, delta, err := execution.actionPlan()
-	if err != nil || action != "yard.init.reconcile" || !delta.Changed || execution.hooksOnly() {
+	execution.ProfileSetup = setup
+	action, delta, err := execution.ActionPlan()
+	if err != nil || action != "yard.init.reconcile" || !delta.Changed || execution.HooksOnly() {
 		t.Fatalf("setup missing from init assessment: %s %#v %v", action, delta, err)
 	}
 	if !strings.Contains(strings.Join(delta.Consequences, "\n"), "Account ID: 42") {
 		t.Fatal("missing concrete account assessment")
 	}
-	if _, err := os.Stat(setup.items[0].path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(setup.Items[0].Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("config written before approval: %v", err)
 	}
-	if err := setup.apply(context.Background(), execution, cli.options.Stdout); err != nil {
+	if err := setup.Apply(context.Background(), execution, cli.options.Stdout); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(setup.items[0].path)
+	data, err := os.ReadFile(setup.Items[0].Path)
 	var cfg map[string]any
 	if err != nil {
 		t.Fatal(err)
@@ -122,13 +123,13 @@ func TestInitProfileSetupReusesProtectedKeyAndIsIdempotent(t *testing.T) {
 		t.Fatalf("config=%#v", cfg)
 	}
 
-	info, _ := os.Stat(setup.items[0].path)
+	info, _ := os.Stat(setup.Items[0].Path)
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode=%o", info.Mode().Perm())
 	}
-	before, _ := os.ReadFile(setup.items[0].path)
+	before, _ := os.ReadFile(setup.Items[0].Path)
 	again, err := cli.prepareInitProfiles(context.Background(), execution, nil)
-	after, _ := os.ReadFile(setup.items[0].path)
+	after, _ := os.ReadFile(setup.Items[0].Path)
 	if err != nil || again != nil || !bytes.Equal(before, after) {
 		t.Fatalf("repeat setup=%v err=%v", again, err)
 	}
@@ -140,11 +141,11 @@ func TestInitProfileSetupDeclinePreservesSourceAndSettings(t *testing.T) {
 	writeProfileTestFile(t, path, []byte("not even a key: preparation must not parse it"), 0o644)
 	cli.options.Stdin = strings.NewReader("42\n987\n" + path + "\nn\n")
 	setup, err := cli.prepareInitProfiles(context.Background(), execution, nil)
-	if err != nil || setup == nil || setup.items[0].key == nil {
+	if err != nil || setup == nil || setup.Items[0].Key == nil {
 		t.Fatalf("setup=%v err=%v", setup, err)
 	}
-	execution.profileSetup = setup
-	_, delta, err := execution.actionPlan()
+	execution.ProfileSetup = setup
+	_, delta, err := execution.ActionPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,25 +157,25 @@ func TestInitProfileSetupDeclinePreservesSourceAndSettings(t *testing.T) {
 	if info.Mode().Perm() != 0o644 {
 		t.Fatal("PEM mode changed before confirmation")
 	}
-	if _, err := os.Stat(setup.items[0].path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(setup.Items[0].Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("config changed before confirmation")
 	}
 }
 
 func TestInitProfileSetupRejectsConcurrentConfigAndEOF(t *testing.T) {
 	cli, execution := profileSetupFixture(t, "42\n987\n")
-	path := filepath.Join(execution.loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
+	path := filepath.Join(execution.Loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
 	writeProfileSetupPEM(t, path)
 	setup, err := cli.prepareInitProfiles(context.Background(), execution, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	replacement := []byte("operator-owned\n")
-	writeProfileTestFile(t, setup.items[0].path, replacement, 0o600)
-	if err := setup.apply(context.Background(), execution, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+	writeProfileTestFile(t, setup.Items[0].Path, replacement, 0o600)
+	if err := setup.Apply(context.Background(), execution, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("stale error=%v", err)
 	}
-	current, _ := os.ReadFile(setup.items[0].path)
+	current, _ := os.ReadFile(setup.Items[0].Path)
 	if !bytes.Equal(current, replacement) {
 		t.Fatal("overwrote concurrent settings")
 	}
@@ -188,7 +189,7 @@ func TestInitProfileSetupPreservesExistingCustomConfig(t *testing.T) {
 	cli, execution := profileSetupFixture(t, "")
 	path := filepath.Join(testkit.TempDir(t), "key.pem")
 	writeProfileSetupPEM(t, path)
-	cfgPath := filepath.Join(execution.loaded.Context.Paths.ConfigHome, "fixture.json")
+	cfgPath := filepath.Join(execution.Loaded.Context.Paths.ConfigHome, "fixture.json")
 	cfg := []byte(`{"account_id":"42","installation_id":987,"credential_file":"` + path + `"}`)
 	writeProfileTestFile(t, cfgPath, cfg, 0o400)
 	setup, err := cli.prepareInitProfiles(context.Background(), execution, nil)
@@ -258,7 +259,7 @@ func TestInitProfileSetupInitializesKeysBeforeCredential(t *testing.T) {
 	cli, execution := profileSetupFixture(t, "")
 	// The synthetic ledger stands in for the Keys stage's initialization. The
 	// rejected PEM then proves that no later host provisioning ran first.
-	installCLICredentialStore(t, execution.loaded.Environment["SUBYARD_KEYS_ROOT"])
+	installCLICredentialStore(t, execution.Loaded.Environment["SUBYARD_KEYS_ROOT"])
 	source := filepath.Join(testkit.TempDir(t), "download.pem")
 	writeProfileTestFile(t, source, []byte("invalid PEM"), 0o644)
 	cli.options.Stdin = strings.NewReader("42\n987\n" + source + "\n")
@@ -266,17 +267,17 @@ func TestInitProfileSetupInitializesKeysBeforeCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	platform := execution.platform.(*initPlatformFixture)
+	platform := execution.Platform.(*initPlatformFixture)
 	platform.converged[ports.ReconcileStageKeys] = false
 	platform.converged[ports.ReconcileStageIncus] = false
-	for _, stage := range application.InitStages(execution.loaded.Context) {
+	for _, stage := range application.InitStages(execution.Loaded.Context) {
 		if stage.ID == ports.ReconcileStageKeys {
-			execution.approvedPlan.Steps = []application.ReconcileStep{{Stage: stage, Conditional: true}}
+			execution.ApprovedPlan.Steps = []application.ReconcileStep{{Stage: stage, Conditional: true}}
 		}
 	}
-	execution.profileSetup = setup
-	execution.plan = execution.approvedPlan
-	steps := execution.operationSteps()
+	execution.ProfileSetup = setup
+	execution.Plan = execution.ApprovedPlan
+	steps := execution.OperationSteps()
 	keys, profile, count := -1, -1, 0
 	for index, step := range steps {
 		if step.ID == "init.stage.keys" {
@@ -290,13 +291,13 @@ func TestInitProfileSetupInitializesKeysBeforeCredential(t *testing.T) {
 	if count != 1 || keys < 0 || profile <= keys || len(steps[profile].DependsOn) != 1 || steps[profile].DependsOn[0] != "init.stage.keys" {
 		t.Fatal("public steps did not retain the actual credential prerequisite ordering")
 	}
-	if err := setup.apply(context.Background(), execution, io.Discard); err == nil || !strings.Contains(err.Error(), "invalid RSA private key") {
+	if err := setup.Apply(context.Background(), execution, io.Discard); err == nil || !strings.Contains(err.Error(), "invalid RSA private key") {
 		t.Fatalf("error=%v", err)
 	}
 	if len(platform.applied) != 1 || platform.applied[0] != ports.ReconcileStageKeys {
 		t.Fatalf("applied=%v", platform.applied)
 	}
-	if _, err := os.Stat(setup.items[0].path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(setup.Items[0].Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("invalid key produced profile settings")
 	}
 }
@@ -312,7 +313,7 @@ func TestInitProfileSetupDetectsProfileDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution, err := cli.prepareInitExecution(context.Background(), loaded, nil, nil)
+	execution, err := cli.setup().Prepare(context.Background(), loaded, setup.Request{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,10 +321,10 @@ func TestInitProfileSetupDetectsProfileDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution.profileSetup = &initProfileSet{root: root, definitions: definitions, items: []*initProfileSetup{{definition: definitions[0]}}}
+	execution.ProfileSetup = &setup.ProfileSet{Root: root, Definitions: definitions, Items: []*setup.ProfileSetup{{Definition: definitions[0]}}}
 	// ENVIRONMENT_PROFILES alone need not be in the integration baseline.
 	writeProfileTestFile(t, path, []byte("ENVIRONMENT_PROFILES=\n"), 0o600)
-	if err := execution.checkIntegrationBaseline(cli); !errors.Is(err, domain.ErrPlanStale) {
+	if err := execution.CheckIntegrationBaseline(cli.setup()); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("profile drift accepted: %v", err)
 	}
 }
@@ -377,7 +378,7 @@ func writeProfileSetupDeclaration(t *testing.T, root string) {
 
 func TestInitProfileSetupRejectsDeclarationDrift(t *testing.T) {
 	cli, execution := profileSetupFixture(t, "42\n987\n")
-	keyPath := filepath.Join(execution.loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
+	keyPath := filepath.Join(execution.Loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"], "fixture", "key.pem")
 	writeProfileSetupPEM(t, keyPath)
 	setup, err := cli.prepareInitProfiles(context.Background(), execution, nil)
 	if err != nil || setup == nil {
@@ -389,37 +390,10 @@ func TestInitProfileSetupRejectsDeclarationDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProfileTestFile(t, path, bytes.ReplaceAll(data, []byte("Connect fixture"), []byte("Changed fixture")), 0o600)
-	if err := setup.apply(context.Background(), execution, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+	if err := setup.Apply(context.Background(), execution, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("declaration drift accepted: %v", err)
 	}
-	if _, err := os.Stat(setup.items[0].path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(setup.Items[0].Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("settings written after declaration changed")
 	}
-}
-
-func TestInitProfileFactKeepsSettingLabelsWhenValuesAreLong(t *testing.T) {
-	setup := &initProfileSetup{
-		definition: profile.Definition{Name: "fixture", Setup: &profile.Setup{Fields: []profile.Field{
-			{Name: "first", Label: "First path"}, {Name: "second", Label: "Second path"}, {Name: "absent", Label: "Unused path"},
-		}}},
-		path:   "/fixture/settings.json",
-		values: map[string]any{"first": strings.Repeat("x", 300), "second": strings.Repeat("y", 300)},
-	}
-	execution := initExecution{hostID: "owner", profileSetup: &initProfileSet{items: []*initProfileSetup{setup}}}
-	steps := execution.operationSteps()
-	if err := domain.ValidateOperationSteps(steps); err != nil {
-		t.Fatal(err)
-	}
-	for _, step := range steps {
-		if step.ID != "init.profile.fixture" {
-			continue
-		}
-		if !strings.Contains(step.Consequence, "First path, Second path") ||
-			!strings.Contains(step.Consequence, "fingerprint:") ||
-			strings.Contains(step.Consequence, "Unused path") || strings.Contains(step.Consequence, strings.Repeat("x", 300)) {
-			t.Fatalf("profile consequence = %q", step.Consequence)
-		}
-		return
-	}
-	t.Fatal("profile step is missing")
 }

@@ -381,7 +381,8 @@ func (plan *ProjectHookPlan) CaptureOwnerProjects(records []domain.ProjectRecord
 // CheckContinuationScope binds a freshly observed continuation to the same
 // disclosed hooks and registered workspace roots while permitting their owned
 // bytes to change during an approved prerequisite.
-func (plan *ProjectHookPlan) CheckContinuationScope(current *ProjectHookPlan) error {
+func (plan *ProjectHookPlan) CheckContinuationScope(continuation ports.InitPlan) error {
+	current, _ := continuation.(*ProjectHookPlan)
 	if plan == nil || current == nil {
 		return fmt.Errorf("%w: project hook continuation scope unavailable", domain.ErrPlanStale)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/settings"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerapi"
@@ -91,7 +92,7 @@ func (cli *CLI) profileConnection(loaded config.Loaded, definition profile.Defin
 	}{before, binding}), err
 }
 
-func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBootstrap) error {
+func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *setup.Draft) error {
 	cli, loaded := prepared.CLI, prepared.Loaded
 	request, err := grammar.ParseProfile(prepared.Arguments)
 	if err != nil {
@@ -211,11 +212,11 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if err != nil {
 		return err
 	}
-	change.SetupBinding = (&initExecution{profileSetup: setups}).stateBinding()
+	change.SetupBinding = (&setup.Execution{ProfileSetup: setups}).StateBinding()
 	if setups != nil {
 		change.Setup = scopedProfileSetup{setups}
-		if setups.items[0].key != nil && prepared.input == nil {
-			change.Keys = &application.Reconciler{Runner: cli.initPlatform(change.Edit.Loaded, nil), Reporter: initReporter{output: cli.options.Stderr},
+		if setups.Items[0].Key != nil && prepared.input == nil {
+			change.Keys = &application.Reconciler{Runner: cli.initPlatform(change.Edit.Loaded, nil), Reporter: setup.Reporter{Output: cli.options.Stderr},
 				Stages: []application.ReconcileStage{{ID: ports.ReconcileStageKeys, Label: "Initialize the encrypted credential ledger and sync timer"}}}
 		}
 	}
@@ -240,8 +241,8 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 
 // prepareProfileSetup plans the connection that the command asks for; nil
 // without one.
-func (prepared *preparedCommand) prepareProfileSetup(ctx context.Context, request grammar.Profile, definitions []profile.Definition, definition profile.Definition, change *profiles.Change) (*initProfileSet, error) {
-	var item *initProfileSetup
+func (prepared *preparedCommand) prepareProfileSetup(ctx context.Context, request grammar.Profile, definitions []profile.Definition, definition profile.Definition, change *profiles.Change) (*setup.ProfileSet, error) {
+	var item *setup.ProfileSetup
 	var err error
 	switch {
 	case prepared.input != nil:
@@ -250,21 +251,21 @@ func (prepared *preparedCommand) prepareProfileSetup(ctx context.Context, reques
 	case request.Fields != nil:
 		return nil, domain.UsageError{Cause: fmt.Errorf("--field is for programs, over yard rpc --protected-input; run yard profile setup %s in a terminal", request.ID)}
 	case request.Verb != "disable" && definition.Setup != nil && prepared.interactiveSetup:
-		item, err = prepared.CLI.prepareInitProfile(ctx, &initExecution{loaded: change.Edit.Loaded}, prepared.Arguments, definition)
+		item, err = prepared.CLI.prepareInitProfile(ctx, &setup.Execution{Loaded: change.Edit.Loaded}, prepared.Arguments, definition)
 	}
 	if err != nil || item == nil {
 		return nil, err
 	}
-	return &initProfileSet{root: prepared.CLI.options.RepositoryRoot, definitions: definitions, items: []*initProfileSetup{item}}, nil
+	return &setup.ProfileSet{Root: prepared.CLI.options.RepositoryRoot, Definitions: definitions, Items: []*setup.ProfileSetup{item}}, nil
 }
 
 // scopedProfileSetup is the init setup of one profile as its own change.
-type scopedProfileSetup struct{ set *initProfileSet }
+type scopedProfileSetup struct{ set *setup.ProfileSet }
 
-func (setup scopedProfileSetup) Consequences() []string { return setup.set.consequences() }
-func (setup scopedProfileSetup) Check() error           { return setup.set.check() }
+func (setup scopedProfileSetup) Consequences() []string { return setup.set.Consequences() }
+func (setup scopedProfileSetup) Check() error           { return setup.set.Check() }
 func (setup scopedProfileSetup) Apply(ctx context.Context, output io.Writer, initialize func(context.Context) error) error {
-	err := setup.set.applyWith(ctx, output, initialize)
+	err := setup.set.ApplyWith(ctx, output, initialize)
 	if errors.Is(err, domain.ErrValueRejected) {
 		err = &rpc.Error{Code: rpc.CodeInvalidParams, Message: err.Error()}
 	}

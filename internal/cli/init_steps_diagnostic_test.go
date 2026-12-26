@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -32,12 +33,12 @@ func TestInitPlanRendersConvergedStageDiagnostics(t *testing.T) {
 		}
 	}
 	const diagnostic = "headless VM device policy applies at the next yard start"
-	execution := &initExecution{mode: initReconcile, loaded: config.Loaded{Context: yard}, hostID: "host"}
-	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
+	execution := &setup.Execution{Mode: setup.Reconcile, Loaded: config.Loaded{Context: yard}, HostID: "host"}
+	execution.Plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
 		{Stage: instance, Converged: true, Diagnostic: diagnostic},
 		{Stage: power, Diagnostic: diagnostic},
 	}}
-	steps := execution.operationSteps()
+	steps := execution.OperationSteps()
 	if err := domain.ValidateOperationSteps(steps); err != nil {
 		t.Fatal(err)
 	}
@@ -59,13 +60,13 @@ func TestInitPlanRendersConvergedStageDiagnostics(t *testing.T) {
 func TestInitPlanDisclosesNetworkManagerRebootBeforeApproval(t *testing.T) {
 	const disclosure = "with NetworkManager active, the first init or a migration without evidence needs one host reboot; a soft reboot does not count (the host boot ID must change)"
 	for _, conditional := range []bool{false, true} {
-		execution := &initExecution{mode: initReconcile, loaded: config.Loaded{Context: domain.Context{
+		execution := &setup.Execution{Mode: setup.Reconcile, Loaded: config.Loaded{Context: domain.Context{
 			IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0",
-		}}, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+		}}, Plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
 			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Converged: true},
 			{Stage: application.ReconcileStage{ID: ports.ReconcileStageNetwork}, Conditional: conditional},
 		}}}
-		steps := execution.operationSteps()
+		steps := execution.OperationSteps()
 		var output bytes.Buffer
 		(&CLI{options: Options{Stdout: &output}}).printOperationSteps(domain.OperationPlan{Steps: steps})
 		if !strings.Contains(output.String(), disclosure) {
@@ -78,13 +79,13 @@ func TestInitPlanDisclosesNetworkManagerRebootBeforeApproval(t *testing.T) {
 }
 
 func TestInitPlanDisclosesConditionalBubblewrapPolicyBeforeApproval(t *testing.T) {
-	execution := &initExecution{
-		loaded: config.Loaded{Context: domain.Context{YardKind: domain.YardContainer, IncusProject: "subyard", YardInstanceName: "yard"}},
-		plan: application.ReconcilePlan{Steps: []application.ReconcileStep{{
+	execution := &setup.Execution{
+		Loaded: config.Loaded{Context: domain.Context{YardKind: domain.YardContainer, IncusProject: "subyard", YardInstanceName: "yard"}},
+		Plan: application.ReconcilePlan{Steps: []application.ReconcileStep{{
 			Stage: application.ReconcileStage{ID: ports.ReconcileStageProvision, Label: "Provision the yard"}, Conditional: true,
 		}}},
 	}
-	steps := execution.operationSteps()
+	steps := execution.OperationSteps()
 	var output bytes.Buffer
 	(&CLI{options: Options{Stdout: &output}}).printOperationSteps(domain.OperationPlan{OperationID: "operation", Steps: steps})
 	const disclosure = "If the developer sandbox needs AppArmor policy or the yard's managed policy needs repair, load the two distribution Bubblewrap AppArmor profiles and enable their boot loader as needed"
@@ -99,22 +100,22 @@ func TestInitPlanDisclosesConditionalBubblewrapPolicyBeforeApproval(t *testing.T
 func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
 	const interruption = "briefly interrupting networking of running yards on that bridge"
 	for _, scenario := range []struct {
-		conversion reconcileruntime.BridgeConversion
+		conversion setup.BridgeConversion
 		want       string
 	}{
-		{reconcileruntime.BridgeConversionNone, ""},
-		{reconcileruntime.BridgeConversionNeeded, "turn off the incusbr0 IPv4 bridge filter inside a user namespace, " + interruption},
-		{reconcileruntime.BridgeConversionPossible, "if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, " + interruption},
+		{setup.BridgeConversionNone, ""},
+		{setup.BridgeConversionNeeded, "turn off the incusbr0 IPv4 bridge filter inside a user namespace, " + interruption},
+		{setup.BridgeConversionPossible, "if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, " + interruption},
 	} {
-		for _, mode := range []initMode{initReconcile, initReset} {
-			execution := &initExecution{mode: mode, bridgeConversion: scenario.conversion, loaded: config.Loaded{Context: domain.Context{
+		for _, mode := range []setup.Mode{setup.Reconcile, setup.Reset} {
+			execution := &setup.Execution{Mode: mode, BridgeConversion: scenario.conversion, Loaded: config.Loaded{Context: domain.Context{
 				IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0",
-			}}, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
-				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Conditional: mode == initReset},
+			}}, Plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Conditional: mode == setup.Reset},
 			}}}
-			disclosed := strings.Join(execution.consequences(), "\n")
-			if mode == initReconcile {
-				disclosed += "\n" + strings.Join(domain.OperationStepConsequences(execution.operationSteps()), "\n")
+			disclosed := strings.Join(execution.Consequences(), "\n")
+			if mode == setup.Reconcile {
+				disclosed += "\n" + strings.Join(domain.OperationStepConsequences(execution.OperationSteps()), "\n")
 			}
 			if strings.Contains(disclosed, interruption) != (scenario.want != "") || !strings.Contains(disclosed, scenario.want) {
 				t.Fatalf("mode %v conversion %v disclosed %q", mode, scenario.conversion, disclosed)
@@ -123,20 +124,20 @@ func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
 	}
 	// Reset runs the Incus stage too, so it assesses the owned nested bridge.
 	runtime := ownedNestedBridgeRuntime(t)
-	for _, mode := range []initMode{initReconcile, initReset} {
-		execution := &initExecution{mode: mode, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
-			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Conditional: mode == initReset},
+	for _, mode := range []setup.Mode{setup.Reconcile, setup.Reset} {
+		execution := &setup.Execution{Mode: mode, Plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Conditional: mode == setup.Reset},
 		}}}
-		if err := execution.assessBridgeConversion(context.Background(), runtime); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNeeded {
-			t.Fatalf("mode %v assessed %v, %v", mode, execution.bridgeConversion, err)
+		if err := execution.AssessBridgeConversion(context.Background(), nativeSetup(runtime)); err != nil || execution.BridgeConversion != setup.BridgeConversionNeeded {
+			t.Fatalf("mode %v assessed %v, %v", mode, execution.BridgeConversion, err)
 		}
 	}
 	// A converged Incus stage needs no bridge assessment.
-	execution := &initExecution{mode: initReconcile, bridgeConversion: reconcileruntime.BridgeConversionNeeded, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+	execution := &setup.Execution{Mode: setup.Reconcile, BridgeConversion: setup.BridgeConversionNeeded, Plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Converged: true},
 	}}}
-	if err := execution.assessBridgeConversion(context.Background(), reconcileruntime.Runtime{}); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNone {
-		t.Fatalf("converged Incus stage assessed a conversion: %v, %v", execution.bridgeConversion, err)
+	if err := execution.AssessBridgeConversion(context.Background(), nativeSetup(reconcileruntime.Runtime{})); err != nil || execution.BridgeConversion != setup.BridgeConversionNone {
+		t.Fatalf("converged Incus stage assessed a conversion: %v, %v", execution.BridgeConversion, err)
 	}
 }
 
@@ -145,17 +146,17 @@ func TestInitPlanNamesThePackagesOfThePendingIncusStage(t *testing.T) {
 	runtime := reconcileruntime.Runtime{Environment: []string{"PATH=" + testkit.TempDir(t)},
 		ACLToolsAvailable: func() (bool, error) { return true, nil }}
 	const want = "install the missing packages incus, jq, git, curl"
-	for _, mode := range []initMode{initReconcile, initReset} {
+	for _, mode := range []setup.Mode{setup.Reconcile, setup.Reset} {
 		for _, converged := range []bool{false, true} {
-			execution := &initExecution{mode: mode, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
-				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Converged: converged, Conditional: mode == initReset},
+			execution := &setup.Execution{Mode: mode, Plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Converged: converged, Conditional: mode == setup.Reset},
 			}}}
-			if err := execution.assessHostPackages(runtime); err != nil {
+			if err := execution.AssessHostPackages(nativeSetup(runtime)); err != nil {
 				t.Fatal(err)
 			}
-			disclosed := [][]string{execution.consequences()}
-			if mode == initReconcile {
-				disclosed = append(disclosed, domain.OperationStepConsequences(execution.operationSteps()))
+			disclosed := [][]string{execution.Consequences()}
+			if mode == setup.Reconcile {
+				disclosed = append(disclosed, domain.OperationStepConsequences(execution.OperationSteps()))
 			}
 			for _, lines := range disclosed {
 				if strings.Contains(strings.Join(lines, "\n"), want) == converged {

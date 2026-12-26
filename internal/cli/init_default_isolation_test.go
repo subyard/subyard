@@ -9,6 +9,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -19,7 +20,7 @@ import (
 
 // newHostInit is init's network-policy stage on a host without a saved
 // policy, with the real policy service; plan it with planNetworkStage.
-func newHostInit(instances bool) (*initExecution, reconcileruntime.Runtime, *yardnetworktest.Host) {
+func newHostInit(instances bool) (*setup.Execution, reconcileruntime.Runtime, *yardnetworktest.Host) {
 	yard := domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0"}
 	y := networkYard(yard)
 	host := yardnetworktest.NewHost(yardnetwork.Snapshot{Firewall: "nftables",
@@ -34,19 +35,19 @@ func newHostInit(instances bool) (*initExecution, reconcileruntime.Runtime, *yar
 		host.Snapshot.Instances = 1
 	}
 	runtime := reconcileruntime.Runtime{Yard: yard, Incus: &testkit.Incus{}, NetworkPolicy: &service}
-	return &initExecution{loaded: config.Loaded{Context: yard}, mode: initReconcile, platform: runtime}, runtime, host
+	return &setup.Execution{Loaded: config.Loaded{Context: yard}, Mode: setup.Reconcile, Platform: nativeSetup(runtime)}, runtime, host
 }
 
 // planNetworkStage plans init with its network-policy stage alone.
-func planNetworkStage(execution *initExecution) error {
-	return execution.prepareStageObservations(context.Background(),
-		[]application.ReconcileStage{{ID: ports.ReconcileStageNetworkPolicy, Label: "Reconcile same-host yard network policy"}}, false)
+func planNetworkStage(execution *setup.Execution) error {
+	return execution.PrepareStageObservations(context.Background(),
+		[]application.ReconcileStage{{ID: ports.ReconcileStageNetworkPolicy, Label: "Reconcile same-host yard network policy"}}, false, nil)
 }
 
 // networkStep is the plan step of the network-policy stage.
-func networkStep(t *testing.T, execution *initExecution) domain.OperationStep {
+func networkStep(t *testing.T, execution *setup.Execution) domain.OperationStep {
 	t.Helper()
-	steps := execution.operationSteps()
+	steps := execution.OperationSteps()
 	index := slices.IndexFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.network-policy" })
 	if index < 0 {
 		t.Fatalf("plan steps = %+v", steps)
@@ -66,13 +67,13 @@ func TestInitOnANewHostEnablesIsolation(t *testing.T) {
 	if step := networkStep(t, execution); !strings.Contains(step.Consequence, "enable yard network isolation on this new host") {
 		t.Fatalf("network step = %+v", step)
 	}
-	before := execution.stateBinding()
+	before := execution.StateBinding()
 	if err := runtime.ApplyStage(ctx, ports.ReconcileStageNetworkPolicy); err != nil || !host.Stored.Policy.Isolation || len(host.Stored.Policy.Bindings) != 1 {
 		t.Fatalf("stage = %v, policy %+v", err, host.Stored.Policy)
 	}
 	// A saved policy makes the host not new: a fresh plan differs.
-	if err := planNetworkStage(execution); err != nil || execution.networkDefault || execution.stateBinding() == before {
-		t.Fatalf("after the stage: default=%t err=%v", execution.networkDefault, err)
+	if err := planNetworkStage(execution); err != nil || execution.NetworkDefault || execution.StateBinding() == before {
+		t.Fatalf("after the stage: default=%t err=%v", execution.NetworkDefault, err)
 	}
 }
 
@@ -87,15 +88,15 @@ func TestInitOnANewHostDisclosesTheServicesItSaves(t *testing.T) {
 	service.ServiceSource = func(yardnetwork.Yard) ([]yardnetwork.HostService, bool, error) {
 		return []yardnetwork.HostService{declared}, true, nil
 	}
-	if err := planNetworkStage(execution); err != nil || !slices.Equal(execution.networkServices[0], []yardnetwork.HostService{declared}) {
-		t.Fatalf("plan: services=%v err=%v", execution.networkServices, err)
+	if err := planNetworkStage(execution); err != nil || !slices.Equal(execution.NetworkServices[0], []yardnetwork.HostService{declared}) {
+		t.Fatalf("plan: services=%v err=%v", execution.NetworkServices, err)
 	}
 	if step := networkStep(t, execution); !strings.Contains(step.Consequence, "save network service "+declared.String()) {
 		t.Fatalf("network step = %+v", step)
 	}
-	bound := execution.stateBinding()
-	execution.networkServices = [2][]yardnetwork.HostService{}
-	if execution.stateBinding() == bound {
+	bound := execution.StateBinding()
+	execution.NetworkServices = [2][]yardnetwork.HostService{}
+	if execution.StateBinding() == bound {
 		t.Fatal("the state binding does not cover the services")
 	}
 	if err := runtime.ApplyStage(ctx, ports.ReconcileStageNetworkPolicy); err != nil || !slices.Equal(host.Stored.Policy.Services, []yardnetwork.HostService{declared}) {
@@ -129,8 +130,8 @@ func TestInitOnANewHostRefusesAForeignPort(t *testing.T) {
 // as it is and discloses nothing about it.
 func TestInitOnAHostWithAnInstanceKeepsIsolationOff(t *testing.T) {
 	execution, runtime, host := newHostInit(true)
-	if err := planNetworkStage(execution); err != nil || execution.networkDefault {
-		t.Fatalf("plan: default=%t err=%v", execution.networkDefault, err)
+	if err := planNetworkStage(execution); err != nil || execution.NetworkDefault {
+		t.Fatalf("plan: default=%t err=%v", execution.NetworkDefault, err)
 	}
 	if err := runtime.ApplyStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil || len(host.Events) != 0 {
 		t.Fatalf("stage = %v, events %v", err, host.Events)
@@ -167,8 +168,8 @@ func TestBootstrapInitNamesThePairTargetOfAClientWithoutAProject(t *testing.T) {
 	service.PairSource = func(y yardnetwork.Yard) ([]yardnetwork.Pair, bool, error) {
 		return []yardnetwork.Pair{pair}, y.Name == "default", nil
 	}
-	if err := planNetworkStage(execution); err != nil || !slices.Equal(execution.networkPairs[0], []yardnetwork.Pair{pair}) {
-		t.Fatalf("plan: pairs=%v err=%v", execution.networkPairs, err)
+	if err := planNetworkStage(execution); err != nil || !slices.Equal(execution.NetworkPairs[0], []yardnetwork.Pair{pair}) {
+		t.Fatalf("plan: pairs=%v err=%v", execution.NetworkPairs, err)
 	}
 	if step := networkStep(t, execution); !strings.Contains(step.Consequence, "restarts target yards broker") {
 		t.Fatalf("network step = %+v", step)
@@ -189,21 +190,21 @@ func TestColdInitAndResetShowTheDeclarations(t *testing.T) {
 			}
 			var err error
 			if mode == "reset" {
-				execution.mode = initReset
+				execution.Mode = setup.Reset
 				err = planNetworkStage(execution)
 			} else {
 				// Incus is not installed yet: the stage waits for it.
-				execution.networkStageErr = errors.New("incus is not running")
-				execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
+				execution.NetworkStageErr = errors.New("incus is not running")
+				execution.Plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
 					{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}},
 					{Stage: application.ReconcileStage{ID: ports.ReconcileStageNetworkPolicy}, Conditional: true}}}
-				err = execution.recordNetworkStage(runtime)
+				err = execution.RecordNetworkStage(nativeSetup(runtime))
 			}
-			if err != nil || !slices.Equal(execution.networkServices[0], []yardnetwork.HostService{declared}) {
-				t.Fatalf("plan: services=%v err=%v", execution.networkServices, err)
+			if err != nil || !slices.Equal(execution.NetworkServices[0], []yardnetwork.HostService{declared}) {
+				t.Fatalf("plan: services=%v err=%v", execution.NetworkServices, err)
 			}
 			if step := networkStep(t, execution); !strings.Contains(step.Consequence, "save network service "+declared.String()) ||
-				!strings.Contains(step.Consequence, defaultIsolationConsequence) {
+				!strings.Contains(step.Consequence, setup.DefaultIsolationConsequence) {
 				t.Fatalf("network step = %+v", step)
 			}
 		})
@@ -242,7 +243,7 @@ func TestOnlyOperatorInitMayEnableIsolation(t *testing.T) {
 // declaration it cannot resolve.
 func TestResetReportsAForeignPortAndABadDeclaration(t *testing.T) {
 	execution, runtime, host := newHostInit(false)
-	execution.mode = initReset
+	execution.Mode = setup.Reset
 	bridge := host.Snapshot.Networks["incusbr0"]
 	bridge.ForeignPorts = []string{"eth1"}
 	host.Snapshot.Networks["incusbr0"] = bridge
@@ -262,10 +263,10 @@ func TestConditionalStageWithoutIsolationIgnoresBadDeclarations(t *testing.T) {
 	runtime.NetworkPolicy.(*yardnetwork.Service).ServiceSource = func(yardnetwork.Yard) ([]yardnetwork.HostService, bool, error) {
 		return nil, false, errors.New("services registry is unreadable")
 	}
-	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
+	execution.Plan = application.ReconcilePlan{Steps: []application.ReconcileStep{
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}},
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageNetworkPolicy}, Conditional: true}}}
-	if err := execution.recordNetworkStage(runtime); err != nil {
+	if err := execution.RecordNetworkStage(nativeSetup(runtime)); err != nil {
 		t.Fatalf("conditional stage without isolation = %v", err)
 	}
 }

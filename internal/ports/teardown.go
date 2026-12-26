@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -95,6 +96,22 @@ func TeardownRestartBinding(observed map[string]any, config map[string]string, n
 	observed = maps.Clone(observed)
 	observed["config"] = stable
 	return TeardownBinding("instance", observed)
+}
+
+// CapturedGrant is the SSH signing grant a plan showed. Revoke ends only that
+// grant: one that replaced it makes the plan stale, and an ended one needs nothing.
+type CapturedGrant struct {
+	// Directory is the control directory of the yard's grants.
+	Directory, State, Binding string
+	Revoke                    func(context.Context) error
+}
+
+// Check refuses fresh unless it is the same grant or none is left.
+func (grant *CapturedGrant) Check(fresh *CapturedGrant) error {
+	if fresh == nil || grant.Directory != fresh.Directory || fresh.State != "locked" && grant.Binding != fresh.Binding {
+		return domain.ErrPlanStale
+	}
+	return nil
 }
 
 // TeardownInventoryReader provides read-only identities at the physical owner.
@@ -247,4 +264,37 @@ type InstallationProject struct {
 // validating the rest of their ownership metadata.
 type InstallationProjectReader interface {
 	InstallationProjects(context.Context) ([]InstallationProject, error)
+}
+
+// RetainsShared reports whether a teardown of yard current keeps the shared
+// bridge, pool and host profile: another local yard is registered, the saved
+// network policy binds the yard to an address on the bridge, an Incus
+// instance survives, or anything but the default profile uses the bridge or
+// pool among resources.
+func RetainsShared(current string, registered []domain.Context, bound bool, survivors int, resources []TeardownResource) bool {
+	if bound || survivors != 0 || HasOtherRegisteredLocalYard(current, registered) {
+		return true
+	}
+	for _, resource := range resources {
+		if resource.Kind == "pool" || resource.Kind == "network" {
+			for _, consumer := range resource.UsedBy {
+				if !strings.HasPrefix(consumer, "/1.0/profiles/default") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// HasOtherRegisteredLocalYard reports a registered local yard other than
+// current and the default yard.
+func HasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
+	for _, yard := range yards {
+		if yard.AccessKind == domain.AccessLocal &&
+			yard.YardName != "default" && yard.YardName != current {
+			return true
+		}
+	}
+	return false
 }

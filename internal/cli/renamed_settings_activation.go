@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -49,11 +50,11 @@ func (owner *renamedSettingsActivation) Observe(_ context.Context, _ releasetran
 	observation := releasetransition.V2ActivationObservation{Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", sha256.Sum256(actual))), Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", sha256.Sum256(desired))), Binding: binding, Converged: owner.converged}
 	for _, assignment := range plan.Renamed {
 		summary := fmt.Sprintf("%s:%d: %s is now %s; update copies its value", filepath.Base(assignment.Path), assignment.Line, assignment.From, assignment.To)
-		observation.Consequences = append(observation.Consequences, boundedStepFact(assignment.String(), summary, assignment))
+		observation.Consequences = append(observation.Consequences, appoperation.StepFact(assignment.String(), summary, assignment))
 	}
 	for _, assignment := range plan.Introduced {
 		summary := fmt.Sprintf("%s: profile %s now presets %s; update adds it", filepath.Base(assignment.Path), assignment.Profile, assignment.Name)
-		observation.Consequences = append(observation.Consequences, boundedStepFact(assignment.String(), summary, assignment))
+		observation.Consequences = append(observation.Consequences, appoperation.StepFact(assignment.String(), summary, assignment))
 	}
 	return observation, nil
 }

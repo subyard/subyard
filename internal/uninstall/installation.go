@@ -201,6 +201,16 @@ type Installation struct {
 	CacheFiles  []Entry  `json:"cacheFiles,omitempty"`
 }
 
+// RuntimeRootOf is the runtime root of the release at repositoryRoot, or
+// fallback when that is not an installed release.
+func RuntimeRootOf(repositoryRoot, fallback string) string {
+	releases := filepath.Dir(filepath.Clean(repositoryRoot))
+	if filepath.Base(releases) == "releases" {
+		return filepath.Dir(releases)
+	}
+	return filepath.Clean(fallback)
+}
+
 func ReadInstallation(dataHome string, uid uint32) (Installation, error) {
 	return ReadInstallationFile(filepath.Join(dataHome, ManifestName), dataHome, uid)
 }

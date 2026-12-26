@@ -13,6 +13,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -51,15 +52,15 @@ func TestInitProfileRuntimePreparationObservesOnceAndRetainsFreshGuard(t *testin
 			writeCLIFile(t, filepath.Join(root, "scripts/profile-services.sh"), prefix, 0o700)
 			var diagnostics bytes.Buffer
 			runtime := reconcileruntime.Runtime{RepositoryRoot: root, Yard: domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}, Environment: []string{"STATE=" + state, "CALLS=" + calls}, Stderr: &diagnostics, Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard/yard": {Status: "Running"}}}}
-			execution := &initExecution{platform: runtime}
+			execution := &setup.Execution{Platform: nativeSetup(runtime)}
 			if scenario == "reset" {
-				execution.mode = initReset
+				execution.Mode = setup.Reset
 			}
 			stages := []application.ReconcileStage{{ID: ports.ReconcileStageProfileServices, Label: "services"}, {ID: ports.ReconcileStageProfileRuntimes, Label: "runtimes"}}
 			if scenario == "reordered" {
 				stages[0], stages[1] = stages[1], stages[0]
 			}
-			err := execution.prepareStageObservations(context.Background(), stages, false)
+			err := execution.PrepareStageObservations(context.Background(), stages, false, nil)
 			if scenario == "failed" {
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != 9 || !strings.Contains(err.Error(), `check init stage "profile-runtimes"`) {
@@ -78,9 +79,9 @@ func TestInitProfileRuntimePreparationObservesOnceAndRetainsFreshGuard(t *testin
 			if err != nil || string(data) != wantCalls {
 				t.Fatalf("initial preparation did not observe once: %q %v", data, err)
 			}
-			last := execution.plan.Steps[1]
+			last := execution.Plan.Steps[1]
 			conditional := scenario == "pending" || scenario == "reset"
-			if last.Stage != stages[1] || last.Conditional != conditional || last.Converged != (!conditional && scenario != "stale") || execution.approvedPlan.Steps[1] != last {
+			if last.Stage != stages[1] || last.Conditional != conditional || last.Converged != (!conditional && scenario != "stale") || execution.ApprovedPlan.Steps[1] != last {
 				t.Fatalf("runtime stage changed semantics: %+v", last)
 			}
 			if strings.Contains(diagnostics.String(), "deferred") != (scenario == "deferred") {
@@ -88,7 +89,7 @@ func TestInitProfileRuntimePreparationObservesOnceAndRetainsFreshGuard(t *testin
 			}
 			if scenario == "current" {
 				writeCLIFile(t, state, fmt.Sprintf(`{"state":"stale","desired":%q}`, strings.Repeat("b", 64)), 0o600)
-				if err := execution.checkNativePlans(context.Background(), true); !errors.Is(err, domain.ErrPlanStale) {
+				if err := execution.CheckNativePlans(context.Background(), true); !errors.Is(err, domain.ErrPlanStale) {
 					t.Fatalf("fresh runtime drift was accepted: %v", err)
 				}
 				if data, err := os.ReadFile(calls); err != nil || string(data) != "called\ncalled\n" {
@@ -118,14 +119,14 @@ func TestInitUnconvergedIncusStageKeepsObservableRuntimeGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.RuntimePlan = plan
-	execution := &initExecution{loaded: config.Loaded{Context: yard}, runtimePlan: plan, platform: runtime, approvedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(yard)[0]}}}}
+	execution := &setup.Execution{Loaded: config.Loaded{Context: yard}, RuntimePlan: plan, Platform: nativeSetup(runtime), ApprovedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(yard)[0]}}}}
 	program := &CLI{options: Options{InitPlatform: runtime}}
-	execution.rebuildPlatform(program)
-	if execution.platform.(reconcileruntime.Runtime).RuntimePlan != plan {
+	execution.RebuildPlatform(program.setup())
+	if nativeRuntime(execution.Platform).RuntimePlan != plan {
 		t.Fatal("platform rebuild dropped the retained runtime plan")
 	}
 	testkit.WriteFile(t, state, []byte(fmt.Sprintf(`{"state":"stale","actual":%q,"desired":%q}`, old, desired)), 0o600)
-	if err := execution.checkNativePlans(context.Background(), true); !errors.Is(err, domain.ErrPlanStale) {
+	if err := execution.CheckNativePlans(context.Background(), true); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("pending Incus stage hid observed native runtime drift: %v", err)
 	}
 }
