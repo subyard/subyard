@@ -581,32 +581,12 @@ orca_package_version() {
   guest_root dpkg-query -W -f='${Version}' orca-ide
 }
 
-# From the restored predecessor, update to the candidate, whose orca up moves the package
-# forward; a later Subyard rollback keeps it. The predecessor's own helpers, which yard init
-# installs, run against the newer package; its status names the mismatch and its orca up never
-# breaks the running service. The yard is left on the predecessor with the newer package.
-assert_package_rollback() {
-  local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
-  local predecessor_pid up_status=0 claude_before claude_changes
-  stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
-  predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
-  claude_before="$(guest_root jq -cS . /home/dev/.claude/settings.json)" \
-    || die 'Claude settings are unreadable before the candidate package'
-  YARD_RELEASE_BASE_URL="file://$STATE/release" \
-    yard update --version "$release_version" --yes >"$STATE/package-candidate-update.out" 2>&1 \
-    || { tail -n 40 "$STATE/package-candidate-update.out" >&2; die 'update to the candidate before its package failed'; }
-  [ "$(yard version)" = "yard $release_version" ] || die 'candidate release is not active before its package'
-  yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
-    || { tail -n 40 "$STATE/package-candidate-up.out" >&2; die 'candidate Orca up failed'; }
-  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'candidate Orca up did not install the pinned package'
-  if [ "$predecessor_package" = "$ORCA_VERSION" ]; then
-    printf 'orca-package-rollback-evidence: package=%s unchanged; rollback package checks not applicable\n' "$ORCA_VERSION"
-    return 0
-  fi
-  assert_orca_readiness
-  client_status "$pairing" upgrade-client
-  # The new package may replace only its own Claude hooks and status line; the other
-  # preserved projections keep their baselines.
+claude_settings_snapshot() { guest_root jq -cS . /home/dev/.claude/settings.json; }
+
+# A new Orca package may replace only its own Claude hooks and status line; the other
+# preserved projections keep their baselines.
+accept_orca_package_claude_settings() {
+  local claude_before="$1" claude_changes
   claude_changes="$(guest_root jq -c --argjson before "$claude_before" '
     def commands: [.[]?[]?.hooks[]?.command] | unique;
     . as $after
@@ -629,6 +609,33 @@ assert_package_rollback() {
     || die 'Claude hooks could not be fingerprinted after the candidate package'
   CLAUDE_STATUS_HASH="$(guest_json_projection_hash '.statusLine | select(. != null)' /home/dev/.claude/settings.json)" \
     || die 'the candidate Orca package left no Claude status line'
+}
+
+# From the restored predecessor, update to the candidate, whose orca up moves the package
+# forward; a later Subyard rollback keeps it. The predecessor's own helpers, which yard init
+# installs, run against the newer package; its status names the mismatch and its orca up never
+# breaks the running service. The yard is left on the predecessor with the newer package.
+assert_package_rollback() {
+  local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
+  local predecessor_pid up_status=0 claude_before
+  stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
+  predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
+  claude_before="$(claude_settings_snapshot)" \
+    || die 'Claude settings are unreadable before the candidate package'
+  YARD_RELEASE_BASE_URL="file://$STATE/release" \
+    yard update --version "$release_version" --yes >"$STATE/package-candidate-update.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-update.out" >&2; die 'update to the candidate before its package failed'; }
+  [ "$(yard version)" = "yard $release_version" ] || die 'candidate release is not active before its package'
+  yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-up.out" >&2; die 'candidate Orca up failed'; }
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'candidate Orca up did not install the pinned package'
+  if [ "$predecessor_package" = "$ORCA_VERSION" ]; then
+    printf 'orca-package-rollback-evidence: package=%s unchanged; rollback package checks not applicable\n' "$ORCA_VERSION"
+    return 0
+  fi
+  assert_orca_readiness
+  client_status "$pairing" upgrade-client
+  accept_orca_package_claude_settings "$claude_before"
   candidate_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
   yard update --rollback --yes >"$STATE/package-rollback.out" 2>&1 \
     || { tail -n 40 "$STATE/package-rollback.out" >&2; die 'rollback after the candidate package failed'; }
@@ -1556,6 +1563,8 @@ PY_UPGRADE_ERROR
     || die 'secondary yard must remain running and converged after the upgrade'
   yard orca restart --yes >"$STATE/upgrade-restart.out" 2>"$STATE/upgrade-restart.err" \
     || die 'Orca restart was blocked after the upgrade'
+  assert_orca_runtime_json_preserved
+  upgrade_claude="$(claude_settings_snapshot)" || die 'Claude settings are unreadable before the candidate package'
   upgrade_orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
   yard orca up --yes >"$STATE/upgrade-up.out" 2>"$STATE/upgrade-up.err" \
     || die 'Orca up failed to apply the upgraded service ordering'
@@ -1566,6 +1575,7 @@ PY_UPGRADE_ERROR
   yard orca status >"$STATE/upgrade-status.out" 2>"$STATE/upgrade-status.err" \
     || die 'upgraded Orca status failed'
   [ "$(setting_value ORCA_HOST_PORT)" = "$ORCA_PORT" ] || die 'upgrade changed the Orca endpoint'
+  accept_orca_package_claude_settings "$upgrade_claude"
   assert_materialized_json "$STATE/source/config/agents/claude/settings.json" \
     "$STATE/source/config/agents/pi/settings.json" || die 'upgrade did not converge managed JSON fields'
   assert_orca_runtime_json_preserved
