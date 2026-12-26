@@ -29,16 +29,8 @@ func (execution *releaseExecution) needsActivationRepair() bool {
 		outcome.Active != outcome.Target || string(outcome.Target) != execution.prepared.TargetRelease {
 		return false
 	}
-	store, err := releasetransition.NewPOSIXV2Store(execution.configHome)
-	if err != nil {
-		return false
-	}
-	snapshot, err := store.ReadCurrentJournal()
-	if err != nil || !snapshot.Exists {
-		return false
-	}
-	journal, err := releasetransition.ParseJournal(snapshot.Payload)
-	return err == nil && journal.Checkpoint == releasetransition.JournalComplete && journal.Goal.Target == outcome.Target
+	journal, err := releasetransition.CurrentJournal(execution.configHome)
+	return err == nil && journal != nil && journal.Checkpoint == releasetransition.JournalComplete && journal.Goal.Target == outcome.Target
 }
 
 func (cli *CLI) runActivationRepair(ctx context.Context, execution *releaseExecution, assumeYes bool) int {

@@ -362,16 +362,8 @@ func (service *Service) SelectionContent(yard, path string, content []byte, requ
 // applies the installed selection yard init recorded, so a desired source
 // change cannot release its failing owner. It names the real exits.
 func (service *Service) inPlaceSelectionRefusal(ctx context.Context, yard, configHome string, request RepairRequest) string {
-	store, err := releasetransition.NewPOSIXV2Store(configHome)
-	if err != nil {
-		return ""
-	}
-	snapshot, err := store.ReadCurrentJournal()
-	if err != nil || !snapshot.Exists {
-		return ""
-	}
-	journal, err := releasetransition.ParseJournal(snapshot.Payload)
-	if err != nil || journal.Checkpoint == releasetransition.JournalComplete || journal.Releases.From != journal.Releases.Target {
+	journal, err := releasetransition.CurrentJournal(configHome)
+	if err != nil || journal == nil || journal.Checkpoint == releasetransition.JournalComplete || journal.Releases.From != journal.Releases.Target {
 		return ""
 	}
 	name := request.Choices[0].Name

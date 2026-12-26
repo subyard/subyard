@@ -61,6 +61,28 @@ func (store *POSIXV2Store) ReadCurrentJournal() (ProtectedSnapshot, error) {
 	return store.readRecord([]string{"release-transition", "v2"}, "journal.json")
 }
 
+// CurrentJournal reads and parses the current journal; without one it is nil.
+func (store *POSIXV2Store) CurrentJournal() (*JournalRecord, error) {
+	snapshot, err := store.ReadCurrentJournal()
+	if err != nil || !snapshot.Exists {
+		return nil, err
+	}
+	journal, err := ParseJournal(snapshot.Payload)
+	if err != nil {
+		return nil, err
+	}
+	return &journal, nil
+}
+
+// CurrentJournal reads the current journal below configHome; without one it is nil.
+func CurrentJournal(configHome string) (*JournalRecord, error) {
+	store, err := NewPOSIXV2Store(configHome)
+	if err != nil {
+		return nil, err
+	}
+	return store.CurrentJournal()
+}
+
 func (store *POSIXV2Store) CompareAndSwapCurrentJournal(
 	expected ProtectedSnapshot,
 	payload []byte,
