@@ -24,7 +24,8 @@ if [ -f "$PERMISSION_CHECK" ] && ! grep -Fxq '# Subyard OpenCode permission diag
 fi
 mkdir -p "$(dirname "$PERMISSION_CHECK")"
 check_stage="$(mktemp "$(dirname "$PERMISSION_CHECK")/.opencode-permission-check.XXXXXX")"
-trap 'rm -f -- "$check_stage"' EXIT
+installer=""
+trap 'rm -f -- "$check_stage" ${installer:+"$installer"}' EXIT
 cat > "$check_stage" <<'CHECK'
 #!/usr/bin/env python3
 # Subyard OpenCode permission diagnostic
@@ -130,7 +131,11 @@ fi
 
 if [ ! -x "$INSTALL_BIN" ]; then
   printf 'Installing OpenCode for %s with the official installer\n' "$DEV_USER"
-  curl -fsSL "$INSTALL_URL" | run_as_dev bash -s -- --no-modify-path
+  # Download completely before running anything; curl retries transient failures within two minutes.
+  installer="$(mktemp)"
+  curl -fsSL --retry 5 --retry-all-errors --retry-max-time 120 --connect-timeout 20 --max-time 60 \
+    --output "$installer" "$INSTALL_URL" || die "installer download from $INSTALL_URL failed"
+  run_as_dev bash -s -- --no-modify-path < "$installer"
 fi
 [ -x "$INSTALL_BIN" ] || die "installer did not create $INSTALL_BIN"
 
