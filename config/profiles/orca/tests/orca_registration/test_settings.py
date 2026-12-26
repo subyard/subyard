@@ -184,6 +184,7 @@ class ChatRPC:
         self.before = None  # Runs before each call, e.g. to restart Orca or interleave a pass.
         self.state = None  # Directory whose saved state each write observes.
         self.dirty_at_write = []
+        self.person_only = False  # Orca refuses a mode change that no person's client sent.
         self.read_back = set()
 
     def call(self, method, params=None, before_send=None, on_runtime_mismatch=None):
@@ -226,6 +227,9 @@ class ChatRPC:
             if self.state is not None:
                 saved = json.loads((Path(self.state) / CHAT_STATE).read_text())
                 self.dirty_at_write.append((saved["dirty"], self.runtime_id))
+            if self.person_only:
+                raise RpcError("Orca runtime rejected agentSession.setOption (invalid_argument)", rejected=True,
+                               code="invalid_argument")
             if self.moved.get(session):
                 self.moved[session] -= 1
                 return {"ok": False, "refusal": {"code": "agent_session_ownership_unknown",
@@ -503,6 +507,32 @@ class ChatPermissionMigrationTests(unittest.TestCase):
         self.assertEqual(("complete", 0, False), self.reset(rpc))
         self.assertEqual(["a", "b", "b", "b", "c"], sorted(rpc.resets()))
 
+    def test_a_mode_only_a_person_can_change_never_asks_for_a_restart(self):
+        rpc = ChatRPC(full("a", "b"), tabs=[tab("a"), tab("b")])
+        rpc.person_only = True
+        for runtime in ("runtime-1", "runtime-2"):
+            self.restart(rpc, runtime)
+            self.assertEqual(("incomplete", 0, False), self.reset(rpc))
+            self.assertEqual({"version": 1, "reset": [], "dirty": None, "complete": False}, self.saved())
+        code, output, errors = self.run_main(rpc)
+        self.assertEqual((0, ""), (code, output))
+        self.assertIn("Switch each such chat's mode from Full access to Ask in an Orca client", errors)
+        self.assertNotIn("until Orca restarts", errors)
+        rpc.chats["a"]["mode"] = rpc.chats["b"]["mode"] = "ask"
+        self.assertEqual(("complete", 0, False), self.reset(rpc))
+
+    def test_an_earlier_reset_keeps_its_restart_when_orca_starts_to_require_a_person(self):
+        rpc = ChatRPC(full("a", "b"), tabs=[tab("a")])
+        self.assertEqual(("restart-pending", 1, False), self.reset(rpc))
+        rpc.tabs.append(tab("b"))
+        rpc.person_only = True
+        self.assertEqual(("restart-pending", 0, False), self.reset(rpc))
+        self.restart(rpc, "runtime-2")
+        self.assertEqual(("incomplete", 0, False), self.reset(rpc))
+        self.assertEqual((["a"], "runtime-1"), (self.saved()["reset"], self.saved()["dirty"]))
+        rpc.chats["b"]["mode"] = "ask"
+        self.assertEqual(("complete", 0, False), self.reset(rpc))
+
     def test_unreadable_chat_mode_forbids_completion(self):
         rpc = ChatRPC(full("a"), tabs=[tab("a"), tab("gone")])
         self.assertEqual(("restart-pending", 1, False), self.reset(rpc))
@@ -672,8 +702,8 @@ class ChatPermissionMigrationTests(unittest.TestCase):
     def test_apply_failure_warns_and_check_never_wedges(self):
         rpc = ChatRPC(full("chat"), tabs=[tab("chat")], refuse={"chat"})
         incomplete = ("Warning: Orca could not finish resetting saved Claude chats from Full access; "
-                      "they may still run Git without approval. Run yard orca sync, or switch each chat's "
-                      "mode to Ask.\n")
+                      "they may still run Git without approval. Switch each such chat's mode from Full "
+                      "access to Ask in an Orca client, then run yard orca sync.\n")
         restart = ("Warning: saved Claude chats may still run Git without approval until Orca "
                    "restarts; run yard orca restart\n")
         # Orca may have applied a refused write: the restart stays pending, and the refused chat

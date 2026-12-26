@@ -184,6 +184,21 @@ guest_dev() {
     --env HOME=/home/dev -- "$@"
 }
 
+# Orca lets only a person's paired client answer chat approvals. The link reaches the yard
+# through stdin, so it never enters a command line or a log.
+install_person_client() {
+  local link
+  guest_root sh -ec 'apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-nacl python3-websocket >/dev/null' \
+    || die 'the paired test client packages could not be installed'
+  e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-person.py" \
+    /tmp/orca_person.py --mode 0644
+  link="$(yard orca pair --yes | tail -n1)"
+  case "$link" in orca://pair\?code=*) ;; *) die 'Orca did not return a pairing link for the test client' ;; esac
+  guest_root install -m 0600 -o dev -g dev /dev/null /tmp/subyard-orca-person.pairing
+  printf '%s\n' "$link" | guest_root sh -c 'cat >/tmp/subyard-orca-person.pairing'
+}
+
 print_bootstrap_service_diagnostics() {
   local unit="$STATE/bootstrap-unit.out" journal="$STATE/bootstrap-journal.out"
   install -m 0600 /dev/null "$unit"

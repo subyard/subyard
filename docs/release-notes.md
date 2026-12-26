@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Orca 1.4.323
+
+- Orca is updated from 1.4.291 to [1.4.323](https://github.com/stablyai/orca/releases/tag/v1.4.323).
+  Run `yard orca up` in each yard after the update: it installs the new package and restarts a running
+  Orca once. Terminals and chats of Orca 1.4.291 continue. Chats of an older Orca end and can be
+  reopened.
+- Orca now lets only a person change a chat's permission mode. If Subyard warns that saved Claude chats
+  still have Full access, switch each of them to Ask in Orca Desktop or mobile, then run `yard orca sync`.
+- `yard orca down` also stops the separate terminal host that this Orca starts.
+- After `yard update --rollback` the new Orca package stays installed and keeps working.
+
 ### Root password from a desktop client
 
 - A client on the same computer can now run operations that need root, such as the first `yard init`,

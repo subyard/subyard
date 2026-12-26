@@ -26,6 +26,7 @@ e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/
   "$codex_provider" --mode 0644
 e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash" \
   "$lane_output" --mode 0644
+install_person_client
 as_dev() { guest_root runuser -u dev -- env HOME=/home/dev PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
 login_dev() { guest_root runuser -l dev -c "$1"; }
 
@@ -517,7 +518,7 @@ value["env"] = {**value.get("env", {}), "ANTHROPIC_AUTH_TOKEN": "synthetic-local
 settings.write_text(json.dumps(value))
 ' "$workspace" "$model_port"
 
-stage 'resetting saved Full access Claude chats, restarting Orca once and asking for Git approval'
+stage 'leaving saved Full access Claude chats to their user, restarting Orca once and asking for Git approval'
 # Count dev-owned processes that started with the stock Claude flag in the Orca unit's cgroup or
 # in Orca's daemon scopes, where chats that outlive an Orca restart run.
 flagged_claude_processes() {
@@ -555,17 +556,27 @@ flagged="$(flagged_claude_processes)" || die 'cannot inspect the Orca unit proce
 [ "$flagged" -gt "$flagged_before" ] || die 'the open saved chat is not running with the stock Claude flag'
 yard orca sync --yes >"$STATE/saved-chat-sync.out" 2>&1 || die 'Orca sync failed to reset saved Claude chats'
 restart_warning='saved Claude chats may still run Git without approval until Orca restarts'
-if ! grep -Fq 'Orca reset 2 saved Claude chat(s) from Full access to the default permission mode' \
-    "$STATE/saved-chat-sync.out" || ! grep -Fq "$restart_warning" "$STATE/saved-chat-sync.out"; then
-  grep -E 'Orca reset|Warning' "$STATE/saved-chat-sync.out" >&2 || :
-  die 'Orca sync did not reset both saved Claude chats and warn until a restart'
-fi
+person_warning="Switch each such chat's mode from Full access to Ask in an Orca client"
 runtime_before="$(guest_root jq -er .runtimeId "$runtime_metadata")"
-guest_root jq -e --arg runtime "$runtime_before" \
-  '.complete == false and (.reset | length) == 2 and .dirty == $runtime' "$chat_state" >/dev/null \
-  || die 'saved-chat reset did not record its resets and the running Orca as dirty'
-# Reproduce a reset that Orca applied but whose record was lost (response timeout, failed state
-# write or crash): only the dirty runtime written before each write remains.
+# The pinned Orca takes a mode change only from a person: the repair names what to do, and
+# neither it nor orca up restarts Orca for a chat that a restart cannot change.
+assert_person_needed() { # output
+  if ! grep -Fq "$person_warning" "$1" || grep -Fq "$restart_warning" "$1"; then
+    grep -E 'Orca reset|Warning' "$1" >&2 || :
+    die 'Orca did not ask the user to switch the saved Full access chats'
+  fi
+  guest_root jq -e '.complete == false and .reset == [] and .dirty == null' "$chat_state" >/dev/null \
+    || die 'a refused saved-chat reset left a pending restart'
+}
+assert_person_needed "$STATE/saved-chat-sync.out"
+yard orca up --yes >"$STATE/saved-chat-person-up.out" 2>&1 || die 'Orca up failed with a saved Full access chat'
+assert_person_needed "$STATE/saved-chat-person-up.out"
+[ "$(guest_root jq -er .runtimeId "$runtime_metadata")" = "$runtime_before" ] \
+  || die 'Orca up restarted Orca for a chat that only its user can change'
+as_dev python3 -B "$helper" saved-chat switch "$workspace" \
+  || die 'a paired client could not switch the saved Claude chats to Ask'
+# Reproduce a reset that an earlier Orca applied: only the dirty runtime written before each
+# write remains.
 as_dev python3 -B -c '
 import json, os, sys, tempfile
 path, runtime = sys.argv[1:3]
@@ -576,11 +587,10 @@ with os.fdopen(descriptor, "w") as output:
     output.flush()
     os.fsync(output.fileno())
 os.replace(temporary, path)
-' "$chat_state" "$runtime_before" || die 'could not drop the saved-chat reset record'
-printf 'managed-agents-status: saved-chat resets applied in Orca but not recorded\n'
+' "$chat_state" "$runtime_before" || die 'could not write the pending saved-chat reset'
 yard orca status >"$STATE/saved-chat-status.out" 2>&1 || :
 grep -Fq "$restart_warning" "$STATE/saved-chat-status.out" \
-  || die 'Orca status did not warn about the pending restart of an unrecorded reset'
+  || die 'Orca status did not warn about the pending restart of an earlier reset'
 # Detailed yard status shows the same repair as an Orca drift row. The change
 # bypassed yard, so the recorded readiness stays current until a recheck.
 status_started="$(date +%s%N)"
@@ -603,9 +613,9 @@ yard orca status >"$STATE/saved-chat-status.out" 2>&1 || :
 yard -Y default status >"$STATE/saved-chat-yard-status.out" 2>&1 || die 'detailed yard status failed'
 ! grep -Eq '^ +orca +chat-reset +drift ' "$STATE/saved-chat-yard-status.out" || die 'detailed yard status kept the restart drift'
 yard orca sync --yes >/dev/null || die 'Orca sync failed after the saved-chat restart'
-# The unrecorded chats are already in the default mode, so completion needs no second reset.
+# No chat has Full access any more, so the pass completes without a reset.
 guest_root jq -e '.complete == true and .reset == []' "$chat_state" >/dev/null \
-  || die 'saved-chat reset did not record completion after the unrecorded reset'
+  || die 'saved-chat reset did not record completion after the restart'
 [ "$(guest_root stat -c '%a %U' "$chat_state")" = '600 dev' ] || die 'saved-chat reset state is not private'
 # A stock YOLO launch default is launch-settings drift in detailed status until orca up repairs it.
 as_dev python3 -B - <<'PY' || die 'could not set a stock Codex launch default'
@@ -623,7 +633,7 @@ yard orca up --yes >"$STATE/launch-up.out" 2>&1 || die 'Orca up did not repair t
 yard -Y default status >"$STATE/launch-yard-status.out" 2>&1 || die 'detailed yard status failed'
 ! grep -Eq '^ +orca +launch-settings +drift ' "$STATE/launch-yard-status.out" || die 'detailed yard status kept the launch drift'
 guest_root sh -c 'printf "%s\n" "git commit --allow-empty -m saved-chat" > /tmp/subyard-managed-command; chmod 0644 /tmp/subyard-managed-command'
-# The reset applies from the chat's next message: its Git turn must ask for approval.
+# The mode applies from the chat's next message: its Git turn must ask for approval.
 as_dev python3 -B "$helper" saved-chat verify "$workspace" \
   || die 'reopened saved Claude chat did not keep Git approval'
 flagged="$(flagged_claude_processes)" || die 'cannot inspect the Orca unit processes'

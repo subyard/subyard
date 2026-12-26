@@ -1502,7 +1502,8 @@ cmd_logs() {
 
 # The daemon escapes the system service into this user's manager, and each PTY
 # gets its own scope in a per-daemon slice, so stopping the daemon scope alone
-# leaves agents running. Never stop unrelated user units, and distinguish an
+# leaves agents running. Newer Orca also runs its terminal host in a separate
+# scope with its own slice for terminals. Never stop unrelated user units, and distinguish an
 # absent manager from a failed bus call.
 daemon_scopes() {
   yexec bash -se -- "${DEV_USER:-dev}" "${1:-list}" <<'YARD'
@@ -1522,7 +1523,8 @@ user_systemctl() {
 list_scopes() {
   user_systemctl list-units --all --plain --no-legend --type=scope,slice \
     --state=active,activating,reloading,deactivating \
-    'orca-daemon-*.scope' 'orca_pty_orca_daemon_*.scope' 'orca_ptys_orca_daemon_*.slice' | awk '{print $1}'
+    'orca-daemon-*.scope' 'orca_pty_orca_daemon_*.scope' 'orca_ptys_orca_daemon_*.slice' \
+    'orca-terminal-host-*.scope' 'orca_ptys_orca_terminal_host_*.slice' | awk '{print $1}'
 }
 scopes="$(list_scopes)"
 if [ "$action" = stop ]; then

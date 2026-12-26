@@ -301,7 +301,11 @@ custom Claude arguments is an explicit opt-out: Orca then approves commit and pu
 chat without asking.
 
 Orca saves each chat's permission mode when the chat is created, so chats saved under the stock
-default keep Full access. After this update, Subyard's launch-default repair resets each of
+default keep Full access. The pinned Orca changes a chat's permission mode only for a person using
+Orca Desktop or mobile, so Subyard cannot reset such a chat there: the repair changes nothing,
+warns, and does not ask for a restart. Switch each such chat from Full access to **Ask** in an Orca
+client, then run `yard orca sync`; the warning ends once no unreset chat has Full access.
+On an older Orca that is still installed, Subyard's launch-default repair resets each of
 those saved Claude chats once, including running chats and ones whose tab is closed, to Orca's
 default mode and reports how many it reset. A chat process that started with Full access keeps
 it until Orca replaces it, so any reset attempt, including one whose result is lost, requires one
@@ -331,7 +335,8 @@ the last reset attempt. Until then, each repair and `yard orca status` warn that
 incomplete; `yard orca sync` retries it. Orca can apply a reset and still refuse it, so a
 refused chat also needs an Orca restart: the repair advises switching that chat's mode to Ask,
 and each `orca up` or `yard orca restart` restarts Orca again until the chat is reset or no
-longer has Full access. A chat that never ran a turn and whose tab is closed appears in neither
+longer has Full access. A refusal because the caller is not a person changes nothing and needs no
+restart. A chat that never ran a turn and whose tab is closed appears in neither
 listing, and coverage of chats in other workspaces and worktrees has not been verified.
 
 The reset state is kept in `/srv/agents/orca/subyard-claude-chat-permissions.json` (mode 0600):
@@ -352,7 +357,7 @@ without Subyard's commit approval, persistence or instructions. Enabling Orca ne
 selects Claude automatically. Subyard leaves `disabledTuiAgents` untouched. Orca's upstream `disabledTuiAgents` setting can contain
 `"claude"` to remove it from TUI launch choices; Subyard does not change that
 preference. It does not prevent manually running Claude in a terminal. The setting
-is defined by the [pinned Orca release](https://github.com/stablyai/orca/blob/98bb6c116ee9f2844960515b787a1bfa1e281056/src/shared/settings/global-settings-types.ts).
+is defined by the [pinned Orca release](https://github.com/stablyai/orca/blob/d0ea8932dcc60124d16507afa9c7b3b31a541d27/src/shared/settings/global-settings-types.ts).
 
 Orca's Fetch, Pull and Push actions use the yard developer's ordinary Git configuration.
 The service keeps Orca's app profile at `/srv/agents/orca/config/orca` while Git reads
@@ -609,7 +614,7 @@ terminals, saved agent/chat state and linked worktrees until their contents have
 Do not edit Orca's database or manufacture IDs in Subyard's sidecar.
 
 For an explicitly selected local repo-backed setup with no remaining sessions, the pinned
-[native project CLI](https://github.com/stablyai/orca/blob/98bb6c116ee9f2844960515b787a1bfa1e281056/src/cli/specs/project.ts)
+[native project CLI](https://github.com/stablyai/orca/blob/d0ea8932dcc60124d16507afa9c7b3b31a541d27/src/cli/specs/project.ts)
 supports this manual repair. Run it as the yard's development user against the managed server
 profile, replacing `PROJECT_ID` and `SETUP_ID` with the inspected native identities:
 
@@ -668,7 +673,12 @@ terminal of the development user, including those of another Orca instance that 
 started. It preserves the installed package, projects, saved session data and
 paired-client state. User lingering stays enabled after `down`.
 
-The profile pins Orca 1.4.291. The [1.4.291 release notes](https://github.com/stablyai/orca/releases/tag/v1.4.291)
+The profile pins [Orca 1.4.323](https://github.com/stablyai/orca/releases/tag/v1.4.323). After a Subyard
+update, `yard orca up` installs it and restarts a running Orca once. Terminals and chats that run
+under Orca's daemon, as in Orca 1.4.291, continue; chats that an older Orca runs inside its service
+end and can be reopened. New terminals start on the new release's terminal host.
+
+The [1.4.291 release notes](https://github.com/stablyai/orca/releases/tag/v1.4.291)
 say headless chats keep running through `orca serve` restarts on Linux. The [1.4.245 release notes](https://github.com/stablyai/orca/releases/tag/v1.4.245)
 say that release starts a fresh terminal host for new terminals; terminals opened before
 the update keep running on the previous host and stay attached. The
