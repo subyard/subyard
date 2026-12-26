@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/command"
 	"io"
 	"maps"
@@ -49,8 +50,8 @@ func TestActivationAndProfileRefuseForeignMarkerBeforeGuest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, activation := cli.observeInstalledReleaseTarget(context.Background(), configTarget{Name: "named", Loaded: loaded}, false)
-	_, profile := (&profileRuntimeActivationReconciler{id: "sample-runtime"}).observeTarget(context.Background(), cli, configTarget{Name: "named", Loaded: loaded})
+	_, _, activation := cli.observeInstalledReleaseTarget(context.Background(), settings.Target{Name: "named", Loaded: loaded}, false)
+	_, profile := (&profileRuntimeActivationReconciler{id: "sample-runtime"}).observeTarget(context.Background(), cli, settings.Target{Name: "named", Loaded: loaded})
 	for _, err := range []error{activation, profile} {
 		var verdict *domain.NativeTargetRefusal
 		if !errors.As(err, &verdict) || !strings.Contains(err.Error(), "belongs to yard foreign") {
@@ -280,8 +281,8 @@ func TestNativeTargetSurfacesRefuseBeforeMutation(t *testing.T) {
 				t.Fatal("refusal accepted")
 			}
 			if tc.name == "apply-refresh" {
-				targets := []configTarget{{Name: "named", Loaded: loaded}}
-				err := cli.refreshConfigApply(context.Background(), &configApplyExecution{approved: []configTargetAssessment{{Target: targets[0]}}, selector: func() ([]configTarget, error) { return targets, nil }})
+				targets := []settings.Target{{Name: "named", Loaded: loaded}}
+				err := cli.refreshConfigApply(context.Background(), &configApplyExecution{approved: []settings.Assessment{{Target: targets[0]}}, selector: func() ([]settings.Target, error) { return targets, nil }})
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("refresh refusal: %v", err)
 				}

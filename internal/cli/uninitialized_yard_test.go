@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -223,10 +224,10 @@ func TestUninitializedYardDecisionOnlyNarrows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := configTarget{Name: "named", Loaded: loaded}
+	target := settings.Target{Name: "named", Loaded: loaded}
 	// Materialized configuration leaves the running uninitialized yard like a
 	// stopped one, without reading its guest.
-	if assessment, err := operation.assessConfigTarget(context.Background(), target, true); err != nil || assessment.State != "stopped" || assessment.Changed {
+	if assessment, err := operation.settingsService().Assess(context.Background(), target, true); err != nil || assessment.State != "stopped" || assessment.Changed {
 		t.Fatalf("materialized config of an uninitialized yard: %#v err=%v", assessment, err)
 	}
 	if left, err := operation.releaseYardUninitialized(context.Background(), target); err != nil || !left {
@@ -237,7 +238,7 @@ func TestUninitializedYardDecisionOnlyNarrows(t *testing.T) {
 		t.Fatalf("decision widened within the process: left=%t err=%v", left, err)
 	}
 	keyTools := &profileRuntimeActivationReconciler{cli: operation, request: scenario.request, id: "key-tools-runtime"}
-	if kept, uninitialized, failures := keyTools.splitUninitialized(context.Background(), operation, []configTarget{target}); len(kept) != 1 || len(uninitialized) != 0 || len(failures) != 0 {
+	if kept, uninitialized, failures := keyTools.splitUninitialized(context.Background(), operation, []settings.Target{target}); len(kept) != 1 || len(uninitialized) != 0 || len(failures) != 0 {
 		t.Fatalf("key tools deferred a yard: kept=%d uninitialized=%v failures=%v", len(kept), uninitialized, failures)
 	}
 	fresh := mustNew(t, scenario.fixture.cli.options)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
@@ -20,7 +21,7 @@ type Service struct {
 	Clock                                     ports.Clock
 	Stdout                                    io.Writer
 
-	Git ports.ConfigGit
+	Native
 	// Detached runs every Git command without the terminal.
 	Detached bool
 	// Connection is the SSH connection that Share opened for this invocation.
@@ -28,9 +29,24 @@ type Service struct {
 	Share      func(ctx context.Context, directory string, remotes []ports.GitRemote) (release func())
 
 	// Load reads another yard of the same host.
-	Load      func(yard string, loaded config.Loaded) (config.Loaded, error)
-	Guests    func() (ports.IncusReader, ports.InstanceExecutor)
-	Resources func() *resources.Service
+	Load func(yard string, loaded config.Loaded) (config.Loaded, error)
+	// LoadTarget reads one yard of a target list, or its prospective files.
+	LoadTarget func(ctx context.Context, yard string, loaded config.Loaded) (config.Loaded, error)
+	// LoadAddresses reads only where the native yard is, when its settings do not load.
+	LoadAddresses func(yard, configHome string, files *config.ProspectiveFiles, configDir string) (config.Loaded, error)
+	Guests        func() (ports.IncusReader, ports.InstanceExecutor)
+	Resources     func() *resources.Service
+
+	// NoteUninitialized reports a yard that release work leaves to its init.
+	NoteUninitialized func(Target, ports.InstanceInfo) bool
+	// Installed is the applied configuration of a yard; baseline is false without a record.
+	Installed func(context.Context, Target) (installed Target, baseline bool, err error)
+	// PendingInit are the differences that wait for yard init, and
+	// PendingEffective those of them that change what init installs.
+	PendingInit      func(desired, installed config.Loaded) []domain.ConfigurationDifference
+	PendingEffective func(desired, installed config.Loaded, settings []domain.ConfigurationDifference) ([]domain.ConfigurationDifference, error)
+	// Finding attributes a failure to a yard and to the command that repairs it.
+	Finding func(cause error, yard, phase, command, action, configHome string) error
 }
 
 type withoutPromptsKey struct{}

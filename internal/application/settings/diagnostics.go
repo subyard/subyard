@@ -1,4 +1,4 @@
-package cli
+package settings
 
 import (
 	"context"
@@ -14,11 +14,11 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-func (cli *CLI) configDiagnosticState(ctx context.Context, target configTarget) (string, error) {
+func (service *Service) TargetState(ctx context.Context, target Target) (string, error) {
 	if target.Loaded.Context.AccessKind == domain.AccessRemote {
 		return "remote", nil
 	}
-	incus, _ := cli.statusPorts()
+	incus, _ := service.Guests()
 	instance, err := incus.Instance(ctx, target.Loaded.Context.IncusProject, target.Loaded.Context.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) || errors.Is(err, os.ErrNotExist) {
 		return "absent", nil
@@ -32,29 +32,29 @@ func (cli *CLI) configDiagnosticState(ctx context.Context, target configTarget) 
 	return "running", nil
 }
 
-// installedConfigurationEvidence accompanies the release projection without
+// InstalledEvidence accompanies the release projection without
 // turning desired fallback values into evidence of installed state.
-type installedConfigurationEvidence struct {
-	applied ports.AppliedIntegrationConfiguration
-	known   map[string]bool
+type InstalledEvidence struct {
+	Applied ports.AppliedIntegrationConfiguration
+	Known   map[string]bool
 }
 
 // shows reports whether the installed value of a setting was read. The installed
 // projection fills some unrecorded values from the desired ones, which is no
 // evidence; content needs its digest.
-func (evidence *installedConfigurationEvidence) shows(desired config.Loaded, name string, baseline bool) bool {
+func (evidence *InstalledEvidence) shows(desired config.Loaded, name string, baseline bool) bool {
 	_, wanted := desired.Environment[name]
 	definition, _ := desired.Catalog.LookupSetting(name)
 	if definition.Sensitive || wanted && desired.Catalog.IntegrationDiagnosticFile(name) {
 		return false
 	}
-	_, recorded := evidence.applied.Settings[name]
-	return evidence.known[name] || recorded || baseline && !wanted && desired.Catalog.AppliedIntegrationInitSetting(name)
+	_, recorded := evidence.Applied.Settings[name]
+	return evidence.Known[name] || recorded || baseline && !wanted && desired.Catalog.AppliedIntegrationInitSetting(name)
 }
 
-// trackedSettings names, in stable order, the settings that the comparison of
+// TrackedSettings names, in stable order, the settings that the comparison of
 // desired and installed configuration can cover.
-func trackedSettings(loaded config.Loaded) []string {
+func TrackedSettings(loaded config.Loaded) []string {
 	names := slices.Concat(config.SettingNames(loaded.Settings), slices.Collect(maps.Keys(loaded.Environment)))
 	for _, definition := range loaded.Catalog.SettingCatalog() {
 		names = append(names, definition.Name)
@@ -68,22 +68,22 @@ func trackedSettings(loaded config.Loaded) []string {
 	})
 }
 
-// inspectConfigTarget assesses the materialized files of one yard. A failed
+// InspectTarget assesses the materialized files of one yard. A failed
 // assessment still tells the yard's state, unless err names a foreign instance
 // or the state cannot be read either, as stateErr says.
-func (cli *CLI) inspectConfigTarget(ctx context.Context, target configTarget, checkDrift bool) (assessment configTargetAssessment, stateErr, err error) {
-	assessment, err = cli.assessConfigTarget(ctx, target, checkDrift)
+func (service *Service) InspectTarget(ctx context.Context, target Target, checkDrift bool) (assessment Assessment, stateErr, err error) {
+	assessment, err = service.Assess(ctx, target, checkDrift)
 	var foreign *domain.NativeTargetRefusal
 	if err != nil && !errors.As(err, &foreign) {
-		assessment.State, stateErr = cli.configDiagnosticState(ctx, target)
+		assessment.State, stateErr = service.TargetState(ctx, target)
 	}
 	return assessment, stateErr, err
 }
 
-// configTargetDiagnostic is the one comparison of a yard's desired and installed
+// Diagnose is the one comparison of a yard's desired and installed
 // settings: config status prints it and settings.applied returns it.
-func (cli *CLI) configTargetDiagnostic(ctx context.Context, target configTarget, assessment configTargetAssessment) (domain.YardConfigurationDiagnostic, error) {
-	diagnostic, err := cli.configInstalledDiagnostic(ctx, target, assessment.State)
+func (service *Service) Diagnose(ctx context.Context, target Target, assessment Assessment) (domain.YardConfigurationDiagnostic, error) {
+	diagnostic, err := service.installedDiagnostic(ctx, target, assessment.State)
 	for _, difference := range assessment.Differences {
 		if !slices.ContainsFunc(diagnostic.Differences, func(existing domain.ConfigurationDifference) bool { return existing.Name == difference.Name }) {
 			diagnostic.Differences = append(diagnostic.Differences, difference)
@@ -93,7 +93,7 @@ func (cli *CLI) configTargetDiagnostic(ctx context.Context, target configTarget,
 	return diagnostic, err
 }
 
-func configContentDiagnostics(target configTarget, applied ports.AppliedIntegrationConfiguration) domain.YardConfigurationDiagnostic {
+func contentDiagnostics(target Target, applied ports.AppliedIntegrationConfiguration) domain.YardConfigurationDiagnostic {
 	result := domain.YardConfigurationDiagnostic{Yard: target.Name}
 	// Reuse the materializer's consumer selection for instruction files; package
 	// settings are owned by their selected integration's catalog namespace.
@@ -160,11 +160,11 @@ func configContentDiagnostics(target configTarget, applied ports.AppliedIntegrat
 					continue
 				}
 				row := domain.ConfigurationDifference{Name: name, Installed: oldValue, Desired: newValue, InstalledSet: oldSet, DesiredSet: newSet}
-				result.Differences = append(result.Differences, configContentDifference(row, definition, file, before, after))
+				result.Differences = append(result.Differences, contentDifference(row, definition, file, before, after))
 			}
 		}
 		if key, err := hex.DecodeString(applied.Diagnostics.Key); err == nil {
-			assets, err := effectiveConfigAssets(target.Loaded)
+			assets, err := EffectiveAssets(target.Loaded)
 			if err == nil {
 				for _, asset := range assets {
 					installed, known := applied.Diagnostics.Files[asset.Setting]
@@ -190,7 +190,7 @@ func configContentDiagnostics(target configTarget, applied ports.AppliedIntegrat
 }
 
 // Keep raw sensitive values outside the diagnostic row and operation-plan digest.
-func configContentDifference(row domain.ConfigurationDifference, definition config.SettingDefinition, file bool, before, after string) domain.ConfigurationDifference {
+func contentDifference(row domain.ConfigurationDifference, definition config.SettingDefinition, file bool, before, after string) domain.ConfigurationDifference {
 	row.Kind = domain.ConfigurationContentChanged
 	if definition.Sensitive {
 		row.Kind = domain.ConfigurationSensitive
@@ -202,9 +202,9 @@ func configContentDifference(row domain.ConfigurationDifference, definition conf
 	return row
 }
 
-// configInstalledDiagnostic distinguishes unavailable inspection from an empty
+// installedDiagnostic distinguishes unavailable inspection from an empty
 // applied settings snapshot. It never substitutes desired values for a baseline.
-func (cli *CLI) configInstalledDiagnostic(ctx context.Context, target configTarget, state string) (domain.YardConfigurationDiagnostic, error) {
+func (service *Service) installedDiagnostic(ctx context.Context, target Target, state string) (domain.YardConfigurationDiagnostic, error) {
 	result := domain.YardConfigurationDiagnostic{Yard: target.Name}
 	if state == "stopped" {
 		result.Unavailable = "stopped; not inspected"
@@ -214,41 +214,41 @@ func (cli *CLI) configInstalledDiagnostic(ctx context.Context, target configTarg
 		result.Unavailable = "installed configuration unknown (not inspected)"
 		return result, nil
 	}
-	installed, baseline, err := cli.installedReleaseTarget(ctx, target)
+	installed, baseline, err := service.Installed(ctx, target)
 	if err != nil {
 		return result, err
 	}
-	return cli.compareInstalledConfiguration(target, installed, baseline)
+	return service.CompareInstalled(target, installed, baseline)
 }
 
 // Both status and pending-init use the same normalized, consumer-filtered rows.
 // The release projection itself keeps its existing fallback and repair semantics.
-func (cli *CLI) compareInstalledConfiguration(target, installed configTarget, baseline bool) (domain.YardConfigurationDiagnostic, error) {
+func (service *Service) CompareInstalled(target, installed Target, baseline bool) (domain.YardConfigurationDiagnostic, error) {
 	result := domain.YardConfigurationDiagnostic{Yard: target.Name}
-	evidence := installed.installed
+	evidence := installed.Installed
 	if evidence == nil {
-		evidence = &installedConfigurationEvidence{}
+		evidence = &InstalledEvidence{}
 	}
 	if !baseline {
 		result.Unavailable = "installed integration settings unknown (no applied baseline)"
 	}
-	differing := pendingInitSettings(target.Loaded, installed.Loaded)
+	differing := service.PendingInit(target.Loaded, installed.Loaded)
 	settings := slices.Clone(differing)
-	settings = slices.DeleteFunc(settings, func(row pendingInitSetting) bool {
-		return !evidence.known[row.Name] && !(baseline && (target.Loaded.Catalog.IntegrationInitSetting(row.Name) || row.Name == "INTEGRATION_HOST_LINKS"))
+	settings = slices.DeleteFunc(settings, func(row domain.ConfigurationDifference) bool {
+		return !evidence.Known[row.Name] && !(baseline && (target.Loaded.Catalog.IntegrationInitSetting(row.Name) || row.Name == "INTEGRATION_HOST_LINKS"))
 	})
-	settings, err := cli.pendingEffectiveSettings(target.Loaded, installed.Loaded, settings)
+	settings, err := service.PendingEffective(target.Loaded, installed.Loaded, settings)
 	result.Differences = settings
-	content := configContentDiagnostics(target, evidence.applied)
+	content := contentDiagnostics(target, evidence.Applied)
 	if result.Unavailable == "" {
 		result.Unavailable = content.Unavailable
 	}
 	result.Differences = append(result.Differences, content.Differences...)
 	result.Equal = content.Equal
-	for _, name := range trackedSettings(target.Loaded) {
+	for _, name := range TrackedSettings(target.Loaded) {
 		// A difference dropped above has no installed evidence or no consumer.
 		if evidence.shows(target.Loaded, name, baseline) &&
-			!slices.ContainsFunc(differing, func(row pendingInitSetting) bool { return row.Name == name }) {
+			!slices.ContainsFunc(differing, func(row domain.ConfigurationDifference) bool { return row.Name == name }) {
 			result.Equal = append(result.Equal, name)
 		}
 	}

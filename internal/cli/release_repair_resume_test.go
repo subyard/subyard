@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -269,7 +270,7 @@ func TestMaterializedRepairResumeConvergesInstalledConfiguration(t *testing.T) {
 			}
 			platform := &installedConfigRefreshPlatform{appliedSelectionPlatformFixture: &appliedSelectionPlatformFixture{initPlatformFixture: newInitPlatformFixture(), selected: []string{"codex"}, settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment)}}
 			fixture.cli.options.InitPlatform = platform
-			assets, err := effectiveConfigAssets(loaded)
+			assets, err := settings.EffectiveAssets(loaded)
 			if err != nil || len(assets) != 1 {
 				t.Fatalf("assets=%v err=%v", assets, err)
 			}
@@ -503,7 +504,7 @@ func TestRepairRefusesToRewriteStateThatPendingInitCannotRetire(t *testing.T) {
 			if err != nil || !slices.Equal(loaded.Integrations.Effective, []string{"codex"}) {
 				t.Fatalf("installed selection=%v err=%v", loaded.Integrations.Effective, err)
 			}
-			assets, err := effectiveConfigAssets(loaded)
+			assets, err := settings.EffectiveAssets(loaded)
 			if err != nil || len(assets) != 1 {
 				t.Fatalf("assets=%v err=%v", assets, err)
 			}
@@ -684,7 +685,7 @@ func TestFailedDeselectingInitKeepsInstalledReleaseReady(t *testing.T) {
 			if err != nil || !slices.Equal(loaded.Integrations.Effective, []string{"codex"}) {
 				t.Fatalf("installed selection=%v err=%v", loaded.Integrations.Effective, err)
 			}
-			assets, err := effectiveConfigAssets(loaded)
+			assets, err := settings.EffectiveAssets(loaded)
 			if err != nil || len(assets) != 1 {
 				t.Fatalf("assets=%v err=%v", assets, err)
 			}

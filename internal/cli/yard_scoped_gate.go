@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -657,7 +658,7 @@ func (cli *CLI) guardEffects(context.Context) error {
 // skipInvalidYards keeps a multi-yard verb going when other yards' own
 // configuration cannot be loaded: those yards are skipped and reported. The
 // selected yard's, or any other, refusal stays the verb's error.
-func (cli *CLI) skipInvalidYards(targets []configTarget, err error, loaded config.Loaded, report bool) ([]configTarget, error) {
+func (cli *CLI) skipInvalidYards(targets []settings.Target, err error, loaded config.Loaded, report bool) ([]settings.Target, error) {
 	if err == nil {
 		return targets, nil
 	}

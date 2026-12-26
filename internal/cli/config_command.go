@@ -3,11 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/application/yards"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
@@ -22,57 +21,14 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
-	"github.com/Subyard/Subyard/internal/safefs"
-	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
-
-type configTarget struct {
-	installed *installedConfigurationEvidence
-	Name      string
-	Loaded    config.Loaded
-}
-
-type configTargetAssessment struct {
-	NativeOwner             string
-	Target                  configTarget
-	State                   string
-	Changed                 bool
-	DesiredFingerprint      string
-	MaterializedFingerprint string
-	Differences             []domain.ConfigurationDifference
-	// StoppedInstance is the read behind a "stopped" state; it reaches no fingerprint.
-	StoppedInstance *ports.InstanceInfo
-	// Files are a running yard's observed config files; instance is its identity.
-	Files    []guestconfig.File `json:",omitempty"`
-	running  bool
-	instance string
-	// refusal is the plan's refusal of this yard alone: a file it cannot
-	// replace. The other yards of the plan are still refreshed.
-	refusal error
-	// equal names the settings whose files in the yard have the desired content.
-	equal []string
-}
-
-type configTargetSelector func() ([]configTarget, error)
-
-type configAsset struct {
-	OwnedFormat     string
-	Setting         string
-	Name            string
-	Source          string
-	Destination     string
-	Scope           string
-	Role            string
-	ApprovalSources []string
-}
 
 // Only the exact bounded apply form can request a completed-release repair.
 func configApplyInvocation(arguments []string) (bool, bool) {
@@ -178,7 +134,7 @@ func (cli *CLI) runConfig(ctx context.Context, loaded config.Loaded, arguments [
 		)
 		return 2
 	}
-	targets, err := cli.localConfigTargets(loaded, allLocal)
+	targets, err := cli.settingsService().LocalTargets(loaded, allLocal)
 	owners, statusErr := cli.configStatus(ctx, targets, true)
 	err = domain.CollectRefusals(err, cli.checkNativeTargets(loaded, allLocal, owners), statusErr)
 	if err == nil && len(targets) == 0 {
@@ -592,7 +548,7 @@ func (cli *CLI) writeConfigShow(loaded config.Loaded, requested string) int {
 	fmt.Fprintln(writer, "SETTING\tEFFECTIVE\tSCOPE\tSOURCE\tAPPLIES")
 	for _, name := range config.SettingNames(loaded.Settings) {
 		trace := loaded.Settings[name]
-		resolution, configured := effectiveSettingResolution(trace)
+		resolution, configured := settings.EffectiveResolution(trace)
 		if !configured && trace.EffectiveValue == "" {
 			continue
 		}
@@ -658,7 +614,7 @@ func deprecatedAssignmentKey(assignment config.DeprecatedAssignment) string {
 // the load refusals of the others. A yard that fails to load hides none of the
 // others' state.
 func (cli *CLI) localIgnoredAssignments(loaded config.Loaded) ([]config.IgnoredAssignment, error) {
-	targets, err := cli.localConfigTargets(loaded, true)
+	targets, err := cli.settingsService().LocalTargets(loaded, true)
 	var result []config.IgnoredAssignment
 	seen := map[string]bool{}
 	for _, target := range targets {
@@ -735,17 +691,6 @@ func writeSettingTrace(output io.Writer, name string, trace config.SettingTrace)
 			resolution.Scope, resolution.Role, source, value, resolution.Status)
 	}
 	_ = writer.Flush()
-}
-
-func effectiveSettingResolution(
-	trace config.SettingTrace,
-) (config.SettingResolution, bool) {
-	for _, resolution := range trace.Resolutions {
-		if resolution.Status == "effective" {
-			return resolution, true
-		}
-	}
-	return config.SettingResolution{}, false
 }
 
 func settingResolutionSource(resolution config.SettingResolution) string {
@@ -845,7 +790,7 @@ func (cli *CLI) writeConfigPaths(loaded config.Loaded) int {
 	if syncStatus.RecoveryRequired {
 		fmt.Fprintln(cli.options.Stdout, "versioned-config-recovery: required")
 	}
-	assets, err := effectiveConfigAssets(loaded)
+	assets, err := settings.EffectiveAssets(loaded)
 	if err != nil {
 		cli.errorf("config paths: %v", err)
 		return 1
@@ -883,88 +828,9 @@ func configPathScope(path string, values map[string]string) string {
 	return "environment-or-external"
 }
 
-func (cli *CLI) localConfigTargets(loaded config.Loaded, allLocal bool) ([]configTarget, error) {
-	targets, _, err := cli.configTargets(context.Background(), loaded, allLocal, false)
-	return targets, err
-}
-
-func (cli *CLI) releaseConfigTargets(ctx context.Context, loaded config.Loaded, allLocal bool) ([]configTarget, error) {
-	targets, _, err := cli.configTargets(ctx, loaded, allLocal, true)
-	return targets, err
-}
-
-func (cli *CLI) configTargets(ctx context.Context, loaded config.Loaded, allLocal, release bool) ([]configTarget, []config.Loaded, error) {
-	if !allLocal {
-		if release && loaded.Context.YardName == legacyTestYardName {
-			return nil, nil, nil
-		}
-		return []configTarget{{Name: loaded.Context.YardName, Loaded: loaded}}, nil, nil
-	}
-	names, err := config.YardNames(
-		loaded.Context.Paths.ConfigHome,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-	if loaded.ProspectiveFiles != nil {
-		for _, name := range loaded.ProspectiveFiles.Yards {
-			if !domain.SafeName(name) {
-				return nil, nil, errors.New("invalid prospective yard name")
-			}
-			if !slices.Contains(names, name) {
-				names = append(names, name)
-			}
-		}
-	}
-	targets := make([]configTarget, 0, len(names))
-	var findings []error
-	var addressOnly []config.Loaded
-	for _, name := range names {
-		if release && name == legacyTestYardName {
-			continue
-		}
-		var targetLoaded config.Loaded
-		var err error
-		if cli.activation != nil || loaded.ProspectiveFiles != nil {
-			targetLoaded, err = cli.resolveReleaseTransitionContext(ctx, name, loaded.Context.Paths.ConfigHome, loaded.ProspectiveFiles)
-		} else {
-			targetLoaded, err = cli.loadInventoryLoaded(name, loaded)
-		}
-		if err != nil {
-			findings = append(findings, materializedConfigActivationError{err, name, "configuration", "config status", "inspect", loaded.Context.Paths.ConfigHome})
-			if release {
-				addresses, err := cli.loadNativeTargetContext(name, loaded.Context.Paths.ConfigHome, loaded.ProspectiveFiles, loaded.Context.Paths.ConfigDir)
-				if err == nil && addresses.Context.AccessKind != domain.AccessRemote {
-					addressOnly = append(addressOnly, addresses)
-				}
-			}
-			continue
-		}
-		if targetLoaded.Context.AccessKind == domain.AccessRemote {
-			continue
-		}
-		targets = append(targets, configTarget{Name: name, Loaded: targetLoaded})
-	}
-	return targets, addressOnly, domain.CollectRefusals(findings...)
-}
-
-func (cli *CLI) refreshLocalConfigTargets(
-	loaded config.Loaded,
-	allLocal bool,
-) ([]configTarget, error) {
-	if allLocal {
-		return cli.localConfigTargets(loaded, true)
-	}
-	refreshed, err := cli.loadInventoryLoaded(loaded.Context.YardName, loaded)
-	if err != nil {
-		return nil, materializedConfigActivationError{err, loaded.Context.YardName, "configuration", "config status", "inspect", loaded.Context.Paths.ConfigHome}
-	}
-	return []configTarget{{Name: loaded.Context.YardName, Loaded: refreshed}}, nil
-}
-
 func (cli *CLI) configStatus(
 	ctx context.Context,
-	targets []configTarget,
+	targets []settings.Target,
 	checkDrift bool,
 	expectedDesired ...map[string]string,
 ) (map[string]string, error) {
@@ -972,10 +838,10 @@ func (cli *CLI) configStatus(
 		return nil, nil
 	}
 	configHome := targets[0].Loaded.Context.Paths.ConfigHome
-	if err := validateManagedConfigTree(configHome); err != nil {
+	if err := settings.ValidateTree(configHome); err != nil {
 		return nil, err
 	}
-	legacy, err := legacyConfigInputs(targets[0].Loaded)
+	legacy, err := settings.LegacyInputs(targets[0].Loaded)
 	if err != nil {
 		return nil, err
 	}
@@ -986,7 +852,7 @@ func (cli *CLI) configStatus(
 	var findings []error
 	owners := map[string]string{}
 	for _, target := range targets {
-		assessment, stateErr, err := cli.inspectConfigTarget(ctx, target, checkDrift)
+		assessment, stateErr, err := cli.settingsService().InspectTarget(ctx, target, checkDrift)
 		if assessment.NativeOwner != "" {
 			owners[target.Loaded.Context.IncusProject+"/"+target.Loaded.Context.YardInstanceName] = assessment.NativeOwner
 		}
@@ -1013,7 +879,7 @@ func (cli *CLI) configStatus(
 			fmt.Fprintln(cli.options.Stdout, line)
 		}
 		if len(expectedDesired) == 0 {
-			diagnostic, err := cli.configTargetDiagnostic(ctx, target, assessment)
+			diagnostic, err := cli.settingsService().Diagnose(ctx, target, assessment)
 			if state != "stopped" && state != "absent" && !strings.HasPrefix(state, "remote") {
 				platform := cli.initPlatform(target.Loaded, nil)
 				var observations map[string]ports.RuntimeObservation
@@ -1234,371 +1100,15 @@ func readConfigConsent(fd int) (*ports.ConfigConsent, error) {
 	return &consent, nil
 }
 
-func materializationDesired(target configTarget, check bool, reader func(config.MaterializedAsset) ([]byte, error)) (config.MaterializationTarget, []configAsset, [][]byte, error) {
-	desired := config.MaterializationTarget{
-		Name: target.Name, AccessKind: target.Loaded.Context.AccessKind, YardKind: target.Loaded.Context.YardKind,
-		IncusProject: target.Loaded.Context.IncusProject, YardInstanceName: target.Loaded.Context.YardInstanceName,
-		DevUser: target.Loaded.Context.DevUser, DevUID: target.Loaded.Context.DevUID,
-	}
-	if target.Loaded.Context.AccessKind == domain.AccessRemote {
-		return desired, nil, nil, nil
-	}
-	var assets []configAsset
-	var preparedAssets []configAsset
-	var desiredPayloads [][]byte
-	var findings []error
-	if check {
-		var err error
-		assets, err = effectiveConfigAssets(target.Loaded)
-		if err != nil {
-			return desired, nil, nil, err
-		}
-		for _, asset := range assets {
-			if reader == nil {
-				reader = target.Loaded.ProspectiveFiles.ReadAsset
-			}
-			source := config.MaterializedAsset{Source: asset.Source, ApprovalSources: asset.ApprovalSources}
-			payload, sourceErr := source.ReadContent(reader)
-			if sourceErr != nil && !os.IsNotExist(sourceErr) {
-				findings = append(findings, fmt.Errorf("%s: %w", asset.Name, sourceErr))
-				continue
-			}
-			payload, _, err := config.PrepareMaterializationContent(config.MaterializationConfigAssets, config.MaterializationContent{Present: sourceErr == nil, Payload: payload})
-			if err != nil {
-				if sourceErr != nil {
-					err = sourceErr
-				}
-				findings = append(findings, fmt.Errorf("%s: %w", asset.Name, err))
-				continue
-			}
-			hostHash := fmt.Sprintf("%x", sha256.Sum256(payload))
-			if asset.OwnedFormat != "" {
-				hostHash, err = guestconfig.DesiredDigestFor(asset.OwnedFormat, payload)
-			}
-			if err != nil {
-				findings = append(findings, fmt.Errorf("%s: %w", asset.Name, err))
-				continue
-			}
-			desired.Assets = append(desired.Assets, config.DesiredMaterializedArtifact{
-				Name: asset.Name, Destination: asset.Destination,
-				Scope: asset.Scope, Role: asset.Role, DesiredHash: hostHash, OwnedFormat: asset.OwnedFormat,
-			})
-			preparedAssets = append(preparedAssets, asset)
-			desiredPayloads = append(desiredPayloads, payload)
-		}
-	}
-	return desired, preparedAssets, desiredPayloads, domain.CollectRefusals(findings...)
-}
-
-func (cli *CLI) assessConfigTarget(
-	ctx context.Context,
-	target configTarget,
-	check bool,
-) (configTargetAssessment, error) {
-	desired, assets, desiredPayloads, prepareErr := materializationDesired(target, check, target.Loaded.ProspectiveFiles.ReadAsset)
-	nativeOwner := ""
-	facts := []config.MaterializedArtifactAssessment{}
-	var differences []domain.ConfigurationDifference
-	var equal []string
-	finish := func(state string) (configTargetAssessment, error) {
-		assessment, err := config.AssessMaterialization(desired, state, check, facts)
-		if err != nil {
-			return configTargetAssessment{}, err
-		}
-		return configTargetAssessment{NativeOwner: nativeOwner, Target: target, State: assessment.State, Changed: assessment.Changed,
-			DesiredFingerprint: assessment.DesiredFingerprint, MaterializedFingerprint: assessment.MaterializedFingerprint, Differences: differences, equal: equal}, prepareErr
-	}
-	if target.Loaded.Context.AccessKind == domain.AccessRemote {
-		return finish("remote (settings only; consumers not checked)")
-	}
-	incus, executor := cli.statusPorts()
-	info, err := incus.Instance(ctx, target.Loaded.Context.IncusProject,
-		target.Loaded.Context.YardInstanceName)
-	if errors.Is(err, ports.ErrInstanceNotFound) {
-		return finish("absent")
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return finish("absent")
-	}
-	if err != nil {
-		return configTargetAssessment{}, domain.CollectRefusals(prepareErr, err)
-	}
-	nativeOwner = info.Config["user.subyard.name"]
-	if err := domain.NativeYardTargetOwnership(target.Loaded.Context, yards.LocalID(target.Loaded.Context), info.Config); err != nil {
-		return configTargetAssessment{NativeOwner: nativeOwner}, domain.CollectRefusals(prepareErr, err)
-	}
-	// Release work leaves a yard whose last init did not finish to that init,
-	// like a stopped yard.
-	if !strings.EqualFold(info.Status, "running") || cli.noteYardUninitialized(target, info) {
-		assessment, err := finish("stopped")
-		assessment.StoppedInstance = &info
-		return assessment, err
-	}
-	if !check {
-		return finish("running")
-	}
-	failures := []error{prepareErr}
-	// One observation of each config file gives its convergence, its consent
-	// token and the refusals that config apply, init, sync and status report.
-	wanted := make([]guestconfig.Desired, len(assets))
-	for index, asset := range assets {
-		wanted[index] = guestconfig.Desired{Label: asset.Name, Destination: asset.Destination, Format: asset.OwnedFormat, Payload: desiredPayloads[index]}
-	}
-	files, err := configmaterial.Observe(ctx, executor, target.Loaded.Context, wanted)
-	if err != nil {
-		return configTargetAssessment{NativeOwner: nativeOwner, State: "running"}, domain.CollectRefusals(prepareErr, err)
-	}
-	for index, asset := range assets {
-		fact, err := files[index].Assess(desired.Assets[index])
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", asset.Name, err))
-			continue
-		}
-		facts = append(facts, fact)
-		if fact.Converged && asset.Setting != "" {
-			equal = append(equal, asset.Setting)
-		}
-		if !fact.Converged && asset.Setting != "" {
-			known := files[index].Problem != guestconfig.ProblemUnassessed &&
-				(fact.Snapshot.GuestOutput == "sha256" || strings.HasPrefix(fact.Snapshot.GuestOutput, "owned-"))
-			kind := domain.ConfigurationContentUnknown
-			if known {
-				kind = domain.ConfigurationMaterializedChanged
-			}
-			differences = append(differences, domain.ConfigurationDifference{Name: asset.Setting, Kind: kind})
-		}
-	}
-	if err := domain.CollectRefusals(failures...); err != nil {
-		return configTargetAssessment{NativeOwner: nativeOwner, State: "running", Differences: differences, equal: equal}, err
-	}
-	assessment, err := finish("running")
-	assessment.Files, assessment.running, assessment.instance = files, true, info.Config["volatile.uuid"]
-	return assessment, err
-}
-
-// consent is the guest bytes a confirmed refresh of a running yard may
-// replace; a file without a token is the writer's to observe.
-func (assessment configTargetAssessment) consent() *ports.ConfigConsent {
-	if !assessment.running {
-		return nil
-	}
-	consent := &ports.ConfigConsent{InstanceUUID: assessment.instance, Files: []ports.ConfigFileConsent{}}
-	for _, file := range assessment.Files {
-		if guestconfig.ValidToken(file.Token) {
-			consent.Files = append(consent.Files, ports.ConfigFileConsent{Destination: file.Destination, Token: file.Token})
-		}
-	}
-	return consent
-}
-
 // configFileAttention names the files a refresh of the assessed yard
 // refuses, each with the operator's step.
-func configFileAttention(assessment configTargetAssessment) []string {
+func configFileAttention(assessment settings.Assessment) []string {
 	var lines []string
 	for _, refusal := range guestconfig.Refusals(assessment.Target.Name, assessment.Files) {
 		message, next := refusal.(guestconfig.FileRefusal).ActivationDiagnostic()
 		lines = append(lines, "attention: "+message+"; next: "+next)
 	}
 	return lines
-}
-
-func sameConfigTargetSet(
-	initial []configTargetAssessment,
-	refreshed []configTarget,
-) bool {
-	if len(initial) != len(refreshed) {
-		return false
-	}
-	names := make(map[string]struct{}, len(initial))
-	for _, assessment := range initial {
-		if _, duplicate := names[assessment.Target.Name]; duplicate {
-			return false
-		}
-		names[assessment.Target.Name] = struct{}{}
-	}
-	for _, target := range refreshed {
-		if _, exists := names[target.Name]; !exists {
-			return false
-		}
-		delete(names, target.Name)
-	}
-	return len(names) == 0
-}
-
-func effectiveConfigAssets(loaded config.Loaded) ([]configAsset, error) {
-	assets, err := config.SelectMaterializationSources(loaded.Environment, loaded.Context.DevUser, config.MaterializationConfigAssets, loaded.Catalog.Integrations()...)
-	if err != nil {
-		return nil, err
-	}
-	var result []configAsset
-	for _, selected := range assets {
-		materialized := selected.Asset
-		asset := configAsset{Name: materialized.Name, Setting: materialized.Setting, Source: materialized.Source, Destination: materialized.Destination, OwnedFormat: materialized.OwnedFormat, ApprovalSources: materialized.ApprovalSources}
-		if trace, ok := loaded.Settings[materialized.Setting]; ok {
-			if resolution, found := effectiveSettingResolution(trace); found {
-				asset.Scope, asset.Role = resolution.Scope, resolution.Role
-			}
-		}
-		result = append(result, asset)
-	}
-
-	sort.Slice(result, func(left, right int) bool { return result[left].Name < result[right].Name })
-	return result, nil
-}
-
-func validateManagedConfigTree(root string) error {
-	repairManagedConfigTree(root)
-	return domain.CollectRefusals(inspectManagedConfigTree(root)...)
-}
-
-// repairManagedConfigTree clears group and other write on the operator's own
-// config entries before the permission predicate runs. Secrets keep their
-// refusal: a writable secret may already have been replaced. Every state the
-// repair leaves is reported by inspectManagedConfigTree.
-func repairManagedConfigTree(root string) {
-	if safefs.RepairPath(root, 0o022) != nil {
-		return
-	}
-	for _, relative := range []string{"config.env", "overrides", "yards", "generated"} {
-		_ = filepath.WalkDir(filepath.Join(root, relative), func(path string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if err := safefs.RepairPath(path, 0o022); err != nil && entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		})
-	}
-}
-
-// configPermissionError is a refused managed config path. Only a group- or
-// world-writable path the operator owns has the exact repair chmod go-w.
-type configPermissionError struct {
-	path      string
-	cause     error
-	writeable bool
-}
-
-func (err *configPermissionError) Error() string { return err.cause.Error() }
-
-func (err *configPermissionError) repair() string {
-	if err.writeable {
-		return "chmod go-w -- " + shellquote.Word(err.path)
-	}
-	return ""
-}
-
-// configReadError is a managed config path that could not be read; no mode
-// repair applies to it.
-type configReadError struct {
-	path  string
-	cause error
-}
-
-func (err *configReadError) Error() string { return err.cause.Error() }
-func (err *configReadError) Unwrap() error { return err.cause }
-
-// inspectManagedConfigTree applies the config status/apply permission
-// predicate and keeps every independent refusal instead of the first one.
-func inspectManagedConfigTree(root string) []error {
-	info, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return []error{err}
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return []error{errors.New("config root must be a real directory")}
-	}
-	uid := uint32(os.Getuid())
-	var findings []error
-	check := func(path string, info os.FileInfo, directory bool) {
-		if err := validateConfigOwnerMode(path, info, directory, uid); err != nil {
-			stat, ok := info.Sys().(*syscall.Stat_t)
-			kind := directory && info.IsDir() || !directory && info.Mode().IsRegular() && ok && stat.Nlink == 1
-			findings = append(findings, &configPermissionError{path, err, ok && stat.Uid == uid && kind && info.Mode().Perm()&0o022 != 0})
-		}
-	}
-	check(root, info, true)
-	for _, relative := range []string{"config.env", "overrides", "yards", "secrets", "generated"} {
-		_ = filepath.WalkDir(filepath.Join(root, relative), func(path string, entry os.DirEntry, walkErr error) error {
-			if errors.Is(walkErr, os.ErrNotExist) {
-				return filepath.SkipDir
-			}
-			info, err := os.Lstat(path)
-			if walkErr != nil || err != nil {
-				findings = append(findings, &configReadError{path, domain.CollectRefusals(walkErr, err)})
-				return nil
-			}
-			check(path, info, entry.IsDir())
-			return nil
-		})
-	}
-	return findings
-}
-
-func validateConfigOwnerMode(path string, info os.FileInfo, directory bool, uid uint32) error {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uid {
-		return fmt.Errorf("config path is not operator-owned: %s", path)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("config path is a symlink: %s", path)
-	}
-	if directory {
-		if !info.IsDir() {
-			return fmt.Errorf("config path is not a directory: %s", path)
-		}
-		if info.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("config directory is group/world writable: %s", path)
-		}
-		return nil
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("config path is not a regular file: %s", path)
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("config file is group/world writable: %s", path)
-	}
-	return nil
-}
-
-func legacyConfigInputs(loaded config.Loaded) ([]string, error) {
-	return legacyConfigInputsAt(loaded.Context.Paths.ConfigHome, loaded.Context.Paths.DataHome)
-}
-
-// legacyConfigInputsAt lists legacy inputs relative to configHome; it needs
-// no loaded yard configuration.
-func legacyConfigInputsAt(configHome, dataHome string) ([]string, error) {
-	var result []string
-	legacyRoot := filepath.Join(configHome, "secrets", "legacy")
-	if err := filepath.WalkDir(legacyRoot, func(path string, entry os.DirEntry, err error) error {
-		if errors.Is(err, os.ErrNotExist) {
-			return filepath.SkipDir
-		}
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			relative, _ := filepath.Rel(configHome, path)
-			result = append(result, relative)
-		}
-		return nil
-	}); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	flat, _ := filepath.Glob(filepath.Join(configHome, "yards", "*.env"))
-	for _, path := range flat {
-		relative, _ := filepath.Rel(configHome, path)
-		result = append(result, relative)
-	}
-	if info, err := os.Lstat(filepath.Join(dataHome, "operator-overlay")); err == nil && info.IsDir() {
-		result = append(result, "legacy-data:operator-overlay (ignored)")
-	}
-	sort.Strings(result)
-	return result, nil
 }
 
 func pathWithinCLI(path, root string) bool {

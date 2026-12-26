@@ -17,6 +17,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -94,7 +95,7 @@ func recoveryState(state ports.RuntimeObservation) ports.RuntimeObservation {
 	return state
 }
 
-func (reconciler *profileRuntimeActivationReconciler) observeTarget(ctx context.Context, operation *CLI, target configTarget) (ports.RuntimeObservation, error) {
+func (reconciler *profileRuntimeActivationReconciler) observeTarget(ctx context.Context, operation *CLI, target settings.Target) (ports.RuntimeObservation, error) {
 	if reconciler.id != "key-tools-runtime" {
 		if err := operation.checkNativeOwner(ctx, target.Loaded); err != nil {
 			return ports.RuntimeObservation{}, err
@@ -132,7 +133,7 @@ func (reconciler *profileRuntimeActivationReconciler) hostFailure(cause error) e
 	return materializedConfigActivationError{cause, "default", "local yard configurations", "config status --all-local", "inspect", reconciler.request.ConfigHome}
 }
 
-func (reconciler *profileRuntimeActivationReconciler) targets(ctx context.Context) (*CLI, []configTarget, error) {
+func (reconciler *profileRuntimeActivationReconciler) targets(ctx context.Context) (*CLI, []settings.Target, error) {
 	operation, targets, yardRefusals, err := reconciler.observedTargets(ctx)
 	return operation, targets, domain.CollectRefusals(yardRefusals, err)
 }
@@ -140,7 +141,7 @@ func (reconciler *profileRuntimeActivationReconciler) targets(ctx context.Contex
 // observedTargets separates yards whose own configuration cannot be loaded
 // from refusals of the local yard set. Observation reports those yards and
 // still observes the others; any other refusal keeps no target.
-func (reconciler *profileRuntimeActivationReconciler) observedTargets(ctx context.Context) (*CLI, []configTarget, error, error) {
+func (reconciler *profileRuntimeActivationReconciler) observedTargets(ctx context.Context) (*CLI, []settings.Target, error, error) {
 	operation := reconciler.cli.releaseActivationOperation()
 	// Host-wide inventory must not require the caller's yard to exist.
 	_, targets, yardRefusals, err := operation.tolerantActivationTargets(ctx, "default", reconciler.request.ConfigHome, true, true)
@@ -159,14 +160,14 @@ func (reconciler *profileRuntimeActivationReconciler) observedTargets(ctx contex
 	// owner. Host key tools are one installation that every yard only addresses.
 	if activation := operation.activation; reconciler.id != "key-tools-runtime" && activation != nil && activation.repair {
 		deferred := activation.pending.decided(ctx, reconciler.releases)
-		targets = slices.DeleteFunc(targets, func(target configTarget) bool { return deferred[target.Name] })
+		targets = slices.DeleteFunc(targets, func(target settings.Target) bool { return deferred[target.Name] })
 	}
 	return operation, targets, yardRefusals, nil
 }
 
 // probedFailure re-probes the guest after a handler failure: a lost guest agent
 // becomes that yard's typed finding, keeping the handler's public diagnostic.
-func (reconciler *profileRuntimeActivationReconciler) probedFailure(ctx context.Context, operation *CLI, target configTarget, err error) error {
+func (reconciler *profileRuntimeActivationReconciler) probedFailure(ctx context.Context, operation *CLI, target settings.Target, err error) error {
 	if reconciler.id != "key-tools-runtime" && operation.guestAgentLost(ctx, target) {
 		return guestAgentLostError{target.Name, err}
 	}
@@ -178,12 +179,12 @@ func (reconciler *profileRuntimeActivationReconciler) probedFailure(ctx context.
 // installation that no yard's state defers. A yard whose instance cannot be
 // read is a finding of that yard; the other yards are still returned.
 func (reconciler *profileRuntimeActivationReconciler) splitUninitialized(
-	ctx context.Context, operation *CLI, targets []configTarget,
-) ([]configTarget, []string, []error) {
+	ctx context.Context, operation *CLI, targets []settings.Target,
+) ([]settings.Target, []string, []error) {
 	if reconciler.id == "key-tools-runtime" {
 		return targets, nil, nil
 	}
-	kept := make([]configTarget, 0, len(targets))
+	kept := make([]settings.Target, 0, len(targets))
 	var uninitialized []string
 	var failures []error
 	for _, target := range targets {
@@ -218,7 +219,7 @@ func (reconciler *profileRuntimeActivationReconciler) desired(
 	}{ID: reconciler.ID(), Target: releases.Target, Artifact: reconciler.request.ArtifactDigest})
 }
 
-func profileActivationPlatform(operation *CLI, target configTarget) ports.InitPlatform {
+func profileActivationPlatform(operation *CLI, target settings.Target) ports.InitPlatform {
 	return operation.initPlatformWithDispatcher(target.Loaded, nil,
 		filepath.Join(operation.options.RepositoryRoot, "bin", "yard-engine"))
 }
@@ -418,7 +419,7 @@ func (reconciler *profileRuntimeActivationReconciler) Reconcile(ctx context.Cont
 		}
 		// Init may have entered this yard since the scope was decided: its
 		// instance stage marks the yard first, so it is left to that init.
-		if _, uninitialized, failures := reconciler.splitUninitialized(ctx, operation, []configTarget{target}); len(failures) != 0 {
+		if _, uninitialized, failures := reconciler.splitUninitialized(ctx, operation, []settings.Target{target}); len(failures) != 0 {
 			return failures[0]
 		} else if len(uninitialized) != 0 {
 			continue
@@ -441,7 +442,7 @@ func (reconciler *profileRuntimeActivationReconciler) Reconcile(ctx context.Cont
 	return nil
 }
 
-func (reconciler *profileRuntimeActivationReconciler) reconcileTarget(ctx context.Context, operation *CLI, target configTarget) error {
+func (reconciler *profileRuntimeActivationReconciler) reconcileTarget(ctx context.Context, operation *CLI, target settings.Target) error {
 	for range 1 { // continue ends this target
 		platform := profileActivationPlatform(operation, target)
 		observe := func() (ports.RuntimeObservation, error) { return observeProfileRuntime(ctx, platform, reconciler.id) }
@@ -539,7 +540,7 @@ func (pending runtimePendingConfiguration) finding() releasetransition.V2Pending
 }
 
 // pendingFacts are the exact facts a pending record binds for one yard.
-func (reconciler *profileRuntimeActivationReconciler) pendingFacts(target configTarget, state ports.RuntimeObservation) (activationPendingRecord, error) {
+func (reconciler *profileRuntimeActivationReconciler) pendingFacts(target settings.Target, state ports.RuntimeObservation) (activationPendingRecord, error) {
 	definition, ok := reconciler.declaredYardScope()
 	if !ok {
 		return activationPendingRecord{}, errors.New("profile runtime does not declare a yard failure scope")
@@ -632,7 +633,7 @@ func profileRuntimePackageDigest(definition profile.Definition) (string, error) 
 
 // recordedPending returns the pending finding when a record still matches the
 // observed facts of a declared owner. Undeclared owners never have one.
-func (reconciler *profileRuntimeActivationReconciler) recordedPending(target configTarget, state ports.RuntimeObservation) (*runtimePendingConfiguration, error) {
+func (reconciler *profileRuntimeActivationReconciler) recordedPending(target settings.Target, state ports.RuntimeObservation) (*runtimePendingConfiguration, error) {
 	if _, ok := reconciler.declaredYardScope(); !ok || state.State != ports.RuntimeStateStale {
 		return nil, nil
 	}
@@ -648,7 +649,7 @@ func (reconciler *profileRuntimeActivationReconciler) recordedPending(target con
 }
 
 // recordPending binds a typed failure to the state it left.
-func (reconciler *profileRuntimeActivationReconciler) recordPending(target configTarget, observe func() (ports.RuntimeObservation, error), failure *reconcileruntime.ProfileRuntimeYardFailure) error {
+func (reconciler *profileRuntimeActivationReconciler) recordPending(target settings.Target, observe func() (ports.RuntimeObservation, error), failure *reconcileruntime.ProfileRuntimeYardFailure) error {
 	state, err := observe()
 	if err != nil {
 		return err
@@ -665,7 +666,7 @@ func (reconciler *profileRuntimeActivationReconciler) recordPending(target confi
 
 // retirePending removes this owner's record for a yard whose runtime converged
 // or is about to be applied again.
-func (reconciler *profileRuntimeActivationReconciler) retirePending(target configTarget) error {
+func (reconciler *profileRuntimeActivationReconciler) retirePending(target settings.Target) error {
 	if _, ok := reconciler.declaredYardScope(); !ok {
 		return nil
 	}
@@ -702,7 +703,7 @@ func (reconciler *profileRuntimeActivationReconciler) declaredYardScope() (profi
 // equal to its converged desired runtime. Profile enable and disable apply only
 // that runtime, so a completed release must not keep observing the old selection.
 // Profiles that init provisions keep their selection with init.
-func (reconciler *profileRuntimeActivationReconciler) recordAppliedProfile(ctx context.Context, platform ports.InitPlatform, target configTarget) error {
+func (reconciler *profileRuntimeActivationReconciler) recordAppliedProfile(ctx context.Context, platform ports.InitPlatform, target settings.Target) error {
 	definition, owner := reconciler.ownerServiceProfile()
 	recorder, ok := platform.(profiles.SelectionRecorder)
 	if !owner || !ok {

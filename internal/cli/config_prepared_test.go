@@ -914,11 +914,11 @@ func TestConfigApplyAndRPCAuthoringIgnoreProfileOnlyAssignments(t *testing.T) {
 	writeConfigCommandFile(t, other, "YARD_DEVICES=fuse\n")
 	loaded := loadConfigCommandContext(t, root, environment, "default")
 	program := fixture.New(configExactOptions(environment, nil, &recordingConfigApplier{}))
-	targets, err := program.localConfigTargets(loaded, true)
+	targets, err := program.settingsService().LocalTargets(loaded, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(targets) < 2 || !slices.ContainsFunc(targets, func(target configTarget) bool { return len(target.Loaded.IgnoredAssignments()) == 1 }) {
+	if len(targets) < 2 || !slices.ContainsFunc(targets, func(target settings.Target) bool { return len(target.Loaded.IgnoredAssignments()) == 1 }) {
 		t.Fatalf("--all-local fixture lacks the target with an ignored assignment: %d", len(targets))
 	}
 	if _, err := program.prepareConfigApply(context.Background(), targets, nil); err != nil {
@@ -1492,7 +1492,7 @@ func TestConfigSyncApplyRefusesOnlyTheConsumerWithAnUnreadableFile(t *testing.T)
 		instance := candidate.Context.YardInstanceName
 		fake.Instances[candidate.Context.IncusProject+"/"+instance] = ports.InstanceInfo{Name: instance, Project: candidate.Context.IncusProject, Status: "Running"}
 		executor.yards[instance] = candidate.Context.YardName
-		materialization, _, _, err := materializationDesired(configTarget{Name: candidate.Context.YardName, Loaded: candidate}, true, candidate.ProspectiveFiles.ReadAsset)
+		materialization, _, _, err := settings.DesiredMaterialization(settings.Target{Name: candidate.Context.YardName, Loaded: candidate}, true, candidate.ProspectiveFiles.ReadAsset)
 		if err != nil {
 			t.Fatal(err)
 		}

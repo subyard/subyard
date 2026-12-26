@@ -27,6 +27,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -1389,7 +1390,7 @@ type validatingConfigApplier struct {
 }
 
 func (applier *validatingConfigApplier) ApplyConfig(_ context.Context, yard string, _ *ports.ConfigConsent) error {
-	if err := validateManagedConfigTree(applier.configHome); err != nil {
+	if err := settings.ValidateTree(applier.configHome); err != nil {
 		return err
 	}
 	applier.yards = append(applier.yards, yard)

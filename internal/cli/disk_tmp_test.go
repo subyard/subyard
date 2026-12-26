@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -271,11 +272,11 @@ func TestDiskTmpRetryNeverExtendsUnfinishedJournal(t *testing.T) {
 }
 
 func TestDiskTmpWarningsGiveExecutableRetryAndKeepSummaryLast(t *testing.T) {
-	targets := []configTarget{}
+	targets := []settings.Target{}
 	found := map[string]pendingDiskTmp{}
 	for i := 0; i < 34; i++ {
 		name := fmt.Sprintf("yard-%02d", i)
-		targets = append(targets, configTarget{Name: name})
+		targets = append(targets, settings.Target{Name: name})
 		found[name] = pendingDiskTmp{Power: "Stopped"}
 	}
 	warnings := diskTmpWarnings(found, targets)

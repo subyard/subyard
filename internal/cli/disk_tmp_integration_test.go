@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
@@ -47,7 +48,7 @@ func TestStoppedMaterializedIntegrationPlanIsNotReplayed(t *testing.T) {
 			}
 			native.Instances = map[string]ports.InstanceInfo{yard.IncusProject + "/" + yard.YardInstanceName: native.Reconcile.Instance}
 			before := executor.calls
-			err = owner.reconcileIntegrationTarget(ctx, program, configTarget{Name: "default", Loaded: loaded})
+			err = owner.reconcileIntegrationTarget(ctx, program, settings.Target{Name: "default", Loaded: loaded})
 			if err != nil {
 				t.Fatal(err)
 			}

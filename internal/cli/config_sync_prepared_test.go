@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -203,7 +204,7 @@ func TestConfigSyncPushStopsWhenTheCheckoutMovesDuringApply(t *testing.T) {
 			appliedFirst := false
 			applier := movingApplier{recorded, func() {
 				refreshed := loadConfigCommandContext(t, fixture.Root, fixture.Environment, "default")
-				materialization, _, _, err := materializationDesired(configTarget{Name: "default", Loaded: refreshed}, true, nil)
+				materialization, _, _, err := settings.DesiredMaterialization(settings.Target{Name: "default", Loaded: refreshed}, true, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

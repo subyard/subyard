@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -1041,7 +1042,7 @@ func TestCompletedSelectionAuthoringAdmitsIntegrationOnlyDriftWithCurrentFiles(t
 					native := *program
 					native.options.Executor = physical
 					native.options.InitPlatform = reconcileruntime.Runtime{RepositoryRoot: options.RepositoryRoot, Executor: physical, Incus: options.Incus, Yard: loaded.Context, Environment: environmentList(loaded.Environment, nil)}
-					assessment, err := native.assessConfigTarget(context.Background(), configTarget{Name: "default", Loaded: loaded}, true)
+					assessment, err := native.settingsService().Assess(context.Background(), settings.Target{Name: "default", Loaded: loaded}, true)
 					if err != nil || assessment.Changed != (drift == "files") {
 						t.Fatalf("file contrast: %#v %v", assessment, err)
 					}

@@ -118,13 +118,13 @@ func (prepared *preparedCommand) earlyGate() error {
 
 // gateSkipped leaves out, and reports once, the targets the admission's
 // snapshot does not let this command act on.
-func (prepared *preparedCommand) gateSkipped(targets []configTarget, report bool) []configTarget {
+func (prepared *preparedCommand) gateSkipped(targets []settings.Target, report bool) []settings.Target {
 	verdict, decided := prepared.gateVerdictNow()
 	if !decided || len(verdict.Skip) == 0 {
 		return targets
 	}
 	admission := prepared.gateRecord
-	return slices.DeleteFunc(slices.Clone(targets), func(target configTarget) bool {
+	return slices.DeleteFunc(slices.Clone(targets), func(target settings.Target) bool {
 		if !slices.Contains(verdict.Skip, target.Name) {
 			return false
 		}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -119,7 +120,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	assets, err := effectiveConfigAssets(loaded)
+	assets, err := settings.EffectiveAssets(loaded)
 	if err != nil || len(assets) != 1 {
 		t.Fatalf("assets=%v err=%v", assets, err)
 	}

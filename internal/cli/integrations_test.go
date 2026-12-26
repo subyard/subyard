@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -56,7 +57,7 @@ func TestReleaseMaterializationUsesVerifiedAppliedProfilesIncludingEmpty(t *test
 			t.Fatal(err)
 		}
 		loaded.Environment["ENVIRONMENT_PROFILES"] = "newly-desired"
-		target, err := cli.appliedIntegrationTarget(context.Background(), configTarget{Name: "default", Loaded: loaded})
+		target, err := cli.appliedIntegrationTarget(context.Background(), settings.Target{Name: "default", Loaded: loaded})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +87,7 @@ func TestReleaseMaterializationRetainsEveryAppliedIntegrationInitField(t *testin
 				t.Fatal(err)
 			}
 			loaded.Environment[name] = "new-desired-value"
-			target, err := cli.appliedIntegrationTarget(context.Background(), configTarget{Name: "default", Loaded: loaded})
+			target, err := cli.appliedIntegrationTarget(context.Background(), settings.Target{Name: "default", Loaded: loaded})
 			if err != nil || target.Loaded.Environment[name] != value || loaded.Environment[name] != "new-desired-value" {
 				t.Fatalf("applied %s not retained: %v", suffix, err)
 			}
@@ -102,7 +103,7 @@ func TestReleaseMaterializationUsesAppliedCodingSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)
-	target, err := cli.appliedIntegrationTarget(context.Background(), configTarget{Name: "default", Loaded: loaded})
+	target, err := cli.appliedIntegrationTarget(context.Background(), settings.Target{Name: "default", Loaded: loaded})
 	if err != nil || strings.Join(target.Loaded.Integrations.Effective, " ") != "codex" || strings.Join(loaded.Integrations.Requested, " ") != "relay" {
 		t.Fatalf("release projection changed desired selection or followed pending selection: %v %#v", err, target.Loaded.Integrations)
 	}
@@ -124,7 +125,7 @@ func TestReleaseMaterializationKeepsFirstAuthoredHookPending(t *testing.T) {
 	applied := loaded.Catalog.IntegrationInitSettings(loaded.Environment)
 	cli.options.InitPlatform = &appliedSelectionPlatformFixture{initPlatformFixture: newInitPlatformFixture(), selected: []string{"codex"}, settings: applied}
 	loaded.Environment["AGENT_codex_PROJECTS_CHANGED"] = "new-hook"
-	target, err := cli.appliedIntegrationTarget(context.Background(), configTarget{Name: "default", Loaded: loaded})
+	target, err := cli.appliedIntegrationTarget(context.Background(), settings.Target{Name: "default", Loaded: loaded})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/releasegate"
@@ -105,12 +106,12 @@ func gateEntry(render func(gate releasegate.Gate, yard string, attempted domain.
 				written.Problem = guestconfig.ProblemChanged
 			}
 			cause := domain.CollectRefusals(guestconfig.Refusals(world.filesYard, []guestconfig.File{written})...)
-			_, next := configApplyFailure(configTargetAssessment{Target: configTarget{Name: world.filesYard}}, cause).(configApplyRefusal).ActivationDiagnostic()
+			_, next := configApplyFailure(settings.Assessment{Target: settings.Target{Name: world.filesYard}}, cause).(configApplyRefusal).ActivationDiagnostic()
 			return world.filesYard, next
 		}
 		// config status names the files a refresh refuses, with their step.
 		if attempted.Verb == domain.VerbConfigStatus && attempted.Yard == world.filesYard {
-			if lines := configFileAttention(configTargetAssessment{Target: configTarget{Name: world.filesYard}, Files: files}); len(lines) != 0 {
+			if lines := configFileAttention(settings.Assessment{Target: settings.Target{Name: world.filesYard}, Files: files}); len(lines) != 0 {
 				return world.filesYard, lastNext(lines[0])
 			}
 		}

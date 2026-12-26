@@ -10,12 +10,16 @@ import (
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
 // Native are the host programs that configuration commands run.
 type Native struct {
 	Git ports.ConfigGit
+	// ObserveFiles reads the configuration files of a running yard.
+	ObserveFiles func(context.Context, ports.InstanceExecutor, domain.Context, []guestconfig.Desired) ([]guestconfig.File, error)
 }
 
 func (service *Service) GitRun(

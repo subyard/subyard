@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -33,16 +34,16 @@ func configSyncConsumerScope(plan configsync.Plan) (bool, map[string]bool) {
 	}
 	return all, names
 }
-func (consumers *configSyncConsumers) targets(plan configsync.Plan) ([]configTarget, error) {
+func (consumers *configSyncConsumers) targets(plan configsync.Plan) ([]settings.Target, error) {
 	contexts, err := plan.CandidateConfigs()
 	if err != nil {
 		return nil, err
 	}
-	var targets []configTarget
+	var targets []settings.Target
 	for _, loaded := range contexts {
 		name := loaded.Context.YardName
 		if (consumers.all || consumers.names[name]) && loaded.Context.AccessKind != domain.AccessRemote {
-			targets = append(targets, configTarget{Name: name, Loaded: loaded})
+			targets = append(targets, settings.Target{Name: name, Loaded: loaded})
 		}
 	}
 	return targets, nil
@@ -60,7 +61,7 @@ func (prepared *preparedCommand) prepareConfigSyncConsumers(ctx context.Context,
 	if len(targets) == 0 {
 		return nil
 	}
-	native, err := prepared.CLI.prepareConfigApply(ctx, targets, func() ([]configTarget, error) { return consumers.targets(execution.current) })
+	native, err := prepared.CLI.prepareConfigApply(ctx, targets, func() ([]settings.Target, error) { return consumers.targets(execution.current) })
 	if err != nil {
 		return err
 	}
@@ -108,21 +109,21 @@ func (consumers *configSyncConsumers) apply(ctx context.Context, cli *CLI, loade
 			return err
 		}
 	}
-	consumers.execution.selector = func() ([]configTarget, error) {
+	consumers.execution.selector = func() ([]settings.Target, error) {
 		candidateTargets, err := consumers.targets(applied)
 		if err != nil {
 			return nil, err
 		}
-		if !sameConfigTargetSet(consumers.execution.approved, candidateTargets) {
+		if !settings.SameTargets(consumers.execution.approved, candidateTargets) {
 			return nil, fmt.Errorf("%w: affected configuration yard set changed", domain.ErrPlanStale)
 		}
-		var targets []configTarget
+		var targets []settings.Target
 		for _, captured := range candidateTargets {
 			loaded, err := cli.loadInventoryLoaded(captured.Name, loaded)
 			if err != nil {
 				return nil, err
 			}
-			targets = append(targets, configTarget{Name: captured.Name, Loaded: loaded})
+			targets = append(targets, settings.Target{Name: captured.Name, Loaded: loaded})
 		}
 		return targets, nil
 	}

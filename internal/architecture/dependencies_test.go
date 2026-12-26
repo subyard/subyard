@@ -111,7 +111,6 @@ var cliAdapterImports = map[string][]string{
 	"client_integrations.go":            {"codexdesktop"},
 	"cli.go":                            {"hostruntime", "releaseruntime", "shelladapter"},
 	"config_alias_repair.go":            {"releaseruntime"},
-	"config_command.go":                 {"configmaterial"},
 	"disk_tmp.go":                       {"reconcileruntime"},
 	"init_adoption.go":                  {"reconcileruntime", "releaseruntime"},
 	"init_developer_identity.go":        {"reconcileruntime"},

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerservice"
@@ -49,7 +50,7 @@ func (cli *CLI) bindServiceRegistrationActivation(request releasetransition.Proc
 						// the stage warning names their reinstall.
 						incus, _ := cli.statusPorts()
 						instance, err := incus.Instance(context.Background(), loaded.Context.IncusProject, loaded.Context.YardInstanceName)
-						if errors.Is(err, ports.ErrInstanceNotFound) || err == nil && instanceUninitialized(configTarget{Name: name}, instance) {
+						if errors.Is(err, ports.ErrInstanceNotFound) || err == nil && instanceUninitialized(settings.Target{Name: name}, instance) {
 							return nil
 						}
 						return []string{fmt.Sprintf("register service %s (pool default) when exactly one owned runtime is proven; runtime and leases retained", service.ID)}

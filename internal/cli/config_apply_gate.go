@@ -121,13 +121,13 @@ func (cli *CLI) prepareActivationRepair(
 	if err != nil {
 		return nil, nil
 	}
-	allTargets, err := operation.releaseConfigTargets(ctx, loaded, true)
+	allTargets, err := operation.settingsService().ReleaseTargets(ctx, loaded, true)
 	if err != nil {
 		return nil, nil
 	}
 	requested := make(map[string]struct{})
 	if selectedNames == nil {
-		requestedTargets, err := operation.releaseConfigTargets(ctx, loaded, allLocal)
+		requestedTargets, err := operation.settingsService().ReleaseTargets(ctx, loaded, allLocal)
 		if err != nil {
 			return nil, nil
 		}
@@ -149,7 +149,7 @@ func (cli *CLI) prepareActivationRepair(
 	var driftedNames []string
 	requestedDesired := make(map[string]string, len(requested))
 	for _, target := range allTargets {
-		assessment, assessErr := operation.assessConfigTarget(ctx, target, true)
+		assessment, assessErr := operation.settingsService().Assess(ctx, target, true)
 		if assessErr != nil {
 			return nil, nil
 		}

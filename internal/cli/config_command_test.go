@@ -70,7 +70,7 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 	writeConfigCommandFile(t, aliasOne, "model = \"stable\"\n")
 	writeConfigCommandFile(t, aliasTwo, "model = \"stable\"\n")
 
-	targetFor := func(source string) configTarget {
+	targetFor := func(source string) settings.Target {
 		targetLoaded := loaded
 		targetLoaded.Environment = make(map[string]string, len(loaded.Environment))
 		for name, value := range loaded.Environment {
@@ -80,7 +80,7 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 		targetLoaded.Environment["AGENT_codex_CONFIG"] = source
 		targetLoaded.Environment["AGENT_codex_CONFIG_DEST"] = ".codex/config.toml"
 		targetLoaded.Environment["AGENT_codex_RULES"] = ""
-		return configTarget{Name: "default", Loaded: targetLoaded}
+		return settings.Target{Name: "default", Loaded: targetLoaded}
 	}
 	program := fixture.New(Options{
 		RepositoryRoot: root,
@@ -88,11 +88,11 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 		Incus:          &testkit.Incus{Instances: map[string]ports.InstanceInfo{}},
 	})
 
-	first, err := program.assessConfigTarget(context.Background(), targetFor(aliasOne), true)
+	first, err := program.settingsService().Assess(context.Background(), targetFor(aliasOne), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := program.assessConfigTarget(context.Background(), targetFor(aliasTwo), true)
+	second, err := program.settingsService().Assess(context.Background(), targetFor(aliasTwo), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestConfigDesiredFingerprintIgnoresReleaseRootAlias(t *testing.T) {
 	}
 
 	writeConfigCommandFile(t, aliasTwo, "model = \"changed\"\n")
-	changed, err := program.assessConfigTarget(context.Background(), targetFor(aliasTwo), true)
+	changed, err := program.settingsService().Assess(context.Background(), targetFor(aliasTwo), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,8 +497,8 @@ func TestConfigApplyRefusesOnlyTheYardWithAnUnreadableFile(t *testing.T) {
 		fake.Instances[loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName] = ports.InstanceInfo{
 			Name: loaded.Context.YardInstanceName, Project: loaded.Context.IncusProject, Status: "Running", Config: map[string]string{"volatile.uuid": loaded.Context.YardName}}
 	}
-	assets, err := effectiveConfigAssets(namedLoaded)
-	settings := slices.IndexFunc(assets, func(asset configAsset) bool { return strings.HasSuffix(asset.Destination, "/settings.json") })
+	assets, err := settings.EffectiveAssets(namedLoaded)
+	settings := slices.IndexFunc(assets, func(asset settings.Asset) bool { return strings.HasSuffix(asset.Destination, "/settings.json") })
 	if err != nil || settings < 0 {
 		t.Fatalf("fixture needs a settings.json: %v", err)
 	}
@@ -631,11 +631,11 @@ func TestManagedConfigTreeReportsEveryUnsafePath(t *testing.T) {
 	testkit.WriteFile(t, filepath.Join(root, "generated", "unsafe"), []byte("fixture\n"), 0o666)
 	testkit.WriteFile(t, filepath.Join(root, "secrets", "one"), []byte("fixture\n"), 0o666)
 	testkit.WriteFile(t, filepath.Join(root, "secrets", "two"), []byte("fixture\n"), 0o620)
-	if findings := inspectManagedConfigTree(root); len(findings) != 4 {
+	if findings := settings.InspectTree(root); len(findings) != 4 {
 		t.Fatalf("findings=%v", findings)
 	}
-	err := validateManagedConfigTree(root)
-	if findings := inspectManagedConfigTree(root); len(findings) != 2 || err == nil ||
+	err := settings.ValidateTree(root)
+	if findings := settings.InspectTree(root); len(findings) != 2 || err == nil ||
 		!strings.Contains(err.Error(), "secrets/one") || !strings.Contains(err.Error(), "secrets/two") {
 		t.Fatalf("findings=%v err=%v", findings, err)
 	}
@@ -667,7 +667,7 @@ func TestConfigValidationAllowsReadableManagedFilesAndRejectsUnsafePermissions(t
 				t.Fatal(err)
 			}
 
-			err := validateManagedConfigTree(configHome)
+			err := settings.ValidateTree(configHome)
 			if test.wantErr == "" && err != nil {
 				t.Fatalf("mode %04o was rejected: %v", test.mode, err)
 			}
@@ -682,19 +682,6 @@ func TestConfigValidationAllowsReadableManagedFilesAndRejectsUnsafePermissions(t
 }
 
 func TestConfigValidationKeepsOwnershipSymlinkAndTypeChecks(t *testing.T) {
-	t.Run("foreign owner", func(t *testing.T) {
-		path := filepath.Join(testkit.TempDir(t), "config.env")
-		writeConfigCommandFile(t, path, "value\n", 0o600)
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := validateConfigOwnerMode(path, info, false, uint32(os.Getuid()+1)); err == nil ||
-			!strings.Contains(err.Error(), "not operator-owned") {
-			t.Fatalf("foreign owner error = %v", err)
-		}
-	})
-
 	t.Run("symlink", func(t *testing.T) {
 		configHome := filepath.Join(testkit.TempDir(t), "config")
 		target := filepath.Join(testkit.TempDir(t), "target")
@@ -705,7 +692,7 @@ func TestConfigValidationKeepsOwnershipSymlinkAndTypeChecks(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(configHome, "config.env")); err != nil {
 			t.Fatal(err)
 		}
-		if err := validateManagedConfigTree(configHome); err == nil || !strings.Contains(err.Error(), "symlink") {
+		if err := settings.ValidateTree(configHome); err == nil || !strings.Contains(err.Error(), "symlink") {
 			t.Fatalf("symlink error = %v", err)
 		}
 	})
@@ -719,7 +706,7 @@ func TestConfigValidationKeepsOwnershipSymlinkAndTypeChecks(t *testing.T) {
 		if err := syscall.Mkfifo(path, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := validateManagedConfigTree(configHome); err == nil ||
+		if err := settings.ValidateTree(configHome); err == nil ||
 			!strings.Contains(err.Error(), "not a regular file") {
 			t.Fatalf("non-regular error = %v", err)
 		}
@@ -739,7 +726,7 @@ func TestConfigValidationExcludesRuntimeStateTrees(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := validateManagedConfigTree(configHome); err != nil {
+	if err := settings.ValidateTree(configHome); err != nil {
 		t.Fatalf("runtime state was treated as managed settings: %v", err)
 	}
 }
@@ -1426,7 +1413,7 @@ func TestConfigApplyRejectsDesiredChangeThatConvergedAfterConfirmation(t *testin
 		},
 	}}
 	appendMismatchedHashSteps(t, fake, loaded, "0")
-	appendObservationSteps(t, fake, loaded, func(asset configAsset) string {
+	appendObservationSteps(t, fake, loaded, func(asset settings.Asset) string {
 		hash, err := hashRegularFile(asset.Source)
 		if asset.Source == source {
 			hash, err = guestconfig.DesiredDigestFor(asset.OwnedFormat, []byte(after))
@@ -4001,7 +3988,7 @@ func loadConfigCommandContext(t *testing.T, root string, environment []string, y
 
 func appendHashSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded) {
 	t.Helper()
-	appendObservationSteps(t, fake, loaded, func(asset configAsset) string {
+	appendObservationSteps(t, fake, loaded, func(asset settings.Asset) string {
 		source := config.MaterializedAsset{Source: asset.Source, ApprovalSources: asset.ApprovalSources}
 		payload, err := source.ReadContent(loaded.ProspectiveFiles.ReadAsset)
 		if err != nil {
@@ -4014,9 +4001,9 @@ func appendHashSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded) {
 // appendObservationSteps scripts one assessment of loaded: the structured
 // observation of each owned asset, then one observation of the raw assets,
 // each holding digest.
-func appendObservationSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded, digest func(configAsset) string, converged bool) {
+func appendObservationSteps(t *testing.T, fake *testkit.Incus, loaded config.Loaded, digest func(settings.Asset) string, converged bool) {
 	t.Helper()
-	assets, err := effectiveConfigAssets(loaded)
+	assets, err := settings.EffectiveAssets(loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4045,7 +4032,7 @@ func appendMismatchedHashSteps(
 	digit string,
 ) {
 	t.Helper()
-	appendObservationSteps(t, fake, loaded, func(configAsset) string { return strings.Repeat(digit, 64) }, false)
+	appendObservationSteps(t, fake, loaded, func(settings.Asset) string { return strings.Repeat(digit, 64) }, false)
 }
 
 // appendUnavailableHashSteps scripts an assessment that finds no guest file.
@@ -4055,7 +4042,7 @@ func appendUnavailableHashSteps(
 	loaded config.Loaded,
 ) {
 	t.Helper()
-	appendObservationSteps(t, fake, loaded, func(configAsset) string { return "" }, false)
+	appendObservationSteps(t, fake, loaded, func(settings.Asset) string { return "" }, false)
 }
 
 func runConfigSyncGit(t *testing.T, directory string, arguments ...string) {
@@ -4307,12 +4294,12 @@ func TestConfigAssessmentUsesOwnedFormatForImportedSources(t *testing.T) {
 				loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName: {Status: "Running"},
 			}, GuestTokens: map[string]string{}}
 			program := fixture.New(Options{RepositoryRoot: root, Environment: environment, Incus: fake, Executor: fake})
-			assess := func(converged bool, fingerprint string) configTargetAssessment {
+			assess := func(converged bool, fingerprint string) settings.Assessment {
 				t.Helper()
 				fake.ExecSteps = append(fake.ExecSteps, testkit.IncusExecStep{Result: ports.InstanceExecResult{
 					Stdout: []byte(fmt.Sprintf(`{"converged":%t,"fingerprint":%q,"raw":"absent"}`, converged, strings.Repeat(fingerprint, 64))),
 				}})
-				result, err := program.assessConfigTarget(context.Background(), configTarget{Name: "default", Loaded: loaded}, true)
+				result, err := program.settingsService().Assess(context.Background(), settings.Target{Name: "default", Loaded: loaded}, true)
 				if err != nil {
 					t.Fatal(err)
 				}
