@@ -861,7 +861,8 @@ An update already interrupted on a released version finishes under its exact sea
 rules, including that version's separate restart confirmation where required.
 
 Each running yard applies the existing guest policy, restarts and verifies it before setting
-`user.subyard.disk_tmp=v1`. Host and guest safety checks run before stopping the yard.
+`user.subyard.disk_tmp=v1`. On a yard whose init never finished, the marker also means that its first
+boot is finished; without it a repeated `yard init` restarts the yard once more. Host and guest safety checks run before stopping the yard.
 That approval also covers interrupting connected sessions. The stop runs
 `lifecycle-guard.sh stop --interrupt-sessions`: it still pauses new SSH connections and profile
 owner services and probes for sessions, but warns about VS Code Remote-SSH, SSH shells, the SSH agent
