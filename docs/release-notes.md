@@ -33,6 +33,12 @@
   yard's first start. Before, it failed with `operation plan is stale`, or, if the yard had been removed
   with `yard teardown` before, with `applied identity hint belongs to another native yard`.
 
+### Repeating an interrupted removal
+
+- `yard cleanup --hard` can now be repeated after the removal of the old yard failed or was interrupted.
+  Before, every repeat could fail with `operation plan is stale`; the project backup was kept, but the
+  cleanup could not finish.
+
 ### Installation without `jq`
 
 - The installer no longer needs `jq`. The first `yard init` installs `jq`, `git` and `curl` if they

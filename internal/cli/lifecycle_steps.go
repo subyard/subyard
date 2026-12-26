@@ -91,12 +91,27 @@ func checkTeardownSnapshot(before, after *teardownSnapshot) error {
 			return fmt.Errorf("%w: teardown resource set or binding changed", domain.ErrPlanStale)
 		}
 	}
-	if len(before.Artifacts) != len(after.Artifacts) {
-		return domain.ErrPlanStale
+	live := map[string]ports.TeardownArtifact{}
+	for _, artifact := range after.Artifacts {
+		if !slices.ContainsFunc(before.Artifacts, func(approved ports.TeardownArtifact) bool { return approved.Path == artifact.Path }) {
+			return fmt.Errorf("%w: unapproved teardown artifact %s appeared", domain.ErrPlanStale, artifact.Path)
+		}
+		live[artifact.Path] = artifact
 	}
-	for index, artifact := range before.Artifacts {
-		fresh := after.Artifacts[index]
-		if artifact.Path != fresh.Path || (len(artifact.Entries) == 0 && fresh.Binding != "" && fresh.Binding != artifact.Binding) {
+	for _, artifact := range before.Artifacts {
+		fresh, reported := live[artifact.Path]
+		if !reported {
+			// Producers and the Docker mask are reported only while they exist and no
+			// other yard needs them. Accept only those that are gone.
+			var err error
+			if fresh, err = uninstall.CaptureArtifact(artifact.Path); err != nil {
+				return fmt.Errorf("inspect approved teardown artifact %s: %w", artifact.Path, err)
+			}
+			if fresh.Binding != "" {
+				return fmt.Errorf("%w: %s remains, but this yard may no longer remove it", domain.ErrPlanStale, artifact.Path)
+			}
+		}
+		if len(artifact.Entries) == 0 && fresh.Binding != "" && fresh.Binding != artifact.Binding {
 			return fmt.Errorf("%w: teardown artifact changed", domain.ErrPlanStale)
 		}
 		if len(artifact.Entries) > 0 {
