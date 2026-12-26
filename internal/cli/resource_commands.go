@@ -28,7 +28,6 @@ func (cli *CLI) resourceService() *resources.Service {
 	service := &resources.Service{Catalog: cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, BaseEnvironment: cli.baseEnv,
 		Registry: cli.resources, Actions: cli.coreActions, Incus: incus, Processes: cli.native().HostProcesses(),
 		WorkingDirectory: cli.options.WorkingDir, Stdin: cli.options.Stdin, Stdout: cli.options.Stdout, Stderr: cli.options.Stderr,
-		Wire: cli.resourceWire, SessionTransport: cli.resourceSessionTransport,
 		CommandContext: structuredCommandContext,
 		HandlerContext: func(command string) map[string]string { return cli.handlerEnvironment(command, "") },
 		YardContexts:   cli.powerYardContexts,
@@ -47,6 +46,16 @@ func (cli *CLI) resourceService() *resources.Service {
 	return service
 }
 
+// resourceSession is resourceService for a session with a controller: it serves
+// the wire verb, or reaches the session through transport. Such a session
+// outlives a bounded handler and never receives the installation barrier.
+func (cli *CLI) resourceSession(wire, transport string) *resources.Service {
+	service := cli.resourceService()
+	service.Wire, service.SessionTransport = wire, transport
+	service.OwnerBarrier = func(context.Context, config.Loaded) (*os.File, func(), error) { return nil, func() {}, nil }
+	return service
+}
+
 func (cli *CLI) runResourceCommand(
 	ctx context.Context,
 	loaded config.Loaded,
@@ -56,10 +65,8 @@ func (cli *CLI) runResourceCommand(
 ) int {
 	if len(arguments) == 2 && arguments[0] == "--session-wire" &&
 		loaded.Context.AccessKind == domain.AccessLocal && slices.Contains(definition.ControllerSessions, arguments[1]) {
-		cli.resourceWire = arguments[1]
-		defer func() { cli.resourceWire = "" }()
 		operation := &resources.Operation{Action: resources.Action{Loaded: loaded, Definition: definition, Effect: domain.ActionSession},
-			Service: cli.resourceService, Arguments: arguments}
+			Service: func() *resources.Service { return cli.resourceSession(arguments[1], "") }, Arguments: arguments}
 		_, _, err := operation.Run(ctx, domain.AdapterRequest{Adapter: "resource", OperationID: cli.ensureOperationID(), Arguments: arguments[1:]}, nil)
 		if err != nil {
 			var sessionExit *resources.SessionExit
@@ -71,6 +78,7 @@ func (cli *CLI) runResourceCommand(
 		}
 		return 0
 	}
+	service := cli.resourceService
 	invocation, err := grammar.ParseResource(arguments)
 	if err != nil {
 		cli.errorf("%s: %v", definition.Command, err)
@@ -105,8 +113,7 @@ func (cli *CLI) runResourceCommand(
 			cli.errorf("session transport: %v", err)
 			return 1
 		}
-		cli.resourceSessionTransport = string(encoded)
-		defer func() { cli.resourceSessionTransport = "" }()
+		service = func() *resources.Service { return cli.resourceSession("", string(encoded)) }
 	}
 	baseline := loaded
 	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
@@ -121,8 +128,8 @@ func (cli *CLI) runResourceCommand(
 		cli.printResourceEndpoint(loaded, definition)
 	}
 
-	loaded = cli.resourceService().ShutdownContext(ctx, loaded, definition, invocation.Verb)
-	output, err := cli.resourceService().Prepare(ctx, loaded, definition, invocation.Arguments)
+	loaded = service().ShutdownContext(ctx, loaded, definition, invocation.Verb)
+	output, err := service().Prepare(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		cli.errorf("%s: %v", definition.Command, err)
 		if errors.Is(err, resource.ErrResourceUsageInvalid) {
@@ -152,12 +159,12 @@ func (cli *CLI) runResourceCommand(
 	}
 	assessment := native.Assessment
 	assessment = bootstrap.augment(assessment)
-	ingress, err := cli.resourceService().PrepareIngress(ctx, loaded, definition, invocation.Verb)
+	ingress, err := service().PrepareIngress(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		cli.errorf("%s: prepare ingress: %v", definition.Command, err)
 		return 1
 	}
-	intent, err := cli.resourceService().PrepareStartupIntent(ctx, loaded, definition, invocation.Verb)
+	intent, err := service().PrepareStartupIntent(ctx, loaded, definition, invocation.Verb)
 	if err != nil {
 		cli.errorf("%s: prepare startup intent: %v", definition.Command, err)
 		return 1
@@ -175,7 +182,7 @@ func (cli *CLI) runResourceCommand(
 
 	operation := &resources.Operation{
 		Action:  resources.Action{Loaded: loaded, Definition: definition, Local: localAction, Effect: assessment.Effect},
-		Service: cli.resourceService, Verb: invocation.Verb, Arguments: slices.Clone(invocation.Arguments),
+		Service: service, Verb: invocation.Verb, Arguments: slices.Clone(invocation.Arguments),
 		Bootstrap: cli.bindBootstrap(bootstrap), Native: native, Ingress: ingress, Intent: intent,
 	}
 	if exact {
@@ -298,9 +305,8 @@ func (cli *CLI) runResourceHelp(
 
 // Bounded native handlers may invoke audited core readers while this CLI owns
 // the installation barrier. Delegate only that admitted OFD, never a caller FD.
-// Session/wire transports have independent lifetimes and receive no barrier.
 func (cli *CLI) resourceOwnerBarrier(ctx context.Context, loaded config.Loaded) (*os.File, func(), error) {
-	if cli.ownerMutationLock == nil || cli.resourceWire != "" || cli.resourceSessionTransport != "" {
+	if cli.ownerMutationLock == nil {
 		return nil, func() {}, nil
 	}
 	admission, err := cli.originalOwnerWrite(loaded)

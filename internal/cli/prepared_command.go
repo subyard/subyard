@@ -371,11 +371,11 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		return nil, fmt.Errorf("command has no prepared execution: %s", behavior.nonRPCReason)
 	}
 	if request.Definition.Family == command.FamilyService && request.Loaded.Context.AccessKind == domain.AccessLocal {
-		yard, _, resolveErr := cli.selectServiceInvocation(ctx, request.Definition, request.Arguments)
+		target, resolveErr := cli.selectServiceInvocation(ctx, request.Definition, request.Arguments)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		request.Loaded, request.Bootstrap, err = cli.loadServiceContext(yard, request.Arguments)
+		request.Loaded, request.Bootstrap, err = cli.loadServiceContext(target.yard, request.Arguments)
 		if err != nil {
 			return nil, err
 		}

@@ -374,9 +374,9 @@ func TestInfrastructureServiceSelectionIgnoresWorkspaceAndRefusesAmbiguity(t *te
 	selection := infrastructureFixture(t, program, incus, "fixture-service")
 	program.env["SUBYARD_YARD"] = "missing-workspace"
 	definition := command.Definition{Name: "fixture-service", Family: command.FamilyTestVMs}
-	yard, _, err := program.selectServiceInvocation(context.Background(), definition, []string{"status"})
-	if err != nil || yard != selection.Record.Yard {
-		t.Fatalf("workspace changed service: %q %v", yard, err)
+	target, err := program.selectServiceInvocation(context.Background(), definition, []string{"status"})
+	if err != nil || target.yard != selection.Record.Yard {
+		t.Fatalf("workspace changed service: %q %v", target.yard, err)
 	}
 	second := selection.Record
 	second.Pool = "another"
@@ -387,14 +387,14 @@ func TestInfrastructureServiceSelectionIgnoresWorkspaceAndRefusesAmbiguity(t *te
 	if err := selection.Registry.Publish(second, selection.Publication); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = program.selectServiceInvocation(context.Background(), definition, []string{"status"})
+	_, err = program.selectServiceInvocation(context.Background(), definition, []string{"status"})
 	var failure *ownerservice.ResolutionError
 	if !errors.As(err, &failure) || failure.Code != "service_ambiguous" {
 		t.Fatalf("ambiguous service selected: %v", err)
 	}
-	yard, _, err = program.selectServiceInvocation(context.Background(), definition, []string{"status", "--pool", "default"})
-	if err != nil || yard != selection.Record.Yard {
-		t.Fatalf("exact pool failed: %q %v", yard, err)
+	target, err = program.selectServiceInvocation(context.Background(), definition, []string{"status", "--pool", "default"})
+	if err != nil || target.yard != selection.Record.Yard {
+		t.Fatalf("exact pool failed: %q %v", target.yard, err)
 	}
 }
 

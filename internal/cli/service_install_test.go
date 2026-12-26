@@ -55,7 +55,8 @@ func TestInfrastructureServiceInstallBootstrapsOnlyAfterParentConsent(t *testing
 			prompt := &testkit.Prompt{Answers: []bool{true}}
 			program := fixture.New(Options{Incus: incus, InitPlatform: platform, Prompt: prompt})
 			definition := command.Definition{Name: "service", Family: command.FamilyService, Remote: command.RemoteForward, Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
-			yard, arguments, err := program.selectServiceInvocation(context.Background(), definition, []string{"install", "fixture-service"})
+			selected, err := program.selectServiceInvocation(context.Background(), definition, []string{"install", "fixture-service"})
+			yard, arguments := selected.yard, selected.arguments
 			if err != nil || yard != "fixture-runtime" {
 				t.Fatalf("declared default: %s %v", yard, err)
 			}

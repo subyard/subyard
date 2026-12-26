@@ -24,7 +24,7 @@ var callAdmissionWriters = map[string][]string{
 	"invocation.go:internalEntry":                                 {"gateAdmitted"},
 	"invocation.go:run":                                           {"gateAdmitted", "localMetadataDiagnostics", "suppressAudit", "updateProgress"},
 	"invocation.go:scopeStage":                                    {"gateAdmitted"},
-	"invocation.go:selectServiceStage":                            {"suppressAudit"},
+	"invocation.go:selectServiceStage":                            {"serviceExpectedOwner", "serviceRemote", "serviceSelection", "suppressAudit"},
 	"registered_yard_migration.go:finishRegisteredInitMigrations": {"gateAdmitted", "profileOfferSuppressed"},
 	"teardown_full_apply.go:runFullTeardownRecovery":              {"fullTeardownRecovery"},
 }
@@ -36,9 +36,6 @@ var callAdmissionWriters = map[string][]string{
 var callParameterWritersAfterAdmission = map[string][]string{
 	"prepared_command.go:prepareCommand":      {"serviceSelection"},
 	"prepared_command.go:prepareOrdinaryInit": {"initDefaultIsolation"},
-	"resource_commands.go:runResourceCommand": {"resourceSessionTransport", "resourceWire"},
-	"services.go:resolveServiceContext":       {"allowResetYard"},
-	"services.go:selectServiceInvocation":     {"serviceExpectedOwner", "serviceRemote", "serviceSelection"},
 }
 
 // An invocation's call parameters are fixed once it is admitted. A write

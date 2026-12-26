@@ -285,24 +285,33 @@ func (cli *CLI) resolveServiceBinding(id string, arguments []string, requirePubl
 	return &profiles.ServiceSelection{Definition: definition, Record: record, Registry: registry, Publication: publication}, nil
 }
 
+// serviceTarget is what an owner service command addresses.
+type serviceTarget struct {
+	yard          string
+	arguments     []string       // without --owner
+	remote        *config.Loaded // the owner on another host, with its expected ID
+	expectedOwner string
+	selection     *profiles.ServiceSelection // the registered service
+}
+
 // Resolve the installation owner before inspecting any selected workspace.
-func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.Definition, arguments []string) (string, []string, error) {
+func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.Definition, arguments []string) (serviceTarget, error) {
 	options, native, err := serviceOptions(arguments)
 	if err != nil {
-		return "", nil, err
+		return serviceTarget{}, err
 	}
 	if definition.Family == command.FamilyService {
 		if _, err := parseServiceArguments(arguments); err != nil {
-			return "", nil, err
+			return serviceTarget{}, err
 		}
 	} else if definition.Family == command.FamilyTestVMs && !grammar.TestVMLogs(native) {
 		if _, err := parseTestVMArguments(native); err != nil {
-			return "", nil, domain.UsageError{Cause: err}
+			return serviceTarget{}, domain.UsageError{Cause: err}
 		}
 	}
 	home, _, owner, err := cli.servicePaths()
 	if err != nil {
-		return "", nil, err
+		return serviceTarget{}, err
 	}
 	forwarded := make([]string, 0, len(arguments))
 	for index := 0; index < len(arguments); index++ {
@@ -315,79 +324,75 @@ func (cli *CLI) selectServiceInvocation(ctx context.Context, definition command.
 	if options.owner != "" && options.owner != "local" && options.owner != owner {
 		connections, err := (ownerinventory.Connections{Root: filepath.Join(home, "owner-inventory")}).List()
 		if err != nil {
-			return "", nil, err
+			return serviceTarget{}, err
 		}
 		for _, connection := range connections {
 			if connection.HostID == options.owner {
 				if _, err := connection.RequireTrust(); err != nil {
-					return "", nil, err
+					return serviceTarget{}, err
 				}
 				base, err := cli.ownerServiceContext()
 				if err != nil {
-					return "", nil, err
+					return serviceTarget{}, err
 				}
 				base.Context.AccessKind = domain.AccessRemote
 				base.Context.OwnerEndpoint = connection.Destination
 				base.Context.OwnerYardName = "default"
-				cli.serviceRemote = &base
-				cli.serviceExpectedOwner = connection.HostID
-				return "default", forwarded, nil
+				return serviceTarget{yard: "default", arguments: forwarded, remote: &base, expectedOwner: connection.HostID}, nil
 			}
 		}
-		return "", nil, fmt.Errorf("service_owner_absent: owner=%s", options.owner)
+		return serviceTarget{}, fmt.Errorf("service_owner_absent: owner=%s", options.owner)
 	}
 	if options.expectedOwner != "" && options.expectedOwner != owner {
-		return "", nil, fmt.Errorf("%w: selected service owner changed", domain.ErrPlanStale)
+		return serviceTarget{}, fmt.Errorf("%w: selected service owner changed", domain.ErrPlanStale)
 	}
 	if definition.Family == command.FamilyService {
 		request, err := parseServiceArguments(forwarded)
 		if err != nil {
-			return "", nil, err
+			return serviceTarget{}, err
 		}
 		declared, err := cli.serviceDefinition(request.id)
 		if err != nil {
-			return "", nil, err
+			return serviceTarget{}, err
 		}
 		if request.action == "register" {
 			if request.yard == "" {
-				return "", nil, domain.UsageError{Cause: errors.New("service register requires --yard NAME")}
+				return serviceTarget{}, domain.UsageError{Cause: errors.New("service register requires --yard NAME")}
 			}
-			return request.yard, forwarded, nil
+			return serviceTarget{yard: request.yard, arguments: forwarded}, nil
 		}
 		if request.action == "install" {
 			record, err := (ownerservice.Registry{Root: filepath.Join(home, "services")}).Resolve(owner, request.id, request.pool)
 			if err == nil {
 				if request.yard != "" && request.yard != record.Yard {
-					return "", nil, domain.ErrPlanStale
+					return serviceTarget{}, domain.ErrPlanStale
 				}
-				return record.Yard, forwarded, nil
+				return serviceTarget{yard: record.Yard, arguments: forwarded}, nil
 			}
 			var absent *ownerservice.ResolutionError
 			if !errors.As(err, &absent) || absent.Code != "service_absent" {
-				return "", nil, err
+				return serviceTarget{}, err
 			}
 			yard := request.yard
 			if yard == "" {
 				if request.pool != "" && request.pool != "default" {
-					return "", nil, errors.New("installing a named pool requires --yard NAME")
+					return serviceTarget{}, errors.New("installing a named pool requires --yard NAME")
 				}
 				yard = declared.InfrastructureService.DefaultYard
 			}
-			return yard, forwarded, nil
+			return serviceTarget{yard: yard, arguments: forwarded}, nil
 		}
 		selection, err := cli.resolveServiceBinding(request.id, forwarded, request.action != "remove")
 		if err != nil {
-			return "", nil, err
+			return serviceTarget{}, err
 		}
-		cli.serviceSelection = selection
-		return selection.Record.Yard, forwarded, nil
+		return serviceTarget{yard: selection.Record.Yard, arguments: forwarded, selection: selection}, nil
 	}
 	selection, err := cli.resolveServiceCommand(definition.Name, forwarded)
 	if err != nil {
-		return "", nil, err
+		return serviceTarget{}, err
 	}
-	cli.serviceSelection = selection
-	return selection.Record.Yard, forwarded, nil
+	return serviceTarget{yard: selection.Record.Yard, arguments: forwarded, selection: selection}, nil
 }
 
 // A prepared service operation may read its context several times. Previously
@@ -438,8 +443,9 @@ func (cli *CLI) resolveServiceContext(yard string, arguments []string) (config.L
 		if definitionErr != nil {
 			return config.Loaded{}, nil, definitionErr
 		}
-		cli.allowResetYard = true
-		loaded, _, err = cli.loadInitContext(yard, true, []string{"--profile", definition.Name})
+		reset := cli.serviceContextReader()
+		reset.allowResetYard = true
+		loaded, _, err = reset.loadInitContext(yard, true, []string{"--profile", definition.Name})
 	}
 	return loaded, nil, err
 }

@@ -190,22 +190,23 @@ func TestResourceOwnerBarrierUsesOnlyCurrentAdmission(t *testing.T) {
 				release()
 			})
 			switch scenario {
-			case "wire":
-				program.resourceWire = "view"
-			case "transport":
-				program.resourceSessionTransport = "fixture transport"
 			case "foreign-home":
 				loaded.Context.Paths.DataHome += "-foreign"
 			case "retired":
 				if err := uninstall.AdvanceOwnerEpoch(home, 0, 1); err != nil {
 					t.Fatal(err)
 				}
-			case "session-prepare", "session-apply":
+			case "wire", "transport", "session-prepare", "session-apply":
 				// Exercise the actual session launch sites, not just the helper.
 				testkit.WriteFile(t, definition.HandlerPath(), []byte("#!/bin/sh\n[ -z \"${SUBYARD_OWNER_LOCK_FD:-}\" ] || exit 71\nprintf '{}\\n'\n"), 0700)
-				if scenario == "session-prepare" {
+				switch scenario {
+				case "wire":
+					_, err = program.resourceSession("view", "").Prepare(context.Background(), loaded, definition, []string{"run"})
+				case "transport":
+					_, err = program.resourceSession("", "fixture transport").Prepare(context.Background(), loaded, definition, []string{"run"})
+				case "session-prepare":
 					_, err = program.resourceService().PrepareMode(context.Background(), loaded, definition, []string{"view"}, "prepare", resources.PrepareTimeout, nil)
-				} else {
+				default:
 					runner := &resources.Operation{Action: resources.Action{Loaded: loaded, Definition: definition, Local: "view", Effect: domain.ActionSession},
 						Service: program.resourceService, Arguments: []string{"view"}}
 					_, _, err = runner.Run(context.Background(), domain.AdapterRequest{Adapter: "resource", Action: "view"}, nil)

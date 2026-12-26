@@ -194,8 +194,6 @@ type callState struct {
 	// invocation; a repair admission is rechecked once after consent.
 	gateAdmitted             *gateAdmission
 	allowResetYard           bool
-	resourceSessionTransport string
-	resourceWire             string
 	fullTeardownRecovery     string
 	localMetadataDiagnostics bool
 
@@ -2846,11 +2844,13 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		operationLoaded := handler.loaded
 		var bootstrap *initBootstrap
 		if operationCLI.declaredServiceCommand(definition) {
-			yard, arguments, selectionErr := operationCLI.selectServiceInvocation(ctx, definition, params.Arguments)
+			target, selectionErr := operationCLI.selectServiceInvocation(ctx, definition, params.Arguments)
 			if selectionErr != nil {
 				return nil, preparationRPCError(definition, selectionErr)
 			}
-			params.Arguments = arguments
+			operationCLI.serviceRemote, operationCLI.serviceExpectedOwner, operationCLI.serviceSelection = target.remote, target.expectedOwner, target.selection
+			yard := target.yard
+			params.Arguments = target.arguments
 			if domain.SafeName(yard) {
 				noteRPCYard(ctx, domain.Context{YardName: yard})
 			}
