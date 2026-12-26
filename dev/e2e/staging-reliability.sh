@@ -985,7 +985,7 @@ GOSTAGINGOWNER
     id dev >/dev/null 2>&1 || useradd --uid 1001 --create-home --shell /bin/bash dev
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::Retries=5 update -qq
-    apt-get -o Acquire::Retries=5 install -y -qq openssh-server git python3
+    apt-get -o Acquire::Retries=5 install -y -qq openssh-server git jq python3
   '
   outer_exec sh -eu -c '
     test "$(id -u dev)" = 1001
