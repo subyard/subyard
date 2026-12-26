@@ -15,11 +15,9 @@
 /config/profiles/*.env
 /config/profiles/*/profile.env
 
-# Staging zones: per-zone config + secret contract may name host paths / mark a real bot,
-# so the live files stay host-only. The .example templates ARE committed.
-/config/staging/*.conf
-/config/staging/*.env
-!/config/staging/*.example
+# Old checkouts may still hold staging and QA pool secrets of the removed openclaw profile.
+/config/staging/
+/config/qa-pool/
 
 # Production credential fingerprints (sha256 hashes only, no secret values) the staging
 # prod-guard refuses against — operator-specific, host-only.
@@ -28,11 +26,6 @@
 # Generated Python bytecode.
 __pycache__/
 *.py[co]
-
-# QA credential broker: the role secrets, the bot-token pool, and the (host-path-naming)
-# broker.conf stay host-only. Only the *.example templates are committed.
-/config/qa-pool/*
-!/config/qa-pool/*.example
 
 # Frozen release acceptance payload (created only in disposable source snapshots).
 /.subyard-acceptance/

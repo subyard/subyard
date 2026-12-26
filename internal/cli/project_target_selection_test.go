@@ -74,6 +74,22 @@ func TestProjectTargetAdmissionRequiresActiveProfileAndRetainsShutdown(t *testin
 	if _, err := program.projects().BeginMutation(context.Background(), execution); err == nil || !strings.Contains(err.Error(), "not active") {
 		t.Fatalf("deselection after consent=%v", err)
 	}
+
+	// A target whose profile this release removed can still be stopped and removed.
+	if err := os.RemoveAll(filepath.Join(root, "config/profiles/sample")); err != nil {
+		t.Fatal(err)
+	}
+	fixture.Write(filepath.Join(root, "config/retired-components.json"), `{"schema_version":1,"components":[{"kind":"profile","id":"sample"}]}`, 0o644)
+	program = fixture.New(Options{})
+	if loaded, err = program.loadContext("default"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"up", "down", "remove"} {
+		_, err := program.prepareProjectExecution(context.Background(), loaded, command.Definition{Name: name}, []string{"Demo"}, true, false)
+		if (err != nil) != (name == "up") || err != nil && !strings.Contains(err.Error(), `target "sample" was removed from Subyard`) {
+			t.Fatalf("%s with a removed target: %v", name, err)
+		}
+	}
 }
 
 func TestProjectAndPresetReadersRejectUnsafePackageSources(t *testing.T) {

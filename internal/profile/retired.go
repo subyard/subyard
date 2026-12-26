@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/blang/semver/v4"
+
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/observation"
 )
@@ -22,9 +24,15 @@ type RetiredComponent struct {
 	Settings     []string               `json:"settings,omitempty"`
 	AdoptionKeys []string               `json:"adoption_keys,omitempty"`
 	Route        *RetiredComponentRoute `json:"route,omitempty"`
-	// GuestCleanup names a guest Python program under config/ that removes what
-	// the removed component left in its namespace: "assess" exits 10 while work remains.
+	// GuestCleanup names a guest Python program under config/ that removes or
+	// stops what the removed component left: "assess" exits 10 while work remains.
 	GuestCleanup string `json:"guest_cleanup,omitempty"`
+	// LastShipped is the last release that ships the component and can start it
+	// again: a guest is assessed anew when an update leaves such a release.
+	LastShipped string `json:"last_shipped,omitempty"`
+	// Consumers keep stored credentials of the removed component manageable:
+	// their files are never written again and go with the credential.
+	Consumers []Consumer `json:"consumers,omitempty"`
 }
 
 type RetiredComponentRoute struct {
@@ -89,6 +97,14 @@ func LoadRetired(root string) ([]RetiredComponent, error) {
 		}
 		if component.GuestCleanup != "" && !retiredGuestCleanup.MatchString(component.GuestCleanup) {
 			return nil, errors.New("invalid retired guest cleanup")
+		}
+		if component.LastShipped != "" {
+			if _, err := semver.Parse(component.LastShipped); err != nil {
+				return nil, fmt.Errorf("invalid last shipped release: %w", err)
+			}
+		}
+		if _, err := (Definition{SchemaVersion: 1, Name: component.ID, Consumers: component.Consumers}).Metadata(); err != nil {
+			return nil, fmt.Errorf("invalid retired credential consumer: %w", err)
 		}
 		for _, key := range component.AdoptionKeys {
 			if !strings.HasPrefix(key, "user.subyard.") || !textSafe(key) || strings.ContainsAny(key, " \t\r\n") {

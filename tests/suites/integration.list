@@ -15,6 +15,7 @@ remote-projects.sh
 vscode-remote-maintenance.sh
 lifecycle-guard.sh
 teardown-session.sh
+credential-consumers.sh
 yard-keys.sh
 yard-remote.sh
 yard-shell.sh

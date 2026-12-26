@@ -65,10 +65,6 @@ Profile resources (long-lived in-yard services; run 'yard <cmd> -h' for each):
             verbs: up connect is-up status pair sync update restart logs down
   dashboard Hermes browser route
             verbs: up is-up status down
-  qa-pool   QA bot pool (in-yard credential broker)
-            verbs: up seed expose status logs smoke down destroy
-  staging   Live staging gateway zone (isolated from prod)
-            verbs: up start stop status logs shell down destroy list
   orca      Orca remote server
             verbs: up is-up status pair restart sync logs down remove
 
@@ -175,10 +171,6 @@ Profile resources (long-lived in-yard services; run 'yard <cmd> -h' for each):
             verbs: up connect is-up status pair sync update restart logs down
   dashboard Hermes browser route
             verbs: up is-up status down
-  qa-pool   QA bot pool (in-yard credential broker)
-            verbs: up seed expose status logs smoke down destroy
-  staging   Live staging gateway zone (isolated from prod)
-            verbs: up start stop status logs shell down destroy list
   orca      Orca remote server
             verbs: up is-up status pair restart sync logs down remove
 
@@ -266,8 +258,6 @@ xray
 emu
 herdr
 dashboard
-qa-pool
-staging
 orca
 --- stderr
 --- effects

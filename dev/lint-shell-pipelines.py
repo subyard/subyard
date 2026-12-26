@@ -12,8 +12,6 @@ HISTORICAL = {
 }
 ALLOW = {
     # Deliberate bounded reads in explicit POSIX sh invocations.
-    "config/profiles/openclaw/resources/qa-bot-broker/handler.sh":
-        """yexec sh -c 'umask 077; { openssl rand -hex 32 2>/dev/null || tr -dc "a-f0-9" </dev/urandom | head -c 64;""",
     "dev/e2e/staging-reliability.sh":
         "outer_exec sh -eu -c 'incus version; qemu-system-x86_64 --version | head -n 1;",
 }

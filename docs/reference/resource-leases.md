@@ -2,8 +2,8 @@
 
 `resource-lease/v1` is the observable contract for resource-owned lease adapters.
 It does not introduce a shared broker or move profile lifecycle enforcement into
-core. The Android emulator pool and OpenClaw staging bot expose the same `lease`
-projection alongside their existing fields and protocols.
+core. The Android emulator pool exposes the `lease` projection alongside its existing
+fields and protocol.
 
 Each projection contains these fields:
 
@@ -40,8 +40,8 @@ Reuse requires the owning adapter to confirm the old worker stopped. Failed or
 unconfirmed stop retains the resource outside admission.
 
 Every successful new allocation advances the retained fence, including after
-release and process restart. An idempotent acquire of the same active staging
-reservation retains its fence. One monotonic generation is sufficient; adapters
+release and process restart. An idempotent acquire of the same active allocation
+retains its fence. One monotonic generation is sufficient; adapters
 may use generation plus epoch when their domain requires both. Clients must
 capture the allocation's authority and fence. A stale renew, release, stop or
 delayed launch must never change a successor. A matching release may be
@@ -94,36 +94,5 @@ seconds without an answer, a lost connection, because provisioning restarts the 
 cannot take a second slot: the pool refuses a credential that already has one. Requester loss cancels
 admission.
 
-OpenClaw's staging payload `status` and both staging CLI status views use
-`resource_type=staging-bot`, the configured bot lease key as `resource_id`,
-`slot_id=null`, the retained `epoch` as `generation`, and owner attribution
-`{zone, kind}`. Existing `holder`, `kind`, `epoch` and Unix `expires` fields remain
-alongside the projection for allocated leases. Missing state is `available`,
-unexpired state is `held`, expired state is `draining`, and malformed retained
-state is `quarantined`. Gateway readiness is reported separately by the CLI.
-Changing expiry is intentionally excluded from exact operation-plan binding;
-holder, kind and epoch still bind the plan.
-
-The staging wire results preserve `OK`, `BUSY` and `PREEMPT`; `PREEMPT` includes
-the captured holder and epoch and authorizes no takeover by itself. `STALE`
-identifies retained expired authority. An ephemeral client stops the captured
-canonical worker and confirms its process group stopped under the existing shared inode lock
-before releasing that generation and attempting normal admission. Unconditional
-force replacement is refused. Launch also checks its captured epoch and TTL
-under that lock and records private process identity for stop verification. Legacy
-workers without that identity require container stop/removal. An expired lease requires explicit confirmed stop before reuse.
-Heartbeat renew and cleanup compare both holder and epoch. Release of a live
-gateway is refused by the in-yard client; use stop instead. Container down or
-removal checks the captured holder and epoch and retains the same lease lock
-through the container operation, staged-data cleanup and owned lease release.
-A stale host operation cannot stop a successor that acquired in the meantime.
-
-`sy-stage reserve` and `restart` accept `--wait SECONDS` in the range 0..3600,
-defaulting to immediate admission. They wait only for another active ephemeral
-holder (`BUSY`); expired state, malformed state, failed preemption and transport
-errors fail immediately. SIGINT/SIGTERM cancel waiting. The host staging CLI
-remains fail-fast and performs no implicit retry.
-
-Owning regression coverage lives in Android's `android-pool-test.py` and
-OpenClaw's `staging-lease.sh`, `openclaw-resource-protocol.sh` and
-`staging-exact.sh`. Physical worker lifecycle remains an owning profile VM gate.
+Owning regression coverage lives in Android's `android-pool-test.py`. Physical worker
+lifecycle remains an owning profile VM gate.

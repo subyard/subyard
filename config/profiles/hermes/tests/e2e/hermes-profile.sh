@@ -164,7 +164,7 @@ YARD_BIN="$(release_candidate_install "$ROOT" "$STATE")"
 printf 'hermes candidate release-preflight=PASS\n'
 {
   printf '%s\n' \
-    'ENVIRONMENT_PROFILES=openclaw' \
+    'ENVIRONMENT_PROFILES=android' \
     'CODING_TOOL_INTEGRATIONS=claude' \
     'YARD_CAPABILITIES=android' \
     'YARD_CAPS=fuse' \

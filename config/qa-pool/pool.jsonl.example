@@ -1,3 +1,0 @@
-{"_comment":"Fill a mode-0600 copy, import it with yard keys, and materialize qa-pool. One object per line: {kind,payload,note?}. Never use production bots."}
-{"kind": "telegram", "note": "staging-bot-1", "payload": {"groupId": "-1001234567890", "driverToken": "<DRIVER_BOT_TOKEN_1>", "sutToken": "<SUT_BOT_TOKEN_1>"}}
-{"kind": "telegram", "note": "staging-bot-2", "payload": {"groupId": "-1001234567890", "driverToken": "<DRIVER_BOT_TOKEN_2>", "sutToken": "<SUT_BOT_TOKEN_2>"}}

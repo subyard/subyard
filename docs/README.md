@@ -39,10 +39,6 @@ choices that widen it.
 - [Control-plane reference](control-plane.md) — current command, adapter, reconciliation and extension
   contracts.
 
-The shipped [OpenClaw L1 guide](../config/profiles/openclaw/openclaw-l1.md) documents that profile's
-build and test lane. Profile-specific resources such as OpenClaw staging remain part of their owning
-profile rather than a generic Subyard service.
-
 ## References
 
 - [Decisions and glossary](reference/decisions-and-glossary.md) — current accepted decisions,

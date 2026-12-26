@@ -100,9 +100,8 @@ Declarations naming Docker, Incus or LXD control sockets are rejected through bo
 Choose the execution boundary to match the workload:
 
 - The fast lane uses project containers for cooperating builds and ordinary tests. Shared
-  dependency caches are disposable shared state. OpenClaw's supported wrappers and participating
-  images coordinate operations through the same lock; custom tools must use its `sy-cache`
-  helper or keep private caches. A writable shared cache is not protection from deliberate deletion.
+  dependency caches are disposable shared state. A profile that shares a writable cache owns its
+  lock; tools that do not take that lock must keep private caches. A writable shared cache is not protection from deliberate deletion.
 - Serialized operations use the owning cache lock or [resource lease](reference/resource-leases.md).
   Destructive maintenance excludes installs, and stale leases cannot release or stop a successor.
   SDK maintenance and emulator state remain under their owning profile's locks and lifecycle.

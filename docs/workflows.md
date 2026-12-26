@@ -245,18 +245,6 @@ and stops the pair while preserving its disks. The broker API is limited to that
 lease lifecycle.
 Follow the ownership, allocation, and recovery rules in the [Agent E2E VM pool guide](test-vms.md).
 
-OpenClaw's `yard staging start|status|stop` resource is likewise owned by the OpenClaw profile: it is
-an opt-in staging gateway isolated from production. The same profile owns `yard qa-pool`, an in-yard
-credential broker that leases distinct staging test bots to concurrent OpenClaw QA runs. These
-commands require the OpenClaw profile's prerequisites and resource configuration. The shipped
-[OpenClaw L1 guide](../config/profiles/openclaw/openclaw-l1.md) covers that profile's build and test
-lane. The staging zone's `GATEWAY_CMD` selects the application's launcher explicitly. The default
-`scripts/vasily gateway run` is a legacy compatibility preset; a sibling checkout is not required
-by Subyard. Set the zone configuration under `overrides/host/staging/<zone>.conf` to use another
-compatible command, with its own source/image and staging configuration. The profile's disposable
-VM acceptance uses a synthetic gateway to verify fingerprint guards, start/stop and lease cleanup;
-real application/provider checks require their declared external inputs.
-
 Use [`yard keys`](keys.md) for selected static staging and QA credentials. The ledger stays on the
 owner host and materializes only an authorized consumer file; it does not synchronize coding-agent
 OAuth or session stores.

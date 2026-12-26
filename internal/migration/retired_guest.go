@@ -28,6 +28,7 @@ const (
 // retiredGuestGroups are the closed plan lines a cleanup may report pending.
 var retiredGuestGroups = map[string]string{
 	"containers":     "remove the %s containers",
+	"running":        "stop the running %s containers; the containers and their data stay",
 	"networks":       "remove the %s networks",
 	"volumes":        "remove the %s volumes",
 	"images":         "remove the %s images no container uses",
@@ -52,10 +53,12 @@ func retiredGuestProgram(repositoryRoot, script string) ([]byte, error) {
 }
 
 // The guest reports a recorded setting someone changed as "kept AGENT KEY" and
-// an agent directory it would not follow as "refused AGENT".
+// an agent directory it would not follow as "refused AGENT". What it keeps for
+// the operator to delete is "left container NAME", "left data PATH" or "left service NAME".
 var (
 	retiredKeptSetting = regexp.MustCompile(`^kept (claude|codex) ([A-Za-z0-9_.-]{1,64})$`)
 	retiredRefusedHome = regexp.MustCompile(`^refused (claude|codex)$`)
+	retiredLeft        = regexp.MustCompile(`^left (container|data|service) ([A-Za-z0-9/][A-Za-z0-9/._-]{0,127})$`)
 	retiredUser        = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 )
 
@@ -64,6 +67,8 @@ type retiredGuestReport struct {
 	Groups  []string // pending groups; after apply, the groups left outside the approved ones
 	Kept    []string // "agent key" of recorded settings someone changed
 	Refused []string // agents whose settings sit behind a symbolic link
+	// Left is what the cleanup keeps for the operator, by kind.
+	Left map[string][]string
 }
 
 // runRetiredGuestCleanup runs one removed component's declared guest cleanup as
@@ -110,6 +115,12 @@ func runRetiredGuestCleanup(ctx context.Context, executor ports.InstanceExecutor
 			}
 			if match := retiredRefusedHome.FindStringSubmatch(line); match != nil && !slices.Contains(report.Refused, match[1]) {
 				report.Refused = append(report.Refused, match[1])
+			}
+			if match := retiredLeft.FindStringSubmatch(line); match != nil && !slices.Contains(report.Left[match[1]], match[2]) {
+				if report.Left == nil {
+					report.Left = map[string][]string{}
+				}
+				report.Left[match[1]] = append(report.Left[match[1]], match[2])
 			}
 		}
 		if pending && len(report.Groups) == 0 {

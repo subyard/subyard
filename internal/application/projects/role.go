@@ -32,6 +32,9 @@ func ValidateTarget(root string, loaded config.Loaded, target string) error {
 	if loaded.Context.AccessKind == domain.AccessRemote {
 		return nil
 	}
+	if loaded.Catalog.RetiredProfile(target) {
+		return fmt.Errorf("the profile of project target %q was removed from Subyard, so its environment can only be stopped or removed; to work in the yard itself, add the project again without --target", target)
+	}
 	if !slices.Contains(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]), target) {
 		return fmt.Errorf("project target %q is not active on yard %q", target, loaded.Context.YardName)
 	}

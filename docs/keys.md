@@ -71,9 +71,9 @@ yard init
 yard host add me@srv1        # srv1 already runs its own yard init
 yard keys trust @srv1        # the HostID shown by yard host list
 
-yard keys import ~/.config/subyard/secrets/legacy/staging/canonical.env --dry-run
-yard keys import ~/.config/subyard/secrets/legacy/staging/canonical.env
-yard keys materialize canonical
+yard keys import ~/.config/subyard/secrets/legacy/staging.env --dry-run
+yard keys import ~/.config/subyard/secrets/legacy/staging.env
+yard keys materialize --all
 yard keys status
 ```
 
@@ -85,8 +85,7 @@ import keeps the legacy source; verify the materialized consumer and its service
 removing that duplicate. Secret input otherwise comes from a silent TTY, stdin, or `--file`, never an
 argument or environment variable. The plan of `add`, `import`, `rotate` and `resolve --rotate` names
 the classification and every host that can read the new value. A desktop client gives a typed value to
-the same plans over the [protected-input stream](../api/yard-rpc/v1/README.md#protected-input). The OpenClaw profile declares `staging-env`, `qa-secrets` and `qa-pool`, preserving their generated
-staging and QA paths. The GitHub profile owns `github-app-key`. That consumer requires zone `global`
+the same plans over the [protected-input stream](../api/yard-rpc/v1/README.md#protected-input). The GitHub profile owns `github-app-key`. That consumer requires zone `global`
 and materializes App ID, installation ID and PEM together at
 `$SUBYARD_KEYS_CONSUMER_ROOT/github/connection.json` for the owner-side
 [GitHub broker](github.md); it never delivers the connection into a yard. Both explicit and automatic
@@ -94,9 +93,13 @@ sync transfer the complete connection as encrypted data. Interactive `yard init`
 identifiers and PEM path in one confirmed setup; trusted peers restore them without reentering the
 identifiers. Ordinary init also migrates a protected legacy local JSON and key-only entry while
 preserving local-only scope. Broad `.codex`, `.claude` and OAuth credential paths are rejected.
-The OpenClaw profile also excludes mutable staging-runner credentials through its shipped
-`credential_import_exclusions`: a canonical source containing both `/srv/staging/` and `/creds/`
-is rejected before any contents are read.
+A profile can also exclude source paths through its shipped
+[`credential_import_exclusions`](control-plane.md#profile-resources): a matching canonical source is rejected before any contents are read.
+
+A credential whose consumer belonged to a removed profile, such as `staging-env`, `qa-secrets` and
+`qa-pool` of the removed `openclaw`, stays encrypted in the ledger. It still syncs, rotates and is
+listed, but no command writes its file any more, and new credentials cannot use the consumer. A file
+written earlier stays until `yard keys delete` or `yard keys revoke` removes it with the credential.
 
 ## Merge and recovery rules
 
@@ -146,7 +149,8 @@ applies the new assignment, its consumer stays stopped and its start guard passe
 `SUBYARD_KEYS_AUTHORITY_MAX_AGE` (1 hour by default) after its last authority exchange.
 A rerun needs a trusted active route to the previous host. When that host is gone for good, rotate the
 value at its source, since that host may still hold it, and move the credential to another yard.
-Supported `yard staging start` fails closed without a fresh authority grant. This is cooperative control-
+A resource that uses an exclusive credential checks its authority grant before it starts and fails
+closed without a fresh one. This is cooperative control-
 plane fencing; a manually kept-alive process on a compromised or partitioned host requires an external
 epoch-checking proxy or distinct pool identity.
 

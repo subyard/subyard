@@ -91,6 +91,7 @@ type Config struct {
 type Runtime struct {
 	config           Config
 	consumers        []profile.Consumer
+	retiredConsumers []profile.Consumer // of removed profiles; stored credentials still name them
 	consumerOwners   map[string]profile.Definition
 	importExclusions [][]string
 	env              map[string]string
@@ -210,6 +211,13 @@ func New(config Config) (*Runtime, error) {
 			runtime.consumers = append(runtime.consumers, consumer)
 			runtime.consumerOwners[consumer.ID] = definition
 		}
+	}
+	retired, err := profile.LoadRetired(config.RepositoryRoot)
+	if err != nil {
+		return nil, err
+	}
+	for _, component := range retired {
+		runtime.retiredConsumers = append(runtime.retiredConsumers, component.Consumers...)
 	}
 	runtime.idDirectory = filepath.Join(config.Root, "identity")
 	runtime.ageIdentity = filepath.Join(runtime.idDirectory, "age.txt")
