@@ -132,19 +132,20 @@ func (rpcPlanYardData) Execute(_ context.Context, _ domain.Context, request port
 // are parsed, because it lacks a configuration source or pinned credential tools; every other
 // form plans completely. Keyed by fixture name, for current and released fixtures alike.
 var rpcPlanRequestsInPreparation = map[string]string{
-	"request-plan-config-sync-connect":  "configuration source checkout must not overlap",
-	"request-plan-config-set-pull":      "no source is registered",
-	"request-plan-config-sync-pull":     "no source is registered",
-	"request-plan-config-sync-push":     "no source is registered",
-	"request-plan-keys-sync":            "pinned SOPS is missing",
-	"request-plan-keys-trust":           "pinned SOPS is missing",
-	"request-plan-keys-untrust":         "pinned SOPS is missing",
-	"request-plan-keys-auto-sync-pause": "pinned SOPS is missing",
-	"request-plan-keys-resolve-choose":  "pinned SOPS is missing",
-	"request-plan-access-add":           "this host's own SSH key",
-	"request-plan-access-revoke":        "this host's own SSH key",
-	"request-plan-host-remove":          `OwnerHost "owner-b" is not registered`,
-	"request-plan-host-repair":          `OwnerHost "owner-b" is not registered`,
+	"request-plan-config-sync-connect":        "configuration source checkout must not overlap",
+	"request-plan-config-set-pull":            "no source is registered",
+	"request-plan-config-sync-pull":           "no source is registered",
+	"request-plan-config-sync-pull-set-aside": "no source is registered",
+	"request-plan-config-sync-push":           "no source is registered",
+	"request-plan-keys-sync":                  "pinned SOPS is missing",
+	"request-plan-keys-trust":                 "pinned SOPS is missing",
+	"request-plan-keys-untrust":               "pinned SOPS is missing",
+	"request-plan-keys-auto-sync-pause":       "pinned SOPS is missing",
+	"request-plan-keys-resolve-choose":        "pinned SOPS is missing",
+	"request-plan-access-add":                 "this host's own SSH key",
+	"request-plan-access-revoke":              "this host's own SSH key",
+	"request-plan-host-remove":                `OwnerHost "owner-b" is not registered`,
+	"request-plan-host-repair":                `OwnerHost "owner-b" is not registered`,
 }
 
 // rpcPlanRequestFixtures lists operation.plan request fixtures from the current contract and the

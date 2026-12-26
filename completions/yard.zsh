@@ -177,7 +177,7 @@ _yard() {
                     '--yes[skip confirmation]' '--help[show help]'
                   ;;
                 status) _arguments '--offline[use cached refs only]' '--help[show help]' ;;
-                pull) _arguments '--apply[refresh affected running yards]' '--yes[skip confirmation]' '--help[show help]' ;;
+                pull) _arguments '--set-aside[keep local changes under a name and take the shared version]' '--apply[refresh affected running yards]' '--yes[skip confirmation]' '--help[show help]' ;;
                 push)
                   _arguments '(-m --message)'{-m,--message}'[commit message]:message:' \
                     '--apply[refresh affected running yards]' \

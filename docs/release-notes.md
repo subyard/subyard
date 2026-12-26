@@ -160,13 +160,17 @@
   older Node. Run `yard provision subyard-dev` to get it in an existing yard. The distribution's package stays
   installed, and a Node 24 or newer in `/usr/local` that another profile installed is kept.
 
+### Telemetry of emulator and test-VM leases
+
+- On a busy machine, telemetry no longer loses which agent run used an emulator or test-VM lease.
+
 ### Herdr, Orca and Android commands for a remote yard
 
 - `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
   with `exact resource mutations require a v2 native plan`.
 - `yard herdr sync` and `yard orca sync` now show their steps and check the result. They still ask for
-  no confirmation. If something else changes the projects during `orca sync`, it can stop with a stale
-  plan; repeat it.
+  no confirmation. If the project list changes while `orca sync` runs, it can stop and ask you to run it
+  again.
 
 ### Yard RPC: apps of a yard and their clients
 
@@ -278,6 +282,9 @@
 - `yard config set --git --pull` and `config unset --git --pull` save a setting when other hosts have
   published changes: one plan shows the commits and settings that you receive and then your change.
   Without `--pull`, the change is still refused until you run `yard config sync pull`.
+- `yard config sync pull --set-aside` takes the shared version when the local configuration checkout has
+  its own commits or uncommitted files. It first keeps them on this host under a name such as
+  `set-aside/2026-12-24`; nothing is deleted or sent. `yard config sync status` lists the names.
 - `yard config set SETTING VALUE --git` now refuses the same values as a local save, such as an
   unknown or retired integration. `config unset --git` still removes such a value.
 - Commits that Subyard writes to the configuration repository now end with a `Subyard-Host: HOSTID`

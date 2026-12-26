@@ -62,7 +62,7 @@ class ReconcileTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
             report = self.run_sync()
         self.assertFalse(report["ready"])
-        self.assertIn("plan_stale", " ".join(report["errors"]))
+        self.assertIn("changed while the command ran", " ".join(report["errors"]))
         self.assertFalse(any(method not in ("repo.list", "projectGroup.list", "folderWorkspace.list")
                              for method, _ in self.rpc.calls))
 
@@ -74,7 +74,7 @@ class ReconcileTests(unittest.TestCase):
         self.rpc.calls.clear()
         with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
             report = self.run_sync()
-        self.assertIn("plan_stale", " ".join(report["errors"]))
+        self.assertIn("changed while the command ran", " ".join(report["errors"]))
         self.assertFalse(any(method not in ("repo.list", "projectGroup.list", "folderWorkspace.list")
                              for method, _ in self.rpc.calls))
 
@@ -161,7 +161,7 @@ class ReconcileTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
                     report = known_sync(True)
                 self.assertFalse(report["ready"])
-                self.assertIn("plan_stale", " ".join(report["errors"]))
+                self.assertIn("changed while the command ran", " ".join(report["errors"]))
                 self.assertFalse(any(method not in ("repo.list", "projectGroup.list", "folderWorkspace.list")
                                      for method, _ in rpc.calls))
 
@@ -225,7 +225,7 @@ class ReconcileTests(unittest.TestCase):
                     report = sync(True)
                 self.assertTrue(report["ready"], report["errors"])
                 self.assertEqual(report["catalogDigest"], approved)
-                self.assertNotIn("plan_stale", " ".join(report["errors"]))
+                self.assertNotIn("changed while the command ran", " ".join(report["errors"]))
 
     def test_exact_scope_does_not_prune_record_appearing_after_first_write(self):
         self.assertTrue(self.run_sync()["ready"])
@@ -240,7 +240,7 @@ class ReconcileTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
             report = self.run_sync()
         self.assertFalse(report["ready"])
-        self.assertIn("plan_stale", " ".join(report["errors"]))
+        self.assertIn("changed while the command ran", " ".join(report["errors"]))
         self.assertIn(new_record, self.rpc.repos)
         self.assertFalse(any(method == "repo.rm" and params["repo"] == "id:newly-appeared"
                              for method, params in self.rpc.calls))
@@ -268,7 +268,7 @@ class ReconcileTests(unittest.TestCase):
                 self.rpc.after = lose_checkout
                 with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
                     applied = self.run_sync()
-                self.assertIn("plan_stale: unapproved Orca cleanup repository", applied["errors"])
+                self.assertIn("the Orca project list changed while the command ran; run it again", applied["errors"])
                 self.assertIn(record, self.rpc.repos)
 
     def test_known_root_disappearing_during_binding_observation_fails_before_writes(self):

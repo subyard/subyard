@@ -102,7 +102,9 @@ EOF
 }
 
 telemetry_correlation() {
-  local phase="$1" helper=/usr/local/lib/subyard-telemetry/broker-correlation.py bastion="${SUBYARD_E2E_BASTION_IDENTITY:-}"
+  # The helper's exit means that it stored the registration or recorded why not.
+  # Only a stuck helper reaches the guard; telemetry never fails the lease.
+  local rc=0 phase="$1" helper=/usr/local/lib/subyard-telemetry/broker-correlation.py bastion="${SUBYARD_E2E_BASTION_IDENTITY:-}"
   [ -n "${SUBYARD_AGENT_RUN_ID:-}" ] && [ -n "${SUBYARD_TELEMETRY_DATA_DIR:-}" ] || return 0
   # The observer runs elsewhere: record a separately granted bastion key by absolute path,
   # and only when it differs from the controller key, so older collectors accept the route.
@@ -120,7 +122,11 @@ telemetry_correlation() {
     '{kind:"vm",phase:$phase,owner_id:$owner,yard_id:$yard,project_id:$project,correlation_id:$run,
       slot_id:$slot,resource_generation:$generation,lease_epoch:$epoch,transport:({script:$script,yard:$owner,state_dir:$state,yard_state_dir:$yard_state,identity:$identity,route:$route,route_config:$route_config}
         + if $bastion_identity == "" then {} else {bastion_identity:$bastion_identity} end)}' \
-    | timeout 1 python3 -B "$helper" >/dev/null 2>&1 || true
+    | timeout 10 python3 -B "$helper" >/dev/null 2>&1 || rc=$?
+  # Only the held registration links the lease.
+  if [ "$rc" = 124 ] && [ "$phase" = held ]; then
+    printf '%s\n' 'agent-e2e: the VM lease works, but telemetry did not answer and will not link it to this agent run' >&2 || true
+  fi
 }
 
 resolve_workspace_attribution() {
