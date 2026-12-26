@@ -1,9 +1,11 @@
 # Managed by Subyard git-fetch profile.
 [Unit]
-Description=Fetch managed yard repositories every five minutes
+Description=Fetch managed yard repositories about every ten minutes
 [Timer]
 OnBootSec=5min
 OnUnitInactiveSec=5min
+# Averages ten minutes between cycles. Installed releases accept only the 5min values above.
+RandomizedDelaySec=10min
 AccuracySec=1s
 Unit=subyard-git-fetch.service
 [Install]

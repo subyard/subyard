@@ -30,6 +30,11 @@
   after a restart in between, and starts again the ones that ran.
 - `yard bind` after a crash of the same `yard bind` continues at once instead of refusing for up to six hours.
 
+### Background Git fetch
+
+- The `git-fetch` profile now fetches each repository about every ten minutes instead of every five. An
+  enabled yard changes with the update, and rollback restores the old interval.
+
 ### Agent downloads
 
 - Installing OpenCode, ccusage or the Node of the `openclaw` profile no longer fails when the download
