@@ -691,6 +691,10 @@ func (runtime Runtime) instanceConverged(ctx context.Context, diagnostics *[]str
 			return false, nil
 		}
 	}
+	// An init interrupted before the end of the first boot: this stage finishes it.
+	if application.InstanceNeverInitialized(state.Instance) && state.Instance.Config["user.subyard.disk_tmp"] != "v1" {
+		return false, nil
+	}
 	if want := runtime.environmentValue("VM_CPU_WEIGHT"); want != "" && state.Instance.LocalConfig["user.subyard.vm_cpu_weight"] != want {
 		return false, nil
 	}
