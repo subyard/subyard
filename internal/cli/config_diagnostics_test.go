@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -18,32 +18,6 @@ import (
 
 type diagnosticStatusPlatform struct {
 	*appliedSelectionPlatformFixture
-}
-
-func TestConfigContentDifferenceKeepsSensitiveValuesOutOfRows(t *testing.T) {
-	for _, test := range []struct {
-		name             string
-		file, desiredSet bool
-		before, after    string
-		kind             domain.ConfigurationDifferenceKind
-	}{
-		{"removed scalar", false, false, "installed-digest", "", domain.ConfigurationSensitive},
-		{"removed file", true, false, "installed-digest", "", domain.ConfigurationSensitive},
-		{"changed scalar", false, true, "installed-digest", "desired-digest", domain.ConfigurationSensitive},
-		{"unreadable file", true, true, "installed-digest", "", domain.ConfigurationContentUnknown},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			row := configContentDifference(domain.ConfigurationDifference{
-				Name: "SECRET", Installed: "private-before", Desired: "private-after", InstalledSet: true, DesiredSet: test.desiredSet,
-			}, config.SettingDefinition{Sensitive: true}, test.file, test.before, test.after)
-			if row.Kind != test.kind || row.Installed != "" || row.Desired != "" {
-				t.Fatalf("sensitive row: %#v", row)
-			}
-			if test.kind == domain.ConfigurationSensitive && row.Value() != "changed" {
-				t.Fatalf("known sensitive difference = %q", row.Value())
-			}
-		})
-	}
 }
 
 func (*diagnosticStatusPlatform) ObserveProfileRuntimeDiagnostics(context.Context) (map[string]ports.RuntimeObservation, error) {
@@ -60,7 +34,7 @@ func TestConfigSettingDiagnosticUsesAppliedSnapshot(t *testing.T) {
 	platform.settings["DEV_USER"] = "dev"
 	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName: {Status: "Running"}}}
 	cli := &CLI{options: Options{RepositoryRoot: root, InitPlatform: platform, Incus: incus}}
-	diagnostic, err := cli.configInstalledDiagnostic(context.Background(), configTarget{Name: "default", Loaded: loaded}, "running")
+	diagnostic, err := cli.settingsService().Diagnose(context.Background(), settings.Target{Name: "default", Loaded: loaded}, settings.Assessment{State: "running"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +53,7 @@ func TestConfigAssessmentKeepsIndependentDriftAfterSourceFailure(t *testing.T) {
 	source := filepath.Join(testkit.TempDir(t), "config")
 	writeConfigCommandFile(t, source, "model = 'example'\n")
 	loaded.Environment["AGENT_codex_CONFIG"] = source
-	assets, err := effectiveConfigAssets(loaded)
+	assets, err := settings.EffectiveAssets(loaded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +73,7 @@ func TestConfigAssessmentKeepsIndependentDriftAfterSourceFailure(t *testing.T) {
 	platform.settings["DEV_USER"] = "before"
 	platform.settings["AGENT_codex_COMMAND"] = "before-command"
 	program := &CLI{options: Options{RepositoryRoot: root, Incus: incus, Executor: incus, InitPlatform: platform, Stdout: &stdout, Stderr: &stderr}}
-	_, err = program.configStatus(context.Background(), []configTarget{{Name: "default", Loaded: loaded}}, true)
+	_, err = program.configStatus(context.Background(), []settings.Target{{Name: "default", Loaded: loaded}}, true)
 	if err == nil || !strings.Contains(err.Error(), "claude.config") {
 		t.Fatalf("missing read failure: %v", err)
 	}
@@ -115,7 +89,7 @@ func TestConfigInstalledDiagnosticShowsAppliedEnvironmentProfiles(t *testing.T) 
 	loaded.EnvironmentProfiles.Effective = []string{"sample"}
 	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName: {Status: "Running"}}}
 	program := &CLI{options: Options{Incus: incus, RepositoryRoot: root, InitPlatform: &appliedProfilesPlatformFixture{appliedSelectionPlatformFixture: &appliedSelectionPlatformFixture{initPlatformFixture: newInitPlatformFixture(), settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment)}, known: true}}}
-	diagnostic, err := program.configInstalledDiagnostic(context.Background(), configTarget{Name: "default", Loaded: loaded}, "running")
+	diagnostic, err := program.settingsService().Diagnose(context.Background(), settings.Target{Name: "default", Loaded: loaded}, settings.Assessment{State: "running"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +128,7 @@ func TestMaterializationReportsIndependentSourceFailures(t *testing.T) {
 	loaded.Environment["CODING_TOOL_INTEGRATIONS"] = "claude codex"
 	loaded.Environment["AGENT_claude_CONFIG"] = "/unavailable-one"
 	loaded.Environment["AGENT_codex_CONFIG"] = "/unavailable-two"
-	_, _, _, err := materializationDesired(configTarget{Name: "default", Loaded: loaded}, true, func(asset config.MaterializedAsset) ([]byte, error) {
+	_, _, _, err := settings.DesiredMaterialization(settings.Target{Name: "default", Loaded: loaded}, true, func(asset config.MaterializedAsset) ([]byte, error) {
 		return nil, fmt.Errorf("cannot read %s", asset.Source)
 	})
 	if err == nil || !strings.Contains(err.Error(), "claude.config") || !strings.Contains(err.Error(), "codex.config") {
@@ -171,9 +145,14 @@ func TestConfigSettingDiagnosticReportsSamePathContentChange(t *testing.T) {
 	loaded.Environment["AGENT_sample_PROVISION"] = path
 	loaded.Integrations.Effective = []string{"sample"}
 	key := bytes.Repeat([]byte{7}, 32)
-	applied := reconcileruntime.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &reconcileruntime.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}}
+	applied := ports.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &ports.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}}
 	testkit.WriteFile(t, path, []byte("new content"), 0o600)
-	message := domain.FormatConfigurationDiagnostics([]domain.YardConfigurationDiagnostic{configContentDiagnostics(configTarget{Name: "default", Loaded: loaded}, applied)})
+	target := settings.Target{Name: "default", Loaded: loaded}
+	compared, err := (&CLI{}).settingsService().CompareInstalled(target, settings.Target{Loaded: loaded, Installed: &settings.InstalledEvidence{Applied: applied}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := domain.FormatConfigurationDiagnostics([]domain.YardConfigurationDiagnostic{compared})
 	if !strings.Contains(message, "AGENT_sample_PROVISION  content changed") || strings.Contains(message, "old content") || strings.Contains(message, "new content") {
 		t.Fatalf("unexpected diagnostic %q", message)
 	}
@@ -192,9 +171,14 @@ func TestConfigSettingDiagnosticReportsCommittedConfigSourceChange(t *testing.T)
 	if !ok {
 		t.Fatal("missing setting")
 	}
-	applied := reconcileruntime.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &reconcileruntime.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil), Files: map[string]reconcileruntime.IntegrationDiagnosticFile{"AGENT_claude_CONFIG": {Path: path, Digest: config.ConfigurationInputDigest("AGENT_claude_CONFIG", definition.Kind, key, []byte("original"))}}}}
+	applied := ports.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &ports.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil), Files: map[string]ports.IntegrationDiagnosticFile{"AGENT_claude_CONFIG": {Path: path, Digest: config.ConfigurationInputDigest("AGENT_claude_CONFIG", definition.Kind, key, []byte("original"))}}}}
 	testkit.WriteFile(t, path, []byte("changed"), 0o600)
-	message := domain.FormatConfigurationDiagnostics([]domain.YardConfigurationDiagnostic{configContentDiagnostics(configTarget{Name: "default", Loaded: loaded}, applied)})
+	target := settings.Target{Name: "default", Loaded: loaded}
+	compared, err := (&CLI{}).settingsService().CompareInstalled(target, settings.Target{Loaded: loaded, Installed: &settings.InstalledEvidence{Applied: applied}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := domain.FormatConfigurationDiagnostics([]domain.YardConfigurationDiagnostic{compared})
 	if !strings.Contains(message, "AGENT_claude_CONFIG  content changed") {
 		t.Fatalf("unexpected diagnostic %q", message)
 	}

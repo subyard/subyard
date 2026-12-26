@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/shellquote"
@@ -244,7 +245,7 @@ func TestInstalledViewAppliesWithRefusingMode(t *testing.T) {
 		mode    string
 	}{{runtime, configmaterial.ModeApply}, {runtime.WithInstalledConfiguration(), configmaterial.ModeApplyInstalled}} {
 		executor.requests = nil
-		if err := scenario.runtime.applyGuestConfig(context.Background(), file, []byte(`{"managed":1}`), configmaterial.TokenAbsent); err != nil {
+		if err := scenario.runtime.applyGuestConfig(context.Background(), file, []byte(`{"managed":1}`), guestconfig.TokenAbsent); err != nil {
 			t.Fatal(err)
 		}
 		if len(executor.requests) != 1 || executor.requests[0].Command[4] != scenario.mode {

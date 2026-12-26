@@ -205,17 +205,17 @@ type integrationFactWire struct {
 // integrationObservationWire is the inventory program's report before its
 // artifacts and fact keys are resolved against declared values.
 type integrationObservationWire struct {
-	Fingerprint     string                         `json:"fingerprint"`
-	Changed         bool                           `json:"changed"`
-	Pending         bool                           `json:"pending"`
-	Retired         []guestArtifact                `json:"retired"`
-	Adopted         []guestArtifact                `json:"adopted"`
-	Initial         bool                           `json:"initial"`
-	Facts           []integrationFactWire          `json:"facts"`
-	Installed       bool                           `json:"installed"`
-	Selected        []string                       `json:"selected"`
-	AppliedSettings map[string]string              `json:"applied_settings"`
-	Diagnostics     *IntegrationDiagnosticEvidence `json:"diagnostics"`
+	Fingerprint     string                               `json:"fingerprint"`
+	Changed         bool                                 `json:"changed"`
+	Pending         bool                                 `json:"pending"`
+	Retired         []guestArtifact                      `json:"retired"`
+	Adopted         []guestArtifact                      `json:"adopted"`
+	Initial         bool                                 `json:"initial"`
+	Facts           []integrationFactWire                `json:"facts"`
+	Installed       bool                                 `json:"installed"`
+	Selected        []string                             `json:"selected"`
+	AppliedSettings map[string]string                    `json:"applied_settings"`
+	Diagnostics     *ports.IntegrationDiagnosticEvidence `json:"diagnostics"`
 }
 
 // declaredArtifacts resolves reported inventory records with declared values.
@@ -325,31 +325,20 @@ func (catalog declaredArtifacts) facts(facts []integrationFactWire, retired []in
 }
 
 type integrationObservation struct {
-	Fingerprint     string                         `json:"fingerprint"`
-	Changed         bool                           `json:"changed"`
-	Pending         bool                           `json:"pending"`
-	Retired         []integrationArtifact          `json:"retired"`
-	Adopted         []integrationArtifact          `json:"adopted"`
-	Initial         bool                           `json:"initial"`
-	Facts           []integrationFact              `json:"facts"`
-	Installed       bool                           `json:"installed"`
-	Selected        []string                       `json:"selected"`
-	AppliedSettings map[string]string              `json:"applied_settings"`
-	Diagnostics     *IntegrationDiagnosticEvidence `json:"diagnostics"`
+	Fingerprint     string                               `json:"fingerprint"`
+	Changed         bool                                 `json:"changed"`
+	Pending         bool                                 `json:"pending"`
+	Retired         []integrationArtifact                `json:"retired"`
+	Adopted         []integrationArtifact                `json:"adopted"`
+	Initial         bool                                 `json:"initial"`
+	Facts           []integrationFact                    `json:"facts"`
+	Installed       bool                                 `json:"installed"`
+	Selected        []string                             `json:"selected"`
+	AppliedSettings map[string]string                    `json:"applied_settings"`
+	Diagnostics     *ports.IntegrationDiagnosticEvidence `json:"diagnostics"`
 }
 
-type IntegrationDiagnosticEvidence struct {
-	Key     string                               `json:"key"`
-	Digests map[string]string                    `json:"digests"`
-	Files   map[string]IntegrationDiagnosticFile `json:"files,omitempty"`
-}
-
-type IntegrationDiagnosticFile struct {
-	Path   string `json:"path"`
-	Digest string `json:"digest"`
-}
-
-func validIntegrationDiagnosticEvidence(catalog config.Catalog, evidence *IntegrationDiagnosticEvidence) bool {
+func validIntegrationDiagnosticEvidence(catalog config.Catalog, evidence *ports.IntegrationDiagnosticEvidence) bool {
 	if evidence == nil || !catalog.ValidIntegrationDiagnosticEvidence(evidence.Key, evidence.Digests) || len(evidence.Files) > 4096 {
 		return false
 	}
@@ -362,31 +351,23 @@ func validIntegrationDiagnosticEvidence(catalog config.Catalog, evidence *Integr
 	return true
 }
 
-type AppliedIntegrationConfiguration struct {
-	Selected    []string
-	Settings    map[string]string
-	Installed   bool
-	Identity    map[string]string
-	Diagnostics *IntegrationDiagnosticEvidence
-}
-
 // AppliedIntegrationConfiguration reads committed ownership and validated inputs,
 // independently of desired settings or an incomplete enable operation.
-func (runtime Runtime) AppliedIntegrationConfiguration(ctx context.Context) (AppliedIntegrationConfiguration, error) {
+func (runtime Runtime) AppliedIntegrationConfiguration(ctx context.Context) (ports.AppliedIntegrationConfiguration, error) {
 	if absent, err := runtime.integrationStateNeverInstalled(ctx); err != nil || absent {
-		return AppliedIntegrationConfiguration{}, err
+		return ports.AppliedIntegrationConfiguration{}, err
 	}
 	baseline, err := runtime.integrationInventory(ctx, "settings", nil, "")
 	if err != nil {
-		return AppliedIntegrationConfiguration{}, err
+		return ports.AppliedIntegrationConfiguration{}, err
 	}
 	if baseline.AppliedSettings != nil {
 		catalog, loadErr := config.LoadCatalog(runtime.RepositoryRoot)
 		if loadErr != nil {
-			return AppliedIntegrationConfiguration{}, loadErr
+			return ports.AppliedIntegrationConfiguration{}, loadErr
 		}
 		if err := catalog.ValidateIntegrationInitSettings(baseline.AppliedSettings); err != nil {
-			return AppliedIntegrationConfiguration{}, err
+			return ports.AppliedIntegrationConfiguration{}, err
 		}
 		if user, ok := baseline.AppliedSettings["DEV_USER"]; ok {
 			runtime.Yard.DevUser = user
@@ -394,7 +375,7 @@ func (runtime Runtime) AppliedIntegrationConfiguration(ctx context.Context) (App
 		if uid, ok := baseline.AppliedSettings["DEV_UID"]; ok {
 			value, parseErr := strconv.Atoi(uid)
 			if parseErr != nil {
-				return AppliedIntegrationConfiguration{}, errors.New("invalid applied developer UID")
+				return ports.AppliedIntegrationConfiguration{}, errors.New("invalid applied developer UID")
 			}
 			runtime.Yard.DevUID = value
 		}
@@ -408,7 +389,7 @@ func (runtime Runtime) AppliedIntegrationConfiguration(ctx context.Context) (App
 	if len(identity) == 0 {
 		identity, err = runtime.appliedGuestIdentity(ctx)
 		if err != nil {
-			return AppliedIntegrationConfiguration{}, err
+			return ports.AppliedIntegrationConfiguration{}, err
 		}
 		if len(identity) != 0 {
 			runtime.Yard.DevUser = identity["DEV_USER"]
@@ -417,20 +398,20 @@ func (runtime Runtime) AppliedIntegrationConfiguration(ctx context.Context) (App
 	}
 	observed, err := runtime.integrationInventory(ctx, "selection", nil, "")
 	if err != nil {
-		return AppliedIntegrationConfiguration{}, err
+		return ports.AppliedIntegrationConfiguration{}, err
 	}
 	if observed.Installed != baseline.Installed || (observed.AppliedSettings == nil) != (baseline.AppliedSettings == nil) || !maps.Equal(observed.AppliedSettings, baseline.AppliedSettings) || (observed.Diagnostics == nil) != (baseline.Diagnostics == nil) || (observed.Diagnostics != nil && (observed.Diagnostics.Key != baseline.Diagnostics.Key || !maps.Equal(observed.Diagnostics.Digests, baseline.Diagnostics.Digests) || !maps.Equal(observed.Diagnostics.Files, baseline.Diagnostics.Files))) {
-		return AppliedIntegrationConfiguration{}, domain.ErrPlanStale
+		return ports.AppliedIntegrationConfiguration{}, domain.ErrPlanStale
 	}
 	settings := observed.AppliedSettings
 	if settings != nil {
 		catalog, loadErr := config.LoadCatalog(runtime.RepositoryRoot)
 		if loadErr != nil {
-			return AppliedIntegrationConfiguration{}, loadErr
+			return ports.AppliedIntegrationConfiguration{}, loadErr
 		}
 		settings = runtime.relocateAppliedShippedSources(catalog, settings)
 	}
-	return AppliedIntegrationConfiguration{Selected: observed.Selected, Settings: settings, Installed: observed.Installed, Identity: identity, Diagnostics: observed.Diagnostics}, nil
+	return ports.AppliedIntegrationConfiguration{Selected: observed.Selected, Settings: settings, Installed: observed.Installed, Identity: identity, Diagnostics: observed.Diagnostics}, nil
 }
 
 // withAppliedIntegrationSettings builds the runtime view of installed inputs.
@@ -752,7 +733,7 @@ type configDiagnosticCaptureFile struct {
 
 type integrationInventoryCapture struct {
 	config        *configDiagnosticCapture
-	baseline      *IntegrationDiagnosticEvidence
+	baseline      *ports.IntegrationDiagnosticEvidence
 	verifySources func() error
 }
 
@@ -832,14 +813,14 @@ func (runtime Runtime) integrationInventory(ctx context.Context, mode string, en
 				return integrationObservation{}, err
 			}
 		}
-		evidence := IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: catalog.IntegrationDiagnosticDigests(runtimeEnvironment(runtime.Environment), key, runtime.SourceReader)}
+		evidence := ports.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: catalog.IntegrationDiagnosticDigests(runtimeEnvironment(runtime.Environment), key, runtime.SourceReader)}
 		// Capture source evidence from the same snapshot that produced the
 		// converged entries, including composed/structured configuration inputs.
 		files, err := runtime.guestConfigFilesWithSourceReader(runtime.SourceReader)
 		if err != nil {
 			return integrationObservation{}, err
 		}
-		evidence.Files = map[string]IntegrationDiagnosticFile{}
+		evidence.Files = map[string]ports.IntegrationDiagnosticFile{}
 		for _, file := range files {
 			definition, ok := catalog.LookupSetting(file.setting)
 			if !ok || definition.Sensitive || definition.Kind != config.SettingFile || definition.Application != config.SettingConfigApply {
@@ -849,7 +830,7 @@ func (runtime Runtime) integrationInventory(ctx context.Context, mode string, en
 			if err != nil {
 				continue
 			}
-			evidence.Files[file.setting] = IntegrationDiagnosticFile{Path: file.source, Digest: config.ConfigurationInputDigest(file.setting, definition.Kind, key, payload)}
+			evidence.Files[file.setting] = ports.IntegrationDiagnosticFile{Path: file.source, Digest: config.ConfigurationInputDigest(file.setting, definition.Kind, key, payload)}
 		}
 		request["diagnostics"] = evidence
 	}
@@ -1005,7 +986,7 @@ func (runtime Runtime) integrationInventory(ctx context.Context, mode string, en
 			key := observed.Diagnostics.Key
 			observed.Diagnostics = nil
 			if catalog.ValidIntegrationDiagnosticEvidence(key, nil) {
-				observed.Diagnostics = &IntegrationDiagnosticEvidence{Key: key, Digests: map[string]string{}}
+				observed.Diagnostics = &ports.IntegrationDiagnosticEvidence{Key: key, Digests: map[string]string{}}
 			}
 		}
 	}
@@ -1823,7 +1804,7 @@ type appliedIntegrationSettingsCapture struct {
 	plan        string
 	inventory   string
 	entries     []integrationArtifact
-	diagnostics *IntegrationDiagnosticEvidence
+	diagnostics *ports.IntegrationDiagnosticEvidence
 	sources     *diagnosticSourceSnapshot
 }
 

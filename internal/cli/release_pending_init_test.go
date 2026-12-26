@@ -23,6 +23,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -37,7 +38,7 @@ import (
 // guest identity for every running yard of the config-apply repair fixture.
 type installedSettingsExecutor struct {
 	settings    map[string]string
-	diagnostics *reconcileruntime.IntegrationDiagnosticEvidence
+	diagnostics *ports.IntegrationDiagnosticEvidence
 	selected    []string
 	profiles    []string
 	// guest answers the core guest receipt projection of a completed release.
@@ -274,12 +275,12 @@ func TestPendingInitInspectsRunningYardsAndSkipsStoppedOnes(t *testing.T) {
 func TestPendingInitReadsInstalledIntegrationsOfNewerReleases(t *testing.T) {
 	fixture := newPendingInitFixture(t, false, nil)
 	executor := fixture.cli.options.Executor.(installedSettingsExecutor)
-	settings := maps.Clone(executor.settings)
+	applied := maps.Clone(executor.settings)
 	for _, metadata := range []map[string]string{
 		{},
 		{"AGENT_futuretool_COMMAND": "futuretool", "AGENT_futuretool_PERSIST": ".futuretool:/srv/agents/futuretool", "AGENT_futuretool_PROVISION": filepath.Join(testkit.TempDir(t), "releases", "r2", "config", "agents", "futuretool", "provision.sh")},
 	} {
-		executor.settings = maps.Clone(settings)
+		executor.settings = maps.Clone(applied)
 		maps.Copy(executor.settings, metadata)
 		// The newer release recorded its integration's persist link as well.
 		if persist := metadata["AGENT_futuretool_PERSIST"]; persist != "" {
@@ -301,7 +302,7 @@ func TestPendingInitReadsInstalledIntegrationsOfNewerReleases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		target, err := fixture.cli.appliedIntegrationTarget(context.Background(), configTarget{Name: "default", Loaded: loaded})
+		target, err := fixture.cli.appliedIntegrationTarget(context.Background(), settings.Target{Name: "default", Loaded: loaded})
 		if err != nil || slices.Contains(target.Loaded.Integrations.Effective, "futuretool") || target.Loaded.Environment["AGENT_futuretool_COMMAND"] != "" ||
 			!slices.Equal(target.Loaded.Integrations.Unread, []string{"futuretool"}) {
 			t.Fatalf("installed view %#v %v", target.Loaded.Integrations, err)
@@ -313,7 +314,7 @@ func TestPendingInitReadsInstalledIntegrationsOfNewerReleases(t *testing.T) {
 	}
 	// The repair rewrites kept records in sorted order; the listing does not
 	// depend on the order the inventory reports them in.
-	executor.settings = maps.Clone(settings)
+	executor.settings = maps.Clone(applied)
 	for _, selected := range [][]string{{"codex", "znew", "anew"}, {"codex", "anew", "znew"}} {
 		executor.selected = selected
 		fixture.cli.options.Executor = executor
@@ -837,8 +838,8 @@ func TestUpdateRetainsStrictDisabledRoleSourceValidation(t *testing.T) {
 
 type pendingReadFailurePlatform struct{ *initPlatformFixture }
 
-func (pendingReadFailurePlatform) AppliedIntegrationConfiguration(context.Context) (reconcileruntime.AppliedIntegrationConfiguration, error) {
-	return reconcileruntime.AppliedIntegrationConfiguration{}, fmt.Errorf("applied settings unavailable")
+func (pendingReadFailurePlatform) AppliedIntegrationConfiguration(context.Context) (ports.AppliedIntegrationConfiguration, error) {
+	return ports.AppliedIntegrationConfiguration{}, fmt.Errorf("applied settings unavailable")
 }
 func (pendingReadFailurePlatform) InstalledReleaseSettings(context.Context) (map[string]string, error) {
 	return nil, fmt.Errorf("guest receipts unavailable")
@@ -1144,7 +1145,7 @@ func TestPendingInitAndConfigStatusShareContentEvidence(t *testing.T) {
 	key := bytes.Repeat([]byte{9}, 32)
 	executor := fixture.cli.options.Executor.(installedSettingsExecutor)
 	executor.settings = loaded.Catalog.IntegrationInitSettings(loaded.Environment)
-	executor.diagnostics = &reconcileruntime.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}
+	executor.diagnostics = &ports.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}
 	evidence := executor.diagnostics
 	testkit.WriteFile(t, path, []byte("new source"), 0600)
 	for _, selected := range []bool{true, false} {
@@ -1158,12 +1159,12 @@ func TestPendingInitAndConfigStatusShareContentEvidence(t *testing.T) {
 		executor.selected = current.Integrations.Effective
 		executor.settings = current.Catalog.IntegrationInitSettings(current.Environment)
 		fixture.cli.options.Executor = executor
-		target := configTarget{Name: "default", Loaded: current}
+		target := settings.Target{Name: "default", Loaded: current}
 		pending, err := fixture.cli.inspectPendingInitTarget(context.Background(), target)
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, err := fixture.cli.configInstalledDiagnostic(context.Background(), target, "running")
+		status, err := fixture.cli.settingsService().Diagnose(context.Background(), target, settings.Assessment{State: "running"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1203,16 +1204,16 @@ func TestPendingInitAndConfigStatusFindRemovedDigestOnlyConsumer(t *testing.T) {
 		executor := fixture.cli.options.Executor.(installedSettingsExecutor)
 		executor.selected = current.Integrations.Effective
 		executor.settings = current.Catalog.IntegrationInitSettings(current.Environment)
-		executor.diagnostics = &reconcileruntime.IntegrationDiagnosticEvidence{
+		executor.diagnostics = &ports.IntegrationDiagnosticEvidence{
 			Key: strings.Repeat("a", 64), Digests: map[string]string{name: strings.Repeat("b", 64)},
 		}
 		fixture.cli.options.Executor = executor
-		target := configTarget{Name: "default", Loaded: current}
+		target := settings.Target{Name: "default", Loaded: current}
 		pending, err := fixture.cli.inspectPendingInitTarget(context.Background(), target)
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, err := fixture.cli.configInstalledDiagnostic(context.Background(), target, "running")
+		status, err := fixture.cli.settingsService().Diagnose(context.Background(), target, settings.Assessment{State: "running"})
 		if err != nil {
 			t.Fatal(err)
 		}

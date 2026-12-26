@@ -415,7 +415,7 @@ func newConfigApplyRepairFixture(t *testing.T, named bool) configApplyRepairFixt
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets, err := program.localConfigTargets(loaded, true)
+	targets, err := program.settingsService().LocalTargets(loaded, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -97,7 +98,7 @@ func installedUnmarkedFixture(t *testing.T, implicitDefault ...bool) (*CLI, *ini
 	t.Helper()
 	program, _, configHome := completedSelectionAuthoringFixture(t)
 	options := program.options
-	options.Environment = environmentList(program.configSourceEnvironment(), nil)
+	options.Environment = environmentList(program.settingsService().SourceEnvironment(), nil)
 	program = mustNew(t, options)
 	program.options.Stdin = strings.NewReader("no\n")
 	program.promptInputTerminal = func() bool { return true }
@@ -105,7 +106,7 @@ func installedUnmarkedFixture(t *testing.T, implicitDefault ...bool) (*CLI, *ini
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := configScalarAuthoringPath(loaded, config.ScopeYard)
+	path, err := settings.ScalarPath(loaded, config.ScopeYard)
 	if err != nil {
 		t.Fatal(err)
 	}

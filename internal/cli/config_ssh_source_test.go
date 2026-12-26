@@ -14,44 +14,6 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func TestLegacySSHSourceCleanupRetainsDefinitionsModesAndUnrelatedOwners(t *testing.T) {
-	root := testkit.TempDir(t)
-	files := map[string]string{
-		"hosts/owner-a/config.env":                           "# preserve\nSSH_PORT='2300'\nDEV_UID=1000\n",
-		"hosts/owner-a/yards/named/config.env":               "SSH_PORT=2301\n",
-		"hosts/owner-a/overrides/agents/sample/settings.env": "SSH_PORT=asset-content\n",
-		"hosts/owner-b/config.env":                           "SSH_PORT=2400\n",
-		"shared/config.env":                                  "DEV_SUDO=no\n",
-	}
-	for path, content := range files {
-		writeConfigCommandFile(t, filepath.Join(root, path), content, 0o640)
-	}
-	changed, err := sanitizeLegacySSHSource(root, "owner-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(changed, []string{"hosts/owner-a/config.env", "hosts/owner-a/yards/named/config.env"}) {
-		t.Fatalf("cleanup paths: %#v", changed)
-	}
-	for path, before := range files {
-		want := before
-		if path == "hosts/owner-a/config.env" {
-			want = "# preserve\nDEV_UID=1000\n"
-		}
-		if path == "hosts/owner-a/yards/named/config.env" {
-			want = ""
-		}
-		full := filepath.Join(root, path)
-		if string(mustReadConfigFixture(t, full)) != want {
-			t.Fatalf("cleanup changed unrelated records/definition: %s", path)
-		}
-		info, err := os.Stat(full)
-		if err != nil || info.Mode().Perm() != 0o640 {
-			t.Fatalf("cleanup mode: %s %v", path, err)
-		}
-	}
-}
-
 func TestLegacySSHSourceCleanupUsesPreparedConsentAndRejectsNewGitAuthoring(t *testing.T) {
 	f := newConfigGitAuthoringFixture(t)
 	checkout := filepath.Join(f.home, ".local/share/subyard-config")

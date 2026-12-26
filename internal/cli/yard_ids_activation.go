@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -192,7 +193,7 @@ func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTar
 			// The decision only narrows, so an unfinished init seen by either
 			// instance read covers the markers read between and with them: an
 			// init that finishes meanwhile is never judged by its newer flag.
-			yard := configTarget{Name: name, Loaded: loaded}
+			yard := settings.Target{Name: name, Loaded: loaded}
 			target.leftToInit = owner.cli.noteYardUninitialized(yard, target.first) ||
 				owner.cli.noteYardUninitialized(yard, target.managed)
 		}

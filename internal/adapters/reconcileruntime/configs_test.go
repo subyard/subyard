@@ -17,6 +17,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -74,7 +75,7 @@ func TestRefreshConfigsUsesTypedAtomicGuestWrites(t *testing.T) {
 		if call.Project != "subyard" || call.Name != "yard" ||
 			len(call.Request.Command) != 10 ||
 			call.Request.Command[3] != configmaterial.CompareWriteProgram() || call.Request.Command[4] != "write" ||
-			call.Request.Command[7] != "1001" || call.Request.Command[8] != configmaterial.TokenAbsent {
+			call.Request.Command[7] != "1001" || call.Request.Command[8] != guestconfig.TokenAbsent {
 			t.Fatalf("config write %d is not the compare-and-write contract: %#v", index, call)
 		}
 		destination := call.Request.Command[6]
@@ -155,7 +156,7 @@ func TestRefreshConfigsWritesOverConsentOrItsOwnObservation(t *testing.T) {
 	err = newRuntime(incus).RefreshConfigs(context.Background(), &ports.ConfigConsent{InstanceUUID: "instance-a", Files: []ports.ConfigFileConsent{
 		{Destination: "/home/dev/.config/opencode/opencode.jsonc", Token: stale},
 	}})
-	var refusal configmaterial.FileRefusal
+	var refusal guestconfig.FileRefusal
 	if !errors.As(err, &refusal) || refusal.File.State() != "changed" || refusal.File.Destination != "/home/dev/.config/opencode/opencode.jsonc" ||
 		!strings.HasSuffix(err.Error(), "; next: run yard -Y named config apply") {
 		t.Fatalf("changed file: %v", err)
@@ -168,14 +169,14 @@ func TestRefreshConfigsWritesOverConsentOrItsOwnObservation(t *testing.T) {
 			written[command[6]] = command[8]
 		}
 	}
-	if written["/home/dev/.config/opencode/repo.rules"] != configmaterial.TokenAbsent || written["/home/dev/.config/opencode/opencode.jsonc"] != stale ||
+	if written["/home/dev/.config/opencode/repo.rules"] != guestconfig.TokenAbsent || written["/home/dev/.config/opencode/opencode.jsonc"] != stale ||
 		len(incus.TokenObservations) != 1 || !slices.Equal(incus.TokenObservations[0].Request.Command[6:], []string{"/home/dev/.config/opencode/repo.rules"}) {
 		t.Fatalf("writes %v, observations %v", written, incus.TokenObservations)
 	}
 	// Every refused file is reported with its own step.
 	incus = runningIncus(8)
 	incus.ExecSteps[0].Result.Stdout = []byte(`{}`)
-	incus.GuestTokens["/home/dev/.config/opencode/repo.rules"] = configmaterial.TokenUnreadable
+	incus.GuestTokens["/home/dev/.config/opencode/repo.rules"] = guestconfig.TokenUnreadable
 	err = newRuntime(incus).RefreshConfigs(context.Background(), &ports.ConfigConsent{InstanceUUID: "instance-a", Files: []ports.ConfigFileConsent{
 		{Destination: "/home/dev/.config/opencode/opencode.jsonc", Token: stale},
 	}})
@@ -190,11 +191,11 @@ func TestGuestConfigWriteMatchesCompatibilityFixture(t *testing.T) {
 	incus := runningIncus(1)
 	runtime := Runtime{Executor: incus, Yard: domain.Context{DevUser: "dev", DevUID: 1000}}
 	payload := []byte("desired\n")
-	if err := runtime.writeGuestFile(context.Background(), "config", "/home/dev/config", payload, configmaterial.TokenAbsent); err != nil {
+	if err := runtime.writeGuestFile(context.Background(), "config", "/home/dev/config", payload, guestconfig.TokenAbsent); err != nil {
 		t.Fatal(err)
 	}
 	request := incus.ExecCalls[0].Request
-	want := []string{"python3", "-B", "-c", configmaterial.CompareWriteProgram(), "write", "/home/dev", "/home/dev/config", "1000", configmaterial.TokenAbsent, fmt.Sprintf("%x", sha256.Sum256(payload))}
+	want := []string{"python3", "-B", "-c", configmaterial.CompareWriteProgram(), "write", "/home/dev", "/home/dev/config", "1000", guestconfig.TokenAbsent, fmt.Sprintf("%x", sha256.Sum256(payload))}
 	if !slices.Equal(request.Command, want) || !bytes.Equal(request.Stdin, payload) {
 		t.Fatalf("guest writer differs from the compatibility fixture: %#v", request)
 	}
@@ -231,7 +232,7 @@ func TestGuestConfigWriteRefusesIncompleteTransport(t *testing.T) {
 			}
 			incus := runningIncus(1)
 			runtime := Runtime{Executor: incus, Yard: domain.Context{DevUser: "next", DevUID: os.Getuid()}}
-			if err := runtime.writeGuestFile(context.Background(), "instructions", "/home/next/instructions", []byte(test.desired), configmaterial.PayloadToken(original)); err != nil {
+			if err := runtime.writeGuestFile(context.Background(), "instructions", "/home/next/instructions", []byte(test.desired), guestconfig.PayloadToken(original)); err != nil {
 				t.Fatal(err)
 			}
 			request := incus.ExecCalls[0].Request
@@ -267,7 +268,7 @@ func TestUnownedInvalidConfigRefusalNamesNativePreservationStep(t *testing.T) {
 	fake := runningIncus(1)
 	fake.ExecSteps = []testkit.IncusExecStep{{Result: ports.InstanceExecResult{ExitCode: 2, Stderr: []byte("config materialization: unowned-invalid-destination-v1 JSON; private document details")}}}
 	runtime := Runtime{Executor: fake, Yard: domain.Context{YardName: "default", IncusProject: "sample", YardInstanceName: "sample-yard", DevUser: "dev", DevUID: 1000}}
-	err := runtime.applyGuestConfig(context.Background(), guestConfigFile{destination: "/home/dev/settings.json", ownedFormat: "json"}, []byte(`{"managed":true}`), configmaterial.TokenAbsent)
+	err := runtime.applyGuestConfig(context.Background(), guestConfigFile{destination: "/home/dev/settings.json", ownedFormat: "json"}, []byte(`{"managed":true}`), guestconfig.TokenAbsent)
 	if err == nil || !strings.Contains(err.Error(), "'incus' 'exec' 'sample-yard' '--project' 'sample'") || !strings.Contains(err.Error(), "--backup=numbered") || !strings.Contains(err.Error(), "then run yard -Y default config apply") || strings.Contains(err.Error(), "private document") || strings.Contains(err.Error(), "yard shell") {
 		t.Fatal("unreachable or unsafe preservation hint", err)
 	}
@@ -277,7 +278,7 @@ func TestConfigApplyReadFailureDoesNotClaimUnownedPreservation(t *testing.T) {
 	fake := runningIncus(1)
 	fake.ExecSteps = []testkit.IncusExecStep{{Result: ports.InstanceExecResult{ExitCode: 2, Stderr: []byte("config materialization: invalid current JSON")}}}
 	runtime := Runtime{Executor: fake, Yard: domain.Context{DevUser: "dev", DevUID: 1000}}
-	err := runtime.applyGuestConfig(context.Background(), guestConfigFile{destination: "/home/dev/settings.json", ownedFormat: "json"}, []byte(`{"managed":true}`), configmaterial.TokenAbsent)
+	err := runtime.applyGuestConfig(context.Background(), guestConfigFile{destination: "/home/dev/settings.json", ownedFormat: "json"}, []byte(`{"managed":true}`), guestconfig.TokenAbsent)
 	if err == nil || strings.Contains(err.Error(), "unowned") || strings.Contains(err.Error(), "preserved") || strings.Contains(err.Error(), "mv") {
 		t.Fatal("read failure misclassified", err)
 	}
@@ -324,9 +325,9 @@ func TestConfigsConvergedComparesSourceAndGuestTokensReadOnly(t *testing.T) {
 		stdout string
 		want   bool
 	}{
-		{name: "converged", stdout: observation(configmaterial.PayloadToken(effective)), want: true},
+		{name: "converged", stdout: observation(guestconfig.PayloadToken(effective)), want: true},
 		{name: "drifted", stdout: observation("sha256:" + strings.Repeat("0", 64))},
-		{name: "unreadable", stdout: observation(configmaterial.TokenUnreadable)},
+		{name: "unreadable", stdout: observation(guestconfig.TokenUnreadable)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			incus := runningIncus(1)

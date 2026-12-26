@@ -34,7 +34,7 @@ func (cli *CLI) hosts() hosts.Service {
 				return cli.acquireOwnerMutation(ctx, admission, false, true)
 			}, nil
 		},
-		SourceEnvironment: cli.configSourceEnvironment,
+		SourceEnvironment: func() map[string]string { return cli.settingsService().SourceEnvironment() },
 		OpenInspector: func() hosts.SourceInspector {
 			return cli.native().SourceInspector(cli.options.RepositoryRoot, cli.options.Stderr)
 		},

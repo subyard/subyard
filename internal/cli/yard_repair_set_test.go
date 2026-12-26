@@ -16,6 +16,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -583,13 +584,13 @@ func TestConfigApplyWithTheProductionApplier(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			targets, err := fixture.cli.localConfigTargets(loaded, true)
+			targets, err := fixture.cli.settingsService().LocalTargets(loaded, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			desired := map[string]string{}
 			for _, target := range targets {
-				materialization, _, _, err := materializationDesired(target, true, target.Loaded.ProspectiveFiles.ReadAsset)
+				materialization, _, _, err := settings.DesiredMaterialization(target, true, target.Loaded.ProspectiveFiles.ReadAsset)
 				if err != nil {
 					t.Fatal(err)
 				}

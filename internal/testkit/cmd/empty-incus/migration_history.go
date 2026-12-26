@@ -15,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -201,9 +202,9 @@ func historyResponder(control historyControl, path string) func(testkit.IncusSer
 		}
 		guestToken := func() string {
 			if payload, err := os.ReadFile(control.Guest); err == nil {
-				return configmaterial.PayloadToken(payload)
+				return guestconfig.PayloadToken(payload)
 			}
-			return configmaterial.TokenAbsent
+			return guestconfig.TokenAbsent
 		}
 		casCall := len(command) > 5 && command[0] == "python3" && command[1] == "-B" && command[2] == "-c" && command[3] == configmaterial.CompareWriteProgram() && command[5] == "/home/dev"
 		if casCall && command[4] == "observe" && slices.Contains(command[6:], control.Destination) {
@@ -212,7 +213,7 @@ func historyResponder(control historyControl, path string) func(testkit.IncusSer
 			}
 			files := []map[string]string{}
 			for _, destination := range command[6:] {
-				token := configmaterial.TokenAbsent
+				token := guestconfig.TokenAbsent
 				if destination == control.Destination {
 					token = guestToken()
 				}
@@ -226,7 +227,7 @@ func historyResponder(control historyControl, path string) func(testkit.IncusSer
 			if err != nil {
 				return reject()
 			}
-			if guestToken() != command[8] && guestToken() != configmaterial.PayloadToken(expected) {
+			if guestToken() != command[8] && guestToken() != guestconfig.PayloadToken(expected) {
 				return testkit.IncusServerExecStep{ExitCode: 4, Stderr: []byte("config write: changed\n")}
 			}
 			return testkit.IncusServerExecStep{Stderr: []byte("controlled materialized config apply fixture\n"), AfterInput: func(actual testkit.IncusServerExecCall) int {

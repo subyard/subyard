@@ -7,6 +7,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -112,13 +113,13 @@ func TestGuestProgramSizes(t *testing.T) {
 		})
 	}
 	t.Run("compare and write", func(t *testing.T) {
-		request, err := configmaterial.RawRequest("dev", "/home/dev/config", 1000, nil, configmaterial.TokenAbsent)
+		request, err := configmaterial.RawRequest("dev", "/home/dev/config", 1000, nil, guestconfig.TokenAbsent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		checkGuestProgramSize(t, request.Command, 3)
 	})
 	check("raw token observation", func() {
-		_, _ = configmaterial.Observe(ctx, guest, runtime.Yard, []configmaterial.Desired{{Destination: "/home/dev/config"}})
+		_, _ = configmaterial.Observe(ctx, guest, runtime.Yard, []guestconfig.Desired{{Destination: "/home/dev/config"}})
 	})
 }

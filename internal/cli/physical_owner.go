@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -21,7 +22,7 @@ type physicalOwner = lifecycle.Owner
 func (cli *CLI) physicalOwner(ctx context.Context, loaded config.Loaded) physicalOwner {
 	bounded, cancel := context.WithTimeout(ctx, physicalOwnerTimeout)
 	defer cancel()
-	target, err := cli.appliedIntegrationTarget(bounded, configTarget{Name: loaded.Context.YardName, Loaded: loaded})
+	target, err := cli.appliedIntegrationTarget(bounded, settings.Target{Name: loaded.Context.YardName, Loaded: loaded})
 	if err != nil {
 		target.Loaded = loaded
 	}

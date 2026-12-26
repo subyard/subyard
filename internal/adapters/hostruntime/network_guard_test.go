@@ -20,6 +20,11 @@ import (
 // TestMain lets the shell identity twin run this test executable as its engine dispatcher, so the
 // test needs no engine build from the checkout.
 func TestMain(m *testing.M) {
+	// Config Git SSH sessions re-run this executable as their watchdog.
+	RegisterConfigGitSSHWatchdog()
+	if len(os.Args) > 1 && os.Args[1] == ConfigGitSSHWatchdogVerb {
+		os.Exit(RunConfigGitSSHWatchdog(os.Args[2:], os.Stdin))
+	}
 	if len(os.Args) == 3 && os.Args[1] == "_nm-guard-file-id" {
 		identity := NetworkManagerFileID(os.Args[2])
 		if identity == "" {

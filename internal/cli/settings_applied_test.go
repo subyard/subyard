@@ -17,8 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ownerapi"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -109,7 +108,7 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 		}
 		instance := ports.InstanceInfo{Name: target.Context.YardInstanceName, Project: target.Context.IncusProject, Status: "Running", Config: map[string]string{}}
 		guest := installedSettingsExecutor{selected: target.Integrations.Effective, settings: target.Catalog.IntegrationInitSettings(target.Environment),
-			diagnostics: &reconcileruntime.IntegrationDiagnosticEvidence{Key: key, Digests: target.Catalog.IntegrationDiagnosticDigests(target.Environment, secret, nil)}}
+			diagnostics: &ports.IntegrationDiagnosticEvidence{Key: key, Digests: target.Catalog.IntegrationDiagnosticDigests(target.Environment, secret, nil)}}
 		switch name {
 		case "bare":
 			guest.settings, guest.diagnostics = nil, nil
@@ -120,8 +119,8 @@ func TestSettingsAppliedComparesEveryLocalYardIndependently(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			guests.tokens = map[string]string{"/home/dev/.codex/rules/repo.rules": configmaterial.PayloadToken(rules),
-				"/home/dev/.config/opencode/opencode.jsonc": configmaterial.PayloadToken([]byte("older"))}
+			guests.tokens = map[string]string{"/home/dev/.codex/rules/repo.rules": guestconfig.PayloadToken(rules),
+				"/home/dev/.config/opencode/opencode.jsonc": guestconfig.PayloadToken([]byte("older"))}
 		case "foreign":
 			instance.Config["user.subyard.name"] = "other"
 		case "default":

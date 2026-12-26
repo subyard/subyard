@@ -18,6 +18,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/shellquote"
 )
@@ -190,14 +191,14 @@ func (runtime Runtime) prepareConfigPayloads(instance string) (*PreparedConfigs,
 // configFiles are the guest files a refresh compares with: each file's
 // confirmed consent token, and for a refresh that plans itself, or a file the
 // confirmation did not cover, the bytes this writer observes right before it writes.
-func (runtime Runtime) configFiles(ctx context.Context, prepared *PreparedConfigs, consent *ports.ConfigConsent) (map[string]configmaterial.File, error) {
-	files := map[string]configmaterial.File{}
+func (runtime Runtime) configFiles(ctx context.Context, prepared *PreparedConfigs, consent *ports.ConfigConsent) (map[string]guestconfig.File, error) {
+	files := map[string]guestconfig.File{}
 	if consent != nil {
 		if consent.InstanceUUID != prepared.instance {
 			return nil, fmt.Errorf("%w: the yard instance changed after its configuration refresh was confirmed", domain.ErrPlanStale)
 		}
 		for _, file := range consent.Files {
-			files[file.Destination] = configmaterial.File{Destination: file.Destination, Token: file.Token}
+			files[file.Destination] = guestconfig.File{Destination: file.Destination, Token: file.Token}
 		}
 	}
 	var unconsented []guestConfigFile
@@ -219,9 +220,9 @@ func (runtime Runtime) configFiles(ctx context.Context, prepared *PreparedConfig
 }
 
 // observeConfigFiles is the one guest observation of the files with a source.
-func (runtime Runtime) observeConfigFiles(ctx context.Context, files []guestConfigFile, read func(guestConfigFile) ([]byte, error)) ([]configmaterial.File, error) {
+func (runtime Runtime) observeConfigFiles(ctx context.Context, files []guestConfigFile, read func(guestConfigFile) ([]byte, error)) ([]guestconfig.File, error) {
 	var refusals []error
-	var desired []configmaterial.Desired
+	var desired []guestconfig.Desired
 	for _, file := range files {
 		payload, err := read(file)
 		if os.IsNotExist(err) {
@@ -231,7 +232,7 @@ func (runtime Runtime) observeConfigFiles(ctx context.Context, files []guestConf
 			refusals = append(refusals, fmt.Errorf("observe %s: %w", file.label, err))
 			continue
 		}
-		desired = append(desired, configmaterial.Desired{Label: file.label, Destination: file.destination, Format: file.ownedFormat, Payload: payload})
+		desired = append(desired, guestconfig.Desired{Label: file.label, Destination: file.destination, Format: file.ownedFormat, Payload: payload})
 	}
 	if err := domain.CollectRefusals(refusals...); err != nil || len(desired) == 0 {
 		return nil, err
@@ -283,11 +284,11 @@ func (runtime Runtime) applyPreparedConfigs(ctx context.Context, prepared *Prepa
 		guest := observed[file.destination]
 		guest.Label = file.label
 		if state := guest.State(); state != "converged" && state != "drift" {
-			err = configmaterial.FileRefusal{Yard: runtime.Yard.YardName, File: guest}
+			err = guestconfig.FileRefusal{Yard: runtime.Yard.YardName, File: guest}
 		} else {
 			err = runtime.applyGuestConfig(ctx, file, payload, guest.Token)
 		}
-		if refusal := new(configmaterial.FileRefusal); errors.As(err, refusal) {
+		if refusal := new(guestconfig.FileRefusal); errors.As(err, refusal) {
 			refusals = append(refusals, *refusal)
 			continue
 		}
@@ -394,7 +395,7 @@ func (runtime Runtime) guestConfigsConverged(ctx context.Context, files []guestC
 	if err != nil {
 		return false, err
 	}
-	return !slices.ContainsFunc(observed, func(file configmaterial.File) bool { return file.State() != "converged" }), nil
+	return !slices.ContainsFunc(observed, func(file guestconfig.File) bool { return file.State() != "converged" }), nil
 }
 
 func (runtime Runtime) applyGitIdentity(ctx context.Context) error {
@@ -531,8 +532,8 @@ func (runtime Runtime) applyGuestConfig(ctx context.Context, file guestConfigFil
 		return err
 	}
 	result, err := runtime.Executor.Exec(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, request)
-	if refused, ok := configmaterial.Refused(configmaterial.File{Label: file.label, Destination: file.destination, Token: token}, result, err); ok {
-		return configmaterial.FileRefusal{Yard: runtime.Yard.YardName, File: refused}
+	if refused, ok := configmaterial.Refused(guestconfig.File{Label: file.label, Destination: file.destination, Token: token}, result, err); ok {
+		return guestconfig.FileRefusal{Yard: runtime.Yard.YardName, File: refused}
 	}
 	if err != nil || result.ExitCode != 0 {
 		var completed *ports.GuestExitError
@@ -567,8 +568,8 @@ func (runtime Runtime) writeGuestFile(ctx context.Context, label, destination st
 		return err
 	}
 	result, err := runtime.Executor.Exec(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, request)
-	if refused, ok := configmaterial.Refused(configmaterial.File{Label: label, Destination: destination, Token: token}, result, err); ok {
-		return configmaterial.FileRefusal{Yard: runtime.Yard.YardName, File: refused}
+	if refused, ok := configmaterial.Refused(guestconfig.File{Label: label, Destination: destination, Token: token}, result, err); ok {
+		return guestconfig.FileRefusal{Yard: runtime.Yard.YardName, File: refused}
 	}
 	if err == nil && result.ExitCode != 0 {
 		err = errors.New("guest config write failed")

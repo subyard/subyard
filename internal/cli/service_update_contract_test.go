@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -109,14 +110,14 @@ func TestLegacyTestYardIsLeftToItsRecreation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if targets, err := program.releaseConfigTargets(context.Background(), legacy, false); err != nil || len(targets) != 0 {
+		if targets, err := program.settingsService().ReleaseTargets(context.Background(), legacy, false); err != nil || len(targets) != 0 {
 			t.Fatalf("release work selected the legacy yard: %+v %v", targets, err)
 		}
-		if targets, err := program.localConfigTargets(legacy, false); err != nil || len(targets) != 1 {
+		if targets, err := program.settingsService().LocalTargets(legacy, false); err != nil || len(targets) != 1 {
 			t.Fatalf("ordinary config work lost the legacy yard: %+v %v", targets, err)
 		}
-		all, err := program.releaseConfigTargets(context.Background(), legacy, true)
-		if err != nil || slices.ContainsFunc(all, func(target configTarget) bool { return target.Name == legacyTestYardName }) || len(all) == 0 {
+		all, err := program.settingsService().ReleaseTargets(context.Background(), legacy, true)
+		if err != nil || slices.ContainsFunc(all, func(target settings.Target) bool { return target.Name == legacyTestYardName }) || len(all) == 0 {
 			t.Fatalf("all-local release work: %+v %v", all, err)
 		}
 	})

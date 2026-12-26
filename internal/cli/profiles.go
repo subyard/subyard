@@ -15,6 +15,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerapi"
@@ -190,11 +191,11 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 	if err := change.PlanSelection(); err != nil {
 		return err
 	}
-	path, err := configScalarAuthoringPath(loaded, change.Scope)
+	path, err := settings.ScalarPath(loaded, change.Scope)
 	if err != nil {
 		return err
 	}
-	before, err := readConfigAuthoringTarget(path)
+	before, err := settings.ReadTarget(path)
 	if err != nil {
 		return err
 	}
@@ -275,7 +276,7 @@ func (setup scopedProfileSetup) Apply(ctx context.Context, output io.Writer, ini
 func profileSubject(yard string, request grammar.Profile) releasegate.Subject {
 	subject := releasegate.VerbSubject(request.Verb, releasegate.MemberProfileDisable)
 	if request.Git || request.Scope != string(config.ScopeYard) {
-		subject.Scope = configAuthoringSubject(yard, []configAuthoringRequest{{git: request.Git, scope: config.SettingScope(request.Scope)}}).Scope
+		subject.Scope = configAuthoringSubject(yard, []settings.Request{{Git: request.Git, Scope: config.SettingScope(request.Scope)}}).Scope
 		subject.Unfit = fmt.Errorf("profile %s outside the yard's local settings is not a repair", request.Verb)
 	}
 	return subject
@@ -283,16 +284,16 @@ func profileSubject(yard string, request grammar.Profile) releasegate.Subject {
 
 // prepareProfilePush plans the edit as Git authoring that the profile command executes.
 func (prepared *preparedCommand) prepareProfilePush(ctx context.Context, scope config.SettingScope, edit config.ProfileEdit) (*profiles.Push, error) {
-	requests := make([]configAuthoringRequest, 0, len(edit.Assignments))
+	requests := make([]settings.Request, 0, len(edit.Assignments))
 	for _, assignment := range edit.Assignments {
 		action := "set"
 		if assignment.Unset {
 			action = "unset"
 		}
-		requests = append(requests, configAuthoringRequest{action: action, name: assignment.Name, value: assignment.Value, scope: scope, git: true, storage: "--git"})
+		requests = append(requests, settings.Request{Action: action, Name: assignment.Name, Value: assignment.Value, Scope: scope, Git: true, Storage: "--git"})
 	}
 	push := &preparedCommand{CLI: prepared.CLI, Loaded: prepared.Loaded}
-	if err := push.prepareConfigPush(ctx, configSyncPushOptions{message: configGitAuthoringMessage(requests), authoring: requests}); err != nil {
+	if err := push.prepareConfigPush(ctx, settings.PushRequest{Message: settings.GitAuthoringMessage(requests), Authoring: requests}); err != nil {
 		if push.closeResource != nil {
 			err = errors.Join(err, push.closeResource())
 		}

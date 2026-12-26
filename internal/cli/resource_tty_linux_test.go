@@ -1009,9 +1009,9 @@ func testMemfdImage(t *testing.T, label string) (*os.File, string) {
 
 func TestMain(m *testing.M) {
 	// Config Git SSH sessions re-run this executable as their watchdog.
-	RegisterConfigGitSSHWatchdog()
-	if len(os.Args) > 1 && os.Args[1] == ConfigGitSSHWatchdogVerb {
-		os.Exit(RunConfigGitSSHWatchdog(os.Args[2:], os.Stdin))
+	hostruntime.RegisterConfigGitSSHWatchdog()
+	if len(os.Args) > 1 && os.Args[1] == hostruntime.ConfigGitSSHWatchdogVerb {
+		os.Exit(hostruntime.RunConfigGitSSHWatchdog(os.Args[2:], os.Stdin))
 	}
 	// Shell teardown fixtures use this executable as their engine dispatcher.
 	if len(os.Args) > 1 && os.Args[1] == "_teardown-guard" {

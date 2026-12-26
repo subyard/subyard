@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -371,10 +372,10 @@ func TestConfigNamedRefusalLabelInErrorDataIsOnlyAValidatedName(t *testing.T) {
 		"HOST_LINKS=" + refusalSentinel:     cause.Error(),
 		"/home/operator/" + refusalSentinel: cause.Error(),
 	} {
-		if label := (configNamedRefusal{name, cause}).PublicConfigLabel(); label != "" && label != "HOST_LINKS" {
+		if label := (settings.NamedRefusal{Name: name, Cause: cause}).PublicConfigLabel(); label != "" && label != "HOST_LINKS" {
 			t.Fatalf("label for %q = %q", name, label)
 		}
-		data := decodeErrorData(t, operationRPCError(rpc.CodeInvalidParams, configNamedRefusal{name, cause}))
+		data := decodeErrorData(t, operationRPCError(rpc.CodeInvalidParams, settings.NamedRefusal{Name: name, Cause: cause}))
 		if len(data.Refusals) != 1 || data.Refusals[0].Text != want || strings.Contains(string(mustJSON(t, data)), refusalSentinel) {
 			t.Fatalf("%q: data = %+v", name, data)
 		}

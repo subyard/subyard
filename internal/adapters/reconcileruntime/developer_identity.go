@@ -299,7 +299,7 @@ func (runtime Runtime) PrepareDeveloperIdentity(ctx context.Context, recovery ..
 	if !strings.EqualFold(instance.Status, "running") {
 		return nil, nil
 	}
-	var applied AppliedIntegrationConfiguration
+	var applied ports.AppliedIntegrationConfiguration
 	if len(recovery) == 0 || !recovery[0] {
 		applied, err = runtime.AppliedIntegrationConfiguration(ctx)
 		if err != nil {
@@ -326,7 +326,7 @@ func (runtime Runtime) PrepareDeveloperIdentity(ctx context.Context, recovery ..
 		if !pending.Pending {
 			return nil, nil
 		}
-		applied = AppliedIntegrationConfiguration{Settings: pending.Plan.Settings, Identity: map[string]string{"DEV_USER": pending.Plan.Old.User, "DEV_UID": strconv.Itoa(pending.Plan.Old.UID)}}
+		applied = ports.AppliedIntegrationConfiguration{Settings: pending.Plan.Settings, Identity: map[string]string{"DEV_USER": pending.Plan.Old.User, "DEV_UID": strconv.Itoa(pending.Plan.Old.UID)}}
 	} else if applied.Identity == nil {
 		applied, err = runtime.AppliedIntegrationConfiguration(ctx)
 		if err != nil {
@@ -336,7 +336,7 @@ func (runtime Runtime) PrepareDeveloperIdentity(ctx context.Context, recovery ..
 	return runtime.prepareDeveloperIdentity(ctx, source, applied, pending)
 }
 
-func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source string, applied AppliedIntegrationConfiguration, observed developerIdentityObservation) (*DeveloperIdentityPlan, error) {
+func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source string, applied ports.AppliedIntegrationConfiguration, observed developerIdentityObservation) (*DeveloperIdentityPlan, error) {
 	user := applied.Identity["DEV_USER"]
 	uid, err := strconv.Atoi(applied.Identity["DEV_UID"])
 	if user == "" {
@@ -765,5 +765,5 @@ func (runtime Runtime) PrepareDeveloperIdentityProof(ctx context.Context, proof,
 	if observed.hostRecovery {
 		observed.Phase = "prepared"
 	}
-	return runtime.prepareDeveloperIdentity(ctx, source, AppliedIntegrationConfiguration{Settings: core.Settings, Identity: map[string]string{"DEV_USER": core.Old.User, "DEV_UID": strconv.Itoa(core.Old.UID)}}, observed)
+	return runtime.prepareDeveloperIdentity(ctx, source, ports.AppliedIntegrationConfiguration{Settings: core.Settings, Identity: map[string]string{"DEV_USER": core.Old.User, "DEV_UID": strconv.Itoa(core.Old.UID)}}, observed)
 }

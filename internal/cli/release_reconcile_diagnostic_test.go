@@ -12,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerroute"
@@ -136,7 +137,7 @@ func TestIntegrationActivationRetainsApprovalAcrossSiblingDashboardPublication(t
 			}
 			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, InitPlatform: runtime})
 			reconciler := &materializedConfigActivationReconciler{integrationPlans: map[string]reconcileruntime.IntegrationPlan{"default": approved}}
-			err = reconciler.reconcileIntegrationTarget(context.Background(), program, configTarget{Name: "default", Loaded: loaded})
+			err = reconciler.reconcileIntegrationTarget(context.Background(), program, settings.Target{Name: "default", Loaded: loaded})
 			if scenario == "authorized route" {
 				if err != nil {
 					t.Fatalf("authorized sibling publication invalidated integrations: %v", err)
@@ -225,7 +226,7 @@ func TestIntegrationActivationExplainsOnlyRestartOutputs(t *testing.T) {
 			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, InitPlatform: runtime})
 			reconciler := &materializedConfigActivationReconciler{configHome: configHome, goal: goal, artifactDigest: artifact,
 				integrationPlans: map[string]reconcileruntime.IntegrationPlan{"default": approved}}
-			err = reconciler.reconcileIntegrationTarget(context.Background(), program, configTarget{Name: "default", Loaded: loaded})
+			err = reconciler.reconcileIntegrationTarget(context.Background(), program, settings.Target{Name: "default", Loaded: loaded})
 			if test.allowed && err != nil {
 				t.Fatalf("restart outputs invalidated the approved plan: %v", err)
 			}
@@ -283,7 +284,7 @@ func TestIntegrationActivationFailureBoundaries(t *testing.T) {
 			}
 			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, InitPlatform: runtime})
 			reconciler := &materializedConfigActivationReconciler{integrationPlans: map[string]reconcileruntime.IntegrationPlan{"default": approved}}
-			err = reconciler.reconcileIntegrationTarget(context.Background(), program, configTarget{Name: "default", Loaded: loaded})
+			err = reconciler.reconcileIntegrationTarget(context.Background(), program, settings.Target{Name: "default", Loaded: loaded})
 			if err == nil {
 				t.Fatal("injected failure was accepted")
 			}

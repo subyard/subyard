@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -175,14 +176,14 @@ func TestStructuredWriterRefusesStaleConsentToken(t *testing.T) {
 			h.writeDestination(t, string(payload)+"\n")
 			before := snapshotMaterialization(t, h.root)
 			request, err := materializationRequest(format, ModeApply, "dev", h.destination, os.Getuid(), payload,
-				h.state, os.Getuid(), filepath.Join(h.root, "home", "dev"), PayloadToken(payload))
+				h.state, os.Getuid(), filepath.Join(h.root, "home", "dev"), guestconfig.PayloadToken(payload))
 			if err != nil {
 				t.Fatal(err)
 			}
 			command := exec.Command(request.Command[0], request.Command[1:]...)
 			command.Stdin = bytes.NewReader(request.Stdin)
 			err = command.Run()
-			if refused, ok := Refused(File{}, ports.InstanceExecResult{ExitCode: command.ProcessState.ExitCode()}, nil); !ok || refused.State() != "changed" {
+			if refused, ok := Refused(guestconfig.File{}, ports.InstanceExecResult{ExitCode: command.ProcessState.ExitCode()}, nil); !ok || refused.State() != "changed" {
 				t.Fatalf("stale token: %v", err)
 			}
 			if !jsonEqual(before, snapshotMaterialization(t, h.root)) {
@@ -246,36 +247,6 @@ func TestTOMLMaterializationRejectsInvalidInputsWithoutOverwrite(t *testing.T) {
 				t.Fatal("invalid current TOML was overwritten")
 			}
 		})
-	}
-}
-
-func TestDesiredDigestIsSemanticAndRequiresObject(t *testing.T) {
-	first, err := DesiredDigest([]byte("{\n  \"enabled\": true, \"nested\": {\"count\": 2}\n}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := DesiredDigest([]byte(`{"nested":{"count":2},"enabled":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first != second || len(first) != 64 {
-		t.Fatalf("semantic digests = %q and %q", first, second)
-	}
-	for _, payload := range [][]byte{[]byte(`[]`), []byte(`{"broken":`)} {
-		if _, err := DesiredDigest(payload); err == nil || strings.Contains(err.Error(), "broken") {
-			t.Fatalf("unsafe desired JSON error = %v", err)
-		}
-	}
-	if _, err := DesiredDigest([]byte(`{"duplicate":1,"duplicate":2}`)); err == nil {
-		t.Fatal("duplicate desired key was accepted")
-	}
-	integer, err := DesiredDigest([]byte(`{"number":1}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	decimal, err := DesiredDigest([]byte(`{"number":1.00e0}`))
-	if err != nil || integer != decimal {
-		t.Fatalf("equivalent number digests = %q and %q, err=%v", integer, decimal, err)
 	}
 }
 
@@ -780,9 +751,9 @@ func (h guestHarness) request(payload []byte, mode string) (ports.InstanceExecRe
 	}
 	expect := ""
 	if mode == ModeApply || mode == ModeApplyInstalled {
-		expect = TokenAbsent
+		expect = guestconfig.TokenAbsent
 		if current, err := os.ReadFile(h.destination); err == nil {
-			expect = PayloadToken(current)
+			expect = guestconfig.PayloadToken(current)
 		}
 	}
 	return materializationRequest(format, mode, "dev", h.destination, os.Getuid(), payload,
@@ -1800,7 +1771,7 @@ func TestRetainedWriterInvalidatesRetirementReceipt(t *testing.T) {
 		}
 	}
 	desired := []byte(`{"managed":2}`)
-	value["desired_digest"], err = DesiredDigest(desired)
+	value["desired_digest"], err = guestconfig.DesiredDigest(desired)
 	if err != nil {
 		t.Fatal(err)
 	}

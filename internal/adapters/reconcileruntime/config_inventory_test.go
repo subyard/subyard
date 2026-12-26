@@ -579,7 +579,7 @@ func TestInventoryDiagnosticsFollowCommittedStateAndTolerateNewerEvidence(t *tes
 	}
 	request["expected"] = run("observe").Fingerprint
 	request["applied_settings"] = map[string]string{"AGENT_sample_COMMAND": "before"}
-	request["diagnostics"] = &IntegrationDiagnosticEvidence{Key: strings.Repeat("a", 64), Digests: map[string]string{"AGENT_sample_PROVISION": strings.Repeat("b", 64)}}
+	request["diagnostics"] = &ports.IntegrationDiagnosticEvidence{Key: strings.Repeat("a", 64), Digests: map[string]string{"AGENT_sample_PROVISION": strings.Repeat("b", 64)}}
 	run("capture-settings")
 	delete(request, "expected")
 	original := f.read()

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -320,7 +321,7 @@ func TestAggregateApplySkipsPendingAndInvalidYards(t *testing.T) {
 	gate := releasegate.Gate{Yards: map[string]*releasegate.YardState{"named": {Pending: true}}, Order: []string{"named"}}
 	prepared := &preparedCommand{CLI: program, gateRecord: &gateAdmission{kind: admissionOpen, request: gateRequest{yard: "default"}, gate: &gate}}
 	prepared.setGateSubject(releasegate.Subject{Declared: true, Member: releasegate.MemberConfig, Acts: []releasegate.YardAction{{Yard: "default", Optional: true}, {Yard: "named", Optional: true}}})
-	targets := []configTarget{{Name: "default"}, {Name: "named"}}
+	targets := []settings.Target{{Name: "default"}, {Name: "named"}}
 	if kept := prepared.gateSkipped(targets, true); len(kept) != 1 || kept[0].Name != "default" ||
 		!strings.Contains(stderr.String(), "skipped yard named") {
 		t.Fatalf("pending yard kept: %v %s", kept, stderr)
@@ -331,7 +332,7 @@ func TestAggregateApplySkipsPendingAndInvalidYards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets, loadErr := program.localConfigTargets(loaded, true)
+	targets, loadErr := program.settingsService().LocalTargets(loaded, true)
 	kept, err := program.skipInvalidYards(targets, loadErr, loaded, true)
 	if loadErr == nil || err != nil || len(kept) == 0 || !strings.Contains(stderr.String(), "skipped yard named: its configuration is invalid") {
 		t.Fatalf("invalid yard aborted the aggregate: %v %v %s", loadErr, err, stderr)

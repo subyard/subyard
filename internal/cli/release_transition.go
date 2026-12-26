@@ -23,6 +23,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/yards"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -615,7 +616,7 @@ type materializedConfigActivationReconciler struct {
 	allLocal         bool
 	scopeResolved    bool
 	integrationPlans map[string]reconcileruntime.IntegrationPlan
-	recoveryApply    *configApplyExecution
+	recoveryApply    *settings.ApplyPlan
 	// deferral records the yards this owner defers for pending configuration;
 	// it is the activation's shared record when the owner belongs to one.
 	deferral *pendingYardDeferral
@@ -623,7 +624,7 @@ type materializedConfigActivationReconciler struct {
 
 type releaseTransitionConfigApplier struct {
 	cli             *CLI
-	approvedTargets []configTarget
+	approvedTargets []settings.Target
 }
 
 func (applier releaseTransitionConfigApplier) ApplyConfig(
@@ -635,7 +636,7 @@ func (applier releaseTransitionConfigApplier) ApplyConfig(
 		return errors.New("release transition config applier is unavailable")
 	}
 	if applier.approvedTargets != nil {
-		index := slices.IndexFunc(applier.approvedTargets, func(target configTarget) bool { return target.Name == yard })
+		index := slices.IndexFunc(applier.approvedTargets, func(target settings.Target) bool { return target.Name == yard })
 		if index < 0 {
 			return errors.New("config target is outside the activation plan")
 		}
@@ -649,7 +650,7 @@ func (applier releaseTransitionConfigApplier) ApplyConfig(
 		if err != nil {
 			return err
 		}
-		fresh := configTarget{Name: yard, Loaded: loaded}
+		fresh := settings.Target{Name: yard, Loaded: loaded}
 		if profiles.IntegrationFingerprint(fresh.Loaded) != profiles.IntegrationFingerprint(target.Loaded) {
 			return fmt.Errorf("%w: yard %s activation configuration changed", domain.ErrPlanStale, yard)
 		}
@@ -934,7 +935,7 @@ func (reconciler *materializedConfigActivationReconciler) observe(
 		if err := migration.CheckLegacyGitConfig(ctx, target.Loaded.Context); err != nil {
 			refusals = materializedConfigActivationError{err, target.Name, "legacy gitconfig", "config status", "inspect", reconciler.configHome}.appendTo(refusals)
 		}
-		assessment, assessErr := operation.assessConfigTarget(ctx, target, true)
+		assessment, assessErr := operation.settingsService().Assess(ctx, target, true)
 		if assessErr != nil {
 			refusals = materializedConfigActivationError{assessErr, target.Name, "materialized config", "config status", "inspect", reconciler.configHome}.appendTo(refusals)
 			continue
@@ -1347,16 +1348,16 @@ func (refusals *activationRefusals) ActivationDiagnostic() (string, string) {
 	return prefix + first, retry
 }
 
-func (cli *CLI) appliedIntegrationTarget(ctx context.Context, target configTarget) (configTarget, error) {
+func (cli *CLI) appliedIntegrationTarget(ctx context.Context, target settings.Target) (settings.Target, error) {
 	applied, _, err := cli.appliedIntegrationTargetBaseline(ctx, target)
 	return applied, err
 }
 
 // appliedIntegrationTargetBaseline also reports whether the running yard records
 // an applied settings baseline; without one its installed settings are unknown.
-func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target configTarget) (configTarget, bool, error) {
+func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target settings.Target) (settings.Target, bool, error) {
 	observer, ok := cli.initPlatform(target.Loaded, nil).(interface {
-		AppliedIntegrationConfiguration(context.Context) (reconcileruntime.AppliedIntegrationConfiguration, error)
+		AppliedIntegrationConfiguration(context.Context) (ports.AppliedIntegrationConfiguration, error)
 	})
 	if !ok {
 		return target, false, nil
@@ -1380,15 +1381,15 @@ func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target con
 	unread := slices.DeleteFunc(slices.Clone(recorded), func(id string) bool { return slices.Contains(applied.Selected, id) })
 	slices.Sort(unread) // The inventory's order changes when the repair keeps their records.
 	baseline := applied.Settings != nil
-	target.installed = &installedConfigurationEvidence{applied: applied, known: map[string]bool{}}
+	target.Installed = &settings.InstalledEvidence{Applied: applied, Known: map[string]bool{}}
 	for name := range applied.Identity {
-		target.installed.known[name] = true
+		target.Installed.Known[name] = true
 	}
 	if applied.Installed {
-		target.installed.known["CODING_TOOL_INTEGRATIONS"] = true
-		target.installed.known["CODING_TOOL_GIT_APPROVAL"] = true
+		target.Installed.Known["CODING_TOOL_INTEGRATIONS"] = true
+		target.Installed.Known["CODING_TOOL_GIT_APPROVAL"] = true
 		// The snapshot records yes and no; its absence is the default prompt.
-		target.installed.known["DEV_SUDO"] = true
+		target.Installed.Known["DEV_SUDO"] = true
 	}
 	loaded := target.Loaded
 	if err := loaded.Catalog.ValidateIntegrationInitSettings(applied.Settings); err != nil {
@@ -1422,7 +1423,7 @@ func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target con
 		if known {
 			// This is passive installed-state inspection, not a new profile
 			// selection. Retained disabled profiles must remain observable.
-			target.installed.known["ENVIRONMENT_PROFILES"] = true
+			target.Installed.Known["ENVIRONMENT_PROFILES"] = true
 			loaded.Environment["ENVIRONMENT_PROFILES"] = strings.Join(selected, " ")
 			loaded.EnvironmentProfiles = config.EnvironmentProfileSelection{Present: true, Requested: slices.Clone(selected), Effective: slices.Clone(selected)}
 		}
@@ -1554,8 +1555,8 @@ func (reconciler *materializedConfigActivationReconciler) PrepareActivationRecov
 	if err != nil {
 		return "", err
 	}
-	selector := func() ([]configTarget, error) { return reconciler.configTargets(ctx, operation, loaded, true) }
-	execution, err := operation.prepareConfigApply(ctx, targets, selector)
+	selector := func() ([]settings.Target, error) { return reconciler.configTargets(ctx, operation, loaded, true) }
+	execution, err := operation.settingsService().PrepareApply(ctx, targets, selector)
 	if err != nil {
 		return "", err
 	}
@@ -1563,7 +1564,7 @@ func (reconciler *materializedConfigActivationReconciler) PrepareActivationRecov
 	return activationStageFingerprint(struct {
 		Configs      []domain.OperationStep
 		Integrations map[string]string
-	}{execution.steps(), integrationRecoveryBindings(reconciler.integrationPlans)})
+	}{execution.Steps(), integrationRecoveryBindings(reconciler.integrationPlans)})
 }
 
 func integrationRecoveryBindings(plans map[string]reconcileruntime.IntegrationPlan) map[string]string {
@@ -1597,7 +1598,7 @@ func (reconciler *materializedConfigActivationReconciler) Reconcile(
 		return err
 	}
 	if reconciler.recoveryApply != nil {
-		if err := operation.refreshConfigApply(ctx, reconciler.recoveryApply); err != nil {
+		if err := operation.settingsService().RefreshApply(ctx, reconciler.recoveryApply); err != nil {
 			return err
 		}
 	}
@@ -1608,12 +1609,12 @@ func (reconciler *materializedConfigActivationReconciler) Reconcile(
 			return (materializedConfigActivationError{err, target.Name, "integrations", "integration status", "reconcile", reconciler.configHome}).collected()
 		}
 	}
-	selector := func() ([]configTarget, error) {
+	selector := func() ([]settings.Target, error) {
 		return reconciler.configTargets(ctx, operation, loaded, reconciler.allLocal)
 	}
 	execution := reconciler.recoveryApply
 	if execution == nil {
-		execution, err = operation.prepareConfigApply(ctx, targets, selector)
+		execution, err = operation.settingsService().PrepareApply(ctx, targets, selector)
 		if err != nil {
 			return err
 		}
@@ -1622,18 +1623,18 @@ func (reconciler *materializedConfigActivationReconciler) Reconcile(
 		applier.approvedTargets = targets
 		operation.options.Config = applier
 	}
-	return operation.executeConfigApply(ctx, execution, execution.steps(), operation.options.Stdout)
+	return operation.settingsService().Apply(ctx, execution, execution.Steps(), operation.options.Stdout)
 }
 
 // configTargets selects the same durable configuration view for assessment,
 // native integration effects, materialized refresh and every freshness check.
 // Yards the latest observation deferred are left out, so no effect reaches them.
-func (reconciler *materializedConfigActivationReconciler) configTargets(ctx context.Context, operation *CLI, loaded config.Loaded, allLocal bool) ([]configTarget, error) {
+func (reconciler *materializedConfigActivationReconciler) configTargets(ctx context.Context, operation *CLI, loaded config.Loaded, allLocal bool) ([]settings.Target, error) {
 	_, targets, err := operation.releaseActivationTargets(ctx, loaded.Context.YardName, reconciler.configHome, allLocal)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(targets, func(target configTarget) bool { return reconciler.pendingDeferral().deferred(target.Name) }), nil
+	return slices.DeleteFunc(targets, func(target settings.Target) bool { return reconciler.pendingDeferral().deferred(target.Name) }), nil
 }
 
 func (cli *CLI) resolveReleaseTransitionContext(
@@ -1687,7 +1688,7 @@ func (cli *CLI) resolveInstalledReleaseContext(ctx context.Context, yard, home s
 	if sources == nil {
 		return config.Loaded{}, originalErr
 	}
-	installed, known, err := cli.appliedIntegrationTargetBaseline(ctx, configTarget{Name: yard, Loaded: bootstrap})
+	installed, known, err := cli.appliedIntegrationTargetBaseline(ctx, settings.Target{Name: yard, Loaded: bootstrap})
 	if err != nil {
 		return config.Loaded{}, err
 	}
@@ -1710,12 +1711,12 @@ func (cli *CLI) resolveInstalledReleaseContext(ctx context.Context, yard, home s
 	return loaded, err
 }
 
-func (cli *CLI) releaseActivationTargets(ctx context.Context, yard, home string, allLocal bool) (config.Loaded, []configTarget, error) {
+func (cli *CLI) releaseActivationTargets(ctx context.Context, yard, home string, allLocal bool) (config.Loaded, []settings.Target, error) {
 	loaded, err := cli.resolveReleaseTransitionContext(ctx, yard, home)
 	if err != nil {
 		return loaded, nil, err
 	}
-	targets, addresses, err := cli.configTargets(ctx, loaded, allLocal, true)
+	targets, addresses, err := cli.settingsService().Targets(ctx, loaded, allLocal, true)
 	if !allLocal {
 		return loaded, targets, domain.CollectRefusals(err, cli.checkNativeTargets(loaded, false, nil))
 	}
@@ -1974,7 +1975,7 @@ func (cli *CLI) materializedIntegrationScope(loaded config.Loaded) (string, []st
 	return runtime.IntegrationScope()
 }
 
-func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTarget(ctx context.Context, operation *CLI, target configTarget) (err error) {
+func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTarget(ctx context.Context, operation *CLI, target settings.Target) (err error) {
 	approved, selected := reconciler.integrationPlans[target.Name]
 	if !selected {
 		return nil

@@ -163,9 +163,9 @@ func main() {
 		}
 		return
 	}
-	cli.RegisterConfigGitSSHWatchdog()
-	if len(os.Args) > 1 && os.Args[1] == cli.ConfigGitSSHWatchdogVerb {
-		os.Exit(cli.RunConfigGitSSHWatchdog(os.Args[2:], os.Stdin))
+	hostruntime.RegisterConfigGitSSHWatchdog()
+	if len(os.Args) > 1 && os.Args[1] == hostruntime.ConfigGitSSHWatchdogVerb {
+		os.Exit(hostruntime.RunConfigGitSSHWatchdog(os.Args[2:], os.Stdin))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "_incus-operator-access" {
 		if len(os.Args) != 3 {

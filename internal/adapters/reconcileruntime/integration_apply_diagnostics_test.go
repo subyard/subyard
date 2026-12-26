@@ -15,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -70,7 +71,7 @@ func (fixture *applyDiagnosticExecutor) Exec(ctx context.Context, project, insta
 			if args[4] == "observe" {
 				files := []map[string]string{}
 				for _, destination := range args[6:] {
-					files = append(files, map[string]string{"destination": destination, "token": configmaterial.TokenAbsent})
+					files = append(files, map[string]string{"destination": destination, "token": guestconfig.TokenAbsent})
 				}
 				payload, _ := json.Marshal(map[string]any{"files": files})
 				return ports.InstanceExecResult{Stdout: payload}, nil

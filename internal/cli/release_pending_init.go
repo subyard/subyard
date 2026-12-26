@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/profiles"
+	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -141,7 +142,7 @@ func (cli *CLI) inspectPendingInitYard(ctx context.Context, configHome, name str
 	if err != nil {
 		return pendingInitYard{Name: name, State: "unavailable", Reason: "desired integration sources cannot be read"}, nil
 	}
-	targets, err := operation.releaseConfigTargets(ctx, loaded, false)
+	targets, err := operation.settingsService().ReleaseTargets(ctx, loaded, false)
 	if err != nil {
 		return pendingInitYard{Name: name}, err
 	}
@@ -154,7 +155,7 @@ func (cli *CLI) inspectPendingInitYard(ctx context.Context, configHome, name str
 	return operation.inspectPendingInitTarget(ctx, targets[0])
 }
 
-func (operation *CLI) inspectPendingInitTarget(ctx context.Context, target configTarget) (pendingInitYard, error) {
+func (operation *CLI) inspectPendingInitTarget(ctx context.Context, target settings.Target) (pendingInitYard, error) {
 	yard := pendingInitYard{Name: target.Name}
 	incus, _ := operation.statusPorts()
 	instance, err := incus.Instance(ctx, target.Loaded.Context.IncusProject, target.Loaded.Context.YardInstanceName)
@@ -172,7 +173,7 @@ func (operation *CLI) inspectPendingInitTarget(ctx context.Context, target confi
 			return yard, err
 		}
 		yard.Baseline = baseline
-		diagnostic, err := operation.compareInstalledConfiguration(target, applied, baseline)
+		diagnostic, err := operation.settingsService().CompareInstalled(target, applied, baseline)
 		if err != nil {
 			var unavailable pendingInitUnavailableError
 			if errors.As(err, &unavailable) {
@@ -448,13 +449,13 @@ func (cli *CLI) runNestedCommand(ctx context.Context, arguments []string, diagno
 // the desired integration configuration that pending yard init applies after an
 // installed-view repair. Desired inputs that cannot be read remain uninspected,
 // as in the pending-init listing.
-func (cli *CLI) pendingInitIntegrationRefusal(ctx context.Context, installed configTarget, configHome string) error {
+func (cli *CLI) pendingInitIntegrationRefusal(ctx context.Context, installed settings.Target, configHome string) error {
 	desiredView := cli.child(childDesiredView)
 	loaded, err := desiredView.loadReleaseTransitionContext(installed.Name, configHome, nil)
 	if err != nil {
 		return nil
 	}
-	targets, err := desiredView.releaseConfigTargets(ctx, loaded, false)
+	targets, err := desiredView.settingsService().ReleaseTargets(ctx, loaded, false)
 	if err != nil || len(targets) == 0 {
 		return nil
 	}
