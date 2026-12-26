@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Interrupt a yard command while it installs packages in a guest, then prove that nothing is left.
 
-usage: interrupt-command.py int|int-created|int-twice|term|hangup|walk-int|walk-kill PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
+usage: interrupt-command.py int|int-created|int-twice|term|hangup|walk PROJECT INSTANCE LOG LEFTOVER_SECONDS -- COMMAND...
 The signal waits until dpkg has unpacked packages that it has not configured yet.
 int-created presses Ctrl+C when LOG.held exists: the first start of a created instance is held there.
 int-twice makes the guest work ignore TERM and presses Ctrl+C again when the command offers it, so
 that `incus exec` is killed instead of asked.
-walk-int and walk-kill interrupt the command at every change it makes in Incus and repeat it, or run
-the continuation it names, until it finishes; see walk().
+walk presses Ctrl+C at every change the command makes in Incus and repeats it, or runs the
+continuation it names, until it finishes; see walk().
 LEFTOVER_SECONDS is 0 when the command itself must wait for all of its work.
 """
 import json
@@ -22,6 +22,7 @@ import sys
 import time
 from collections import Counter
 
+STOP_LIMIT, ATTEMPT_LIMIT = 120, 1800
 
 # The yard's own package timers are not work of the command. An ended process may stay as Z.
 GUEST_WORK = """for pid in $(pgrep -x 'apt-get|dpkg|apt'; pgrep -f '[d]eaf-fixture'); do
@@ -98,7 +99,6 @@ class Changes:
 
     def __init__(self):
         self.monitor, self.partial = None, b""
-        self.new()
 
     def new(self):
         if self.monitor is None or self.monitor.poll() is not None:  # a restart of Incus ends the monitor
@@ -124,60 +124,104 @@ def continuation(text, command):
     return command
 
 
-def walk(kind, project, instance, log, limit, command, cap=80):
+def spawn(command):
+    child, terminal = pty.fork()
+    if child == 0:
+        try:
+            os.execvp(command[0], command)
+        except OSError as error:
+            print(error, flush=True)
+        finally:
+            os._exit(127)
+    os.set_blocking(terminal, False)
+    return child, terminal
+
+
+def stop(session, terminal, output):
+    """End a command that is still running, and what is left of its session."""
+    deadline = time.monotonic() + 60
+    try:
+        os.kill(session, signal.SIGTERM)
+        while not os.waitpid(session, os.WNOHANG)[0] and time.monotonic() < deadline:
+            drain(terminal, output)
+            time.sleep(0.1)
+    except (ProcessLookupError, ChildProcessError):
+        pass  # The command itself has ended.
+    for process in host_work(session, None):
+        try:
+            os.kill(int(process.split()[0]), signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def walk(project, instance, log, limit, command):
     """Interrupt the command at the first change that no attempt showed before, and repeat it.
 
     A change is known by its action, its source and how often this attempt has made it. A repeat makes
     some changes again; those pass, so every cut adds a change and the walk ends."""
     changes, passed, cuts, repeat, started = Changes(), set(), [], command, time.monotonic()
+    running = terminal = None
     with open(log, "wb") as output:
-        while True:
-            changes.new()  # What followed the last cut was not walked.
-            shown, seen, cut = output.tell(), Counter(), None
-            child, terminal = pty.fork()
-            if child == 0:
-                os.execvp(repeat[0], repeat)
-            os.set_blocking(terminal, False)
+        try:
             while True:
-                select.select([terminal, changes.monitor.stdout], [], [], 0.2)
+                changes.new()  # What followed the last cut was not walked.
+                shown, seen, fresh, cut_at = output.tell(), Counter(), [], None
+                attempt = time.monotonic()
+                running, terminal = child, _ = spawn(repeat)
+                done = status = 0
+                while not done:
+                    select.select([terminal, changes.monitor.stdout], [], [], 0.2)
+                    drain(terminal, output)
+                    done, status = os.waitpid(child, os.WNOHANG)
+                    for change in changes.new():
+                        seen[change] += 1
+                        if (change, seen[change]) not in passed:
+                            fresh.append((change, seen[change]))
+                    if fresh and not cut_at and not done:
+                        cut_at = time.monotonic()
+                        os.write(terminal, b"\x03")
+                    if cut_at and time.monotonic() - cut_at > STOP_LIMIT:
+                        sys.exit(f"the command did not stop after {fresh[0]}; still running: {host_work(child, instance)}")
+                    if not cut_at and time.monotonic() - attempt > ATTEMPT_LIMIT:
+                        sys.exit(f"the command did not finish in {ATTEMPT_LIMIT} s: {shlex.join(repeat)}")
                 drain(terminal, output)
-                done, status = os.waitpid(child, os.WNOHANG)
-                if done:
+                os.close(terminal)
+                with open(log, "rb") as text:
+                    text.seek(shown)
+                    text = text.read().decode(errors="replace")
+                if status == 0:
                     break
-                for change in changes.new():
-                    seen[change] += 1
-                    if cut is None and (change, seen[change]) not in passed:
-                        passed.add((change, seen[change]))
-                        if len(cuts) < cap:
-                            cut = f"{change} #{seen[change]}"
-                            cut_at = time.monotonic()
-                            if kind == "walk-int":
-                                os.write(terminal, b"\x03")
-                            else:
-                                os.kill(child, signal.SIGKILL)
-                if cut and time.monotonic() - cut_at > 120:
-                    sys.exit(f"the command did not stop after {cut}; still running: {host_work(child, instance)}")
-            drain(terminal, output)
-            os.close(terminal)
-            with open(log, "rb") as text:
-                text.seek(shown)
-                text = text.read().decode(errors="replace")
-            if status == 0:
-                break
-            if cut is None:
-                sys.exit(f"the repeated command failed with status {os.waitstatus_to_exitcode(status)}: {shlex.join(repeat)}\n"
-                         + "".join(f"  cut {number}: {name}\n" for number, name in enumerate(cuts, 1))
-                         + "".join("  | " + line + "\n" for line in text.splitlines()[-40:]))
-            cuts.append(cut)
-            print(f"cut {len(cuts)} at {time.monotonic() - started:.0f}s: {cut}", flush=True)
-            if left := left_after(child, project, instance, limit):
-                sys.exit(f"work survived the command after {cut}: {left}")
-            repeat = continuation(text, command)
-    if not passed:
-        sys.exit("the command made no change in Incus")
-    changes.monitor.terminate()
-    print(f"evidence: {kind} cuts={len(cuts)} seconds={time.monotonic() - started:.0f} "
+                if not cut_at:
+                    sys.exit(f"the repeated command failed with status {os.waitstatus_to_exitcode(status)}: {shlex.join(repeat)}\n"
+                             + "".join(f"  cut {number}: {name}\n" for number, name in enumerate(cuts, 1))
+                             + "".join("  | " + line + "\n" for line in text.splitlines()[-40:]))
+                passed.add(fresh[0])
+                cuts.append("{} #{}".format(*fresh[0]))
+                print(f"cut {len(cuts)} at {time.monotonic() - started:.0f}s: {cuts[-1]}", flush=True)
+                if left := left_after(child, project, instance, limit):
+                    sys.exit(f"work survived the command after {cuts[-1]}: {left}")
+                repeat = continuation(text, command)
+            running = None
+        finally:
+            if running:
+                stop(running, terminal, output)
+            if changes.monitor:
+                changes.monitor.terminate()
+                changes.monitor.wait()
+                changes.monitor.stdout.close()
+    for name in fresh:
+        print("not cut, the command finished first: {} #{}".format(*name))
+    if not cuts:
+        sys.exit("no interruption took effect" if fresh else "the command made no change in Incus")
+    print(f"evidence: walk cuts={len(cuts)} finished_first={len(fresh)} seconds={time.monotonic() - started:.0f} "
           f"changes_of_the_last_attempt={sum(seen.values())}")
+
+
+def end(number, _):
+    """Leave through the cleanup of walk(), once."""
+    for ignored in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(ignored, signal.SIG_IGN)
+    sys.exit(128 + number)
 
 
 def main():
@@ -185,14 +229,13 @@ def main():
     command = sys.argv[7:]
     if sys.argv[6] != "--" or not command:
         sys.exit(__doc__)
-    if kind.startswith("walk-"):
-        return walk(kind, project, instance, log, float(limit), command)
-    child, terminal = pty.fork()
-    if child == 0:
-        os.execvp(command[0], command)
-    os.set_blocking(terminal, False)
+    if kind == "walk":
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(number, end)
+        return walk(project, instance, log, float(limit), command)
+    child, terminal = spawn(command)
     output = open(log, "wb")
-    deadline = time.monotonic() + 1800
+    deadline = time.monotonic() + ATTEMPT_LIMIT
     while True:
         if kind == "int-created":
             if os.path.exists(log + ".held"):
@@ -232,7 +275,7 @@ def main():
         done, status = os.waitpid(child, os.WNOHANG)
         if done:
             break
-        if time.monotonic() - started > 120:
+        if time.monotonic() - started > STOP_LIMIT:
             sys.exit(f"the command did not stop; still running: {host_work(child, instance)}")
         time.sleep(0.05)
     stopped = time.monotonic()
@@ -248,4 +291,5 @@ def main():
           f"nothing_left_after={time.monotonic() - stopped:.1f}s status={os.waitstatus_to_exitcode(status)}")
 
 
-main()
+if __name__ == "__main__":
+    main()
