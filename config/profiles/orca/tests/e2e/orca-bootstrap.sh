@@ -386,7 +386,7 @@ run_candidate_handler_acceptance() {
   local upgrade_source gone gone_before keep_session keep_id keep_tab_id
   local legacy_helper target_root target_helper target_hook rolled_back_version
   local rollback_root rollback_helper rollback_helpers restored_helper restored_hook
-  local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid
+  local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid primary_unit candidate_pid
   local secondary_helper_after secondary_hook_after
   local secondary_active secondary_enabled secondary_ssh_port secondary_orca_port
 
@@ -454,6 +454,7 @@ EOF_SECONDARY_HANDLER
 
   legacy_helper="$(orca_registration_hash)"
   primary_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  primary_unit="$(guest_root sha256sum /etc/systemd/system/subyard-orca.service)"
 
   stage 'seeding a representative cache before candidate activation'
   seed_handler_cache
@@ -475,8 +476,13 @@ EOF_SECONDARY_HANDLER
     || die 'candidate activation did not enable periodic discovery'
   guest_root systemctl is-active --quiet subyard-orca-discovery.timer \
     || die 'candidate activation did not schedule periodic discovery'
-  [ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$primary_pid" ] \
-    || die 'candidate helper refresh restarted active Orca'
+  # The approved update restarts a running Orca only to apply a changed unit.
+  candidate_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  if [ "$(guest_root sha256sum /etc/systemd/system/subyard-orca.service)" = "$primary_unit" ]; then
+    [ "$candidate_pid" = "$primary_pid" ] || die 'candidate update restarted active Orca without a changed unit'
+  else
+    [ "$candidate_pid" != "$primary_pid" ] || die 'candidate update left Orca running its old unit'
+  fi
   PROJECT="$primary_project-secondary"
   INSTANCE="$primary_instance-secondary"
   secondary_helper_after="$(orca_registration_hash)"
