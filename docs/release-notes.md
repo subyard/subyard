@@ -154,6 +154,11 @@
   command that changes something, such as `yard emu revoke`. `yard emu status` and agents inside a yard
   are not affected. Ctrl-C stops the wait.
 
+### Herdr Core 0.1.23
+
+- `yard herdr up` now installs Herdr Core 0.1.23. In a yard with an older Core, `yard status` names
+  the repair: `yard herdr up` updates it and keeps its terminals.
+
 ### Herdr, Orca and Android commands for a remote yard
 
 - `yard -Y YARD emu down` and `emu revoke` for a yard on another host now work. Before, they stopped
