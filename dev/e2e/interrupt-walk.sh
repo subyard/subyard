@@ -93,10 +93,10 @@ if [ "${1:-}" != --removal ]; then
 else
   yard -Y "$NAME" init --yes
   yard -Y "$NAME" start --yes
-  install -d "$STATE/host/copy"
-  git -C "$STATE/host/copy" init -q
-  printf 'kept\n' > "$STATE/host/copy/file"
-  yard -Y "$NAME" sync "$STATE/host/copy" --name copy --yes
+  install -d "$STATE/copy"
+  git -C "$STATE/copy" init -q
+  printf 'kept\n' > "$STATE/copy/file"
+  yard -Y "$NAME" sync "$STATE/copy" --name copy --yes
   walk cleanup-hard present copy_kept -Y "$NAME" cleanup --hard --yes
   # Near its end the removal deletes its own launcher and names a yard on PATH to continue.
   PATH="$PATH:$ROOT/.subyard-acceptance/runtime/bin" walk teardown-full removed all_removed teardown --full --yes
