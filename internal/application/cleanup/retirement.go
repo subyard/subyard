@@ -1,18 +1,13 @@
 package cleanup
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
-	"os"
 	"path/filepath"
-	"syscall"
 
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
-	"github.com/Subyard/Subyard/internal/safefs"
 )
 
 type Retirement struct {
@@ -28,37 +23,14 @@ func RetirementPath(yard domain.Context) string {
 }
 
 func ReadRetirement(yard domain.Context) (*Retirement, error) {
-	path := RetirementPath(yard)
-	if err := cleanupAncestors(path); err != nil {
+	receipt := &Retirement{}
+	if exists, err := readRecord(RetirementPath(yard), "retirement receipt", receipt); err != nil || !exists {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	_ = safefs.RepairMode(file, 0o077)
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || st.Uid != uint32(os.Getuid()) || st.Nlink != 1 || info.Size() > 32<<20 {
-		return nil, errors.New("unsafe hard cleanup retirement receipt")
-	}
-	decoder := json.NewDecoder(io.LimitReader(file, 32<<20))
-	decoder.DisallowUnknownFields()
-	var receipt Retirement
-	if err := decoder.Decode(&receipt); err != nil {
-		return nil, err
-	}
-	if decoder.Decode(new(any)) != io.EOF || receipt.Schema != 1 || receipt.Yard != yard.YardName || receipt.Project != yard.IncusProject || receipt.Instance != yard.YardInstanceName || receipt.Bridge != yard.IncusBridge || !domain.SafeID(receipt.Token) || len(receipt.Token) != 32 || receipt.OriginalUUID == "" || receipt.NewUUID == "" || receipt.NewUUID == receipt.OriginalUUID || receipt.SourceBinding == "" || receipt.StateBinding == "" || receipt.PreservationBinding == "" || receipt.NativeBinding == "" || len(receipt.Bindings) > 32 {
+	if receipt.Schema != 1 || receipt.Yard != yard.YardName || receipt.Project != yard.IncusProject || receipt.Instance != yard.YardInstanceName || receipt.Bridge != yard.IncusBridge || !domain.SafeID(receipt.Token) || len(receipt.Token) != 32 || receipt.OriginalUUID == "" || receipt.NewUUID == "" || receipt.NewUUID == receipt.OriginalUUID || receipt.SourceBinding == "" || receipt.StateBinding == "" || receipt.PreservationBinding == "" || receipt.NativeBinding == "" || len(receipt.Bindings) > 32 {
 		return nil, errors.New("invalid hard cleanup retirement receipt")
 	}
-	return &receipt, nil
+	return receipt, nil
 }
 
 func captureHardRetirement(loaded config.Loaded, journal *Journal, store *releasetransition.POSIXV2Store) error {
