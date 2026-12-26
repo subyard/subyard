@@ -49,10 +49,11 @@ config/profiles/<profile>/
   └── resources/<resource>/             profile-owned lifecycle mechanics
 ```
 
-The `application/` packages hold use cases behind ports and reach no adapter, directly or through
-another package. `internal/cli` parses, prints and composes them; `internal/wiring` builds the native
-adapters and only the commands import it. `internal/yardnetwork` is a domain package with its own host
-ports, so the `application/` packages may use it directly.
+[Go package layers](reference/decisions-and-glossary.md#go-package-layers) records what each layer owns
+and what stays in `internal/cli`. Yard RPC is served by `internal/cli/rpc_server.go`, which dispatches,
+and `internal/cli/rpc_methods_*.go`, which hold the longer methods. Only the commands import
+`internal/wiring`. `internal/yardnetwork` is a domain package with its own host ports, so the
+`application/` packages may use it directly.
 
 The Go engine owns global yard selection, validated config, operation identity/audit, remote-plane
 selection, project state/resolution, read-only status/inventory, credential DAG decisions, official
@@ -2139,12 +2140,13 @@ ordinary candidate inspection. An equal version keeps the ordinary same-release 
 
 ### Yard-scoped release gate
 Mutating commands consult the release gate (`internal/cli/admission.go`,
-`internal/cli/yard_scoped_gate.go`). It is host-wide only for host causes: an unfinished, invalid or
-unmatched journal, pending migrations, links, protected-inspection failures, host owners
-(installation, host key tools, test-VM broker, test-yard route consumers, host power), native target
-collisions and ambiguous topology. Every such refusal is text: the release state with active and
-target releases, one deduplicated cause and one next step. RPC keeps the structured outcome; `yard
-migrate --check` and `--json` report every finding and keep their exit codes.
+`internal/cli/yard_scoped_gate.go`; `releasegate.Observe` attributes the causes). It is host-wide
+only for host causes: an unfinished, invalid or unmatched journal, pending migrations, links,
+protected-inspection failures, host owners (installation, host key tools, test-VM broker, test-yard
+route consumers, host power), native target collisions and ambiguous topology. Every such refusal is
+text: the release state with active and target releases, one deduplicated cause and one next step.
+RPC keeps the structured outcome; `yard migrate --check` and `--json` report every finding and keep
+their exit codes.
 
 When the journal of the active release is complete and every remaining cause belongs to yards, the
 gate decides by the selected yard alone. The engine reports those causes in one closed grammar,

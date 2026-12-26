@@ -129,15 +129,31 @@ func TestMigrateCheckReadsInstalledRuntimeWithoutLoadingYardConfiguration(t *tes
 }
 
 func TestMigrateAppliesOnlyAfterConfirmationAndSkipsReadyWork(t *testing.T) {
+	const activation = ` release.activate: RUNTIME/current
+    observed: active release 1.2.3-aaaaaaaaaaaa
+    desired: verified active release 1.2.3-aaaaaaaaaaaa
+    guard: native release roots, resource plan token and captured journal state are unchanged
+    guard: any recovery uses the existing durable authorization
+    verify: read actual runtime links and obtain native ready transition inspection
+`
+	const pending = `Operation plan: op-migrate
+  [apply] release.resource.0: activation.fixture activation
+    observed: native transition decision canonicalize
+    desired: canonicalize converged
+    guard: sealed candidate and native transition token match captured protected resource state
+    verify: native transition verifier proves the selected resource decision
+  [apply]` + activation
+	const ready = "Installed release 1.2.3-aaaaaaaaaaaa: ready\n"
 	for _, test := range []struct {
 		name                  string
 		pending, consent      bool
 		wantCode, wantPrompts int
 		wantApply             bool
+		wantStdout            string
 	}{
-		{"declined", true, false, 1, 1, false},
-		{"confirmed", true, true, 0, 1, true},
-		{"ready", false, false, 0, 0, false},
+		{"declined", true, false, 1, 1, false, pending},
+		{"confirmed", true, true, 0, 1, true, pending + ready},
+		{"ready", false, false, 0, 0, false, "Operation plan: op-migrate\n  [skip]" + activation + ready},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cliFixture, root, environment, marker := newMigrateCLIFixture(t, test.pending)
@@ -145,7 +161,7 @@ func TestMigrateAppliesOnlyAfterConfirmationAndSkipsReadyWork(t *testing.T) {
 			prompt := &testkit.Prompt{Answers: []bool{test.consent}}
 			var err error
 			program := cliFixture.New(Options{RepositoryRoot: root, Program: "yard",
-				Arguments: []string{"migrate"}, Environment: environment,
+				Arguments: []string{"migrate"}, Environment: append(environment, "SUBYARD_OPERATION_ID=op-migrate"),
 				Prompt: prompt, Stdout: &stdout, Stderr: &stderr})
 			if code := program.Run(context.Background()); code != test.wantCode {
 				t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -157,8 +173,8 @@ func TestMigrateAppliesOnlyAfterConfirmationAndSkipsReadyWork(t *testing.T) {
 			if (err == nil) != test.wantApply {
 				t.Fatalf("applied=%v want=%v err=%v", err == nil, test.wantApply, err)
 			}
-			if test.wantCode == 0 && !strings.Contains(stdout.String(), "ready") {
-				t.Fatalf("no ready result: %q", stdout.String())
+			if got := strings.ReplaceAll(stdout.String(), filepath.Join(root, "runtime"), "RUNTIME"); got != test.wantStdout {
+				t.Fatalf("stdout:\n%s\nwant:\n%s", got, test.wantStdout)
 			}
 		})
 	}

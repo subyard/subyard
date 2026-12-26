@@ -205,7 +205,7 @@ func TestYardStatePreparedExecuteRecordsTheChange(t *testing.T) {
 	before := store.Change(id)
 	program := fixture.New(Options{Program: "yard", Arguments: []string{"config", "set", "DEV_SUDO", "yes", "--scope", "host", "--yes"}, Incus: incus, Executor: incus})
 	program.yardStateRefresh = func(string) bool { return true }
-	if code := program.Run(context.Background()); code != 0 || program.yardStateBumped == 0 || store.Change(id) == before {
+	if code := program.Run(context.Background()); code != 0 || program.yardState.Bumped == 0 || store.Change(id) == before {
 		t.Fatalf("code=%d: the execution did not record its change under the barrier", code)
 	}
 }

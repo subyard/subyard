@@ -68,10 +68,17 @@ type Service struct {
 	RepositoryRoot string
 	Environment    map[string]string
 
-	// Requested: this invocation started the detached refresh.
-	Requested *bool
+	// Call is what this invocation already did.
+	Call *Call
+}
+
+// Call is the part of an invocation in keeping the yard state.
+type Call struct {
+	// Requested: the invocation started the detached refresh.
+	Requested bool
 	// Bumped: an execution recorded its change under the owner barrier.
-	Bumped *int32
+	// It is set atomically, since RPC requests may execute concurrently.
+	Bumped int32
 }
 
 // store is the owner's yard state store; there is none without an
@@ -145,8 +152,8 @@ func (service Service) Summary(ctx context.Context, yard domain.Context) (domain
 	}
 	snapshot := store.Read(id)
 	freshness := yardstate.Assess(snapshot, inputs, service.Now())
-	if freshness != yardstate.Current && !*service.Requested {
-		*service.Requested = service.request(store, "")
+	if freshness != yardstate.Current && !service.Call.Requested {
+		service.Call.Requested = service.request(store, "")
 	}
 	return yardstate.Summary(snapshot, freshness), true
 }
@@ -258,7 +265,7 @@ func ChangeTarget(yard domain.Context, host bool) string {
 // barrier, before the mutation releases it.
 func (service Service) BumpHeld(target string) {
 	if store, ok := service.store(); ok && store.Bump(target) == nil {
-		atomic.StoreInt32(service.Bumped, 1)
+		atomic.StoreInt32(&service.Call.Bumped, 1)
 	}
 }
 
@@ -297,7 +304,7 @@ func (service Service) recordAdmitted(ctx context.Context, store yardstate.Store
 // starts the detached refresh. It never waits for the refresh.
 func (service Service) AfterDispatch(ctx context.Context, dispatch Dispatch) {
 	store, ok := service.store()
-	if !ok || *service.Requested {
+	if !ok || service.Call.Requested {
 		return
 	}
 	yard := domain.Context{}
@@ -309,7 +316,7 @@ func (service Service) AfterDispatch(ctx context.Context, dispatch Dispatch) {
 		yard = *dispatch.Yard
 	}
 	if !dispatch.ReadOnly {
-		if atomic.LoadInt32(service.Bumped) != 0 {
+		if atomic.LoadInt32(&service.Call.Bumped) != 0 {
 			if storeExists(store) {
 				service.request(store, "")
 			}
