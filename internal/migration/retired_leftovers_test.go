@@ -89,8 +89,8 @@ func TestRetiredLeftoversRemoveTheRouteOnStoppedYards(t *testing.T) {
 	}
 }
 
-// An update of a yard that still selects a removed profile says so each time,
-// from the selection alone, and the shipped text fits one transition warning
+// A yard that still selects a removed profile gets the notice from the selection
+// alone, in an update and in every later inspection of the active release, and the shipped text fits one transition warning
 // for the longest yard name.
 func TestUpdateNamesASelectedRemovedProfile(t *testing.T) {
 	catalog, err := config.LoadCatalog("../..")
@@ -104,8 +104,9 @@ func TestUpdateNamesASelectedRemovedProfile(t *testing.T) {
 				Runtime: reconcileruntime.Runtime{Incus: incus, Executor: incus}}}, nil
 		}}
 		want := "yard " + yard + ": the openclaw profile no longer exists; run yard -Y " + yard + " profile disable openclaw. Its containers restart with the yard."
-		for range 2 {
-			observed, err := observe(owner)
+		for _, releases := range []releasetransition.ReleasePair{update, {From: update.Target, Target: update.Target}} {
+			owner.captured = false
+			observed, err := owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{})
 			if err != nil || !observed.Converged || len(observed.Warnings) != 1 || !strings.HasPrefix(observed.Warnings[0], want) || len(incus.RetiredGuestCalls) != 0 {
 				t.Fatalf("%s: %+v %v", yard, observed, err)
 			}

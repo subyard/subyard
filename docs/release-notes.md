@@ -9,8 +9,8 @@
 - If you use its staging gateway or QA broker, remove their containers before the update with
   `yard staging destroy ZONE` and `yard qa-pool destroy`; without `--purge` both keep the data.
 - To remove the selection, run `yard -Y NAME profile disable openclaw`. If the profile is selected in
-  the shared settings, add `--scope shared --git`. Until then each `yard update` and `yard init` of the
-  yard repeats this advice.
+  the shared settings, add `--scope shared --git`. Until then `yard update`, `yard status` and `yard init`
+  repeat this advice.
 - Containers that you did not remove restart with the yard, and no Subyard command manages them. In
   `yard -Y NAME shell --root`, list them with `docker ps -a --filter label=subyard.staging=1` and
   `docker ps -a --filter label=subyard.qa-broker=1`, then remove each with `docker rm -f CONTAINER`.
