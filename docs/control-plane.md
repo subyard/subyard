@@ -28,6 +28,9 @@ internal/
   ├── application/security              network policy audit of the security check
   ├── application/installation          read-only check of the whole installation
   ├── application/lifecycle             start and stop of a yard
+  ├── application/setup                 yard init: adoption, registration, bootstrap and approved stages
+  ├── application/teardown              yard teardown and full uninstall
+  ├── application/cleanup               disposable caches and yard recreation with its projects
   ├── application/profiles              profile changes, provision, integrations and owner services
   ├── application/resources             resource operations, public ingress and startup activation
   ├── guestconfig                       vocabulary of the config files Subyard writes in a yard
