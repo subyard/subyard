@@ -15,7 +15,8 @@ type Spec struct {
 	// VerbRead, VerbWrite, VerbEarly or the repair member its parser declares.
 	Verbs map[string]string
 	// Options maps each registry option to OptionRead (the invocation reads),
-	// OptionValue (it takes a value) or OptionFlag.
+	// OptionValue (it takes a value) or OptionFlag. It also names the options a
+	// parser takes without a registry entry, so that their values are known.
 	Options map[string]string
 }
 
@@ -64,11 +65,11 @@ var specs = map[string]Spec{
 	"cleanup":     {only(VerbWrite), options("--soft", "--hard")},
 	"logs":        {only(VerbRead), options("-f", "value:-n", "--updates", "--audit", "--rpc")},
 	"usage":       {only(VerbRead), options()},
-	"keys":        {verbs(VerbWrite, "trust", "untrust", "add", "import", "list", "status", "history", "sync", "auto-sync", "materialize", "rotate", "rollback", "revoke", "delete", "resolve", "move"), options("value:--kind", "value:--zone", "value:--consumer", "value:--file", "--local-only", "--exclusive", "--dry-run", "--manual-only", "--all", "--now")},
+	"keys":        {verbs(VerbWrite, "trust", "untrust", "add", "import", "list", "status", "history", "sync", "auto-sync", "materialize", "rotate", "rollback", "revoke", "delete", "resolve", "move"), options("value:--kind", "value:--zone", "value:--consumer", "value:--file", "--local-only", "--exclusive", "--dry-run", "--manual-only", "--all", "--now", "value:--label", "value:--choose", "--rotate")},
 	"access":      {map[string]string{"add": VerbWrite, "list": VerbRead, "revoke": VerbWrite}, options("value:--key", "value:--label", "--json")},
 	"ssh-agent":   {map[string]string{"unlock": VerbWrite, "status": VerbRead, "lock": VerbRead}, options("value:--key", "value:--ttl", "--json")},
 	"shell":       {only("shell"), options("--root")},
-	"provision":   {only(VerbWrite), options("-l", "--list", "value:--scope")},
+	"provision":   {only(VerbWrite), options("-l", "--list", "value:--scope", "--git")},
 	"service":     {verbs(VerbWrite, "register", "install", "start", "stop", "update", "remove"), options("value:--owner", "value:--pool", "value:--yard")},
 	"test-vms":    {map[string]string{"logs": VerbRead, "status": VerbRead, "refresh": VerbWrite, "revoke": VerbWrite, "recover": VerbWrite, "retire-legacy": VerbWrite}, options("value:--owner", "value:--pool", "value:--slot", "value:-n", "-f", "--json")},
 	"stop":        {only("stop"), options("--force")},
@@ -80,7 +81,7 @@ var specs = map[string]Spec{
 	"code":        {only(VerbWrite), options()},
 	"codex":       {verbs(VerbRead, "export", "open"), options("--check", "value:--config")},
 	"export":      {only(VerbWrite), options()},
-	"remove":      {only(VerbWrite), options("--soft")},
+	"remove":      {only(VerbWrite), options("--soft", "--purge")},
 	"up":          {only(VerbWrite), options("--rebuild")},
 	"down":        {only(VerbWrite), options()},
 	"info":        {only(VerbRead), options()},
@@ -88,7 +89,7 @@ var specs = map[string]Spec{
 	"rename":      {only(VerbEarly), options("read:--check")},
 	"host":        {map[string]string{"add": VerbWrite, "list": VerbRead, "rename": VerbWrite, "remove": VerbWrite, "repair": VerbWrite}, options("value:--source-host-id")},
 	"remote":      {verbs(VerbWrite, "add", "repair-key", "remove", "list"), options("value:--yard")},
-	"update":      {only(VerbWrite), options("read:--check", "--json", "value:--version", "--offline", "--rollback", "--force")},
+	"update":      {only(VerbWrite), options("read:--check", "--json", "value:--version", "--offline", "--rollback", "--force", "value:--channel", "value:--runtime-root")},
 	"migrate":     {only(VerbWrite), options("--check", "--json")},
 	"version":     {only(VerbRead), options()},
 	"integration": {map[string]string{"enable": VerbWrite, "disable": "integration disable", "status": VerbRead}, options("--json")},

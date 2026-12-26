@@ -48,6 +48,7 @@ yard() {
         *) return 99 ;;
       esac
       ;;
+    --command-yard) [ "$2" = shell ] || printf '%s\n' '-Y --yard' ;;
     list)
       [ "$#" -eq 2 ] || return 99
       case "$2" in --complete-yards|--complete-projects) ;; *) return 99 ;; esac
@@ -163,6 +164,11 @@ for editing_mode in emacs vi; do
     run_line yard-first "$command_name -Y owner/"$'\t'" status" "<$command_name><-Y><owner/dev><status>"
     run_line yard-next "$command_name --yard owner/"$'\t\t'" status" "<$command_name><--yard><owner/tools><status>"
     run_line yard-equals "$command_name --yard=owner/"$'\t\t\e[Z'" status" "<$command_name><--yard=owner/dev><status>"
+    run_line trailing-yard "$command_name status -Y owner/"$'\t' "<$command_name><status><-Y><owner/dev>"
+    run_line trailing-yard-equals "$command_name status --yard=owner/"$'\t\t' "<$command_name><status><--yard=owner/tools>"
+    run_line trailing-yard-option "$command_name status --ya"$'\t'" x" "<$command_name><status><--yard><x>"
+    run_line trailing-yard-project "$command_name code -Y owner/dev Nat"$'\t' "<$command_name><code><-Y><owner/dev><Native Project/owner-a>"
+    run_line trailing-yard-refused "$command_name shell --ya"$'\t' "<$command_name><shell><--ya>"
     run_line yard-back "$command_name @owner/"$'\t\t\e[Z'" status" "<$command_name><@owner/dev><status>"
     for provider_mode in empty failure; do
       zpty -w completion "TEST_PROVIDER_MODE=$provider_mode; printf '\\nCASE%s\\n' READY"

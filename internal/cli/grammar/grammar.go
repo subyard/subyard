@@ -18,7 +18,8 @@ import (
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
-// Globals are the options before the command name.
+// Globals are the options before the command name; TakeYard adds a yard
+// selected after it.
 type Globals struct {
 	Yard     string
 	Explicit bool
@@ -40,11 +41,20 @@ func ParseGlobals(arguments []string, inheritedYard string) (Globals, error) {
 			if len(arguments) < 2 {
 				return Globals{}, fmt.Errorf("unknown option %q", arguments[0])
 			}
-			globals.Yard, globals.Explicit, arguments = arguments[1], true, arguments[2:]
+			if err := globals.selectYard(arguments[1]); err != nil {
+				return Globals{}, err
+			}
+			arguments = arguments[2:]
 		case strings.HasPrefix(arguments[0], "--yard="):
-			globals.Yard, globals.Explicit, arguments = strings.TrimPrefix(arguments[0], "--yard="), true, arguments[1:]
+			if err := globals.selectYard(strings.TrimPrefix(arguments[0], "--yard=")); err != nil {
+				return Globals{}, err
+			}
+			arguments = arguments[1:]
 		case strings.HasPrefix(arguments[0], "@") && len(arguments[0]) > 1:
-			globals.Yard, globals.Explicit, arguments = strings.TrimPrefix(arguments[0], "@"), true, arguments[1:]
+			if err := globals.selectYard(strings.TrimPrefix(arguments[0], "@")); err != nil {
+				return Globals{}, err
+			}
+			arguments = arguments[1:]
 		case arguments[0] == "-y" || arguments[0] == "--yes":
 			globals.Yes, arguments = true, arguments[1:]
 		default:
@@ -59,6 +69,92 @@ func ParseGlobals(arguments []string, inheritedYard string) (Globals, error) {
 		globals.Yard = "default"
 	}
 	return globals, nil
+}
+
+// selectYard records a selected yard. Naming the same yard again is harmless;
+// two different yards are refused.
+func (globals *Globals) selectYard(yard string) error {
+	if globals.Explicit && globals.Yard != yard {
+		return fmt.Errorf("two yards are selected: %q and %q; name one", globals.Yard, yard)
+	}
+	globals.Yard, globals.Explicit = yard, true
+	return nil
+}
+
+// YardAfterCommand reports a command that takes the yard selector after its
+// name too. Internal commands and commands with their own owner or yard
+// selection do not, and neither does usage, whose arguments all belong to
+// ccusage. A resource command, which has no core definition, does.
+func YardAfterCommand(definition command.Definition) bool {
+	return definition.Visibility != command.VisibilityHidden && definition.Family != command.FamilyUsage &&
+		!slices.Contains(definition.Options, "--yard") && !slices.Contains(definition.Options, "--owner")
+}
+
+// TakeYard moves a yard selector after the command name out of the command
+// arguments and selects its yard, as the leading form does. It reads only
+// arguments that certainly are the command's own: it stops at "--", at the verb
+// of a resource command, whose handler owns the rest, and at an option the
+// command's Spec does not declare, which may take a value. A selector behind
+// that point stays an argument, for the command to refuse or pass on.
+func (globals *Globals) TakeYard(definition command.Definition) error {
+	if !YardAfterCommand(definition) {
+		return nil
+	}
+	spec, _ := command.SpecOf(definition.Name)
+	arguments := globals.Rest
+	end := len(arguments)
+	if separator := slices.Index(arguments, "--"); separator >= 0 {
+		end = separator
+	}
+	kept := []string{arguments[0]}
+	var positional []string
+	index := 1
+scan:
+	for ; index < end; index++ {
+		argument := arguments[index]
+		option, value, inline := strings.Cut(argument, "=")
+		class, declared := spec.Options[option]
+		switch {
+		case argument == "-y" || argument == "--yes" || argument == "-h" || argument == "--help":
+		case declared && class == command.OptionValue && !inline && index+1 < end:
+			kept = append(kept, argument)
+			index++
+		case declared:
+		case configValueNext(definition.Family, positional):
+			positional = append(positional, argument)
+		case argument == "-Y" || argument == "--yard":
+			if index+1 == end {
+				return fmt.Errorf("unknown option %q", argument)
+			}
+			index++
+			if err := globals.selectYard(arguments[index]); err != nil {
+				return err
+			}
+			continue
+		case option == "--yard":
+			if err := globals.selectYard(value); err != nil {
+				return err
+			}
+			continue
+		case strings.HasPrefix(argument, "-") || definition.Family == command.FamilyNone:
+			break scan
+		default:
+			positional = append(positional, argument)
+		}
+		kept = append(kept, arguments[index])
+	}
+	if globals.Yard == "" {
+		globals.Yard = "default"
+	}
+	globals.Rest = append(kept, arguments[index:]...)
+	return nil
+}
+
+// configValueNext reports that the next config argument is the free value of
+// the setting before it, which may look like an option.
+func configValueNext(family command.Family, positional []string) bool {
+	return family == command.FamilyConfig && len(positional)%2 == 0 && len(positional) != 0 &&
+		slices.Contains([]string{"set", "import", "repair-alias", "reduce-selection"}, positional[0])
 }
 
 // Early is a dispatch that completes before the release gate.
