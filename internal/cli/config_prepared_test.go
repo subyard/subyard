@@ -14,11 +14,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -1451,7 +1451,7 @@ func (executor syncUnreadableExecutor) Exec(_ context.Context, _, instance strin
 			token = "sha256:" + digest
 		}
 		if executor.yards[instance] == "hermes" && index == 0 {
-			token = configmaterial.TokenUnreadable
+			token = guestconfig.TokenUnreadable
 		}
 		files = append(files, map[string]string{"destination": destination, "token": token})
 	}

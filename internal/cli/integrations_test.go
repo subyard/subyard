@@ -33,8 +33,8 @@ type appliedSelectionPlatformFixture struct {
 	settings map[string]string
 }
 
-func (fixture *appliedSelectionPlatformFixture) AppliedIntegrationConfiguration(context.Context) (reconcileruntime.AppliedIntegrationConfiguration, error) {
-	return reconcileruntime.AppliedIntegrationConfiguration{Selected: fixture.selected, Settings: fixture.settings, Installed: true}, nil
+func (fixture *appliedSelectionPlatformFixture) AppliedIntegrationConfiguration(context.Context) (ports.AppliedIntegrationConfiguration, error) {
+	return ports.AppliedIntegrationConfiguration{Selected: fixture.selected, Settings: fixture.settings, Installed: true}, nil
 }
 
 type appliedProfilesPlatformFixture struct {

@@ -1356,7 +1356,7 @@ func (cli *CLI) appliedIntegrationTarget(ctx context.Context, target configTarge
 // an applied settings baseline; without one its installed settings are unknown.
 func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target configTarget) (configTarget, bool, error) {
 	observer, ok := cli.initPlatform(target.Loaded, nil).(interface {
-		AppliedIntegrationConfiguration(context.Context) (reconcileruntime.AppliedIntegrationConfiguration, error)
+		AppliedIntegrationConfiguration(context.Context) (ports.AppliedIntegrationConfiguration, error)
 	})
 	if !ok {
 		return target, false, nil

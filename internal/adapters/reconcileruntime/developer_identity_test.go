@@ -162,7 +162,7 @@ func TestDeveloperIdentityNativePlanAndBeginTransport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := runtime.prepareDeveloperIdentity(context.Background(), source, AppliedIntegrationConfiguration{Identity: map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(uid)}}, developerIdentityObservation{})
+			plan, err := runtime.prepareDeveloperIdentity(context.Background(), source, ports.AppliedIntegrationConfiguration{Identity: map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(uid)}}, developerIdentityObservation{})
 			if scenario == "package-hash" || scenario == "package-pending" || scenario == "package-source" {
 				if err == nil {
 					t.Fatal("unapproved package receipt accepted")
@@ -263,7 +263,7 @@ func TestDeveloperIdentityNativePlanAndBeginTransport(t *testing.T) {
 					if readErr != nil {
 						t.Fatal(readErr)
 					}
-					plan, readErr = runtime.prepareDeveloperIdentity(context.Background(), source, AppliedIntegrationConfiguration{Identity: map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(uid)}}, observed)
+					plan, readErr = runtime.prepareDeveloperIdentity(context.Background(), source, ports.AppliedIntegrationConfiguration{Identity: map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(uid)}}, observed)
 					if readErr != nil {
 						t.Fatal(readErr)
 					}

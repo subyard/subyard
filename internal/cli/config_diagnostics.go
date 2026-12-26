@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -36,7 +35,7 @@ func (cli *CLI) configDiagnosticState(ctx context.Context, target configTarget) 
 // installedConfigurationEvidence accompanies the release projection without
 // turning desired fallback values into evidence of installed state.
 type installedConfigurationEvidence struct {
-	applied reconcileruntime.AppliedIntegrationConfiguration
+	applied ports.AppliedIntegrationConfiguration
 	known   map[string]bool
 }
 
@@ -94,7 +93,7 @@ func (cli *CLI) configTargetDiagnostic(ctx context.Context, target configTarget,
 	return diagnostic, err
 }
 
-func configContentDiagnostics(target configTarget, applied reconcileruntime.AppliedIntegrationConfiguration) domain.YardConfigurationDiagnostic {
+func configContentDiagnostics(target configTarget, applied ports.AppliedIntegrationConfiguration) domain.YardConfigurationDiagnostic {
 	result := domain.YardConfigurationDiagnostic{Yard: target.Name}
 	// Reuse the materializer's consumer selection for instruction files; package
 	// settings are owned by their selected integration's catalog namespace.

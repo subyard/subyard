@@ -112,8 +112,6 @@ var cliAdapterImports = map[string][]string{
 	"cli.go":                            {"hostruntime", "releaseruntime", "shelladapter"},
 	"config_alias_repair.go":            {"releaseruntime"},
 	"config_command.go":                 {"configmaterial"},
-	"config_diagnostics.go":             {"reconcileruntime"},
-	"config_prepared.go":                {"configmaterial"},
 	"disk_tmp.go":                       {"reconcileruntime"},
 	"init_adoption.go":                  {"reconcileruntime", "releaseruntime"},
 	"init_developer_identity.go":        {"reconcileruntime"},

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -171,7 +170,7 @@ func TestConfigSettingDiagnosticReportsSamePathContentChange(t *testing.T) {
 	loaded.Environment["AGENT_sample_PROVISION"] = path
 	loaded.Integrations.Effective = []string{"sample"}
 	key := bytes.Repeat([]byte{7}, 32)
-	applied := reconcileruntime.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &reconcileruntime.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}}
+	applied := ports.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &ports.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}}
 	testkit.WriteFile(t, path, []byte("new content"), 0o600)
 	message := domain.FormatConfigurationDiagnostics([]domain.YardConfigurationDiagnostic{configContentDiagnostics(configTarget{Name: "default", Loaded: loaded}, applied)})
 	if !strings.Contains(message, "AGENT_sample_PROVISION  content changed") || strings.Contains(message, "old content") || strings.Contains(message, "new content") {
@@ -192,7 +191,7 @@ func TestConfigSettingDiagnosticReportsCommittedConfigSourceChange(t *testing.T)
 	if !ok {
 		t.Fatal("missing setting")
 	}
-	applied := reconcileruntime.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &reconcileruntime.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil), Files: map[string]reconcileruntime.IntegrationDiagnosticFile{"AGENT_claude_CONFIG": {Path: path, Digest: config.ConfigurationInputDigest("AGENT_claude_CONFIG", definition.Kind, key, []byte("original"))}}}}
+	applied := ports.AppliedIntegrationConfiguration{Settings: loaded.Catalog.IntegrationInitSettings(loaded.Environment), Diagnostics: &ports.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil), Files: map[string]ports.IntegrationDiagnosticFile{"AGENT_claude_CONFIG": {Path: path, Digest: config.ConfigurationInputDigest("AGENT_claude_CONFIG", definition.Kind, key, []byte("original"))}}}}
 	testkit.WriteFile(t, path, []byte("changed"), 0o600)
 	message := domain.FormatConfigurationDiagnostics([]domain.YardConfigurationDiagnostic{configContentDiagnostics(configTarget{Name: "default", Loaded: loaded}, applied)})
 	if !strings.Contains(message, "AGENT_claude_CONFIG  content changed") {

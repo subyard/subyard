@@ -23,6 +23,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -323,12 +324,12 @@ exit "${EXIT:-1}"
 // testFileRefusals are the refusals of each relayed state of yard named.
 func testFileRefusals() map[string]error {
 	return map[string]error{
-		"unreadable":      configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Token: configmaterial.TokenUnreadable}},
-		"changed":         configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Problem: configmaterial.ProblemChanged}},
-		"unowned-invalid": configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Problem: configmaterial.ProblemUnownedInvalid}},
+		"unreadable":      guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Token: guestconfig.TokenUnreadable}},
+		"changed":         guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Problem: guestconfig.ProblemChanged}},
+		"unowned-invalid": guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Problem: guestconfig.ProblemUnownedInvalid}},
 		"unassessed": domain.CollectRefusals(
-			configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.codex/config.toml", Problem: configmaterial.ProblemUnassessed}},
-			configmaterial.FileRefusal{Yard: "named", File: configmaterial.File{Destination: "/home/dev/.claude/settings.json", Problem: configmaterial.ProblemUnassessed}}),
+			guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.codex/config.toml", Problem: guestconfig.ProblemUnassessed}},
+			guestconfig.FileRefusal{Yard: "named", File: guestconfig.File{Destination: "/home/dev/.claude/settings.json", Problem: guestconfig.ProblemUnassessed}}),
 	}
 }
 
@@ -340,9 +341,9 @@ func TestDispatcherConfigApplierRelaysOnlyTypedFileRefusals(t *testing.T) {
 	writeConfigCommandFile(t, dispatcher, refusalReportDispatcher, 0o700)
 	refusal := testFileRefusals()["unassessed"]
 	reports := map[string][]byte{
-		"report":    configmaterial.EncodeRefusals(refusal),
+		"report":    guestconfig.EncodeRefusals(refusal),
 		"garbage":   []byte("not a report"),
-		"oversized": append(configmaterial.EncodeRefusals(refusal), bytes.Repeat([]byte(" "), configmaterial.MaxRefusalReport)...),
+		"oversized": append(guestconfig.EncodeRefusals(refusal), bytes.Repeat([]byte(" "), guestconfig.MaxRefusalReport)...),
 	}
 	for _, test := range []struct {
 		name, exit, want string
@@ -372,7 +373,7 @@ func TestDispatcherConfigApplierRelaysOnlyTypedFileRefusals(t *testing.T) {
 			if test.want == "" && err != nil || test.want != "" && (err == nil || err.Error() != test.want) {
 				t.Fatalf("error %v, want %q", err, test.want)
 			}
-			if relayed := errors.As(err, new(configmaterial.FileRefusal)); relayed != (test.want == refusal.Error()) {
+			if relayed := errors.As(err, new(guestconfig.FileRefusal)); relayed != (test.want == refusal.Error()) {
 				t.Fatalf("relayed %v: %v", relayed, err)
 			}
 		})
@@ -420,7 +421,7 @@ func TestConfigApplyRelayedRefusalMatchesInProcessRefusal(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			refusal := testFileRefusals()[state]
 			inProcess, next := run(failingConfigApplier{err: refusal}, nil)
-			relayed, _ := run(nil, configmaterial.EncodeRefusals(refusal))
+			relayed, _ := run(nil, guestconfig.EncodeRefusals(refusal))
 			if relayed != inProcess || next != step || !strings.Contains(inProcess, "/home/dev/") {
 				t.Fatalf("relayed %q\nin process %q\nwant step %q", relayed, inProcess, step)
 			}
@@ -435,7 +436,7 @@ func TestConfigApplyRelayedRefusalMatchesInProcessRefusal(t *testing.T) {
 	// path: the child reports nothing, and the refresh runs again.
 	mixed := domain.CollectRefusals(testFileRefusals()["unowned-invalid"], errors.New("apply agent: failed"))
 	_, inProcess := run(failingConfigApplier{err: mixed}, nil)
-	if _, relayed := run(nil, configmaterial.EncodeRefusals(mixed)); inProcess != "run yard -Y named init --configs" || relayed != inProcess {
+	if _, relayed := run(nil, guestconfig.EncodeRefusals(mixed)); inProcess != "run yard -Y named init --configs" || relayed != inProcess {
 		t.Fatalf("mixed failure: in process %q, relayed %q", inProcess, relayed)
 	}
 }
@@ -474,9 +475,9 @@ func (executor symlinkedSettingsExecutor) Exec(_ context.Context, _, instance st
 	if payload, ok := testkit.GuestTokenObservation(request.Command, nil); ok || len(request.Command) < 7 || request.Command[4] != configmaterial.ModeObserve {
 		return ports.InstanceExecResult{Stdout: payload}, nil
 	}
-	raw := configmaterial.TokenAbsent
+	raw := guestconfig.TokenAbsent
 	if instance == executor.instance && strings.HasSuffix(request.Command[6], "/settings.json") {
-		raw = configmaterial.TokenUnreadable
+		raw = guestconfig.TokenUnreadable
 	}
 	return ports.InstanceExecResult{Stdout: []byte(fmt.Sprintf(`{"converged":false,"fingerprint":%q,"raw":%q}`, strings.Repeat("0", 64), raw))}, nil
 }
@@ -1427,7 +1428,7 @@ func TestConfigApplyRejectsDesiredChangeThatConvergedAfterConfirmation(t *testin
 	appendObservationSteps(t, fake, loaded, func(asset configAsset) string {
 		hash, err := hashRegularFile(asset.Source)
 		if asset.Source == source {
-			hash, err = configmaterial.DesiredDigestFor(asset.OwnedFormat, []byte(after))
+			hash, err = guestconfig.DesiredDigestFor(asset.OwnedFormat, []byte(after))
 		}
 		if err != nil {
 			t.Fatal(err)

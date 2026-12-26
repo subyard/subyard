@@ -84,7 +84,7 @@ func (f *identityFixture) plan(t *testing.T) (*DeveloperIdentityPlan, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f.runtime.prepareDeveloperIdentity(context.Background(), source, AppliedIntegrationConfiguration{Identity: map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(f.uid)}}, developerIdentityObservation{})
+	return f.runtime.prepareDeveloperIdentity(context.Background(), source, ports.AppliedIntegrationConfiguration{Identity: map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(f.uid)}}, developerIdentityObservation{})
 }
 
 // hookCalls lists the owner hook calls as "name action selection".

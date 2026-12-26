@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -169,8 +169,8 @@ func TestTeardownPhysicalOwnerPersistsAndRejectsChangedBaseline(t *testing.T) {
 
 type unreadableAppliedPlatformFixture struct{ *initPlatformFixture }
 
-func (unreadableAppliedPlatformFixture) AppliedIntegrationConfiguration(context.Context) (reconcileruntime.AppliedIntegrationConfiguration, error) {
-	return reconcileruntime.AppliedIntegrationConfiguration{}, errors.New("fixture guest is unresponsive")
+func (unreadableAppliedPlatformFixture) AppliedIntegrationConfiguration(context.Context) (ports.AppliedIntegrationConfiguration, error) {
+	return ports.AppliedIntegrationConfiguration{}, errors.New("fixture guest is unresponsive")
 }
 
 func TestUnreadableAppliedIdentityKeepsStopAndShutdownAvailable(t *testing.T) {

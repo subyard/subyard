@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -30,12 +31,12 @@ func (boundary *sourceScopeConfigBoundary) Exec(
 	if payload, ok := testkit.GuestTokenObservation(request.Command, nil); ok {
 		return ports.InstanceExecResult{Stdout: payload}, nil
 	}
-	digest, err := configmaterial.DesiredDigest(request.Stdin)
+	digest, err := guestconfig.DesiredDigest(request.Stdin)
 	if err != nil {
 		return ports.InstanceExecResult{}, err
 	}
 	payload, err := json.Marshal(configmaterial.Observation{
-		Converged: boundary.converged[project+"/"+instance], Fingerprint: digest, Raw: configmaterial.TokenAbsent,
+		Converged: boundary.converged[project+"/"+instance], Fingerprint: digest, Raw: guestconfig.TokenAbsent,
 	})
 	return ports.InstanceExecResult{Stdout: payload}, err
 }

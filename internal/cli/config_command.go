@@ -26,6 +26,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -50,7 +51,7 @@ type configTargetAssessment struct {
 	// StoppedInstance is the read behind a "stopped" state; it reaches no fingerprint.
 	StoppedInstance *ports.InstanceInfo
 	// Files are a running yard's observed config files; instance is its identity.
-	Files    []configmaterial.File `json:",omitempty"`
+	Files    []guestconfig.File `json:",omitempty"`
 	running  bool
 	instance string
 	// refusal is the plan's refusal of this yard alone: a file it cannot
@@ -1192,8 +1193,8 @@ func (applier dispatcherConfigApplier) ApplyConfig(ctx context.Context, yard str
 	if _, seekErr := refusalsFile.Seek(0, io.SeekStart); seekErr != nil {
 		return err
 	}
-	payload, readErr := io.ReadAll(io.LimitReader(refusalsFile, configmaterial.MaxRefusalReport+1))
-	if relayed := configmaterial.DecodeRefusals(yard, payload); readErr == nil && len(relayed) != 0 {
+	payload, readErr := io.ReadAll(io.LimitReader(refusalsFile, guestconfig.MaxRefusalReport+1))
+	if relayed := guestconfig.DecodeRefusals(yard, payload); readErr == nil && len(relayed) != 0 {
 		return domain.CollectRefusals(relayed...)
 	}
 	return err
@@ -1228,7 +1229,7 @@ func (cli *CLI) reportConfigRefusals(err error) {
 	if cli.configRefusals == nil {
 		return
 	}
-	if payload := configmaterial.EncodeRefusals(err); payload != nil {
+	if payload := guestconfig.EncodeRefusals(err); payload != nil {
 		_, _ = cli.configRefusals.Write(payload)
 	}
 	_ = cli.configRefusals.Close()
@@ -1274,7 +1275,7 @@ func readConfigConsent(fd int) (*ports.ConfigConsent, error) {
 		return nil, errors.New("invalid configuration consent")
 	}
 	for _, file := range consent.Files {
-		if !configmaterial.ValidToken(file.Token) {
+		if !guestconfig.ValidToken(file.Token) {
 			return nil, errors.New("invalid configuration consent")
 		}
 	}
@@ -1320,7 +1321,7 @@ func materializationDesired(target configTarget, check bool, reader func(config.
 			}
 			hostHash := fmt.Sprintf("%x", sha256.Sum256(payload))
 			if asset.OwnedFormat != "" {
-				hostHash, err = configmaterial.DesiredDigestFor(asset.OwnedFormat, payload)
+				hostHash, err = guestconfig.DesiredDigestFor(asset.OwnedFormat, payload)
 			}
 			if err != nil {
 				findings = append(findings, fmt.Errorf("%s: %w", asset.Name, err))
@@ -1387,9 +1388,9 @@ func (cli *CLI) assessConfigTarget(
 	failures := []error{prepareErr}
 	// One observation of each config file gives its convergence, its consent
 	// token and the refusals that config apply, init, sync and status report.
-	wanted := make([]configmaterial.Desired, len(assets))
+	wanted := make([]guestconfig.Desired, len(assets))
 	for index, asset := range assets {
-		wanted[index] = configmaterial.Desired{Label: asset.Name, Destination: asset.Destination, Format: asset.OwnedFormat, Payload: desiredPayloads[index]}
+		wanted[index] = guestconfig.Desired{Label: asset.Name, Destination: asset.Destination, Format: asset.OwnedFormat, Payload: desiredPayloads[index]}
 	}
 	files, err := configmaterial.Observe(ctx, executor, target.Loaded.Context, wanted)
 	if err != nil {
@@ -1406,7 +1407,7 @@ func (cli *CLI) assessConfigTarget(
 			equal = append(equal, asset.Setting)
 		}
 		if !fact.Converged && asset.Setting != "" {
-			known := files[index].Problem != configmaterial.ProblemUnassessed &&
+			known := files[index].Problem != guestconfig.ProblemUnassessed &&
 				(fact.Snapshot.GuestOutput == "sha256" || strings.HasPrefix(fact.Snapshot.GuestOutput, "owned-"))
 			kind := domain.ConfigurationContentUnknown
 			if known {
@@ -1431,7 +1432,7 @@ func (assessment configTargetAssessment) consent() *ports.ConfigConsent {
 	}
 	consent := &ports.ConfigConsent{InstanceUUID: assessment.instance, Files: []ports.ConfigFileConsent{}}
 	for _, file := range assessment.Files {
-		if configmaterial.ValidToken(file.Token) {
+		if guestconfig.ValidToken(file.Token) {
 			consent.Files = append(consent.Files, ports.ConfigFileConsent{Destination: file.Destination, Token: file.Token})
 		}
 	}
@@ -1442,8 +1443,8 @@ func (assessment configTargetAssessment) consent() *ports.ConfigConsent {
 // refuses, each with the operator's step.
 func configFileAttention(assessment configTargetAssessment) []string {
 	var lines []string
-	for _, refusal := range configmaterial.Refusals(assessment.Target.Name, assessment.Files) {
-		message, next := refusal.(configmaterial.FileRefusal).ActivationDiagnostic()
+	for _, refusal := range guestconfig.Refusals(assessment.Target.Name, assessment.Files) {
+		message, next := refusal.(guestconfig.FileRefusal).ActivationDiagnostic()
 		lines = append(lines, "attention: "+message+"; next: "+next)
 	}
 	return lines

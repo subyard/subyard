@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -64,7 +65,7 @@ func (guest *localGuest) Exec(_ context.Context, _, _ string, request ports.Inst
 var localYard = domain.Context{YardName: "named", IncusProject: "subyard", YardInstanceName: "yard", DevUser: "dev", DevUID: os.Getuid()}
 
 // write runs one refresh write of desired over token, as the runtime does.
-func (guest *localGuest) write(t *testing.T, desired Desired, token string) (ports.InstanceExecResult, error) {
+func (guest *localGuest) write(t *testing.T, desired guestconfig.Desired, token string) (ports.InstanceExecResult, error) {
 	t.Helper()
 	request, err := RawRequest("dev", desired.Destination, os.Getuid(), desired.Payload, token)
 	if desired.Format != "" {
@@ -76,9 +77,9 @@ func (guest *localGuest) write(t *testing.T, desired Desired, token string) (por
 	return guest.Exec(context.Background(), "", "", request)
 }
 
-func (guest *localGuest) observe(t *testing.T, desired Desired) File {
+func (guest *localGuest) observe(t *testing.T, desired guestconfig.Desired) guestconfig.File {
 	t.Helper()
-	files, err := Observe(context.Background(), guest, localYard, []Desired{desired})
+	files, err := Observe(context.Background(), guest, localYard, []guestconfig.Desired{desired})
 	if err != nil || len(files) != 1 {
 		t.Fatalf("observe: %v", err)
 	}
@@ -130,7 +131,7 @@ func TestObserveRefusalsAndWriteOnRealGuestPrograms(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s/%s", map[string]string{"": "raw"}[format]+format, test.kind), func(t *testing.T) {
 				guest := newLocalGuest(t)
-				file := Desired{Label: "agent", Destination: "/home/dev/.config/agent." + map[string]string{"": "md", "json": "json", "toml": "toml"}[format], Format: format, Payload: desired[format]}
+				file := guestconfig.Desired{Label: "agent", Destination: "/home/dev/.config/agent." + map[string]string{"": "md", "json": "json", "toml": "toml"}[format], Format: format, Payload: desired[format]}
 				local := guest.path(file.Destination)
 				outside := filepath.Join(guest.root, "outside")
 				if err := os.Mkdir(outside, 0o755); err != nil {
@@ -142,7 +143,7 @@ func TestObserveRefusalsAndWriteOnRealGuestPrograms(t *testing.T) {
 				case "match":
 					if format == "" {
 						testkit.WriteFile(t, local, file.Payload, 0o644)
-					} else if _, err = guest.write(t, file, TokenAbsent); err != nil {
+					} else if _, err = guest.write(t, file, guestconfig.TokenAbsent); err != nil {
 						t.Fatal(err)
 					}
 				case "differ":
@@ -171,20 +172,20 @@ func TestObserveRefusalsAndWriteOnRealGuestPrograms(t *testing.T) {
 					t.Fatal(err)
 				}
 				before, stateBefore := entry(local), entry(guest.state)
-				var observed File
+				var observed guestconfig.File
 				command := "yard -Y named config apply"
 				observed = guest.observe(t, file)
 				if observed.State() != test.state {
 					t.Fatalf("state %s (%#v), want %s", observed.State(), observed, test.state)
 				}
-				refusals := Refusals("named", []File{observed})
+				refusals := guestconfig.Refusals("named", []guestconfig.File{observed})
 				if test.step == "" && len(refusals) != 0 || test.step != "" && (len(refusals) != 1 ||
 					!strings.Contains(refusals[0].Error(), file.Destination) || !strings.HasSuffix(refusals[0].Error(), "; next: "+fmt.Sprintf(test.step, command))) {
 					t.Fatalf("refusals %v, want step %q for %s", refusals, test.step, command)
 				}
 				token := observed.Token
-				if !ValidToken(token) {
-					token = PayloadToken([]byte(other[format])) // the writer refuses on its own
+				if !guestconfig.ValidToken(token) {
+					token = guestconfig.PayloadToken([]byte(other[format])) // the writer refuses on its own
 				}
 				result, err := guest.write(t, file, token)
 				refused, isRefusal := Refused(observed, result, err)
@@ -222,11 +223,11 @@ func TestStructuredWriteOverStaleTokenCreatesNoState(t *testing.T) {
 	for format, payload := range map[string][]byte{"json": []byte(`{"managed":true}`), "toml": []byte("sandbox_mode = 'danger-full-access'\n")} {
 		t.Run(format, func(t *testing.T) {
 			guest := newLocalGuest(t)
-			desired := Desired{Label: "agent", Destination: "/home/dev/.config/agent." + format, Format: format, Payload: payload}
+			desired := guestconfig.Desired{Label: "agent", Destination: "/home/dev/.config/agent." + format, Format: format, Payload: payload}
 			local := guest.path(desired.Destination)
 			testkit.WriteFile(t, local, []byte(map[string]string{"json": `{"other":1}`, "toml": "other = 1\n"}[format]), 0o644)
-			result, err := guest.write(t, desired, PayloadToken([]byte("planned")))
-			if refused, ok := Refused(File{Destination: desired.Destination}, result, err); !ok || refused.State() != "changed" {
+			result, err := guest.write(t, desired, guestconfig.PayloadToken([]byte("planned")))
+			if refused, ok := Refused(guestconfig.File{Destination: desired.Destination}, result, err); !ok || refused.State() != "changed" {
 				t.Fatalf("stale write: %#v %v %s", refused, err, result.Stderr)
 			}
 			if entry(guest.state) != "missing" {
@@ -242,7 +243,7 @@ func TestStructuredWriteOverStaleTokenCreatesNoState(t *testing.T) {
 // A write stopped at any point, or one whose destination the guest changed
 // after the observation, leaves the guest's bytes; the rerun converges.
 func TestCompareAndWriteKeepsGuestBytesAcrossCrashesAndEdits(t *testing.T) {
-	desired := Desired{Label: "agent", Destination: "/home/dev/.config/agent.md", Payload: []byte("desired\n")}
+	desired := guestconfig.Desired{Label: "agent", Destination: "/home/dev/.config/agent.md", Payload: []byte("desired\n")}
 	for _, test := range []struct{ name, hook, want string }{
 		{name: "crash after staging", hook: `if point == "staged": _t._exit(97)`, want: "old"},
 		{name: "crash before rename", hook: `if point == "rename": _t._exit(97)`, want: "old"},
@@ -265,8 +266,8 @@ def CAS_HOOK(point):
 				t.Fatalf("guest has %s after %v", entry(local), err)
 			}
 			if test.want == "guest" {
-				if refused, ok := Refused(File{Destination: desired.Destination, Token: token}, result, err); !ok || refused.State() != "changed" ||
-					!strings.HasSuffix(Refusals("named", []File{refused})[0].Error(), "; next: run yard -Y named config apply") {
+				if refused, ok := Refused(guestconfig.File{Destination: desired.Destination, Token: token}, result, err); !ok || refused.State() != "changed" ||
+					!strings.HasSuffix(guestconfig.Refusals("named", []guestconfig.File{refused})[0].Error(), "; next: run yard -Y named config apply") {
 					t.Fatalf("guest edit: %#v %v", refused, err)
 				}
 			} else if result.ExitCode != 97 {
@@ -282,10 +283,10 @@ def CAS_HOOK(point):
 }
 
 func TestCompareAndWriteRequests(t *testing.T) {
-	if _, err := RawRequest("dev", "/home/dev/../etc/passwd", 1000, nil, TokenAbsent); err == nil {
+	if _, err := RawRequest("dev", "/home/dev/../etc/passwd", 1000, nil, guestconfig.TokenAbsent); err == nil {
 		t.Fatal("destination outside the home accepted")
 	}
-	if _, err := RawRequest("dev", "/home/dev/a", 1000, nil, TokenUnreadable); err == nil {
+	if _, err := RawRequest("dev", "/home/dev/a", 1000, nil, guestconfig.TokenUnreadable); err == nil {
 		t.Fatal("unreadable token accepted as consent")
 	}
 	if _, err := ApplyRequest("json", ModeApply, "dev", "/home/dev/a.json", 1000, []byte(`{}`), ""); err == nil {
@@ -294,63 +295,16 @@ func TestCompareAndWriteRequests(t *testing.T) {
 	if _, err := Request("json", ModeApply, "dev", "/home/dev/a.json", 1000, []byte(`{}`)); err == nil {
 		t.Fatal("structured apply through the read-only request accepted")
 	}
-	if _, err := Observe(context.Background(), nil, localYard, []Desired{{Destination: "/etc/passwd"}}); err == nil {
+	if _, err := Observe(context.Background(), nil, localYard, []guestconfig.Desired{{Destination: "/etc/passwd"}}); err == nil {
 		t.Fatal("observation outside the home accepted")
 	}
 	// A guest refusal is a closed cause, never guest text.
-	if problem := observationProblem([]byte("config materialization: unowned-invalid-destination-v1 JSON; private document details"), "json"); problem != ProblemUnownedInvalid {
+	if problem := observationProblem([]byte("config materialization: unowned-invalid-destination-v1 JSON; private document details"), "json"); problem != guestconfig.ProblemUnownedInvalid {
 		t.Fatalf("problem %q", problem)
 	}
 	for _, stderr := range []string{"config materialization: changed", "config materialization: guest-chosen text"} {
-		if problem := observationProblem([]byte(stderr), "json"); problem != ProblemUnassessed {
+		if problem := observationProblem([]byte(stderr), "json"); problem != guestconfig.ProblemUnassessed {
 			t.Fatalf("guest text %q read as %q", stderr, problem)
-		}
-	}
-}
-
-// A refusal report carries each file's destination and state; the
-// decoded refusal renders as the writer's. Anything else relays nothing.
-func TestRefusalReportRoundTripsOnlyTheClosedVocabulary(t *testing.T) {
-	files := []File{
-		{Label: "private-label", Destination: "/home/dev/.config/agent.md", Token: TokenUnreadable},
-		{Destination: "/home/dev/.config/a.json", Token: PayloadToken([]byte("x")), Problem: ProblemChanged},
-		{Destination: "/home/dev/.config/b.json", Problem: ProblemUnownedInvalid},
-		{Destination: "/home/dev/.config/c.toml", Problem: ProblemUnassessed},
-	}
-	written := domain.CollectRefusals(Refusals("named", files)...)
-	payload := EncodeRefusals(written)
-	if !bytes.Contains(payload, []byte(`{"destination":"/home/dev/.config/b.json","state":"unowned-invalid"}`)) || bytes.Contains(payload, []byte("private-label")) {
-		t.Fatalf("report %s", payload)
-	}
-	if relayed := domain.CollectRefusals(DecodeRefusals("named", payload)...); relayed == nil || relayed.Error() != written.Error() {
-		t.Fatalf("relayed %v, written %v", relayed, written)
-	}
-	for _, state := range []string{"unreadable", "changed", "unowned-invalid", "unassessed"} {
-		single := []byte(`{"files":[{"destination":"/home/dev/a","state":"` + state + `"}]}`)
-		if relayed := DecodeRefusals("named", single); len(relayed) != 1 || relayed[0].(FileRefusal).File.State() != state {
-			t.Fatalf("%s relayed as %v", state, relayed)
-		}
-	}
-	// Only a failure that consists of file refusals has a report.
-	for _, failure := range []error{nil, errors.New("apply agent: failed"), domain.CollectRefusals(FileRefusal{Yard: "named", File: files[0]}, errors.New("other")), fmt.Errorf("wrapped: %w", FileRefusal{Yard: "named", File: files[0]})} {
-		if payload := EncodeRefusals(failure); payload != nil {
-			t.Fatalf("report %s for %v", payload, failure)
-		}
-	}
-	for name, payload := range map[string]string{
-		"empty":             ``,
-		"no files":          `{"files":[]}`,
-		"unknown state":     `{"files":[{"destination":"/home/dev/a","state":"drift"}]}`,
-		"unknown field":     `{"files":[{"destination":"/home/dev/a","state":"changed","message":"guest text"}]}`,
-		"outside the home":  `{"files":[{"destination":"/etc/passwd","state":"changed"}]}`,
-		"unclean path":      `{"files":[{"destination":"/home/dev/../root/a","state":"changed"}]}`,
-		"trailing value":    `{"files":[]} {}`,
-		"garbage":           `not json`,
-		"oversized":         `{"files":[` + strings.Repeat(`{"destination":"/home/dev/a","state":"changed"},`, MaxRefusalReport/40) + `{"destination":"/home/dev/a","state":"changed"}]}`,
-		"one invalid entry": `{"files":[{"destination":"/home/dev/a","state":"changed"},{"destination":"/home/dev/b","state":"other"}]}`,
-	} {
-		if relayed := DecodeRefusals("named", []byte(payload)); len(relayed) != 0 {
-			t.Fatalf("%s relayed %v", name, relayed)
 		}
 	}
 }

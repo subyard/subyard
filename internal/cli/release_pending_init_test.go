@@ -37,7 +37,7 @@ import (
 // guest identity for every running yard of the config-apply repair fixture.
 type installedSettingsExecutor struct {
 	settings    map[string]string
-	diagnostics *reconcileruntime.IntegrationDiagnosticEvidence
+	diagnostics *ports.IntegrationDiagnosticEvidence
 	selected    []string
 	profiles    []string
 	// guest answers the core guest receipt projection of a completed release.
@@ -837,8 +837,8 @@ func TestUpdateRetainsStrictDisabledRoleSourceValidation(t *testing.T) {
 
 type pendingReadFailurePlatform struct{ *initPlatformFixture }
 
-func (pendingReadFailurePlatform) AppliedIntegrationConfiguration(context.Context) (reconcileruntime.AppliedIntegrationConfiguration, error) {
-	return reconcileruntime.AppliedIntegrationConfiguration{}, fmt.Errorf("applied settings unavailable")
+func (pendingReadFailurePlatform) AppliedIntegrationConfiguration(context.Context) (ports.AppliedIntegrationConfiguration, error) {
+	return ports.AppliedIntegrationConfiguration{}, fmt.Errorf("applied settings unavailable")
 }
 func (pendingReadFailurePlatform) InstalledReleaseSettings(context.Context) (map[string]string, error) {
 	return nil, fmt.Errorf("guest receipts unavailable")
@@ -1144,7 +1144,7 @@ func TestPendingInitAndConfigStatusShareContentEvidence(t *testing.T) {
 	key := bytes.Repeat([]byte{9}, 32)
 	executor := fixture.cli.options.Executor.(installedSettingsExecutor)
 	executor.settings = loaded.Catalog.IntegrationInitSettings(loaded.Environment)
-	executor.diagnostics = &reconcileruntime.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}
+	executor.diagnostics = &ports.IntegrationDiagnosticEvidence{Key: hex.EncodeToString(key), Digests: loaded.Catalog.IntegrationDiagnosticDigests(loaded.Environment, key, nil)}
 	evidence := executor.diagnostics
 	testkit.WriteFile(t, path, []byte("new source"), 0600)
 	for _, selected := range []bool{true, false} {
@@ -1203,7 +1203,7 @@ func TestPendingInitAndConfigStatusFindRemovedDigestOnlyConsumer(t *testing.T) {
 		executor := fixture.cli.options.Executor.(installedSettingsExecutor)
 		executor.selected = current.Integrations.Effective
 		executor.settings = current.Catalog.IntegrationInitSettings(current.Environment)
-		executor.diagnostics = &reconcileruntime.IntegrationDiagnosticEvidence{
+		executor.diagnostics = &ports.IntegrationDiagnosticEvidence{
 			Key: strings.Repeat("a", 64), Digests: map[string]string{name: strings.Repeat("b", 64)},
 		}
 		fixture.cli.options.Executor = executor

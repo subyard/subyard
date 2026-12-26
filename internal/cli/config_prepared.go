@@ -9,12 +9,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/configmaterial"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/guestconfig"
 	"github.com/Subyard/Subyard/internal/releasegate"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 )
@@ -449,7 +449,7 @@ func (cli *CLI) prepareConfigApply(ctx context.Context, targets []configTarget, 
 		assessment, err := cli.assessConfigTarget(ctx, target, true)
 		if err != nil {
 			assessment = configTargetAssessment{Target: target, refusal: materializedConfigActivationError{err, target.Name, "materialized config", "config status", "inspect", target.Loaded.Context.Paths.ConfigHome}}
-		} else if refused := configmaterial.Refusals(target.Name, assessment.Files); len(refused) != 0 {
+		} else if refused := guestconfig.Refusals(target.Name, assessment.Files); len(refused) != 0 {
 			assessment.refusal = materializedConfigActivationError{domain.CollectRefusals(refused...), target.Name, "materialized config", "config status", "apply", target.Loaded.Context.Paths.ConfigHome}
 		}
 		execution.approved = append(execution.approved, assessment)
@@ -641,7 +641,7 @@ func (cli *CLI) executeConfigApply(ctx context.Context, execution *configApplyEx
 func configApplyFailure(approved configTargetAssessment, cause error) error {
 	name := approved.Target.Name
 	next := "run " + domain.RenderAction(domain.Action{Verb: domain.VerbInit, Yard: name}) + " --configs"
-	if refusals, ok := configmaterial.FileRefusals(cause); ok {
+	if refusals, ok := guestconfig.FileRefusals(cause); ok {
 		_, next = refusals[0].ActivationDiagnostic()
 	}
 	return configApplyRefusal{materializedConfigActivationError{cause, name, "materialized config", "config status", "apply", approved.Target.Loaded.Context.Paths.ConfigHome}, next}
