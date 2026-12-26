@@ -326,6 +326,26 @@ acceptance_blocked() {
   printf 'ok: %s push/pull/typed-set fail closed without live, refs or checkout mutation\n' "$label"
 }
 
+# The checkout is diverged; add an uncommitted and an untracked file.
+acceptance_set_aside() {
+  local shared="$1" name refs
+  printf '\n# uncommitted fixture\n' >>"$checkout/shared/config.env"
+  printf 'untracked fixture\n' >"$checkout/notes.txt"
+  refs="$(git --git-dir="$REMOTE_ROOT/remote.git" for-each-ref)"
+  "$yard" config sync pull --set-aside --apply --yes >"$root/set-aside.out" || fail "set-aside failed"
+  name="$(git -C "$checkout" for-each-ref --format='%(refname)' refs/set-aside)"
+  [ -n "$name" ] && grep -Fq "as ${name#refs/}" "$root/set-aside.out" || fail "set-aside did not name the local state"
+  [ "$(git -C "$checkout" rev-parse HEAD)" = "$shared" ] || fail "set-aside did not take the shared version"
+  [ -z "$(git -C "$checkout" status --porcelain)" ] || fail "set-aside left a dirty checkout"
+  [ "$(git -C "$checkout" rev-list --count "$shared..$name")" = 2 ] || fail "set-aside lost a commit"
+  grep -Fxq 'untracked fixture' <<<"$(git -C "$checkout" show "$name:notes.txt")" || fail "set-aside lost the untracked file"
+  grep -Fxq '# uncommitted fixture' <<<"$(git -C "$checkout" show "$name:shared/config.env")" || fail "set-aside lost the uncommitted change"
+  [ "$(git --git-dir="$REMOTE_ROOT/remote.git" for-each-ref)" = "$refs" ] || fail "set-aside changed the remote"
+  grep -Fxq '# remote conflict fixture' "$SUBYARD_CONFIG_HOME/.sync/settings/overrides/shared/config.env" ||
+    fail "set-aside did not import the shared version"
+  printf 'ok: set-aside kept the local state and took the shared version\n'
+}
+
 acceptance_fail_closed() {
   local saved remote_commit branch
   saved="$(git -C "$checkout" rev-parse HEAD)"
@@ -356,6 +376,7 @@ acceptance_fail_closed() {
   grep -Eq 'conflicts=[1-9][0-9]*' "$root/blocked.status" || fail "missing conflict status"
   acceptance_blocked conflict conflicted
   git -C "$checkout" merge --abort
+  acceptance_set_aside "$remote_commit"
   git --git-dir="$REMOTE_ROOT/remote.git" update-ref "$branch" "$saved" "$remote_commit"
   git -C "$checkout" reset --hard -q "$saved"
   git -C "$checkout" fetch -q origin

@@ -138,10 +138,7 @@ func (cli *CLI) prepareConfigSyncPush(
 		)
 	}
 	if state.Worktree != "clean" {
-		return nil, fmt.Errorf(
-			"checkout is %s; review it with git -C %q status --short",
-			state.Worktree, record.Checkout,
-		)
+		return nil, configCheckoutDirty(state)
 	}
 	if err := cli.checkConfigGitPushTarget(ctx, record.Checkout, state.RemoteName, state.RemoteRaw); err != nil {
 		return nil, err
@@ -172,7 +169,7 @@ func (cli *CLI) prepareConfigSyncPush(
 	if repository.behind != 0 && !receive {
 		repository.cleanup()
 		if repository.ahead != 0 {
-			return nil, errors.New("upstream is diverged; reconcile the branch with git before pushing")
+			return nil, configCheckoutDiverged("upstream is diverged; reconcile the branch with git before pushing")
 		}
 		return nil, fmt.Errorf(
 			"upstream is behind; run %s config sync pull before pushing",
