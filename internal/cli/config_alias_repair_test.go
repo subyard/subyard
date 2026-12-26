@@ -195,7 +195,7 @@ func TestConfigAliasRepairRejectsUnrelatedEditsAndDynamicChoice(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = program.aliasRepairContent(filepath.Join(home, "config.env"), []byte(content), request)
+		_, err = program.settingsService().AliasContent(filepath.Join(home, "config.env"), []byte(content), request.RepairRequest)
 		if err == nil {
 			t.Fatal("unrelated or dynamic repair accepted")
 		}

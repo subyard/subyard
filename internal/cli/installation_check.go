@@ -47,7 +47,7 @@ func (cli *CLI) runInstallationCheck(ctx context.Context, explicit bool, argumen
 	}
 	// Configuration is judged from its persisted sources, as config validate
 	// does; host and state readers see the command environment.
-	sources := cli.configSourceEnvironment()
+	sources := cli.settingsService().SourceEnvironment()
 	command := maps.Clone(cli.baseEnv)
 	for _, key := range []string{"SUBYARD_YARD", "YARD_NAME", "ACCESS_KIND", "OWNER_ENDPOINT", "OWNER_YARD_NAME"} {
 		delete(command, key)

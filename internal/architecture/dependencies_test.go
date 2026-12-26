@@ -105,12 +105,10 @@ func TestOnlyCommandsImportWiring(t *testing.T) {
 // The CLI may keep, but not grow, its direct adapter imports: orchestration
 // moves to internal/application. Remove an entry when its import goes away.
 var cliAdapterImports = map[string][]string{
-	"activation_selection_repair.go":    {"releaseruntime"},
 	"applied_identity_hint.go":          {"reconcileruntime"},
 	"cleanup_hard.go":                   {"reconcileruntime"},
 	"client_integrations.go":            {"codexdesktop"},
 	"cli.go":                            {"hostruntime", "releaseruntime", "shelladapter"},
-	"config_alias_repair.go":            {"releaseruntime"},
 	"disk_tmp.go":                       {"reconcileruntime"},
 	"init_adoption.go":                  {"reconcileruntime", "releaseruntime"},
 	"init_developer_identity.go":        {"reconcileruntime"},

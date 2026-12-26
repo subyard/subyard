@@ -289,7 +289,7 @@ func (service *Service) newScalarPlan(ctx context.Context, loaded config.Loaded,
 	}) {
 		// Config-only and cold installations have no installed release contract.
 		// Preserve their offline authoring without contacting a guest daemon.
-		configHome, available, readErr := service.InstalledRelease()
+		_, configHome, available, readErr := service.Installation()
 		if readErr != nil {
 			return nil, readErr
 		}

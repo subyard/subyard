@@ -194,7 +194,7 @@ func (handler *rpcHandler) settingsValidate() (ownerapi.SettingsValidation, erro
 	if err := handler.requireQueryOwner(); err != nil {
 		return ownerapi.SettingsValidation{}, err
 	}
-	return handler.ownerQueries().SettingsValidate(handler.cli.configSourceEnvironment()), nil
+	return handler.ownerQueries().SettingsValidate(handler.cli.settingsService().SourceEnvironment()), nil
 }
 
 // settingsApplied loads every yard itself, so it also answers when the session's

@@ -6,10 +6,12 @@ import (
 	"maps"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/application/hosts"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/resource"
 )
 
@@ -66,8 +68,14 @@ type Service struct {
 	ReceivedSteps func(context.Context, config.Loaded, *PreparedPush, []Request) ([]domain.OperationStep, error)
 
 	ResourceRegistry func(root string) (resource.Registry, error)
-	// InstalledRelease is the configuration root of the installed release, if there is one.
-	InstalledRelease func() (configHome string, available bool, err error)
+	// Installation is the installed release's runtime root and configuration home.
+	Installation func() (runtimeRoot, configHome string, installed bool, err error)
+	// LoadInstalled loads a yard as the installed release at configHome records it.
+	LoadInstalled    func(ctx context.Context, yard, configHome string) (config.Loaded, error)
+	InspectGate      func(ctx context.Context, yard string) (*releasetransition.Outcome, error)
+	CaptureOwner     func(config.Loaded) (hosts.OwnerWrite, error)
+	OpenInspector    func() hosts.SourceInspector
+	InspectAdmission func(context.Context, hosts.SourceInspector) (releasetransition.SourceAdmission, error)
 	Platform         func(config.Loaded) ports.InitPlatform
 	// PublishIdentity records the applied developer account of a yard.
 	PublishIdentity func(context.Context, config.Loaded) error

@@ -43,7 +43,7 @@ func TestCompletedPendingOwnershipSelectionReductionPreservesHistory(t *testing.
 				if err != nil || outcome == nil || program.pendingIntegrationConfigurationGate(outcome, inspection) || len(outcome.Warnings) != 1 {
 					t.Fatalf("fixture is not drift beside a pending finding: %#v %v", outcome, err)
 				}
-				loaded, err := program.loadSelectionRepair("default")
+				loaded, err := program.settingsService().LoadSources("default")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -66,7 +66,7 @@ func TestCompletedPendingOwnershipSelectionReductionPreservesHistory(t *testing.
 				if code != 0 {
 					t.Fatalf("pending selection rollback: %d %s", code, output.String())
 				}
-				loaded, err := program.loadSelectionRepair("default")
+				loaded, err := program.settingsService().LoadSources("default")
 				if err != nil || loaded.Environment["CODING_TOOL_INTEGRATIONS"] != "codex" {
 					t.Fatalf("selection not restored %v", err)
 				}

@@ -365,7 +365,7 @@ func TestActivationSelectionRepairTypedDisableAndSetShareSourceOnlyBoundary(t *t
 		before := []byte("CODING_TOOL_INTEGRATIONS='wrapper'\n")
 		testkit.WriteFile(t, path, before, 0o640)
 		program := mustNew(t, Options{RepositoryRoot: root, Environment: environment})
-		loaded, err := program.loadSelectionRepair("default")
+		loaded, err := program.settingsService().LoadSources("default")
 		if err != nil || !slices.Equal(loaded.Integrations.Requested, []string{"wrapper"}) || !slices.Contains(loaded.Integrations.Effective, "base") {
 			t.Fatalf("dependency-only fixture: %#v %v", loaded.Integrations, err)
 		}
@@ -384,7 +384,7 @@ func TestActivationSelectionRepairTypedDisableAndSetShareSourceOnlyBoundary(t *t
 		if _, err := os.Lstat(filepath.Join(home, "yards/default/config.env")); !os.IsNotExist(err) {
 			t.Fatal("dependency-only disable created a yard selection override")
 		}
-		loaded, err = program.loadSelectionRepair("default")
+		loaded, err = program.settingsService().LoadSources("default")
 		if err != nil || !slices.Equal(loaded.Integrations.Requested, []string{"wrapper"}) || !slices.Contains(loaded.Integrations.Effective, "base") {
 			t.Fatalf("dependency-only disable changed effective dependency: %#v %v", loaded.Integrations, err)
 		}
@@ -648,7 +648,7 @@ func TestCompletedSelectionAuthoringPreservesHistoryAndDefersActivation(t *testi
 			writeProfileTestFile(t, path, original, 0o640)
 			writeProfileTestFile(t, filepath.Join(home, config.GitSettingsRelativePath, "config.env"), []byte("CODING_TOOL_INTEGRATIONS='claude codex'\nENVIRONMENT_PROFILES='fixture-selected fixture-neighbor'\n"), 0o600)
 			testkit.WriteFile(t, ready, []byte("ready\n"), 0o600)
-			if _, err := program.loadSelectionRepair("default"); err != nil {
+			if _, err := program.settingsService().LoadSources("default"); err != nil {
 				t.Fatalf("initial source fixture: %#v", err)
 			}
 			history := activationRepairHistory(t, program.options.RepositoryRoot, home)
@@ -674,7 +674,7 @@ func TestCompletedSelectionAuthoringPreservesHistoryAndDefersActivation(t *testi
 			if err := os.Remove(ready); err != nil {
 				t.Fatal(err)
 			}
-			loaded, err := program.loadSelectionRepair("default")
+			loaded, err := program.settingsService().LoadSources("default")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -713,7 +713,7 @@ func TestCompletedSelectionAuthoringPreservesHistoryAndDefersActivation(t *testi
 			if len(platform.applied) != 0 || platform.projectHooks != 0 {
 				t.Fatal("source authoring ran hooks/runtime reconciliation")
 			}
-			resolved, err := program.loadSelectionRepair("default")
+			resolved, err := program.settingsService().LoadSources("default")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -746,7 +746,7 @@ func TestCompletedScalarAuthoringUsesPreparedLocalSourceBoundary(t *testing.T) {
 				before = []byte("# retain scoped paths\nHOST_BASE=/srv/retained\nRESTRICTED_DISK_PATHS=/srv/retained\n")
 			}
 			testkit.WriteFile(t, path, before, 0o640)
-			loaded, err := program.loadSelectionRepair("named")
+			loaded, err := program.settingsService().LoadSources("named")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -850,7 +850,7 @@ func TestCompletedScalarAuthoringUsesPreparedLocalSourceBoundary(t *testing.T) {
 				t.Fatal("local scalar source authoring changed inherited Git settings")
 			}
 			if approved {
-				resolved, err := program.loadSelectionRepair("named")
+				resolved, err := program.settingsService().LoadSources("named")
 				port := "18080"
 				if scenario == "set" {
 					port = "29080"
@@ -877,7 +877,7 @@ func TestCompletedSelectionAuthoringRejectsExpansionAndStaleAuthority(t *testing
 			path := filepath.Join(home, "yards/default/config.env")
 			before := []byte("CODING_TOOL_INTEGRATIONS=codex\nENVIRONMENT_PROFILES=fixture-selected\nSSH_PORT=2222\n")
 			writeProfileTestFile(t, path, before, 0o640)
-			loaded, err := program.loadSelectionRepair("default")
+			loaded, err := program.settingsService().LoadSources("default")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1032,7 +1032,7 @@ func TestCompletedSelectionAuthoringAdmitsIntegrationOnlyDriftWithCurrentFiles(t
 					if err := os.Remove(ready); err != nil {
 						t.Fatal(err)
 					}
-					loaded, err := program.loadSelectionRepair("default")
+					loaded, err := program.settingsService().LoadSources("default")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -1085,7 +1085,7 @@ func TestCompletedSelectionAuthoringAdmitsIntegrationOnlyDriftWithCurrentFiles(t
 					if code := runAliasRepairFixture(t, options); code != 0 {
 						t.Fatalf("completed source-only %s with %s: %d %s", verb, drift, code, output.String())
 					}
-					after, err := program.loadSelectionRepair("default")
+					after, err := program.settingsService().LoadSources("default")
 					if err != nil || after.Environment["CODING_TOOL_INTEGRATIONS"] != desired {
 						t.Fatalf("final desired selection: %q %v", after.Environment["CODING_TOOL_INTEGRATIONS"], err)
 					}

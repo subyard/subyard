@@ -12,6 +12,7 @@ import (
 // settingsService changes the configuration with the current call state of this
 // invocation: its streams, environment and shared SSH connection.
 func (cli *CLI) settingsService() *settings.Service {
+	owner := cli.hosts()
 	return &settings.Service{Catalog: cli.catalog, Environment: cli.baseEnv, GitEnvironment: cli.env,
 		Program: cli.options.Program, RepositoryRoot: cli.options.RepositoryRoot, WorkingDirectory: cli.options.WorkingDir,
 		Clock: cli.options.Clock, Stdout: cli.options.Stdout,
@@ -25,7 +26,9 @@ func (cli *CLI) settingsService() *settings.Service {
 		WithOutput:  func(output io.Writer) *settings.Service { return cli.withOutput(output).settingsService() },
 		CheckNative: cli.checkNativeTargets, Hold: lockIntegrationYard, Applier: cli.configApplier, VerifyApply: cli.verifyConfigApply,
 		AdmitRefresh: cli.configConsumerAdmission, ReceivedSteps: cli.configReceivedSteps,
-		ResourceRegistry: cli.operationResourceRegistry, InstalledRelease: cli.installedReleaseHome,
+		ResourceRegistry: cli.operationResourceRegistry, Installation: owner.Installation,
+		LoadInstalled: cli.resolveInstalledReleaseContext, InspectGate: cli.inspectMutationGate,
+		CaptureOwner: owner.CaptureOwner, OpenInspector: owner.OpenInspector, InspectAdmission: owner.InspectAdmission,
 		Platform: cli.settingsPlatform, PublishIdentity: cli.publishAppliedIdentityHint}
 }
 
@@ -98,11 +101,4 @@ func (cli *CLI) configConsumerAdmission(ctx context.Context, yard string, names 
 
 func (cli *CLI) settingsPlatform(loaded config.Loaded) ports.InitPlatform {
 	return cli.initPlatform(loaded, nil)
-}
-
-// installedReleaseHome is the configuration root of the installed release, if
-// this host has one.
-func (cli *CLI) installedReleaseHome() (string, bool, error) {
-	options, available, err := cli.mutationGateReleaseOptions()
-	return options.ConfigHome, available, err
 }

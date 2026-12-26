@@ -576,7 +576,7 @@ func completedSourceNativeObservation(program *CLI, ready string, call testkit.I
 			if call.Project == "subyard" {
 				yard = "default"
 			}
-			loaded, loadErr := program.loadSelectionRepair(yard)
+			loaded, loadErr := program.settingsService().LoadSources(yard)
 			if loadErr != nil {
 				return testkit.IncusServerExecStep{ExitCode: 1}
 			}
