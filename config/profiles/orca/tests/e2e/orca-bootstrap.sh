@@ -197,6 +197,8 @@ install_person_client() {
   case "$link" in orca://pair\?code=*) ;; *) die 'Orca did not return a pairing link for the test client' ;; esac
   printf '%s\n' "$link" | guest_dev sh -c 'umask 077; cat >/tmp/subyard-orca-person.pairing' \
     || die 'the pairing link of the test client could not be saved'
+  # As a person's app does: the first sign-in keeps the client paired across Orca restarts.
+  guest_dev python3 -B /tmp/orca_person.py || die 'the test client could not sign in with its pairing link'
 }
 
 print_bootstrap_service_diagnostics() {
