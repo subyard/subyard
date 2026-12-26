@@ -268,7 +268,7 @@ class ReconcileTests(unittest.TestCase):
                 self.rpc.after = lose_checkout
                 with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
                     applied = self.run_sync()
-                self.assertIn("changed while the command ran", applied["errors"])
+                self.assertIn("the Orca project list changed while the command ran; run it again", applied["errors"])
                 self.assertIn(record, self.rpc.repos)
 
     def test_known_root_disappearing_during_binding_observation_fails_before_writes(self):
