@@ -383,15 +383,14 @@ func (cli *CLI) prepareCommand(ctx context.Context, request prepareCommandReques
 		}
 	}
 	if request.Definition.Family == command.FamilyTestVMs && request.Loaded.Context.AccessKind == domain.AccessLocal && !cli.releaseTransitionChild {
-		selection, resolveErr := cli.resolveServiceCommand(request.Definition.Name, request.Arguments)
-		if resolveErr != nil {
-			return nil, resolveErr
+		// The admission selected the service.
+		if cli.serviceSelection == nil {
+			return nil, errors.New("selected service is unavailable")
 		}
-		request.Loaded, err = cli.loadServiceYard(selection.Record.Yard)
+		request.Loaded, err = cli.loadServiceYard(cli.serviceSelection.Record.Yard)
 		if err != nil {
 			return nil, err
 		}
-		cli.serviceSelection = selection
 	}
 	cli.ensureOperationID()
 	prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: request.Definition,

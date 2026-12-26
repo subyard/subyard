@@ -37,16 +37,8 @@ func (cli *CLI) newReleaseActivation(request releasetransition.ProcessRequest) b
 	if active.Active != request.Target {
 		return true
 	}
-	store, err := releasetransition.NewPOSIXV2Store(request.ConfigHome)
-	if err != nil {
-		return false
-	}
-	snapshot, err := store.ReadCurrentJournal()
-	if err != nil || !snapshot.Exists {
-		return false
-	}
-	journal, err := releasetransition.ParseJournal(snapshot.Payload)
-	return err == nil && journal.Checkpoint != releasetransition.JournalComplete &&
+	journal, err := releasetransition.CurrentJournal(request.ConfigHome)
+	return err == nil && journal != nil && journal.Checkpoint != releasetransition.JournalComplete &&
 		journal.Goal == (releasetransition.Goal{Target: request.Target, Direction: request.Direction}) &&
 		journal.Releases.From != journal.Releases.Target
 }

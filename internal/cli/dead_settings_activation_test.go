@@ -215,8 +215,8 @@ func TestDeadSettingsReobservationDoesNotRenewWriteAuthority(t *testing.T) {
 		t.Fatal("re-observation authorized an unreviewed edit")
 	}
 	// Only a fresh recovery assessment can authorize the new exact inode.
-	if _, err := owner.PrepareActivationRecovery(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil {
-		t.Fatal(err)
+	if binding, err := owner.PrepareActivationRecovery(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || binding != after.Binding {
+		t.Fatalf("recovery binding %s, observed %s, %v", binding, after.Binding, err)
 	}
 	if err := owner.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil {
 		t.Fatal(err)

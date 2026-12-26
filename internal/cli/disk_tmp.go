@@ -85,16 +85,8 @@ func (cli *CLI) prepareDiskTmpRetry(ctx context.Context, prepared *preparedComma
 	}
 	// An unfinished journal belongs entirely to its sealed owner. It may have
 	// its own restart consent; never append foreground retry work to a resume.
-	store, err := releasetransition.NewPOSIXV2Store(release.configHome)
-	if err != nil {
-		return err
-	}
-	journalSnapshot, err := store.ReadCurrentJournal()
-	if err != nil || !journalSnapshot.Exists {
-		return err
-	}
-	journal, err := releasetransition.ParseJournal(journalSnapshot.Payload)
-	if err != nil {
+	journal, err := releasetransition.CurrentJournal(release.configHome)
+	if err != nil || journal == nil {
 		return err
 	}
 	if journal.Checkpoint != releasetransition.JournalComplete || string(journal.Goal.Target) != release.prepared.TargetRelease {

@@ -293,20 +293,10 @@ func (renames Renames) observeOwners(ctx context.Context, loaded config.Loaded, 
 	keyed, storeRefusals := yardrename.ObserveStores(ctx, renames.Stores(), yardrename.YardRef{Name: yard, ID: id})
 	facts.Keyed = keyed
 	refusals = append(refusals, storeRefusals...)
-	store, err := releasetransition.NewPOSIXV2Store(home)
-	if err == nil {
-		snapshot, readErr := store.ReadCurrentJournal()
-		err = readErr
-		if readErr == nil && snapshot.Exists {
-			journal, parseErr := releasetransition.ParseJournal(snapshot.Payload)
-			err = parseErr
-			if parseErr == nil && journal.Checkpoint != releasetransition.JournalComplete {
-				refusals = append(refusals, errors.New("finish the pending release transition with yard migrate before renaming a yard"))
-			}
-		}
-	}
-	if err != nil {
+	if journal, err := releasetransition.CurrentJournal(home); err != nil {
 		refusals = append(refusals, err)
+	} else if journal != nil && journal.Checkpoint != releasetransition.JournalComplete {
+		refusals = append(refusals, errors.New("finish the pending release transition with yard migrate before renaming a yard"))
 	}
 	if _, renaming, err := configsync.AssessHostIDRenameRecovery(home); err != nil {
 		refusals = append(refusals, err)

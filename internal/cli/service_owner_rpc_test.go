@@ -117,6 +117,39 @@ func TestOwnerServiceRPCWithInvalidWorkspaceAllowsOnlyBoundServiceOperations(t *
 	}
 }
 
+func TestServicePlanForAnotherOwnerIsRefusedOverRPC(t *testing.T) {
+	cliFixture := newFixture(t, withWorkingDir(""))
+	client, server := net.Pipe()
+	var diagnostics bytes.Buffer
+	incus := &testkit.Incus{}
+	runner := &testkit.ScriptedAdapter{}
+	program := cliFixture.New(Options{RepositoryRoot: cliFixture.Root, Arguments: []string{"rpc", "--stdio"}, Environment: cliFixture.Environment,
+		Incus: incus, AdapterRunner: runner, Stdin: server, Stdout: server, Stderr: &diagnostics})
+	registerStructuredOwnerFixture(t, program, "other-owner", "owner.example")
+	done := make(chan int, 1)
+	go func() { done <- program.Run(context.Background()); _ = server.Close() }()
+	session := transport.NewOwnerSession(rpc.NewCodec(client, client), client.Close)
+	defer func() {
+		_ = client.Close()
+		if code := <-done; code != 0 {
+			t.Errorf("RPC exit=%d: %s", code, diagnostics.String())
+		}
+	}()
+	if err := session.Negotiate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var plan any
+	err := session.Call(context.Background(), rpc.MethodOperationPlan, "other-owner-revoke", map[string]any{"command": "test-vms",
+		"arguments": []string{"--owner", "other-owner", "revoke", "--slot", "1"}, "exact": true}, &plan)
+	var fault *rpc.Error
+	if !errors.As(err, &fault) || fault.Code != rpc.CodeRemoteOwnerRequired || fault.Message != "request the service operation on its owner host" {
+		t.Fatalf("plan for another owner: %v", err)
+	}
+	if len(runner.Requests) != 0 {
+		t.Fatal("the refused plan reached the local pool")
+	}
+}
+
 func TestOwnerServiceControllerSelectionDoesNotReadDefaultWorkspace(t *testing.T) {
 	cliFixture := newFixture(t, withWorkingDir(""))
 	root, environment := cliFixture.Root, cliFixture.Environment

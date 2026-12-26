@@ -992,6 +992,25 @@ recurring declarative slice demonstrates which production paths it removes, pres
 authority, and supplies a complete release, offline, and uninstall contract. That includes
 dependency integrity and licensing. YAML convenience alone is insufficient.
 
+## Go package layers
+
+Use cases live in `internal/application/*` behind ports and reach no adapter; pure release-gate
+verdicts live in `internal/releasegate`. `internal/cli` parses, admits, prints, serves Yard RPC and
+composes the use cases. `internal/architecture` tests enforce the import rules. The following stays
+in `internal/cli` on purpose:
+
+- **Release activation owners.** Moving them needs about 500 lines of new boundary and wide test
+  changes on the riskiest path, and removes no code.
+- **The RPC handler.** It is presentation like the command line and shares prepared commands, gate
+  admission and the root session with it.
+- **Gate admission.** It depends on the command family and arguments, so it is a stage of the invocation.
+- **`finishRegisteredInitMigrations`.** It runs a whole `migrate` in the process and changes the
+  admission of the running `init`.
+- **`initPlatform`.** One runtime builder serves init, activation, update, temporary disk space and
+  profiles.
+
+Reconsider one of these only when moving it removes code or a second caller needs it.
+
 <a id="veranda-direction"></a>
 
 ## Veranda: separate client repository

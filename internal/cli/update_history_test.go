@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
@@ -285,16 +287,19 @@ esac
 func TestUpdateHistoryRecordsActivationRollbackFailureAndDecline(t *testing.T) {
 	cliFixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
 	home := environmentValue(environment, "SUBYARD_HOME")
-	var lastStderr string
+	var lastStdout, lastStderr string
 	run := func(operationID string, prompt *testkit.Prompt, arguments ...string) int {
-		var stderr bytes.Buffer
+		var stdout, stderr bytes.Buffer
 		program := cliFixture.New(Options{
 			RepositoryRoot: root, Program: "yard", Arguments: arguments,
 			Environment: append(environment, "SUBYARD_OPERATION_ID="+operationID),
 			WorkingDir:  root, Prompt: prompt, Config: &recordingConfigApplier{},
-			Stdout: &bytes.Buffer{}, Stderr: &stderr,
+			Stdout: &stdout, Stderr: &stderr,
 		})
 		code := program.Run(context.Background())
+		// A host with a migrated network guard adds its own reboot reminder.
+		lastStdout = strings.NewReplacer(runtimeRoot, "RUNTIME", "linux-"+runtime.GOARCH, "linux-ARCH",
+			"  Next: "+hostruntime.NetworkManagerRebootReminder+"\n", "").Replace(stdout.String())
 		lastStderr = stderr.String()
 		return code
 	}
@@ -302,12 +307,51 @@ func TestUpdateHistoryRecordsActivationRollbackFailureAndDecline(t *testing.T) {
 		"update", "--yes", "--version", "1.2.3", "--runtime-root", runtimeRoot); code != 0 {
 		t.Fatalf("activation code=%d", code)
 	}
+	if want := `Installed version: 1.2.2
+Inspecting the installed release...
+Downloading subyard-1.2.3-linux-ARCH.tar.gz...
+Downloading subyard-1.2.3-linux-ARCH.tar.gz.sha256...
+Downloading subyard-1.2.3-linux-ARCH.tar.gz.manifest.json...
+Downloading subyard-1.2.3-linux-ARCH.tar.gz.provenance.json...
+Verifying and unpacking release 1.2.3...
+Checking update requirements...
+Operation plan: op-history-activate
+  [apply] release.publish: RUNTIME/releases/1.2.3-f16d05ec6b29
+    observed: verified private release draft
+    desired: publish the exact verified candidate
+    guard: native inspected plan and runtime directory identities remain unchanged
+    verify: reverify published manifest, registry and engine
+  [apply] release.activate: RUNTIME/current
+    observed: active release release-old
+    desired: verified active release 1.2.3-f16d05ec6b29
+    guard: native release roots, resource plan token and captured journal state are unchanged
+    guard: any recovery uses the existing durable authorization
+    verify: read actual runtime links and obtain native ready transition inspection
+Checking the updated release...
+
+  [ ok ] Update completed successfully
+  Status: ready
+  Active release: 1.2.3-f16d05ec6b29
+  Previous release: release-old
+  verified
+`; lastStdout != want {
+		t.Errorf("activation stdout:\n%s\nwant:\n%s", lastStdout, want)
+	}
 	// Install the fixture's verified retained pair for the next independent rollback attempt.
 	// The history lives under SUBYARD_HOME and must survive changes to the runtime links.
 	prepareCLIReleaseLinks(t, runtimeRoot, environmentValue(environment, "SUBYARD_CONFIG_HOME"), true)
 	if code := run("op-history-rollback", nil,
 		"update", "--yes", "--rollback", "--runtime-root", runtimeRoot); code != 0 {
 		t.Fatalf("rollback code=%d stderr=%q", code, lastStderr)
+	}
+	if want := `
+  [ ok ] Update completed successfully
+  Status: ready
+  Active release: previous-b
+  Previous release: current-a
+  verified
+`; !strings.HasSuffix(lastStdout, want) {
+		t.Errorf("rollback stdout:\n%s\nwant the end:\n%s", lastStdout, want)
 	}
 	privatePath := filepath.Join(root, "synthetic-private-detail", "missing-runtime")
 	if code := run("op-history-failure", nil,
