@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/application/cleanup"
 	"github.com/Subyard/Subyard/internal/config"
@@ -44,6 +46,14 @@ type cleanupWorld struct {
 	created  int
 	binds    bool
 	shared   []ports.TeardownResource // bridge, pool and host profile
+	busy     func() error             // ends what Incus still does on the yard
+}
+
+func (world *cleanupWorld) WaitInstanceIdle(_ context.Context, project, name string, _ time.Duration, _ io.Writer) error {
+	if world.busy == nil || project != "subyard" || name != "yard" {
+		return nil
+	}
+	return world.busy()
 }
 
 func (world *cleanupWorld) TeardownSharedInventory(context.Context, string, string) ([]ports.TeardownResource, error) {
@@ -443,5 +453,31 @@ func TestHardCleanupFinishesAfterASharedChange(t *testing.T) {
 				t.Fatalf("repeat: %+v data=%q", o, test.world.data)
 			}
 		})
+	}
+}
+
+// Incus may still create the yard when the interrupted command is repeated at once. The commands
+// that change the yard wait for it before anything else, and change nothing if it goes on.
+func TestCommandsWaitForIncusAfterAnInterruption(t *testing.T) {
+	test := newHardCleanupCase(t)
+	test.world.fail = "after stage instance"
+	if o := test.run(&interrupt.Injector{}); o.Code != 1 || !strings.Contains(o.Output, "injected") {
+		t.Fatalf("first attempt: %+v", o)
+	}
+	busy := func() error { return errors.New("Incus is still working on this yard") }
+	test.world.effects, test.world.busy = nil, busy
+	if o := test.run(&interrupt.Injector{}); o.Code != 1 || !strings.Contains(o.Output, busy().Error()) || len(test.world.effects) != 0 {
+		t.Fatalf("busy yard: %+v effects=%v", o, test.world.effects)
+	}
+	waited := false
+	test.world.busy = func() error { waited = len(test.world.effects) == 0; return nil }
+	if o := test.run(&interrupt.Injector{}); o.Code != 0 || !waited || test.world.data != cleanupWitness {
+		t.Fatalf("repeat: %+v waited first=%v", o, waited)
+	}
+	test.world.effects, test.world.busy = nil, busy
+	for _, command := range [][]string{{"init"}, {"stop"}, {"start"}, {"teardown"}} {
+		if o := test.run(&interrupt.Injector{}, command...); o.Code != 1 || !strings.Contains(o.Output, busy().Error()) || len(test.world.effects) != 0 {
+			t.Fatalf("%v of a busy yard: %+v effects=%v", command, o, test.world.effects)
+		}
 	}
 }

@@ -26,6 +26,9 @@
 - `yard cleanup --hard` interrupted while it deletes the yard now finishes when repeated and restores the
   projects from its backup. Before, every repeat could stop with "yard NAME is missing its project/profile",
   "yard network policy is not converged" or "operation plan is stale".
+- `yard init`, `start`, `stop`, `teardown`, `cleanup` and `service`, repeated at once after Ctrl+C, now wait
+  up to a minute while Incus still finishes the interrupted work. Before, the repeat could fail with
+  `Instance is busy running a "create" operation`.
 - `yard init` that renames the developer now continues whatever state its services are in, for example
   after a restart in between, and starts again the ones that ran.
 - `yard bind` after a crash of the same `yard bind` continues at once instead of refusing for up to six hours.
