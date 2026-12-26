@@ -18,14 +18,6 @@ import (
 	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
-const (
-	profileListCapability    = rpc.CapabilityProfileListV1
-	settingsListCapability   = rpc.CapabilitySettingsListV1
-	hostSyncStatusCapability = rpc.CapabilityHostSyncStatusV1
-	sessionPrepareCapability = rpc.CapabilitySessionPrepareV1
-	yardBootstrapCapability  = rpc.CapabilityYardBootstrapV1
-)
-
 func (handler *rpcHandler) requireQueryOwner() error {
 	if handler.loaded.Context.AccessKind != domain.AccessLocal {
 		return &rpc.Error{Code: rpc.CodeRemoteOwnerRequired, Message: "request this query on the owner host"}

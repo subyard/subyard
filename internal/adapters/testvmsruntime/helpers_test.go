@@ -41,7 +41,7 @@ func (store LeaseStore) AcquireV2Slot(
 }
 
 func (store LeaseStore) BeginDrainSlot(slotID, reason string) error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		slot, err := findSlot(pool, slotID)
 		if err != nil {
 			return err

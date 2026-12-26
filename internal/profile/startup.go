@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/childwork"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
@@ -84,9 +84,7 @@ func checkStartupReadiness(ctx context.Context, root string, definition Definiti
 		command.Env = append(command.Env, StartupRemainingEnvironment+"="+strconv.FormatInt(max(0, time.Until(deadline).Milliseconds()), 10))
 	}
 	command.Env = append(command.Env, "SUBYARD_PROFILE_SELECTED=1")
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = time.Second
+	childwork.Probe(command)
 	var output startupOutput
 	command.Stdout, command.Stderr = &output, io.Discard
 	if err := command.Run(); err != nil {

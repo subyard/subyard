@@ -33,8 +33,7 @@ func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
 		Loaded: config.Loaded{Context: domain.Context{YardName: "default"}}, Mode: setup.Reset,
 		RuntimePlan: &reconcileruntime.ProfileRuntimePlan{}, HookPlan: &reconcileruntime.ProjectHookPlan{},
 		ApprovedPersist: &persist, IntegrationAdoption: setup.IntegrationAdoption{Fingerprint: "adoption"},
-		RequestedProfile: "selected", ProvisionProfile: "provisioned",
-		ResourceCommand: "resource", ResourceArguments: []string{"up"}, ResetBaseline: baseline,
+		ResetBaseline: baseline,
 	}
 	approval := reflect.ValueOf(execution.Approval())
 	for index := range approval.NumField() {
@@ -48,7 +47,7 @@ func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
 	runtime := nativeRuntime(execution.Platform)
 	want := reconcileruntime.Runtime{}.WithInitApproval(execution.Approval())
 	for _, name := range []string{"RuntimePlan", "HookPlan", "ApprovedPersist", "AdoptLegacyIntegrations", "LegacyIntegrationFingerprint",
-		"InitProfile", "ProvisionProfile", "ResourceCommand", "ResourceArguments", "TeardownResources", "TeardownArtifacts", "TeardownServices"} {
+		"TeardownResources", "TeardownArtifacts", "TeardownServices"} {
 		got, approved := reflect.ValueOf(runtime).FieldByName(name), reflect.ValueOf(want).FieldByName(name)
 		if approved.IsZero() || !reflect.DeepEqual(got.Interface(), approved.Interface()) {
 			t.Errorf("%s = %v after the root request, approved %v", name, got, approved)

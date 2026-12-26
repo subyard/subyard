@@ -898,7 +898,7 @@ sync`
 }
 
 func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending LeaseGrant, ram, disk uint64, registry *ImageRegistry) error {
-	return store.withLock(true, func(pool *LeasePool) error {
+	return store.withLock(func(pool *LeasePool) error {
 		memory, err := rt.readMemoryCapacity()
 		if err != nil {
 			return &CapacityError{Resource: "memory", Reason: "builder memory telemetry unavailable"}

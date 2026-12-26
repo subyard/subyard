@@ -1812,9 +1812,7 @@ func executeReleaseTransitionRequest(
 	}
 	transitionOptions := candidateTransitionOptions(request, releasetransition.V2Options{
 		ConfigHome: request.ConfigHome, Releases: releases, Direction: request.Direction,
-		OperatorHome:       os.Getenv("SUBYARD_OPERATOR_HOME"),
-		RecoveryContract:   request.RecoveryContract,
-		CandidateConfigDir: filepath.Join(repositoryRoot, "config"),
+		RecoveryContract: request.RecoveryContract,
 		ObserveLinks: func(context.Context) (releasetransition.ReleaseLinks, error) {
 			return links.Observe()
 		},

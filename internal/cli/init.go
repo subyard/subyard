@@ -327,7 +327,6 @@ func (cli *CLI) initPlatformWithDispatcher(
 		Integrations:      loaded.Catalog.Integrations(),
 		RepositoryRoot:    cli.options.RepositoryRoot,
 		Environment:       environmentList(cli.env, environment),
-		LaunchEnvironment: environmentList(cli.baseEnv, nil),
 		Stdin:             cli.options.Stdin,
 		Stdout:            cli.options.Stderr,
 		Stderr:            cli.options.Stderr,
