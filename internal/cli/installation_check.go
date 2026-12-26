@@ -57,7 +57,7 @@ func (cli *CLI) runInstallationCheck(ctx context.Context, explicit bool, argumen
 	trust := cli.sshTrust(installation.DataHome(sources), false)
 	trust.ReadOnly = true
 	defer trust.Close()
-	report, err := application.InspectConformance(cli.installationCheck(sources, command).Sections(withSSHTrust(ctx, trust)))
+	report, err := application.InspectConformance(cli.installationCheck(sources, command).Sections(trust.Attach(ctx)))
 	if err == nil {
 		if structured {
 			err = json.NewEncoder(cli.options.Stdout).Encode(report)

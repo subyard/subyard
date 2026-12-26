@@ -488,7 +488,7 @@ func (cli *CLI) targetStage(inv *invocation) (int, bool) {
 	trust := cli.sshTrust(inv.ownerDataHome, inv.yes || cli.env["ASSUME_YES"] == "1" || inv.request.AssumeYes)
 	trust.ReadOnly = inv.core && inv.definition.Family == command.FamilyClientProjects
 	inv.cleanups = append(inv.cleanups, trust.Close)
-	inv.ctx = withSSHTrust(inv.ctx, trust)
+	inv.ctx = trust.Attach(inv.ctx)
 	target, code, done := cli.resolveTarget(inv)
 	if done {
 		return code, true

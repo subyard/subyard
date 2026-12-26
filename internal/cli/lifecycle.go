@@ -37,7 +37,7 @@ func (cli *CLI) yardLifecycle(loaded config.Loaded) lifecycle.Service {
 	return lifecycle.Service{
 		Loaded: loaded, Incus: incusPort,
 		Network:        func() *yardnetwork.Service { return cli.networkService([]domain.Context{loaded.Context}) },
-		InstalledOwner: func(ctx context.Context) lifecycle.Owner { return cli.physicalOwner(ctx, loaded) },
+		InstalledOwner: func(ctx context.Context) domain.YardOwner { return cli.physicalOwner(ctx, loaded) },
 		NativeAdapters: cli.options.AdapterRunner == nil, NativePolicy: cli.options.NetworkPolicy == nil,
 		AdapterContext: structuredAdapterContext, DispatcherPath: cli.options.DispatcherPath,
 		CompleteDiskTmp: func(ctx context.Context, guard func() error) (bool, error) {

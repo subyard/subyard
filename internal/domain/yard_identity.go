@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -59,4 +60,19 @@ func ParseYardSelector(value string) (YardSelector, error) {
 	default:
 		return YardSelector{}, fmt.Errorf("invalid yard selector %q", value)
 	}
+}
+
+// YardOwner is the installed account. Physical session and owner-service guards
+// address it. Provisioning, resource scope and desired configuration retain
+// their own inputs.
+type YardOwner struct {
+	User     string
+	UID      int
+	Profiles string
+}
+
+// Apply addresses an adapter context to the account.
+func (owner YardOwner) Apply(values map[string]string) {
+	values["DEV_USER"], values["DEV_UID"] = owner.User, strconv.Itoa(owner.UID)
+	values["ENVIRONMENT_PROFILES"] = owner.Profiles
 }

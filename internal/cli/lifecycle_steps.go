@@ -240,7 +240,7 @@ func (execution *teardownExecution) binding() string {
 	return appoperation.StateDigest(struct {
 		Physical      *teardownSnapshot
 		Configuration *teardownConfigSnapshot
-		Owner         physicalOwner
+		Owner         domain.YardOwner
 	}{execution.snapshot(), execution.configSnapshot, execution.teardownOwnerBinding()})
 }
 func (execution *teardownExecution) steps(yard domain.Context) []domain.OperationStep {
@@ -388,10 +388,10 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 	return nil
 }
 
-func (execution *teardownExecution) teardownOwnerBinding() physicalOwner {
+func (execution *teardownExecution) teardownOwnerBinding() domain.YardOwner {
 	if execution.activeYard == nil {
-		return physicalOwner{}
+		return domain.YardOwner{}
 	}
 	uid, _ := strconv.Atoi(execution.activeYard.Environment[teardownOwnerUID])
-	return physicalOwner{User: execution.activeYard.Environment[teardownOwnerUser], UID: uid, Profiles: execution.activeYard.Environment[teardownOwnerProfiles]}
+	return domain.YardOwner{User: execution.activeYard.Environment[teardownOwnerUser], UID: uid, Profiles: execution.activeYard.Environment[teardownOwnerProfiles]}
 }

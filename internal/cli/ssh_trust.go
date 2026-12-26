@@ -14,11 +14,6 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// withSSHTrust gives the SSH clients of ctx the options of trust.
-func withSSHTrust(ctx context.Context, trust *sshtrust.Manager) context.Context {
-	return transport.WithSSHTrust(ctx, trust.Options)
-}
-
 func (cli *CLI) sshTrust(dataHome string, assumeYes bool) *sshtrust.Manager {
 	manager := &sshtrust.Manager{Environment: environmentList(cli.env, nil)}
 	manager.Pin = func(target string) (*ownerinventory.SSHHostTrust, error) {

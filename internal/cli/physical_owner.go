@@ -8,24 +8,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/application/lifecycle"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-type physicalOwner = lifecycle.Owner
-
 // An unreadable applied identity keeps the desired context, as before this
 // projection existed, so an unresponsive or damaged guest cannot block stop,
 // teardown or a resource shutdown. The read is bounded for the same reason.
-func (cli *CLI) physicalOwner(ctx context.Context, loaded config.Loaded) physicalOwner {
+func (cli *CLI) physicalOwner(ctx context.Context, loaded config.Loaded) domain.YardOwner {
 	bounded, cancel := context.WithTimeout(ctx, physicalOwnerTimeout)
 	defer cancel()
 	target, err := cli.appliedIntegrationTarget(bounded, configTarget{Name: loaded.Context.YardName, Loaded: loaded})
 	if err != nil {
 		target.Loaded = loaded
 	}
-	return physicalOwner{User: target.Loaded.Context.DevUser, UID: target.Loaded.Context.DevUID, Profiles: target.Loaded.Environment["ENVIRONMENT_PROFILES"]}
+	return domain.YardOwner{User: target.Loaded.Context.DevUser, UID: target.Loaded.Context.DevUID, Profiles: target.Loaded.Environment["ENVIRONMENT_PROFILES"]}
 }
 
 const physicalOwnerTimeout = 30 * time.Second
