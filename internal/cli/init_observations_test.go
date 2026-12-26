@@ -165,7 +165,7 @@ func TestInitStageBatchEligibilityKeepsInjectedAndRepairCallersSerial(t *testing
 				runtime.PreparedSources = &config.ProspectiveFiles{}
 				execution.platform = nativeSetup(runtime)
 			}
-			if program.initBatchEligible(execution) != (scenario == "native") {
+			if program.setup().initBatchEligible(execution) != (scenario == "native") {
 				t.Fatalf("unexpected native batching eligibility for %s", scenario)
 			}
 		})

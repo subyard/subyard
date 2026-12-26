@@ -116,7 +116,7 @@ func (cli *CLI) runResourceCommand(
 		service = func() *resources.Service { return cli.resourceSession("", string(encoded)) }
 	}
 	baseline := loaded
-	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
+	bootstrap, err := cli.setup().prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		cli.errorf("%s: prepare bootstrap: %v", definition.Command, err)
 		return 1
@@ -183,7 +183,7 @@ func (cli *CLI) runResourceCommand(
 	operation := &resources.Operation{
 		Action:  resources.Action{Loaded: loaded, Definition: definition, Local: localAction, Effect: assessment.Effect},
 		Service: service, Verb: invocation.Verb, Arguments: slices.Clone(invocation.Arguments),
-		Bootstrap: cli.bindBootstrap(bootstrap), Native: native, Ingress: ingress, Intent: intent,
+		Bootstrap: cli.setup().bindBootstrap(bootstrap), Native: native, Ingress: ingress, Intent: intent,
 	}
 	if exact {
 		prepared := &preparedCommand{lifecycle: &appoperation.Lifecycle{}, CLI: cli, Definition: resourceCommandDefinition(definition), Arguments: slices.Clone(arguments), Loaded: loaded}

@@ -42,7 +42,7 @@ func TestInitApprovalSurvivesTheRootRequest(t *testing.T) {
 			t.Errorf("init approves no %s", approval.Type().Field(index).Name)
 		}
 	}
-	if err := execution.authorizeRoot(context.Background(), program, io.Discard, "init"); err != nil {
+	if err := execution.authorizeRoot(context.Background(), program.setup(), io.Discard, "init"); err != nil {
 		t.Fatal(err)
 	}
 	runtime := nativeRuntime(execution.platform)

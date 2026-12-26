@@ -19,20 +19,6 @@ import (
 	"github.com/Subyard/Subyard/internal/rpc"
 )
 
-// rootStager is a platform that knows what its stages need root for.
-type rootStager interface {
-	ports.ReconcileStageRunner
-	StageRoot(context.Context, ports.ReconcileStageID) string
-}
-
-// rootStep is a plan step that uses root on the host.
-type rootStep struct {
-	id  string
-	why string
-	// conditional: an earlier step may still make the root work unnecessary.
-	conditional bool
-}
-
 // Refusal codes of a root authorization, under the refusal source host.
 const (
 	rootAuthorizationUnavailable    = "root-authorization-unavailable"
@@ -48,6 +34,7 @@ type rootAuthorizationError struct {
 }
 
 func (refusal *rootAuthorizationError) Error() string { return refusal.err.Error() }
+
 func (refusal *rootAuthorizationError) Unwrap() error { return refusal.err }
 
 // rootRefusalData is the typed form of a root authorization refusal in err. Its
@@ -166,50 +153,6 @@ func (cli *CLI) authorizeRootSteps(ctx context.Context, diagnostics io.Writer, o
 	return nil
 }
 
-// rootSteps lists the approved steps that use root in the present state. A
-// stage behind an earlier unfinished one is checked first: a converged one is
-// left out, and it asks right before its root step if an earlier stage makes it
-// necessary.
-func (execution *initExecution) rootSteps(ctx context.Context, cli *CLI) []rootStep {
-	runtime, ok := execution.platform.(rootStager)
-	if !ok || execution.mode == initConfigs || execution.hooksOnly() {
-		return nil
-	}
-	var steps []rootStep
-	reset := execution.mode == initReset
-	if reset {
-		steps = append(steps, rootStep{id: "init.reset", why: "remove the yard"})
-	}
-	finalize := application.ReconcileStep{Stage: application.FinalizeStage(), Conditional: true}
-	finalizes := false // the instance stage leaves a yard that finalize must commit
-	for _, step := range append(slices.Clone(execution.plan.Steps), finalize) {
-		if step.Converged {
-			continue
-		}
-		isFinalize := step.Stage.ID == ports.ReconcileStageFinalize
-		conditional := step.Conditional || reset
-		why := runtime.StageRoot(ctx, step.Stage.ID)
-		if why == "" && step.Stage.ID != ports.ReconcileStageInstance {
-			continue
-		}
-		if conditional && !reset && !(isFinalize && finalizes) {
-			if converged, err := runtime.CheckStage(ctx, step.Stage.ID); err == nil && converged {
-				continue
-			}
-		}
-		finalizes = finalizes || step.Stage.ID == ports.ReconcileStageInstance
-		if why == "" {
-			continue
-		}
-		id := "init.stage." + string(step.Stage.ID)
-		if isFinalize {
-			id = "init.finalize"
-		}
-		steps = append(steps, rootStep{id: id, why: why, conditional: conditional})
-	}
-	return append(steps, cli.provisionPlanRootSteps(ctx, execution.loaded, execution.profileProvision)...)
-}
-
 // provisionRootSteps is what the temporary start of a stopped yard uses root for.
 func (cli *CLI) provisionRootSteps(ctx context.Context, loaded config.Loaded, instance ports.InstanceInfo) ([]rootStep, error) {
 	if !strings.EqualFold(instance.Status, "stopped") || cli.options.AdapterRunner != nil {
@@ -253,17 +196,6 @@ func (cli *CLI) ingressRootSteps(ingress *resources.Ingress) []rootStep {
 	var steps []rootStep
 	for _, why := range ingress.RootWork() {
 		steps = append(steps, rootStep{id: "owner.ingress", why: why})
-	}
-	return steps
-}
-
-func (bootstrap *profileBootstrap) rootSteps(ctx context.Context, cli *CLI) []rootStep {
-	if bootstrap == nil || bootstrap.init == nil {
-		return nil
-	}
-	steps := bootstrap.init.rootSteps(ctx, cli)
-	for index := range steps {
-		steps[index].id = "bootstrap." + steps[index].id
 	}
 	return steps
 }

@@ -29,7 +29,7 @@ func (cli *CLI) settingsService() *settings.Service {
 		ResourceRegistry: cli.operationResourceRegistry, Installation: owner.Installation,
 		LoadInstalled: cli.resolveInstalledReleaseContext, InspectGate: cli.inspectMutationGate,
 		CaptureOwner: owner.CaptureOwner, OpenInspector: owner.OpenInspector, InspectAdmission: owner.InspectAdmission,
-		Platform: cli.settingsPlatform, PublishIdentity: cli.publishAppliedIdentityHint}
+		Platform: cli.settingsPlatform, PublishIdentity: cli.setup().PublishIdentityHint}
 }
 
 // loadConfigTarget loads one yard of a target list: a release activation and a

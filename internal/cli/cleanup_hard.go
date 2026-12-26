@@ -745,11 +745,16 @@ func (cli *CLI) recreateCleanupProjects(ctx context.Context, loaded config.Loade
 	if err := restore(ctx); err != nil {
 		return err
 	}
-	execution, err := cli.prepareInitExecution(ctx, loaded, []string{"--yes"}, nil)
+	service := cli.setup()
+	request, err := parseInitArguments([]string{"--yes"})
 	if err != nil {
 		return err
 	}
-	return execution.run(ctx, cli, out)
+	execution, err := service.prepareInitExecution(ctx, loaded, request, nil)
+	if err != nil {
+		return err
+	}
+	return execution.run(ctx, service, out)
 }
 
 func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, journal *hardCleanupJournal, path string, native ports.YardBackupManager, inspector []byte, out io.Writer) error {

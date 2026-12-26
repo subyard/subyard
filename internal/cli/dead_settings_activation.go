@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -49,7 +50,7 @@ func (owner *deadSettingsActivation) Observe(_ context.Context, _ releasetransit
 	observation := releasetransition.V2ActivationObservation{Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", actual)), Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Binding: binding, Converged: len(plan.Removed) == 0}
 	for _, assignment := range plan.Removed {
 		summary := fmt.Sprintf("%s:%d: %s is dead (private overlay path is missing); update will remove this line; file-settings source takes precedence", filepath.Base(plan.Path), assignment.Line, assignment.Name)
-		observation.Consequences = append(observation.Consequences, boundedStepFact(assignment.String(), summary, assignment))
+		observation.Consequences = append(observation.Consequences, appoperation.StepFact(assignment.String(), summary, assignment))
 	}
 	return observation, nil
 }

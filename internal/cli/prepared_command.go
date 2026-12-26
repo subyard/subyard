@@ -21,14 +21,13 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/remotecontrol"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
-	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasegate"
-	"github.com/Subyard/Subyard/internal/releasetransition"
+	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -200,7 +199,6 @@ type preparedCommand struct {
 	assess           commandAssessment
 	refresh          commandAssessment
 	initExecution    *initExecution
-	identityHookPlan setup.HookPlan
 	initFacts        string
 	steps            func() []domain.OperationStep
 	stepsComplete    bool
@@ -651,7 +649,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 	defer prepared.CLI.projects().Abort(context.Background(), prepared.Project)
 	if prepared.initExecution != nil && prepared.initExecution.hooksOnly() {
 		var unlock func()
-		ctx, unlock, err = prepared.initExecution.lock(ctx)
+		ctx, unlock, err = prepared.initExecution.lock(ctx, prepared.CLI.setup())
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
@@ -734,27 +732,70 @@ func (prepared *preparedCommand) prepareInit(ctx context.Context, bootstrap *ini
 	if prepared.Loaded.Context.YardName == legacyTestYardName {
 		return errors.New(legacyTestYardWarning)
 	}
-	owners, ownershipErr := cli.observeInitNativeOwner(ctx, prepared.Loaded, prepared.Arguments)
-	if err := domain.CollectRefusals(cli.checkNativeTargets(prepared.Loaded, false, owners), ownershipErr); err != nil {
+	request, err := parseInitArguments(prepared.Arguments)
+	if err != nil {
 		return err
 	}
-	if handled, err := prepared.prepareStoppedIdentityInspection(ctx, bootstrap); handled || err != nil {
+	if err := cli.setup().CheckOwner(ctx, prepared.Loaded, request); err != nil {
 		return err
 	}
-	if handled, err := prepared.prepareDeveloperIdentityInit(ctx, bootstrap); handled || err != nil {
-		return err
+	for _, prepare := range []func(*setupService, context.Context, identityInit) (*initOperation, error){
+		(*setupService).prepareIdentityInspection, (*setupService).prepareIdentityRename,
+	} {
+		if handled, err := prepared.prepareIdentityInit(ctx, bootstrap, prepare); handled || err != nil {
+			return err
+		}
 	}
 	return prepared.prepareOrdinaryInit(ctx, bootstrap)
+}
+
+// prepareIdentityInit binds an init that starts with the yard's account.
+func (prepared *preparedCommand) prepareIdentityInit(ctx context.Context, bootstrap *initBootstrap, prepare func(*setupService, context.Context, identityInit) (*initOperation, error)) (bool, error) {
+	request, err := parseInitArguments(prepared.Arguments)
+	if err != nil || bootstrap != nil {
+		return false, err
+	}
+	ordinary := func(ctx context.Context, target *preparedCommand) (*initOperation, error) {
+		if err := target.prepareOrdinaryInit(ctx, nil); err != nil {
+			return nil, err
+		}
+		return &initOperation{execution: target.initExecution, hookPlan: target.initExecution.hookPlan, exactState: target.exactState,
+			steps: target.steps, assess: target.assess, refresh: target.refresh, execute: target.execute}, nil
+	}
+	operation, err := prepare(prepared.CLI.setup(), ctx, identityInit{
+		loaded: prepared.Loaded, request: request,
+		ordinary: func(ctx context.Context) (*initOperation, error) { return ordinary(ctx, prepared) },
+		continued: func(ctx context.Context) (*initOperation, error) {
+			fresh := *prepared
+			fresh.interactiveSetup = false
+			return ordinary(ctx, &fresh)
+		},
+		admit: func(ctx context.Context) error {
+			_, err := prepared.CLI.admitDeveloperIdentity(ctx, prepared.Loaded.Context.YardName, command.FamilyInit, prepared.Arguments)
+			return err
+		},
+	})
+	if operation == nil || err != nil {
+		return false, err
+	}
+	prepared.initExecution, prepared.exactState, prepared.stepsComplete = operation.execution, operation.exactState, true
+	prepared.steps, prepared.assess, prepared.refresh, prepared.execute = operation.steps, operation.assess, operation.refresh, operation.execute
+	return true, nil
 }
 
 func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootstrap *initBootstrap) error {
 	cli := prepared.CLI
 	cli.initDefaultIsolation = !prepared.serviceChild && !cli.releaseTransitionChild
-	execution, err := cli.prepareInitExecutionPlan(ctx, prepared.Loaded, prepared.Arguments, bootstrap, true)
+	service := cli.setup()
+	request, err := parseInitArguments(prepared.Arguments)
 	if err != nil {
 		return err
 	}
-	if err := cli.prepareInitProfileProvision(ctx, prepared.Loaded, execution, prepared.Arguments); err != nil {
+	execution, err := service.prepareInitExecutionPlan(ctx, prepared.Loaded, request, bootstrap, true)
+	if err != nil {
+		return err
+	}
+	if err := service.prepareInitProfileProvision(ctx, prepared.Loaded, execution); err != nil {
 		return err
 	}
 	if prepared.interactiveSetup {
@@ -767,18 +808,13 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 	if bootstrap != nil {
 		preset = bootstrap.sourcePath
 	}
-	execution.inputBaseline, err = cli.captureOwnerInputs(prepared.Loaded, preset, execution.powerYards)
+	execution.inputBaseline, err = service.CaptureInputs(prepared.Loaded, preset, execution.powerYards)
 	if err != nil {
 		return err
 	}
-	prepared.exactState = appoperation.StateDigest(struct {
-		Baseline *initIntegrationBaseline
-		Adoption string
-		Inputs   string
-		Captured string
-	}{execution.integrationBaseline, execution.integrationAdoption.Binding, execution.inputBaseline.binding(), execution.stateBinding()})
+	prepared.exactState = execution.exactState()
 	prepared.steps = execution.operationSteps
-	prepared.rootSteps = func(ctx context.Context) []rootStep { return execution.rootSteps(ctx, cli) }
+	prepared.rootSteps = func(ctx context.Context) []rootStep { return execution.rootSteps(ctx, service) }
 	prepared.stepsComplete = cli.options.InitPlatform == nil
 	prepared.policy.Consequences = execution.consequences()
 	prepared.initExecution = execution
@@ -790,46 +826,10 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 		return action, delta, err
 	}
 	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		if err := execution.adoption.check(ctx, cli, execution); err != nil {
-			return "", domain.ActionDelta{}, err
-		}
-		if err := execution.inputBaseline.check(ctx, cli); err != nil {
-			return "", domain.ActionDelta{}, err
-		}
-		if err := execution.checkIntegrationBaseline(cli); err != nil {
-			return "", domain.ActionDelta{}, err
-		}
-		if err := execution.integrationSelection.check(ctx, cli, execution); err != nil {
-			return "", domain.ActionDelta{}, err
-		}
-		if cli.options.InitPlatform == nil && execution.mode == initReconcile {
-			if err := execution.refreshOrphanIngress(ctx, cli); err != nil {
-				return "", domain.ActionDelta{}, err
-			}
-		}
-		if err := execution.refreshAssessment(ctx, cli); err != nil {
-			return "", domain.ActionDelta{}, err
-		}
-		if err := cli.observeInitProfileProvision(ctx, execution); err != nil {
-			return "", domain.ActionDelta{}, err
-		}
-		// Another init can finish provisioning while this broader action awaits approval.
-		// Keep its authorized upper bound; execution now performs only the bounded hook retry.
-		if execution.hooksOnly() && prepared.Plan.Assessment.Action == "yard.init.reconcile" {
-			// Resolved pending records still need this init's retirement.
-			records, err := execution.resolvedPendingRecords(ctx, cli)
-			if err != nil {
-				return "", domain.ActionDelta{}, err
-			}
-			execution.pendingRecords = records
-			return "yard.init.reconcile", domain.ActionDelta{
-				Changed: execution.hooksApplicable || len(execution.pendingRecords) != 0, Consequences: slices.Clone(prepared.Plan.Assessment.Consequences),
-			}, nil
-		}
-		return execution.actionPlan()
+		return execution.refresh(ctx, service, prepared.Plan.Assessment)
 	}
 	prepared.preview = func() {
-		cli.printInitPlan(execution)
+		execution.printPlan(cli.options.Stdout)
 		if execution.hooksOnly() && execution.hooksApplicable {
 			fmt.Fprintln(cli.options.Stdout, "  [ .. ] retry installed project hooks")
 		}
@@ -841,34 +841,8 @@ func (prepared *preparedCommand) prepareOrdinaryInit(ctx context.Context, bootst
 			fmt.Fprintln(cli.options.Stdout, "  [ ok ] Resolved pending activation records retired")
 		}
 	}
-	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (result domain.AdapterResult, runErr error) {
-		defer func() {
-			if runErr != nil && execution.adopting() && execution.adoption.published {
-				runErr = fmt.Errorf("yard registration is complete; initialization did not finish; rerun yard init: %w", runErr)
-			}
-		}()
-		if err := execution.authorizeRoot(ctx, cli, diagnostics, prepared.Definition.Name); err != nil {
-			return domain.AdapterResult{}, err
-		}
-		orchestrator.Runner = initAdapter{execution: execution, cli: cli, output: diagnostics}
-		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
-			Schema: domain.AdapterProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "init", Action: "reconcile",
-		}, nil)
-		if err == nil && execution.profileProvisionChanged() {
-			result, err = cli.executeInitProfileProvision(ctx, execution, orchestrator, prepared.Plan, diagnostics)
-		}
-		if err == nil && !cli.releaseTransitionChild {
-			var pending []releasetransition.Blocker
-			pending, err = cli.verifyInitReleaseReadiness(ctx, execution.loaded.Context.YardName)
-			reportStillPending(diagnostics, pending)
-		}
-		if err == nil && !cli.releaseTransitionChild {
-			err = cli.publishAppliedIdentityHint(ctx, execution.loaded)
-		}
-		if err == nil && execution.mode != initConfigs && !execution.hooksOnly() {
-			fmt.Fprintln(diagnostics, "  [ ok ] Subyard initialized")
-		}
-		return result, err
+	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
+		return execution.apply(ctx, service, orchestrator, prepared.Plan, prepared.Definition.Name, diagnostics)
 	}
 	if runtime, ok := execution.platform.(reconcileruntime.SetupPlatform); ok && execution.mode == initReconcile {
 		plan, inspected, err := runtime.InspectPersistTransfers(ctx)
@@ -947,6 +921,14 @@ func (prepared *preparedCommand) prepareLifecycle(ctx context.Context, _ *initBo
 	return nil
 }
 
+// ownerAddresses reads the IPv4 addresses an ingress can be bound to.
+func (cli *CLI) ownerAddresses() func() ([]resource.OwnerIPv4, error) {
+	if cli.provisionEndpointAddresses != nil {
+		return cli.provisionEndpointAddresses
+	}
+	return hostruntime.OwnerIPv4Addresses
+}
+
 func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBootstrap) error {
 	prepared.stepsComplete = true
 	execution, err := prepared.CLI.prepareProvisionExecution(prepared.Loaded, prepared.Arguments, prepared.Project)
@@ -959,7 +941,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	}
 	var bootstrap *profileBootstrap
 	if execution.ExplicitProfile != "" {
-		bootstrap, err = prepared.CLI.prepareProfileBootstrap(ctx, prepared.Loaded, execution.ExplicitProfile, prepared.Definition.Name, nil, execution.Scope)
+		bootstrap, err = prepared.CLI.setup().prepareProfileBootstrap(ctx, prepared.Loaded, execution.ExplicitProfile, prepared.Definition.Name, nil, execution.Scope)
 		if err != nil {
 			return err
 		}
@@ -974,11 +956,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	if err != nil {
 		return err
 	}
-	readAddresses := prepared.CLI.provisionEndpointAddresses
-	if readAddresses == nil {
-		readAddresses = hostruntime.OwnerIPv4Addresses
-	}
-	execution.Endpoint, notes, err = prepared.CLI.profileService().PrepareProvisionEndpoint(prepared.Loaded, execution.Profiles, readAddresses, nil)
+	execution.Endpoint, notes, err = prepared.CLI.profileService().PrepareProvisionEndpoint(prepared.Loaded, execution.Profiles, prepared.CLI.ownerAddresses(), nil)
 	if err != nil {
 		return err
 	}
@@ -987,14 +965,14 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	}
 	prepared.policy = execution.Policy(prepared.Definition, prepared.Loaded.Context)
 	prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
-		if err := bootstrap.refresh(ctx, prepared.CLI); err != nil {
+		if err := bootstrap.refresh(ctx, prepared.CLI.setup()); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
 		var err error
 		if bootstrap != nil && bootstrap.init != nil {
 			observation := *bootstrap.init
 			observation.profileProvision = execution
-			err = prepared.CLI.observeInitProfileProvision(ctx, &observation)
+			err = prepared.CLI.setup().observeInitProfileProvision(ctx, &observation)
 		} else {
 			err = prepared.CLI.profileService().ObserveProvision(ctx, prepared.Loaded, prepared.Definition, execution)
 		}
@@ -1013,7 +991,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 		return append(bootstrap.operationSteps(), execution.OperationSteps(prepared.Loaded)...)
 	}
 	prepared.rootSteps = func(ctx context.Context) []rootStep {
-		return append(bootstrap.rootSteps(ctx, prepared.CLI), prepared.CLI.provisionPlanRootSteps(ctx, prepared.Loaded, execution)...)
+		return append(bootstrap.rootSteps(ctx, prepared.CLI.setup()), prepared.CLI.provisionPlanRootSteps(ctx, prepared.Loaded, execution)...)
 	}
 	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := inputs.check(ctx, prepared.CLI); err != nil {
@@ -1026,10 +1004,10 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 			return domain.AdapterResult{}, err
 		}
 		if bootstrap != nil {
-			if err := bootstrap.apply(ctx, prepared.CLI); err != nil {
+			if err := bootstrap.apply(ctx, prepared.CLI.setup()); err != nil {
 				return domain.AdapterResult{}, err
 			}
-			if err := prepared.CLI.acceptProfileBootstrap(execution.Endpoint, bootstrap); err != nil {
+			if err := prepared.CLI.setup().acceptProfileBootstrap(execution.Endpoint, bootstrap); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}

@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
@@ -19,15 +17,6 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
 )
-
-func (cli *CLI) initProfileEndpointSetting(preset config.Loaded, name string) bool {
-	for _, contract := range cli.resources.ProxyContracts(strings.Fields(preset.Environment["ENVIRONMENT_PROFILES"])) {
-		if contract.IsOwnerIPv4Ingress() && (name == contract.AdvertiseHostSetting || name == contract.OwnerInterfaceSetting || name == contract.HostPortSetting) {
-			return true
-		}
-	}
-	return false
-}
 
 func (execution *initExecution) profileProvisionChanged() bool {
 	p := execution.profileProvision
@@ -41,53 +30,50 @@ func (execution *initExecution) profileProvisionConsequences() []string {
 	return execution.profileProvision.Policy(command.Definition{}, execution.loaded.Context).Consequences
 }
 
-func (cli *CLI) prepareInitProfileProvision(ctx context.Context, initial config.Loaded, execution *initExecution, arguments []string) error {
-	request, err := parseInitArguments(arguments)
-	if err != nil || request.profile == "" {
-		return err
+func (service *setupService) prepareInitProfileProvision(ctx context.Context, initial config.Loaded, execution *initExecution) error {
+	profile := execution.requestedProfile
+	if profile == "" {
+		return nil
 	}
-	available, err := profiles.Provisionable(cli.options.RepositoryRoot)
+	available, err := profiles.Provisionable(service.RepositoryRoot)
 	if err != nil {
 		return err
 	}
 	// A preset may configure an environment without owning an installation hook.
-	if !slices.Contains(available, request.profile) {
+	if !slices.Contains(available, profile) {
 		return nil
 	}
-	execution.profileProvision, err = cli.prepareProvisionExecution(execution.loaded, []string{request.profile}, nil)
+	var scope config.SettingScope // Init saves the profile with its yard.
+	execution.profileProvision, err = service.Profiles().PrepareProvision(execution.loaded, profile, scope)
 	if err != nil {
 		return err
-	}
-	readAddresses := cli.provisionEndpointAddresses
-	if readAddresses == nil {
-		readAddresses = hostruntime.OwnerIPv4Addresses
 	}
 	var draft *profiles.SettingsDraft
 	if execution.bootstrap != nil {
 		draft = &profiles.SettingsDraft{SourcePath: execution.bootstrap.sourcePath, Content: execution.bootstrap.content}
 	}
 	var notes []string
-	execution.profileProvision.Endpoint, notes, err = cli.profileService().PrepareProvisionEndpoint(initial, execution.profileProvision.Profiles, readAddresses, draft)
+	execution.profileProvision.Endpoint, notes, err = service.Profiles().PrepareProvisionEndpoint(initial, execution.profileProvision.Profiles, service.OwnerAddresses, draft)
 	if err != nil {
 		return err
 	}
 	for _, note := range notes {
-		fmt.Fprintln(cli.options.Stderr, note)
+		fmt.Fprintln(service.Diagnostics, note)
 	}
 	if endpoint := execution.profileProvision.Endpoint; endpoint != nil && execution.bootstrap != nil {
 		execution.bootstrap.content = endpoint.Content
 	}
-	return cli.observeInitProfileProvision(ctx, execution)
+	return service.observeInitProfileProvision(ctx, execution)
 }
 
-func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *initExecution) (err error) {
+func (service *setupService) observeInitProfileProvision(ctx context.Context, execution *initExecution) (err error) {
 	p := execution.profileProvision
 	if p == nil {
 		return nil
 	}
 	if p.StartupSlots == nil {
 		p.StartupSlots = []resource.Definition{}
-		for _, definition := range cli.resourceService().SelectedStartup(execution.loaded) {
+		for _, definition := range service.Resources().SelectedStartup(execution.loaded) {
 			if slices.Contains(p.Profiles, definition.Profile) {
 				p.StartupSlots = append(p.StartupSlots, definition)
 			}
@@ -102,7 +88,7 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 	// A partially initialized host may not have Incus access yet. Settings and
 	// addresses remain exact; instance ownership is checked after reconciliation
 	// and before provisioning or updating an existing registration's endpoint.
-	if err := p.Endpoint.CheckWithInstance(ctx, cli.profileService(), !pending); err != nil {
+	if err := p.Endpoint.CheckWithInstance(ctx, service.Profiles(), !pending); err != nil {
 		return err
 	}
 	if pending {
@@ -114,7 +100,7 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 		p.ChangedProfiles = slices.Clone(p.Profiles)
 		p.RequiresPowerCycle = true
 		p.StartupSeeds = nil
-		definitions := cli.resourceService().SelectedStartup(execution.loaded)
+		definitions := service.Resources().SelectedStartup(execution.loaded)
 		if len(definitions) == 0 {
 			return nil
 		}
@@ -127,7 +113,7 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 		var instance ports.InstanceInfo
 		var instanceErr error
 		if !deferInspection {
-			incus, _ := cli.statusPorts()
+			incus := service.Incus()
 			instance, instanceErr = incus.Instance(ctx, execution.loaded.Context.IncusProject, execution.loaded.Context.YardInstanceName)
 			if instanceErr != nil && !errors.Is(instanceErr, ports.ErrInstanceNotFound) && !errors.Is(instanceErr, ports.ErrIncusUnavailable) {
 				return instanceErr
@@ -150,10 +136,10 @@ func (cli *CLI) observeInitProfileProvision(ctx context.Context, execution *init
 		}
 		return nil
 	}
-	return cli.profileService().ObserveProvision(ctx, execution.loaded, command.Definition{Family: command.FamilyProvision}, p)
+	return service.Profiles().ObserveProvision(ctx, execution.loaded, command.Definition{Family: command.FamilyProvision}, p)
 }
 
-func (cli *CLI) executeInitProfileProvision(ctx context.Context, execution *initExecution, orchestrator *application.Orchestrator, plan domain.OperationPlan, output io.Writer) (domain.AdapterResult, error) {
+func (service *setupService) executeInitProfileProvision(ctx context.Context, execution *initExecution, orchestrator *application.Orchestrator, plan domain.OperationPlan, output io.Writer) (domain.AdapterResult, error) {
 	p := execution.profileProvision
 	endpoint := p.Endpoint
 	// Init already wrote the approved bootstrap, or canonicalized its integration
@@ -172,7 +158,7 @@ func (cli *CLI) executeInitProfileProvision(ctx context.Context, execution *init
 		if !bytes.Equal(current.Content, expected) {
 			return domain.AdapterResult{}, domain.ErrPlanStale
 		}
-		fresh, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: cli.baseEnv})
+		fresh, err := config.Load(config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: service.BaseEnvironment})
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
@@ -195,18 +181,16 @@ func (cli *CLI) executeInitProfileProvision(ctx context.Context, execution *init
 		if execution.integrationSelection != nil && execution.bootstrap == nil {
 			endpoint.Content = current.Content
 			for name, value := range endpoint.Values {
-				endpoint.Content, err = cli.catalog.EditPersistentAssignmentContent(endpoint.Path, endpoint.Content, name, &value)
+				endpoint.Content, err = service.Catalog.EditPersistentAssignmentContent(endpoint.Path, endpoint.Content, name, &value)
 				if err != nil {
 					return domain.AdapterResult{}, err
 				}
 			}
 		}
-		if err := endpoint.Check(ctx, cli.profileService()); err != nil {
+		if err := endpoint.Check(ctx, service.Profiles()); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		execution.loaded = fresh
 	}
-	definition := command.Definition{Family: command.FamilyProvision}
-	orchestrator.Runner = cli.operationOrchestrator(plan.OperationID, execution.loaded, nil, &definition).Runner
-	return cli.executeProvision(ctx, orchestrator, execution.loaded, plan, p, output)
+	return service.Provision(ctx, orchestrator, execution.loaded, plan, p, output)
 }

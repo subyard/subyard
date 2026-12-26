@@ -111,11 +111,11 @@ func readInitIntegrationSource(path string) (initIntegrationSource, error) {
 	return initIntegrationSource{Exists: true, Digest: sha256.Sum256(content), Device: uint64(stat.Dev), Inode: stat.Ino, Mode: info.Mode()}, nil
 }
 
-func (execution *initExecution) checkIntegrationBaseline(cli *CLI) error {
+func (execution *initExecution) checkIntegrationBaseline(service *setupService) error {
 	if execution.integrationBaseline == nil {
 		return nil
 	}
-	options := config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: cli.baseEnv, ProspectiveFiles: execution.loaded.ProspectiveFiles}
+	options := config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: service.BaseEnvironment, ProspectiveFiles: execution.loaded.ProspectiveFiles}
 	if execution.bootstrap != nil {
 		options.YardSettingsFile = execution.bootstrap.sourcePath
 	}

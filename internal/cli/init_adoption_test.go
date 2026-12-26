@@ -104,14 +104,14 @@ func TestYardAdoptionPublishesOnlyMetadataAndRemovesTheLegacyRecord(t *testing.T
 			}
 			writeLegacyRecord(t, execution, nil)
 			before := fake.Reconcile.Instance
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 				t.Fatal(err)
 			}
 			_, delta, err := execution.actionPlan()
 			if err != nil || !delta.Changed || execution.operationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
 				t.Fatal("adoption not assessed read-only", err)
 			}
-			if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
+			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(before, fake.Reconcile.Instance) || fake.writes != 1 || len(fake.ConfigUpdates) != 0 {
@@ -122,7 +122,7 @@ func TestYardAdoptionPublishesOnlyMetadataAndRemovesTheLegacyRecord(t *testing.T
 			}
 			requireNoLegacyRecord(t, execution)
 			execution.adoption = nil
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || execution.adoption != nil {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || execution.adoption != nil {
 				t.Fatal("normal init still needs adoption", err)
 			}
 		})
@@ -159,7 +159,7 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 			if scenario == "feature-namespace" {
 				fake.Reconcile.ProjectConfig["features.networks"] = "true"
 			}
-			err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
 			if scenario != "drift" && scenario != "retirement-interrupted" {
 				if err == nil || fake.writes != 0 {
 					t.Fatal("unsafe yard admitted", err)
@@ -171,7 +171,7 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 			}
 			if scenario == "drift" {
 				fake.Reconcile.Instance.Config["volatile.uuid"] = "replacement"
-				if err := execution.adoption.apply(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+				if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 					t.Fatal("post-consent drift wrote metadata", err)
 				}
 				return
@@ -181,10 +181,10 @@ func TestYardAdoptionRejectsDriftAndRecoversAfterPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			execution.adoption = nil
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 				t.Fatal("published adoption cannot recover", err)
 			}
-			if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
+			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -198,10 +198,10 @@ func TestYardAdoptionRequiresExplicitLocalScope(t *testing.T) {
 		}
 	}
 	program, execution, fake := adoptionFixture(t)
-	if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err == nil || !strings.Contains(err.Error(), "use yard -Y default init --adopt") || fake.writes != 0 {
+	if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true); err == nil || !strings.Contains(err.Error(), "use yard -Y default init --adopt") || fake.writes != 0 {
 		t.Fatal("ordinary init expanded authority", err)
 	}
-	if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+	if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	before, err := config.ReadPersistentFileSnapshot(execution.loaded.Context.Paths.ConfigHome, execution.adoption.registrationPath)
@@ -211,7 +211,7 @@ func TestYardAdoptionRequiresExplicitLocalScope(t *testing.T) {
 	if err := config.CompareAndSwapLocalSettingsFile(execution.loaded.Context.Paths.ConfigHome, execution.adoption.registrationPath, before, append(before.Content, []byte("\n# drift\n")...)); err != nil {
 		t.Fatal(err)
 	}
-	if err := execution.adoption.apply(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+	if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 		t.Fatal("changed protected registration admitted", err)
 	}
 }
@@ -239,7 +239,7 @@ func TestYardAdoptionPreparedCommandRequiresConsent(t *testing.T) {
 			}
 			leftover := strings.HasPrefix(scenario, "legacy-leftover")
 			if leftover {
-				requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
+				requireDiagnosticNoError(t, program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true))
 				requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
 				execution.adoption = nil
 				if record := teardown.LegacyRecordPath(execution.loaded.Context); scenario == "legacy-leftover-unreadable" {
@@ -665,7 +665,7 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 				delete(fake.Reconcile.Instance.LocalDevices, name)
 			}
 			before := appoperation.StateDigest(fake.Reconcile.Instance)
-			err = program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err = program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
 			// Registry integrity and inconsistent effective devices still refuse.
 			// An operator-owned broader state directory is not a refusal.
 			refused := slices.Contains([]string{"expanded", "inherited", "collision", "symlink", "malformed"}, scenario)
@@ -687,12 +687,12 @@ func TestYardAdoptionRegisteredBindDevices(t *testing.T) {
 				record.ImportedAt = "changed-after-assessment"
 				payload, _ = json.Marshal(record)
 				testkit.WriteFile(t, path, payload, 0600)
-				if err := execution.adoption.apply(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
+				if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || fake.writes != 0 {
 					t.Fatalf("registry change not rejected: %v", err)
 				}
 				return
 			}
-			if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
+			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 			if appoperation.StateDigest(fake.Reconcile.Instance) != before || fake.writes != 1 {

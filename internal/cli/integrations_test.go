@@ -518,9 +518,8 @@ func TestRetiredIntegrationCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		var output bytes.Buffer
-		cli.options.Stdout = &output
 		execution := &initExecution{loaded: loaded, integrationWarnings: []string{"kept state"}}
-		cli.printInitIntegrationWarnings(execution)
+		execution.printIntegrationWarnings(&output)
 		for _, want := range []string{"Warning: yard default: kept state"} {
 			if !strings.Contains(output.String(), want) {
 				t.Fatalf("init plan output=%q", output.String())

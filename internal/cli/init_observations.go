@@ -43,11 +43,10 @@ func (observer *initStageObserver) ObserveStage(ctx context.Context, id ports.Re
 	return result.ReconcileStageObservation, result.err
 }
 
-func (cli *CLI) initBatchEligible(execution *initExecution) bool {
+func (service *setupService) initBatchEligible(execution *initExecution) bool {
 	runtime, ok := execution.platform.(setup.Platform)
-	return ok && runtime.ParallelReads() && cli.options.InitPlatform == nil && cli.options.Incus == nil && cli.options.Executor == nil && cli.options.NetworkPolicy == nil &&
-		cli.options.IntegrationRuntime == nil && cli.options.ProfileRuntime == nil && !cli.retainedAdapterCompatibility &&
-		!cli.releaseTransitionChild && execution.mode == initReconcile && execution.bootstrap == nil && execution.requestedProfile == "" && execution.resourceCommand == "" && execution.provisionProfile == "" && execution.adoption == nil
+	return ok && runtime.ParallelReads() && service.ParallelReads &&
+		!service.ReleaseChild && execution.mode == initReconcile && execution.bootstrap == nil && execution.requestedProfile == "" && execution.resourceCommand == "" && execution.provisionProfile == "" && execution.adoption == nil
 }
 
 func initReadyStageObserver(ctx context.Context, runtime setup.Platform, yard domain.Context, diagnostics io.Writer, stages []application.ReconcileStage,

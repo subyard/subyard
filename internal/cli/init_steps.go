@@ -77,7 +77,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 				name, _, _ := strings.Cut(assignment, "=")
 				names = append(names, name)
 			}
-			desired = boundedStepFact(desired, prefix+strings.Join(names, "; ")+suffix, write.Assignments)
+			desired = appoperation.StepFact(desired, prefix+strings.Join(names, "; ")+suffix, write.Assignments)
 		}
 		appendStep("init.power-paths", write.Path, desired, "protected compare-and-swap preserves unrelated assignments", "persist effective command power paths; retain them if later initialization fails", false, false)
 	}
@@ -441,7 +441,7 @@ func (execution *initExecution) recordNetworkStage(runtime setup.Platform) error
 			return nil
 		}
 	}
-	pairs, services, err := service.Declarations(networkYard(execution.loaded.Context))
+	pairs, services, err := service.Declarations(yardnetwork.ContextYard(execution.loaded.Context))
 	if err != nil {
 		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
 	}
@@ -508,13 +508,6 @@ func networkPairConsequence(prefix string, pairs [2][]yardnetwork.Pair, reserve 
 
 // operationStepTextLimit is the byte bound of one operation step text.
 const operationStepTextLimit = domain.MaxOperationStepTextBytes
-
-func boundedStepFact(text, summary string, binding any) string {
-	if len(text) <= operationStepTextLimit {
-		return text
-	}
-	return summary + "; fingerprint:" + appoperation.StateDigest(binding)
-}
 
 // boundedStepList appends items joined by separator to prefix within the step
 // text bound, ending with "and N more" when they do not all fit, or naming

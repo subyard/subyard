@@ -243,7 +243,7 @@ func TestYardAdoptionBindsEveryAssessedInput(t *testing.T) {
 				unsealed = true
 				testkit.WriteFile(t, filepath.Join(program.options.RepositoryRoot, "runtime-files.sha256"), []byte("invalid\n"), 0600)
 			}
-			err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
 			if unsealed {
 				if err == nil || incus.writes != 0 {
 					t.Fatal("unsealed source admitted", err)
@@ -272,7 +272,7 @@ func TestYardAdoptionBindsEveryAssessedInput(t *testing.T) {
 				requireDiagnosticNoError(t, os.MkdirAll(filepath.Dir(uninstall.OwnerEpochPath(execution.loaded.Context.Paths.DataHome)), 0700))
 				requireDiagnosticNoError(t, uninstall.AdvanceOwnerEpoch(execution.loaded.Context.Paths.DataHome, 0, 1))
 			}
-			err = execution.adoption.apply(context.Background(), program, execution)
+			err = execution.adoption.apply(context.Background(), program.setup(), execution)
 			if scenario == "accept" {
 				if err != nil || incus.writes != 1 {
 					t.Fatal("unchanged assessment refused", err)
@@ -344,7 +344,7 @@ func TestYardAdoptionRejectsUnknownInitialPermission(t *testing.T) {
 			if kind == "GPU" && incus.Reconcile.ProjectConfig["restricted.devices.gpu"] != "allow" {
 				t.Fatal("GPU precondition missing")
 			}
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
 				t.Fatal("unsafe initial permission admitted", kind)
 			}
 			if incus.writes != 0 || len(incus.ConfigUpdates) != 0 {
@@ -380,7 +380,7 @@ func TestYardAdoptionMissingConfigHomeAssessment(t *testing.T) {
 			runtime := program.initPlatform(loaded, nil).(reconcileruntime.Runtime)
 			runtime.Incus = &testkit.Incus{}
 			execution := &initExecution{loaded: loaded, platform: nativeSetup(runtime)}
-			err = program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: scenario == "explicit"}, true)
+			err = program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: scenario == "explicit"}, true)
 			if scenario == "plain" || scenario == "broad-directory" {
 				// An operator-owned broader root is narrowed, not refused.
 				if err != nil {
@@ -460,7 +460,7 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 				native.Yard = execution.loaded.Context
 				execution.platform = nativeSetup(native)
 			}
-			err = program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
+			err = program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true)
 			unsafe := strings.HasPrefix(scenario, "unsafe-") || scenario == "missing-host" || scenario == "named-missing"
 			if unsafe {
 				if err == nil {
@@ -500,7 +500,7 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 				case "yard-created":
 					writeConfigCommandFile(t, yardPath, "SSH_PORT=2222\n")
 				}
-				err = execution.adoption.check(context.Background(), program, execution)
+				err = execution.adoption.check(context.Background(), program.setup(), execution)
 				if scenario != "accepted" {
 					if !errors.Is(err, domain.ErrPlanStale) {
 						t.Fatal("changed protected old input admitted", scenario, err)
@@ -509,7 +509,7 @@ func TestYardAdoptionImplicitDefaultRegistration(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
+					if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
 						t.Fatal(err)
 					}
 					hostAfter, err := config.ReadPersistentFileSnapshot(home, hostPath)
@@ -576,7 +576,7 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 						values["user.subyard.synthetic_revision"] = "1" + old[1:]
 					}
 				}
-				if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
+				if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
 					t.Fatal("invalid initial metadata admitted", scenario)
 				}
 				if incus.writes != 0 || len(incus.ConfigUpdates) != 0 {
@@ -584,19 +584,19 @@ func TestYardAdoptionDeclaredPublication(t *testing.T) {
 				}
 				return
 			}
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 				t.Fatal("valid declared publication refused", err)
 			}
 			if scenario == "raw-recheck" {
 				for _, values := range []map[string]string{incus.Reconcile.Instance.Config, incus.Reconcile.Instance.LocalConfig} {
 					values["user.subyard.synthetic_revision"] = modern
 				}
-				if err := execution.adoption.apply(context.Background(), program, execution); !errors.Is(err, domain.ErrPlanStale) || incus.writes != 0 {
+				if err := execution.adoption.apply(context.Background(), program.setup(), execution); !errors.Is(err, domain.ErrPlanStale) || incus.writes != 0 {
 					t.Fatal("raw exact consent observation was projected away", err)
 				}
 				return
 			}
-			if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
+			if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 		})

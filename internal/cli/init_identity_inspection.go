@@ -40,90 +40,85 @@ func identityInspectionWithoutIncus(ctx context.Context, runtime setup.Platform,
 	return err == nil && !marker.Exists
 }
 
-func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Context, bootstrap *initBootstrap) (bool, error) {
-	cli := prepared.CLI
-	if cli.options.InitPlatform != nil || cli.releaseTransitionChild || bootstrap != nil {
-		return false, nil
+func (service *setupService) prepareIdentityInspection(ctx context.Context, init identityInit) (*initOperation, error) {
+	loaded, request := init.loaded, init.request
+	if service.Supplied || service.ReleaseChild {
+		return nil, nil
 	}
-	runtime, yard := cli.setupPlatform(prepared.Loaded, nil).(setup.Platform), prepared.Loaded.Context
+	runtime, yard := service.Open(loaded, nil).(setup.Platform), loaded.Context
 	if identityInspectionWithoutIncus(ctx, runtime, yard) {
-		return false, nil
+		return nil, nil
 	}
 	instance, err := runtime.Instances().Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if !strings.EqualFold(instance.Status, "stopped") {
-		return false, nil
+		return nil, nil
 	}
 	marker, err := config.ReadPersistentFileSnapshot(yard.Paths.ConfigHome, config.DeveloperIdentityMarkerPath(yard.Paths.ConfigHome, yard.YardName))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if application.InstanceNeverInitialized(instance) && instance.Config["volatile.last_state.power"] == "" && !marker.Exists {
 		// An init interrupted before the first start left a guest without accounts
 		// to inspect; ordinary init finishes its first boot.
-		return false, nil
-	}
-	request, err := parseInitArguments(prepared.Arguments)
-	if err != nil {
-		return false, err
+		return nil, nil
 	}
 	if request.mode != initReconcile || request.profile != "" || request.adopt {
 		if !marker.Exists {
 			// Other modes keep their own account handling, as for a running
 			// yard, and must not depend on identity hints or native bindings.
-			return false, nil
+			return nil, nil
 		}
-		return false, errors.New("stopped developer identity inspection requires plain init")
+		return nil, errors.New("stopped developer identity inspection requires plain init")
 	}
 	source, uuid, err := runtime.DeveloperIdentityObservationBinding(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	release, err := identityReleaseBinding(yard.Paths.ConfigHome)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	hint, hintBefore, err := config.ReadAppliedIdentityHint(yard.Paths.ConfigHome, yard.YardName)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	// Teardown keeps the hint, so it can describe a deleted instance of this yard.
 	trusted := hint != nil && hint.UUID == uuid && hint.Source == source && hint.Release == release
 	if trusted && hint.User == yard.DevUser && hint.UID == yard.DevUID && !marker.Exists {
-		return false, nil
+		return nil, nil
 	}
-	peers, err := cli.powerYardContexts(prepared.Loaded)
+	peers, err := service.Peers(loaded, false)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	inputs, err := cli.captureOwnerInputs(prepared.Loaded, "", peers)
+	inputs, err := service.CaptureInputs(loaded, "", peers)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	store, err := state.OpenProjectsReadOnly(yard.Paths.StateDir)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	projects, err := store.List(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	execution, hookRuntime, err := cli.deferredInitExecution(ctx, prepared.Loaded, request, runtime, peers, projects, true)
+	execution, hookRuntime, err := service.deferredInitExecution(ctx, loaded, request, runtime, peers, projects, true)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	if prepared.Loaded.Integrations.AllowsCodingTools {
+	if loaded.Integrations.AllowsCodingTools {
 		execution.integrationWarnings, err = runtime.IntegrationOwnershipNotices(ctx)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 	}
-	prepared.initExecution = execution
 	target := yard.IncusProject + "/" + yard.YardInstanceName
 	description := fmt.Sprintf("temporarily start stopped yard to inspect its protected applied developer identity; if different, rename to %s and /home/%s preserving UID %d, primary GID and retained data; quiesce captured account services and SSH before account changes; preserve desired power", yard.DevUser, yard.DevUser, yard.DevUID)
 	steps := identityPrerequisiteSteps(execution.operationSteps(), target, description)
@@ -133,7 +128,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 	steps = append(steps, domain.OperationStep{ID: "init.identity-inspection-restore", Target: target, Observed: "temporary inspection startup", Desired: "captured desired physical power", Decision: domain.StepConditional, Verify: "native power equals captured desired intent", Consequence: "restore desired physical power after successful inspected init"})
 	var started *ports.InstanceInfo
 	check := func(ctx context.Context, stopped bool) error {
-		if err := inputs.check(ctx, cli); err != nil {
+		if err := inputs.Check(ctx, false); err != nil {
 			return err
 		}
 		current, err := store.List(ctx)
@@ -182,23 +177,23 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 		return hookRuntime.CheckProjectHookPlan(ctx, true)
 	}
-	prepared.exactState = appoperation.StateDigest([]string{inputs.binding(), appoperation.StateDigest(instance), appoperation.StateDigest(projects), source, release, appoperation.StateDigest(config.BindPersistentSnapshot(hintBefore)), execution.adoption.binding(), strconv.FormatBool(execution.legacyLeftover)})
-	prepared.stepsComplete = true
-	prepared.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
-	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation := &initOperation{execution: execution, hookPlan: execution.hookPlan}
+	operation.exactState = appoperation.StateDigest([]string{inputs.Binding(), appoperation.StateDigest(instance), appoperation.StateDigest(projects), source, release, appoperation.StateDigest(config.BindPersistentSnapshot(hintBefore)), execution.adoption.binding(), strconv.FormatBool(execution.legacyLeftover)})
+	operation.steps = func() []domain.OperationStep { return domain.CloneOperationSteps(steps) }
+	operation.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return "yard.init.reconcile", domain.ActionDelta{Changed: true, Consequences: append([]string{description}, execution.consequences()...)}, nil
 	}
-	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
+	operation.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := check(ctx, true); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		if err := execution.adoption.check(ctx, cli, execution); err != nil {
+		if err := execution.adoption.check(ctx, service, execution); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		return prepared.assess(ctx)
+		return operation.assess(ctx)
 	}
-	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		unlock, err := lockIntegrationYard(ctx, prepared.Loaded)
+	operation.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
+		unlock, err := service.Hold(ctx, loaded)
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
@@ -206,23 +201,23 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 			if err := check(ctx, true); err != nil {
 				return err
 			}
-			if err := execution.adoption.check(ctx, cli, execution); err != nil {
+			if err := execution.adoption.check(ctx, service, execution); err != nil {
 				return err
 			}
-			rootSteps, err := cli.provisionRootSteps(ctx, prepared.Loaded, instance)
+			rootSteps, err := service.StartRoot(ctx, loaded, instance)
 			if err != nil {
 				return err
 			}
-			if err := cli.authorizeRootSteps(ctx, diagnostics, "start", rootSteps); err != nil {
+			if err := service.AuthorizeRoot(ctx, diagnostics, "start", rootSteps); err != nil {
 				return err
 			}
-			power, err := cli.lifecyclePowerService()
+			power, err := service.Power()
 			if err != nil {
 				return err
 			}
 			// The runtime was built before sudo preparation; its guarded start and
 			// finalize scripts need the verified result. Bindings exclude this flag.
-			if cli.sudoPreauthorized() {
+			if service.SudoPreauthorized() {
 				runtime = runtime.WithSudoPreauthorized()
 			}
 			// Ensure imports legacy missing intent from the captured stopped instance,
@@ -249,28 +244,28 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 				return domain.AdapterResult{}, fmt.Errorf("%w: stopped identity hint disagrees with guest authority", domain.ErrPlanStale)
 			}
 		}
-		fresh := *prepared
-		fresh.interactiveSetup = false
-		handled, err := fresh.prepareDeveloperIdentityInit(ctx, nil)
+		next := init
+		next.ordinary = init.continued
+		fresh, err := service.prepareIdentityRename(ctx, next)
 		if err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if !handled {
-			if err := fresh.prepareOrdinaryInit(ctx, nil); err != nil {
+		if fresh == nil {
+			if fresh, err = init.continued(ctx); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}
 		if err := identityContinuationScope(steps, fresh.steps()); err != nil {
 			return domain.AdapterResult{}, err
 		}
-		if err := execution.hookPlan.CheckContinuationScope(fresh.continuationHookPlan()); err != nil {
+		if err := execution.hookPlan.CheckContinuationScope(fresh.hookPlan); err != nil {
 			return domain.AdapterResult{}, err
 		}
 		result, err := fresh.execute(ctx, orchestrator, diagnostics)
 		if err != nil {
 			return result, err
 		}
-		if err := cli.publishAppliedIdentityHint(ctx, prepared.Loaded); err != nil {
+		if err := service.PublishIdentityHint(ctx, loaded); err != nil {
 			return result, err
 		}
 		if err := runtime.ApplyStage(ctx, ports.ReconcileStageFinalize); err != nil {
@@ -278,7 +273,7 @@ func (prepared *preparedCommand) prepareStoppedIdentityInspection(ctx context.Co
 		}
 		return result, nil
 	}
-	return true, nil
+	return operation, nil
 }
 
 // Record only the existing power service's writes, so boot's expected native
@@ -296,15 +291,6 @@ func (writer *identityPowerWriter) SetInstanceConfig(ctx context.Context, projec
 		writer.updates[key] = value
 	}
 	return nil
-}
-
-// An identity continuation has no init execution of its own to publish, so a
-// copy of the inspection would otherwise compare the approved scope to itself.
-func (prepared *preparedCommand) continuationHookPlan() setup.HookPlan {
-	if prepared.identityHookPlan != nil {
-		return prepared.identityHookPlan
-	}
-	return prepared.initExecution.hookPlan
 }
 
 func startIdentityInspectionPower(ctx context.Context, power application.PowerService, yard domain.Context, before ports.InstanceInfo, start func() error) (ports.InstanceInfo, error) {

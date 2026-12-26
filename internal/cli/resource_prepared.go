@@ -40,7 +40,7 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 		return err
 	}
 	baseline, loaded := prepared.Loaded, prepared.Loaded
-	bootstrap, err := cli.prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
+	bootstrap, err := cli.setup().prepareResourceBootstrap(ctx, loaded, definition, invocation.Arguments)
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func (prepared *preparedCommand) prepareResourceInvocation(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	operation.Service, operation.Bootstrap = cli.resourceService, cli.bindBootstrap(bootstrap)
+	operation.Service, operation.Bootstrap = cli.resourceService, cli.setup().bindBootstrap(bootstrap)
 	prepared.Loaded = operation.Loaded
 	if prepared.input != nil {
 		output := &protectedOutput{yard: loaded.Context.YardName}
@@ -92,7 +92,7 @@ func (prepared *preparedCommand) attachResourceExecution(operation *resources.Op
 		if !operation.Assessment().Changed {
 			return nil
 		}
-		return append(bootstrap.rootSteps(ctx, prepared.CLI), prepared.CLI.ingressRootSteps(operation.Ingress)...)
+		return append(bootstrap.rootSteps(ctx, prepared.CLI.setup()), prepared.CLI.ingressRootSteps(operation.Ingress)...)
 	}
 	// Even an initially converged resource must validate its skips under the
 	// owner lock and query the native verifier before reporting success.
@@ -103,7 +103,7 @@ func (prepared *preparedCommand) attachResourceExecution(operation *resources.Op
 		// Handler stderr stays on stderr, so a redirected stdout keeps its failure.
 		operationCLI := prepared.CLI.child(childOutput)
 		operationCLI.options.Stdout = diagnostics
-		operation.Service, operation.Bootstrap = operationCLI.resourceService, operationCLI.bindBootstrap(bootstrap)
+		operation.Service, operation.Bootstrap = operationCLI.resourceService, operationCLI.setup().bindBootstrap(bootstrap)
 		orchestrator.Runner = operation
 		result, stderr, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{
 			Schema: 1, OperationID: prepared.Plan.OperationID, Adapter: "resource", Action: operation.Local,

@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+
+	"github.com/Subyard/Subyard/internal/domain"
 )
 
 // StateDigest is the digest of a JSON-encodable binding.
@@ -18,4 +20,13 @@ func StateDigest(value any) string {
 	}
 	digest := sha256.Sum256(payload)
 	return hex.EncodeToString(digest[:])
+}
+
+// StepFact is a text of an operation step, or its summary with the digest of
+// binding when the text exceeds the step bound.
+func StepFact(text, summary string, binding any) string {
+	if len(text) <= domain.MaxOperationStepTextBytes {
+		return text
+	}
+	return summary + "; fingerprint:" + StateDigest(binding)
 }

@@ -333,8 +333,8 @@ func TestPrepareInitConfigsUsesReadOnlyConvergence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			execution, err := program.prepareInitExecution(
-				context.Background(), loaded, []string{"--configs"}, nil,
+			execution, err := program.setup().prepareInitExecution(
+				context.Background(), loaded, initArguments{mode: initConfigs}, nil,
 			)
 			if err != nil || execution.configsChanged != test.changed {
 				t.Fatalf("execution=%#v err=%v", execution, err)
@@ -390,7 +390,7 @@ func TestPrepareInitValidatesEffectiveIncusProject(t *testing.T) {
 			if loaded.Context.IncusProject != test.project {
 				t.Fatalf("effective project=%q, want %q", loaded.Context.IncusProject, test.project)
 			}
-			execution, err := program.prepareInitExecution(context.Background(), loaded, nil, nil)
+			execution, err := program.setup().prepareInitExecution(context.Background(), loaded, initArguments{}, nil)
 			if test.invalid {
 				if err == nil || !strings.Contains(err.Error(), "invalid effective INCUS_PROJECT") || execution != nil {
 					t.Fatalf("invalid project reached preparation: execution=%#v err=%v", execution, err)
@@ -1474,7 +1474,7 @@ func TestInitExecutionLockScopeBelongsToOneLiveExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	execution := &initExecution{loaded: loaded}
-	ctx, unlock, err := execution.lock(context.Background())
+	ctx, unlock, err := execution.lock(context.Background(), program.setup())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1482,7 +1482,7 @@ func TestInitExecutionLockScopeBelongsToOneLiveExecution(t *testing.T) {
 	first.assessed = true
 	other := &initExecution{loaded: loaded}
 	other.loaded.Context.YardName = "other"
-	otherCtx, otherUnlock, err := other.lock(ctx)
+	otherCtx, otherUnlock, err := other.lock(ctx, program.setup())
 	if err != nil {
 		unlock()
 		t.Fatal(err)
@@ -1495,7 +1495,7 @@ func TestInitExecutionLockScopeBelongsToOneLiveExecution(t *testing.T) {
 	if first.active || first.assessed {
 		t.Fatal("released lock retained its assessment")
 	}
-	ctx, unlock, err = execution.lock(ctx)
+	ctx, unlock, err = execution.lock(ctx, program.setup())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1623,7 +1623,7 @@ func TestPreparedEmptyInitSkipsDispatchAfterLockedRefresh(t *testing.T) {
 			if err := runtime.PrepareProjectMetadata(context.Background()); err != nil || len(native.ExecCalls) != 1 {
 				t.Fatalf("empty owner set acquired metadata probes: calls=%d err=%v", len(native.ExecCalls), err)
 			}
-			execution.hooksApplicable, err = execution.projectHooksApplicable(context.Background(), program, true)
+			execution.hooksApplicable, err = execution.projectHooksApplicable(context.Background(), program.setup(), true)
 			if err != nil || execution.hooksApplicable {
 				t.Fatalf("empty native plan requires dispatch: %v", err)
 			}
@@ -1662,7 +1662,7 @@ func TestPreparedEmptyInitSkipsDispatchAfterLockedRefresh(t *testing.T) {
 			// Direct callers, repair completion, and injected platforms without
 			// native plans retain their existing applicability behavior.
 			platform.hooksApplicable = true
-			if applicable, err := execution.projectHooksApplicable(context.Background(), program, false); err != nil || !applicable {
+			if applicable, err := execution.projectHooksApplicable(context.Background(), program.setup(), false); err != nil || !applicable {
 				t.Fatalf("unlocked fallback omitted hooks: applicable=%t err=%v", applicable, err)
 			}
 		})

@@ -22,7 +22,7 @@ type initIntegrationSelection struct {
 	original config.IntegrationSelection
 }
 
-func (cli *CLI) prepareInitIntegrationSelection(ctx context.Context, loaded config.Loaded, bootstrap *initBootstrap) (config.Loaded, *initIntegrationSelection, error) {
+func (service *setupService) prepareInitIntegrationSelection(ctx context.Context, loaded config.Loaded, bootstrap *initBootstrap) (config.Loaded, *initIntegrationSelection, error) {
 	selection := loaded.Integrations
 	path, err := settings.ScalarPath(loaded, config.ScopeYard)
 	if err != nil {
@@ -70,7 +70,7 @@ func (cli *CLI) prepareInitIntegrationSelection(ctx context.Context, loaded conf
 		desired = []string{}
 	}
 	value := strings.Join(desired, " ")
-	candidate, err := cli.catalog.EditPersistentAssignmentContent(path, content, "CODING_TOOL_INTEGRATIONS", &value)
+	candidate, err := service.Catalog.EditPersistentAssignmentContent(path, content, "CODING_TOOL_INTEGRATIONS", &value)
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
@@ -93,7 +93,7 @@ func (cli *CLI) prepareInitIntegrationSelection(ctx context.Context, loaded conf
 	return proposed, &initIntegrationSelection{write: write, path: path, before: snapshot, original: selection}, nil
 }
 
-func (selection *initIntegrationSelection) check(ctx context.Context, cli *CLI, execution *initExecution) error {
+func (selection *initIntegrationSelection) check(ctx context.Context, service *setupService, execution *initExecution) error {
 	if selection == nil {
 		return nil
 	}
@@ -112,7 +112,7 @@ func (selection *initIntegrationSelection) check(ctx context.Context, cli *CLI, 
 	if err := config.CheckLocalSettingsWritable(execution.loaded.Context.Paths.ConfigHome); err != nil {
 		return err
 	}
-	options := config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: cli.baseEnv, ProspectiveFiles: execution.loaded.ProspectiveFiles}
+	options := config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: execution.loaded.Context.Paths.OperatorHome, YardName: execution.loaded.Context.YardName, Environment: service.BaseEnvironment, ProspectiveFiles: execution.loaded.ProspectiveFiles}
 	if execution.bootstrap != nil {
 		options.YardSettingsFile = execution.bootstrap.sourcePath
 	}

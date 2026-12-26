@@ -158,11 +158,11 @@ func TestColdNamedYardDefersOnlyUnixSocketPermission(t *testing.T) {
 	execution := &initExecution{loaded: loaded, orphanIngressDeferred: true,
 		platform:     &initPlatformFixture{converged: map[ports.ReconcileStageID]bool{}},
 		approvedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}}
-	if err := execution.refreshOrphanIngress(context.Background(), program); err != nil {
+	if err := execution.refreshOrphanIngress(context.Background(), program.setup()); err != nil {
 		t.Fatalf("pre-consent refresh rejected the same inaccessible socket: %v", err)
 	}
 	host.instanceErr = nil
-	if err := execution.finishDeferredOrphanIngress(context.Background(), program, io.Discard); err != nil {
+	if err := execution.finishDeferredOrphanIngress(context.Background(), program.setup(), io.Discard); err != nil {
 		t.Fatalf("fresh named yard did not pass post-bootstrap inspection: %v", err)
 	}
 	if got := execution.platform.(*initPlatformFixture).applied; len(got) != 0 {
@@ -187,7 +187,7 @@ func TestDeferredOrphanIngressRequiresNewAssessmentAfterIncusStage(t *testing.T)
 	execution := &initExecution{loaded: loaded, orphanIngressDeferred: true,
 		platform:     &initPlatformFixture{converged: map[ports.ReconcileStageID]bool{}},
 		approvedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}}
-	if err := execution.finishDeferredOrphanIngress(context.Background(), program, io.Discard); !errors.Is(err, domain.ErrPlanStale) {
+	if err := execution.finishDeferredOrphanIngress(context.Background(), program.setup(), io.Discard); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("newly visible orphan reused old consent: %v", err)
 	}
 	plan, err := program.resourceService().PrepareOrphanIngress(context.Background(), loaded)
@@ -222,7 +222,7 @@ func TestDeferredIngressKeepsIncusPrerequisiteBeforeNamedBootstrap(t *testing.T)
 		t.Fatal(err)
 	}
 	execution.approvedPlan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(loaded.Context)[0], Conditional: true}}}
-	if err := execution.run(context.Background(), program, io.Discard); !errors.Is(err, stopped) {
+	if err := execution.run(context.Background(), program.setup(), io.Discard); !errors.Is(err, stopped) {
 		t.Fatalf("Incus prerequisite did not precede named publication: %v", err)
 	}
 	if _, err := os.Stat(bootstrap.targetPath); !errors.Is(err, os.ErrNotExist) {

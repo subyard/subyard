@@ -207,7 +207,7 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 					t.Fatal(err)
 				}
 				init := &initExecution{loaded: loaded, mode: initReset, resetBaseline: baseline, teardownResources: baseline.Resources()}
-				init.rebuildPlatform(program)
+				init.rebuildPlatform(program.setup())
 				runtime := nativeRuntime(init.platform)
 				if appoperation.StateDigest(runtime.TeardownArtifacts) != appoperation.StateDigest(baseline.Artifacts()) {
 					t.Fatal("reset platform rebuild lost approved artifact scope")

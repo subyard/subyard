@@ -15,7 +15,7 @@ import (
 // Synchronized fields travel inside the credential, never ordinary config sync.
 // Matching legacy JSON delegates to the credential after verified migration;
 // explicit local key overrides remain unchanged.
-func (cli *CLI) prepareSyncedInitProfile(ctx context.Context, execution *initExecution, arguments []string, setup *initProfileSetup) (*initProfileSetup, error) {
+func (cli *CLI) prepareSyncedInitProfile(ctx context.Context, execution *initExecution, arguments []string, setup *initProfileSetup, runtime *credentialruntime.Runtime) (*initProfileSetup, error) {
 	schema := setup.definition.Setup
 	if setup.before.Exists {
 		values, err := schema.Decode(setup.before.Content)
@@ -28,19 +28,19 @@ func (cli *CLI) prepareSyncedInitProfile(ctx context.Context, execution *initExe
 			setup.values = map[string]any{}
 		}
 		if override, _ := values[schema.KeyOverrideField].(string); override != "" {
-			if err := setup.runtime.ValidateConsumerFile(schema.Consumer, schema.Zone, override); err != nil {
+			if err := runtime.ValidateConsumerFile(schema.Consumer, schema.Zone, override); err != nil {
 				fmt.Fprintf(cli.options.Stdout, "  [ .. ] %s local credential override is unavailable or invalid; restore it on the owner host. Existing settings were kept.\n", setup.definition.Name)
 			}
 			return nil, nil
 		}
 	}
 	if _, err := os.Lstat(setup.keyPath); err == nil {
-		binding, err := setup.runtime.ConsumerFileBinding(setup.keyPath)
+		binding, err := runtime.ConsumerFileBinding(setup.keyPath)
 		if err != nil {
 			return nil, err
 		}
 		setup.keyBinding = binding
-		fields, err := setup.runtime.ConsumerSettings(schema.Consumer, schema.Zone, setup.keyPath)
+		fields, err := runtime.ConsumerSettings(schema.Consumer, schema.Zone, setup.keyPath)
 		if err != nil {
 			fmt.Fprintf(cli.options.Stdout, "  [ .. ] Existing %s connection is invalid or unprotected; repair it on the owner host. Existing settings were kept.\n", setup.definition.Name)
 			return nil, nil
@@ -65,15 +65,15 @@ func (cli *CLI) prepareSyncedInitProfile(ctx context.Context, execution *initExe
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	existing, err := setup.runtime.ConsumerCredentialID(ctx, schema.Consumer, schema.Zone)
+	existing, err := runtime.ConsumerCredentialID(ctx, schema.Consumer, schema.Zone)
 	if err != nil {
 		return nil, err
 	}
 	source := ""
 	if existing == "" {
-		for _, candidate := range []string{setup.keyPath, setup.runtime.LegacyConsumerPath(schema.Consumer)} {
+		for _, candidate := range []string{setup.keyPath, runtime.LegacyConsumerPath(schema.Consumer)} {
 			if candidate != "" && protectedSetupKeyExists(candidate) {
-				if err := setup.runtime.ValidateConsumerFile(schema.Consumer, schema.Zone, candidate); err != nil {
+				if err := runtime.ValidateConsumerFile(schema.Consumer, schema.Zone, candidate); err != nil {
 					return nil, err
 				}
 				source = candidate
@@ -82,7 +82,7 @@ func (cli *CLI) prepareSyncedInitProfile(ctx context.Context, execution *initExe
 		}
 	}
 	interactive := cli.promptInputTerminal() && !keysAssumeYes(arguments) && cli.env["ASSUME_YES"] != "1"
-	legacyFieldsNeeded := protectedSetupKeyExists(setup.keyPath) || protectedSetupKeyExists(setup.runtime.LegacyConsumerPath(schema.Consumer))
+	legacyFieldsNeeded := protectedSetupKeyExists(setup.keyPath) || protectedSetupKeyExists(runtime.LegacyConsumerPath(schema.Consumer))
 	if !setup.before.Exists && (existing == "" || legacyFieldsNeeded) {
 		if !interactive {
 			fmt.Fprintf(cli.options.Stdout, "  [ .. ] %s is not configured. Run yard -Y %s %s interactively on the owner host to set it up.\n", setup.definition.Name, execution.loaded.Context.YardName, profileSetupCommand(setup.definition))
@@ -125,9 +125,9 @@ func (cli *CLI) prepareSyncedInitProfile(ctx context.Context, execution *initExe
 		if len(setup.values) != 0 {
 			fields = setup.values
 		}
-		key, err := setup.runtime.PrepareSetupCredential(ctx, credentialruntime.SetupCredentialOptions{Consumer: schema.Consumer, Zone: schema.Zone, Label: schema.Label, Source: source, Settings: fields})
+		key, err := runtime.PrepareSetupCredential(ctx, credentialruntime.SetupCredentialOptions{Consumer: schema.Consumer, Zone: schema.Zone, Label: schema.Label, Source: source, Settings: fields})
 		if err == nil {
-			setup.key = &key
+			setup.key = newSetupCredential(key)
 			return setup, nil
 		}
 		if existing != "" || !interactive {

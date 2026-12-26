@@ -120,7 +120,7 @@ func TestInitUnconvergedIncusStageKeepsObservableRuntimeGuard(t *testing.T) {
 	runtime.RuntimePlan = plan
 	execution := &initExecution{loaded: config.Loaded{Context: yard}, runtimePlan: plan, platform: nativeSetup(runtime), approvedPlan: application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.InitStages(yard)[0]}}}}
 	program := &CLI{options: Options{InitPlatform: runtime}}
-	execution.rebuildPlatform(program)
+	execution.rebuildPlatform(program.setup())
 	if nativeRuntime(execution.platform).RuntimePlan != plan {
 		t.Fatal("platform rebuild dropped the retained runtime plan")
 	}

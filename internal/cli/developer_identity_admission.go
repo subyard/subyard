@@ -5,21 +5,11 @@ import (
 	"fmt"
 	"github.com/Subyard/Subyard/internal/application/owners"
 	"github.com/Subyard/Subyard/internal/command"
-	"path/filepath"
 	"strings"
 
-	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
-
-func identityReleaseBinding(root string) (string, error) {
-	snapshot, err := config.ReadPersistentFileSnapshot(root, filepath.Join(root, "release-transition", "v2", "journal.json"))
-	if err != nil {
-		return "", err
-	}
-	return appoperation.StateDigest(config.BindPersistentSnapshot(snapshot)), nil
-}
 
 // admitDeveloperIdentity precedes every mutating dispatch, including commands
 // which ordinarily own their release gate. Only exact plain init may recover; independently assessed full removal remains available.

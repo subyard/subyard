@@ -53,7 +53,7 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 			if scenario == "interrupted-init" {
 				setInterrupted(fake)
 			}
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || !execution.adopting() {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil || !execution.adopting() {
 				t.Fatal("record did not register its yard", err)
 			}
 			if plan := strings.Join(execution.consequences(), "\n"); !strings.Contains(plan, "allow a later yard teardown --full to delete this project") || !strings.Contains(plan, "remove any legacy continuation record") {
@@ -70,7 +70,7 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 				} else {
 					fake.afterWrite = func() { fake.Reconcile.Instance.Config["volatile.uuid"] = "replacement" }
 				}
-				if err := execution.adoption.apply(context.Background(), program, execution); err == nil {
+				if err := execution.adoption.apply(context.Background(), program.setup(), execution); err == nil {
 					t.Fatal("unverified registration accepted")
 				}
 				if _, err := os.Lstat(teardown.LegacyRecordPath(execution.loaded.Context)); err != nil {
@@ -78,7 +78,7 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 				}
 				fake.adoptErr, fake.afterWrite, execution.adoption = nil, nil, nil
 				fake.Reconcile.Instance.Config["volatile.uuid"] = uuid
-				if err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil {
+				if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true); err != nil {
 					t.Fatal("plain init cannot resume", err)
 				}
 			}
@@ -90,7 +90,7 @@ func TestPlainInitRegistersTheYardItsLegacyRecordProves(t *testing.T) {
 					t.Fatal("leftover record is not a planned change", err)
 				}
 				requireDiagnosticNoError(t, teardown.RetireLegacyRecord(execution.loaded.Context))
-			} else if err := execution.adoption.apply(context.Background(), program, execution); err != nil {
+			} else if err := execution.adoption.apply(context.Background(), program.setup(), execution); err != nil {
 				t.Fatal(err)
 			}
 			if fake.writes != 1 || fake.Reconcile.ProjectConfig["user.subyard.installation"] != domain.AdoptedInstallation || len(fake.ConfigUpdates)+len(fake.PowerUpdates) != 0 {
@@ -140,19 +140,19 @@ func TestLegacyRecordProvesOnlyItsOwnYard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			program, execution, fake := adoptionFixture(t)
 			change(t, execution)
-			err := program.prepareYardAdoption(context.Background(), execution, initArguments{}, true)
+			err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true)
 			if err == nil || execution.adopting() || !strings.Contains(err.Error(), "init --adopt") || !strings.Contains(err.Error(), "does not prove an earlier initialization") || strings.Contains(err.Error(), "PRIVATE") {
 				t.Fatal("unproven record", err)
 			}
 			setInterrupted(fake)
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err == nil {
 				t.Fatal("unproven record admitted an unfinished initialization")
 			}
 			fake.Reconcile.Instance.Config["user.subyard.initialized"], fake.Reconcile.Instance.LocalConfig["user.subyard.initialized"] = "true", "true"
-			if err := program.prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
+			if err := program.setup().prepareYardAdoption(context.Background(), execution, initArguments{adopt: true}, true); err != nil {
 				t.Fatal("unproven record blocks explicit adoption", err)
 			}
-			requireDiagnosticNoError(t, execution.adoption.apply(context.Background(), program, execution))
+			requireDiagnosticNoError(t, execution.adoption.apply(context.Background(), program.setup(), execution))
 			requireNoLegacyRecord(t, execution)
 		})
 	}
@@ -165,7 +165,7 @@ func TestLegacyRecordAuthorizesOnlyOrdinaryPlainInit(t *testing.T) {
 		request  initArguments
 		ordinary bool
 	}{{initArguments{}, false}, {initArguments{mode: initReset}, true}, {initArguments{profile: "sample"}, true}} {
-		err := program.prepareYardAdoption(context.Background(), execution, attempt.request, attempt.ordinary)
+		err := program.setup().prepareYardAdoption(context.Background(), execution, attempt.request, attempt.ordinary)
 		if err == nil || !strings.Contains(err.Error(), "run yard -Y default init first") || execution.adopting() {
 			t.Fatal("wider operation registered the yard", err)
 		}

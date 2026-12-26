@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/application/setup"
@@ -20,7 +19,6 @@ import (
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -67,54 +65,10 @@ func checkLegacyRecord(record config.PersistentFileSnapshot, yard domain.Context
 	return nil
 }
 
-func (cli *CLI) adoptionSource(ctx context.Context, loaded config.Loaded) (string, error) {
-	options, available, err := cli.mutationGateReleaseOptions()
-	if err != nil {
-		return "", config.OwnerMetadataError("", "yard adoption installed release", "cannot verify installed release and protected history", "", err)
-	}
-	if !available {
-		return "", errors.New("yard adoption requires a verified installed release and completed protected history")
-	}
-	installation, err := uninstall.ReadInstallationFile(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), loaded.Context.Paths.DataHome, uint32(os.Getuid()))
-	if err != nil {
-		if uninstall.InstallationAbsent(err) {
-			return "", config.OwnerMetadataError(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), "runtime installation inventory", "source is missing (observed metadata unavailable); run yard migrate to assess runtime installation enrollment", "", err)
-		}
-		return "", err
-	}
-	identity, err := cli.installationIdentity(options.RuntimeRoot, loaded.Context.Paths.ConfigHome, true)
-	if err != nil {
-		return "", err
-	}
-	if err := installation.CheckRoots(identity.ConfigHome, identity.RuntimeRoot, identity.CacheRoot); err != nil {
-		return "", config.OwnerMetadataContext(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), "installation inventory", err)
-	}
-	if err := installation.CheckRuntimeScope(); err != nil {
-		return "", config.OwnerMetadataContext(filepath.Join(options.RuntimeRoot, uninstall.ManifestName), "runtime installation inventory", err)
-	}
-	inspector := releaseruntime.NewSourceInspector(cli.options.RepositoryRoot, cli.options.Stderr)
-	defer inspector.Close()
-	configDir, tooling, err := inspector.InspectSourceTooling(ctx, options.RuntimeRoot, cli.options.RepositoryRoot)
-	if err != nil {
-		return "", config.OwnerMetadataError(options.RuntimeRoot, "yard adoption installed configuration assets", "cannot verify sealed installed configuration assets", "", err)
-	}
-	if current := filepath.Clean(loaded.Context.Paths.ConfigDir); current != configDir {
-		return "", config.OwnerMetadataError(options.RuntimeRoot, "yard adoption installed configuration assets", "configuration asset roots differ", "configDir: stored="+config.QuoteMetadataPath(configDir)+", current="+config.QuoteMetadataPath(current), nil)
-	}
-	proof, err := cli.inspectConfigSourceAdmission(ctx, inspector)
-	if err != nil {
-		return "", err
-	}
-	if proof.Metadata.Journal == nil || proof.Metadata.Journal.Checkpoint != releasetransition.JournalComplete {
-		return "", errors.New("finish the installed release transition before yard adoption")
-	}
-	return appoperation.StateDigest([]string{proof.Binding, tooling}), nil
-}
-
 // prepareYardAdoption assesses registration of an existing unmarked project.
 // Only --adopt requests it, except that ordinary plain init also registers a
 // yard whose legacy record proves its earlier initialization.
-func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecution, request initArguments, ordinary bool) error {
+func (service *setupService) prepareYardAdoption(ctx context.Context, execution *initExecution, request initArguments, ordinary bool) error {
 	runtime, ok := execution.platform.(setup.Platform)
 	if !ok {
 		if request.adopt {
@@ -135,7 +89,7 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 	}
 	record, recordErr := config.ReadOptionalFileSnapshot(yard.Paths.ConfigHome, teardown.LegacyRecordPath(yard))
 	mark := state.ProjectConfig["user.subyard.installation"]
-	if registered := !state.ProjectFound || mark == "1" || mark == domain.AdoptedInstallation; registered && (!request.adopt || cli.registeredInitMigrated) {
+	if registered := !state.ProjectFound || mark == "1" || mark == domain.AdoptedInstallation; registered && (!request.adopt || service.Migrated) {
 		_, missing := os.Lstat(teardown.LegacyRecordPath(yard))
 		execution.legacyLeftover = ordinary && !errors.Is(missing, os.ErrNotExist)
 		return nil
@@ -197,8 +151,8 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 	// Reconstruct the protected persisted context without scalar command inputs.
 	// Derived context values can legitimately appear in engine child environments;
 	// compare their meaning rather than treating matching values as redirects.
-	persistedEnv := make(map[string]string, len(cli.baseEnv))
-	for name, value := range cli.baseEnv {
+	persistedEnv := make(map[string]string, len(service.BaseEnvironment))
+	for name, value := range service.BaseEnvironment {
 		persistedEnv[name] = value
 	}
 	for name, trace := range execution.loaded.Settings {
@@ -207,7 +161,7 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 			delete(persistedEnv, alias)
 		}
 	}
-	persisted, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: yard.Paths.OperatorHome, YardName: yard.YardName, Environment: persistedEnv})
+	persisted, err := config.Load(config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot, OperatorHome: yard.Paths.OperatorHome, YardName: yard.YardName, Environment: persistedEnv})
 	if err != nil {
 		return err
 	}
@@ -221,7 +175,7 @@ func (cli *CLI) prepareYardAdoption(ctx context.Context, execution *initExecutio
 		}
 	}
 
-	source, err := cli.adoptionSource(ctx, execution.loaded)
+	source, err := service.AdoptionSource(ctx, execution.loaded)
 	if err != nil {
 		return err
 	}
@@ -272,7 +226,7 @@ func assessYardAdoption(ctx context.Context, runtime setup.Platform, yard domain
 	return &initYardAdoption{metadata: metadata, projectBefore: projectBefore, instanceUUID: state.Instance.Config["volatile.uuid"], native: native, source: source, initProven: initProven}, nil
 }
 
-func (adoption *initYardAdoption) check(ctx context.Context, cli *CLI, execution *initExecution) error {
+func (adoption *initYardAdoption) check(ctx context.Context, service *setupService, execution *initExecution) error {
 	if adoption == nil || adoption.published {
 		return nil
 	}
@@ -290,7 +244,7 @@ func (adoption *initYardAdoption) check(ctx context.Context, cli *CLI, execution
 			return config.OwnerMetadataError(path, "protected adoption input", "snapshot changed after assessment", snapshotFacts(before, current), domain.ErrPlanStale)
 		}
 	}
-	source, err := cli.adoptionSource(ctx, execution.loaded)
+	source, err := service.AdoptionSource(ctx, execution.loaded)
 	if err != nil {
 		return fmt.Errorf("%w: inspect yard adoption source: %w", domain.ErrPlanStale, err)
 	}
@@ -311,13 +265,13 @@ func (adoption *initYardAdoption) check(ctx context.Context, cli *CLI, execution
 	return nil
 }
 
-func (adoption *initYardAdoption) apply(ctx context.Context, cli *CLI, execution *initExecution) error {
+func (adoption *initYardAdoption) apply(ctx context.Context, service *setupService, execution *initExecution) error {
 	runtime := execution.platform.(setup.Platform)
 	writer, ok := runtime.Instances().(ports.ProjectAdopter)
 	if !ok {
 		return errors.New("native atomic project adoption is unavailable")
 	}
-	if err := adoption.check(ctx, cli, execution); err != nil {
+	if err := adoption.check(ctx, service, execution); err != nil {
 		return err
 	}
 	if err := writer.AdoptProject(ctx, execution.loaded.Context.IncusProject, adoption.projectBefore, adoption.metadata); err != nil {

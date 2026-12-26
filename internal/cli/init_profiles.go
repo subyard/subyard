@@ -2,40 +2,20 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"syscall"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
-	"github.com/Subyard/Subyard/internal/application"
-	"github.com/Subyard/Subyard/internal/application/settings"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
-
-type initProfileSetup struct {
-	definition                profile.Definition
-	configHome, path, keyPath string
-	before                    config.PersistentFileSnapshot
-	values                    map[string]any
-	runtime                   *credentialruntime.Runtime
-	key                       *credentialruntime.Prepared
-	keyBinding                string
-}
-type initProfileSet struct {
-	root        string
-	definitions []profile.Definition
-	items       []*initProfileSetup
-}
 
 func (cli *CLI) prepareInitProfiles(ctx context.Context, execution *initExecution, arguments []string) (*initProfileSet, error) {
 	if execution.mode != initReconcile || execution.loaded.Context.AccessKind != domain.AccessLocal || cli.releaseTransitionChild {
@@ -76,17 +56,18 @@ func (cli *CLI) prepareInitProfile(ctx context.Context, execution *initExecution
 	if err != nil {
 		return nil, err
 	}
-	setup.runtime, err = cli.credentialRuntime(loaded)
+	runtime, err := cli.credentialRuntime(loaded)
 	if err != nil {
 		return nil, err
 	}
-	defaultKey, err := setup.runtime.ConsumerPath(schema.Consumer, schema.Zone)
+	setup.runtime = runtime
+	defaultKey, err := runtime.ConsumerPath(schema.Consumer, schema.Zone)
 	if err != nil {
 		return nil, err
 	}
 	setup.keyPath = defaultKey
 	if schema.SyncFields {
-		return cli.prepareSyncedInitProfile(ctx, execution, arguments, setup)
+		return cli.prepareSyncedInitProfile(ctx, execution, arguments, setup, runtime)
 	}
 	if setup.before.Exists {
 		setup.values, err = schema.Decode(setup.before.Content)
@@ -139,7 +120,7 @@ func (cli *CLI) prepareInitProfile(ctx context.Context, execution *initExecution
 		}
 	}
 	if !protectedSetupKeyExists(defaultKey) {
-		existing, err := setup.runtime.ConsumerCredentialID(ctx, schema.Consumer, schema.Zone)
+		existing, err := runtime.ConsumerCredentialID(ctx, schema.Consumer, schema.Zone)
 		if err != nil {
 			return nil, err
 		}
@@ -154,9 +135,9 @@ func (cli *CLI) prepareInitProfile(ctx context.Context, execution *initExecution
 					source = filepath.Join(loaded.Context.Paths.OperatorHome, source[2:])
 				}
 			}
-			key, err := setup.runtime.PrepareSetupCredential(ctx, credentialruntime.SetupCredentialOptions{Consumer: schema.Consumer, Zone: schema.Zone, Label: schema.Label, Source: source})
+			key, err := runtime.PrepareSetupCredential(ctx, credentialruntime.SetupCredentialOptions{Consumer: schema.Consumer, Zone: schema.Zone, Label: schema.Label, Source: source})
 			if err == nil {
-				setup.key = &key
+				setup.key = newSetupCredential(key)
 				break
 			}
 			if existing != "" {
@@ -202,137 +183,15 @@ func (cli *CLI) readProfileSetupLine(ctx context.Context, label string) (string,
 	return "", errors.New("profile setup input is too long")
 }
 
-func (set *initProfileSet) check() error {
-	if set == nil {
-		return nil
-	}
-	current, err := profile.Load(set.root)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(current, set.definitions) {
-		return fmt.Errorf("%w: profile declarations changed", domain.ErrPlanStale)
-	}
-	for _, setup := range set.items {
-		if err := setup.check(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-func (setup *initProfileSetup) check() error {
-	if setup.keyBinding != "" && setup.key == nil {
-		binding, err := setup.runtime.ConsumerFileBinding(setup.keyPath)
-		if err != nil || binding != setup.keyBinding {
-			return fmt.Errorf("%w: synchronized profile connection changed", domain.ErrPlanStale)
-		}
-	}
-	current, err := config.ReadOptionalFileSnapshot(setup.configHome, setup.path)
-	if err != nil {
-		return err
-	}
-	if !settings.SameSnapshot(current, setup.before) || current.Identity != setup.before.Identity {
-		return fmt.Errorf("%w: profile settings changed; rerun setup", domain.ErrPlanStale)
-	}
-	return nil
-}
-
 func profileSetupCommand(definition profile.Definition) string {
 	if definition.OwnerService != "" {
 		return "profile setup " + definition.Name
 	}
 	return "init"
 }
-func (set *initProfileSet) consequences() []string {
-	if set == nil {
-		return nil
-	}
-	result := []string{}
-	for _, setup := range set.items {
-		result = append(result, "configure "+setup.definition.Name+" on this owner host")
-		for _, field := range setup.definition.Setup.Fields {
-			if value, exists := setup.values[field.Name]; exists {
-				result = append(result, fmt.Sprintf("%s: %v", field.Label, value))
-			}
-		}
-		if setup.key != nil {
-			result = append(result, setup.key.Consequences...)
-		}
-	}
-	return result
-}
-func (set *initProfileSet) apply(ctx context.Context, execution *initExecution, output io.Writer) error {
-	return set.applyWith(ctx, output, func(ctx context.Context) error {
-		for _, stage := range application.InitStages(execution.loaded.Context) {
-			if stage.ID == ports.ReconcileStageKeys {
-				return (application.Reconciler{Stages: []application.ReconcileStage{stage}, Runner: execution.platform, Reporter: initReporter{output: output}}).Apply(ctx, execution.approvedStages(stage))
-			}
-		}
-		return errors.New("credential initialization stage is unavailable")
-	})
-}
 
-func (set *initProfileSet) applyWith(ctx context.Context, output io.Writer, initialize func(context.Context) error) error {
-	if set == nil {
-		return nil
-	}
-	if err := set.check(); err != nil {
-		return err
-	}
-	for _, setup := range set.items {
-		if setup.key != nil {
-			// Initialize the approved credential owner before publishing its profile credential.
-			if err := initialize(ctx); err != nil {
-				return err
-			}
-			if err := setup.key.Execute(ctx); err != nil {
-				return fmt.Errorf("set up profile credential: %w", err)
-			}
-		}
-		schema := setup.definition.Setup
-		if err := setup.runtime.ValidateConsumerFile(schema.Consumer, schema.Zone, setup.keyPath); err != nil {
-			return fmt.Errorf("verify profile credential: %w", err)
-		}
-		if schema.SyncFields {
-			fields, err := setup.runtime.ConsumerSettings(schema.Consumer, schema.Zone, setup.keyPath)
-			if err != nil {
-				return err
-			}
-			if fields == nil {
-				return errors.New("legacy profile credential needs its setup identifiers before it can synchronize a complete connection")
-			}
-			if setup.before.Exists && len(setup.values) != 0 {
-				want, err := schema.SharedSettings(setup.values)
-				if err != nil || !reflect.DeepEqual(fields, want) {
-					return fmt.Errorf("%w: synchronized profile fields changed before local adoption", domain.ErrPlanStale)
-				}
-				if err := setup.check(); err != nil {
-					return err
-				}
-				if err := config.CompareAndSwapPersistentFile(setup.configHome, setup.path, setup.before, []byte("{\"use_credential_settings\":true}\n")); err != nil {
-					return err
-				}
-			}
-		}
-		if !setup.before.Exists && !schema.SyncFields {
-			payload, err := json.MarshalIndent(setup.values, "", "  ")
-			if err != nil {
-				return err
-			}
-			if err := config.CreatePersistentFile(setup.configHome, setup.path, append(payload, '\n')); err != nil {
-				return err
-			}
-		} else if !schema.SyncFields {
-			if err := setup.check(); err != nil {
-				return err
-			}
-		}
-		fmt.Fprintf(output, "  [ ok ] %s settings and credential are ready on this owner host.\n", setup.definition.Name)
-		if schema.Followup != "" {
-			fmt.Fprintln(output, "  [ .. ] "+schema.Followup)
-		}
-	}
-	return nil
+func newSetupCredential(prepared credentialruntime.Prepared) *setupCredential {
+	return &setupCredential{Binding: prepared.Binding, Consequences: prepared.Consequences, Execute: prepared.Execute}
 }
 
 // prepareInputKey plans the credential that follows on protected input.
@@ -342,7 +201,7 @@ func (setup *initProfileSetup) prepareInputKey(ctx context.Context) error {
 	if schema.SyncFields {
 		options.Settings = setup.values
 	}
-	key, err := setup.runtime.PrepareSetupCredential(ctx, options)
-	setup.key = &key
+	key, err := setup.runtime.(*credentialruntime.Runtime).PrepareSetupCredential(ctx, options)
+	setup.key = newSetupCredential(key)
 	return err
 }

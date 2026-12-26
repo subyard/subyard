@@ -3,19 +3,21 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 
+	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/setup"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
-func (cli *CLI) publishAppliedIdentityHint(ctx context.Context, loaded config.Loaded) error {
-	if cli.options.InitPlatform != nil || loaded.Context.AccessKind != domain.AccessLocal {
+func (service *setupService) PublishIdentityHint(ctx context.Context, loaded config.Loaded) error {
+	if service.Supplied || loaded.Context.AccessKind != domain.AccessLocal {
 		return nil
 	}
-	runtime := cli.setupPlatform(loaded, nil).(setup.Platform)
+	runtime := service.Open(loaded, nil).(setup.Platform)
 	instance, err := runtime.Instances().Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
 		return nil
@@ -44,4 +46,12 @@ func (cli *CLI) publishAppliedIdentityHint(ctx context.Context, loaded config.Lo
 	}
 	hint := config.AppliedIdentityHint{Schema: 1, Yard: loaded.Context.YardName, UUID: uuid, Source: source, Release: release, User: user, UID: uid}
 	return config.PublishAppliedIdentityHint(loaded.Context.Paths.ConfigHome, hint, before)
+}
+
+func identityReleaseBinding(root string) (string, error) {
+	snapshot, err := config.ReadPersistentFileSnapshot(root, filepath.Join(root, "release-transition", "v2", "journal.json"))
+	if err != nil {
+		return "", err
+	}
+	return appoperation.StateDigest(config.BindPersistentSnapshot(snapshot)), nil
 }

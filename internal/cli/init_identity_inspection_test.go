@@ -46,7 +46,7 @@ func TestAppliedIdentityHintPublishesVerifiedIdentityAfterRecreation(t *testing.
 		t.Fatal(err)
 	}
 	prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
-	if handled, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil); err != nil || handled {
+	if handled, err := identityInspection(prepared)(context.Background(), nil); err != nil || handled {
 		t.Fatal("missing native instance incorrectly blocked guarded recreation", handled, err)
 	}
 	key := loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName
@@ -54,7 +54,7 @@ func TestAppliedIdentityHintPublishesVerifiedIdentityAfterRecreation(t *testing.
 	native.Instances[key] = ports.InstanceInfo{Name: loaded.Context.YardInstanceName, Status: "Running", Config: map[string]string{"volatile.uuid": uuid}}
 	observed := []byte(`{"installed":true,"applied_settings":{"DEV_USER":"verified-user","DEV_UID":"1001"},"selected":[]}`)
 	native.ExecSteps = []testkit.IncusExecStep{{Result: ports.InstanceExecResult{Stdout: observed}}, {Result: ports.InstanceExecResult{Stdout: observed}}, {Result: ports.InstanceExecResult{Stdout: []byte(`{}`)}}}
-	if err := cli.publishAppliedIdentityHint(context.Background(), loaded); err != nil {
+	if err := cli.setup().PublishIdentityHint(context.Background(), loaded); err != nil {
 		t.Fatal(err)
 	}
 	hint, _, err := config.ReadAppliedIdentityHint(loaded.Context.Paths.ConfigHome, loaded.Context.YardName)
@@ -99,16 +99,16 @@ func TestIdentityInspectionLeavesUnreachableIncusToOrdinaryInit(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		check("stopped inspection", prepared.prepareStoppedIdentityInspection, false)
-		check("identity init", prepared.prepareDeveloperIdentityInit, false)
+		check("stopped inspection", identityInspection(prepared), false)
+		check("identity init", identityRename(prepared), false)
 	}
 	marker := config.DeveloperIdentityMarkerPath(loaded.Context.Paths.ConfigHome, loaded.Context.YardName)
 	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, marker, []byte(`{}`), 0600)
-	check("pending stopped inspection", prepared.prepareStoppedIdentityInspection, true)
-	check("pending identity init", prepared.prepareDeveloperIdentityInit, true)
+	check("pending stopped inspection", identityInspection(prepared), true)
+	check("pending identity init", identityRename(prepared), true)
 }
 
 func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
@@ -161,7 +161,7 @@ func TestStoppedIdentityInspectionCapturesPrivateApprovalScope(t *testing.T) {
 				}
 			}
 			prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
-			handled, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil)
+			handled, err := identityInspection(prepared)(context.Background(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -225,16 +225,16 @@ func TestIdentityPrerequisitePlansTheLegacyRecord(t *testing.T) {
 	fake.Reconcile.Instance.Status = "Stopped"
 	fake.Instances = map[string]ports.InstanceInfo{runtime.Yard.IncusProject + "/" + runtime.Yard.YardInstanceName: fake.Reconcile.Instance}
 	prepared := &preparedCommand{CLI: program, Loaded: execution.loaded}
-	if _, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "init --adopt") {
+	if _, err := identityInspection(prepared)(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "init --adopt") {
 		t.Fatal("unproven project admitted to a temporary start", err)
 	}
 	writeLegacyRecord(t, execution, nil)
 	deferred := func() *initExecution {
-		planned, _, err := program.deferredInitExecution(context.Background(), execution.loaded, initArguments{}, nativeSetup(runtime), []domain.Context{runtime.Yard}, nil, true)
+		planned, _, err := program.setup().deferredInitExecution(context.Background(), execution.loaded, initArguments{}, nativeSetup(runtime), []domain.Context{runtime.Yard}, nil, true)
 		requireDiagnosticNoError(t, err)
 		return planned
 	}
-	requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
+	requireDiagnosticNoError(t, program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true))
 	requireDiagnosticNoError(t, identityContinuationScope(deferred().operationSteps(), execution.operationSteps()[:1]))
 	if execution.operationSteps()[0].ID != "init.adopt" || fake.writes != 0 {
 		t.Fatal("registration not planned read-only")
@@ -242,6 +242,20 @@ func TestIdentityPrerequisitePlansTheLegacyRecord(t *testing.T) {
 	requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
 	if !slices.Contains(deferred().consequences(), "remove the unused legacy continuation record of this registered yard") {
 		t.Fatal("plan hides the leftover record")
+	}
+}
+
+type identityPreparation = func(context.Context, *initBootstrap) (bool, error)
+
+func identityInspection(prepared *preparedCommand) identityPreparation {
+	return func(ctx context.Context, bootstrap *initBootstrap) (bool, error) {
+		return prepared.prepareIdentityInit(ctx, bootstrap, (*setupService).prepareIdentityInspection)
+	}
+}
+
+func identityRename(prepared *preparedCommand) identityPreparation {
+	return func(ctx context.Context, bootstrap *initBootstrap) (bool, error) {
+		return prepared.prepareIdentityInit(ctx, bootstrap, (*setupService).prepareIdentityRename)
 	}
 }
 
@@ -303,9 +317,9 @@ func TestIdentityPlansBindTheRegistration(t *testing.T) {
 			program.options.Executor = identityRenameExecutor{"old-developer", strconv.Itoa(yard.DevUID)}
 			prepare := func() *preparedCommand {
 				prepared := &preparedCommand{CLI: admitPreparedFixture(program), Loaded: execution.loaded}
-				run := prepared.prepareStoppedIdentityInspection
+				run := identityInspection(prepared)
 				if plan == "rename" {
-					run = prepared.prepareDeveloperIdentityInit
+					run = identityRename(prepared)
 				}
 				handled, err := run(context.Background(), nil)
 				if err != nil || !handled {
@@ -333,7 +347,7 @@ func TestIdentityPlansBindTheRegistration(t *testing.T) {
 			}
 			// The same yard, now registered, still has its record to remove.
 			fake.Reconcile.ProjectConfig = registered
-			requireDiagnosticNoError(t, program.prepareYardAdoption(context.Background(), execution, initArguments{}, true))
+			requireDiagnosticNoError(t, program.setup().prepareYardAdoption(context.Background(), execution, initArguments{}, true))
 			requireDiagnosticNoError(t, fake.AdoptProject(context.Background(), "", execution.adoption.projectBefore, execution.adoption.metadata))
 			leftover := prepare().exactState
 			requireDiagnosticNoError(t, teardown.RetireLegacyRecord(yard))
@@ -417,7 +431,7 @@ func TestStoppedIdentityInspectionStartReceivesSudoPreauthorization(t *testing.T
 	key := loaded.Context.IncusProject + "/" + loaded.Context.YardInstanceName
 	native.Instances[key] = ports.InstanceInfo{Name: loaded.Context.YardInstanceName, Status: "Stopped", Config: map[string]string{"volatile.uuid": "11111111-1111-1111-1111-111111111111"}}
 	prepared := &preparedCommand{CLI: admitPreparedFixture(cli), Loaded: loaded}
-	handled, err := prepared.prepareStoppedIdentityInspection(context.Background(), nil)
+	handled, err := identityInspection(prepared)(context.Background(), nil)
 	if err != nil || !handled {
 		t.Fatal("stopped account inspection omitted", handled, err)
 	}

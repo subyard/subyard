@@ -312,7 +312,7 @@ func TestInitProfileSetupDetectsProfileDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution, err := cli.prepareInitExecution(context.Background(), loaded, nil, nil)
+	execution, err := cli.setup().prepareInitExecution(context.Background(), loaded, initArguments{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestInitProfileSetupDetectsProfileDrift(t *testing.T) {
 	execution.profileSetup = &initProfileSet{root: root, definitions: definitions, items: []*initProfileSetup{{definition: definitions[0]}}}
 	// ENVIRONMENT_PROFILES alone need not be in the integration baseline.
 	writeProfileTestFile(t, path, []byte("ENVIRONMENT_PROFILES=\n"), 0o600)
-	if err := execution.checkIntegrationBaseline(cli); !errors.Is(err, domain.ErrPlanStale) {
+	if err := execution.checkIntegrationBaseline(cli.setup()); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("profile drift accepted: %v", err)
 	}
 }

@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/application/profiles"
 	"github.com/Subyard/Subyard/internal/application/resources"
@@ -46,22 +44,14 @@ type profileBootstrap struct {
 	manager       resourceendpoint.Manager
 }
 
-func (cli *CLI) hostToolPath() string {
-	return firstNonempty(cli.env["PATH"], os.Getenv("PATH"))
-}
-
-func (cli *CLI) missingJQBeforeInit(yard string) error {
-	return reconcileruntime.MissingJQBeforeInit(cli.hostToolPath(), yard)
-}
-
-func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Loaded, definition resource.Definition, arguments []string) (*profileBootstrap, error) {
+func (service *setupService) prepareResourceBootstrap(ctx context.Context, loaded config.Loaded, definition resource.Definition, arguments []string) (*profileBootstrap, error) {
 	if !definition.Bootstrap || len(arguments) == 0 || arguments[0] != definition.BringUp {
 		return nil, nil
 	}
-	if err := cli.missingJQBeforeInit(loaded.Context.YardName); err != nil {
+	if err := service.MissingTools(loaded.Context.YardName); err != nil {
 		return nil, err
 	}
-	bootstrap, err := cli.prepareProfileBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)
+	bootstrap, err := service.prepareProfileBootstrap(ctx, loaded, definition.Profile, definition.Command, &definition, config.ScopeYard)
 	if err != nil {
 		return nil, err
 	}
@@ -76,28 +66,34 @@ func (cli *CLI) prepareResourceBootstrap(ctx context.Context, loaded config.Load
 // boundBootstrap is a bootstrap with the call state it runs with.
 type boundBootstrap struct {
 	*profileBootstrap
-	cli *CLI
+	service *setupService
 }
 
 // bindBootstrap returns nil without a bootstrap.
-func (cli *CLI) bindBootstrap(bootstrap *profileBootstrap) resources.Bootstrap {
+func (service *setupService) bindBootstrap(bootstrap *profileBootstrap) resources.Bootstrap {
 	if bootstrap == nil {
 		return nil
 	}
-	return boundBootstrap{bootstrap, cli}
+	return boundBootstrap{bootstrap, service}
 }
 
 func (bound boundBootstrap) Augment(assessment domain.ActionAssessment) domain.ActionAssessment {
 	return bound.augment(assessment)
 }
-func (bound boundBootstrap) Steps() []domain.OperationStep     { return bound.operationSteps() }
-func (bound boundBootstrap) StateBinding() string              { return bound.stateBinding() }
-func (bound boundBootstrap) Refresh(ctx context.Context) error { return bound.refresh(ctx, bound.cli) }
-func (bound boundBootstrap) Apply(ctx context.Context) error   { return bound.apply(ctx, bound.cli) }
+
+func (bound boundBootstrap) Steps() []domain.OperationStep { return bound.operationSteps() }
+
+func (bound boundBootstrap) StateBinding() string { return bound.stateBinding() }
+
+func (bound boundBootstrap) Refresh(ctx context.Context) error {
+	return bound.refresh(ctx, bound.service)
+}
+
+func (bound boundBootstrap) Apply(ctx context.Context) error { return bound.apply(ctx, bound.service) }
 
 // Shared activation path for explicit provision and resource bring-up. A new
 // profile is recorded in the local settings of scope.
-func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loaded, profile, command string, resourceDefinition *resource.Definition, scope config.SettingScope) (*profileBootstrap, error) {
+func (service *setupService) prepareProfileBootstrap(ctx context.Context, loaded config.Loaded, profile, command string, resourceDefinition *resource.Definition, scope config.SettingScope) (*profileBootstrap, error) {
 	if resourceDefinition == nil {
 		for _, resolution := range loaded.Settings["ENVIRONMENT_PROFILES"].Resolutions {
 			if resolution.Status == "effective" && resolution.Scope == "command" {
@@ -140,12 +136,12 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 			Yard:      loaded.Context.YardName, YardID: yards.LocalID(loaded.Context), Resource: definition.Profile + "." + definition.Name,
 			Host: host, Port: port, PreferredPort: definition.Endpoint.PreferredPort,
 		}
-		reserved, err := cli.resourceReservedPorts(loaded, definition)
+		reserved, err := service.resourceReservedPorts(loaded, definition)
 		if err != nil {
 			return nil, err
 		}
 		bootstrap.request.ReservedPorts = reserved
-		bootstrap.manager = cli.native().HostProcesses().Endpoints(cli.baseEnv["PATH"])
+		bootstrap.manager = service.Endpoints()
 		endpoint, err := bootstrap.previewEndpoint(ctx)
 		if err != nil && !(definition.Endpoint.Optional && errors.Is(err, resourceendpoint.ErrNoProvider)) {
 			return nil, err
@@ -157,15 +153,13 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 		}
 	}
 	if resourceDefinition == nil && bootstrap.selectionPath == "" {
-		platform := asSetupPlatform(cli.options.InitPlatform)
-		if platform == nil {
-			powerYards, err := cli.powerYardContexts(bootstrap.loaded)
-			if err != nil {
+		var powerYards []domain.Context
+		if !service.Supplied {
+			if powerYards, err = service.Peers(bootstrap.loaded, false); err != nil {
 				return nil, err
 			}
-			platform = cli.setupPlatform(bootstrap.loaded, powerYards)
 		}
-		if runtime, ok := platform.(setup.Platform); ok {
+		if runtime, ok := service.Open(bootstrap.loaded, powerYards).(setup.Platform); ok {
 			ready, state, err := runtime.ProfileProvisionReady(ctx, profile)
 			if err != nil {
 				return nil, err
@@ -176,7 +170,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 				if err != nil {
 					return nil, err
 				}
-				if err := cli.prepareYardAdoption(ctx, execution, initArguments{mode: initReconcile}, false); err != nil {
+				if err := service.prepareYardAdoption(ctx, execution, initArguments{mode: initReconcile}, false); err != nil {
 					return nil, err
 				}
 				owned, err := runtime.CheckStage(ctx, ports.ReconcileStageProject)
@@ -197,7 +191,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 			}
 		}
 	}
-	execution, err := cli.prepareInitExecution(ctx, bootstrap.loaded, nil, nil)
+	execution, err := service.prepareInitExecution(ctx, bootstrap.loaded, initArguments{}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +226,7 @@ func (execution *initExecution) needsResourceInit() bool {
 // Reserve configured owner ports even when another yard is stopped and its
 // service has never acquired an endpoint record. Remote yards belong to a
 // different owner and cannot consume ports here.
-func (cli *CLI) resourceReservedPorts(current config.Loaded, definition resource.Definition) ([]int, error) {
+func (service *setupService) resourceReservedPorts(current config.Loaded, definition resource.Definition) ([]int, error) {
 	names, err := config.YardNames(current.Context.Paths.ConfigHome)
 	if err != nil {
 		return nil, err
@@ -243,7 +237,7 @@ func (cli *CLI) resourceReservedPorts(current config.Loaded, definition resource
 			settings = append(settings, field.Name)
 		}
 	}
-	for _, item := range cli.resources.Definitions() {
+	for _, item := range service.Registry.Definitions() {
 		if item.Proxy != nil && !slices.Contains(settings, item.Proxy.HostPortSetting) {
 			settings = append(settings, item.Proxy.HostPortSetting)
 		}
@@ -252,14 +246,14 @@ func (cli *CLI) resourceReservedPorts(current config.Loaded, definition resource
 	for _, name := range names {
 		loaded := current
 		if name != current.Context.YardName {
-			environment := maps.Clone(cli.baseEnv)
+			environment := maps.Clone(service.BaseEnvironment)
 			// Command-scoped ports select this invocation's yard, not its peers.
 			for _, setting := range settings {
 				delete(environment, setting)
 			}
 			environment["SUBYARD_CONFIG_HOME"] = current.Context.Paths.ConfigHome
 			environment["SUBYARD_HOME"] = current.Context.Paths.DataHome
-			loaded, err = config.Load(config.LoadOptions{Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot,
+			loaded, err = config.Load(config.LoadOptions{Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot,
 				OperatorHome: current.Context.Paths.OperatorHome, YardName: name, Environment: environment})
 			if err != nil {
 				return nil, fmt.Errorf("inspect owner ports for yard %s: %w", name, err)
@@ -313,15 +307,15 @@ func (bootstrap *profileBootstrap) augment(assessment domain.ActionAssessment) d
 	return assessment
 }
 
-func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error {
+func (bootstrap *profileBootstrap) refresh(ctx context.Context, service *setupService) error {
 	if bootstrap == nil {
 		return nil
 	}
 	fresh, err := config.Load(config.LoadOptions{
-		Catalog: &cli.catalog, RepositoryRoot: cli.options.RepositoryRoot,
+		Catalog: &service.Catalog, RepositoryRoot: service.RepositoryRoot,
 		OperatorHome: bootstrap.initial.Environment["SUBYARD_OPERATOR_HOME"],
 		YardName:     bootstrap.initial.Context.YardName,
-		Environment:  cli.baseEnv,
+		Environment:  service.BaseEnvironment,
 	})
 	if err != nil {
 		return err
@@ -368,7 +362,7 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 		}
 	}
 	if bootstrap.endpoint != nil {
-		reserved, err := cli.resourceReservedPorts(fresh, bootstrap.definition)
+		reserved, err := service.resourceReservedPorts(fresh, bootstrap.definition)
 		if err != nil {
 			return err
 		}
@@ -384,19 +378,19 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 		}
 	}
 	if bootstrap.init != nil {
-		if err := bootstrap.init.checkIntegrationBaseline(cli); err != nil {
+		if err := bootstrap.init.checkIntegrationBaseline(service); err != nil {
 			return err
 		}
-		if err := bootstrap.init.integrationSelection.check(ctx, cli, bootstrap.init); err != nil {
+		if err := bootstrap.init.integrationSelection.check(ctx, service, bootstrap.init); err != nil {
 			return err
 		}
-		if cli.options.InitPlatform == nil && bootstrap.init.mode == initReconcile {
-			if err := bootstrap.init.refreshOrphanIngress(ctx, cli); err != nil {
+		if !service.Supplied && bootstrap.init.mode == initReconcile {
+			if err := bootstrap.init.refreshOrphanIngress(ctx, service); err != nil {
 				return err
 			}
 		}
 		before := bootstrap.init.consequences()
-		if err := bootstrap.init.refreshAssessment(ctx, cli); err != nil {
+		if err := bootstrap.init.refreshAssessment(ctx, service); err != nil {
 			return err
 		}
 		for _, consequence := range bootstrap.init.consequences() {
@@ -408,15 +402,15 @@ func (bootstrap *profileBootstrap) refresh(ctx context.Context, cli *CLI) error 
 	return nil
 }
 
-func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
+func (bootstrap *profileBootstrap) apply(ctx context.Context, service *setupService) error {
 	if bootstrap == nil {
 		return nil
 	}
-	if err := bootstrap.refresh(ctx, cli); err != nil {
+	if err := bootstrap.refresh(ctx, service); err != nil {
 		return err
 	}
 	if bootstrap.init != nil {
-		if err := bootstrap.init.authorizeRoot(ctx, cli, cli.options.Stderr, bootstrap.command); err != nil {
+		if err := bootstrap.init.authorizeRoot(ctx, service, service.Diagnostics, bootstrap.command); err != nil {
 			return err
 		}
 	}
@@ -449,8 +443,8 @@ func (bootstrap *profileBootstrap) apply(ctx context.Context, cli *CLI) error {
 		return err
 	}
 	if bootstrap.init != nil {
-		cli.printInitPlan(bootstrap.init)
-		if err := bootstrap.init.run(ctx, cli, cli.options.Stdout); err != nil {
+		bootstrap.init.printPlan(service.Output)
+		if err := bootstrap.init.run(ctx, service, service.Output); err != nil {
 			return err
 		}
 	}
@@ -471,14 +465,14 @@ func (bootstrap *profileBootstrap) checkSelectionSource() error {
 }
 
 // acceptProfileBootstrap accepts only the exact settings writes already approved and published by init.
-func (cli *CLI) acceptProfileBootstrap(plan *profiles.ProvisionEndpoint, bootstrap *profileBootstrap) error {
+func (service *setupService) acceptProfileBootstrap(plan *profiles.ProvisionEndpoint, bootstrap *profileBootstrap) error {
 	if plan == nil {
 		return nil
 	}
 	expected := plan.Before.Content
 	var err error
 	if bootstrap.selectionPath == plan.Path {
-		expected, err = cli.catalog.EditPersistentAssignmentsContent(plan.Path, expected, bootstrap.selectionEdit.Assignments)
+		expected, err = service.Catalog.EditPersistentAssignmentsContent(plan.Path, expected, bootstrap.selectionEdit.Assignments)
 		if err != nil {
 			return err
 		}
@@ -493,7 +487,7 @@ func (cli *CLI) acceptProfileBootstrap(plan *profiles.ProvisionEndpoint, bootstr
 	if !bytes.Equal(current.Content, expected) {
 		return domain.ErrPlanStale
 	}
-	fresh, err := config.Load(config.LoadOptions{RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: plan.Initial.Context.Paths.OperatorHome, YardName: plan.Initial.Context.YardName, Environment: cli.baseEnv})
+	fresh, err := config.Load(config.LoadOptions{RepositoryRoot: service.RepositoryRoot, OperatorHome: plan.Initial.Context.Paths.OperatorHome, YardName: plan.Initial.Context.YardName, Environment: service.BaseEnvironment})
 	if err != nil {
 		return err
 	}
@@ -516,10 +510,21 @@ func (cli *CLI) acceptProfileBootstrap(plan *profiles.ProvisionEndpoint, bootstr
 	plan.Initial, plan.Before, plan.Content = fresh, current, current.Content
 	for _, name := range slices.Sorted(maps.Keys(plan.Values)) {
 		value := plan.Values[name]
-		plan.Content, err = cli.catalog.EditPersistentAssignmentContent(plan.Path, plan.Content, name, &value)
+		plan.Content, err = service.Catalog.EditPersistentAssignmentContent(plan.Path, plan.Content, name, &value)
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (bootstrap *profileBootstrap) rootSteps(ctx context.Context, service *setupService) []rootStep {
+	if bootstrap == nil || bootstrap.init == nil {
+		return nil
+	}
+	steps := bootstrap.init.rootSteps(ctx, service)
+	for index := range steps {
+		steps[index].id = "bootstrap." + steps[index].id
+	}
+	return steps
 }

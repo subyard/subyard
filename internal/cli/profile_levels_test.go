@@ -247,11 +247,11 @@ func TestProvisionActivationRecordsTheRequestedLevel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, scope)
+			bootstrap, err := program.setup().prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, scope)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := bootstrap.apply(context.Background(), program); err != nil {
+			if err := bootstrap.apply(context.Background(), program.setup()); err != nil {
 				t.Fatal(err)
 			}
 			content, err := os.ReadFile(target)
@@ -360,7 +360,7 @@ func TestProvisionEndpointRefusesAnotherEffectiveSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bootstrap, err := program.prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
+		bootstrap, err := program.setup().prepareProfileBootstrap(context.Background(), loaded, "sample", "provision", nil, config.ScopeYard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -368,13 +368,13 @@ func TestProvisionEndpointRefusesAnotherEffectiveSelection(t *testing.T) {
 		if err != nil || plan == nil {
 			t.Fatalf("endpoint plan=%v err=%v", plan, err)
 		}
-		if err := bootstrap.apply(context.Background(), program); err != nil {
+		if err := bootstrap.apply(context.Background(), program.setup()); err != nil {
 			t.Fatal(err)
 		}
 		if drift {
 			writeCLIFile(t, filepath.Join(root, "state", "config.env"), "ENVIRONMENT_PROFILES=other\n", 0o600)
 		}
-		if err := program.acceptProfileBootstrap(plan, bootstrap); errors.Is(err, domain.ErrPlanStale) != drift || !drift && err != nil {
+		if err := program.setup().acceptProfileBootstrap(plan, bootstrap); errors.Is(err, domain.ErrPlanStale) != drift || !drift && err != nil {
 			t.Fatalf("drift=%t: %v", drift, err)
 		}
 	}

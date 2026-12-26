@@ -67,7 +67,7 @@ func TestResourceBootstrapProfileCASFailureDoesNotReserveEndpoint(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	reserved, err := program.resourceReservedPorts(loaded, definition)
+	reserved, err := program.setup().resourceReservedPorts(loaded, definition)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestResourceBootstrapProfileCASFailureDoesNotReserveEndpoint(t *testing.T) 
 		t.Fatal(err)
 	}
 	b.endpoint = &plan
-	err = b.apply(context.Background(), program)
+	err = b.apply(context.Background(), program.setup())
 	if !errors.Is(err, config.ErrPersistentTargetStale) {
 		t.Fatalf("error=%v", err)
 	}
@@ -119,7 +119,7 @@ func TestResourceEndpointReservesPortsOfStoppedLocalYards(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := program.resources.Lookup("demo")
-	ports, err := program.resourceReservedPorts(loaded, definition)
+	ports, err := program.setup().resourceReservedPorts(loaded, definition)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,13 +334,13 @@ func TestResourceBootstrapResumesResourceAfterPlatformRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition, _ := program.resources.Lookup("demo")
-	bootstrap, err := program.prepareResourceBootstrap(context.Background(), loaded, definition, []string{"run", "--fixture-value", "two words"})
+	bootstrap, err := program.setup().prepareResourceBootstrap(context.Background(), loaded, definition, []string{"run", "--fixture-value", "two words"})
 	if err != nil || bootstrap == nil || bootstrap.init == nil {
 		t.Fatalf("bootstrap=%#v err=%v", bootstrap, err)
 	}
 	// Applying bootstrap rebuilds the real adapter after acquiring sudo privileges.
 	program.options.InitPlatform = nil
-	bootstrap.init.rebuildPlatform(program)
+	bootstrap.init.rebuildPlatform(program.setup())
 	runtime := nativeRuntime(bootstrap.init.platform)
 	if runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, []string{"run", "--fixture-value", "two words"}) {
 		t.Fatalf("retained adapter rebuild lost the outer resource command: %q, %q", runtime.ResourceCommand, runtime.ResourceArguments)
@@ -379,11 +379,11 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	definition, _ := program.resources.Lookup("demo")
 	arguments := []string{"run", "--fixture-value", "two words"}
-	bootstrap, err := program.prepareResourceBootstrap(context.Background(), loaded, definition, arguments)
+	bootstrap, err := program.setup().prepareResourceBootstrap(context.Background(), loaded, definition, arguments)
 	if err != nil || bootstrap == nil || bootstrap.init == nil {
 		t.Fatalf("bootstrap=%#v err=%v", bootstrap, err)
 	}
-	if err := bootstrap.apply(context.Background(), program); err != nil {
+	if err := bootstrap.apply(context.Background(), program.setup()); err != nil {
 		t.Fatal(err)
 	}
 	local := filepath.Join(configHome, "yards", "cached", "config.env")
@@ -409,7 +409,7 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	}
 	// Retained execution rebuilds the adapter after publishing the local selection.
 	program.options.InitPlatform = nil
-	bootstrap.init.rebuildPlatform(program)
+	bootstrap.init.rebuildPlatform(program.setup())
 	runtime := nativeRuntime(bootstrap.init.platform)
 	if runtime.Yard.YardName != "cached" || runtime.ResourceCommand != "demo" || !slices.Equal(runtime.ResourceArguments, arguments) {
 		t.Fatalf("retained adapter rebuild lost the selected yard or outer resource arguments: %s, %q, %q", runtime.Yard.YardName, runtime.ResourceCommand, runtime.ResourceArguments)

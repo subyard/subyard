@@ -114,7 +114,7 @@ func TestInitEmptyNamedYardRegistrationRaces(t *testing.T) {
 				t.Fatal(err)
 			}
 			execution := &initExecution{loaded: loaded, bootstrap: bootstrap}
-			execution.inputBaseline, err = program.captureOwnerInputs(loaded, "", nil)
+			execution.inputBaseline, err = program.setup().CaptureInputs(loaded, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +135,7 @@ func TestInitEmptyNamedYardRegistrationRaces(t *testing.T) {
 				program.options.InitPlatform = nil
 				program.options.Incus = &testkit.Incus{Reconcile: ports.ReconcileState{ProjectFound: true}}
 			}
-			if err := execution.publishRegistration(context.Background(), program); err == nil {
+			if err := execution.publishRegistration(context.Background(), program.setup()); err == nil {
 				t.Fatal("changed registration inputs accepted")
 			}
 			if race != "name" {
@@ -173,7 +173,7 @@ func TestInitEmptyNamedYardConcurrentPortPublication(t *testing.T) {
 	results := make(chan error, 2)
 	var workers sync.WaitGroup
 	for i := range executions {
-		workers.Go(func() { results <- executions[i].publishRegistration(context.Background(), programs[i]) })
+		workers.Go(func() { results <- executions[i].publishRegistration(context.Background(), programs[i].setup()) })
 	}
 	workers.Wait()
 	close(results)
@@ -222,11 +222,11 @@ func TestInitRegistrationChecksRunUnderRootWriteLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	execution := &initExecution{loaded: loaded, bootstrap: bootstrap}
-	execution.inputBaseline, err = program.captureOwnerInputs(loaded, "", nil)
+	execution.inputBaseline, err = program.setup().CaptureInputs(loaded, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := execution.publishRegistration(context.Background(), program); err != nil {
+	if err := execution.publishRegistration(context.Background(), program.setup()); err != nil {
 		t.Fatal(err)
 	}
 	if !probe.called {
