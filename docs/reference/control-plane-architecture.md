@@ -44,6 +44,7 @@ across L1 and/or L2; it is not another runtime layer. See [Workflows](../workflo
 The shared `Orchestrator` owns policy/confirmation, and core CLI/RPC commands share preparation in
 [`internal/cli/prepared_command.go`](../../internal/cli/prepared_command.go). Exact owner plans bind
 operation payloads through digest/expiry, single-use execution and native operation steps.
+[Go package layers](decisions-and-glossary.md#go-package-layers) records what belongs to which package.
 Architectural simplification should consolidate places that independently describe one operation
 while preserving identity, confirmation, atomic state and recovery. A language change, daemon or
 general workflow framework does not by itself remove that duplication.
