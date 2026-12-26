@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/uninstall"
-	"io"
-	"path/filepath"
-	"strings"
 )
 
 // Installation roots are containers for explicit owner namespaces. An ordinary

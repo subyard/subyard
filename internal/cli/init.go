@@ -726,7 +726,7 @@ func (cli *CLI) prepareInitExecutionPlan(ctx context.Context, loaded config.Load
 	}
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
 		if mode == initReset {
-			execution.resetBaseline, err = cli.prepareResetTeardownBaseline(ctx, loaded)
+			execution.resetBaseline, err = cli.teardown().prepareResetTeardownBaseline(ctx, loaded)
 			if err != nil {
 				return nil, err
 			}
@@ -1292,7 +1292,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 			}
 		}
 		if execution.resetBaseline != nil {
-			if err := execution.resetBaseline.check(ctx, cli); err != nil {
+			if err := execution.resetBaseline.check(ctx, cli.teardown()); err != nil {
 				return err
 			}
 		}
@@ -1300,7 +1300,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 			return fmt.Errorf("teardown before reset: %w", err)
 		}
 		if execution.resetBaseline != nil {
-			if err := execution.resetBaseline.verify(ctx, cli); err != nil {
+			if err := execution.resetBaseline.verify(ctx, cli.teardown()); err != nil {
 				return fmt.Errorf("verify teardown before reset: %w", err)
 			}
 		}

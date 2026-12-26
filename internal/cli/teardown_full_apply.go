@@ -19,54 +19,8 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-// Each entry point decides what to do when there is no saved plan to resume.
-func (cli *CLI) runFullTeardownRecovery(ctx context.Context, args []string) (code int, noStore bool) {
-	assumeYes := false
-	if len(args) == 2 && args[1] == "--yes" {
-		assumeYes = true
-		args = args[:1]
-	}
-	if len(args) != 1 {
-		cli.errorf("usage: yard _uninstall-resume /exact/recovery/directory")
-		return 2, false
-	}
-	store := uninstall.RecoveryStore{Directory: args[0], UID: uint32(os.Getuid())}
-	saved, err := store.ReadForResume(ctx)
-	if errors.Is(err, uninstall.ErrNoRecoveryStore) {
-		return 0, true
-	}
-	if err != nil {
-		var cleanupErr uninstall.EmptyRecoveryCleanupError
-		if errors.As(err, &cleanupErr) {
-			cli.errorf("could not remove empty full uninstall recovery directory %s: %v. Retry the same command.", store.Directory, cleanupErr)
-			return 1, false
-		}
-		var legacy uninstall.LegacyRecoverySchemaError
-		if errors.As(err, &legacy) {
-			cli.errorf("%v", err)
-			return 1, false
-		}
-		cli.errorf("full uninstall recovery at %s: %v; retain this protected store and restore its ORIGINAL approved inventory before continuing", store.Directory, err)
-		return 1, false
-	}
-	cli.fullTeardownRecovery = store.Directory
-	loaded := config.Loaded{Catalog: cli.catalog, Environment: map[string]string{}, Context: domain.Context{AccessKind: domain.AccessLocal, YardName: "default", Paths: domain.RuntimePaths{DataHome: saved.Installation.DataHome, ConfigHome: saved.Installation.ConfigHome, RepositoryRoot: cli.options.RepositoryRoot, ConfigDir: filepath.Join(cli.options.RepositoryRoot, "config"), OperatorHome: cli.env["HOME"]}}}
-	if len(saved.Yards) > 0 {
-		loaded.Context = saved.Yards[0].Context
-		loaded.Environment = saved.Yards[0].Environment
-	}
-	cli.setNoAudit()
-	definition, _ := cli.manifest.Lookup("teardown")
-	prepared, err := cli.prepareCommand(ctx, prepareCommandRequest{Definition: definition, Loaded: loaded, Arguments: []string{"--full"}})
-	if err != nil {
-		return cli.reportPreparationError(definition, err), false
-	}
-	defer prepared.Close()
-	return cli.runPreparedCommand(ctx, prepared, assumeYes), false
-}
-
-func (cli *CLI) restoreFullTeardown(execution *fullTeardown) error {
-	saved, binding, err := (uninstall.RecoveryStore{Directory: cli.fullTeardownRecovery, UID: uint32(os.Getuid())}).Read()
+func (service *teardownService) restoreFullTeardown(execution *fullTeardown) error {
+	saved, binding, err := (uninstall.RecoveryStore{Directory: service.Recovery, UID: uint32(os.Getuid())}).Read()
 	if err != nil {
 		return err
 	}
@@ -74,22 +28,18 @@ func (cli *CLI) restoreFullTeardown(execution *fullTeardown) error {
 	if err := saved.CheckOwnerLock(); err != nil {
 		return err
 	}
-	if !saved.OwnerLockExpired() {
-		cli.ownerMutationLockExpected = saved.OwnerLock
-	}
 	return nil
 }
 
 // rebindRestartedInstances accepts the yards of a plan whose host rebooted.
-func (cli *CLI) rebindRestartedInstances(ctx context.Context, saved *uninstall.RecoveryPlan) error {
+func (service *teardownService) rebindRestartedInstances(ctx context.Context, saved *uninstall.RecoveryPlan) error {
 	if saved.Stage != uninstall.RecoveryPrepared && saved.Stage != uninstall.RecoveryProducersStopped {
 		return nil
 	}
-	incusPort, _ := cli.statusPorts()
 	var refusals []error
 	for index := range saved.Yards {
 		yard := &saved.Yards[index]
-		live, err := incusPort.TeardownInventory(ctx, yard.Context.IncusProject)
+		live, err := service.Incus.TeardownInventory(ctx, yard.Context.IncusProject)
 		if err == nil {
 			err = yard.RebindInstances(live)
 		}
@@ -100,12 +50,12 @@ func (cli *CLI) rebindRestartedInstances(ctx context.Context, saved *uninstall.R
 	return domain.CollectRefusals(refusals...)
 }
 
-func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *fullTeardown, diagnostics io.Writer) (result domain.AdapterResult, err error) {
+func (service *teardownService) executeFullTeardown(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, operation domain.OperationPlan, execution *fullTeardown, diagnostics io.Writer) (result domain.AdapterResult, err error) {
 	result = domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: operation.OperationID, Status: "ok"}
-	if err = cli.prepareTeardownPrivileges(ctx, execution, diagnostics); err != nil {
+	if err = service.prepareTeardownPrivileges(ctx, execution, diagnostics); err != nil {
 		return result, err
 	}
-	directory := cli.fullTeardownRecovery
+	directory := service.Recovery
 	if directory == "" {
 		directory = execution.Installation.DataHome + ".uninstall"
 	}
@@ -123,7 +73,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	saved := &execution.RecoveryPlan
 	binding := execution.RecoveryBinding
 	if !execution.resumed {
-		saved.BindOwnerLock(cli.ownerMutationLock)
+		saved.BindOwnerLock(service.OwnerLock)
 		saved.BindInstances()
 		// Capture this goal once under the stable owner barrier, before first publication.
 		saved.EpochBefore, err = uninstall.ReadOwnerEpoch(saved.Installation.DataHome)
@@ -147,7 +97,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	}
 	execution.RecoveryBinding = binding
 	if saved.OwnerLock != nil {
-		if cli.ownerMutationLock == nil || saved.OwnerLock.Path != cli.ownerMutationLock.Path {
+		if service.OwnerLock == nil || saved.OwnerLock.Path != service.OwnerLock.Path {
 			return result, errors.New("saved owner mutation lock is unavailable")
 		}
 		if err = saved.CheckOwnerLock(); err != nil {
@@ -166,10 +116,10 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	}
 	if saved.OwnerLockExpired() {
 		// One publication carries the new lock and the restarted instances.
-		if err = cli.rebindRestartedInstances(ctx, saved); err != nil {
+		if err = service.rebindRestartedInstances(ctx, saved); err != nil {
 			return result, err
 		}
-		rebound, bindErr := store.RebindOwnerLock(saved, *binding, *cli.ownerMutationLock)
+		rebound, bindErr := store.RebindOwnerLock(saved, *binding, *service.OwnerLock)
 		if bindErr != nil {
 			return result, bindErr
 		}
@@ -193,13 +143,10 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	}
 	// All following leaves use the retained engine and public assets, never a
 	// runtime root that this operation may already have removed.
-	clone := cli.child(childRetainedRuntime)
-	clone.options.RepositoryRoot = filepath.Join(directory, "runtime")
-	clone.options.DispatcherPath = filepath.Join(clone.options.RepositoryRoot, "bin", "yard-engine")
-	clone.fullTeardownRecovery = directory
+	retained := service.Retained(directory)
 	if execution.resumed && (saved.Stage == uninstall.RecoveryPrepared || saved.Stage == uninstall.RecoveryProducersStopped) {
 		for _, yard := range execution.Yards {
-			agent, agentErr := cli.sshAgentGrants(yard.Context).CaptureLock(ctx)
+			agent, agentErr := service.Grants(yard.Context).CaptureLock(ctx)
 			if agentErr != nil {
 				return result, agentErr
 			}
@@ -210,7 +157,6 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		}
 	}
 
-	definition, _ := clone.manifest.Lookup("teardown")
 	// One runner serves every yard, so it admits the settings of each of them.
 	admitted := current
 	admitted.Environment = map[string]string{}
@@ -218,14 +164,14 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	for _, yard := range saved.Yards {
 		maps.Copy(admitted.Environment, yard.Environment)
 	}
-	orchestrator.Runner = clone.operationOrchestrator(operation.OperationID, admitted, nil, &definition).Runner
+	orchestrator.Runner = retained.Runner(operation.OperationID, admitted)
 	leaf := func(action string, values map[string]string) error {
-		if bindErr := execution.bindFullPlanContext(clone, values); bindErr != nil {
+		if bindErr := retained.bindFullPlanContext(execution, values); bindErr != nil {
 			return bindErr
 		}
 		request := domain.AdapterRequest{Schema: domain.AdapterProtocolSchema, OperationID: operation.OperationID, Adapter: "teardown", Action: action, Arguments: []string{action, "--yes"}, Context: values}
 		applied, stderr, runErr := orchestrator.RunAdapter(ctx, operation, request, nil)
-		writeAdapterDiagnostics(diagnostics, stderr)
+		service.Diagnostics(diagnostics, stderr)
 		if runErr != nil {
 			return runErr
 		}
@@ -234,8 +180,8 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		}
 		return nil
 	}
-	values := structuredCommandContext(current)
-	values["SUBYARD_DISPATCHER_PATH"] = clone.options.DispatcherPath
+	values := service.CommandContext(current)
+	values["SUBYARD_DISPATCHER_PATH"] = retained.DispatcherPath
 	values["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 	processInfo, readProcessErr := os.ReadFile("/proc/self/stat")
 	if readProcessErr != nil {
@@ -272,7 +218,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 			}
 			return nil
 		}
-		if _, err = clone.executeTeardownYards(ctx, orchestrator, current, operation, execution, diagnostics, before, after, leaf); err != nil {
+		if _, err = retained.executeTeardownYards(ctx, orchestrator, current, operation, execution, diagnostics, before, after, leaf); err != nil {
 			return result, err
 		}
 		saved.Stage = uninstall.RecoveryYardsRemoved
@@ -283,7 +229,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	if saved.Stage == uninstall.RecoveryYardsRemoved {
 		// No yard state refresh runs or arms a timer while the data home goes;
 		// a rerun after an interruption here stops the timers again.
-		finishYardState, retireErr := clone.readiness().Retire(ctx, saved.Installation.DataHome)
+		finishYardState, retireErr := retained.RetireYardState(ctx, saved.Installation.DataHome)
 		if retireErr != nil {
 			return result, retireErr
 		}
@@ -337,14 +283,14 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 	return result, nil
 }
 
-func (execution *teardownExecution) bindFullPlanContext(cli *CLI, values map[string]string) error {
-	if cli.fullTeardownRecovery == "" {
+func (service *teardownService) bindFullPlanContext(execution *teardownExecution, values map[string]string) error {
+	if service.Recovery == "" {
 		return nil
 	}
 	if execution.RecoveryBinding == nil {
 		return errors.New("full uninstall original plan binding is unavailable")
 	}
-	body, err := (uninstall.RecoveryStore{Directory: cli.fullTeardownRecovery, UID: uint32(os.Getuid())}).ReadBody(*execution.RecoveryBinding)
+	body, err := (uninstall.RecoveryStore{Directory: service.Recovery, UID: uint32(os.Getuid())}).ReadBody(*execution.RecoveryBinding)
 	if err != nil {
 		return err
 	}

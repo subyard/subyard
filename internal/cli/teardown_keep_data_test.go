@@ -111,7 +111,7 @@ func TestTeardownKeepDataAcceptsOnlyTheNetworkPolicyCleanup(t *testing.T) {
 			}
 
 			execution := &teardownExecution{keepData: true}
-			if err := program.observeTeardownExecution(ctx, loaded, execution); err != nil {
+			if err := program.teardown().observeTeardownExecution(ctx, loaded, execution); err != nil {
 				t.Fatal(err)
 			}
 			if err := service.WithRemoval(ctx, *execution.networkRemoval(), func() error {
@@ -123,7 +123,7 @@ func TestTeardownKeepDataAcceptsOnlyTheNetworkPolicyCleanup(t *testing.T) {
 			if test.interfere != nil {
 				test.interfere(fake, observed)
 			}
-			err = program.verifyTeardown(ctx, loaded, execution)
+			err = program.teardown().verifyTeardown(ctx, loaded, execution)
 			if test.refusal == "" {
 				if err != nil {
 					t.Fatal(err)

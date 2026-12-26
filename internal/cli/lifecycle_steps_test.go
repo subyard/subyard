@@ -23,6 +23,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 	"golang.org/x/sys/unix"
@@ -214,7 +215,7 @@ func TestTeardownArtifactReplacementRejectsPreservedMetadata(t *testing.T) {
 			} else {
 				testkit.WriteFile(t, path, []byte("before"), 0600)
 			}
-			before, err := teardownArtifactBinding(path)
+			before, err := uninstall.ArtifactBinding(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -249,7 +250,7 @@ func TestTeardownArtifactReplacementRejectsPreservedMetadata(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			after, err := teardownArtifactBinding(path)
+			after, err := uninstall.ArtifactBinding(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -281,7 +282,7 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 			execution := &teardownExecution{}
 			var baseline *resetTeardownBaseline
 			if reset {
-				baseline, err = program.prepareResetTeardownBaseline(context.Background(), loaded)
+				baseline, err = program.teardown().prepareResetTeardownBaseline(context.Background(), loaded)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -292,7 +293,7 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 					t.Fatal("reset platform rebuild lost approved artifact scope")
 				}
 				execution = baseline.execution
-			} else if err := program.observeTeardownExecution(context.Background(), loaded, execution); err != nil {
+			} else if err := program.teardown().observeTeardownExecution(context.Background(), loaded, execution); err != nil {
 				t.Fatal(err)
 			}
 			info, err := os.Stat(path)
@@ -308,9 +309,9 @@ func TestTeardownAndResetRejectArtifactReplacementBeforeApply(t *testing.T) {
 				t.Fatal(err)
 			}
 			if reset {
-				err = baseline.check(context.Background(), program)
+				err = baseline.check(context.Background(), program.teardown())
 			} else {
-				err = program.observeTeardownExecution(context.Background(), loaded, execution)
+				err = program.teardown().observeTeardownExecution(context.Background(), loaded, execution)
 			}
 			if !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("replacement accepted before destructive apply: %v", err)
@@ -340,7 +341,7 @@ func TestTeardownPhysicalStaleRefusalRetainsErrorType(t *testing.T) {
 	}
 	orchestrator := &application.Orchestrator{Runner: runner, Clock: wallClock{}}
 	plan := confirmedAdapterFixture(t, orchestrator, domain.OperationPlan{OperationID: "stale-teardown"})
-	_, err = program.executeTeardown(context.Background(), orchestrator, loaded,
+	_, err = program.teardown().executeTeardown(context.Background(), orchestrator, loaded,
 		plan, &teardownExecution{}, io.Discard)
 	if !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("physical drift lost plan_stale type: %v", err)
@@ -383,7 +384,7 @@ func TestResetBaselineReadsTheBindingBeforeTheTeardown(t *testing.T) {
 		if bound {
 			host.Stored.Policy.Bindings = []yardnetwork.Binding{{Yard: networkYard(loaded.Context)}}
 		}
-		baseline, err := program.prepareResetTeardownBaseline(context.Background(), loaded)
+		baseline, err := program.teardown().prepareResetTeardownBaseline(context.Background(), loaded)
 		if err != nil || baseline.execution.bound != bound {
 			t.Fatalf("bound=%t: baseline bound=%v err=%v", bound, baseline != nil && baseline.execution.bound, err)
 		}

@@ -35,7 +35,7 @@ func TestLegacyFullRegistrationUsesProtectedDefaultRoot(t *testing.T) {
 			// producer: provenance is checked before registration is considered.
 			loaded := config.Loaded{Context: domain.Context{YardName: scenario.yard}}
 			installation := uninstall.Installation{ConfigHome: configHome, RuntimeRoot: filepath.Join(configHome, "unknown-runtime")}
-			if err := (&CLI{}).inspectLegacyFullYardProvenance(context.Background(), loaded, installation); err == nil {
+			if err := (&CLI{}).teardown().inspectLegacyFullYardProvenance(context.Background(), loaded, installation); err == nil {
 				t.Fatal("unknown producer accepted a root registration")
 			}
 		})

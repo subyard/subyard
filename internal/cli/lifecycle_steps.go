@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,10 +9,8 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -22,21 +21,15 @@ import (
 type teardownArtifact = ports.TeardownArtifact
 type teardownSnapshot = uninstall.TeardownSnapshot
 
-func teardownArtifactBinding(root string) (string, error) {
-	artifact, err := uninstall.CaptureArtifact(root)
-	return artifact.Binding, err
-}
-
-func (cli *CLI) captureTeardownSnapshot(ctx context.Context, loaded config.Loaded, state ports.ReconcileState, paths []string, registered []domain.Context) (*teardownSnapshot, error) {
-	incusPort, _ := cli.statusPorts()
-	resources, err := incusPort.TeardownInventory(ctx, loaded.Context.IncusProject)
+func (service *teardownService) captureTeardownSnapshot(ctx context.Context, loaded config.Loaded, state ports.ReconcileState, paths []string, registered []domain.Context) (*teardownSnapshot, error) {
+	resources, err := service.Incus.TeardownInventory(ctx, loaded.Context.IncusProject)
 	if err != nil {
 		return nil, err
 	}
 	if resources == nil {
 		resources = []ports.TeardownResource{}
 	}
-	shared, err := incusPort.TeardownSharedInventory(ctx, firstNonempty(loaded.Environment["STORAGE_POOL"], loaded.Environment["SRV_POOL"]), loaded.Context.IncusBridge)
+	shared, err := service.Incus.TeardownSharedInventory(ctx, cmp.Or(loaded.Environment["STORAGE_POOL"], loaded.Environment["SRV_POOL"]), loaded.Context.IncusBridge)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +38,7 @@ func (cli *CLI) captureTeardownSnapshot(ctx context.Context, loaded config.Loade
 	var capturedState ports.ReconcileState
 	_ = json.Unmarshal(statePayload, &capturedState)
 	snapshot := &teardownSnapshot{Resources: resources, State: capturedState}
-	agent, err := cli.sshAgentGrants(loaded.Context).CaptureLock(ctx)
+	agent, err := service.Grants(loaded.Context).CaptureLock(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +53,7 @@ func (cli *CLI) captureTeardownSnapshot(ctx context.Context, loaded config.Loade
 	if registered != nil {
 		snapshot.Registered = append([]domain.Context{}, registered...)
 	} else {
-		snapshot.Registered, err = cli.powerYardContexts(loaded)
+		snapshot.Registered, err = service.Peers(loaded)
 	}
 	if err != nil {
 		return nil, err
@@ -190,9 +183,8 @@ func (execution *teardownExecution) resumeSnapshot(live *teardownSnapshot) *tear
 // it goes on to the network policy, which would open the project's network
 // access and change the project the saved plan names. To a failed removal it
 // adds what the project still holds once its instance is gone.
-func (cli *CLI) checkProjectRemoved(ctx context.Context, project string, failure error) error {
-	incusPort, _ := cli.statusPorts()
-	resources, err := incusPort.TeardownInventory(ctx, project)
+func (service *teardownService) checkProjectRemoved(ctx context.Context, project string, failure error) error {
+	resources, err := service.Incus.TeardownInventory(ctx, project)
 	if failure != nil && err != nil {
 		return failure
 	}
@@ -308,12 +300,12 @@ func (execution *teardownExecution) networkSteps(yard domain.Context) []domain.O
 	return []domain.OperationStep{{ID: "network-policy", Target: "yard/" + yard.YardName + "/network-policy", Observed: "present", Desired: "absent", Decision: domain.StepApply, Preconditions: []string{"saved network policy is unchanged"}, Verify: "yard absent from the saved network policy", Consequence: consequence}}
 }
 
-func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
+func (service *teardownService) verifyTeardown(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
 	if execution.completedReset {
 		return nil
 	}
 	if execution.revokeAgent {
-		status, err := cli.sshAgentGrants(loaded.Context).Status(ctx)
+		status, err := service.Grants(loaded.Context).Status(ctx)
 		if err != nil {
 			return err
 		}
@@ -321,12 +313,11 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 			return errors.New("SSH signing grant remains after teardown")
 		}
 	}
-	incusPort, _ := cli.statusPorts()
-	resources, err := incusPort.TeardownInventory(ctx, loaded.Context.IncusProject)
+	resources, err := service.Incus.TeardownInventory(ctx, loaded.Context.IncusProject)
 	if err != nil {
 		return err
 	}
-	shared, err := incusPort.TeardownSharedInventory(ctx, firstNonempty(loaded.Environment["STORAGE_POOL"], loaded.Environment["SRV_POOL"]), loaded.Context.IncusBridge)
+	shared, err := service.Incus.TeardownSharedInventory(ctx, cmp.Or(loaded.Environment["STORAGE_POOL"], loaded.Environment["SRV_POOL"]), loaded.Context.IncusBridge)
 	if err != nil {
 		return err
 	}
@@ -335,12 +326,12 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 	for _, resource := range resources {
 		remaining[resource.Kind+"/"+resource.Pool+"/"+resource.Name] = resource
 	}
-	survivors, err := incusPort.ListInstances(ctx)
+	survivors, err := service.Incus.ListInstances(ctx)
 	if err != nil {
 		return err
 	}
 	retainShared := execution.full ||
-		reconcileruntime.RetainsShared(loaded.Context.YardName, execution.snapshot().Registered, execution.bound, len(survivors), shared)
+		ports.RetainsShared(loaded.Context.YardName, execution.snapshot().Registered, execution.bound, len(survivors), shared)
 	for _, original := range execution.snapshot().Resources {
 		current, exists := remaining[original.Kind+"/"+original.Pool+"/"+original.Name]
 		preserve := execution.keepData && original.Kind != "instance"
@@ -366,7 +357,7 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 		}
 	}
 	for _, artifact := range execution.snapshot().Artifacts {
-		binding, err := teardownArtifactBinding(artifact.Path)
+		binding, err := uninstall.ArtifactBinding(artifact.Path)
 		if err != nil {
 			return err
 		}
@@ -374,7 +365,7 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 			return errors.New("teardown artifact remains after apply")
 		}
 	}
-	state, err := incusPort.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge)
+	state, err := service.Incus.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge)
 	if err != nil {
 		return err
 	}
@@ -385,12 +376,4 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 		return errors.New("teardown did not retain approved data infrastructure")
 	}
 	return nil
-}
-
-func (execution *teardownExecution) teardownOwnerBinding() domain.YardOwner {
-	if execution.activeYard == nil {
-		return domain.YardOwner{}
-	}
-	uid, _ := strconv.Atoi(execution.activeYard.Environment[teardownOwnerUID])
-	return domain.YardOwner{User: execution.activeYard.Environment[teardownOwnerUser], UID: uid, Profiles: execution.activeYard.Environment[teardownOwnerProfiles]}
 }

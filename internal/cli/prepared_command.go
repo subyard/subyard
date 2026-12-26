@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/application/lifecycle"
-	"github.com/Subyard/Subyard/internal/application/projects"
-	"github.com/Subyard/Subyard/internal/application/readiness"
-	"github.com/Subyard/Subyard/internal/application/resources"
-	"github.com/Subyard/Subyard/internal/cli/grammar"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/application/lifecycle"
+	"github.com/Subyard/Subyard/internal/application/projects"
+	"github.com/Subyard/Subyard/internal/application/readiness"
+	"github.com/Subyard/Subyard/internal/application/resources"
+	"github.com/Subyard/Subyard/internal/cli/grammar"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
@@ -1104,8 +1105,11 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 		}
 
 		if prepared.CLI.fullTeardownRecovery != "" {
-			if err := prepared.CLI.restoreFullTeardown(execution); err != nil {
+			if err := prepared.CLI.teardown().restoreFullTeardown(execution); err != nil {
 				return err
+			}
+			if !execution.OwnerLockExpired() {
+				prepared.CLI.ownerMutationLockExpected = execution.OwnerLock
 			}
 		}
 	}
@@ -1117,13 +1121,13 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 				if err := full.RecoveryBinding.Check(); err != nil {
 					return "", domain.ActionDelta{}, err
 				}
-			} else if err := prepared.CLI.observeFullTeardown(ctx, prepared.Loaded, full); err != nil {
+			} else if err := prepared.CLI.teardown().observeFullTeardown(ctx, prepared.Loaded, full); err != nil {
 				return "", domain.ActionDelta{}, err
 			}
 			prepared.exactState = full.installationBinding()
 			return "yard.teardown.full", domain.ActionDelta{Changed: true, Consequences: []string{"permanently remove this installation and all its local yards"}}, nil
 		}
-		if err := prepared.CLI.observeTeardownExecution(ctx, prepared.Loaded, execution); err != nil {
+		if err := prepared.CLI.teardown().observeTeardownExecution(ctx, prepared.Loaded, execution); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
 		if prepared.exactState == "" {
@@ -1134,12 +1138,12 @@ func (prepared *preparedCommand) prepareTeardown(ctx context.Context, _ *initBoo
 	prepared.refresh = prepared.assess
 	prepared.steps = func() []domain.OperationStep {
 		if execution.full {
-			return execution.installationSteps(prepared.CLI)
+			return prepared.CLI.teardown().installationSteps(execution)
 		}
 		return append(execution.steps(prepared.Loaded.Context), execution.networkSteps(prepared.Loaded.Context)...)
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
-		return prepared.CLI.executeTeardown(ctx, orchestrator, prepared.Loaded, prepared.Plan, execution, diagnostics)
+		return prepared.CLI.teardown().executeTeardown(ctx, orchestrator, prepared.Loaded, prepared.Plan, execution, diagnostics)
 	}
 	if !execution.full {
 		return prepared.bindServiceTeardown(ctx)

@@ -43,7 +43,7 @@ func captureTeardownConfig(yard domain.Context) (*teardownConfigSnapshot, error)
 		return nil, err
 	}
 	snapshot := &teardownConfigSnapshot{Reset: reset, Marker: teardownArtifact{Path: config.YardResetMarkerPath(root, name)}}
-	snapshot.Marker.Binding, err = teardownArtifactBinding(snapshot.Marker.Path)
+	snapshot.Marker.Binding, err = uninstall.ArtifactBinding(snapshot.Marker.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func captureTeardownConfig(yard domain.Context) (*teardownConfigSnapshot, error)
 		snapshot.Directories = append(snapshot.Directories, teardownConfigDirectory{directory, uint64(stat.Dev), stat.Ino, stat.Mode, stat.Uid, stat.Gid})
 	}
 	for _, path := range paths {
-		binding, err := teardownArtifactBinding(path)
+		binding, err := uninstall.ArtifactBinding(path)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +110,7 @@ func checkTeardownConfig(before, after *teardownConfigSnapshot) error {
 	return nil
 }
 
-func (cli *CLI) removeTeardownConfigArtifact(ctx context.Context, approved []ports.TeardownArtifactBinding, path string) error {
+func (service *teardownService) removeTeardownConfigArtifact(ctx context.Context, approved []ports.TeardownArtifactBinding, path string) error {
 	err := uninstall.RemoveArtifact(ctx, path, approved)
 	if errors.Is(err, domain.ErrPlanStale) {
 		return domain.ErrPlanStale
@@ -121,7 +121,7 @@ func (cli *CLI) removeTeardownConfigArtifact(ctx context.Context, approved []por
 	return nil
 }
 
-func (cli *CLI) resetTeardownConfiguration(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
+func (service *teardownService) resetTeardownConfiguration(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
 	yard := loaded.Context
 	registration := func(path string) bool {
 		return path == filepath.Join(yard.Paths.ConfigHome, "yards", yard.YardName, "config.env") || path == filepath.Join(yard.Paths.ConfigHome, "yards", yard.YardName+".env")
@@ -134,7 +134,7 @@ func (cli *CLI) resetTeardownConfiguration(ctx context.Context, loaded config.Lo
 			if registration(artifact.Path) != registrations {
 				continue
 			}
-			if err := cli.removeTeardownConfigArtifact(ctx, approved, artifact.Path); err != nil {
+			if err := service.removeTeardownConfigArtifact(ctx, approved, artifact.Path); err != nil {
 				return err
 			}
 		}
@@ -162,7 +162,7 @@ func (cli *CLI) resetTeardownConfiguration(ctx context.Context, loaded config.Lo
 		return err
 	}
 	for _, path := range paths {
-		binding, err := teardownArtifactBinding(path)
+		binding, err := uninstall.ArtifactBinding(path)
 		if err != nil {
 			return err
 		}

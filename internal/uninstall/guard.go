@@ -18,10 +18,11 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/safefs"
-	"golang.org/x/sys/unix"
 )
 
 // The exact guard pins every ancestor from "/" without following symbolic
@@ -467,6 +468,12 @@ func guardArtifact(path, binding string, originals []Entry, before func() error)
 		}
 		return removeEntries(parent, name, originals, true, nil, false, before)
 	})
+}
+
+// ArtifactBinding is the current binding of path, "" when nothing is there.
+func ArtifactBinding(path string) (string, error) {
+	artifact, err := CaptureArtifact(path)
+	return artifact.Binding, err
 }
 
 // CaptureArtifact preserves original facts and their canonical native digest.

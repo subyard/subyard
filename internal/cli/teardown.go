@@ -1,20 +1,19 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
-	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/command"
@@ -56,20 +55,20 @@ func (execution *teardownExecution) networkRemoval() *yardnetwork.RemovalPlan {
 	}
 	return execution.activeYard.Network
 }
-func (execution *teardownExecution) selectYard(loaded config.Loaded) {
+func (service *teardownService) selectYard(execution *teardownExecution, loaded config.Loaded) {
 	for index := range execution.Yards {
 		if execution.Yards[index].Context.YardName == loaded.Context.YardName && execution.Yards[index].Context.IncusProject == loaded.Context.IncusProject && execution.Yards[index].Context.YardInstanceName == loaded.Context.YardInstanceName {
 			execution.activeYard = &execution.Yards[index]
 			return
 		}
 	}
-	execution.Yards = append(execution.Yards, uninstall.RecoveryYard{Context: loaded.Context, Environment: structuredCommandContext(loaded)})
+	execution.Yards = append(execution.Yards, uninstall.RecoveryYard{Context: loaded.Context, Environment: service.CommandContext(loaded)})
 	execution.activeYard = &execution.Yards[len(execution.Yards)-1]
 }
-func (cli *CLI) teardownLoaded(yard uninstall.RecoveryYard) config.Loaded {
-	loaded := config.Loaded{Catalog: cli.catalog, Context: yard.Context, Environment: yard.Environment}
-	loaded.Context.Paths.RepositoryRoot = cli.options.RepositoryRoot
-	loaded.Context.Paths.ConfigDir = filepath.Join(cli.options.RepositoryRoot, "config")
+func (service *teardownService) teardownLoaded(yard uninstall.RecoveryYard) config.Loaded {
+	loaded := config.Loaded{Catalog: service.Catalog, Context: yard.Context, Environment: yard.Environment}
+	loaded.Context.Paths.RepositoryRoot = service.RepositoryRoot
+	loaded.Context.Paths.ConfigDir = filepath.Join(service.RepositoryRoot, "config")
 	return loaded
 }
 
@@ -81,15 +80,15 @@ type resetTeardownBaseline struct {
 	execution *teardownExecution
 }
 
-func (cli *CLI) prepareResetTeardownBaseline(ctx context.Context, loaded config.Loaded) (*resetTeardownBaseline, error) {
+func (service *teardownService) prepareResetTeardownBaseline(ctx context.Context, loaded config.Loaded) (*resetTeardownBaseline, error) {
 	execution := &teardownExecution{}
-	if err := cli.observeTeardownExecution(ctx, loaded, execution); err != nil {
+	if err := service.observeTeardownExecution(ctx, loaded, execution); err != nil {
 		return nil, err
 	}
 	// Read before the reset, as the reset reads it: the yard's ID record the
 	// policy keys on need not survive it.
-	if service := cli.networkService([]domain.Context{loaded.Context}); service != nil {
-		bound, err := service.BindsYard(ctx, loaded.Context.YardName)
+	if network := service.Network([]domain.Context{loaded.Context}); network != nil {
+		bound, err := network.BindsYard(ctx, loaded.Context.YardName)
 		if err != nil {
 			return nil, err
 		}
@@ -121,100 +120,12 @@ func (baseline *resetTeardownBaseline) approval() ports.ResetApproval {
 	return ports.ResetApproval{Resources: baseline.resources(), Artifacts: baseline.artifacts(), Services: baseline.execution.snapshot().Services}
 }
 
-func (baseline *resetTeardownBaseline) check(ctx context.Context, cli *CLI) error {
-	return cli.observeTeardownExecution(ctx, baseline.loaded, baseline.execution)
+func (baseline *resetTeardownBaseline) check(ctx context.Context, service *teardownService) error {
+	return service.observeTeardownExecution(ctx, baseline.loaded, baseline.execution)
 }
 
-func (baseline *resetTeardownBaseline) verify(ctx context.Context, cli *CLI) error {
-	return cli.verifyTeardown(ctx, baseline.loaded, baseline.execution)
-}
-
-func prepareTeardownExecution(arguments []string) (*teardownExecution, error) {
-	execution := &teardownExecution{revokeAgent: true}
-	for _, argument := range arguments {
-		switch argument {
-		case "-y", "--yes":
-			execution.assumeYes = true
-		case "--keep-data":
-			execution.keepData = true
-		case "--reset-config":
-			execution.resetConfig = true
-		case "--full":
-			execution.full = true
-		case "-h", "--help":
-			return nil, errors.New("help is not an executable teardown operation")
-		default:
-			return nil, fmt.Errorf("unknown teardown argument %q", argument)
-		}
-	}
-	if execution.keepData && execution.resetConfig {
-		return nil, errors.New("--reset-config cannot be combined with --keep-data")
-	}
-	if execution.full && execution.keepData {
-		return nil, errors.New("--full cannot be combined with --keep-data")
-	}
-	return execution, nil
-}
-
-// Scope selection is a conversation before assessment, never deletion consent.
-// Read one byte at a time so a buffered reader cannot consume the later answer.
-func (cli *CLI) chooseTeardownScope(yard domain.Context, arguments []string) ([]string, error) {
-	execution, err := prepareTeardownExecution(arguments)
-	if err != nil {
-		return nil, err
-	}
-	if execution.full && yard.AccessKind != domain.AccessLocal {
-		return nil, errors.New("--full must run locally on the owner host; run yard teardown --full there")
-	}
-	if execution.full || cli.env["ASSUME_YES"] == "1" || cli.promptInputTerminal == nil || !cli.promptInputTerminal() {
-		return arguments, nil
-	}
-	for _, argument := range arguments {
-		if argument == "--yes" || argument == "-y" {
-			return arguments, nil
-		}
-	}
-	owner := "this local owner host"
-	if yard.AccessKind != domain.AccessLocal {
-		owner = yard.OwnerEndpoint
-	}
-	fmt.Fprintf(cli.options.Stdout, "Teardown scope for yard %s on %s:\n  1. Only this yard (default)\n  2. Fully remove Subyard and all local yards on the owner host\nSelect [1/2], or q to cancel: ", yard.YardName, owner)
-	for {
-		var answer strings.Builder
-		one := []byte{0}
-		for {
-			n, readErr := cli.options.Stdin.Read(one)
-			if n != 0 {
-				if one[0] == '\n' {
-					break
-				}
-				if answer.Len() >= 32 {
-					return nil, errors.New("teardown scope answer is too long")
-				}
-				answer.WriteByte(one[0])
-			}
-			if readErr != nil {
-				return nil, fmt.Errorf("%w: teardown scope input ended", domain.ErrOperationDeclined)
-			}
-		}
-		switch strings.TrimSpace(strings.ToLower(answer.String())) {
-		case "", "1":
-			return arguments, nil
-		case "2":
-			selected := append(append([]string{}, arguments...), "--full")
-			if _, err := prepareTeardownExecution(selected); err != nil {
-				return nil, err
-			}
-			if yard.AccessKind != domain.AccessLocal {
-				return nil, errors.New("full removal must run locally on the owner host")
-			}
-			return selected, nil
-		case "q", "quit", "cancel":
-			return nil, domain.ErrOperationDeclined
-		default:
-			fmt.Fprint(cli.options.Stdout, "Select 1, 2, or q: ")
-		}
-	}
+func (baseline *resetTeardownBaseline) verify(ctx context.Context, service *teardownService) error {
+	return service.verifyTeardown(ctx, baseline.loaded, baseline.execution)
 }
 
 func (execution *teardownExecution) policy(definition command.Definition, yard domain.Context) domain.CommandPolicy {
@@ -300,27 +211,21 @@ func unusedDockerMask(dataHome string, instances []ports.InstanceInfo, removingP
 	return &artifact, nil
 }
 
-func (cli *CLI) observeTeardownExecution(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
-	return cli.observeTeardownYard(ctx, loaded, execution, true)
+func (service *teardownService) observeTeardownExecution(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
+	return service.observeTeardownYard(ctx, loaded, execution, true)
 }
-func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, execution *teardownExecution, checkNetwork bool) error {
+func (service *teardownService) observeTeardownYard(ctx context.Context, loaded config.Loaded, execution *teardownExecution, checkNetwork bool) error {
 	if execution == nil {
 		return errors.New("teardown execution is required")
 	}
-	owners, ownershipErr := cli.observeNativeOwner(ctx, loaded)
-	var collisions error
-	if !execution.full {
-		collisions = cli.checkNativeTargets(loaded, false, owners)
-	}
-	if err := domain.CollectRefusals(collisions, ownershipErr); err != nil {
+	if err := service.CheckTarget(ctx, loaded, !execution.full); err != nil {
 		return err
 	}
-	execution.selectYard(loaded)
-	if err := cli.bindTeardownOwner(ctx, loaded, execution); err != nil {
+	service.selectYard(execution, loaded)
+	if err := service.bindTeardownOwner(ctx, loaded, execution); err != nil {
 		return err
 	}
-	incusPort, _ := cli.statusPorts()
-	incusState, err := incusPort.ReconcileState(
+	incusState, err := service.Incus.ReconcileState(
 		ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName,
 		loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"],
 		loaded.Context.IncusBridge,
@@ -339,7 +244,7 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 	}
 	artifacts := domain.NameArtifacts(loaded.Context.Paths.OperatorHome, loaded.Context.Paths.DataHome, loaded.Context.YardName)
 	paths := append([]string{loaded.Context.Paths.StateDir, artifacts.SSHSnippet}, artifacts.SpaceCache...)
-	definitions, err := profile.Load(cli.options.RepositoryRoot)
+	definitions, err := profile.Load(service.RepositoryRoot)
 	if err != nil {
 		return err
 	}
@@ -359,13 +264,13 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 	if execution.full && (execution.Assessed || execution.resumed) {
 		registered = execution.contexts()
 	}
-	snapshot, err := cli.captureTeardownSnapshot(ctx, loaded, incusState, paths, registered)
+	snapshot, err := service.captureTeardownSnapshot(ctx, loaded, incusState, paths, registered)
 	if err != nil {
 		return err
 	}
 	if !execution.full {
 		owners := []string{"relay"}
-		others, err := incusPort.ListInstances(ctx)
+		others, err := service.Incus.ListInstances(ctx)
 		if err != nil {
 			return err
 		}
@@ -381,15 +286,15 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 				execution.changed = true
 			}
 		}
-		managedNeighbor := reconcileruntime.HasOtherRegisteredLocalYard(loaded.Context.YardName, snapshot.Registered)
+		managedNeighbor := ports.HasOtherRegisteredLocalYard(loaded.Context.YardName, snapshot.Registered)
 		for _, instance := range others {
 			managedNeighbor = managedNeighbor || instance.Project != loaded.Context.IncusProject && instance.Config["user.subyard.managed"] == "true"
 		}
 		if !managedNeighbor {
 			owners = append(owners, "power")
 		}
-		installation := uninstall.Installation{DataHome: loaded.Context.Paths.DataHome, ConfigHome: loaded.Context.Paths.ConfigHome, RuntimeRoot: firstNonempty(loaded.Environment["YARD_RUNTIME_ROOT"], filepath.Join(loaded.Context.Paths.DataHome, "runtime")), OperatorUID: uint32(os.Getuid())}
-		snapshot.Services, err = cli.captureCoreServices(loaded, uninstall.RecoveryPlan{Installation: installation, Yards: []uninstall.RecoveryYard{{Context: loaded.Context, Snapshot: snapshot}}}, owners, loaded.Context.SSHPort, uninstall.ProducerEvidence{})
+		installation := uninstall.Installation{DataHome: loaded.Context.Paths.DataHome, ConfigHome: loaded.Context.Paths.ConfigHome, RuntimeRoot: cmp.Or(loaded.Environment["YARD_RUNTIME_ROOT"], filepath.Join(loaded.Context.Paths.DataHome, "runtime")), OperatorUID: uint32(os.Getuid())}
+		snapshot.Services, err = service.captureCoreServices(loaded, uninstall.RecoveryPlan{Installation: installation, Yards: []uninstall.RecoveryYard{{Context: loaded.Context, Snapshot: snapshot}}}, owners, loaded.Context.SSHPort, uninstall.ProducerEvidence{})
 		if err != nil {
 			return err
 		}
@@ -471,11 +376,11 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 	if execution.revokeAgent && snapshot.Agent.State != "locked" {
 		execution.changed = true
 	}
-	service := cli.networkService([]domain.Context{loaded.Context})
-	if service == nil {
+	network := service.Network([]domain.Context{loaded.Context})
+	if network == nil {
 		return errors.New("Incus network policy adapter is required for teardown")
 	}
-	removal, err := service.PrepareRemoval(ctx, networkYard(loaded.Context))
+	removal, err := network.PrepareRemoval(ctx, yardnetwork.ContextYard(loaded.Context))
 	if err != nil {
 		return err
 	}
@@ -492,7 +397,7 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 	return nil
 }
 
-func (cli *CLI) prepareTeardownPrivileges(ctx context.Context, execution *teardownExecution, diagnostics io.Writer) error {
+func (service *teardownService) prepareTeardownPrivileges(ctx context.Context, execution *teardownExecution, diagnostics io.Writer) error {
 	needsRoot := execution.physicalChanged
 	if execution.full {
 		needsRoot = len(execution.Services) > 0 || len(execution.Shared) > 0 || len(execution.Yards) > 0
@@ -503,8 +408,8 @@ func (cli *CLI) prepareTeardownPrivileges(ctx context.Context, execution *teardo
 			}
 		}
 	}
-	if needsRoot && cli.options.AdapterRunner == nil {
-		if err := cli.prepareSudoPrivileges(ctx, diagnostics, cli.effectiveUID(), "teardown"); err != nil {
+	if needsRoot && service.NativeAdapters {
+		if err := service.PrepareSudo(ctx, diagnostics); err != nil {
 			return err
 		}
 	}
@@ -514,13 +419,13 @@ func (cli *CLI) prepareTeardownPrivileges(ctx context.Context, execution *teardo
 // teardownNetworkContexts are the yards whose network policy a teardown
 // changes. Full removal runs from its retained runtime copy, so their
 // contracts load from there.
-func (cli *CLI) teardownNetworkContexts(execution *teardownExecution) []domain.Context {
+func (service *teardownService) teardownNetworkContexts(execution *teardownExecution) []domain.Context {
 	if !execution.full {
 		return execution.snapshot().Registered
 	}
 	contexts := make([]domain.Context, 0, len(execution.Yards))
 	for _, yard := range execution.Yards {
-		contexts = append(contexts, cli.teardownLoaded(yard).Context)
+		contexts = append(contexts, service.teardownLoaded(yard).Context)
 	}
 	sort.Slice(contexts, func(i, j int) bool { return contexts[i].YardName < contexts[j].YardName })
 	return contexts
@@ -535,22 +440,22 @@ func (execution *teardownExecution) contexts() []domain.Context {
 	return contexts
 }
 
-func (cli *CLI) executeTeardown(ctx context.Context, orchestrator *application.Orchestrator, loaded config.Loaded, plan domain.OperationPlan, execution *teardownExecution, diagnostics io.Writer) (domain.AdapterResult, error) {
+func (service *teardownService) executeTeardown(ctx context.Context, orchestrator *application.Orchestrator, loaded config.Loaded, plan domain.OperationPlan, execution *teardownExecution, diagnostics io.Writer) (domain.AdapterResult, error) {
 	if execution == nil {
 		return domain.AdapterResult{}, errors.New("teardown execution is required")
 	}
 	if execution.full {
-		return cli.executeFullTeardown(ctx, orchestrator, loaded, plan, execution, diagnostics)
+		return service.executeFullTeardown(ctx, orchestrator, loaded, plan, execution, diagnostics)
 	}
-	if err := cli.observeTeardownExecution(ctx, loaded, execution); err != nil {
+	if err := service.observeTeardownExecution(ctx, loaded, execution); err != nil {
 		return domain.AdapterResult{}, err
 	}
-	if err := cli.prepareTeardownPrivileges(ctx, execution, diagnostics); err != nil {
+	if err := service.prepareTeardownPrivileges(ctx, execution, diagnostics); err != nil {
 		return domain.AdapterResult{}, err
 	}
-	result, err := cli.executeTeardownYards(ctx, orchestrator, loaded, plan, execution, diagnostics, nil, nil, nil)
+	result, err := service.executeTeardownYards(ctx, orchestrator, loaded, plan, execution, diagnostics, nil, nil, nil)
 	if err == nil && result.Status == "ok" && execution.resetConfig {
-		err = cli.resetTeardownConfiguration(ctx, loaded, execution)
+		err = service.resetTeardownConfiguration(ctx, loaded, execution)
 	}
 	if err == nil && result.Status == "ok" && !execution.keepData {
 		err = retireLegacyRecord(loaded.Context)
@@ -560,11 +465,11 @@ func (cli *CLI) executeTeardown(ctx context.Context, orchestrator *application.O
 
 // One driver owns all operation-wide preparation. The physical leaf never
 // re-enters public execution or acquires a second network/owner lock.
-func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, plan domain.OperationPlan, execution *teardownExecution, diagnostics io.Writer, before, after func() error, leaf func(string, map[string]string) error) (domain.AdapterResult, error) {
+func (service *teardownService) executeTeardownYards(ctx context.Context, orchestrator *application.Orchestrator, current config.Loaded, plan domain.OperationPlan, execution *teardownExecution, diagnostics io.Writer, before, after func() error, leaf func(string, map[string]string) error) (domain.AdapterResult, error) {
 	result := domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok"}
-	if execution.full && (len(execution.Yards) > 0 || len(execution.Shared) > 0) && cli.options.AdapterRunner == nil {
-		values := structuredCommandContext(current)
-		values["SUBYARD_DISPATCHER_PATH"] = cli.options.DispatcherPath
+	if execution.full && (len(execution.Yards) > 0 || len(execution.Shared) > 0) && service.NativeAdapters {
+		values := service.CommandContext(current)
+		values["SUBYARD_DISPATCHER_PATH"] = service.DispatcherPath
 		if err := leaf("prepare-lock", values); err != nil {
 			return result, err
 		}
@@ -580,13 +485,13 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 				}
 			}
 			if execution.full {
-				loaded := cli.teardownLoaded(yard)
-				if err := cli.observeTeardownYard(ctx, loaded, execution, false); err != nil {
+				loaded := service.teardownLoaded(yard)
+				if err := service.observeTeardownYard(ctx, loaded, execution, false); err != nil {
 					return err
 				}
-				values := structuredCommandContext(loaded)
+				values := service.CommandContext(loaded)
 				applyTeardownOwner(values, execution)
-				values["SUBYARD_DISPATCHER_PATH"] = cli.options.DispatcherPath
+				values["SUBYARD_DISPATCHER_PATH"] = service.DispatcherPath
 				payload, _ := json.Marshal(execution.liveSnapshot.Resources)
 				values["SUBYARD_TEARDOWN_INVENTORY"] = string(payload)
 				payload, _ = json.Marshal(ports.ArtifactBindings(yard.Snapshot.Artifacts))
@@ -602,13 +507,13 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 			}
 		}
 		for _, yard := range execution.Yards {
-			loaded := cli.teardownLoaded(yard)
-			if err := cli.observeTeardownYard(ctx, loaded, execution, false); err != nil {
+			loaded := service.teardownLoaded(yard)
+			if err := service.observeTeardownYard(ctx, loaded, execution, false); err != nil {
 				return err
 			}
-			applied, err := cli.applyTeardownYard(ctx, orchestrator, loaded, plan, execution, diagnostics)
+			applied, err := service.applyTeardownYard(ctx, orchestrator, loaded, plan, execution, diagnostics)
 			if !execution.keepData && !errors.Is(err, domain.ErrPlanStale) {
-				err = cli.checkProjectRemoved(ctx, loaded.Context.IncusProject, err)
+				err = service.checkProjectRemoved(ctx, loaded.Context.IncusProject, err)
 			}
 			if err != nil {
 				return err
@@ -624,8 +529,8 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 			err = after()
 		}
 	} else {
-		service := cli.networkService(cli.teardownNetworkContexts(execution))
-		if service == nil {
+		network := service.Network(service.teardownNetworkContexts(execution))
+		if network == nil {
 			return result, errors.New("prepared network cleanup is required for teardown")
 		}
 		removals := make([]yardnetwork.RemovalPlan, 0, len(execution.Yards))
@@ -635,16 +540,16 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 			}
 			removals = append(removals, *yard.Network)
 		}
-		if cli.options.AdapterRunner == nil && service.ApplyEgressAsRoot == nil {
-			service.ApplyEgressAsRoot = warnOnEgressFailure(diagnostics, cli.applyEgressAsRoot)
+		if service.NativeAdapters && network.ApplyEgressAsRoot == nil {
+			network.ApplyEgressAsRoot = warnOnEgressFailure(diagnostics, service.ApplyEgress)
 		}
-		err = service.WithRemovals(ctx, removals, apply, after)
+		err = network.WithRemovals(ctx, removals, apply, after)
 	}
 	if err == nil {
 		for _, yard := range execution.Yards {
-			loaded := cli.teardownLoaded(yard)
-			execution.selectYard(loaded)
-			if err = cli.verifyTeardown(ctx, loaded, execution); err != nil {
+			loaded := service.teardownLoaded(yard)
+			service.selectYard(execution, loaded)
+			if err = service.verifyTeardown(ctx, loaded, execution); err != nil {
 				break
 			}
 		}
@@ -652,7 +557,7 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 	return result, err
 }
 
-func (cli *CLI) applyTeardownYard(
+func (service *teardownService) applyTeardownYard(
 	ctx context.Context,
 	orchestrator *application.Orchestrator,
 	loaded config.Loaded,
@@ -663,12 +568,12 @@ func (cli *CLI) applyTeardownYard(
 	if execution == nil {
 		return domain.AdapterResult{}, errors.New("teardown execution is required")
 	}
-	if err := cli.bindTeardownOwner(ctx, loaded, execution); err != nil {
+	if err := service.bindTeardownOwner(ctx, loaded, execution); err != nil {
 		return domain.AdapterResult{}, err
 	}
-	contextValues := structuredCommandContext(loaded)
+	contextValues := service.CommandContext(loaded)
 	applyTeardownOwner(contextValues, execution)
-	contextValues["SUBYARD_DISPATCHER_PATH"] = cli.options.DispatcherPath
+	contextValues["SUBYARD_DISPATCHER_PATH"] = service.DispatcherPath
 	inventory, err := json.Marshal(execution.liveSnapshot.Resources)
 	if err != nil {
 		return domain.AdapterResult{}, err
@@ -696,11 +601,11 @@ func (cli *CLI) applyTeardownYard(
 		contextValues["SUBYARD_TEARDOWN_SERVICES"] = string(services)
 	}
 	if execution.full {
-		if err := execution.bindFullPlanContext(cli, contextValues); err != nil {
+		if err := service.bindFullPlanContext(execution, contextValues); err != nil {
 			return domain.AdapterResult{}, err
 		}
 	}
-	if execution.physicalChanged && cli.sudoPreauthorized() {
+	if execution.physicalChanged && service.SudoPreauthorized() {
 		contextValues["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
 	}
 	if execution.keepData {
@@ -714,7 +619,7 @@ func (cli *CLI) applyTeardownYard(
 	}
 	yards := execution.snapshot().Registered
 	contextValues["SUBYARD_TEARDOWN_KEEP_SHARED"] = "0"
-	if !execution.full && reconcileruntime.HasOtherRegisteredLocalYard(loaded.Context.YardName, yards) {
+	if !execution.full && ports.HasOtherRegisteredLocalYard(loaded.Context.YardName, yards) {
 		contextValues["SUBYARD_TEARDOWN_KEEP_SHARED"] = "1"
 	}
 	contextValues["SUBYARD_TEARDOWN_FULL"] = "0"
@@ -729,32 +634,21 @@ func (cli *CLI) applyTeardownYard(
 	var result domain.AdapterResult
 	var stderr string
 	if !execution.physicalChanged {
-		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok"}, cli.retireTornDownActivationPending(loaded)
+		return domain.AdapterResult{Schema: domain.AdapterProtocolSchema, OperationID: plan.OperationID, Status: "ok"}, service.RetirePending(loaded)
 	}
 	result, stderr, err = orchestrator.RunAdapter(ctx, plan, request, nil)
 	if err == nil && result.Status != "ok" {
 		err = errors.New("physical teardown did not succeed")
 	}
-	writeAdapterDiagnostics(diagnostics, stderr)
-	var exit *exec.ExitError
+	service.Diagnostics(diagnostics, stderr)
+	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) && exit.ExitCode() == ports.TeardownPlanStaleExitCode {
 		err = fmt.Errorf("%w: teardown artifact changed before deletion", domain.ErrPlanStale)
 	}
 	if err == nil {
-		err = cli.retireTornDownActivationPending(loaded)
+		err = service.RetirePending(loaded)
 	}
 	return result, err
-}
-
-// A removed yard has no runtime left to wait for its init.
-func (cli *CLI) retireTornDownActivationPending(loaded config.Loaded) error {
-	if loaded.Context.AccessKind != domain.AccessLocal {
-		return nil
-	}
-	if err := removeYardActivationPendingRecords(loaded.Context.Paths.ConfigHome, loaded.Context.YardName, cli.yardScopedRuntimeIDs()); err != nil {
-		return fmt.Errorf("retire pending activation records of the removed yard: %w", err)
-	}
-	return nil
 }
 
 // warnOnEgressFailure applies the host egress rules after a removal. The

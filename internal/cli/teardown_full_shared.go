@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,9 +23,8 @@ func fullOwnedConsumer(raw string, projects map[string]bool) bool {
 	return projects[parsed.Query().Get("project")]
 }
 
-func (cli *CLI) captureFullShared(ctx context.Context, execution *fullTeardown, knownProjects, legacyProjects map[string]bool) ([]uninstall.Tree, error) {
-	incus, _ := cli.statusPorts()
-	reader, ok := incus.(ports.InstallationSharedReader)
+func (service *teardownService) captureFullShared(ctx context.Context, execution *fullTeardown, knownProjects, legacyProjects map[string]bool) ([]uninstall.Tree, error) {
+	reader, ok := service.Incus.(ports.InstallationSharedReader)
 	if !ok {
 		if len(execution.Yards) == 0 {
 			return nil, nil
@@ -60,7 +60,7 @@ func (cli *CLI) captureFullShared(ctx context.Context, execution *fullTeardown, 
 			continue
 		}
 		storagePaths[yard.Context.Paths.StoragePath] = true
-		resources, err := reader.InstallationSharedInventory(ctx, firstNonempty(yard.Environment["STORAGE_POOL"], yard.Environment["SRV_POOL"]), yard.Context.IncusBridge)
+		resources, err := reader.InstallationSharedInventory(ctx, cmp.Or(yard.Environment["STORAGE_POOL"], yard.Environment["SRV_POOL"]), yard.Context.IncusBridge)
 		if err != nil {
 			return nil, err
 		}

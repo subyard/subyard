@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -263,4 +264,37 @@ type InstallationProject struct {
 // validating the rest of their ownership metadata.
 type InstallationProjectReader interface {
 	InstallationProjects(context.Context) ([]InstallationProject, error)
+}
+
+// RetainsShared reports whether a teardown of yard current keeps the shared
+// bridge, pool and host profile: another local yard is registered, the saved
+// network policy binds the yard to an address on the bridge, an Incus
+// instance survives, or anything but the default profile uses the bridge or
+// pool among resources.
+func RetainsShared(current string, registered []domain.Context, bound bool, survivors int, resources []TeardownResource) bool {
+	if bound || survivors != 0 || HasOtherRegisteredLocalYard(current, registered) {
+		return true
+	}
+	for _, resource := range resources {
+		if resource.Kind == "pool" || resource.Kind == "network" {
+			for _, consumer := range resource.UsedBy {
+				if !strings.HasPrefix(consumer, "/1.0/profiles/default") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// HasOtherRegisteredLocalYard reports a registered local yard other than
+// current and the default yard.
+func HasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
+	for _, yard := range yards {
+		if yard.AccessKind == domain.AccessLocal &&
+			yard.YardName != "default" && yard.YardName != current {
+			return true
+		}
+	}
+	return false
 }

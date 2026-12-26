@@ -1,13 +1,13 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/uninstall"
@@ -17,8 +17,8 @@ import (
 // binds the exact data root; the persisted registration and sealed original
 // runtime supply the remaining provenance. Every project resource is checked:
 // proving one instance never approves unrelated neighbors or custom volumes.
-func (cli *CLI) inspectLegacyFullYardProvenance(ctx context.Context, loaded config.Loaded, installation uninstall.Installation) error {
-	if err := releaseruntime.VerifyLegacyUninstallSource(ctx, installation.RuntimeRoot); err != nil {
+func (service *teardownService) inspectLegacyFullYardProvenance(ctx context.Context, loaded config.Loaded, installation uninstall.Installation) error {
+	if err := service.Provenance.VerifyLegacySource(ctx, installation.RuntimeRoot); err != nil {
 		return err
 	}
 	return readLegacyFullRegistration(installation.ConfigHome, loaded.Context.YardName)
@@ -82,7 +82,7 @@ func validateLegacyFullYard(loaded config.Loaded, installation uninstall.Install
 	if len(state.ProfileConfig) != 0 || len(state.ProfileDevices) != 2 {
 		return errors.New("legacy default profile has unrelated configuration or devices")
 	}
-	rootPool := firstNonempty(loaded.Environment["ROOT_POOL"], loaded.Environment["SRV_POOL"])
+	rootPool := cmp.Or(loaded.Environment["ROOT_POOL"], loaded.Environment["SRV_POOL"])
 	expected := map[string]map[string]string{
 		"root":                    {"type": "disk", "path": "/", "pool": rootPool},
 		"eth0":                    {"type": "nic", "network": loaded.Context.IncusBridge},

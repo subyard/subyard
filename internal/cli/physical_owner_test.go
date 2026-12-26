@@ -130,8 +130,8 @@ func TestTeardownPhysicalOwnerPersistsAndRejectsChangedBaseline(t *testing.T) {
 	loaded.Environment["ENVIRONMENT_PROFILES"] = ""
 	cli.options.InitPlatform = platform
 	execution := &teardownExecution{}
-	execution.selectYard(loaded)
-	if err := cli.bindTeardownOwner(context.Background(), loaded, execution); err != nil {
+	cli.teardown().selectYard(execution, loaded)
+	if err := cli.teardown().bindTeardownOwner(context.Background(), loaded, execution); err != nil {
 		t.Fatal(err)
 	}
 	values := structuredCommandContext(loaded)
@@ -141,17 +141,17 @@ func TestTeardownPhysicalOwnerPersistsAndRejectsChangedBaseline(t *testing.T) {
 	}
 	before := execution.binding()
 	platform.settings["DEV_USER"] = "replacement"
-	if err := cli.bindTeardownOwner(context.Background(), loaded, execution); !errors.Is(err, domain.ErrPlanStale) || execution.binding() != before {
+	if err := cli.teardown().bindTeardownOwner(context.Background(), loaded, execution); !errors.Is(err, domain.ErrPlanStale) || execution.binding() != before {
 		t.Fatalf("teardown owner race: %v", err)
 	}
 	platform.settings["DEV_USER"] = "dev"
 	platform.profiles = nil
-	if err := cli.bindTeardownOwner(context.Background(), loaded, execution); !errors.Is(err, domain.ErrPlanStale) || execution.binding() != before {
+	if err := cli.teardown().bindTeardownOwner(context.Background(), loaded, execution); !errors.Is(err, domain.ErrPlanStale) || execution.binding() != before {
 		t.Fatalf("teardown profile race: %v", err)
 	}
 	delete(execution.activeYard.Environment, teardownOwnerProfiles)
 	legacyBinding := execution.binding()
-	if err := cli.bindTeardownOwner(context.Background(), loaded, execution); err != nil || execution.binding() != legacyBinding {
+	if err := cli.teardown().bindTeardownOwner(context.Background(), loaded, execution); err != nil || execution.binding() != legacyBinding {
 		t.Fatalf("legacy teardown gained unapproved profile projection: %v", err)
 	}
 	legacy := map[string]string{"ENVIRONMENT_PROFILES": "legacy-selection"}
@@ -162,7 +162,7 @@ func TestTeardownPhysicalOwnerPersistsAndRejectsChangedBaseline(t *testing.T) {
 	// Existing cleanup continues once the original guest is gone.
 	incus := cli.options.Incus.(*testkit.Incus)
 	delete(incus.Instances, loaded.Context.IncusProject+"/"+loaded.Context.YardInstanceName)
-	if err := cli.bindTeardownOwner(context.Background(), loaded, execution); err != nil {
+	if err := cli.teardown().bindTeardownOwner(context.Background(), loaded, execution); err != nil {
 		t.Fatal(err)
 	}
 }

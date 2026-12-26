@@ -101,7 +101,7 @@ func TestTeardownBindsUnusedDockerMask(t *testing.T) {
 				incus.Instances["neighbor"] = ports.InstanceInfo{Project: "peer", Status: "Stopped", Devices: devices}
 			}
 			execution := &teardownExecution{keepData: test.keepData}
-			if err := program.observeTeardownExecution(context.Background(), loaded, execution); err != nil {
+			if err := program.teardown().observeTeardownExecution(context.Background(), loaded, execution); err != nil {
 				t.Fatal(err)
 			}
 			artifacts := execution.snapshot().Artifacts
@@ -128,7 +128,7 @@ func TestFullTeardownSnapshotCanonicalizesNativePartialPeers(t *testing.T) {
 	for _, name := range order {
 		execution.Yards = append(execution.Yards, uninstall.RecoveryYard{Context: domain.Context{YardName: name}})
 	}
-	fresh, err := program.captureTeardownSnapshot(context.Background(), loaded, incus.Reconcile, nil, execution.contexts())
+	fresh, err := program.teardown().captureTeardownSnapshot(context.Background(), loaded, incus.Reconcile, nil, execution.contexts())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 			}
 			program.options.Incus = fake
 			execution := &fullTeardown{}
-			err := program.observeFullTeardown(context.Background(), loaded, execution)
+			err := program.teardown().observeFullTeardown(context.Background(), loaded, execution)
 			if kind == "adopted" {
 				if err != nil {
 					t.Fatal(err)
@@ -335,7 +335,7 @@ func TestFullTeardownClassifiesNativeOwnershipBeforeDestructiveInventory(t *test
 					incusFake := newFixture(t, withCommands("incus"))
 					bin := incusFake.Bin
 					incusFake.Exec().On(testkit.Match{Tool: "incus", Args: []string{"query", "/1.0/profiles/default?project=native-partial"}}, testkit.Reply{Stdout: string(partialProfile)})
-					values := structuredCommandContext(program.teardownLoaded(yard))
+					values := structuredCommandContext(program.teardown().teardownLoaded(yard))
 					payload, _ := json.Marshal(yard.Snapshot.Resources)
 					engine, err := os.Executable()
 					if err != nil {
@@ -559,7 +559,7 @@ func TestTeardownLegacySourceInventoryRetainsExactShellPaths(t *testing.T) {
 				testkit.WriteFile(t, filepath.Join(directory, name), []byte(value+"\n"), 0600)
 			}
 			program := &CLI{options: Options{RepositoryRoot: filepath.Join(root, "source")}, env: map[string]string{}}
-			saved, err := program.discoverLegacyInstallation(config.Loaded{Context: domain.Context{Paths: domain.RuntimePaths{DataHome: data, ConfigHome: configHome, OperatorHome: root}}})
+			saved, err := program.teardown().discoverLegacyInstallation(config.Loaded{Context: domain.Context{Paths: domain.RuntimePaths{DataHome: data, ConfigHome: configHome, OperatorHome: root}}})
 			if kind == "foreign-record" {
 				if err == nil {
 					t.Fatal("foreign recorded configuration root adopted")
@@ -610,7 +610,7 @@ func TestTeardownBatchUsesOneApprovedYardSetAndOneLock(t *testing.T) {
 		if err := os.Chmod(loaded.Context.Paths.StateDir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := program.observeTeardownExecution(ctx, loaded, execution); err != nil {
+		if err := program.teardown().observeTeardownExecution(ctx, loaded, execution); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -647,7 +647,7 @@ func TestTeardownBatchUsesOneApprovedYardSetAndOneLock(t *testing.T) {
 	}
 	orchestrator := &application.Orchestrator{Runner: runner, Clock: wallClock{}}
 	plan := confirmedAdapterFixture(t, orchestrator, domain.OperationPlan{OperationID: "batch"})
-	_, err = program.executeTeardownYards(ctx, orchestrator, first, plan, execution, io.Discard, func() error { before = true; return nil }, nil, leaf)
+	_, err = program.teardown().executeTeardownYards(ctx, orchestrator, first, plan, execution, io.Discard, func() error { before = true; return nil }, nil, leaf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -682,7 +682,7 @@ func TestLifecycleOnlyManagedPathsWaitForInstallationCleanup(t *testing.T) {
 			}
 			execution := &teardownExecution{full: full, revokeAgent: true}
 			ctx := context.Background()
-			if err := program.observeTeardownExecution(ctx, loaded, execution); err != nil {
+			if err := program.teardown().observeTeardownExecution(ctx, loaded, execution); err != nil {
 				t.Fatal(err)
 			}
 			execution.Assessed = true
@@ -717,7 +717,7 @@ func TestLifecycleOnlyManagedPathsWaitForInstallationCleanup(t *testing.T) {
 			leaf := func(string, map[string]string) error { return nil }
 			orchestrator := &application.Orchestrator{Runner: runner, Clock: wallClock{}}
 			plan := confirmedAdapterFixture(t, orchestrator, domain.OperationPlan{OperationID: "lifecycle-path"})
-			_, err = program.executeTeardownYards(ctx, orchestrator, loaded, plan, execution, io.Discard, nil, nil, leaf)
+			_, err = program.teardown().executeTeardownYards(ctx, orchestrator, loaded, plan, execution, io.Discard, nil, nil, leaf)
 			if err != nil {
 				t.Fatal("common yard executor must finish before installation file cleanup", err)
 			}
@@ -872,7 +872,7 @@ func TestFullTeardownLoadsNetworkYardsFromItsRuntime(t *testing.T) {
 	yards := []uninstall.RecoveryYard{{Context: original, Environment: loaded.Environment}}
 	execution := &teardownExecution{full: true}
 	execution.Yards = yards
-	contexts := program.teardownNetworkContexts(execution)
+	contexts := program.teardown().teardownNetworkContexts(execution)
 	if len(contexts) != 1 || contexts[0].Paths.ConfigDir != filepath.Join(program.options.RepositoryRoot, "config") {
 		t.Fatalf("full teardown network contexts = %+v", contexts)
 	}

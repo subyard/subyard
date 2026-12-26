@@ -31,10 +31,12 @@ import (
 	"github.com/Subyard/Subyard/internal/application/readiness"
 	"github.com/Subyard/Subyard/internal/application/resources"
 	"github.com/Subyard/Subyard/internal/application/sessions"
+	"github.com/Subyard/Subyard/internal/application/teardown"
 	"github.com/Subyard/Subyard/internal/application/yardstatus"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
+	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
 // Native builds the native ports of the CLI.
@@ -207,4 +209,17 @@ func (Native) OpenOwnerSession(ctx context.Context, destination, yard string, en
 		return nil, err
 	}
 	return session, nil
+}
+
+// TeardownProvenance reads what a sealed earlier release created.
+func (Native) TeardownProvenance() teardown.Provenance { return teardownProvenance{} }
+
+type teardownProvenance struct{}
+
+func (teardownProvenance) ProducerEvidence(ctx context.Context, runtimeRoot string) (uninstall.ProducerEvidence, error) {
+	return releaseruntime.HistoricalUninstallProducerEvidence(ctx, runtimeRoot)
+}
+
+func (teardownProvenance) VerifyLegacySource(ctx context.Context, runtimeRoot string) error {
+	return releaseruntime.VerifyLegacyUninstallSource(ctx, runtimeRoot)
 }

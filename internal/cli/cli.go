@@ -372,7 +372,7 @@ func (cli *CLI) mutationGateReleaseOptions() (migration.ReleaseOptions, bool, er
 		return migration.ReleaseOptions{}, false,
 			errors.New("mutation gate runtime root must be an absolute non-root path")
 	}
-	runtimeRoot = runtimeRootForRepository(cli.options.RepositoryRoot, filepath.Clean(runtimeRoot))
+	runtimeRoot = uninstall.RuntimeRootOf(cli.options.RepositoryRoot, filepath.Clean(runtimeRoot))
 	return migration.ReleaseOptions{
 		RegistryPath:   filepath.Join(cli.options.RepositoryRoot, "config", "migrations.json"),
 		RepositoryRoot: cli.options.RepositoryRoot,
@@ -1506,14 +1506,6 @@ func (cli *CLI) freshMigrationEnvironment(
 	}
 	environment["SUBYARD_REPOSITORY_ROOT"] = repositoryRoot
 	return environment
-}
-
-func runtimeRootForRepository(repositoryRoot, fallback string) string {
-	releases := filepath.Dir(filepath.Clean(repositoryRoot))
-	if filepath.Base(releases) == "releases" {
-		return filepath.Dir(releases)
-	}
-	return filepath.Clean(fallback)
 }
 
 func (cli *CLI) handlerEnvironment(name, arg0 string) map[string]string {

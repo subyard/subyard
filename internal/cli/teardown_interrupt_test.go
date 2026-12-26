@@ -168,7 +168,7 @@ func newFullTeardownCase(t *testing.T) *teardownCase {
 		t.Fatal(err)
 	}
 	approved := &fullTeardown{full: true, Assessed: true}
-	if err := test.fixture.New(Options{Incus: test.incus, NetworkPolicy: test.service}).observeTeardownYard(t.Context(), loaded, approved, false); err != nil {
+	if err := test.fixture.New(Options{Incus: test.incus, NetworkPolicy: test.service}).teardown().observeTeardownYard(t.Context(), loaded, approved, false); err != nil {
 		t.Fatal(err)
 	}
 	plan.Stage, plan.Yards = uninstall.RecoveryPrepared, approved.Yards

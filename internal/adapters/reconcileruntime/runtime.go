@@ -1243,7 +1243,7 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 		return err
 	}
 	keepShared := "0"
-	if RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, 0, nil) {
+	if ports.RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, 0, nil) {
 		keepShared = "1"
 	}
 	services := runtime.TeardownServices
@@ -1279,7 +1279,7 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sharedRetained := RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, len(survivors), remaining)
+	sharedRetained := ports.RetainsShared(runtime.Yard.YardName, runtime.powerYards(), bound, len(survivors), remaining)
 	for _, resource := range remaining {
 		index := slices.IndexFunc(runtime.TeardownResources, func(original ports.TeardownResource) bool {
 			return original.Kind == resource.Kind && original.Pool == resource.Pool && original.Name == resource.Name
@@ -1298,39 +1298,6 @@ func (runtime Runtime) Teardown(ctx context.Context) error {
 	}
 	return nil
 
-}
-
-// RetainsShared reports whether a teardown of yard current keeps the shared
-// bridge, pool and host profile: another local yard is registered, the saved
-// network policy binds the yard to an address on the bridge, an Incus
-// instance survives, or anything but the default profile uses the bridge or
-// pool among resources.
-func RetainsShared(current string, registered []domain.Context, bound bool, survivors int, resources []ports.TeardownResource) bool {
-	if bound || survivors != 0 || HasOtherRegisteredLocalYard(current, registered) {
-		return true
-	}
-	for _, resource := range resources {
-		if resource.Kind == "pool" || resource.Kind == "network" {
-			for _, consumer := range resource.UsedBy {
-				if !strings.HasPrefix(consumer, "/1.0/profiles/default") {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// HasOtherRegisteredLocalYard reports a registered local yard other than
-// current and the default yard.
-func HasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
-	for _, yard := range yards {
-		if yard.AccessKind == domain.AccessLocal &&
-			yard.YardName != "default" && yard.YardName != current {
-			return true
-		}
-	}
-	return false
 }
 
 func (runtime Runtime) powerImportsConverged(ctx context.Context) (bool, error) {

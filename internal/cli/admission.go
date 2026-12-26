@@ -278,7 +278,7 @@ func (cli *CLI) admitTeardownInvocation(inv *invocation) (code int, done bool) {
 	}
 	if execution.full {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
-		if root := runtimeRootForRepository(cli.options.RepositoryRoot, ""); root != "" {
+		if root := uninstall.RuntimeRootOf(cli.options.RepositoryRoot, ""); root != "" {
 			if own, readErr := uninstall.ReadInstallationFile(filepath.Join(root, uninstall.ManifestName), "", uint32(os.Getuid())); readErr == nil {
 				home = own.DataHome
 			}

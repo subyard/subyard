@@ -91,7 +91,7 @@ incus() {
 func TestTeardownArtifactBindingIncludesOwnership(t *testing.T) {
 	path := filepath.Join(testkit.TempDir(t), "owned")
 	testkit.WriteFile(t, path, []byte("protected"), 0600)
-	current, err := teardownArtifactBinding(path)
+	current, err := uninstall.ArtifactBinding(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestTeardownStateHelperPreservesCanonicalBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			binding, err := teardownArtifactBinding(path)
+			binding, err := uninstall.ArtifactBinding(path)
 			if err != nil {
 				t.Fatal(err)
 			}

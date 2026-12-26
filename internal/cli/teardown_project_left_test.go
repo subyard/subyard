@@ -166,10 +166,10 @@ func TestFullTeardownFinishesAfterTheProjectWasLeft(t *testing.T) {
 			// The approved plan of the running uninstall.
 			approved := &fullTeardown{full: true, Assessed: true}
 			for _, target := range targets {
-				approved.selectYard(target)
+				fixture.New(Options{Incus: incus}).teardown().selectYard(approved, target)
 			}
 			for _, target := range targets {
-				if err := fixture.New(Options{Incus: incus, NetworkPolicy: &service}).observeTeardownYard(ctx, target, approved, false); err != nil {
+				if err := fixture.New(Options{Incus: incus, NetworkPolicy: &service}).teardown().observeTeardownYard(ctx, target, approved, false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -294,7 +294,7 @@ func TestTeardownFinishesAfterTheInstanceWasLeft(t *testing.T) {
 				}
 				orchestrator := &application.Orchestrator{Runner: runner, Clock: wallClock{}}
 				plan := confirmedAdapterFixture(t, orchestrator, domain.OperationPlan{OperationID: "instance-left"})
-				_, err = program.executeTeardown(t.Context(), orchestrator, loaded, plan, execution, io.Discard)
+				_, err = program.teardown().executeTeardown(t.Context(), orchestrator, loaded, plan, execution, io.Discard)
 				return err
 			}
 			if err := teardown(); !errors.Is(err, failure) {

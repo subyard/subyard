@@ -39,13 +39,6 @@ type initYardAdoption struct {
 
 func (execution *initExecution) adopting() bool { return execution.adoption != nil }
 
-// Releases before the removal of init --continue-legacy recorded consent to
-// reconcile an unmarked yard here. The record authorizes nothing by itself: it
-// proves that this installation initialized the yard, and is then removed.
-func legacyRecordPath(yard domain.Context) string {
-	return filepath.Join(yard.Paths.ConfigHome, "ownership", "legacy-continuations", yard.YardName+".json")
-}
-
 // checkLegacyRecord reports why record does not prove that owner initialized
 // exactly this native instance.
 func checkLegacyRecord(record config.PersistentFileSnapshot, yard domain.Context, hostID, instanceUUID string) error {
@@ -68,16 +61,6 @@ func checkLegacyRecord(record config.PersistentFileSnapshot, yard domain.Context
 		stored.Context.IncusProject != yard.IncusProject || stored.Context.YardInstanceName != yard.YardInstanceName ||
 		stored.Context.Paths.ConfigHome != yard.Paths.ConfigHome || stored.Context.Paths.DataHome != yard.Paths.DataHome {
 		return errors.New("it belongs to another owner or instance")
-	}
-	return nil
-}
-
-// retireLegacyRecord removes the record of a registered or deleted yard, also
-// one that cannot be read: it authorizes nothing there.
-func retireLegacyRecord(yard domain.Context) error {
-	path := legacyRecordPath(yard)
-	if err := config.RemovePersistentFile(yard.Paths.ConfigHome, path); err != nil {
-		return fmt.Errorf("remove the unused legacy continuation record %s: %w", path, err)
 	}
 	return nil
 }

@@ -406,7 +406,7 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		return errors.New("finish owner HostID rename recovery before hard cleanup")
 	}
 	if journal == nil {
-		baseline, err := cli.prepareResetTeardownBaseline(ctx, loaded)
+		baseline, err := cli.teardown().prepareResetTeardownBaseline(ctx, loaded)
 		if err != nil {
 			return err
 		}
@@ -790,7 +790,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 		if err := native.CheckYardBackupSource(ctx, journal.Native); err != nil {
 			return err
 		}
-		baseline, err := cli.prepareResetTeardownBaseline(ctx, loaded)
+		baseline, err := cli.teardown().prepareResetTeardownBaseline(ctx, loaded)
 		if err != nil {
 			return err
 		}
@@ -833,9 +833,9 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 				return errors.New("missing exact teardown checkpoint")
 			}
 			execution := &teardownExecution{RecoveryPlan: *journal.Reset, Assessed: true}
-			execution.selectYard(loaded)
+			cli.teardown().selectYard(execution, loaded)
 			baseline := &resetTeardownBaseline{loaded: loaded, execution: execution}
-			if err := baseline.check(ctx, cli); err != nil {
+			if err := baseline.check(ctx, cli.teardown()); err != nil {
 				return err
 			}
 			platform := cli.initPlatform(loaded, nil)
@@ -845,7 +845,7 @@ func (cli *CLI) applyHardCleanup(ctx context.Context, loaded config.Loaded, jour
 			if err := platform.Teardown(ctx); err != nil {
 				return err
 			}
-			if err := baseline.verify(ctx, cli); err != nil {
+			if err := baseline.verify(ctx, cli.teardown()); err != nil {
 				return err
 			}
 			return save("recreate")

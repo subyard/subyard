@@ -1,10 +1,10 @@
 package cli
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,9 +18,9 @@ import (
 // Legacy installation discovery uses the executing public runtime plus exact
 // entrypoint and migration records. It never treats an unrelated PATH command
 // or a similarly named directory as ownership.
-func (cli *CLI) discoverLegacyInstallation(current config.Loaded) (uninstall.Installation, error) {
+func (service *teardownService) discoverLegacyInstallation(current config.Loaded) (uninstall.Installation, error) {
 	uid := uint32(os.Getuid())
-	installation := uninstall.Installation{Schema: 1, OperatorUID: uid, DataHome: current.Context.Paths.DataHome, ConfigHome: current.Context.Paths.ConfigHome, RuntimeRoot: runtimeRootForRepository(cli.options.RepositoryRoot, filepath.Join(current.Context.Paths.DataHome, "runtime")), CacheRoot: firstNonempty(cli.env["YARD_RELEASE_CACHE"], filepath.Join(current.Context.Paths.DataHome, "releases"))}
+	installation := uninstall.Installation{Schema: 1, OperatorUID: uid, DataHome: current.Context.Paths.DataHome, ConfigHome: current.Context.Paths.ConfigHome, RuntimeRoot: uninstall.RuntimeRootOf(service.RepositoryRoot, filepath.Join(current.Context.Paths.DataHome, "runtime")), CacheRoot: cmp.Or(service.Environment["YARD_RELEASE_CACHE"], filepath.Join(current.Context.Paths.DataHome, "releases"))}
 	record := filepath.Join(installation.DataHome, "recovery", "pre-go-source")
 	read := func(name string) (string, error) {
 		path := filepath.Join(record, name)
@@ -84,9 +84,9 @@ func (cli *CLI) discoverLegacyInstallation(current config.Loaded) (uninstall.Ins
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return installation, err
 	} else {
-		launcher, err := exec.LookPath(cli.options.Program)
+		launcher, err := service.LookPath(service.Program)
 		if err != nil || !filepath.IsAbs(launcher) {
-			launcher, err = exec.LookPath("yard")
+			launcher, err = service.LookPath("yard")
 		}
 		if err == nil {
 			target, readErr := os.Readlink(launcher)
@@ -95,7 +95,7 @@ func (cli *CLI) discoverLegacyInstallation(current config.Loaded) (uninstall.Ins
 				if !filepath.IsAbs(resolved) {
 					resolved = filepath.Join(filepath.Dir(launcher), resolved)
 				}
-				if filepath.Clean(resolved) == filepath.Join(cli.options.RepositoryRoot, "bin", "yard") || filepath.Clean(resolved) == filepath.Join(installation.RuntimeRoot, "current", "bin", "yard") {
+				if filepath.Clean(resolved) == filepath.Join(service.RepositoryRoot, "bin", "yard") || filepath.Clean(resolved) == filepath.Join(installation.RuntimeRoot, "current", "bin", "yard") {
 					installation.BinDir = filepath.Dir(launcher)
 				}
 			}

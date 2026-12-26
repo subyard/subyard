@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
@@ -52,7 +53,7 @@ func (cli *CLI) yardRenames(home, data, operatorHome string) yards.Renames {
 			return core, resource
 		},
 		ProfileServices: func(loaded config.Loaded) yards.ProfileServices { return cli.profileRuntime(loaded) },
-		ArtifactBinding: teardownArtifactBinding,
+		ArtifactBinding: uninstall.ArtifactBinding,
 		Network:         cli.yardRenameNetwork,
 		Credentials:     cli.yardCredentials,
 		PersistTransfers: func(loaded config.Loaded) (yards.PendingPersistReader, bool) {

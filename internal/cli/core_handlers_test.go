@@ -735,7 +735,7 @@ func TestObserveTeardownExecutionDetectsOwnedTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 			execution := &teardownExecution{}
-			if err := program.observeTeardownExecution(context.Background(), loaded, execution); err != nil {
+			if err := program.teardown().observeTeardownExecution(context.Background(), loaded, execution); err != nil {
 				t.Fatal(err)
 			}
 			if execution.changed != test.changed {

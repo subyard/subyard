@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Subyard/Subyard/internal/adapters/incusclient"
-	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	appoperation "github.com/Subyard/Subyard/internal/application/operation"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -25,41 +24,15 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
-func (prepared *preparedCommand) bindFullInstallation() error {
-	if prepared.CLI.fullTeardownRecovery == "" {
-		actualRuntime := runtimeRootForRepository(prepared.CLI.options.RepositoryRoot, "")
-		if actualRuntime != "" {
-			self, readErr := uninstall.ReadInstallationFile(filepath.Join(actualRuntime, uninstall.ManifestName), "", uint32(os.Getuid()))
-			if readErr == nil {
-				for name, value := range map[string]string{"SUBYARD_HOME": self.DataHome, "SUBYARD_CONFIG_HOME": self.ConfigHome} {
-					if explicit := prepared.CLI.baseEnv[name]; explicit != "" && explicit != value {
-						return config.OwnerMetadataError(filepath.Join(actualRuntime, uninstall.ManifestName), "full uninstall installation "+name, "selects another installation; run full removal from its own launcher", name+": stored="+config.QuoteMetadataPath(value)+", current="+config.QuoteMetadataPath(explicit), nil)
-					}
-					prepared.CLI.env[name] = value
-				}
-				prepared.CLI.env["YARD_RUNTIME_ROOT"] = self.RuntimeRoot
-				loaded, loadErr := prepared.CLI.loadContext(prepared.Loaded.Context.YardName)
-				if loadErr != nil {
-					return loadErr
-				}
-				prepared.Loaded = loaded
-			} else if !uninstall.InstallationAbsent(readErr) {
-				return readErr
-			}
-		}
-	}
-	return nil
-}
-
-func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, execution *fullTeardown) error {
+func (service *teardownService) observeFullTeardown(ctx context.Context, current config.Loaded, execution *fullTeardown) error {
 	execution.full, execution.revokeAgent = true, true
 	installation, err := uninstall.ReadInstallation(current.Context.Paths.DataHome, uint32(os.Getuid()))
 	if uninstall.InstallationAbsent(err) {
-		runtimeRoot := runtimeRootForRepository(cli.options.RepositoryRoot, firstNonempty(current.Environment["YARD_RUNTIME_ROOT"], filepath.Join(current.Context.Paths.DataHome, "runtime")))
+		runtimeRoot := uninstall.RuntimeRootOf(service.RepositoryRoot, cmp.Or(current.Environment["YARD_RUNTIME_ROOT"], filepath.Join(current.Context.Paths.DataHome, "runtime")))
 		installation, err = uninstall.ReadInstallationFile(filepath.Join(runtimeRoot, uninstall.ManifestName), current.Context.Paths.DataHome, uint32(os.Getuid()))
 	}
 	if uninstall.InstallationAbsent(err) {
-		installation, err = cli.discoverLegacyInstallation(current)
+		installation, err = service.discoverLegacyInstallation(current)
 	}
 	if err != nil {
 		return err
@@ -90,16 +63,16 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	if installation.ConfigHome != current.Context.Paths.ConfigHome {
 		return config.OwnerMetadataError("", "full uninstall installation", "config root differs from the recorded installation", "configHome: stored="+config.QuoteMetadataPath(installation.ConfigHome)+", current="+config.QuoteMetadataPath(current.Context.Paths.ConfigHome), nil)
 	}
-	if runtimeRootForRepository(cli.options.RepositoryRoot, installation.RuntimeRoot) != installation.RuntimeRoot {
-		return config.OwnerMetadataError("", "full uninstall installation", "the executing runtime belongs to a different recorded installation", "runtimeRoot: stored="+config.QuoteMetadataPath(installation.RuntimeRoot)+", current="+config.QuoteMetadataPath(runtimeRootForRepository(cli.options.RepositoryRoot, installation.RuntimeRoot)), nil)
+	if uninstall.RuntimeRootOf(service.RepositoryRoot, installation.RuntimeRoot) != installation.RuntimeRoot {
+		return config.OwnerMetadataError("", "full uninstall installation", "the executing runtime belongs to a different recorded installation", "runtimeRoot: stored="+config.QuoteMetadataPath(installation.RuntimeRoot)+", current="+config.QuoteMetadataPath(uninstall.RuntimeRootOf(service.RepositoryRoot, installation.RuntimeRoot)), nil)
 	}
 	if execution.Assessed {
 		if appoperation.StateDigest(execution.Installation) != appoperation.StateDigest(installation) {
 			return domain.ErrPlanStale
 		}
 		for _, yard := range execution.Yards {
-			loaded := cli.teardownLoaded(yard)
-			if err := cli.observeTeardownExecution(ctx, loaded, execution); err != nil {
+			loaded := service.teardownLoaded(yard)
+			if err := service.observeTeardownExecution(ctx, loaded, execution); err != nil {
 				return err
 			}
 		}
@@ -120,7 +93,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		}
 		for _, service := range execution.Services {
 			for _, artifact := range service.Artifacts {
-				binding, err := teardownArtifactBinding(artifact.Path)
+				binding, err := uninstall.ArtifactBinding(artifact.Path)
 				if err != nil {
 					return err
 				}
@@ -132,8 +105,8 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		return nil
 	}
 	execution.Installation = installation
-	original, _ := releaseruntime.HistoricalUninstallProducerEvidence(ctx, installation.RuntimeRoot)
-	execution.Services, err = cli.captureCoreServices(current, uninstall.RecoveryPlan{Installation: installation}, []string{"power", "keys"}, 0, original)
+	original, _ := service.Provenance.ProducerEvidence(ctx, installation.RuntimeRoot)
+	execution.Services, err = service.captureCoreServices(current, uninstall.RecoveryPlan{Installation: installation}, []string{"power", "keys"}, 0, original)
 	if err != nil {
 		return err
 	}
@@ -160,7 +133,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 				if target != "" && !filepath.IsAbs(target) {
 					target = filepath.Clean(filepath.Join(installation.BinDir, target))
 				}
-				if len(tree.Entries) != 1 || tree.Entries[0].UID != installation.OperatorUID || (target != filepath.Join(installation.RuntimeRoot, "current", "bin", "yard") && target != filepath.Join(cli.options.RepositoryRoot, "bin", "yard")) {
+				if len(tree.Entries) != 1 || tree.Entries[0].UID != installation.OperatorUID || (target != filepath.Join(installation.RuntimeRoot, "current", "bin", "yard") && target != filepath.Join(service.RepositoryRoot, "bin", "yard")) {
 					return fmt.Errorf("full uninstall launcher has unknown or foreign ownership: %s", path)
 				}
 			}
@@ -185,11 +158,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	if err != nil {
 		return err
 	}
-	incusPort, _ := cli.statusPorts()
-	cold := false
-	if client, ok := incusPort.(*incusclient.Client); ok {
-		cold = client.LocalInstallationAbsent()
-	}
+	cold := ports.LocalInstallationAbsent(service.Incus)
 	if cold && len(names) > 1 {
 		return errors.New("registered yards remain but Incus ownership cannot be inspected; restore Incus before full removal")
 	}
@@ -197,10 +166,10 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		names = nil
 	}
 	roots := []string{installation.DataHome, installation.ConfigHome, installation.CacheRoot}
-	protected := append([]string{cli.options.RepositoryRoot}, execution.PreservedRoots...)
+	protected := append([]string{service.RepositoryRoot}, execution.PreservedRoots...)
 	// The running installed release is removed last; a user source checkout
 	// remains protected even when it happens to overlap a configured root.
-	if strings.HasPrefix(cli.options.RepositoryRoot, installation.RuntimeRoot+"/releases/") {
+	if strings.HasPrefix(service.RepositoryRoot, installation.RuntimeRoot+"/releases/") {
 		protected = nil
 	}
 	source, exists, err := configsync.ReadSourceRecord(installation.ConfigHome)
@@ -215,7 +184,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	installationYards := []ports.InstallationYard{}
 	admittedProjects := map[string]bool{}
 	unprovenProjects := map[string]bool{}
-	if reader, ok := incusPort.(ports.InstallationYardReader); ok {
+	if reader, ok := service.Incus.(ports.InstallationYardReader); ok {
 		installationYards, err = reader.InstallationYards(ctx)
 		if err != nil {
 			return err
@@ -240,7 +209,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 			}
 		}
 	}
-	ownedSources := []string{current.Context.YardName, firstNonempty(current.Environment["E2E_BROKER_SOURCE"], current.Context.YardName)}
+	ownedSources := []string{current.Context.YardName, cmp.Or(current.Environment["E2E_BROKER_SOURCE"], current.Context.YardName)}
 	addYard := func(loaded config.Loaded) error {
 		if loaded.Context.AccessKind == domain.AccessRemote {
 			return nil
@@ -255,7 +224,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		}
 		legacy := false
 		if !admittedProjects[loaded.Context.IncusProject] && !cold {
-			native, err := incusPort.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge)
+			native, err := service.Incus.ReconcileState(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName, loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Context.IncusBridge)
 			if err != nil {
 				return err
 			}
@@ -264,14 +233,14 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 				if _, err := os.Lstat(legacyRecordPath(loaded.Context)); !errors.Is(err, os.ErrNotExist) {
 					return fmt.Errorf("project %s is not registered to this installation but has a legacy continuation record; run yard -Y %s init to register it, then repeat full removal", loaded.Context.IncusProject, loaded.Context.YardName)
 				}
-				if err := cli.inspectLegacyFullYardProvenance(ctx, loaded, installation); err != nil {
+				if err := service.inspectLegacyFullYardProvenance(ctx, loaded, installation); err != nil {
 					return fmt.Errorf("project %s has no exact installation ownership: %w; preserve its resources and restore proven ownership before full removal", loaded.Context.IncusProject, err)
 				}
 				legacy = true
 			}
 		}
-		ownedSources = append(ownedSources, loaded.Context.YardName, firstNonempty(loaded.Environment["E2E_BROKER_SOURCE"], loaded.Context.YardName))
-		if err := cli.observeTeardownExecution(ctx, loaded, execution); err != nil {
+		ownedSources = append(ownedSources, loaded.Context.YardName, cmp.Or(loaded.Environment["E2E_BROKER_SOURCE"], loaded.Context.YardName))
+		if err := service.observeTeardownExecution(ctx, loaded, execution); err != nil {
 			return err
 		}
 		if legacy {
@@ -290,12 +259,12 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 				roots = append(roots, path)
 			}
 		}
-		credentials, err := cli.credentialRuntime(loaded)
+		initialized, err := service.CredentialsInitialized(loaded)
 		if err != nil {
 			return err
 		}
-		if credentials.Initialized() {
-			keyRoot := firstNonempty(loaded.Environment["SUBYARD_KEYS_ROOT"], filepath.Join(loaded.Context.Paths.ConfigHome, "keys"))
+		if initialized {
+			keyRoot := cmp.Or(loaded.Environment["SUBYARD_KEYS_ROOT"], filepath.Join(loaded.Context.Paths.ConfigHome, "keys"))
 			execution.OwnedGitDirectories = append(execution.OwnedGitDirectories, filepath.Join(keyRoot, "shared", ".git"), filepath.Join(keyRoot, "local", ".git"))
 		}
 		store, err := state.NewFileStore(loaded.Context.Paths.StateDir)
@@ -312,7 +281,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 			}
 		}
 		if execution.physicalChanged || execution.snapshot().Agent.State != "locked" {
-			environment := structuredCommandContext(loaded)
+			environment := service.CommandContext(loaded)
 			for name, value := range environment {
 				if err := config.ValidateNonSecretContent(name, value); err != nil {
 					return errors.New("full uninstall context contains protected content")
@@ -327,7 +296,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	}
 	var refusals []error
 	for _, name := range names {
-		loaded, err := cli.loadInventoryLoaded(name, current)
+		loaded, err := service.Load(name, current)
 		if err != nil {
 			err = fmt.Errorf("inspect full uninstall yard %s: %w", name, err)
 		} else {
@@ -348,9 +317,9 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 				return fmt.Errorf("partial yard project %s has no exact persisted context; restore its registration before full removal", yard.Project)
 			}
 			loaded := config.Loaded{Catalog: current.Catalog, Context: *yard.Context, Environment: maps.Clone(current.Environment)}
-			loaded.Context.Paths.RepositoryRoot = cli.options.RepositoryRoot
+			loaded.Context.Paths.RepositoryRoot = service.RepositoryRoot
 			loaded.Context.Paths.ConfigDir = current.Context.Paths.ConfigDir
-			maps.Copy(loaded.Environment, structuredAdapterContext(loaded.Context))
+			maps.Copy(loaded.Environment, service.AdapterContext(loaded.Context))
 			loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], loaded.Environment["STORAGE_POOL"] = yard.Pool, yard.Volume, yard.StoragePool
 			if err := addYard(loaded); err != nil {
 				return err
@@ -360,7 +329,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	// Unknown managed instances must not silently become successful leftovers.
 	instances := []ports.InstanceInfo{}
 	if !cold {
-		instances, err = incusPort.ListInstances(ctx)
+		instances, err = service.Incus.ListInstances(ctx)
 	}
 	if err != nil {
 		return err
@@ -377,8 +346,8 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	if mask != nil {
 		execution.ManagedRoots = append(execution.ManagedRoots, mask.Path)
 	}
-	profileContext := structuredCommandContext(current)
-	profileContext["SUBYARD_DISPATCHER_PATH"] = cli.options.DispatcherPath
+	profileContext := service.CommandContext(current)
+	profileContext["SUBYARD_DISPATCHER_PATH"] = service.DispatcherPath
 	profileContext["YARD_RUNTIME_ROOT"] = installation.RuntimeRoot
 	profileContext["ASSUME_YES"] = "0"
 	profileContext["SUBYARD_FULL_CLEANUP_READ_ONLY"] = "1"
@@ -391,10 +360,10 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	if cold {
 		profileContext["SUBYARD_FULL_CLEANUP_INCUS_ABSENT"] = "1"
 	}
-	profileContext["PATH"] = firstNonempty(cli.env["PATH"], "/usr/local/bin:/usr/bin:/bin")
+	profileContext["PATH"] = cmp.Or(service.Environment["PATH"], "/usr/local/bin:/usr/bin:/bin")
 	for _, definition := range current.Catalog.Profiles() {
 		for _, name := range definition.FullCleanupEnvironment {
-			if value, exists := cli.env[name]; exists {
+			if value, exists := service.Environment[name]; exists {
 				if err := config.ValidateNonSecretContent(name, value); err != nil {
 					return errors.New("full cleanup override contains protected content")
 				}
@@ -407,7 +376,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	profileContext["SUBYARD_FULL_CLEANUP_SOURCES"] = string(sourcePayload)
 	profileContext["SUBYARD_FULL_CLEANUP_OPERATOR_UID"] = strconv.Itoa(os.Getuid())
 	profileContext["SUBYARD_FULL_CLEANUP_OPERATOR_GID"] = strconv.Itoa(os.Getgid())
-	profilePlans, err := profile.AssessFullCleanup(ctx, cli.options.RepositoryRoot, profileContext)
+	profilePlans, err := profile.AssessFullCleanup(ctx, service.RepositoryRoot, profileContext)
 	if err != nil {
 		return err
 	}
@@ -457,7 +426,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		}
 		execution.Services = kept
 	}
-	relays, err := cli.captureCoreServices(current, execution.RecoveryPlan, []string{"relay"}, 0, uninstall.ProducerEvidence{})
+	relays, err := service.captureCoreServices(current, execution.RecoveryPlan, []string{"relay"}, 0, uninstall.ProducerEvidence{})
 	if err != nil {
 		return err
 	}
@@ -482,7 +451,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	}
 	protected = append(protected, execution.PreservedRoots...)
 	roots = append(roots, execution.MutableRoots...)
-	storageTrees, err := cli.captureFullShared(ctx, execution, knownProjects, unprovenProjects)
+	storageTrees, err := service.captureFullShared(ctx, execution, knownProjects, unprovenProjects)
 	if err != nil {
 		return err
 	}
@@ -628,11 +597,11 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 		}
 		execution.Trees = append(execution.Trees, tree)
 	}
-	execution.SourceAssets, err = uninstall.CaptureAssets(cli.options.RepositoryRoot)
+	execution.SourceAssets, err = uninstall.CaptureAssets(service.RepositoryRoot)
 	if err != nil {
 		return err
 	}
-	engine, err := uninstall.Capture(cli.options.DispatcherPath)
+	engine, err := uninstall.Capture(service.DispatcherPath)
 	if err != nil {
 		return err
 	}
@@ -642,7 +611,7 @@ func (cli *CLI) observeFullTeardown(ctx context.Context, current config.Loaded, 
 	engine.Category = "bin/yard-engine"
 	execution.SourceAssets = append(execution.SourceAssets, engine)
 	execution.Schema, execution.Stage = uninstall.RecoverySchema, uninstall.RecoveryPrepared
-	execution.SourceRoot = cli.options.RepositoryRoot
+	execution.SourceRoot = service.RepositoryRoot
 	execution.Assessed = true
 	return nil
 }
@@ -653,7 +622,7 @@ func (execution *fullTeardown) installationBinding() string {
 
 func uniqueFullRoots(paths []string) []string { sort.Strings(paths); return slices.Compact(paths) }
 
-func (execution *fullTeardown) installationSteps(cli *CLI) []domain.OperationStep {
+func (service *teardownService) installationSteps(execution *fullTeardown) []domain.OperationStep {
 	steps := execution.sharedSteps()
 	for index, check := range execution.ProfileChecks {
 		steps = append(steps, domain.OperationStep{ID: fmt.Sprintf("conditional-owner-%d", index), Target: "profile/" + check.Profile, Observed: "private owner evidence requires privileged inspection", Desired: "approved producer ownership verified", Decision: domain.StepApply, Preconditions: []string{"read-only privileged proof after consent and before resource or data removal", "foreign or unknown producer evidence refuses dependent cleanup"}, Verify: "owning hook proves only the approved installation sources", Consequence: "conditionally inspect private ownership metadata for " + check.Profile + " without exposing its contents"})
@@ -682,8 +651,8 @@ func (execution *fullTeardown) installationSteps(cli *CLI) []domain.OperationSte
 			Preconditions: []string{"captured matching unit, enablement and helper identities unchanged"}, Verify: "units inactive and processes absent before removing artifacts", Consequence: "synchronously stop and remove " + strings.Join(service.Units, ", ") + " before their data"})
 	}
 	for _, yard := range execution.Yards {
-		loaded := cli.teardownLoaded(yard)
-		execution.selectYard(loaded)
+		loaded := service.teardownLoaded(yard)
+		service.selectYard(execution, loaded)
 		for _, step := range execution.steps(loaded.Context) {
 			step.ID = "yard-" + loaded.Context.YardName + "-" + step.ID
 			steps = append(steps, step)
