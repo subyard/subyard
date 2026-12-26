@@ -536,9 +536,7 @@ verify_openlit_leftovers_removed() {
 
 runtime_ships_openclaw() { operator_env test -d "$OPERATOR_HOME/.subyard/runtime/current/config/profiles/openclaw"; }
 
-# The profile as an operator has it: selected, with a running QA broker container
-# that Docker restarts and its data. The container needs no network or registry.
-seed_openclaw_profile() {
+seed_openclaw_selection() {
   local selected
   runtime_ships_openclaw || { OPENCLAW_CHECKS=0; return 0; }
   selected="$(operator_yard -Y default config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')" \
@@ -546,30 +544,14 @@ seed_openclaw_profile() {
   operator_yard -Y default config set ENVIRONMENT_PROFILES "${selected:+$selected }openclaw" --scope yard --yes \
     >"$STATE_ROOT/openclaw-select.log" 2>&1 \
     || { cat "$STATE_ROOT/openclaw-select.log" >&2; die 'the published release does not select its openclaw profile'; }
-  # shellcheck disable=SC2016 # The guest shell expands it.
-  guest sh -ec 'install -d -m 0700 /srv/qa-pool; printf pool > /srv/qa-pool/keep
-    tar -chC / usr/bin/sleep lib64/ld-linux-x86-64.so.2 lib/x86_64-linux-gnu/libc.so.6 | docker import - pu-openclaw:1
-    docker run -d --name subyard-qa-broker --network none --restart unless-stopped --label subyard.qa-broker=1 pu-openclaw:1 /usr/bin/sleep infinity
-    [ "$(docker inspect -f "{{.State.Running}}" subyard-qa-broker)" = true ]' >/dev/null \
-    || die 'cannot seed the OpenClaw QA broker'
-  ok 'the published release selects openclaw with a running QA broker'
 }
 
-verify_openclaw_profile_retired() { # <update log>
-  local expected
-  for expected in 'the openclaw profile no longer exists in Subyard' 'docker rm subyard-qa-broker' 'rm -r /srv/qa-pool'; do
-    grep -Fq "$expected" "$1" || die "the update did not say: $expected"
-  done
-  # shellcheck disable=SC2016 # The guest shell expands it.
-  guest sh -c '[ "$(docker inspect -f "{{.State.Running}}" subyard-qa-broker)" = false ] && [ "$(cat /srv/qa-pool/keep)" = pool ]' \
-    || die 'the update did not stop the QA broker, or removed its container or data'
-  operator_yard config validate >/dev/null && operator_yard profile list >/dev/null \
-    || die 'a selected removed profile breaks profile list or config validate'
-  operator_yard -Y default profile disable openclaw --yes >"$STATE_ROOT/openclaw-disable.log" 2>&1 \
-    || { cat "$STATE_ROOT/openclaw-disable.log" >&2; die 'profile disable openclaw failed'; }
-  guest sh -c 'docker rm subyard-qa-broker && docker rmi pu-openclaw:1 && rm -r /srv/qa-pool' >/dev/null \
-    || die 'the OpenClaw leftovers cannot be deleted'
-  ok 'the update stopped the QA broker, kept its data and named what to do'
+verify_openclaw_selection_removable() { # <update log>
+  grep -Fq 'the openclaw profile no longer exists; run yard -Y default profile disable openclaw.' "$1" \
+    || die 'the update did not say that the openclaw profile was removed'
+  operator_yard config validate >/dev/null && operator_yard -Y default profile disable openclaw --yes >"$STATE_ROOT/openclaw-disable.log" 2>&1 \
+    || die 'the selection of the removed openclaw profile cannot be disabled'
+  ok 'the update named the removed openclaw profile and its selection is disabled'
 }
 
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
@@ -1059,7 +1041,7 @@ if [ "$PUBLISHED_MODE" != direct ]; then
 fi
 
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || verify_update_plan_names_pool_access
-[ "$OPENCLAW_CHECKS" = 0 ] || seed_openclaw_profile
+[ "$OPENCLAW_CHECKS" = 0 ] || seed_openclaw_selection
 [ "$OPENLIT_CHECKS" = 0 ] || seed_openlit_leftovers
 seed_pq_credential
 if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
@@ -1081,7 +1063,7 @@ CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runti
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
 [ "$OPENLIT_CHECKS" = 0 ] || verify_openlit_leftovers_removed
-[ "$OPENCLAW_CHECKS" = 0 ] || verify_openclaw_profile_retired "$STATE_ROOT/candidate-update.log"
+[ "$OPENCLAW_CHECKS" = 0 ] || verify_openclaw_selection_removable "$STATE_ROOT/candidate-update.log"
 # Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
 migrate_retained_git_settings

@@ -69,28 +69,24 @@ requirement or reminder. A retired route either guards an owned listener or mark
 The `defer` route of 0.30.0–0.39.1 declarations is read only so that a retained older release root
 still loads; it grants nothing, and the shipped declaration never uses it. Every retired receipt
 is inert and grants no publication authority. Subyard no longer manages a
-removed component, so the `retired-leftovers` update owner cleans up its namespace:
+removed component, so the `retired-leftovers` update owner removes everything in its namespace:
 the local route entries of a removable route (device, receipt, deferred receipt) under the instance
-ETag, never an inherited entry, and through the declared `guest_cleanup` program what the
-component left inside a running guest. The program decides per component. The one for `openlit`
-removes everything. The one for `openclaw` only stops the staging and QA containers, because they
-hold operator data and bot credentials; it names them, their data and a rootless Docker service as
-`left KIND NAME`, and the update prints the commands that delete them, together with the ignored
-profile selection and credential files on the host. For `openlit`, shared images go only while no other container uses them, and
+ETag, never an inherited entry, and through the declared `guest_cleanup` program everything of the
+component inside a running guest. Shared images go only while no other container uses them, and
 agent settings change only where the component recorded a setting that still holds its value or an
 exporter points to the removed collector, restoring a recorded original; a changed recorded setting
 stays with a warning. Each removal group is a plan line. Only the host route entries decide
 convergence; guest groups are planned steps from one assessment per yard, taken before the plan is
 captured and only when the release changes, so inspections never exec into guests. Apply removes only
 the approved groups, recorded for a resumed update; anything found later waits for the next release
-update. A guest found clean is recorded by instance UUID and not assessed again, so these notices
-appear once. A component with `last_shipped` is assessed again when an update leaves that release or
-an older one, because a rollback to it can start the component again. A guest that failed,
+update. A guest found clean is recorded by instance UUID and not assessed again; one that failed,
 could not be checked or was stopped is recorded against the release, warns, and is retried by the
 next release update while the yard runs. A stopped yard is never booted. Yard adoption
 accepts the local route entries as found. Only historical keys already accepted by the
 baseline otherwise remain eligible for yard adoption. Confirmations,
 foreign-device guards and the release migration epoch floor are unchanged.
+A removed profile with a `notice` gets no guest cleanup: each release update and `yard init` of a yard
+that still selects it print how to remove the selection and what stays, without looking into the guest.
 Retired `consumers` keep the stored credentials of a removed profile manageable: they map to a file
 only to delete it with a revoked or deleted credential, and new credentials cannot name them. Existing retirement
 proof keys remain accepted as inert historical metadata. Removed profile status reports unavailable

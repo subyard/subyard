@@ -13,9 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/blang/semver/v4"
-
-	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerpublication"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -24,17 +21,15 @@ import (
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
-// RetiredLeftovers cleans up what removed components left in local yards: the
+// RetiredLeftovers removes what removed components left in local yards: the
 // local entries of a removable retired route and, through the component's
-// declared guest cleanup, what it left inside a running guest. The cleanup
-// decides what it removes, what it only stops, and what it names for the operator.
+// declared guest cleanup, everything in its namespace inside a running guest.
 //
 // Only the host route decides convergence. Guest work is a planned step: each
 // yard's guest is assessed at most once per owner, before the plan is captured,
 // and later observations reuse that sample, so a flaky guest can neither change
 // the plan nor gate readiness. A guest found clean is recorded by instance UUID
-// and not assessed again, unless an update leaves a release that still ships the
-// component; one that failed, could not be checked or was stopped
+// and never assessed again; one that failed, could not be checked or was stopped
 // is recorded against the release and waits for the next release update.
 type RetiredLeftovers struct {
 	RepositoryRoot string
@@ -44,7 +39,6 @@ type RetiredLeftovers struct {
 	captured       bool
 	converged      bool
 	release        string
-	from           releasetransition.ReleaseID
 	change         bool // the observed transition changes the release
 	samples        map[string]*retiredGuestSample
 }
@@ -111,7 +105,7 @@ func (*RetiredLeftovers) ID() string { return "retired-leftovers" }
 
 func (m *RetiredLeftovers) Observe(ctx context.Context, releases releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
 	if !m.captured {
-		m.release, m.from, m.change = string(releases.Target), releases.From, releases.From != releases.Target
+		m.release, m.change = string(releases.Target), releases.From != releases.Target
 	}
 	plans, warnings, err := m.plan(ctx)
 	if err != nil {
@@ -171,6 +165,9 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 	var warnings []string
 	var refusals []error
 	for _, target := range targets {
+		if m.change {
+			warnings = append(warnings, target.Loaded.RemovedProfileNotices()...)
+		}
 		yard := target.Loaded.Context
 		instance, err := target.Runtime.Incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 		if errors.Is(err, ports.ErrInstanceNotFound) {
@@ -186,18 +183,15 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 		}
 		records := readRetiredRecords(plan.records)
 		for _, component := range components {
-			item := retiredComponentPlan{Component: component.ID, Script: component.GuestCleanup}
-			if route := component.Route; route != nil && route.Remove {
-				item.Route = *route
-				item.Removal, item.Owned = ownerpublication.PlanRetiredRoute(instance, *route)
+			route := component.Route
+			if route == nil || !route.Remove {
+				continue
 			}
-			if component.GuestCleanup != "" && (plan.UUID == "" || !slices.Contains(records.Clean[plan.UUID], component.ID) || m.leavesShipping(component)) {
+			item := retiredComponentPlan{Component: component.ID, Route: *route, Script: component.GuestCleanup}
+			item.Removal, item.Owned = ownerpublication.PlanRetiredRoute(instance, *route)
+			if component.GuestCleanup != "" && (plan.UUID == "" || !slices.Contains(records.Clean[plan.UUID], component.ID)) {
 				item.sample = m.sample(ctx, plan, item, instance, records)
-				selected := component.Kind == "profile" && slices.Contains(target.Loaded.EnvironmentProfiles.Requested, component.ID)
-				warnings = append(warnings, item.sample.warnings(plan.Yard, component.ID, item.Owned || selected)...)
-				if !item.sample.skipped {
-					warnings = append(warnings, retiredNotices(target.Loaded, component, item.sample.report.Left, selected)...)
-				}
+				warnings = append(warnings, item.sample.warnings(plan.Yard, component.ID, item.Owned)...)
 			}
 			if item.Owned || item.sample != nil {
 				plan.Components = append(plan.Components, item)
@@ -208,61 +202,8 @@ func (m *RetiredLeftovers) plan(ctx context.Context) ([]retiredYardPlan, []strin
 		}
 	}
 	slices.Sort(warnings)
-	// Hosts share credential files, and an outcome holds at most 64 warnings.
-	if warnings = slices.Compact(warnings); len(warnings) > 32 {
-		warnings = append(warnings[:32:32], fmt.Sprintf("%d more notices about removed components are not shown", len(warnings)-32))
-	}
 	return plans, warnings, domain.CollectRefusals(refusals...)
 }
-
-// leavesShipping reports an update from a release that still ships the
-// component, which can have started it again after a recorded cleanup.
-func (m *RetiredLeftovers) leavesShipping(component profile.RetiredComponent) bool {
-	if component.LastShipped == "" || !m.change {
-		return false
-	}
-	from, err := releasetransition.ReleaseIDVersion(m.from)
-	return err == nil && from.LTE(semver.MustParse(component.LastShipped))
-}
-
-// retiredNotices tell the operator once that a component is gone and how to
-// delete what stays: its selection, guest leftovers and stored credentials.
-func retiredNotices(loaded config.Loaded, component profile.RetiredComponent, left map[string][]string, selected bool) []string {
-	yard := loaded.Context.YardName
-	command := "yard -Y " + yard
-	var notices []string
-	if selected {
-		notices = append(notices, fmt.Sprintf("yard %s: the %s profile no longer exists in Subyard and its selection is ignored; its tools stay in the yard; remove the selection with: %s profile disable %s", yard, component.ID, command, component.ID))
-	}
-	for _, item := range []struct{ kind, what, remove string }{
-		{"container", "stopped containers", "shell --root -- docker rm"},
-		{"data", "data", "shell --root -- rm -r"},
-	} {
-		if names := left[item.kind]; len(names) != 0 {
-			notice := fmt.Sprintf("yard %s: %s left %s in the yard, which Subyard keeps; when you no longer need them, delete them with: %s %s", yard, component.ID, item.what, command, item.remove)
-			if full := notice + " " + strings.Join(names, " "); len(full) <= maxRetiredNotice {
-				notice = full
-			} else {
-				notice += fmt.Sprintf(" %s, and %d more", names[0], len(names)-1)
-			}
-			notices = append(notices, notice)
-		}
-	}
-	if slices.Contains(left["service"], "rootless-docker") {
-		notices = append(notices, fmt.Sprintf("yard %s: a rootless Docker service that %s installed for user %s can still run; remove it with: %s shell -- dockerd-rootless-setuptool.sh uninstall", yard, component.ID, loaded.Context.DevUser, command))
-	}
-	for _, consumer := range component.Consumers {
-		root := loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"]
-		if files, _ := filepath.Glob(filepath.Join(root, strings.ReplaceAll(consumer.Path, "{zone}", "*"))); root != "" && len(files) != 0 {
-			notices = append(notices, fmt.Sprintf("credential files of the removed %s stay on this host; yard keys list shows their credentials, and yard keys delete ID deletes a credential with its file", component.ID))
-			break
-		}
-	}
-	return notices
-}
-
-// maxRetiredNotice keeps a notice below the 512 characters of a transition warning.
-const maxRetiredNotice = 500
 
 // sample returns this owner's guest sample, assessing the guest only for the
 // first plan and only when no update of this release has left it pending.
@@ -302,9 +243,7 @@ func pendingIn(records retiredRecords, uuid, component, release string) bool {
 	return ok && recorded == release
 }
 
-// warnings name what this update leaves undone; expected reports evidence of the
-// component outside the guest, which a stopped yard needs to be named at all.
-func (sample *retiredGuestSample) warnings(yard, component string, expected bool) []string {
+func (sample *retiredGuestSample) warnings(yard, component string, owned bool) []string {
 	var warnings []string
 	for _, agent := range sample.report.Refused {
 		warnings = append(warnings, fmt.Sprintf("yard %s: left the %s settings untouched: a home or agent directory is a symbolic link", yard, agent))
@@ -315,13 +254,13 @@ func (sample *retiredGuestSample) warnings(yard, component string, expected bool
 	}
 	switch {
 	case sample.failed != nil:
-		warnings = append(warnings, fmt.Sprintf("yard %s: cleaning up after %s in the guest failed; the next release update retries", yard, component))
+		warnings = append(warnings, fmt.Sprintf("yard %s: removing what %s left in the guest failed; the next release update retries", yard, component))
 	case sample.assess != nil:
 		warnings = append(warnings, fmt.Sprintf("yard %s: could not check what %s left in the guest; the next release update retries", yard, component))
 	case len(sample.left) != 0:
-		warnings = append(warnings, fmt.Sprintf("yard %s: %s left more in the guest than the plan named; the next release update cleans it up", yard, component))
-	case sample.deferred, sample.stopped && expected:
-		warnings = append(warnings, fmt.Sprintf("yard %s: what %s left in the guest is cleaned up by the next release update while the yard runs", yard, component))
+		warnings = append(warnings, fmt.Sprintf("yard %s: %s left more in the guest than the plan named; the next release update removes it", yard, component))
+	case sample.deferred, sample.stopped && owned:
+		warnings = append(warnings, fmt.Sprintf("yard %s: what %s left in the guest is removed by the next release update while the yard runs", yard, component))
 	}
 	return warnings
 }
@@ -348,11 +287,11 @@ func (m *RetiredLeftovers) Reconcile(ctx context.Context, _ releasetransition.Re
 						}
 						// Guest leftovers never block an update.
 						sample.failed = err
-						m.warn("yard %s: cleaning up after %s in the guest failed: %v; the next release update retries", plan.Yard, component.Component, err)
+						m.warn("yard %s: removing what %s left in the guest failed: %v; the next release update retries", plan.Yard, component.Component, err)
 					} else {
 						sample.applied, sample.left = true, report.Groups
 						if len(sample.left) != 0 {
-							m.warn("yard %s: %s left more in the guest than the plan named; the next release update cleans it up", plan.Yard, component.Component)
+							m.warn("yard %s: %s left more in the guest than the plan named; the next release update removes it", plan.Yard, component.Component)
 						}
 					}
 				}

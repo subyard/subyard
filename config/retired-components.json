@@ -51,8 +51,7 @@
     {
       "id": "openclaw",
       "kind": "profile",
-      "last_shipped": "0.42.1",
-      "guest_cleanup": "retired/openclaw-guest-cleanup.py",
+      "notice": "Its staging gateway and QA broker containers are no longer managed and restart with the yard. In yard -Y {yard} shell --root, list them with docker ps -a --filter label=subyard.staging=1 and docker ps -a --filter label=subyard.qa-broker=1, then remove each with docker rm -f NAME. Its data stays in /srv/staging and /srv/qa-pool.",
       "consumers": [
         {"id": "staging-env", "zone": "*", "path": "staging/{zone}.env", "format": "file"},
         {"id": "qa-secrets", "zone": "*", "path": "qa-pool/secrets.env", "format": "file"},

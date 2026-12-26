@@ -6,21 +6,23 @@
 
 - Subyard no longer ships the `openclaw` profile, `yard staging` and `yard qa-pool`. A yard that still
   selects the profile updates, starts and is removed as before; the selection is ignored.
-- `yard update` stops running staging gateways and the QA broker in each running yard, because no
-  Subyard command manages them any more. The plan names this before you confirm. The containers, their
-  data in `/srv/staging` and `/srv/qa-pool`, images, caches and the installed Node, pnpm and Python
-  tools stay. The update prints once what a yard still holds, with the commands that delete it.
+- If you use its staging gateway or QA broker, remove their containers before the update with
+  `yard staging destroy ZONE` and `yard qa-pool destroy`; without `--purge` both keep the data.
 - To remove the selection, run `yard -Y NAME profile disable openclaw`. If the profile is selected in
-  the shared settings, add `--scope shared --git`.
-- If a yard is stopped during the update, its containers start again with the yard. Stop them with
-  `yard -Y NAME shell --root -- docker stop subyard-qa-broker subyard-staging-canonical`
-  (`docker ps` lists other staging zones), or let the next release update stop them.
+  the shared settings, add `--scope shared --git`. Until then each `yard update` and `yard init` of the
+  yard repeats this advice.
+- Containers that you did not remove restart with the yard, and no Subyard command manages them. In
+  `yard -Y NAME shell --root`, list them with `docker ps -a --filter label=subyard.staging=1` and
+  `docker ps -a --filter label=subyard.qa-broker=1`, then remove each with `docker rm -f CONTAINER`.
+- Data in `/srv/staging`, `/srv/qa-pool` and `/srv/env-secrets`, the installed Node, pnpm and Python
+  tools, caches, images and an optional rootless Docker service stay in the yard. Stop that service with
+  `yard -Y NAME shell -- dockerd-rootless-setuptool.sh uninstall`.
 - Credentials for `staging-env`, `qa-secrets` and `qa-pool` stay encrypted in the ledger and keep
   syncing, but their files are no longer written. `yard keys delete ID` deletes a credential with its
   file. Your own files in `~/.config/subyard/overrides/host/staging` and `qa-pool` are not used any more.
 - A project added with `--target openclaw` keeps its files. `yard down` and `yard remove` work; `yard up`
   is refused.
-- After a rollback to 0.42.1 the profile and its commands work again; start its services yourself.
+- After a rollback to 0.42.1 the profile and its commands work again.
 
 ### Orca 1.4.323
 

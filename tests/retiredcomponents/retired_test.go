@@ -51,7 +51,7 @@ func TestRetiredComponentDataPreservesSupportedInputs(t *testing.T) {
 	for _, consumer := range components[3].Consumers {
 		consumers = append(consumers, consumer.ID+" "+consumer.Path)
 	}
-	if components[3].Route != nil || components[3].LastShipped == "" || !slices.Equal(consumers, []string{"staging-env staging/{zone}.env", "qa-secrets qa-pool/secrets.env", "qa-pool qa-pool/pool.jsonl"}) {
+	if components[3].Route != nil || components[3].Notice == "" || !slices.Equal(consumers, []string{"staging-env staging/{zone}.env", "qa-secrets qa-pool/secrets.env", "qa-pool qa-pool/pool.jsonl"}) {
 		t.Fatalf("stored OpenClaw credentials lost their files: %v", consumers)
 	}
 	for _, suffix := range []string{"CHECK", "CLEANUP", "COMMAND", "CONFIG", "CONFIG_DEST", "DEPENDS", "HEALTH", "PERSIST", "PROJECTS_CHANGED", "PROVISION", "RULES", "RULES_DEST"} {

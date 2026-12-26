@@ -44,7 +44,8 @@ func TestCommandsWithAShippedRemovedProfileSelected(t *testing.T) {
 	}
 	platform := newInitPlatformFixture()
 	for _, want := range []string{"[apply] init.stage.project:", "Everything is already set up"} {
-		if code, output := run(Options{InitPlatform: platform}, "init", "--yes"); code != 0 || !strings.Contains(output, want) {
+		code, output := run(Options{InitPlatform: platform}, "init", "--yes")
+		if code != 0 || !strings.Contains(output, want) || strings.Count(output, "profile no longer exists; run yard -Y default profile disable") != 1 {
 			t.Fatalf("init code=%d want %q:\n%s", code, want, output)
 		}
 	}

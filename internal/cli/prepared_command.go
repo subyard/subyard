@@ -724,7 +724,12 @@ func (prepared *preparedCommand) prepareInit(ctx context.Context, bootstrap *set
 		return nil
 	}
 	cli := prepared.CLI
-	prepared.readiness = func() { printIgnoredAssignments(cli.options.Stdout, "  ", "", prepared.Loaded) }
+	prepared.readiness = func() {
+		printIgnoredAssignments(cli.options.Stdout, "  ", "", prepared.Loaded)
+		for _, notice := range prepared.Loaded.RemovedProfileNotices() {
+			fmt.Fprintf(cli.options.Stdout, "  %s\n", notice)
+		}
+	}
 	if prepared.Loaded.Context.YardName == legacyTestYardName {
 		return errors.New(legacyTestYardWarning)
 	}
