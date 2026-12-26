@@ -9,12 +9,13 @@ yard -Y default profile status git-fetch
 yard -Y default profile disable git-fetch --yes
 ```
 
-A cycle starts five minutes after boot, then five minutes after the previous cycle
-finishes. It runs as the yard developer account and fetches configured remotes
-strictly one at a time. Each remote has a one-minute timeout; failures do not stop
-later remotes or repositories. There is no total cycle cutoff and no overlap, so
-slow cycles extend the cadence. Git parallel jobs and submodule recursion are
-disabled. Fetch updates remote tracking refs without changing checked-out files.
+A cycle starts 5 to 15 minutes after boot, then 5 to 15 minutes after the previous
+cycle finishes, ten minutes on average. It runs as the yard developer account and
+fetches configured remotes strictly one at a time. Each remote has a one-minute
+timeout; failures do not stop later remotes or repositories. There is no total
+cycle cutoff and no overlap, so slow cycles extend the cadence. Git parallel jobs
+and submodule recursion are disabled. Fetch updates remote tracking refs without
+changing checked-out files.
 
 The worker walks managed `src` directories identified by the existing
 `/srv/workspaces/<projectId>/.subyard-meta.json` contract. It includes main and
