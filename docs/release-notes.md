@@ -38,9 +38,9 @@
 - `yard cleanup --hard` can now be repeated after the removal of the old yard failed or was interrupted.
   Before, every repeat could fail with `operation plan is stale`; the project backup was kept, but the
   cleanup could not finish.
-- `yard teardown` of an isolated yard can now be repeated when only the yard's saved network policy is
-  left. Before, the repeat failed with `action_policy_invalid`. The plan now lists the removal of that
-  policy.
+- `yard teardown` can now be repeated when only the yard's entry in the saved network policy is left.
+  Before, the repeat failed with `action_policy_invalid`. The plan and the confirmation now list the
+  removal of that entry and say when other running yards restart briefly.
 
 ### Installation without `jq`
 

@@ -301,7 +301,12 @@ func (execution *teardownExecution) networkSteps(yard domain.Context) []domain.O
 	if removal == nil || !removal.Cleanup {
 		return nil
 	}
-	return []domain.OperationStep{{ID: "network-policy", Target: "yard/" + yard.YardName + "/network-policy", Observed: "present", Desired: "absent", Decision: domain.StepApply, Preconditions: []string{"saved network policy is unchanged"}, Verify: "yard absent from the saved network policy", Consequence: strings.Join(removal.Consequences, "; ")}}
+	// The policy names every affected yard, which can exceed the limit of a step's text.
+	consequence := removal.Consequences[0]
+	if len(removal.Consequences) > 1 {
+		consequence += "; briefly restart other running yards of the network policy"
+	}
+	return []domain.OperationStep{{ID: "network-policy", Target: "yard/" + yard.YardName + "/network-policy", Observed: "present", Desired: "absent", Decision: domain.StepApply, Preconditions: []string{"saved network policy is unchanged"}, Verify: "yard absent from the saved network policy", Consequence: consequence}}
 }
 
 func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execution *teardownExecution) error {
