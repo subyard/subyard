@@ -111,11 +111,19 @@ func (cli *CLI) serveInRootSession(ctx context.Context, yard string) int {
 // with the end of input. An answer that nobody read is dropped before the next one:
 // a full terminal would block this and then every writer.
 func refusePrompts(master, terminal *os.File) {
+	// Unlike Fd, this keeps the descriptor open while it is used.
+	input, err := terminal.SyscallConn()
+	if err != nil {
+		return
+	}
 	for buffer := make([]byte, 4096); ; {
 		if _, err := master.Read(buffer); err != nil {
 			return
 		}
-		if err := unix.IoctlSetInt(int(terminal.Fd()), unix.TCFLSH, unix.TCIFLUSH); err != nil {
+		var flushed error
+		if err := input.Control(func(descriptor uintptr) {
+			flushed = unix.IoctlSetInt(int(descriptor), unix.TCFLSH, unix.TCIFLUSH)
+		}); err != nil || flushed != nil {
 			return
 		}
 		if _, err := master.Write([]byte{4}); err != nil {
